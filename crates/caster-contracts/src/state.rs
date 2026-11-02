@@ -1,0 +1,401 @@
+//! Derived state: stages, flags, slices, the StatusCard, `next`, owner state and recovery
+//! (architecture §3.3, §6.4, §13).
+
+use crate::config::LaneKind;
+use crate::economy::{Usage, Verdict};
+use crate::exec::RunSummary;
+use crate::flow::{GateRecord, PlannedSlice};
+use crate::ledger::OwnerAct;
+use crate::owner::Question;
+use crate::report::LaneReport;
+use crate::review::Review;
+use crate::session::SessionInfo;
+use chrono::{DateTime, Utc};
+use clap::ValueEnum;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// A slice's stage. The highest stage with evidence wins.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema, ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Stage {
+    #[default]
+    Planned,
+    Briefed,
+    Building,
+    Built,
+    Reviewed,
+    Merged,
+    Pushed,
+    SignedOff,
+}
+
+impl Stage {
+    pub const ALL: &'static [Stage] = &[
+        Self::Planned,
+        Self::Briefed,
+        Self::Building,
+        Self::Built,
+        Self::Reviewed,
+        Self::Merged,
+        Self::Pushed,
+        Self::SignedOff,
+    ];
+}
+
+/// A flag shown next to the stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Flag {
+    /// A hold is active and the slice has not started.
+    Held,
+    /// Report `accepted: no`.
+    Rejected,
+    /// Rejected, with a diagnosis slice planned.
+    Diagnose,
+    /// Building, with a transcript idle longer than `lane.stall_min`.
+    Stalled,
+    /// Ledger `cut` with no report since.
+    Cut,
+    /// The review has findings without a decision.
+    Undecided,
+    /// The lane HEAD moved after the review's sha.
+    StaleReview,
+    /// A lane commit without a gate record.
+    GateMissing,
+    /// An executor run lock whose process is gone, with no summary.
+    RunDead,
+}
+
+/// One row of `slice list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SliceRow {
+    pub id: String,
+    pub title: String,
+    pub track: String,
+    pub stage: Stage,
+    pub flags: Vec<Flag>,
+    /// `claude` or an executor name.
+    pub executor: String,
+    /// The lane branch or executor ref, while one exists.
+    pub lane: Option<String>,
+    pub updated: Option<DateTime<Utc>>,
+}
+
+/// `slice list` (`caster.slice.list/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SliceList {
+    pub rows: Vec<SliceRow>,
+    pub next_cursor: Option<String>,
+}
+
+/// One piece of evidence behind a stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EvidenceItem {
+    pub stage: Stage,
+    /// Where it was found: `plan`, `brief`, `trailer`, `subject`, `ledger`, `review`, `run`, `remote`.
+    pub source: String,
+    pub detail: String,
+    /// Whether this evidence holds.
+    pub matched: bool,
+}
+
+/// `slice show` (`caster.slice.show/1`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SliceDetail {
+    pub row: SliceRow,
+    pub planned: Option<PlannedSlice>,
+    pub brief_path: Option<String>,
+    pub brief_commit: Option<String>,
+    pub lane_head: Option<String>,
+    pub merge_sha: Option<String>,
+    pub report: Option<LaneReport>,
+    pub review: Option<Review>,
+    pub gate: Option<GateRecord>,
+    pub evidence: Vec<EvidenceItem>,
+}
+
+/// `slice explain` (`caster.slice.explain/1`): the evidence chain behind the stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StageExplain {
+    pub id: String,
+    pub stage: Stage,
+    pub flags: Vec<Flag>,
+    pub chain: Vec<EvidenceItem>,
+}
+
+/// `slice new` (`caster.slice.new/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SliceNewOutput {
+    pub slice: PlannedSlice,
+    pub plan_path: String,
+}
+
+/// The integration branch (StatusCard `integration`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Integration {
+    pub branch: String,
+    pub head: String,
+    pub ahead: u32,
+    pub behind: u32,
+    pub dirty: u32,
+}
+
+/// The hold (StatusCard `hold`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct HoldState {
+    pub active: bool,
+    pub since: Option<DateTime<Utc>>,
+    pub reason: Option<String>,
+}
+
+/// What runs a piece of work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RunKind {
+    #[default]
+    Agent,
+    Workflow,
+    Executor,
+}
+
+/// One running item (StatusCard `running`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RunningItem {
+    pub id: String,
+    pub kind: RunKind,
+    pub agent_id: Option<String>,
+    pub age_min: u32,
+    /// For example `working` or `waiting`.
+    pub state: String,
+    pub stalled: bool,
+}
+
+/// What is ready for each step (StatusCard `ready`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReadySets {
+    pub brief: Vec<String>,
+    pub launch: Vec<String>,
+    pub review: Vec<String>,
+    pub decide: Vec<String>,
+    pub merge: Vec<String>,
+    /// Commits owed to the remote.
+    pub push: u32,
+}
+
+/// What the owner is needed for (StatusCard `owner`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct OwnerSummary {
+    pub open_questions: u32,
+    pub gates_waiting: Vec<String>,
+    pub needs_owner: bool,
+}
+
+/// The budget in brief (StatusCard `budget`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BudgetSummary {
+    pub window_used_pct: Option<u32>,
+    pub pace: String,
+    pub verdict: Verdict,
+    pub resets_in_min: Option<u32>,
+}
+
+/// One executor in brief (StatusCard `executors`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorSummary {
+    pub name: String,
+    pub running: Option<String>,
+    pub window_used_pct: Option<u32>,
+}
+
+/// The kind of a `next` action (architecture §6.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ActionKind {
+    Push,
+    Merge,
+    Decide,
+    Review,
+    Resume,
+    Relaunch,
+    CheckStalled,
+    CheckRun,
+    Launch,
+    LaunchExecutor,
+    Brief,
+    #[default]
+    AskOwner,
+}
+
+/// A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,
+/// or runs `cmd` (in the background when `background` is true, only for `launch_executor`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ActionDo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cmd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
+}
+
+/// One ranked action of `next`, `recover` or the StatusCard.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct NextAction {
+    pub rank: u32,
+    pub kind: ActionKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub why: String,
+    #[serde(rename = "do")]
+    pub do_: ActionDo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub est_window_pct: Option<f64>,
+}
+
+/// `next` (`caster.next/1`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct NextOutput {
+    pub verdict: Verdict,
+    pub actions: Vec<NextAction>,
+}
+
+/// `status --card` (`caster.status.card/1`): 1.5k tokens or fewer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StatusCard {
+    pub project: String,
+    pub at: DateTime<Utc>,
+    pub integration: Integration,
+    pub hold: HoldState,
+    pub running: Vec<RunningItem>,
+    pub ready: ReadySets,
+    pub owner: OwnerSummary,
+    pub budget: BudgetSummary,
+    pub executors: Vec<ExecutorSummary>,
+    pub next: Vec<NextAction>,
+    pub warnings: Vec<String>,
+}
+
+/// A recorded lane (`lanes.json`): an Agent or Workflow lane, or a pending launch keyed by ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneInfo {
+    pub id: Option<String>,
+    pub kind: LaneKind,
+    pub agent_id: Option<String>,
+    pub agent_type: Option<String>,
+    pub session_id: Option<String>,
+    pub worktree: Option<String>,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub started: Option<DateTime<Utc>>,
+    /// `pending`, `running`, `reported`, `stalled` or `cut`.
+    pub state: String,
+}
+
+/// `lane list` (`caster.lane.list/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneList {
+    pub lanes: Vec<LaneInfo>,
+}
+
+/// `status --full` (`caster.status/1`); also what the cockpit's `--json` prints.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StatusSnapshot {
+    pub card: StatusCard,
+    pub slices: Vec<SliceRow>,
+    pub lanes: Vec<LaneInfo>,
+    pub sessions: Vec<SessionInfo>,
+    pub runs: Vec<RunSummary>,
+    pub questions: Vec<Question>,
+    pub usage: Vec<Usage>,
+    /// The git stamp the snapshot was computed for.
+    pub stamp: Option<String>,
+    pub errors: Vec<String>,
+}
+
+/// An owner gate and whether it is signed off.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GateState {
+    pub name: String,
+    pub covers: Vec<String>,
+    pub signed_off: bool,
+    /// Slices it covers that are not merged yet.
+    pub waiting_on: Vec<String>,
+}
+
+/// `owner state` (`caster.owner.state/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct OwnerState {
+    pub hold: HoldState,
+    pub open_questions: Vec<u32>,
+    pub gates: Vec<GateState>,
+    /// The most recent owner acts, newest last.
+    pub recent: Vec<OwnerAct>,
+}
+
+/// `recover` (`caster.recover/1`): one action per cut item.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RecoverOutput {
+    /// The last recorded cut.
+    pub cut_at: Option<DateTime<Utc>>,
+    pub actions: Vec<NextAction>,
+}

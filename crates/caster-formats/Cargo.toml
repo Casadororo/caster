@@ -1,0 +1,25 @@
+[package]
+name = "caster-formats"
+description = "Briefs, reviews, lane reports, questions, decisions, STATUS, queue, plan, secret and leak lints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+caster-contracts.workspace = true
+chrono.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+caster-op.workspace = true
+insta.workspace = true
+proptest.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,186 @@
+//! Every op input builds a valid clap command next to the global flags of architecture §8.1, and parses the
+//! command lines of §8.2.
+
+use caster_contracts::input::*;
+use clap::{Arg, ArgAction, Args, Command, FromArgMatches};
+
+/// The global flags the CLI adapter adds (architecture §8.1).
+fn root() -> Command {
+    let flag = |id: &'static str| Arg::new(id).long(id).global(true).action(ArgAction::SetTrue);
+    Command::new("caster")
+        .arg(flag("json"))
+        .arg(Arg::new("format").long("format").global(true))
+        .arg(Arg::new("project").short('C').long("project").global(true))
+        .arg(Arg::new("config").long("config").global(true))
+        .arg(flag("plan").visible_alias("dry-run"))
+        .arg(flag("yes"))
+        .arg(flag("quiet"))
+        .arg(flag("no-color"))
+        .arg(flag("timings"))
+        .arg(Arg::new("contract").long("contract").global(true))
+}
+
+fn command<T: Args>() -> Command {
+    root().subcommand(T::augment_args(Command::new("op")))
+}
+
+fn parse<T: Args + FromArgMatches>(argv: &[&str]) -> Result<T, clap::Error> {
+    let mut full = vec!["caster", "op"];
+    full.extend_from_slice(argv);
+    let m = command::<T>().try_get_matches_from(full)?;
+    T::from_arg_matches(m.subcommand_matches("op").unwrap())
+}
+
+macro_rules! check_all {
+    ($($t:ty),* $(,)?) => {{ $( command::<$t>().debug_assert(); )* [$(stringify!($t)),*].len() }};
+}
+
+#[test]
+fn every_input_builds_a_clap_command_next_to_the_global_flags() {
+    let n = check_all!(
+        InitInput,
+        SetupInput,
+        UninstallInput,
+        RollbackInput,
+        UpInput,
+        DoctorInput,
+        ConfigShowInput,
+        ConfigGetInput,
+        ConfigValidateInput,
+        ConfigPathsInput,
+        ConfigExplainInput,
+        ConfigMigrateInput,
+        SchemaListInput,
+        SchemaShowInput,
+        SchemaDumpInput,
+        ReportInput,
+        VersionInput,
+        StatusInput,
+        NextInput,
+        SliceListInput,
+        SliceShowInput,
+        SliceExplainInput,
+        SliceNewInput,
+        SessionListInput,
+        BudgetInput,
+        QuotaInput,
+        RecoverInput,
+        BriefNewInput,
+        BriefLintInput,
+        BriefShowInput,
+        BriefCommitInput,
+        LanePlanInput,
+        LaneSetupInput,
+        LaneCommitInput,
+        LaneReportInput,
+        LaneShowInput,
+        LaneListInput,
+        LaneCleanInput,
+        GateRunInput,
+        GateWaitInput,
+        GateLastInput,
+        GateInstallInput,
+        GateCheckInput,
+        AcceptInput,
+        ReviewPacketInput,
+        ReviewRecordInput,
+        ReviewDecideInput,
+        ReviewCheckInput,
+        ReviewShowInput,
+        MergePlanInput,
+        MergeStageInput,
+        MergeFinishInput,
+        MergeAbortInput,
+        PushInput,
+        AskAddInput,
+        AskListInput,
+        AskAnswerInput,
+        AskBoardInput,
+        DecisionAddInput,
+        DecisionListInput,
+        OwnerStateInput,
+        HoldInput,
+        GoInput,
+        SignoffInput,
+        AllowProtectedInput,
+        AttestPrivateInput,
+        QueueNoteInput,
+        QueueShowInput,
+        ExecutorListInput,
+        ExecutorRunsInput,
+        ExecutorCloneInput,
+        ExecutorInstallInput,
+        ExecutorSmokeInput,
+        ExecutorFetchInput,
+        RunInput,
+        MeasureCostInput,
+        MeasureTimelineInput,
+        MeasureContextInput,
+        MeasureForksInput,
+        WorkflowRenderInput,
+    );
+    // One input per op of the command tree (architecture §8.2).
+    assert_eq!(n, 80);
+}
+
+#[test]
+fn inputs_parse_the_documented_command_lines() {
+    let init: InitInput = parse(&["--preset", "rust", "--executor", "kimi", "--executor", "codex"]).unwrap();
+    assert_eq!(init.preset, PresetArg::Rust);
+    assert_eq!(init.executors, ["kimi", "codex"]);
+    assert_eq!(init.hooks, HooksMode::Chain);
+
+    let s: SliceNewInput = parse(&["G1-S2", "--title", "Parse", "--depends", "G1-S1", "G0-S9"]).unwrap();
+    assert_eq!((s.id.as_str(), s.depends.len()), ("G1-S2", 2));
+
+    let d: ReviewDecideInput = parse(&["G1-S2", "3", "no-change", "--reason", "covered"]).unwrap();
+    assert_eq!(d.decision, caster_contracts::review::DecisionValue::NoChange);
+    assert_eq!(serde_json::to_value(d.decision).unwrap(), "no_change");
+
+    let c: BriefCommitInput = parse(&["G1-S1", "G1-S2", "-m", "two briefs"]).unwrap();
+    assert_eq!((c.ids.len(), c.summary.as_str()), (2, "two briefs"));
+
+    let w: GateWaitInput = parse(&[]).unwrap();
+    assert_eq!(w.timeout, 540);
+    assert!(
+        parse::<GateWaitInput>(&["--timeout", "541"]).is_err(),
+        "gate wait stays under the Bash cap"
+    );
+    assert_eq!(serde_json::from_str::<GateWaitInput>("{}").unwrap().timeout, 540);
+
+    let show: SliceShowInput = parse(&["G1-S2", "--include", "evidence,review"]).unwrap();
+    assert_eq!(show.include, [IncludePart::Evidence, IncludePart::Review]);
+
+    assert!(parse::<BriefLintInput>(&[]).is_err(), "an ID or --all");
+    assert!(parse::<BriefLintInput>(&["--all"]).unwrap().all);
+    assert!(parse::<RollbackInput>(&["--list"]).unwrap().list);
+    assert!(parse::<StatusInput>(&["--card", "--full"]).is_err());
+    assert!(parse::<DecisionAddInput>(&["--from-question", "3"]).is_ok());
+    assert!(parse::<DecisionAddInput>(&[]).is_err());
+
+    let ap: AllowProtectedInput = parse(&["G1-S2", "--path", "caster.toml", "--path", ".github/**"]).unwrap();
+    assert_eq!(ap.paths, ["caster.toml", ".github/**"]);
+
+    let wf: WorkflowRenderInput = parse(&["review-fix", "--ids", "G1-S1", "G1-S2"]).unwrap();
+    assert_eq!(wf.kind, caster_contracts::flow::WorkflowKind::ReviewFix);
+
+    // The global flags stay global: `--plan` and `--json` after an op's own arguments are not its arguments.
+    let m = command::<LaneCleanInput>()
+        .try_get_matches_from(["caster", "op", "--merged", "--plan", "--json"])
+        .unwrap();
+    assert!(m.get_flag("plan") && m.get_flag("json"));
+}
+
+#[test]
+fn inputs_read_mcp_arguments() {
+    let v = serde_json::json!({"stage": "signed_off", "flag": "stale_review", "limit": 20});
+    let s: SliceListInput = serde_json::from_value(v).unwrap();
+    assert_eq!(s.stage, Some(caster_contracts::state::Stage::SignedOff));
+    assert_eq!(s.flag, Some(caster_contracts::state::Flag::StaleReview));
+    let schema = schemars::schema_for!(SliceListInput);
+    assert!(schema.as_value()["properties"]["limit"].is_object());
+    assert!(
+        schema.as_value().get("required").is_none(),
+        "every MCP argument is optional"
+    );
+}

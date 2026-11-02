@@ -1,0 +1,175 @@
+//! Owner questions, decisions, owner acts and queue notes (architecture §6.6, §8.2).
+
+use crate::ledger::OwnerAct;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// One option of a question, `(a) ...`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct QuestionOption {
+    pub key: String,
+    pub text: String,
+    /// Marked as the recommendation.
+    pub recommended: bool,
+}
+
+/// One question of `questions.md`. It is open while its answer line is empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Question {
+    pub n: u32,
+    /// The unnumbered group heading, for example "A. Blocks the milestone".
+    pub group: String,
+    pub title: String,
+    pub question: String,
+    pub context: String,
+    pub options: Vec<QuestionOption>,
+    pub default: Option<String>,
+    pub blocks: Vec<String>,
+    pub source: Option<String>,
+    pub answer: Option<String>,
+}
+
+impl Question {
+    pub fn is_open(&self) -> bool {
+        self.answer.as_deref().is_none_or(|a| a.trim().is_empty())
+    }
+}
+
+/// A question to add.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct NewQuestion {
+    pub group: String,
+    pub title: String,
+    pub question: String,
+    pub context: String,
+    pub options: Vec<QuestionOption>,
+    pub default: Option<String>,
+    pub blocks: Vec<String>,
+    pub source: Option<String>,
+}
+
+/// One entry of the append-only `DECISIONS.md`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DecisionEntry {
+    /// `yyyy-mm-dd`.
+    pub date: String,
+    /// The question it answers, when it came from one.
+    pub question: Option<u32>,
+    pub title: String,
+    /// The chosen option key, when there is one.
+    pub choice: Option<String>,
+    pub text: String,
+    /// For example "owner prompt (session 1a2b...)".
+    pub source: String,
+    pub affects: Vec<String>,
+}
+
+/// One line of `STATUS.md`, written at merge.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StatusEntry {
+    pub date: String,
+    pub id: String,
+    pub executor: String,
+    pub sha7: String,
+    pub summary: String,
+    /// For example `47/60`.
+    pub review_score: Option<String>,
+    pub fixed: u32,
+    pub later: u32,
+}
+
+/// `ask add` (`caster.ask.add/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskAdd {
+    pub n: u32,
+    pub group: String,
+    pub path: String,
+}
+
+/// `ask list` (`caster.ask.list/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskList {
+    pub questions: Vec<Question>,
+    pub open: u32,
+    pub next_cursor: Option<String>,
+}
+
+/// `ask answer` (`caster.ask.answer/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskAnswer {
+    pub n: u32,
+    pub act: OwnerAct,
+    pub recorded: bool,
+}
+
+/// `ask board` (`caster.ask.board/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskBoard {
+    pub open: u32,
+    /// The HTML file written with `--html`.
+    pub html: Option<String>,
+}
+
+/// `decision add` (`caster.decision.add/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DecisionAdd {
+    pub entry: DecisionEntry,
+    pub path: String,
+}
+
+/// `decision list` (`caster.decision.list/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DecisionList {
+    pub entries: Vec<DecisionEntry>,
+}
+
+/// `hold`, `go`, `signoff`, `allow-protected` and `attest-private` (`caster.owner.act/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct OwnerActOutput {
+    pub act: OwnerAct,
+    pub recorded: bool,
+}
+
+/// `queue note` (`caster.queue.note/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct QueueNote {
+    pub date: String,
+    /// The line written, `- 14:05 <text>`.
+    pub line: String,
+    pub path: String,
+}
+
+/// `queue show` (`caster.queue.show/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct QueueShow {
+    pub date: String,
+    pub notes: Vec<String>,
+}

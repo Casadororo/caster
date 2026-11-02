@@ -1,0 +1,930 @@
+//! Contract tests: serde round trips, the documented shapes, the schema catalog, error codes and op inputs.
+
+use caster_contracts::*;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::fmt::Debug;
+
+fn round_trip<T: Serialize + DeserializeOwned + PartialEq + Debug>(v: &T) -> T {
+    let text = serde_json::to_string(v).expect("serialises");
+    let back: T = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+    assert_eq!(&back, v, "round trip of {text}");
+    back
+}
+
+/// Checks that `T` deserialises from `{}` (serde defaults) and round-trips. Returns the type's name.
+fn from_empty<T: Serialize + DeserializeOwned + PartialEq + Debug>() -> &'static str {
+    let name = std::any::type_name::<T>();
+    let v: T = serde_json::from_str("{}").unwrap_or_else(|e| panic!("{name} from {{}}: {e}"));
+    round_trip(&v);
+    name.rsplit("::").next().unwrap()
+}
+
+macro_rules! all_from_empty {
+    ($($t:ty),* $(,)?) => { vec![$(from_empty::<$t>()),*] };
+}
+
+#[test]
+fn every_contract_struct_round_trips_and_reads_from_empty_object() {
+    use caster_contracts::{
+        adopt::*, config::*, economy::*, envelope::*, error::*, exec::*, flow::*, hook::*, ids::*, input::*, ledger::*,
+        locale::*, measure::*, meta::*, owner::*, report::*, review::*, rules::*, session::*, state::*,
+    };
+    let tested: BTreeSet<&str> = all_from_empty![
+        // adopt
+        TxnStep,
+        TxnPlan,
+        JsonEdit,
+        TxnResult,
+        TxnSummary,
+        CheckResult,
+        RuleStatus,
+        DoctorReport,
+        PluginInfo,
+        InitOutput,
+        SetupOutput,
+        UninstallOutput,
+        RollbackOutput,
+        UpOutput,
+        // config
+        ProjectConfig,
+        ProjectSection,
+        LaneBranchGlob,
+        GitSection,
+        GuardSection,
+        IdsSection,
+        CommitsSection,
+        PathsSection,
+        GateSection,
+        LaneSection,
+        BriefSection,
+        ReviewSection,
+        MergeSection,
+        RoleModel,
+        RolesSection,
+        OwnerSection,
+        OwnerGate,
+        OrchestratorSection,
+        DenyBashRule,
+        PolicySection,
+        ProjectExecutor,
+        Area,
+        QuestionsSection,
+        UserConfig,
+        ClaudeSection,
+        OpsSection,
+        UserProject,
+        UserExecutor,
+        QuotaSection,
+        CockpitSection,
+        ConfigFinding,
+        KeyDoc,
+        // economy
+        Window,
+        Usage,
+        QuotaPoint,
+        TokenUsage,
+        CostWeights,
+        BudgetCfg,
+        CostRow,
+        Pace,
+        Calibration,
+        Budget,
+        QuotaOutput,
+        // envelope, error
+        Envelope,
+        Meta,
+        Warning,
+        Remediation,
+        CasterError,
+        // exec
+        Handoff,
+        RunSummary,
+        ExecEvent,
+        RunLock,
+        ExecutorInfo,
+        ExecutorList,
+        ExecutorRuns,
+        ExecutorClone,
+        ExecutorInstall,
+        SmokeResult,
+        ExecutorFetch,
+        // flow
+        BriefSectionText,
+        AcceptanceCheck,
+        Brief,
+        LintFinding,
+        BriefLintRow,
+        BriefLint,
+        BriefNewOutput,
+        BriefShow,
+        BriefCommitOutput,
+        PlannedSlice,
+        Plan,
+        LanePlan,
+        StepTiming,
+        LaneSetupOutput,
+        LaneCommitOutput,
+        LaneCleanOutput,
+        GateRecord,
+        GateRunOutput,
+        GateLast,
+        GateInstallOutput,
+        AcceptanceRun,
+        AcceptanceResult,
+        ReviewPacket,
+        MergePlanRow,
+        MergePlan,
+        MergeStage,
+        MergeResult,
+        MergeAbort,
+        PrivateCheck,
+        PushResult,
+        WorkflowRender,
+        // hook, ids
+        HookInput,
+        HookSpecificOutput,
+        HookOutput,
+        PreToolUseOutput,
+        SliceId,
+        // inputs
+        InitInput,
+        SetupInput,
+        UninstallInput,
+        RollbackInput,
+        UpInput,
+        DoctorInput,
+        ConfigShowInput,
+        ConfigGetInput,
+        ConfigExplainInput,
+        ConfigValidateInput,
+        ConfigPathsInput,
+        ConfigMigrateInput,
+        SchemaListInput,
+        SchemaShowInput,
+        SchemaDumpInput,
+        ReportInput,
+        VersionInput,
+        StatusInput,
+        NextInput,
+        SliceListInput,
+        SliceShowInput,
+        SliceExplainInput,
+        SliceNewInput,
+        SessionListInput,
+        BudgetInput,
+        QuotaInput,
+        RecoverInput,
+        BriefNewInput,
+        BriefLintInput,
+        BriefShowInput,
+        BriefCommitInput,
+        LanePlanInput,
+        LaneSetupInput,
+        LaneCommitInput,
+        LaneReportInput,
+        LaneShowInput,
+        LaneListInput,
+        LaneCleanInput,
+        GateRunInput,
+        GateWaitInput,
+        GateLastInput,
+        GateInstallInput,
+        GateCheckInput,
+        AcceptInput,
+        ReviewPacketInput,
+        ReviewRecordInput,
+        ReviewDecideInput,
+        ReviewCheckInput,
+        ReviewShowInput,
+        MergePlanInput,
+        MergeStageInput,
+        MergeFinishInput,
+        MergeAbortInput,
+        PushInput,
+        AskAddInput,
+        AskListInput,
+        AskAnswerInput,
+        AskBoardInput,
+        DecisionAddInput,
+        DecisionListInput,
+        OwnerStateInput,
+        HoldInput,
+        GoInput,
+        SignoffInput,
+        AllowProtectedInput,
+        AttestPrivateInput,
+        QueueNoteInput,
+        QueueShowInput,
+        ExecutorListInput,
+        ExecutorRunsInput,
+        ExecutorCloneInput,
+        ExecutorInstallInput,
+        ExecutorSmokeInput,
+        ExecutorFetchInput,
+        RunInput,
+        MeasureCostInput,
+        MeasureTimelineInput,
+        MeasureContextInput,
+        MeasureForksInput,
+        WorkflowRenderInput,
+        // ledger, locale
+        Source,
+        LedgerLine,
+        SessionRole,
+        LaneStarted,
+        LaneReported,
+        LaneStalled,
+        CommitEvent,
+        GateEvent,
+        ReviewRecorded,
+        FindingDecided,
+        AcceptanceRunEvent,
+        MergedEvent,
+        PushedEvent,
+        AskAdded,
+        UserPromptProvenance,
+        TtyProvenance,
+        CockpitKeyProvenance,
+        OwnerAct,
+        CutEvent,
+        RecoveredEvent,
+        ExecutorRunEvent,
+        CostEvent,
+        TxnEvent,
+        Locale,
+        // measure, meta
+        ModelUsage,
+        AgentCost,
+        CostReport,
+        Wait,
+        Timeline,
+        ContextRun,
+        InitContext,
+        ForkLeaf,
+        ForkReport,
+        ConfigShow,
+        ConfigGet,
+        ConfigValidate,
+        ConfigPaths,
+        ConfigMigrate,
+        SchemaList,
+        SchemaShow,
+        SchemaDump,
+        ReportOutput,
+        VersionOutput,
+        // owner, report, review, rules, session
+        QuestionOption,
+        Question,
+        NewQuestion,
+        DecisionEntry,
+        StatusEntry,
+        AskAdd,
+        AskList,
+        AskAnswer,
+        AskBoard,
+        DecisionAdd,
+        DecisionList,
+        OwnerActOutput,
+        QueueNote,
+        QueueShow,
+        LaneReport,
+        LaneReportOutput,
+        LaneShow,
+        Review,
+        LensScore,
+        Finding,
+        Decision,
+        ReviewRecordOutput,
+        ReviewDecideOutput,
+        ReviewCheckRow,
+        ReviewCheck,
+        ReviewShow,
+        Rule,
+        RulesFile,
+        SessionInfo,
+        SubagentInfo,
+        SessionList,
+        LaunchRequest,
+        LaunchedSession,
+        // state
+        SliceRow,
+        SliceList,
+        EvidenceItem,
+        SliceDetail,
+        StageExplain,
+        SliceNewOutput,
+        Integration,
+        HoldState,
+        RunningItem,
+        ReadySets,
+        OwnerSummary,
+        BudgetSummary,
+        ExecutorSummary,
+        ActionDo,
+        NextAction,
+        NextOutput,
+        StatusCard,
+        LaneInfo,
+        LaneList,
+        StatusSnapshot,
+        GateState,
+        OwnerState,
+        RecoverOutput,
+    ]
+    .into_iter()
+    .collect();
+
+    // Every public struct of the crate is in the list above (Secret is deliberately not serialisable).
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut declared = BTreeSet::new();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let mut in_empty_inputs = false;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("pub struct ") {
+                let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                declared.insert(name);
+            }
+            if line.starts_with("empty_input!(") {
+                in_empty_inputs = true;
+            } else if in_empty_inputs && line.starts_with(");") {
+                in_empty_inputs = false;
+            } else if in_empty_inputs && !line.trim_start().starts_with("///") {
+                declared.insert(line.trim().trim_end_matches(',').to_string());
+            }
+        }
+    }
+    declared.remove("Secret");
+    let missing: Vec<_> = declared.iter().filter(|d| !tested.contains(d.as_str())).collect();
+    assert!(missing.is_empty(), "structs without a round-trip test: {missing:?}");
+}
+
+#[test]
+fn documented_examples_round_trip() {
+    // architecture §6.1
+    let success = json!({"contract":"caster/1","op":"slice.list","data_contract":"caster.slice.list/1","ok":true,
+        "data":{"rows":[]},"warnings":[{"code":"W_STALE_WORKTREE","message":"2 merged worktrees"}],
+        "meta":{"version":"0.1.0","project":"acme-api","elapsed_ms":38}});
+    let error = json!({"code":"GATE_FAILED","category":"gate","message":"verify failed at step 2 (exit 101)",
+        "retryable":false,"remediation":{"action":"run","command":"caster gate run --explain"},"recovery":null});
+    let failure = json!({"contract":"caster/1","op":"gate.run","data_contract":"caster.gate.run/1","ok":false,
+        "error":error,"warnings":[],"meta":{"version":"0.1.0","project":null,"elapsed_ms":5}});
+    // architecture §6.4
+    let card = json!({"project":"acme-api","at":"2026-11-01T14:02:11Z",
+        "integration":{"branch":"main","head":"4be1c07","ahead":2,"behind":0,"dirty":0},
+        "hold":{"active":false,"since":null,"reason":null},
+        "running":[{"id":"G2-S3","kind":"agent","agent_id":"a3f9c2e1b07d44a51","age_min":74,"state":"working","stalled":false}],
+        "ready":{"brief":["G3-S1"],"launch":["G2-S4"],"review":["G2-S1"],"decide":["G1-S5"],"merge":["G1-S4"],"push":1},
+        "owner":{"open_questions":2,"gates_waiting":["milestone-1"],"needs_owner":true},
+        "budget":{"window_used_pct":41,"pace":"on","verdict":"go","resets_in_min":132},
+        "executors":[{"name":"kimi","running":"G2-S7","window_used_pct":22}],
+        "next":[{"rank":1,"kind":"merge","id":"G1-S4","why":"reviewed, 3/3 decided",
+            "do":{"agent":"caster:merger","prompt":"Merge G1-S4: caster merge stage G1-S4, apply FIX items, caster merge finish G1-S4."}}],
+        "warnings":["2 merged worktrees not cleaned"]});
+    let next = json!({"verdict":"slow","actions":[{"rank":1,"kind":"launch_executor","id":"G2-S7","why":"budget slow",
+        "do":{"cmd":"caster run G2-S7 --executor kimi","background":true},"est_window_pct":3.5}]});
+    // architecture §6.5
+    let ledger = json!({"v":1,"ts":"2026-11-01T14:02:11Z","src":{"hook":"SubagentStop","session_id":"s-1","agent_id":"a3f9"},
+        "kind":"lane.reported","id":"G1-S2","report":{"sha":"9c1e2d4","accepted":"yes","changed":["src/x.rs"],
+        "numbers":["p95 41 ms"],"deviations":[],"open":[]}});
+    let act = json!({"v":1,"ts":"2026-11-01T14:05:00Z","src":{"cli":"hold","role":"owner"},"kind":"owner.act",
+        "act":"hold","reason":"quiet window","provenance":{"tty":{"user":"owner"}}});
+    let signoff = json!({"v":1,"ts":"2026-11-01T14:06:00Z","src":{"hook":"UserPromptSubmit","session_id":"s-2"},
+        "kind":"owner.act","act":"signoff","gate":"milestone-1",
+        "provenance":{"user_prompt":{"session_id":"s-2","prompt_sha":"ab12"}}});
+    let key = json!({"v":1,"ts":"2026-11-01T14:07:00Z","src":{"cockpit":true},"kind":"owner.act","act":"hold",
+        "provenance":{"cockpit_key":{}}});
+    // architecture §6.6
+    let review = json!({"id":"G1-S2","sha":"9c1e2d4","reviewer":"sonnet","lenses":[{"name":"correctness","score":8}],
+        "verdict":"merge_with_fixes","confirmed":"the parser handles empty input",
+        "findings":[{"n":1,"severity":"MUST","lens":"tests","file":"src/x.rs","line":42,"summary":"s","evidence":"e",
+            "failure_scenario":"f","fix":"x","decision":null}],"also":[]});
+
+    fn same<T: Serialize + DeserializeOwned>(v: &Value) {
+        let parsed: T = serde_json::from_value(v.clone()).unwrap_or_else(|e| panic!("{v}: {e}"));
+        assert_eq!(&serde_json::to_value(&parsed).unwrap(), v);
+    }
+    same::<Envelope>(&success);
+    same::<CasterError>(&error);
+    same::<Envelope>(&failure);
+    same::<state::StatusCard>(&card);
+    same::<state::NextOutput>(&next);
+    same::<ledger::LedgerLine>(&ledger);
+    same::<ledger::LedgerLine>(&act);
+    same::<ledger::LedgerLine>(&signoff);
+    same::<ledger::LedgerLine>(&key);
+    same::<review::Review>(&review);
+
+    let line: ledger::LedgerLine = serde_json::from_value(ledger).unwrap();
+    match &line.event {
+        ledger::Event::LaneReported(r) => {
+            assert_eq!(r.id, "G1-S2");
+            assert_eq!(r.report.accepted, report::Accepted::Yes);
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+}
+
+#[test]
+fn ledger_reads_unknown_and_kindless_lines_leniently() {
+    let unknown: ledger::LedgerLine =
+        serde_json::from_str(r#"{"v":2,"ts":"2026-11-01T00:00:00Z","src":{},"kind":"future.thing","x":1}"#).unwrap();
+    assert_eq!(unknown.event, ledger::Event::Other);
+    assert_eq!(unknown.v, 2);
+    let kindless: ledger::LedgerLine = serde_json::from_str(r#"{"v":1}"#).unwrap();
+    assert_eq!(kindless.event, ledger::Event::Other);
+    assert!(serde_json::from_str::<ledger::LedgerLine>(r#"{"kind":"lane.reported","report":5}"#).is_err());
+    let line = ledger::LedgerLine::new(chrono::Utc::now(), ledger::Source::cli("go", ledger::Role::Owner), {
+        let mut act = ledger::OwnerAct::default();
+        act.act = ledger::ActKind::Go;
+        ledger::Event::OwnerAct(act)
+    });
+    assert_eq!(round_trip(&line).event.kind(), "owner.act");
+}
+
+#[test]
+fn hook_output_has_the_claude_code_shape() {
+    assert_eq!(serde_json::to_value(hook::HookOutput::default()).unwrap(), json!({}));
+    let deny: hook::HookOutput = hook::PreToolUseOutput::deny("R-GIT-01: raw push. Use: caster push").into();
+    assert_eq!(
+        serde_json::to_value(&deny).unwrap(),
+        json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
+            "permissionDecisionReason":"R-GIT-01: raw push. Use: caster push"}})
+    );
+    assert_eq!(
+        serde_json::to_value(hook::HookOutput::block("malformed report")).unwrap(),
+        json!({"decision":"block","reason":"malformed report"})
+    );
+    let input: hook::HookInput = serde_json::from_value(json!({"session_id":"s","hook_event_name":"PreToolUse",
+        "tool_name":"Bash","tool_input":{"command":"git status"},"future_field":[1,2]}))
+    .unwrap();
+    assert_eq!(input.tool_name.as_deref(), Some("Bash"));
+    assert_eq!(input.extra.get("future_field"), Some(&json!([1, 2])));
+    for e in hook::HookEvent::ALL {
+        assert_eq!(hook::HookEvent::from_handler(e.handler()), Some(*e));
+    }
+}
+
+/// The §4.1 block of the architecture, with the preset values of `gate.verify` and `gate.fast`.
+const PROJECT_TOML: &str = r#"
+schema = 1
+
+[project]
+id = "acme-api"
+name = "Acme API"
+owner_language = "en"
+milestone = ""
+
+[git]
+remote = "origin"
+remote_url = ''
+require_private = "verify"
+integration_branch = "main"
+integration_worktree = ""
+protected = ["main", "release/*"]
+push_refs = ["main"]
+hooks_path = ".caster/hooks"
+hooks_chain = []
+lane_branch_globs = [{ glob = "worktree-agent-*", kind = "agent" }, { glob = "worktree-wf_*", kind = "workflow" }]
+
+[guard]
+protected_paths = ["caster.toml", ".caster/**", ".claude/settings*.json", ".claude-plugin/**",
+  ".github/workflows/**", ".gitattributes", ".gitmodules", "AGENTS.md", "CLAUDE.md",
+  "{paths.briefs}/**", "{paths.plan}", "{paths.status}", "{paths.decisions}", "{paths.reviews}/**"]
+
+[ids]
+track = "[A-Z]+[0-9]+"
+step = "[A-Z][A-Z0-9]*"
+separator = "-"
+step_required = false
+review_key = "{id|lower}"
+legacy_studies = false
+
+[commits]
+brief = "Brief {ids}: {summary}"
+lane = "{id}: {summary}"
+merge = "{id} merged ({executor} {sha7}): {summary}"
+plan = "Plan {track}: {summary}"
+owner = "Owner {date}: {summary}"
+legacy_direct = true
+
+[paths]
+briefs = "docs/process/briefs"
+plan = "docs/process/plan.toml"
+status = "docs/process/STATUS.md"
+decisions = "docs/process/DECISIONS.md"
+reviews = "docs/process/reviews"
+methodology = "docs/process/methodology.md"
+pipeline_log = "docs/process/pipeline_log.md"
+questions = "@ops/questions.md"
+scratch = "build/{id}"
+
+[gate]
+verify = "cargo test --workspace"
+fast = "cargo fmt --check"
+fast_paths = ["**/*.md", "docs/**"]
+timeout_min = 30
+detach_after_min = 8
+
+[lane]
+setup = []
+link_dirs = []
+copy_dirs = []
+report_max_lines = 10
+stall_min = 20
+max_parallel = 4
+
+[brief]
+max_words = 400
+sections = ["Goal", "Inputs", "Behaviours", "Code map", "Acceptance", "Out of scope", "Coordination", "Stop rule", "Effort"]
+require_entry_point_test = true
+
+[review]
+lenses = ["correctness", "tests", "architecture", "blast radius", "security", "docs/scope"]
+scale = 10
+max_findings = 12
+commit_rendered = true
+test_commands = []
+
+[merge]
+regen = ""
+rerun_acceptance = true
+
+[roles]
+orchestrator = { model = "opus", effort = "high" }
+lane = { model = "opus", effort = "high" }
+fixer = { model = "opus", effort = "medium" }
+reviewer = { model = "sonnet" }
+brief_writer = { model = "sonnet" }
+merger = { model = "sonnet", escalate = "opus" }
+scribe = { model = "haiku" }
+digest = { model = "haiku" }
+
+[owner]
+go_words = []
+hold_words = []
+hold_blocks = ["lane", "brief-writer", "executor"]
+
+[orchestrator]
+context_guard = "deny"
+max_read_lines = 200
+snapshot_max_age_min = 10
+
+[policy]
+deny_bash = []
+secret_paths = []
+
+[executors]
+
+[[areas]]
+name = "All"
+groups = []
+"#;
+
+#[test]
+fn project_config_defaults_match_the_architecture() {
+    let parsed: config::ProjectConfig = toml::from_str(PROJECT_TOML).unwrap();
+    let mut expected = config::ProjectConfig::default();
+    expected.project.id = "acme-api".into();
+    expected.project.name = "Acme API".into();
+    expected.gate.verify = config::GateVerify::Command("cargo test --workspace".into());
+    expected.gate.fast = "cargo fmt --check".into();
+    assert_eq!(parsed, expected);
+
+    let minimal: config::ProjectConfig =
+        toml::from_str("schema = 1\n[project]\nid = \"x\"\n[gate]\nverify = \"make test\"\n").unwrap();
+    assert_eq!(minimal.git, config::GitSection::default());
+    assert_eq!(minimal.gate.verify.steps(), ["make test"]);
+
+    let toml_text = toml::to_string(&expected).unwrap();
+    assert_eq!(toml::from_str::<config::ProjectConfig>(&toml_text).unwrap(), expected);
+}
+
+#[test]
+fn project_config_examples_parse() {
+    let text = r#"
+[[owner_gates]]
+name = "release-1"
+covers = ["G3-*"]
+
+[[policy.deny_bash]]
+pattern = '^\./scripts/load-test\b'
+unless = '--quick'
+reason = "Load tests run only in a quiet window."
+
+[executors.kimi]
+enabled = true
+brief_max_words = 300
+forbidden_terms = []
+tools = ["git", "cargo", "rustc"]
+hide = []
+
+[git]
+require_private = false
+
+[gate]
+verify = ["cargo build", "cargo test"]
+"#;
+    let c: config::ProjectConfig = toml::from_str(text).unwrap();
+    assert_eq!(c.owner_gates[0].covers, ["G3-*"]);
+    assert_eq!(c.policy.deny_bash[0].unless.as_deref(), Some("--quick"));
+    assert!(c.executors["kimi"].enabled);
+    assert_eq!(c.git.require_private, config::RequirePrivate::Off);
+    assert_eq!(c.gate.verify.steps(), ["cargo build", "cargo test"]);
+    assert!(toml::from_str::<config::ProjectConfig>("[git]\nrequire_private = true\n").is_err());
+    assert!(toml::from_str::<config::ProjectConfig>("[git]\nrequire_private = \"maybe\"\n").is_err());
+    for (text, want) in [
+        ("\"attest\"", config::RequirePrivate::Attest),
+        ("\"verify\"", config::RequirePrivate::Verify),
+    ] {
+        let c: config::ProjectConfig = toml::from_str(&format!("[git]\nrequire_private = {text}\n")).unwrap();
+        assert_eq!(c.git.require_private, want);
+        assert_eq!(round_trip(&c).git.require_private, want);
+    }
+}
+
+#[test]
+fn user_config_defaults_match_the_architecture() {
+    let text = r#"
+schema = 1
+
+[claude]
+home = ""
+cli = "claude"
+
+[ops]
+root = ""
+
+[projects.acme-api]
+repo = "C:/src/acme-api"
+orchestrator = "auto"
+
+[[executors]]
+name = "kimi"
+kind = "kimi"
+project = "acme-api"
+clone = "C:/work/acme-exec"
+home = "~/.kimi-code-acme"
+cli = "kimi"
+quota = true
+path_extra = []
+env_pass = []
+
+[budget.claude]
+window = "5h"
+window_share_of_week = 0.0
+measured = ""
+
+[cost_weights.default]
+input = 1.0
+cache_write = 1.25
+cache_read = 0.1
+output = 5.0
+
+[quota]
+claude = true
+refresh_secs = 300
+
+[cockpit]
+refresh_secs = 5
+recent_days = 3
+plan_days = 30
+"#;
+    let mut parsed: config::UserConfig = toml::from_str(text).unwrap();
+    assert_eq!(parsed.projects["acme-api"].repo, "C:/src/acme-api");
+    assert_eq!(parsed.executors[0].clone, "C:/work/acme-exec");
+    parsed.projects.clear();
+    parsed.executors.clear();
+    assert_eq!(parsed, config::UserConfig::default());
+}
+
+#[test]
+fn schemas_cover_every_data_contract() {
+    // The catalog of architecture §6.4, with the wildcards expanded by the command tree of §8.2.
+    let catalog = [
+        "init",
+        "setup",
+        "uninstall",
+        "rollback",
+        "up",
+        "doctor",
+        "config.show",
+        "config.get",
+        "config.validate",
+        "config.paths",
+        "config.explain",
+        "config.migrate",
+        "status",
+        "status.card",
+        "next",
+        "slice.list",
+        "slice.show",
+        "slice.explain",
+        "budget",
+        "quota",
+        "session.list",
+        "recover",
+        "brief.lint",
+        "brief.show",
+        "lane.plan",
+        "lane.report",
+        "lane.list",
+        "lane.clean",
+        "gate.run",
+        "gate.last",
+        "accept",
+        "review.packet",
+        "review.record",
+        "review.check",
+        "review.show",
+        "merge.plan",
+        "merge.stage",
+        "merge.finish",
+        "push",
+        "ask.add",
+        "ask.list",
+        "ask.answer",
+        "ask.board",
+        "decision.add",
+        "decision.list",
+        "owner.state",
+        "owner.act",
+        "queue.note",
+        "queue.show",
+        "executor.list",
+        "executor.runs",
+        "executor.clone",
+        "executor.install",
+        "executor.smoke",
+        "executor.fetch",
+        "run",
+        "measure.cost",
+        "measure.timeline",
+        "measure.context",
+        "measure.forks",
+        "workflow.render",
+    ];
+    // The other data contracts of the command tree (§8.2), plus the review record.
+    let tree_only = [
+        "schema.list",
+        "schema.show",
+        "schema.dump",
+        "report",
+        "version",
+        "slice.new",
+        "brief.new",
+        "brief.commit",
+        "lane.setup",
+        "lane.commit",
+        "lane.show",
+        "gate.install",
+        "review.decide",
+        "merge.abort",
+        "review",
+    ];
+    let all = schemas();
+    let names: Vec<&str> = all.iter().map(|(n, _)| *n).collect();
+    let unique: BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(unique.len(), names.len(), "one schema per contract");
+    for c in catalog.iter().chain(tree_only.iter()) {
+        let name = format!("caster.{c}/1");
+        assert_eq!(names.iter().filter(|n| **n == name).count(), 1, "{name}");
+    }
+    for extra in ["caster/1", "caster.error/1", "caster.ledger/1"] {
+        assert!(unique.contains(extra), "{extra}");
+    }
+    assert_eq!(
+        names.len(),
+        catalog.len() + tree_only.len() + 3,
+        "no contract outside the catalog"
+    );
+    for (name, schema) in &all {
+        let v = schema.as_value();
+        assert_eq!(v["$schema"], "https://json-schema.org/draft/2020-12/schema", "{name}");
+        assert!(jsonschema::validator_for(v).is_ok(), "{name} is a valid schema");
+    }
+    assert!(schema::schema("caster.status.card/1").is_some());
+    assert_eq!(schema::contract_names().count(), names.len());
+}
+
+#[test]
+fn documented_shapes_validate_against_their_schemas() {
+    let card = serde_json::to_value(state::StatusCard::default()).unwrap();
+    let schema = schema::schema("caster.status.card/1").unwrap();
+    let v = jsonschema::validator_for(schema.as_value()).unwrap();
+    assert!(v.is_valid(&card));
+    let bad = json!({"project": 5});
+    assert!(!v.is_valid(&bad));
+
+    let mut line = ledger::LedgerLine::default();
+    let mut act = ledger::OwnerAct::default();
+    act.provenance = Some(ledger::Provenance::CockpitKey(Default::default()));
+    line.event = ledger::Event::OwnerAct(act);
+    let ledger_schema = schema::schema("caster.ledger/1").unwrap();
+    let lv = jsonschema::validator_for(ledger_schema.as_value()).unwrap();
+    assert!(lv.is_valid(&serde_json::to_value(&line).unwrap()));
+}
+
+#[test]
+fn error_codes_map_to_their_exit_codes() {
+    // architecture §6.2: (code, category, exit code)
+    let table: &[(&str, &str, u8)] = &[
+        ("USAGE", "usage", 2),
+        ("CONTRACT_UNSUPPORTED", "usage", 2),
+        ("CONFIG_MISSING", "config", 4),
+        ("CONFIG_INVALID", "config", 10),
+        ("CONFIG_SCOPE", "config", 10),
+        ("CONFIG_SCHEMA_NEWER", "config", 5),
+        ("POLICY_DENIED", "policy", 3),
+        ("CAPABILITY_DENIED", "policy", 3),
+        ("SECRET_DETECTED", "policy", 3),
+        ("OWNER_ONLY", "owner", 6),
+        ("OWNER_ANSWER_REQUIRED", "owner", 6),
+        ("PROTECTED_PATH_TOUCHED", "owner", 6),
+        ("GIT_FAILED", "git", 1),
+        ("DIRTY_TREE", "git", 5),
+        ("MERGE_CONFLICT", "git", 5),
+        ("NOT_FAST_FORWARD", "git", 5),
+        ("PUSH_REMOTE", "git", 3),
+        ("NOT_PRIVATE", "git", 3),
+        ("GATE_FAILED", "gate", 5),
+        ("GATE_MISSING", "gate", 5),
+        ("GATE_RUNNING", "gate", 5),
+        ("REGEN_DIRTY", "gate", 5),
+        ("REVIEW_MISSING", "review", 5),
+        ("REVIEW_UNDECIDED", "review", 5),
+        ("REVIEW_INVALID", "review", 10),
+        ("REVIEW_STALE", "review", 5),
+        ("NOT_FOUND", "flow", 4),
+        ("BRIEF_LINT", "flow", 10),
+        ("BRIEF_LEAK", "flow", 3),
+        ("BRIEF_UNCOMMITTED", "flow", 5),
+        ("ACCEPTANCE_FAILED", "flow", 5),
+        ("HOLD_ACTIVE", "flow", 5),
+        ("BUDGET_HOLD", "flow", 5),
+        ("RUN_ACTIVE", "flow", 5),
+        ("PROVIDER_UNAVAILABLE", "provider", 7),
+        ("PROVIDER_AUTH", "provider", 7),
+        ("EXECUTOR_FAILED", "provider", 7),
+        ("IO", "io", 1),
+        ("TXN_FAILED", "io", 1),
+        ("TXN_CONFLICT", "io", 5),
+        ("LOCK_TIMEOUT", "io", 5),
+        ("INTERNAL", "internal", 1),
+        ("VERSION_SKEW", "internal", 5),
+    ];
+    assert_eq!(ErrorCode::ALL.len(), table.len(), "every code is in the table");
+    for (name, category, exit) in table {
+        let code = ErrorCode::from_name(name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(serde_json::to_value(code).unwrap(), json!(name));
+        assert_eq!(
+            serde_json::to_value(code.category()).unwrap(),
+            json!(category),
+            "{name}"
+        );
+        assert_eq!(code.exit_code(), *exit, "{name}");
+        assert_eq!(format!("{code:?}"), *name);
+        assert_eq!(
+            code.retryable(),
+            matches!(*name, "PROVIDER_UNAVAILABLE" | "LOCK_TIMEOUT" | "GATE_RUNNING")
+        );
+    }
+    let e = CasterError::new(ErrorCode::GateFailed, "verify failed").with_run("caster gate run --explain");
+    assert_eq!(e.to_string(), "GATE_FAILED: verify failed");
+    assert_eq!(e.category, Category::Gate);
+    assert_eq!(e.exit_code(), 5);
+    assert_eq!(
+        e.remediation.unwrap().command.as_deref(),
+        Some("caster gate run --explain")
+    );
+    let r = CasterError::new(ErrorCode::ProviderUnavailable, "request failed: timeout")
+        .with_recovery(Recovery::RetryAfter { seconds: 30 });
+    assert!(r.retryable);
+    assert_eq!(
+        serde_json::to_value(&r.recovery).unwrap(),
+        json!({"kind":"retry_after","seconds":30})
+    );
+}
+
+#[test]
+fn roles_and_leak_terms() {
+    for r in ledger::Role::ALL {
+        assert_eq!(serde_json::to_value(r).unwrap(), json!(r.as_str()));
+        assert_eq!(ledger::Role::from_name(r.as_str()), Some(*r));
+    }
+    assert_eq!(ledger::Role::BriefWriter.agent_name(), Some("brief-writer"));
+    for t in LEAK_TERMS {
+        assert_eq!(t.to_lowercase(), *t, "leak terms are lowercase");
+    }
+    assert!(LEAK_TERMS.contains(&"orchestrat"));
+}
+
+#[test]
+fn secrets_expose_only_on_request() {
+    let s = secret::Secret::new("value");
+    assert_eq!(s.expose(), "value");
+    assert!(!s.is_empty());
+    assert!(secret::Secret::default().is_empty());
+}

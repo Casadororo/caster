@@ -1,0 +1,459 @@
+//! Briefs, plans, lanes, gates, acceptance, review packets, merges, pushes and workflow scripts
+//! (architecture §6.6, §8.2, §8.3).
+
+use crate::report::LaneReport;
+use crate::review::Finding;
+use chrono::{DateTime, Utc};
+use clap::ValueEnum;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// A brief's mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum BriefMode {
+    #[default]
+    Full,
+    Spike,
+}
+
+/// One `## Section` of a brief.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefSectionText {
+    pub name: String,
+    pub body: String,
+    /// 1-based line of the heading.
+    pub line: u32,
+}
+
+/// The kind of a line in a brief's acceptance block.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AcceptanceKind {
+    /// An executable line (untrusted input: BR009 and the merger's policy apply).
+    #[default]
+    Run,
+    /// A test that goes through the real entry point.
+    Entry,
+    /// A numeric claim the reviewer checks.
+    Bar,
+}
+
+/// One line of a brief's acceptance block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AcceptanceCheck {
+    pub kind: AcceptanceKind,
+    pub text: String,
+    pub line: u32,
+}
+
+/// A parsed brief (architecture §6.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Brief {
+    pub id: String,
+    pub title: String,
+    pub mode: BriefMode,
+    /// `claude` or an executor name.
+    pub executor: String,
+    pub effort: String,
+    pub sections: Vec<BriefSectionText>,
+    pub acceptance: Vec<AcceptanceCheck>,
+    /// Paths the slice expects to change (`touches:` in Coordination).
+    pub touches: Vec<String>,
+    /// Prose words; fenced blocks are excluded.
+    pub words: u32,
+}
+
+/// One lint finding (`BR001` ... `BR009`, or a leak term).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LintFinding {
+    pub rule: String,
+    pub message: String,
+    pub line: Option<u32>,
+}
+
+impl LintFinding {
+    pub fn new(rule: impl Into<String>, message: impl Into<String>, line: Option<u32>) -> Self {
+        Self {
+            rule: rule.into(),
+            message: message.into(),
+            line,
+        }
+    }
+}
+
+/// The lint result of one brief.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefLintRow {
+    pub id: String,
+    pub path: String,
+    pub words: u32,
+    pub findings: Vec<LintFinding>,
+}
+
+/// `brief lint` (`caster.brief.lint/1`). Exit 10 when any brief has findings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefLint {
+    pub briefs: Vec<BriefLintRow>,
+    pub ok: bool,
+}
+
+/// `brief new` (`caster.brief.new/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefNewOutput {
+    pub id: String,
+    pub path: String,
+    pub mode: BriefMode,
+    pub executor: String,
+}
+
+/// `brief show` (`caster.brief.show/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefShow {
+    pub id: String,
+    pub path: String,
+    /// The integration-branch commit the brief was read from; none when it is not committed there.
+    pub commit: Option<String>,
+    pub brief: Brief,
+    /// The requested section only (`--section`), or the whole text.
+    pub text: String,
+}
+
+/// `brief commit` (`caster.brief.commit/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefCommitOutput {
+    pub ids: Vec<String>,
+    pub sha: String,
+    pub subject: String,
+}
+
+/// One planned slice (`[[slice]]` in `plan.toml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PlannedSlice {
+    pub id: String,
+    pub title: String,
+    pub depends: Vec<String>,
+    pub executor: String,
+    pub gate: String,
+    pub touches: Vec<String>,
+}
+
+/// `plan.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Plan {
+    pub slice: Vec<PlannedSlice>,
+}
+
+/// `lane plan` (`caster.lane.plan/1`): the exact Agent launch for a slice.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LanePlan {
+    pub id: String,
+    /// `caster:lane`, or `general-purpose` with `--inline`.
+    pub agent: String,
+    pub prompt: String,
+    pub base: String,
+    pub picks: Vec<String>,
+    pub brief_path: String,
+    pub brief_commit: String,
+    pub inline: bool,
+    /// The surviving worktree a relaunch continues from.
+    pub resume: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+/// The timing of one step (lane setup, gate steps).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepTiming {
+    pub name: String,
+    pub seconds: f64,
+    pub ok: bool,
+}
+
+/// `lane setup` (`caster.lane.setup/1`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneSetupOutput {
+    pub dir: String,
+    pub id: Option<String>,
+    pub steps: Vec<StepTiming>,
+    pub linked: Vec<String>,
+    pub copied: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// `lane commit` (`caster.lane.commit/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneCommitOutput {
+    pub id: String,
+    pub sha: String,
+    pub subject: String,
+    /// The gate record for the new tree, when one exists.
+    pub gate: Option<GateRecord>,
+}
+
+/// `lane clean` (`caster.lane.clean/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneCleanOutput {
+    pub removed: Vec<String>,
+    pub kept: Vec<String>,
+}
+
+/// Which gate command ran.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum GateMode {
+    #[default]
+    Full,
+    Fast,
+}
+
+/// The result of a gate run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum GateResult {
+    Pass,
+    #[default]
+    Fail,
+}
+
+/// One gate result; `gate.log` holds it as `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.
+/// A pass counts only for the same tree and the same verify digest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GateRecord {
+    pub result: GateResult,
+    /// `git write-tree` of the index.
+    pub tree: String,
+    pub mode: GateMode,
+    pub seconds: u64,
+    pub ts: DateTime<Utc>,
+    /// Digest of the verify command string.
+    pub verify_sha8: String,
+    /// The worktree did not match the index; the record cannot be reused.
+    pub dirty: bool,
+}
+
+/// `gate run` and `gate wait` (`caster.gate.run/1`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GateRunOutput {
+    pub record: Option<GateRecord>,
+    /// The detached run's ID while it is still running.
+    pub run: Option<String>,
+    /// The detached run's log file.
+    pub log: Option<String>,
+    pub steps: Vec<StepTiming>,
+    /// Why this mode and command were chosen (`--explain`).
+    pub explain: Vec<String>,
+}
+
+/// `gate last` (`caster.gate.last/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GateLast {
+    pub tree: String,
+    pub record: Option<GateRecord>,
+}
+
+/// `gate install` and `gate check` (`caster.gate.install/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GateInstallOutput {
+    pub hooks: Vec<String>,
+    pub chained: Vec<String>,
+    pub lfs: bool,
+    /// For `gate check`: what differs from what `gate install` would write.
+    pub findings: Vec<String>,
+    pub ok: bool,
+}
+
+/// One acceptance line as run.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AcceptanceRun {
+    pub check: AcceptanceCheck,
+    pub exit: Option<i32>,
+    pub seconds: f64,
+    pub ok: bool,
+    /// Why the line was refused before it ran (BR009 or the merger's policy).
+    pub denied: Option<String>,
+    /// The last lines of output.
+    pub tail: String,
+}
+
+/// `accept` (`caster.accept/1`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AcceptanceResult {
+    pub id: String,
+    pub brief_commit: String,
+    pub dir: String,
+    pub runs: Vec<AcceptanceRun>,
+    pub ok: bool,
+}
+
+/// `review packet` (`caster.review.packet/1`): claims only, never opinions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReviewPacket {
+    pub id: String,
+    pub sha: String,
+    pub base: String,
+    pub brief_path: String,
+    pub brief_commit: String,
+    pub lenses: Vec<String>,
+    pub claims: Vec<String>,
+    pub report: Option<LaneReport>,
+    /// The exact prompt the reviewer must be launched with.
+    pub prompt: String,
+    /// SHA-256 of `prompt`, recorded in `<ops>/reviews/<key>.packet.json`.
+    pub prompt_sha256: String,
+}
+
+/// One slice in `merge plan`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergePlanRow {
+    pub id: String,
+    pub ready: bool,
+    pub blockers: Vec<String>,
+    pub commits: Vec<String>,
+    /// Protected paths the lane commits touch.
+    pub protected: Vec<String>,
+}
+
+/// `merge plan` (`caster.merge.plan/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergePlan {
+    pub rows: Vec<MergePlanRow>,
+}
+
+/// `merge stage` (`caster.merge.stage/1`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergeStage {
+    pub id: String,
+    pub picked: Vec<String>,
+    pub regen_clean: bool,
+    /// The findings decided `fix`.
+    pub fix_list: Vec<Finding>,
+}
+
+/// `merge finish` (`caster.merge.finish/1`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergeResult {
+    pub id: String,
+    pub sha: String,
+    pub subject: String,
+    pub status_line: String,
+    pub gate: Option<GateRecord>,
+    pub acceptance: Option<AcceptanceResult>,
+    /// The rendered review's path, when `review.commit_rendered` is set.
+    pub rendered_review: Option<String>,
+}
+
+/// `merge abort` (`caster.merge.abort/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergeAbort {
+    pub id: String,
+    pub restored: bool,
+}
+
+/// How the origin was found private for a push.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PrivateCheck {
+    /// `verify`, `attest` or `off`.
+    pub mode: String,
+    pub private: bool,
+    /// Where the answer came from: `gh`, `cache`, `owner act` or `off`.
+    pub via: String,
+    pub checked_at: Option<DateTime<Utc>>,
+}
+
+/// `push` (`caster.push/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PushResult {
+    pub remote: String,
+    pub branch: String,
+    pub from: String,
+    pub to: String,
+    pub fast_forward: bool,
+    pub private: PrivateCheck,
+    /// False with `--plan`.
+    pub pushed: bool,
+}
+
+/// The workflow script to render.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum WorkflowKind {
+    #[default]
+    Lanes,
+    ReviewFix,
+}
+
+/// `workflow render` (`caster.workflow.render/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct WorkflowRender {
+    pub kind: WorkflowKind,
+    pub ids: Vec<String>,
+    pub script: String,
+    pub out: Option<String>,
+}

@@ -1,0 +1,445 @@
+# caster rules: the single source of the rule matrix (architecture §15).
+#
+# One [[rule]] per rule ID. `strength`: hard (a mechanism outside the agent's reach), soft (a Claude Code
+# hook) or discipline (prose only). `applies_to`: role names, or "all". `audience`: "all" rules go into the
+# AGENTS.md block that executors see, so their text must pass the leak lint; "claude" rules go into the
+# CLAUDE.md block. `enforced_by`: hook:<handler>, cli:<op>, git:<hook>, sandbox:<layer>, xtask:<check> or
+# discipline. `tests`: test-name globs (a trailing * matches any suffix).
+#
+# The bootstrap writes every field except `text` and `why`, which slice F9 fills; no other field changes
+# without a reviewed change (`rules_toml_skeleton_is_complete` in caster-contracts checks them).
+
+[[rule]]
+id = "R-SEND-01"
+tags = ["send", "tools"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["all"]
+audience = "claude"
+enforced_by = ["xtask:capabilities", "xtask:hooks-json"]
+tests = ["arch_no_outbound", "cockpit_paste_has_no_cr", "hooks_json_has_no_async"]
+
+[[rule]]
+id = "R-CRED-01"
+tags = ["credentials", "secrets"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["all"]
+audience = "claude"
+enforced_by = ["xtask:capabilities", "xtask:guard-scan"]
+tests = [
+  "claude_quota_canary_absent",
+  "claude_quota_host_pinned",
+  "http_client_refuses_redirect",
+  "kimi_quota_canary_absent",
+  "kimi_quota_host_pinned",
+  "report_has_no_canary",
+]
+
+[[rule]]
+id = "R-SECRET-01"
+tags = ["secrets"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["all"]
+audience = "all"
+enforced_by = [
+  "cli:ask.answer",
+  "cli:decision.add",
+  "cli:queue.note",
+  "cli:brief.new",
+  "cli:lane.report",
+  "cli:review.record",
+  "hook:user-prompt",
+]
+tests = ["secret_lint_*"]
+
+[[rule]]
+id = "R-EXEC-01"
+tags = ["exec", "sandbox"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["executor"]
+audience = "claude"
+enforced_by = [
+  "sandbox:clone",
+  "sandbox:home",
+  "sandbox:env",
+  "sandbox:guard",
+  "cli:brief.lint",
+  "cli:executor.install",
+  "xtask:guard-scan",
+]
+tests = [
+  "exec_env_scrub",
+  "exec_sparse_tree_hides_primary",
+  "exec_guard_spec_passes_leak_lint",
+  "guard_policy_cases",
+  "guard_reasons_are_neutral",
+  "leak_lint_cases",
+]
+
+[[rule]]
+id = "R-LOC-01"
+tags = ["locality", "adopt"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["all"]
+audience = "claude"
+enforced_by = ["xtask:capabilities", "cli:init", "cli:doctor"]
+tests = ["init_writes_no_executables", "settings_json_merge_roundtrip"]
+
+[[rule]]
+id = "R-CFG-01"
+tags = ["config", "trust"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["all"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use", "cli:accept", "cli:merge.stage", "cli:merge.finish"]
+tests = ["discover_trusted_ignores_worktree_copy", "hook_uses_trusted_config", "invalid_config_runs_universal_rules"]
+
+[[rule]]
+id = "R-GIT-01"
+tags = ["git", "push"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = [
+  "orchestrator",
+  "lane",
+  "reviewer",
+  "fixer",
+  "brief_writer",
+  "merger",
+  "scribe",
+  "digest",
+  "subagent",
+  "interactive",
+  "executor",
+]
+audience = "all"
+enforced_by = ["hook:pre-tool-use", "cli:push", "git:pre-push", "sandbox:guard"]
+tests = ["policy_table_r_git_01", "git_push_uses_explicit_refspec", "push_refuses_*"]
+
+[[rule]]
+id = "R-GIT-02"
+tags = ["git", "hooks"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["all"]
+audience = "all"
+enforced_by = ["hook:pre-tool-use", "sandbox:guard", "cli:merge.finish"]
+tests = ["policy_table_r_git_02", "git_option_abbrev_and_bundles"]
+
+[[rule]]
+id = "R-GIT-03"
+tags = ["git", "history"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["all"]
+audience = "all"
+enforced_by = ["hook:pre-tool-use", "sandbox:guard"]
+tests = ["policy_table_r_git_03"]
+
+[[rule]]
+id = "R-GIT-04"
+tags = ["git", "subagents"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["lane", "reviewer", "fixer", "brief_writer", "merger", "scribe", "digest", "subagent"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["policy_table_r_git_04"]
+
+[[rule]]
+id = "R-GATE-01"
+tags = ["gate"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["all"]
+audience = "all"
+enforced_by = ["git:pre-commit", "hook:post-commit", "cli:merge.finish"]
+tests = [
+  "gate_*",
+  "post_commit_flags_missing_gate",
+  "merge_finish_reads_verify_from_integration",
+  "init_chains_existing_hooks",
+  "init_delegates_lfs",
+]
+
+[[rule]]
+id = "R-ACC-01"
+tags = ["acceptance", "briefs"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["orchestrator", "merger"]
+audience = "claude"
+enforced_by = ["cli:brief.lint", "cli:accept", "cli:merge.finish"]
+tests = ["brief_lint_br009", "accept_run_line_policy_checked", "accept_reads_brief_from_integration"]
+
+[[rule]]
+id = "R-OWN-01"
+tags = ["owner"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = [
+  "orchestrator",
+  "lane",
+  "reviewer",
+  "fixer",
+  "brief_writer",
+  "merger",
+  "scribe",
+  "digest",
+  "subagent",
+  "executor",
+]
+audience = "claude"
+enforced_by = [
+  "hook:pre-tool-use",
+  "cli:hold",
+  "cli:go",
+  "cli:signoff",
+  "cli:ask.answer",
+  "cli:allow-protected",
+  "cli:attest-private",
+  "cli:up",
+]
+tests = ["policy_table_r_own_01", "owner_ops_refuse_agent_env", "mcp_has_no_owner_ops"]
+
+[[rule]]
+id = "R-OWN-02"
+tags = ["owner", "provenance"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = [
+  "orchestrator",
+  "lane",
+  "reviewer",
+  "fixer",
+  "brief_writer",
+  "merger",
+  "scribe",
+  "digest",
+  "subagent",
+  "interactive",
+  "executor",
+]
+audience = "claude"
+enforced_by = ["hook:user-prompt", "hook:session-start", "cli:up"]
+tests = [
+  "prompt_owner_act_rejects_nested",
+  "prompt_owner_act_rejects_relay",
+  "orchestrator_registration_needs_token_or_owner_prompt",
+]
+
+[[rule]]
+id = "R-CLAUDE-01"
+tags = ["claude", "sessions"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = [
+  "orchestrator",
+  "lane",
+  "reviewer",
+  "fixer",
+  "brief_writer",
+  "merger",
+  "scribe",
+  "digest",
+  "subagent",
+]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["policy_table_r_claude_01"]
+
+[[rule]]
+id = "R-CTX-01"
+tags = ["context", "orchestrator"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["orchestrator"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use", "hook:session-start", "xtask:budgets"]
+tests = ["card_under_1500_chars", "policy_table_r_ctx_01"]
+
+[[rule]]
+id = "R-LANE-01"
+tags = ["lane", "background"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["lane", "reviewer", "fixer", "brief_writer", "merger", "scribe", "digest", "subagent"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["policy_table_r_lane_01"]
+
+[[rule]]
+id = "R-LANE-02"
+tags = ["lane", "status"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["lane", "fixer", "subagent"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["hook_lane_status_edit_denied"]
+
+[[rule]]
+id = "R-LANE-03"
+tags = ["lane", "report"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["lane"]
+audience = "claude"
+enforced_by = ["hook:subagent-stop"]
+tests = ["subagent_stop_blocks_malformed_report_once"]
+
+[[rule]]
+id = "R-LANE-04"
+tags = ["lane", "protected"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["lane", "fixer", "subagent", "executor"]
+audience = "all"
+enforced_by = ["hook:pre-tool-use", "cli:merge.stage"]
+tests = ["policy_table_r_lane_04", "protected_path_write_denied", "merge_stage_refuses_protected"]
+
+[[rule]]
+id = "R-PATH-01"
+tags = ["paths", "credentials"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["all"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["policy_table_r_path_01"]
+
+[[rule]]
+id = "R-PATH-02"
+tags = ["paths", "lane"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["lane", "fixer"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["policy_table_r_path_02"]
+
+[[rule]]
+id = "R-PATH-03"
+tags = ["paths", "merge"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["merger"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["policy_table_r_path_03"]
+
+[[rule]]
+id = "R-REV-01"
+tags = ["review", "readonly"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["reviewer", "digest"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["policy_table_r_rev_01"]
+
+[[rule]]
+id = "R-REV-02"
+tags = ["review", "blind"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["reviewer", "digest"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["reviewer_reads_of_reviews_denied"]
+
+[[rule]]
+id = "R-REV-03"
+tags = ["review", "packet"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["orchestrator"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use", "cli:review.packet"]
+tests = ["reviewer_prompt_must_match_packet"]
+
+[[rule]]
+id = "R-WF-01"
+tags = ["workflow", "sendmessage"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = [
+  "orchestrator",
+  "lane",
+  "reviewer",
+  "fixer",
+  "brief_writer",
+  "merger",
+  "scribe",
+  "digest",
+  "subagent",
+  "interactive",
+]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use", "cli:recover"]
+tests = ["sendmessage_to_workflow_denied", "sendmessage_unknown_target_denied"]
+
+[[rule]]
+id = "R-WF-02"
+tags = ["workflow"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["orchestrator"]
+audience = "claude"
+enforced_by = ["cli:workflow.render"]
+tests = ["workflow_template_has_no_commit"]
+
+[[rule]]
+id = "R-SCOPE-01"
+tags = ["config"]
+text = ""
+why = ""
+strength = "hard"
+applies_to = ["all"]
+audience = "claude"
+enforced_by = ["cli:config.validate", "cli:doctor"]
+tests = ["config_scope_*"]
+
+[[rule]]
+id = "R-PROJ-*"
+tags = ["project", "policy"]
+text = ""
+why = ""
+strength = "soft"
+applies_to = ["all"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = ["policy_table_r_proj"]

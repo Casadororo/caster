@@ -1,0 +1,120 @@
+#!/bin/sh
+# caster bootstrap pre-commit hook (build plan 1.8).
+#
+# It checks the staged content only, because the shared working tree holds other builders' unfinished files:
+#   1. no secret pattern on an added line of the staged diff (the pattern class is named, never the value);
+#   2. LF line endings in staged *.sh files and hook files;
+#   3. no staged file over 1 MiB;
+#   4. `xtask genericity --staged`.
+# Full builds are the wave exit check's job. Slice I2b replaces this hook with the one `caster gate install`
+# generates.
+#
+# CASTER_XTASK may name a built xtask binary to run instead of `cargo run -q -p xtask --locked`.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+top=$(git rev-parse --show-toplevel) || exit 1
+cd "$top" || exit 1
+
+fail=0
+tab=$(printf '\t')
+max_bytes=1048576
+
+say() {
+    printf 'pre-commit: %s\n' "$1" >&2
+}
+
+# Staged entries: "<blob id> <path>" for every added, copied, modified or type-changed path (no submodules).
+raw=$(git -c core.quotePath=false diff --cached --raw --no-renames --no-abbrev --diff-filter=ACMT) || {
+    say "cannot list the staged changes"
+    exit 1
+}
+list=$(printf '%s\n' "$raw" | while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    meta=${line%%"$tab"*}
+    path=${line#*"$tab"}
+    # meta is ":<old mode> <new mode> <old id> <new id> <status>"
+    # shellcheck disable=SC2086
+    set -- $meta
+    [ "$2" = 160000 ] && continue
+    printf '%s %s\n' "$4" "$path"
+done)
+
+if [ -n "$list" ]; then
+    # 3. Size.
+    big=$(printf '%s\n' "$list" | git cat-file --batch-check='%(objectsize) %(rest)' |
+        awk -v max="$max_bytes" '$1 > max { sub(/^[0-9]+ /, ""); print }')
+    if [ -n "$big" ]; then
+        printf '%s\n' "$big" | while IFS= read -r p; do say "staged file over 1 MiB: $p"; done
+        fail=1
+    fi
+
+    # 2. Line endings of shell scripts and hooks.
+    crlf=$(printf '%s\n' "$list" | while IFS= read -r item; do
+        id=${item%% *}
+        path=${item#* }
+        case "$path" in
+            *.sh | *.sh.j2 | .caster/hooks/*) ;;
+            *) continue ;;
+        esac
+        n=$(git cat-file blob "$id" | tr -dc '\r' | wc -c)
+        [ $((n)) -gt 0 ] && printf '%s\n' "$path"
+    done)
+    if [ -n "$crlf" ]; then
+        printf '%s\n' "$crlf" | while IFS= read -r p; do say "CRLF line endings in $p (shell scripts and hooks need LF)"; done
+        fail=1
+    fi
+
+    # 1. Secret patterns on added lines, as "<file><TAB><line>". File headers are tracked so that an added
+    # line that happens to start with "++ " is not taken for one.
+    added=$(git -c core.quotePath=false diff --cached --no-color --no-ext-diff --no-textconv -U0 --no-renames \
+        --diff-filter=ACMT --src-prefix=a/ --dst-prefix=b/ |
+        awk '/^diff --git / { header = 1; next }
+             header && /^\+\+\+ / { file = substr($0, 7); header = 0; next }
+             /^@@/ { header = 0; next }
+             !header && /^\+/ { print file "\t" substr($0, 2) }')
+    if [ -n "$added" ]; then
+        check() { # <class> <extended regex>
+            files=$(printf '%s\n' "$added" | grep -E -e "$2" | cut -f1 | sort -u)
+            if [ -n "$files" ]; then
+                printf '%s\n' "$files" | while IFS= read -r f; do say "secret pattern ($1) in $f"; done
+                fail=1
+            fi
+        }
+        check "private key" '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----'
+        check "AWS access key" '(AKIA|ASIA)[0-9A-Z]{16}'
+        check "GitHub token" '(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{30,}'
+        check "Anthropic key" 'sk-ant-[A-Za-z0-9_-]{20,}'
+        check "OpenAI key" 'sk-(proj-)?[A-Za-z0-9_-]{32,}'
+        check "Slack token" 'xox[abposr]-[A-Za-z0-9-]{10,}'
+        check "Google API key" 'AIza[0-9A-Za-z_-]{35}'
+        check "Stripe key" '(sk|rk)_live_[0-9A-Za-z]{20,}'
+        check "npm token" 'npm_[A-Za-z0-9]{36}'
+        check "bearer token" '[Bb]earer [A-Za-z0-9._~+/-]{30,}'
+        check "basic auth header" '[Aa]uthorization: *[Bb]asic [A-Za-z0-9+/]{20,}'
+    fi
+fi
+
+# 4. Genericity of the staged blobs.
+if [ -n "${CASTER_XTASK:-}" ]; then
+    "$CASTER_XTASK" genericity --staged || fail=1
+else
+    command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
+    if [ ! -f "$top/xtask/Cargo.toml" ]; then
+        say "no xtask in this repository; set CASTER_XTASK to a built xtask binary"
+        fail=1
+    elif ! command -v cargo >/dev/null 2>&1; then
+        say "cargo not found; set CASTER_XTASK to a built xtask binary"
+        fail=1
+    else
+        cargo run -q -p xtask --locked -- genericity --staged || fail=1
+    fi
+fi
+
+if [ "$fail" -ne 0 ]; then
+    say "commit refused by the bootstrap hook; fix the staged content and commit again"
+    exit 1
+fi
+exit 0

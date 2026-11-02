@@ -1,0 +1,958 @@
+//! The `Input` of every op of architecture §8.2. Each derives `clap::Args` (the CLI), `Deserialize` (MCP and
+//! `run_json`) and `JsonSchema` (the MCP `inputSchema`), so the CLI and MCP share one definition.
+//!
+//! The global flags of architecture §8.1 (`--json`, `--format`, `-C/--project`, `--config`, `--plan`,
+//! `--dry-run`, `--yes`, `--quiet`, `--no-color`, `--timings`, `--contract`) belong to the CLI adapter, so no
+//! input declares an argument with one of those names. Positional arguments that clap requires default to
+//! empty in JSON; the op refuses an empty one with `USAGE`.
+
+use crate::flow::{BriefMode, WorkflowKind};
+use crate::review::DecisionValue;
+use crate::state::{Flag, Stage};
+use clap::{Args, ValueEnum};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// The `init --preset` choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PresetArg {
+    /// Detect the preset from the repository.
+    #[default]
+    Auto,
+    Rust,
+    Node,
+    Python,
+    Go,
+    Dotnet,
+    Generic,
+}
+
+/// What `init` does with an existing hook manager.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum HooksMode {
+    /// Run caster's check first, then the previous hooks.
+    #[default]
+    Chain,
+    /// Refuse with `CONFIG_INVALID` and a remediation.
+    Refuse,
+}
+
+/// How `setup` distributes the plugin.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PluginMode {
+    /// The embedded plugin, materialised as a local marketplace.
+    #[default]
+    Local,
+    /// The GitHub repository, at project scope.
+    Github,
+    None,
+}
+
+/// What `uninstall` removes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum UninstallScope {
+    #[default]
+    Project,
+    Machine,
+}
+
+/// What `slice show` includes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum IncludePart {
+    Evidence,
+    Review,
+    Brief,
+}
+
+/// How `measure cost` groups rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CostBy {
+    #[default]
+    Role,
+    Category,
+}
+
+macro_rules! empty_input {
+    ($(#[$doc:meta] $name:ident),* $(,)?) => {$(
+        #[$doc]
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+        #[serde(default)]
+        #[non_exhaustive]
+        pub struct $name {}
+    )*};
+}
+
+empty_input!(
+    /// `config validate`.
+    ConfigValidateInput,
+    /// `config paths`.
+    ConfigPathsInput,
+    /// `config migrate` (preview with the global `--plan`).
+    ConfigMigrateInput,
+    /// `schema list`.
+    SchemaListInput,
+    /// `version`.
+    VersionInput,
+    /// `recover`.
+    RecoverInput,
+    /// `lane list`.
+    LaneListInput,
+    /// `gate install`.
+    GateInstallInput,
+    /// `gate check`.
+    GateCheckInput,
+    /// `push` (preview with the global `--plan`).
+    PushInput,
+    /// `decision list`.
+    DecisionListInput,
+    /// `owner state`.
+    OwnerStateInput,
+    /// `executor list`.
+    ExecutorListInput,
+);
+
+// ----- adopt -----
+
+/// `init`: adopt caster in this repository, as one transaction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct InitInput {
+    /// The preset for the gate and lane setup; `auto` detects it.
+    #[arg(long, value_enum, default_value_t = PresetArg::Auto)]
+    pub preset: PresetArg,
+    /// The owner language: a locale preset (`en`, `pt-BR`) or `custom`.
+    #[arg(long, value_name = "L")]
+    pub lang: Option<String>,
+    /// The project ID; defaults to the repository directory's slug.
+    #[arg(long, value_name = "ID")]
+    pub id: Option<String>,
+    /// An executor this project allows; adds its `[executors.<name>]` block. Repeatable.
+    #[arg(long = "executor", value_name = "N")]
+    pub executors: Vec<String>,
+    /// What to do with an existing hook manager.
+    #[arg(long, value_enum, default_value_t = HooksMode::Chain)]
+    pub hooks: HooksMode,
+}
+
+/// `setup`: the user config, the ops dir and the plugin, as one transaction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SetupInput {
+    /// How to distribute the plugin.
+    #[arg(long, value_enum, default_value_t = PluginMode::Local)]
+    pub plugin: PluginMode,
+    /// Also apply the economy profile at project scope.
+    #[arg(long)]
+    pub economy: bool,
+}
+
+/// `uninstall`: remove exactly what init or setup added.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct UninstallInput {
+    #[arg(long, value_enum, default_value_t = UninstallScope::Project)]
+    pub scope: UninstallScope,
+}
+
+/// `rollback <TXN>`: restore a journaled transaction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RollbackInput {
+    /// The transaction ID.
+    #[arg(value_name = "TXN", required_unless_present = "list")]
+    pub txn: Option<String>,
+    /// List the journaled transactions instead.
+    #[arg(long)]
+    pub list: bool,
+}
+
+/// `up`: start the orchestrator as a background session (an owner act).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct UpInput {
+    /// A name for the session.
+    #[arg(long, value_name = "N")]
+    pub name: Option<String>,
+}
+
+// ----- doctor, config, schema, report -----
+
+/// `doctor`: run the checks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DoctorInput {
+    /// Run only these check IDs. Repeatable.
+    #[arg(long = "check", value_name = "ID")]
+    pub checks: Vec<String>,
+    /// Show which rules are live in this project, with their strength.
+    #[arg(long)]
+    pub rules: bool,
+    /// Print the fix commands in order.
+    #[arg(long)]
+    pub fix_plan: bool,
+}
+
+/// `config show`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ConfigShowInput {
+    /// Show the effective values: defaults, presets and overrides applied.
+    #[arg(long)]
+    pub effective: bool,
+}
+
+/// `config get <KEY>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ConfigGetInput {
+    /// A dotted key, for example `gate.verify`.
+    #[arg(value_name = "K")]
+    pub key: String,
+}
+
+/// `config explain <KEY>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ConfigExplainInput {
+    /// A dotted key, for example `ids.track`.
+    #[arg(value_name = "K")]
+    pub key: String,
+}
+
+/// `schema show <NAME>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SchemaShowInput {
+    /// A data contract, for example `caster.status.card/1`.
+    #[arg(value_name = "N")]
+    pub name: String,
+}
+
+/// `schema dump <DIR>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SchemaDumpInput {
+    #[arg(value_name = "DIR")]
+    pub dir: PathBuf,
+}
+
+/// `report`: write a redacted bundle.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReportInput {
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
+}
+
+// ----- state -----
+
+/// `status`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StatusInput {
+    /// The StatusCard (`caster.status.card/1`).
+    #[arg(long, conflicts_with = "full")]
+    pub card: bool,
+    /// The full snapshot (`caster.status/1`).
+    #[arg(long)]
+    pub full: bool,
+}
+
+/// `next`: ranked actions with ready payloads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct NextInput {
+    #[arg(long, value_name = "N")]
+    pub limit: Option<u32>,
+}
+
+/// `slice list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SliceListInput {
+    #[arg(long, value_enum, value_name = "S")]
+    pub stage: Option<Stage>,
+    #[arg(long, value_name = "T")]
+    pub track: Option<String>,
+    /// Only slices updated since this date (`yyyy-mm-dd`).
+    #[arg(long, value_name = "D")]
+    pub since: Option<String>,
+    #[arg(long, value_enum, value_name = "F")]
+    pub flag: Option<Flag>,
+    /// The `next_cursor` of the previous page.
+    #[arg(long)]
+    pub cursor: Option<String>,
+    #[arg(long, value_name = "N")]
+    pub limit: Option<u32>,
+}
+
+/// `slice show <ID>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SliceShowInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// What to include besides the row.
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub include: Vec<IncludePart>,
+}
+
+/// `slice explain <ID>`: the evidence chain behind the stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SliceExplainInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+}
+
+/// `slice new <ID>`: add a planned slice to the plan.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SliceNewInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    #[arg(long, value_name = "T")]
+    pub title: Option<String>,
+    #[arg(long, value_name = "ID", num_args = 1..)]
+    pub depends: Vec<String>,
+    #[arg(long, value_name = "N")]
+    pub executor: Option<String>,
+    /// The owner gate that covers it.
+    #[arg(long, value_name = "G")]
+    pub gate: Option<String>,
+}
+
+/// `session list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SessionListInput {
+    /// Include finished sessions.
+    #[arg(long)]
+    pub all: bool,
+}
+
+/// `budget`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BudgetInput {
+    /// Regress quota deltas against `cost_eq` and report `n` and `r2`.
+    #[arg(long)]
+    pub calibrate: bool,
+}
+
+/// `quota`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct QuotaInput {
+    /// One provider: `claude` or an executor name.
+    #[arg(long, value_name = "P")]
+    pub provider: Option<String>,
+    /// Include history over this span, for example `24h` or `7d`.
+    #[arg(long, value_name = "H")]
+    pub history: Option<String>,
+}
+
+// ----- brief -----
+
+/// `brief new <ID>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefNewInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    #[arg(long, value_enum, default_value_t = BriefMode::Full)]
+    pub mode: BriefMode,
+    /// Write the executor variant for this executor.
+    #[arg(long, value_name = "N")]
+    pub executor: Option<String>,
+}
+
+/// `brief lint [<ID>|--all]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefLintInput {
+    #[arg(value_name = "ID", required_unless_present = "all", conflicts_with = "all")]
+    pub id: Option<String>,
+    #[arg(long)]
+    pub all: bool,
+    /// Lint as an executor brief (limits and leak terms of this executor).
+    #[arg(long, value_name = "N")]
+    pub executor: Option<String>,
+}
+
+/// `brief show <ID>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefShowInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// One section only.
+    #[arg(long, value_name = "S")]
+    pub section: Option<String>,
+    /// Recover the brief from a transcript instead of the integration branch.
+    #[arg(long, value_name = "F")]
+    pub from_transcript: Option<PathBuf>,
+}
+
+/// `brief commit <ID>...`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BriefCommitInput {
+    #[arg(value_name = "ID", required = true)]
+    pub ids: Vec<String>,
+    #[arg(short = 'm', long = "message", value_name = "SUMMARY")]
+    pub summary: String,
+}
+
+// ----- lane -----
+
+/// `lane plan <ID>`: the exact Agent launch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LanePlanInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    #[arg(long, value_name = "SHA")]
+    pub base: Option<String>,
+    /// Commits to cherry-pick first. Repeatable.
+    #[arg(long = "pick", value_name = "SHA")]
+    pub picks: Vec<String>,
+    /// A prompt for `general-purpose` that carries the whole lane contract.
+    #[arg(long)]
+    pub inline: bool,
+    /// Continue from a surviving worktree.
+    #[arg(long, value_name = "DIR")]
+    pub resume: Option<PathBuf>,
+}
+
+/// `lane setup [DIR]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneSetupInput {
+    /// The worktree; defaults to the current one.
+    #[arg(value_name = "DIR")]
+    pub dir: Option<PathBuf>,
+    /// Record this lane's slice ID.
+    #[arg(long, value_name = "ID")]
+    pub id: Option<String>,
+}
+
+/// `lane commit <ID>`: commit through the main root's gate.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneCommitInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    #[arg(short = 'm', long = "message", value_name = "SUMMARY")]
+    pub summary: String,
+}
+
+/// `lane report <ID>`: record a lane report.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneReportInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// Read the report from stdin.
+    #[arg(long, conflicts_with = "file")]
+    pub stdin: bool,
+    #[arg(long, value_name = "F")]
+    pub file: Option<PathBuf>,
+}
+
+/// `lane show <ID>`: the recorded report.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneShowInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+}
+
+/// `lane clean`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneCleanInput {
+    /// Remove the worktrees of merged lanes.
+    #[arg(long)]
+    pub merged: bool,
+}
+
+// ----- gate -----
+
+/// `gate run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GateRunInput {
+    #[arg(long, conflicts_with = "full")]
+    pub fast: bool,
+    #[arg(long)]
+    pub full: bool,
+    /// Called from the git hook.
+    #[arg(long)]
+    pub hook: bool,
+    /// Run detached and return `GATE_RUNNING`; then `gate wait`.
+    #[arg(long)]
+    pub detach: bool,
+    /// Say which mode and command would run, and why.
+    #[arg(long)]
+    pub explain: bool,
+}
+
+/// `gate wait`: block for a detached gate, up to 540 s per call.
+#[derive(Debug, Clone, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GateWaitInput {
+    #[arg(long, value_name = "SECS", default_value_t = 540, value_parser = clap::value_parser!(u64).range(1..=540))]
+    #[schemars(range(min = 1, max = 540))]
+    pub timeout: u64,
+}
+
+impl Default for GateWaitInput {
+    fn default() -> Self {
+        Self { timeout: 540 }
+    }
+}
+
+/// `gate last`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GateLastInput {
+    /// A tree ID; defaults to the index's tree.
+    #[arg(long, value_name = "T")]
+    pub tree: Option<String>,
+}
+
+/// `accept <ID>`: run the committed brief's acceptance lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AcceptInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// Run in this directory instead of the current worktree.
+    #[arg(long, value_name = "DIR")]
+    pub on: Option<PathBuf>,
+}
+
+// ----- review -----
+
+/// `review packet <ID>`: claims only; records the packet hash.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReviewPacketInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    #[arg(long, value_name = "SHA")]
+    pub sha: Option<String>,
+}
+
+/// `review record <ID>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReviewRecordInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    #[arg(long, conflicts_with = "file")]
+    pub stdin: bool,
+    #[arg(long, value_name = "F")]
+    pub file: Option<PathBuf>,
+}
+
+/// `review decide <ID> <N> fix|no-change|later`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReviewDecideInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// The finding number.
+    #[arg(value_name = "N")]
+    pub n: u32,
+    #[arg(value_enum, value_name = "DECISION")]
+    pub decision: DecisionValue,
+    #[arg(long, value_name = "T")]
+    pub reason: Option<String>,
+}
+
+/// `review check [<ID>|--all]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReviewCheckInput {
+    #[arg(value_name = "ID", required_unless_present = "all", conflicts_with = "all")]
+    pub id: Option<String>,
+    #[arg(long)]
+    pub all: bool,
+}
+
+/// `review show <ID>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReviewShowInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// A short digest instead of the whole review.
+    #[arg(long)]
+    pub digest: bool,
+}
+
+// ----- merge, push -----
+
+/// `merge plan <ID>...`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergePlanInput {
+    #[arg(value_name = "ID", required = true)]
+    pub ids: Vec<String>,
+}
+
+/// `merge stage <ID>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergeStageInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+}
+
+/// `merge finish <ID>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergeFinishInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    #[arg(long, value_name = "T")]
+    pub summary: Option<String>,
+}
+
+/// `merge abort <ID>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergeAbortInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+}
+
+// ----- owner -----
+
+/// `ask add`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskAddInput {
+    #[arg(long)]
+    pub title: String,
+    #[arg(long)]
+    pub question: String,
+    #[arg(long)]
+    pub context: Option<String>,
+    /// An option as `K=TEXT`. Repeatable.
+    #[arg(long = "option", value_name = "K=TEXT")]
+    pub options: Vec<String>,
+    /// The option key used until the owner answers.
+    #[arg(long, value_name = "K")]
+    pub default: Option<String>,
+    #[arg(long, value_name = "ID", num_args = 1..)]
+    pub blocks: Vec<String>,
+    #[arg(long, value_name = "G")]
+    pub group: Option<String>,
+}
+
+/// `ask list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskListInput {
+    /// Only open questions.
+    #[arg(long)]
+    pub open: bool,
+    #[arg(long)]
+    pub cursor: Option<String>,
+    #[arg(long, value_name = "N")]
+    pub limit: Option<u32>,
+}
+
+/// `ask answer <N> <TEXT>` (an owner act).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskAnswerInput {
+    #[arg(value_name = "N")]
+    pub n: u32,
+    #[arg(value_name = "TEXT")]
+    pub text: String,
+}
+
+/// `ask board`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskBoardInput {
+    /// Write the board as HTML to this file.
+    #[arg(long, value_name = "OUT")]
+    pub html: Option<PathBuf>,
+}
+
+/// `decision add`: from an answered question (ops), or free text (an owner act).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DecisionAddInput {
+    #[arg(long, value_name = "N", conflicts_with = "text")]
+    pub from_question: Option<u32>,
+    #[arg(value_name = "TEXT", required_unless_present = "from_question")]
+    pub text: Option<String>,
+}
+
+/// `hold` (an owner act).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct HoldInput {
+    #[arg(long, value_name = "R")]
+    pub reason: Option<String>,
+}
+
+/// `go` (an owner act).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GoInput {
+    #[arg(long, value_name = "R")]
+    pub reason: Option<String>,
+}
+
+/// `signoff <GATE>` (an owner act).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SignoffInput {
+    #[arg(value_name = "GATE")]
+    pub gate: String,
+    #[arg(long, value_name = "R")]
+    pub reason: Option<String>,
+}
+
+/// `allow-protected <ID>` (an owner act): lift the protected-path refusal for this slice and these paths.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AllowProtectedInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// A protected path glob. Repeatable.
+    #[arg(long = "path", value_name = "GLOB")]
+    pub paths: Vec<String>,
+}
+
+/// `attest-private` (an owner act): the origin at this remote URL is private.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AttestPrivateInput {
+    /// The remote name; defaults to `git.remote`.
+    #[arg(long, value_name = "R")]
+    pub remote: Option<String>,
+}
+
+/// `queue note <TEXT>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct QueueNoteInput {
+    #[arg(value_name = "TEXT")]
+    pub text: String,
+}
+
+/// `queue show`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct QueueShowInput {
+    /// `yyyy-mm-dd`; defaults to today.
+    #[arg(long, value_name = "D")]
+    pub date: Option<String>,
+}
+
+// ----- executors -----
+
+/// `executor runs [N]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorRunsInput {
+    /// One executor.
+    #[arg(value_name = "N")]
+    pub name: Option<String>,
+    #[arg(long)]
+    pub cursor: Option<String>,
+    #[arg(long, value_name = "N")]
+    pub limit: Option<u32>,
+}
+
+/// `executor clone <N>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorCloneInput {
+    #[arg(value_name = "N")]
+    pub name: String,
+    /// Create the branch `<N>/<ID>` at origin's integration head.
+    #[arg(long, value_name = "ID")]
+    pub id: Option<String>,
+}
+
+/// `executor install <N>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorInstallInput {
+    #[arg(value_name = "N")]
+    pub name: String,
+}
+
+/// `executor smoke <N>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorSmokeInput {
+    #[arg(value_name = "N")]
+    pub name: String,
+}
+
+/// `executor fetch <N> <ID>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorFetchInput {
+    #[arg(value_name = "N")]
+    pub name: String,
+    #[arg(value_name = "ID")]
+    pub id: String,
+}
+
+/// `run <ID>`: a foreground executor run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RunInput {
+    #[arg(value_name = "ID")]
+    pub id: String,
+    #[arg(long, value_name = "N")]
+    pub executor: Option<String>,
+    /// Minutes.
+    #[arg(long, value_name = "MIN")]
+    pub timeout: Option<u32>,
+}
+
+// ----- measure, workflow -----
+
+/// `measure cost <TARGET>...`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MeasureCostInput {
+    /// Transcripts, agent IDs or slice IDs.
+    #[arg(value_name = "TARGET", required = true)]
+    pub targets: Vec<String>,
+    #[arg(long, value_enum, default_value_t = CostBy::Role)]
+    pub by: CostBy,
+    /// Compare the targets side by side.
+    #[arg(long)]
+    pub compare: bool,
+}
+
+/// `measure timeline <TARGET>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MeasureTimelineInput {
+    #[arg(value_name = "TARGET")]
+    pub target: String,
+    #[arg(long, value_name = "N")]
+    pub top: Option<u32>,
+}
+
+/// `measure context <RUN>...`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MeasureContextInput {
+    #[arg(value_name = "RUN", required = true)]
+    pub runs: Vec<String>,
+}
+
+/// `measure forks <TRANSCRIPT>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MeasureForksInput {
+    #[arg(value_name = "TRANSCRIPT")]
+    pub transcript: PathBuf,
+}
+
+/// `workflow render lanes|review-fix`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct WorkflowRenderInput {
+    #[arg(value_enum, value_name = "KIND")]
+    pub kind: WorkflowKind,
+    #[arg(long, value_name = "ID", num_args = 1..)]
+    pub ids: Vec<String>,
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
+}

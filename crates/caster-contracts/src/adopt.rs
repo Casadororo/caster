@@ -1,0 +1,238 @@
+//! Transactions, doctor reports, plugin facts and the outputs of `init`, `setup`, `uninstall`, `rollback`,
+//! `up` and `doctor` (architecture §7.4, §8.2, §8.3, §16).
+
+use crate::rules::Strength;
+use crate::session::LaunchedSession;
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What a transaction step does to its path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TxnAction {
+    #[default]
+    Create,
+    Replace,
+    /// An additive merge between `>>> caster` markers.
+    Merge,
+    /// A key-by-key JSON settings merge, journaled as `JsonEdit`s.
+    JsonMerge,
+    /// A git config change (`core.hooksPath`, `core.longpaths`).
+    GitConfig,
+    Delete,
+}
+
+/// One planned step, with its unified diff.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct TxnStep {
+    pub path: String,
+    pub action: TxnAction,
+    pub diff: String,
+}
+
+/// A transaction's plan: what would change, as unified diffs. Printed before anything is written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct TxnPlan {
+    pub id: String,
+    pub label: String,
+    pub steps: Vec<TxnStep>,
+}
+
+/// One JSON settings addition: a JSON pointer and the exact value added (architecture §16).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct JsonEdit {
+    pub file: String,
+    pub pointer: String,
+    pub value: Value,
+}
+
+/// An applied or rolled-back transaction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct TxnResult {
+    pub id: String,
+    pub applied: Vec<String>,
+    pub rolled_back: bool,
+    pub json_edits: Vec<JsonEdit>,
+    /// The journal directory.
+    pub journal: String,
+}
+
+/// The state of a journaled transaction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TxnState {
+    #[default]
+    Planned,
+    Applied,
+    RolledBack,
+    Failed,
+}
+
+/// A journaled transaction, for `rollback --list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct TxnSummary {
+    pub id: String,
+    pub label: String,
+    pub created: Option<DateTime<Utc>>,
+    pub state: TxnState,
+    pub paths: u32,
+}
+
+/// The result of one doctor check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CheckStatus {
+    Pass,
+    Skip,
+    Warn,
+    #[default]
+    Fail,
+}
+
+/// One doctor check: an ID, a status, evidence and a fix command.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CheckResult {
+    /// For example `GIT004`.
+    pub id: String,
+    /// For example `GIT`.
+    pub family: String,
+    pub status: CheckStatus,
+    pub message: String,
+    pub evidence: Vec<String>,
+    pub fix: Option<String>,
+}
+
+impl CheckResult {
+    pub fn new(id: &str, family: &str, status: CheckStatus, message: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            family: family.into(),
+            status,
+            message: message.into(),
+            evidence: Vec::new(),
+            fix: None,
+        }
+    }
+}
+
+/// A rule as live in this project (`doctor --rules`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RuleStatus {
+    pub id: String,
+    pub strength: Strength,
+    pub live: bool,
+    pub enforced_by: Vec<String>,
+}
+
+/// `doctor` (`caster.doctor/1`). Exit 10 when any check fails.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DoctorReport {
+    pub checks: Vec<CheckResult>,
+    pub rules: Vec<RuleStatus>,
+    /// The fix commands in order (`--fix-plan`).
+    pub fix_plan: Vec<String>,
+    pub ok: bool,
+}
+
+/// A plugin installation scope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Scope {
+    User,
+    #[default]
+    Project,
+    Local,
+}
+
+/// One installed plugin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PluginInfo {
+    pub name: String,
+    pub marketplace: String,
+    pub version: String,
+    pub scope: Scope,
+    pub enabled: bool,
+    pub path: Option<String>,
+}
+
+/// `init` (`caster.init/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct InitOutput {
+    pub preset: String,
+    pub plan: TxnPlan,
+    /// None until the plan is applied (`--yes`, or a `y` on a TTY).
+    pub result: Option<TxnResult>,
+    /// Hook managers found and chained, by name.
+    pub chained: Vec<String>,
+    pub lfs: bool,
+}
+
+/// `setup` (`caster.setup/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SetupOutput {
+    pub plan: TxnPlan,
+    pub result: Option<TxnResult>,
+    /// `local`, `github` or `none`.
+    pub plugin_mode: String,
+    pub plugin: Option<PluginInfo>,
+    pub ops_dir: String,
+    pub user_config: String,
+}
+
+/// `uninstall` (`caster.uninstall/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct UninstallOutput {
+    pub scope: String,
+    pub plan: TxnPlan,
+    pub result: Option<TxnResult>,
+}
+
+/// `rollback` (`caster.rollback/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RollbackOutput {
+    pub result: Option<TxnResult>,
+    /// The journaled transactions (`--list`).
+    pub transactions: Vec<TxnSummary>,
+}
+
+/// `up` (`caster.up/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct UpOutput {
+    pub session: LaunchedSession,
+    /// When the one-time up token expires.
+    pub token_expires: Option<DateTime<Utc>>,
+}

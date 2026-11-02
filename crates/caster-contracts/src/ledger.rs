@@ -1,0 +1,583 @@
+//! The append-only ledger, `<ops>/ledger.jsonl` (architecture §6.5): one `LedgerLine` per line.
+
+use crate::economy::TokenUsage;
+use crate::flow::GateRecord;
+use crate::report::LaneReport;
+use crate::review::Decision;
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
+
+/// The current ledger line version (`v`). Readers accept every known version.
+pub const LEDGER_VERSION: u32 = 1;
+
+/// A role in a caster project (architecture §3.1, §10.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Role {
+    Owner,
+    Orchestrator,
+    Lane,
+    Reviewer,
+    Fixer,
+    BriefWriter,
+    Merger,
+    Scribe,
+    Digest,
+    Executor,
+    /// Any other subagent: the lane restrictions except worktree confinement.
+    Subagent,
+    /// A session that is none of the above.
+    #[default]
+    Interactive,
+}
+
+impl Role {
+    pub const ALL: &'static [Role] = &[
+        Self::Owner,
+        Self::Orchestrator,
+        Self::Lane,
+        Self::Reviewer,
+        Self::Fixer,
+        Self::BriefWriter,
+        Self::Merger,
+        Self::Scribe,
+        Self::Digest,
+        Self::Executor,
+        Self::Subagent,
+        Self::Interactive,
+    ];
+
+    /// The serialised name, for example `brief_writer`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Orchestrator => "orchestrator",
+            Self::Lane => "lane",
+            Self::Reviewer => "reviewer",
+            Self::Fixer => "fixer",
+            Self::BriefWriter => "brief_writer",
+            Self::Merger => "merger",
+            Self::Scribe => "scribe",
+            Self::Digest => "digest",
+            Self::Executor => "executor",
+            Self::Subagent => "subagent",
+            Self::Interactive => "interactive",
+        }
+    }
+
+    /// Looks a role up by its serialised name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|r| r.as_str() == name)
+    }
+
+    /// The plugin agent's name for the roles that are plugin agents (`brief-writer` for `BriefWriter`).
+    pub fn agent_name(self) -> Option<&'static str> {
+        match self {
+            Self::Lane => Some("lane"),
+            Self::Reviewer => Some("reviewer"),
+            Self::Fixer => Some("fixer"),
+            Self::BriefWriter => Some("brief-writer"),
+            Self::Merger => Some("merger"),
+            Self::Scribe => Some("scribe"),
+            Self::Digest => Some("digest"),
+            _ => None,
+        }
+    }
+}
+
+/// Who wrote a ledger line: `{hook, session_id, agent_id?}`, `{cli: op, role}`, `{cockpit: true}` or
+/// `{import: true}`. Unset fields are omitted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Source {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cockpit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub import: Option<bool>,
+}
+
+impl Source {
+    /// A hook handler's line.
+    pub fn hook(event: &str, session_id: &str, agent_id: Option<&str>) -> Self {
+        Self {
+            hook: Some(event.into()),
+            session_id: Some(session_id.into()),
+            agent_id: agent_id.map(Into::into),
+            ..Self::default()
+        }
+    }
+
+    /// A CLI op's line.
+    pub fn cli(op: &str, role: Role) -> Self {
+        Self {
+            cli: Some(op.into()),
+            role: Some(role),
+            ..Self::default()
+        }
+    }
+
+    /// The cockpit's line.
+    pub fn cockpit() -> Self {
+        Self {
+            cockpit: Some(true),
+            ..Self::default()
+        }
+    }
+
+    /// An imported line.
+    pub fn import() -> Self {
+        Self {
+            import: Some(true),
+            ..Self::default()
+        }
+    }
+}
+
+/// One ledger line: `{v, ts, src, kind, ...}`, where `kind` and the remaining keys are the event.
+///
+/// Deserialising is lenient: a line without `kind`, or with a kind this version does not know, reads as
+/// `Event::Other`, so readers accept lines written by newer versions.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[non_exhaustive]
+pub struct LedgerLine {
+    pub v: u32,
+    pub ts: DateTime<Utc>,
+    pub src: Source,
+    #[serde(flatten)]
+    pub event: Event,
+}
+
+impl Default for LedgerLine {
+    fn default() -> Self {
+        Self {
+            v: LEDGER_VERSION,
+            ts: DateTime::<Utc>::default(),
+            src: Source::default(),
+            event: Event::Other,
+        }
+    }
+}
+
+impl LedgerLine {
+    /// A current-version line.
+    pub fn new(ts: DateTime<Utc>, src: Source, event: Event) -> Self {
+        Self {
+            v: LEDGER_VERSION,
+            ts,
+            src,
+            event,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LedgerLine {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut map = Map::<String, Value>::deserialize(d)?;
+        let mut take = |k: &str| map.remove(k).filter(|v| !v.is_null());
+        let v = match take("v") {
+            Some(x) => u32::deserialize(x).map_err(D::Error::custom)?,
+            None => LEDGER_VERSION,
+        };
+        let ts = match take("ts") {
+            Some(x) => DateTime::<Utc>::deserialize(x).map_err(D::Error::custom)?,
+            None => DateTime::<Utc>::default(),
+        };
+        let src = match take("src") {
+            Some(x) => Source::deserialize(x).map_err(D::Error::custom)?,
+            None => Source::default(),
+        };
+        let event = if map.contains_key("kind") {
+            Event::deserialize(Value::Object(map)).map_err(D::Error::custom)?
+        } else {
+            Event::Other
+        };
+        Ok(Self { v, ts, src, event })
+    }
+}
+
+/// A ledger event, tagged by `kind` (architecture §6.5).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind")]
+#[non_exhaustive]
+pub enum Event {
+    #[serde(rename = "session.role")]
+    SessionRole(SessionRole),
+    #[serde(rename = "lane.started")]
+    LaneStarted(LaneStarted),
+    #[serde(rename = "lane.reported")]
+    LaneReported(LaneReported),
+    #[serde(rename = "lane.stalled")]
+    LaneStalled(LaneStalled),
+    #[serde(rename = "commit")]
+    Commit(CommitEvent),
+    #[serde(rename = "gate.passed")]
+    GatePassed(GateEvent),
+    #[serde(rename = "gate.failed")]
+    GateFailed(GateEvent),
+    #[serde(rename = "review.recorded")]
+    ReviewRecorded(ReviewRecorded),
+    #[serde(rename = "finding.decided")]
+    FindingDecided(FindingDecided),
+    #[serde(rename = "acceptance.run")]
+    AcceptanceRun(AcceptanceRunEvent),
+    #[serde(rename = "merged")]
+    Merged(MergedEvent),
+    #[serde(rename = "pushed")]
+    Pushed(PushedEvent),
+    #[serde(rename = "ask.added")]
+    AskAdded(AskAdded),
+    #[serde(rename = "owner.act")]
+    OwnerAct(OwnerAct),
+    #[serde(rename = "cut")]
+    Cut(CutEvent),
+    #[serde(rename = "recovered")]
+    Recovered(RecoveredEvent),
+    #[serde(rename = "executor.run")]
+    ExecutorRun(ExecutorRunEvent),
+    #[serde(rename = "cost")]
+    Cost(CostEvent),
+    #[serde(rename = "txn")]
+    Txn(TxnEvent),
+    /// A line without a kind, or of a kind this version does not know.
+    #[default]
+    #[serde(rename = "other", other)]
+    Other,
+}
+
+impl Event {
+    /// The `kind` string of the event.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::SessionRole(_) => "session.role",
+            Self::LaneStarted(_) => "lane.started",
+            Self::LaneReported(_) => "lane.reported",
+            Self::LaneStalled(_) => "lane.stalled",
+            Self::Commit(_) => "commit",
+            Self::GatePassed(_) => "gate.passed",
+            Self::GateFailed(_) => "gate.failed",
+            Self::ReviewRecorded(_) => "review.recorded",
+            Self::FindingDecided(_) => "finding.decided",
+            Self::AcceptanceRun(_) => "acceptance.run",
+            Self::Merged(_) => "merged",
+            Self::Pushed(_) => "pushed",
+            Self::AskAdded(_) => "ask.added",
+            Self::OwnerAct(_) => "owner.act",
+            Self::Cut(_) => "cut",
+            Self::Recovered(_) => "recovered",
+            Self::ExecutorRun(_) => "executor.run",
+            Self::Cost(_) => "cost",
+            Self::Txn(_) => "txn",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// How a session became the orchestrator. Not an owner act.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RoleVia {
+    #[default]
+    UpToken,
+    UserPrompt,
+}
+
+/// `session.role`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SessionRole {
+    pub session_id: String,
+    pub role: Role,
+    pub via: RoleVia,
+}
+
+/// `lane.started`: a lane subagent started (the ID may come later, from `lane setup --id`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneStarted {
+    pub id: Option<String>,
+    pub agent_id: String,
+    pub agent_type: String,
+    pub worktree: String,
+    pub branch: String,
+    pub base: String,
+}
+
+/// `lane.reported`: a lane's parsed final report.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneReported {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub report: LaneReport,
+}
+
+/// `lane.stalled`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LaneStalled {
+    pub id: String,
+    pub agent_id: String,
+    pub idle_min: f64,
+}
+
+/// `commit`: a commit seen by the PostToolUse hook, with its gate evidence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CommitEvent {
+    pub id: Option<String>,
+    pub sha: String,
+    pub tree: String,
+    pub branch: String,
+    pub gate: Option<GateRecord>,
+}
+
+/// `gate.passed` and `gate.failed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GateEvent {
+    pub id: Option<String>,
+    pub dir: String,
+    pub record: GateRecord,
+}
+
+/// `review.recorded`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReviewRecorded {
+    pub id: String,
+    pub key: String,
+    pub sha: String,
+    pub reviewer: String,
+    pub findings: u32,
+}
+
+/// `finding.decided`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FindingDecided {
+    pub id: String,
+    pub n: u32,
+    pub decision: Decision,
+}
+
+/// `acceptance.run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AcceptanceRunEvent {
+    pub id: String,
+    pub brief_commit: String,
+    pub ok: bool,
+    /// The `run:` lines that failed or were refused.
+    pub failed: Vec<String>,
+}
+
+/// `merged`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergedEvent {
+    pub id: String,
+    pub sha: String,
+    pub source: Option<String>,
+    pub executor: Option<String>,
+}
+
+/// `pushed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PushedEvent {
+    pub remote: String,
+    pub branch: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// `ask.added`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskAdded {
+    pub n: u32,
+    pub title: String,
+    pub group: String,
+    pub blocks: Vec<String>,
+}
+
+/// The kind of an owner act.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ActKind {
+    #[default]
+    Hold,
+    Go,
+    Signoff,
+    Answer,
+    ClaimOrchestrator,
+    AllowProtected,
+    AttestPrivate,
+}
+
+/// Where an owner act came from (architecture §10.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Provenance {
+    /// The UserPromptSubmit handler, under the conditions of architecture §10.4.
+    UserPrompt(UserPromptProvenance),
+    /// An `Effect::Owner` CLI op run with `caps.owner_act`.
+    Tty(TtyProvenance),
+    /// The cockpit's own hold key, in the owner's terminal.
+    CockpitKey(CockpitKeyProvenance),
+}
+
+/// `{user_prompt: {session_id, prompt_sha}}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct UserPromptProvenance {
+    pub session_id: String,
+    pub prompt_sha: String,
+}
+
+/// `{tty: {user}}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct TtyProvenance {
+    pub user: String,
+}
+
+/// `{cockpit_key: {}}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CockpitKeyProvenance {}
+
+/// `owner.act`. An act without a provenance is not an owner act; readers must ignore it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct OwnerAct {
+    pub act: ActKind,
+    /// The hold reason, or the reason given with `go` or `signoff`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The owner gate a `signoff` covers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate: Option<String>,
+    /// The question an `answer` answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// The slice an `allow_protected` names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The protected path globs an `allow_protected` lifts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// The remote URL an `attest_private` names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    /// The session a `claim_orchestrator` registers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub provenance: Option<Provenance>,
+}
+
+/// `cut`: a usage cut or stop failure, the recovery anchor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CutEvent {
+    /// The error class, a fixed string.
+    pub error: String,
+    pub session_id: Option<String>,
+    /// The lanes running at the cut, by ID or agent ID.
+    pub lanes: Vec<String>,
+}
+
+/// `recovered`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RecoveredEvent {
+    pub ids: Vec<String>,
+    /// `resume`, `relaunch`, `workflow` or `executor`.
+    pub action: String,
+}
+
+/// `executor.run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorRunEvent {
+    pub executor: String,
+    pub id: String,
+    pub exit: Option<i32>,
+    pub timed_out: bool,
+    /// The summary file, `<ops>/runs/<executor>/<ID>.summary.json`.
+    pub summary: Option<String>,
+}
+
+/// `cost`: the usage of one agent, summed from its transcript.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CostEvent {
+    pub id: Option<String>,
+    pub role: Option<Role>,
+    pub agent_id: Option<String>,
+    pub agent_type: Option<String>,
+    pub model: Option<String>,
+    pub usage: TokenUsage,
+    pub cost_eq: f64,
+}
+
+/// What happened to a transaction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TxnOutcome {
+    #[default]
+    Applied,
+    RolledBack,
+}
+
+/// `txn`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct TxnEvent {
+    pub txn: String,
+    pub label: String,
+    pub outcome: TxnOutcome,
+}
