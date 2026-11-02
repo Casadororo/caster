@@ -150,6 +150,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "caster-cockpit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "portable-pty",
+ "ratatui",
+ "regex",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "toml",
+ "unicode-width",
+ "ureq",
+ "vt100",
+]
+
+[[package]]
 name = "cc"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2272,25 +2291,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d9b2acfb050df409c972a37d3b8e08cdea3bddb0c09db9d53137e504cfabed0"
 dependencies = [
  "utf8parse",
-]
-
-[[package]]
-name = "waggle"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs",
- "portable-pty",
- "ratatui",
- "regex",
- "serde",
- "serde_json",
- "sysinfo",
- "toml",
- "unicode-width",
- "ureq",
- "vt100",
 ]
 
 [[package]]
