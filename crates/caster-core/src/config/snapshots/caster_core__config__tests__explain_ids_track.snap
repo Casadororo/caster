@@ -1,0 +1,10 @@
+---
+source: crates/caster-core/src/config/tests.rs
+expression: explain(key).unwrap()
+---
+{
+  "key": "ids.track",
+  "file": "project",
+  "default": "[A-Z]+[0-9]+",
+  "doc": "The track pattern, in the subset: literals, [...] classes with ranges, ( | ) groups and ? * + {m} {m,n}. No \\d, \\w, (?, anchors or backreferences."
+}

@@ -1,0 +1,10 @@
+---
+source: crates/caster-core/src/config/tests.rs
+expression: explain(key).unwrap()
+---
+{
+  "key": "projects.acme-api.repo",
+  "file": "user",
+  "default": "",
+  "doc": "The repository's path, so the cockpit and doctor find it from anywhere."
+}

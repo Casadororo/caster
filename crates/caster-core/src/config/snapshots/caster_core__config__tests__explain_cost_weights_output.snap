@@ -1,0 +1,10 @@
+---
+source: crates/caster-core/src/config/tests.rs
+expression: explain(key).unwrap()
+---
+{
+  "key": "cost_weights.opus.output",
+  "file": "user",
+  "default": 5.0,
+  "doc": "The weight of an output token."
+}

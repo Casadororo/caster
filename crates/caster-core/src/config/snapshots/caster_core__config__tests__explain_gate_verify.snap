@@ -1,0 +1,10 @@
+---
+source: crates/caster-core/src/config/tests.rs
+expression: explain(key).unwrap()
+---
+{
+  "key": "gate.verify",
+  "file": "project",
+  "default": "",
+  "doc": "The verify command (run by sh), or a list of steps. Required; the preset suggests one."
+}
