@@ -1,0 +1,314 @@
+//! The leak lint (architecture §12.4) and the secret lint (§6.6).
+//!
+//! The secret samples are assembled at run time, so this file holds no literal that a secret scanner (the
+//! repository's pre-commit hook, a forge's push protection) would take for a real credential.
+
+use caster_contracts::ErrorCode;
+use caster_contracts::flow::{PlannedSlice, ReviewPacket};
+use caster_contracts::locale::Locale;
+use caster_contracts::owner::{DecisionEntry, NewQuestion, StatusEntry};
+use caster_contracts::review::{Decision, DecisionValue, Finding, Review};
+use caster_formats::secrets::{self, SecretHit};
+use caster_formats::{FormatError, decisions, leak, plan, questions, queue, review, status};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Leak lint.
+
+#[test]
+fn leak_lint_cases() {
+    let lines = |text: &str, extra: &[String]| -> Vec<(u32, String)> {
+        leak::scan(text, extra)
+            .into_iter()
+            .map(|f| {
+                assert_eq!(f.rule, leak::RULE);
+                (f.line.unwrap(), f.message)
+            })
+            .collect()
+    };
+    let terms_of = |text: &str| -> Vec<String> {
+        leak::scan(text, &[])
+            .into_iter()
+            .map(|f| f.message.split('`').nth(1).unwrap().to_string())
+            .collect()
+    };
+
+    // Every static term, in any case.
+    assert_eq!(terms_of("Ask CLAUDE"), ["claude"]);
+    assert_eq!(terms_of("an Anthropic model"), ["anthropic"]);
+    assert_eq!(terms_of("OPUS or Sonnet or haiku"), ["opus", "sonnet", "haiku"]);
+    assert_eq!(terms_of("the Orchestrator decides"), ["orchestrat"]);
+    assert_eq!(terms_of("see Caster-Ops/ledger"), ["caster-ops"]);
+    assert_eq!(terms_of("~/.Claude/settings.json"), ["claude", ".claude"]);
+    assert_eq!(leak::TERMS, caster_contracts::LEAK_TERMS);
+
+    // Clean text, and an empty extra term that must not match everything.
+    assert!(
+        lines(
+            "Run cargo test and report the numbers.\nThen stop.",
+            &[String::new(), "  ".into()]
+        )
+        .is_empty()
+    );
+
+    // Line numbers, one finding per line and term.
+    let found = lines("ok\nclaude and claude\nok\nhaiku", &[]);
+    assert_eq!(found.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [2, 4]);
+
+    // Extra terms: a path in every spelling, and a project term.
+    let extra = vec![r"C:\Users\me\repo\".to_string(), "Project-Falcon".to_string()];
+    for text in [
+        r"open C:\Users\me\repo\src\main.rs",
+        "open c:/users/ME/Repo/src",
+        r#"{"path": "C:\\Users\\me\\repo"}"#,
+        "cd /c/Users/me/repo && ls",
+        "the PROJECT-FALCON notes",
+    ] {
+        assert_eq!(lines(text, &extra).len(), 1, "{text}");
+    }
+    assert!(lines(r"C:\Users\me\other", &extra).is_empty());
+    let msg = &lines("cd /c/Users/me/repo", &extra)[0].1;
+    assert!(
+        msg.contains(r"C:\Users\me\repo"),
+        "the term is named as configured: {msg}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Secret lint.
+
+/// One sample per pattern class, built at run time.
+fn samples() -> Vec<(&'static str, String, String)> {
+    let alnum = "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY".repeat(3);
+    let key_header = format!("-----BEGIN {}PRIVATE KEY-----", "OPENSSH ");
+    let key_footer = format!("-----END {}PRIVATE KEY-----", "OPENSSH ");
+    let key_body = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ";
+    let basic = "dXNlcjpzM2NyM3RwYXNzd29yZA==";
+    let mk = |class: &'static str, value: String, line: String| (class, value, line);
+    vec![
+        mk(
+            secrets::PRIVATE_KEY,
+            key_body.to_string(),
+            format!("{key_header}\n{key_body}\n{key_footer}"),
+        ),
+        mk(secrets::GITHUB_TOKEN, format!("ghp_{}", &alnum[..36]), String::new()),
+        mk(
+            secrets::GITHUB_TOKEN,
+            format!("github_{}_{}", "pat", &alnum[..40]),
+            String::new(),
+        ),
+        mk(secrets::GITLAB_TOKEN, format!("glpat-{}", &alnum[..20]), String::new()),
+        mk(
+            secrets::AWS_ACCESS_KEY,
+            format!("AKIA{}", "Q3J5X7Z9K2M4N6P8"),
+            String::new(),
+        ),
+        mk(
+            secrets::SLACK_TOKEN,
+            format!("xoxb-{}", "1234567890-AbCdEfGhIj"),
+            String::new(),
+        ),
+        mk(
+            secrets::WEBHOOK_URL,
+            format!("https://hooks.slack.com/{}/T000/B000/{}", "services", &alnum[..24]),
+            String::new(),
+        ),
+        mk(
+            secrets::API_KEY,
+            format!("sk-{}-api03-{}", "ant", &alnum[..40]),
+            String::new(),
+        ),
+        mk(
+            secrets::API_KEY,
+            format!("sk_{}_{}", "live", &alnum[..24]),
+            String::new(),
+        ),
+        mk(secrets::API_KEY, format!("AIza{}", &alnum[..35]), String::new()),
+        mk(secrets::REGISTRY_TOKEN, format!("npm_{}", &alnum[..36]), String::new()),
+        mk(
+            secrets::JWT,
+            format!("eyJ{}.eyJ{}.{}", &alnum[..16], &alnum[1..20], &alnum[2..30]),
+            String::new(),
+        ),
+        mk(
+            secrets::BEARER_TOKEN,
+            alnum[..32].to_string(),
+            format!("Authorization: {} {}", "Bearer", &alnum[..32]),
+        ),
+        mk(
+            secrets::BASIC_AUTH,
+            basic.to_string(),
+            format!("Authorization: {} {basic}", "Basic"),
+        ),
+        mk(
+            secrets::URL_CREDENTIALS,
+            "hunter2pass".to_string(),
+            format!("git remote add o https://deploy:{}@example.com/r.git", "hunter2pass"),
+        ),
+        mk(
+            secrets::HIGH_ENTROPY,
+            "Zx81Qp0Lm2Rt7Vb4Nc6Kd9Wf3".to_string(),
+            format!("api_key = \"{}\"", "Zx81Qp0Lm2Rt7Vb4Nc6Kd9Wf3"),
+        ),
+        mk(
+            secrets::HIGH_ENTROPY,
+            "q7W2e9R4t1Y6u3I8o5P0a7S2".to_string(),
+            format!("the deploy token q7W2e9R4t1Y6u3I8o5P0a7S2 expires {}", "soon"),
+        ),
+    ]
+}
+
+/// The line a sample appears on: its own line, or the bare value.
+fn sample_text(value: &str, line: &str) -> String {
+    let body = if line.is_empty() { value } else { line };
+    format!("A note before.\n{body}\nA note after.\n")
+}
+
+#[test]
+fn secret_lint_every_class_is_found() {
+    let mut seen: Vec<&str> = Vec::new();
+    for (class, value, line) in samples() {
+        let text = sample_text(&value, &line);
+        let hits = secrets::scan(&text);
+        assert!(hits.contains(&SecretHit::new(class, 2)), "{class}: {hits:?}");
+        seen.push(class);
+    }
+    for class in secrets::CLASSES {
+        assert!(seen.contains(class), "no sample for {class}");
+    }
+}
+
+#[test]
+fn secret_lint_messages_never_contain_the_value() {
+    for (class, value, line) in samples() {
+        let text = sample_text(&value, &line);
+        let err = secrets::guard(&text).unwrap_err();
+        assert_eq!(err.code, ErrorCode::SecretDetected);
+        assert!(!err.message.contains(&value), "{class}: {}", err.message);
+        assert!(err.message.contains("pattern"), "{}", err.message);
+        let fe = secrets::check(&text).unwrap_err();
+        assert!(matches!(fe, FormatError::Secret { .. }));
+        assert!(!fe.to_string().contains(&value));
+        assert!(!format!("{fe:?}").contains(&value));
+        let as_json = serde_json::to_string(&secrets::scan(&text)).unwrap();
+        assert!(!as_json.contains(&value), "{class}: {as_json}");
+        let redacted = secrets::redact(&text);
+        assert!(!redacted.contains(&value), "{class}: {redacted}");
+        assert!(redacted.contains("[redacted: "), "{redacted}");
+        assert!(redacted.starts_with("A note before.\n") && redacted.ends_with("A note after.\n"));
+    }
+}
+
+#[test]
+fn secret_lint_private_key_redacts_the_whole_block() {
+    let text = format!(
+        "x\n-----BEGIN {}PRIVATE KEY-----\nAAAA\nBBBB\n-----END {}PRIVATE KEY-----\ny\n",
+        "RSA ", "RSA "
+    );
+    assert_eq!(secrets::redact(&text), "x\n[redacted: private key]\ny\n");
+    let cut = format!("-----BEGIN {}PRIVATE KEY-----\nAAAA\n", "EC ");
+    assert_eq!(
+        secrets::redact(&cut),
+        "[redacted: private key]",
+        "a block with no footer runs to the end"
+    );
+}
+
+#[test]
+fn secret_lint_clean_text_passes() {
+    // A word that ends in `sk` before a long kebab-case tail is not a key prefix (split so that a looser scanner
+    // reading this file does not take it for one).
+    let kebab = format!("{}{}", "risk-assess", "ment-for-the-new-feature-flag");
+    for text in [
+        "Run cargo test -p parser and report p95.",
+        "The bearer token is read from the environment.",
+        "Basic understanding of the parser is enough.",
+        "review_key = \"{id|lower}\"",
+        "key: src/formats/secret_patterns2.rs:42",
+        "token: implementation detail",
+        "password: $DEPLOY_PASSWORD",
+        "https://user:${TOKEN}@example.com/repo.git",
+        "Commit: 9c1e2d4",
+        "tokens: 12345678901234567890",
+        kebab.as_str(),
+        "",
+    ] {
+        assert_eq!(secrets::scan(text), Vec::<SecretHit>::new(), "{text}");
+        assert!(secrets::guard(text).is_ok());
+        assert_eq!(secrets::redact(text), text);
+    }
+}
+
+#[test]
+fn secret_lint_writers_refuse_or_redact() {
+    let secret = format!("ghp_{}", "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY12AB");
+    let loc = Locale::default();
+
+    // Fallible writers refuse.
+    let qs = "## 1. Retry\n**Question:** How?\n**Answer:**\n";
+    assert!(matches!(
+        questions::answer(qs, 1, &format!("use {secret}"), &loc),
+        Err(FormatError::Secret { class: "github token" })
+    ));
+    let mut s = PlannedSlice::default();
+    s.id = "G1-S9".into();
+    s.title = format!("rotate {secret}");
+    assert!(matches!(plan::add("", &s), Err(FormatError::Secret { .. })));
+    let mut r = Review::default();
+    r.findings.push(Finding::default());
+    r.findings[0].n = 1;
+    assert!(matches!(
+        review::decide(&mut r, 1, Decision::new(DecisionValue::Fix, secret.clone())),
+        Err(FormatError::Secret { .. })
+    ));
+    assert_eq!(r.findings[0].decision, None);
+
+    // Infallible writers redact; their checked twins refuse.
+    let mut d = DecisionEntry::default();
+    d.date = "2026-11-01".into();
+    d.title = "Token".into();
+    d.text = format!("store {secret}");
+    assert!(!decisions::append("", &d).contains(&secret));
+    assert!(decisions::append_checked("", &d).is_err());
+
+    assert!(!queue::note("14:05", &secret).contains(&secret));
+    assert!(queue::note_checked("14:05", &secret).is_err());
+
+    let mut st = StatusEntry::default();
+    st.date = "2026-11-01".into();
+    st.id = "G1-S2".into();
+    st.sha7 = "9c1e2d4".into();
+    st.summary = format!("set {secret}");
+    assert!(!status::line(&st).contains(&secret));
+    assert!(status::line_checked(&st).is_err());
+
+    let mut nq = NewQuestion::default();
+    nq.title = "Token".into();
+    nq.question = format!("Is {secret} still valid?");
+    assert!(!questions::add("", &nq, &loc).0.contains(&secret));
+    assert!(questions::add_checked("", &nq, &loc).is_err());
+
+    let mut rv = Review::default();
+    rv.id = "G1-S2".into();
+    rv.confirmed = format!("found {secret}");
+    let cfg = Default::default();
+    assert!(!review::render_md(&rv, &cfg).contains(&secret));
+    assert!(review::render_md_checked(&rv, &cfg).is_err());
+
+    // The packet prompt carries claims, not secrets of its own.
+    let p = ReviewPacket::default();
+    assert!(secrets::scan(&review::packet_prompt(&p)).is_empty());
+}
+
+#[test]
+fn secret_lint_one_hit_per_class_and_line() {
+    let token = format!("ghp_{}", "aB3dE5fG7hJ9kL2mN4pQ6rS8tU0vW1xY12AB");
+    let text = format!("{token} {token}\nnothing\n{token}");
+    let hits = secrets::scan(&text);
+    assert_eq!(
+        hits,
+        [
+            SecretHit::new(secrets::GITHUB_TOKEN, 1),
+            SecretHit::new(secrets::GITHUB_TOKEN, 3)
+        ]
+    );
+}

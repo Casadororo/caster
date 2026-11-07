@@ -1,0 +1,24 @@
+---
+source: crates/caster-formats/tests/goldens.rs
+expression: "review::packet_prompt(&p)"
+---
+Blind review of G1-S2 at 9c1e2d4.
+
+You review the change alone, against the code. Nothing below is an opinion: every line is a claim to check.
+
+- The change: `git diff main..9c1e2d4` and `git log main..9c1e2d4`.
+- The brief: `git show 4be1c07:docs/process/briefs/G1-S2.md`.
+
+Lenses: correctness, tests, architecture, blast radius, security, docs/scope.
+
+Claims:
+- The loader rejects unknown keys.
+- An empty file gives the defaults.
+- The lane reports its acceptance as passed: yes.
+- The lane reports these files changed: src/parser.rs, tests/cli.rs.
+- The lane reports: p95 41 ms (bar 50).
+- The lane reports: 34 tests.
+- The lane reports the gate: passed full 3m12s.
+
+Return one caster.review/1 object in a fenced json block, with "id": "G1-S2" and "sha": "9c1e2d4":
+{"id", "sha", "reviewer", "lenses": [{"name", "score"}], "verdict": "merge|merge_with_fixes|rework|diagnose", "confirmed", "findings": [{"n", "severity": "MUST|SHOULD|NICE", "lens", "file", "line", "summary", "evidence", "failure_scenario", "fix", "decision": null}], "also": []}

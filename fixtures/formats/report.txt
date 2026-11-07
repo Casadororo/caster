@@ -1,0 +1,10 @@
+Done. The parser now rejects unknown keys.
+
+Slice: G1-S2
+Commit: 9c1e2d4
+Accepted: yes
+Changed: src/parser.rs, tests/cli.rs (+212 -18)
+Numbers: p95 41 ms (bar 50); 34 tests
+Deviations: none
+Open: none
+Gate: passed full 3m12s

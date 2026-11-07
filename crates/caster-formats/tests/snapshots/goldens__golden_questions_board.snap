@@ -1,0 +1,58 @@
+---
+source: crates/caster-formats/tests/goldens.rs
+expression: "questions::board_html(&questions::parse(QUESTIONS, &en()), &en())"
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Questions</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;line-height:1.45;color:#1d1d1f}
+h1{font-size:1.6rem}h2{font-size:1.2rem;border-bottom:1px solid #ddd;padding-bottom:.2rem}
+h3{font-size:1rem;margin:0 0 .4rem}
+.question{border:1px solid #ddd;border-radius:6px;padding:.6rem .9rem;margin:.7rem 0}
+.question.open{border-left:4px solid #c26d00}.question.answered{border-left:4px solid #2f7d32;opacity:.8}
+.options{margin:.2rem 0 .4rem}.rec{font-size:.8rem;background:#eef3ff;border-radius:3px;padding:0 .3rem}
+.meta{color:#555;font-size:.9rem}.answer em{color:#c26d00}.summary{color:#555}
+</style>
+</head>
+<body>
+<h1>Questions</h1>
+<p class="summary">2 open of 3</p>
+<section class="group">
+<h2>B. Later</h2>
+<article class="question open" id="q4">
+<h3>4. Name of the CLI</h3>
+<p><b>Question:</b> Keep the working name?</p>
+<p class="answer"><b>Answer:</b> <em>open</em></p>
+</article>
+</section>
+<section class="group">
+<h2>A. Blocks the milestone</h2>
+<article class="question open" id="q3">
+<h3>3. Retry policy</h3>
+<p><b>Question:</b> How often does the client retry a failed upload?</p>
+<p><b>Context:</b> Uploads fail about once a day on the office network.</p>
+<p><b>Options:</b></p>
+<ul class="options">
+<li><b>(a)</b> never</li>
+<li><b>(b)</b> three times with backoff <span class="rec">recommended</span></li>
+</ul>
+<p class="meta"><b>Default:</b> b · <b>Blocks:</b> G2-S4 · <b>Source:</b> docs/design.md ~120</p>
+<p class="answer"><b>Answer:</b> <em>open</em></p>
+</article>
+<article class="question answered" id="q2">
+<h3>2. Log format</h3>
+<p><b>Question:</b> Plain text or JSON lines?</p>
+<p><b>Options:</b></p>
+<ul class="options">
+<li><b>(a)</b> plain text</li>
+<li><b>(b)</b> JSON lines</li>
+</ul>
+<p class="meta"><b>Default:</b> a</p>
+<p class="answer"><b>Answer:</b> b, JSON lines</p>
+</article>
+</section>
+</body>
+</html>

@@ -1,0 +1,23 @@
+---
+source: crates/caster-formats/tests/goldens.rs
+expression: "review::render_md(&sample_review(), &ReviewSection::default())"
+---
+# G1-S2 blind review (9c1e2d4), sonnet
+<!-- caster.review/1 sha=9c1e2d4f00112233445566778899aabbccddeef -->
+
+Scores: correctness 8, tests 7, architecture 9 (24/30). Verdict: merge_with_fixes.
+Confirmed: The loader rejects unknown keys; the entry test goes through main.
+
+1. MUST src/config.rs:42 — An empty file is read as an error
+   Lens: correctness
+   Evidence: load returns Err on a zero-length read
+   Failure: A fresh project with an empty app.toml fails to start
+   Fix: Treat empty as defaults
+2. SHOULD tests/cli.rs:7 — The entry test does not check the message -> LATER
+   Lens: tests
+   Evidence: only the exit code is asserted
+   Failure: A wrong key name in the message goes unnoticed
+   Fix: Assert the key in stderr
+
+Also:
+- The config module could use a doc comment.

@@ -1,0 +1,17 @@
+# The planned slices of track G1.
+
+[[slice]]
+id = "G1-S2"
+title = "Parse the config file"
+depends = ["G1-S1"]
+executor = "claude"
+gate = ""
+touches = ["src/config.rs", "tests/cli.rs"]
+
+[[slice]]
+id = "G1-S3"
+title = "Write logs as JSON lines"
+depends = []
+executor = "kimi"
+gate = "milestone-1"
+touches = ["src/log.rs"]

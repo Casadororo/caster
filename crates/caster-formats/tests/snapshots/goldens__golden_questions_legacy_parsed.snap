@@ -1,0 +1,75 @@
+---
+source: crates/caster-formats/tests/goldens.rs
+expression: "questions::parse(QUESTIONS_LEGACY, &legacy())"
+---
+[
+  {
+    "n": 6,
+    "group": "",
+    "title": "Esboço do parser — 10-31",
+    "question": "",
+    "context": "Imagens: build/sketch/ (diagram.png = esboço).",
+    "options": [
+      {
+        "key": "0",
+        "text": "O esboço está OK?",
+        "recommended": false
+      },
+      {
+        "key": "1",
+        "text": "As etapas rodam num só sentido; manter a ordem?",
+        "recommended": false
+      }
+    ],
+    "default": null,
+    "blocks": [],
+    "source": null,
+    "answer": null
+  },
+  {
+    "n": 5,
+    "group": "A. Bloqueiam o marco",
+    "title": "Formato do relatório",
+    "question": "",
+    "context": "O relatório sai em texto hoje.",
+    "options": [
+      {
+        "key": "1",
+        "text": "JSON lines: uma linha por evento, fácil de filtrar.",
+        "recommended": true
+      },
+      {
+        "key": "2",
+        "text": "Texto como hoje.",
+        "recommended": false
+      }
+    ],
+    "default": null,
+    "blocks": [],
+    "source": null,
+    "answer": null
+  },
+  {
+    "n": 7,
+    "group": "",
+    "title": "Cota por carga",
+    "question": "",
+    "context": "",
+    "options": [
+      {
+        "key": "1",
+        "text": "Aceitar a cota atual",
+        "recommended": false
+      },
+      {
+        "key": "2",
+        "text": "medir de novo depois",
+        "recommended": false
+      }
+    ],
+    "default": "1",
+    "blocks": [],
+    "source": null,
+    "answer": "medir de novo"
+  }
+]

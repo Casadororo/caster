@@ -1,0 +1,80 @@
+---
+source: crates/caster-formats/tests/goldens.rs
+expression: "brief::parse(BRIEF).unwrap()"
+---
+{
+  "id": "G1-S2",
+  "title": "Parse the config file",
+  "mode": "full",
+  "executor": "claude",
+  "effort": "high",
+  "sections": [
+    {
+      "name": "Goal",
+      "body": "Read `app.toml` into a typed config and reject unknown keys with their line number.\n\n",
+      "line": 3
+    },
+    {
+      "name": "Inputs",
+      "body": "- `src/config.rs:1-40` - the current loader\n- `git show 4be1c07 -- src/config.rs` - the last change to it\n\n",
+      "line": 6
+    },
+    {
+      "name": "Behaviours",
+      "body": "- A missing file gives the defaults.\n- An unknown key fails with its line number.\n  The message names the key.\n\n",
+      "line": 10
+    },
+    {
+      "name": "Code map",
+      "body": "- src/config.rs:12 - `load` reads the file\n- src/main.rs:30 - the call site\n  that passes the path\n\n",
+      "line": 15
+    },
+    {
+      "name": "Acceptance",
+      "body": "```acceptance\nrun: cargo test -p parser\nentry: tests/cli.rs::parses_through_main\nbar: p95_ms <= 50\n```\n\n",
+      "line": 20
+    },
+    {
+      "name": "Out of scope",
+      "body": "The command-line flags.\n\n",
+      "line": 27
+    },
+    {
+      "name": "Coordination",
+      "body": "touches: src/config.rs, tests/cli.rs\n\n",
+      "line": 30
+    },
+    {
+      "name": "Stop rule",
+      "body": "Stop after two hours, or when the parser needs a new dependency.\n\n",
+      "line": 33
+    },
+    {
+      "name": "Effort",
+      "body": "high\n",
+      "line": 36
+    }
+  ],
+  "acceptance": [
+    {
+      "kind": "run",
+      "text": "cargo test -p parser",
+      "line": 22
+    },
+    {
+      "kind": "entry",
+      "text": "tests/cli.rs::parses_through_main",
+      "line": 23
+    },
+    {
+      "kind": "bar",
+      "text": "p95_ms <= 50",
+      "line": 24
+    }
+  ],
+  "touches": [
+    "src/config.rs",
+    "tests/cli.rs"
+  ],
+  "words": 78
+}

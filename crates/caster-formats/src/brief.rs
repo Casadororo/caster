@@ -1,8 +1,36 @@
-//! Briefs: parse, lint (`BR001` … `BR009`), leak lint, acceptance lines (architecture §6.6, §8.2).
+//! Briefs: parse, render, lint (`BR001` … `BR009`), leak lint, acceptance lines (architecture §6.6, §8.2).
+//!
+//! The canonical layout is a title line `# <ID>: <title>`, the meta comment
+//! `<!-- caster mode=FULL executor=claude effort=high -->`, then `## <Section>` blocks. A section's body is every
+//! line up to the next `## ` heading outside a fenced block, kept verbatim, so [`render`] gives back the text
+//! [`parse`] read. Prose before the first section is kept as a section with an empty name; blank lines there are
+//! not kept.
 
 use crate::FormatError;
+use crate::leak;
 use caster_contracts::config::{BriefSection, ProjectExecutor};
-use caster_contracts::flow::{AcceptanceCheck, Brief, LintFinding};
+use caster_contracts::flow::{AcceptanceCheck, AcceptanceKind, Brief, BriefMode, BriefSectionText, LintFinding};
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// Required section missing.
+pub const BR001: &str = "BR001";
+/// Over `max_words`, or over the executor's limit.
+pub const BR002: &str = "BR002";
+/// No acceptance block.
+pub const BR003: &str = "BR003";
+/// No `run:` line.
+pub const BR004: &str = "BR004";
+/// No `entry:` line, when `require_entry_point_test` is set.
+pub const BR005: &str = "BR005";
+/// The code map lacks `path:line`.
+pub const BR006: &str = "BR006";
+/// The ID does not match the file name or the grammar.
+pub const BR007: &str = "BR007";
+/// An executor brief leaks a forbidden term (§12.4).
+pub const BR008: &str = "BR008";
+/// A `run:` line uses the network, `git push`, `git config` or a credential path (§6.6).
+pub const BR009: &str = "BR009";
 
 /// What the brief lint needs besides the brief and `[brief]`. It carries the ID check as a function, so this
 /// crate does not depend on caster-core.
@@ -30,20 +58,911 @@ impl<'a> LintCtx<'a> {
     }
 }
 
-pub fn parse(_text: &str) -> Result<Brief, FormatError> {
-    todo!("F3")
+/// The executor a brief names when its meta comment names none: the primary.
+pub const DEFAULT_EXECUTOR: &str = "claude";
+
+static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!--\s*caster\s+(.*?)\s*-->$").expect("meta"));
+static TOUCHES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:[-*+]\s+)?`?touches:\s*(.*)$").expect("touches"));
+/// A `path:line` reference: a path with a `/`, `\` or `.`, a colon and a line number.
+static PATH_LINE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[\s`(\[])(?:[A-Za-z]:)?[A-Za-z0-9_.\-/\\]*[/\\.][A-Za-z0-9_.\-/\\]*:[0-9]+").expect("path line")
+});
+
+/// Parses a brief. It fails only on an unterminated code fence, a meta comment with an unknown mode, and an
+/// acceptance block line that is not `run:`, `entry:` or `bar:` (or has no value): acceptance lines are run, so
+/// they must be unambiguous. Everything else is the lint's to report.
+pub fn parse(text: &str) -> Result<Brief, FormatError> {
+    let norm = text.replace("\r\n", "\n");
+    let body = norm.strip_suffix('\n').unwrap_or(&norm);
+    let lines: Vec<&str> = if norm.is_empty() {
+        Vec::new()
+    } else {
+        body.split('\n').collect()
+    };
+
+    let mut b = Brief::default();
+    b.executor = DEFAULT_EXECUTOR.to_string();
+    let mut sections: Vec<BriefSectionText> = Vec::new();
+    let mut preamble: Option<BriefSectionText> = None;
+    let mut fence: Option<OpenFence> = None;
+    let mut seen_title = false;
+    let mut seen_meta = false;
+    let mut words = 0u32;
+
+    for (i, &line) in lines.iter().enumerate() {
+        let n = line_no(i);
+        let in_section = !sections.is_empty();
+        if let Some(f) = &fence {
+            if f.closes(line) {
+                fence = None;
+            } else if f.acceptance
+                && let Some(check) = acceptance_line(line, n)?
+            {
+                b.acceptance.push(check);
+            }
+            push_line(&mut sections, &mut preamble, line, n);
+            continue;
+        }
+        if let Some(open) = OpenFence::open(line, n) {
+            fence = Some(open);
+            push_line(&mut sections, &mut preamble, line, n);
+            continue;
+        }
+        if let Some(name) = section_heading(line) {
+            sections.push(new_section(name, n));
+            continue;
+        }
+        if !in_section {
+            if !seen_title
+                && preamble.is_none()
+                && let Some(rest) = line.strip_prefix("# ")
+            {
+                let (id, title) = split_title(rest);
+                b.id = id;
+                b.title = title;
+                seen_title = true;
+                continue;
+            }
+            if !seen_meta
+                && preamble.is_none()
+                && let Some(m) = META.captures(line.trim())
+            {
+                read_meta(&mut b, &m[1], n)?;
+                seen_meta = true;
+                continue;
+            }
+            if preamble.is_none() && line.trim().is_empty() {
+                continue;
+            }
+        }
+        if let Some(m) = TOUCHES.captures(line) {
+            b.touches.extend(split_touches(&m[1]));
+        }
+        if !is_comment_line(line) {
+            words += count_words(line);
+        }
+        push_line(&mut sections, &mut preamble, line, n);
+    }
+    if let Some(f) = fence {
+        return Err(FormatError::Syntax {
+            line: f.line,
+            message: "unterminated code fence".into(),
+        });
+    }
+    if let Some(p) = preamble
+        && !p.body.trim().is_empty()
+    {
+        b.sections.push(p);
+    }
+    b.sections.extend(sections);
+    b.words = words;
+    Ok(b)
 }
 
-pub fn lint(_b: &Brief, _cfg: &BriefSection, _lc: &LintCtx) -> Vec<LintFinding> {
-    todo!("F3")
+/// The brief in its canonical layout: the title line, the meta comment and the sections.
+pub fn render(b: &Brief) -> String {
+    let mut out = String::new();
+    out.push_str("# ");
+    out.push_str(&b.id);
+    if !b.title.is_empty() {
+        out.push_str(": ");
+        out.push_str(&b.title);
+    }
+    out.push('\n');
+    out.push_str("<!-- caster mode=");
+    out.push_str(mode_word(b.mode));
+    if !b.executor.is_empty() {
+        out.push_str(" executor=");
+        out.push_str(&b.executor);
+    }
+    if !b.effort.is_empty() {
+        out.push_str(" effort=");
+        out.push_str(&b.effort);
+    }
+    out.push_str(" -->\n");
+    for s in &b.sections {
+        if !s.name.is_empty() {
+            out.push_str("## ");
+            out.push_str(&s.name);
+            out.push('\n');
+        }
+        out.push_str(&s.body);
+    }
+    out
+}
+
+/// The section named `name`, compared without case.
+pub fn section<'a>(b: &'a Brief, name: &str) -> Option<&'a BriefSectionText> {
+    b.sections
+        .iter()
+        .find(|s| !s.name.is_empty() && s.name.eq_ignore_ascii_case(name.trim()))
+}
+
+/// Lints a parsed brief with the rules `BR001` … `BR009` (architecture §8.2), in rule order.
+pub fn lint(b: &Brief, cfg: &BriefSection, lc: &LintCtx) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+
+    // BR001: required sections.
+    for name in &cfg.sections {
+        if section(b, name).is_none() {
+            out.push(LintFinding::new(
+                BR001,
+                format!("required section `## {name}` is missing"),
+                None,
+            ));
+        }
+    }
+
+    // BR002: word limits.
+    let mut over: Vec<String> = Vec::new();
+    if cfg.max_words > 0 && b.words > cfg.max_words {
+        over.push(format!("max_words {}", cfg.max_words));
+    }
+    if let Some(e) = lc.executor
+        && e.brief_max_words > 0
+        && b.words > e.brief_max_words
+    {
+        over.push(format!("the executor's limit of {}", e.brief_max_words));
+    }
+    if !over.is_empty() {
+        out.push(LintFinding::new(
+            BR002,
+            format!("{} prose words, over {}", b.words, over.join(" and ")),
+            None,
+        ));
+    }
+
+    // BR003, BR004, BR005: the acceptance block.
+    match acceptance_block_line(b) {
+        None => out.push(LintFinding::new(BR003, "no ```acceptance block", None)),
+        Some(at) => {
+            if !b.acceptance.iter().any(|c| c.kind == AcceptanceKind::Run) {
+                out.push(LintFinding::new(
+                    BR004,
+                    "the acceptance block has no `run:` line",
+                    Some(at),
+                ));
+            }
+            if cfg.require_entry_point_test && !b.acceptance.iter().any(|c| c.kind == AcceptanceKind::Entry) {
+                out.push(LintFinding::new(
+                    BR005,
+                    "the acceptance block has no `entry:` line naming a test through the real entry point",
+                    Some(at),
+                ));
+            }
+        }
+    }
+
+    // BR006: every code map entry points at `path:line`.
+    if let Some(s) = section(b, "Code map") {
+        let entries = code_map_entries(s);
+        if entries.is_empty() {
+            out.push(LintFinding::new(BR006, "the code map is empty", Some(s.line)));
+        }
+        for (line, text) in entries {
+            if !PATH_LINE.is_match(&text) {
+                out.push(LintFinding::new(
+                    BR006,
+                    "code map entry without a `path:line` reference",
+                    Some(line),
+                ));
+            }
+        }
+    }
+
+    // BR007: the ID.
+    if b.id.is_empty() {
+        out.push(LintFinding::new(
+            BR007,
+            "no ID: the first line must be `# <ID>: <title>`",
+            Some(1),
+        ));
+    } else {
+        if !(lc.is_id)(&b.id) {
+            out.push(LintFinding::new(
+                BR007,
+                format!("`{}` is not an ID of the project's grammar", b.id),
+                Some(1),
+            ));
+        }
+        if let Some(f) = lc.file_id
+            && f != b.id
+        {
+            out.push(LintFinding::new(
+                BR007,
+                format!("the title's ID `{}` does not match the file name's `{f}`", b.id),
+                Some(1),
+            ));
+        }
+    }
+
+    // BR008: an executor brief names nothing of the primary side.
+    if let Some(e) = lc.executor {
+        let mut terms: Vec<String> = lc.forbidden.to_vec();
+        terms.extend(e.forbidden_terms.iter().cloned());
+        for (n, line) in numbered_lines(b) {
+            for f in leak::scan(&line, &terms) {
+                out.push(LintFinding::new(BR008, f.message, Some(n)));
+            }
+        }
+    }
+
+    // BR009: run lines are untrusted input.
+    for c in &b.acceptance {
+        if c.kind == AcceptanceKind::Run
+            && let Some(why) = run_line_violation(&c.text)
+        {
+            out.push(LintFinding::new(BR009, format!("`run:` line {why}"), Some(c.line)));
+        }
+    }
+    out
 }
 
 /// [`crate::leak::scan`] applied to a brief's text (BR008).
-pub fn leak_lint(_text: &str, _forbidden: &[String]) -> Vec<LintFinding> {
-    todo!("F3")
+pub fn leak_lint(text: &str, forbidden: &[String]) -> Vec<LintFinding> {
+    leak::scan(text, forbidden)
+        .into_iter()
+        .map(|f| LintFinding::new(BR008, f.message, f.line))
+        .collect()
 }
 
-/// The brief's acceptance checks (`run:` and `entry:` lines).
-pub fn acceptance(_b: &Brief) -> &[AcceptanceCheck] {
-    todo!("F3")
+/// The brief's acceptance checks (`run:`, `entry:` and `bar:` lines).
+pub fn acceptance(b: &Brief) -> &[AcceptanceCheck] {
+    &b.acceptance
+}
+
+/// Why a `run:` line is refused by BR009, or `None` when it passes: it uses the network (`curl`, `wget`,
+/// `Invoke-WebRequest`, `ssh`, `scp`, `nc`, a URL, a package install, a fetching git command), runs `git push` or
+/// `git config`, or names a credential path or store. The check errs toward refusal; `accept` additionally runs
+/// each line through the merger's policy before spawning it (§8.3).
+pub fn run_line_violation(line: &str) -> Option<String> {
+    let lower = line.to_lowercase().replace('\\', "/");
+    if URL.is_match(&lower) {
+        return Some("uses the network (a URL)".into());
+    }
+    if let Some(m) = NET_MARKERS.iter().find(|m| lower.contains(*m)) {
+        return Some(format!("uses the network (`{}`)", m.trim_end_matches('(')));
+    }
+    if let Some(label) = credential_path(&lower) {
+        return Some(format!("names a credential path (`{label}`)"));
+    }
+    let words = shell_words(&lower);
+    for (i, w) in words.iter().enumerate() {
+        let Word::Text(w) = w else { continue };
+        let base = basename(w);
+        let rest = &words[i + 1..];
+        if NET_COMMANDS.contains(&base) || base.starts_with("ssh-") {
+            return Some(format!("uses the network (`{base}`)"));
+        }
+        if CRED_COMMANDS.contains(&base) {
+            return Some(format!("reads a credential store (`{base}`)"));
+        }
+        if base == "security" && simple_command(rest).any(|a| a.contains("password") || a.contains("keychain")) {
+            return Some("reads a credential store (`security`)".into());
+        }
+        if (base == "git" || base == "hub")
+            && let Some(why) = git_violation(rest)
+        {
+            return Some(why);
+        }
+        if base == "pacman" {
+            return Some("installs packages (`pacman`)".into());
+        }
+        if let Some((_, verbs)) = INSTALLERS.iter().find(|(tool, _)| *tool == base)
+            && let Some(sub) = subcommand(rest, ARG_OPTS)
+            && verbs.contains(&sub)
+        {
+            return Some(format!("installs packages (`{base} {sub}`)"));
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Parsing helpers.
+
+fn line_no(i: usize) -> u32 {
+    u32::try_from(i + 1).unwrap_or(u32::MAX)
+}
+
+/// An open fenced block: its character, its length, the line it opened on, and whether it is the acceptance
+/// block.
+struct OpenFence {
+    ch: char,
+    len: usize,
+    line: u32,
+    acceptance: bool,
+}
+
+impl OpenFence {
+    fn open(line: &str, n: u32) -> Option<Self> {
+        let t = line.trim_start_matches(' ');
+        if line.len() - t.len() > 3 {
+            return None;
+        }
+        let ch = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+        let len = t.chars().take_while(|c| *c == ch).count();
+        if len < 3 {
+            return None;
+        }
+        let info = t[len..].trim();
+        if ch == '`' && info.contains('`') {
+            return None;
+        }
+        let acceptance = info
+            .split_whitespace()
+            .next()
+            .is_some_and(|w| w.eq_ignore_ascii_case("acceptance"));
+        Some(Self {
+            ch,
+            len,
+            line: n,
+            acceptance,
+        })
+    }
+
+    fn closes(&self, line: &str) -> bool {
+        let t = line.trim_start_matches(' ');
+        if line.len() - t.len() > 3 {
+            return false;
+        }
+        let t = t.trim_end();
+        t.len() >= self.len && t.chars().all(|c| c == self.ch)
+    }
+}
+
+/// The name of a `## Name` heading.
+fn section_heading(line: &str) -> Option<&str> {
+    let name = line.strip_prefix("## ")?.trim();
+    (!name.is_empty()).then_some(name)
+}
+
+fn new_section(name: &str, line: u32) -> BriefSectionText {
+    let mut s = BriefSectionText::default();
+    s.name = name.to_string();
+    s.line = line;
+    s
+}
+
+fn push_line(sections: &mut [BriefSectionText], preamble: &mut Option<BriefSectionText>, line: &str, n: u32) {
+    let target = match sections.last_mut() {
+        Some(s) => s,
+        None => preamble.get_or_insert_with(|| new_section("", n)),
+    };
+    target.body.push_str(line);
+    target.body.push('\n');
+}
+
+/// `# G1-S2: Parse the config file` → (`G1-S2`, `Parse the config file`). Without a colon after the first word,
+/// the first word is the ID.
+fn split_title(rest: &str) -> (String, String) {
+    let rest = rest.trim();
+    if let Some((id, title)) = rest.split_once(':')
+        && !id.trim().is_empty()
+        && !id.trim().contains(char::is_whitespace)
+    {
+        return (id.trim().to_string(), title.trim().to_string());
+    }
+    match rest.split_once(char::is_whitespace) {
+        Some((id, title)) => (id.trim_end_matches(':').to_string(), title.trim().to_string()),
+        None => (rest.trim_end_matches(':').to_string(), String::new()),
+    }
+}
+
+fn read_meta(b: &mut Brief, attrs: &str, n: u32) -> Result<(), FormatError> {
+    for pair in attrs.split_whitespace() {
+        let Some((k, v)) = pair.split_once('=') else { continue };
+        let v = v.trim_matches(|c| c == '"' || c == '\'');
+        match k.to_ascii_lowercase().as_str() {
+            "mode" => {
+                b.mode = match v.to_ascii_uppercase().as_str() {
+                    "FULL" => BriefMode::Full,
+                    "SPIKE" => BriefMode::Spike,
+                    _ => {
+                        return Err(FormatError::Syntax {
+                            line: n,
+                            message: format!("mode `{v}` is not FULL or SPIKE"),
+                        });
+                    }
+                }
+            }
+            "executor" => b.executor = v.to_string(),
+            "effort" => b.effort = v.to_string(),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn mode_word(m: BriefMode) -> &'static str {
+    match m {
+        BriefMode::Spike => "SPIKE",
+        _ => "FULL",
+    }
+}
+
+fn acceptance_line(line: &str, n: u32) -> Result<Option<AcceptanceCheck>, FormatError> {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') {
+        return Ok(None);
+    }
+    let bad = || FormatError::Syntax {
+        line: n,
+        message: "acceptance lines are `run:`, `entry:` or `bar:`".into(),
+    };
+    let (k, v) = t.split_once(':').ok_or_else(bad)?;
+    let kind = match k.trim().to_ascii_lowercase().as_str() {
+        "run" => AcceptanceKind::Run,
+        "entry" => AcceptanceKind::Entry,
+        "bar" => AcceptanceKind::Bar,
+        _ => return Err(bad()),
+    };
+    let v = v.trim();
+    if v.is_empty() {
+        return Err(FormatError::Syntax {
+            line: n,
+            message: format!("empty `{}:` line", k.trim().to_ascii_lowercase()),
+        });
+    }
+    let mut check = AcceptanceCheck::default();
+    check.kind = kind;
+    check.text = v.to_string();
+    check.line = n;
+    Ok(Some(check))
+}
+
+fn split_touches(v: &str) -> Vec<String> {
+    v.replace('`', "")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+        .map(str::to_string)
+        .collect()
+}
+
+fn is_comment_line(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with("<!--") && t.ends_with("-->")
+}
+
+/// Words of prose: whitespace-separated tokens with a letter or a digit.
+fn count_words(line: &str) -> u32 {
+    let n = line
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// The line of the first acceptance fence, if the brief has one.
+fn acceptance_block_line(b: &Brief) -> Option<u32> {
+    for s in &b.sections {
+        let first = if s.name.is_empty() { s.line } else { s.line + 1 };
+        let mut fence: Option<OpenFence> = None;
+        for (k, line) in s.body.lines().enumerate() {
+            let n = first + u32::try_from(k).unwrap_or(u32::MAX);
+            match &fence {
+                Some(f) => {
+                    if f.closes(line) {
+                        fence = None;
+                    }
+                }
+                None => {
+                    if let Some(open) = OpenFence::open(line, n) {
+                        if open.acceptance {
+                            return Some(n);
+                        }
+                        fence = Some(open);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The code map's entries with their first line: list items, or unindented lines, with indented continuation
+/// lines joined to the entry above. Fenced blocks are skipped.
+fn code_map_entries(s: &BriefSectionText) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = Vec::new();
+    let mut fence: Option<OpenFence> = None;
+    for (k, line) in s.body.lines().enumerate() {
+        let n = s.line + 1 + u32::try_from(k).unwrap_or(u32::MAX);
+        if let Some(f) = &fence {
+            if f.closes(line) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(open) = OpenFence::open(line, n) {
+            fence = Some(open);
+            continue;
+        }
+        if line.trim().is_empty() || is_comment_line(line) {
+            continue;
+        }
+        let indented = line.starts_with("  ") || line.starts_with('\t');
+        let t = line.trim_start();
+        let item = t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || starts_numbered(t);
+        match out.last_mut() {
+            Some(last) if indented && !item => {
+                last.1.push(' ');
+                last.1.push_str(t);
+            }
+            _ => out.push((n, t.to_string())),
+        }
+    }
+    out
+}
+
+fn starts_numbered(t: &str) -> bool {
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && t[digits..].starts_with(". ")
+}
+
+/// The brief's lines with their line numbers, for the leak lint: the title, then each section's heading and body.
+fn numbered_lines(b: &Brief) -> Vec<(u32, String)> {
+    let mut out = vec![(1, format!("# {}: {}", b.id, b.title))];
+    for s in &b.sections {
+        let mut n = s.line;
+        if !s.name.is_empty() {
+            out.push((n, format!("## {}", s.name)));
+            n += 1;
+        }
+        for line in s.body.lines() {
+            out.push((n, line.to_string()));
+            n += 1;
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// BR009.
+
+static URL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:https?|ftps?|sftp|ssh|git|wss?|scp|rsync|smb|telnet)://|\bgit@[a-z0-9.\-]+:").expect("url")
+});
+
+/// Substrings of a lowercased line that use the network from inside an interpreter or the shell.
+const NET_MARKERS: &[&str] = &[
+    "/dev/tcp/",
+    "/dev/udp/",
+    "net.webclient",
+    "net.webrequest",
+    "net.http",
+    "net.sockets",
+    "urllib.request",
+    "urlopen(",
+    "http.client",
+    "requests.get(",
+    "requests.post(",
+    "socket.create_connection",
+];
+
+/// Commands that use the network by themselves.
+const NET_COMMANDS: &[&str] = &[
+    "curl",
+    "wget",
+    "invoke-webrequest",
+    "iwr",
+    "invoke-restmethod",
+    "irm",
+    "ssh",
+    "sshpass",
+    "scp",
+    "sftp",
+    "nc",
+    "ncat",
+    "netcat",
+    "telnet",
+    "ftp",
+    "tftp",
+    "socat",
+    "rsync",
+    "aria2c",
+    "bitsadmin",
+    "start-bitstransfer",
+    "gh",
+    "glab",
+    "npx",
+    "pnpx",
+    "bunx",
+    "uvx",
+    "install-module",
+    "install-package",
+    "install-script",
+    "update-module",
+    "save-module",
+];
+
+/// Commands that read a credential store.
+const CRED_COMMANDS: &[&str] = &["cmdkey", "vaultcmd", "secret-tool", "get-storedcredential"];
+
+/// Package managers and the subcommands that fetch packages.
+const INSTALLERS: &[(&str, &[&str])] = &[
+    (
+        "npm",
+        &[
+            "install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "ci",
+            "update", "up", "upgrade", "exec", "x", "publish", "login", "adduser",
+        ],
+    ),
+    (
+        "pnpm",
+        &[
+            "add", "install", "i", "update", "up", "upgrade", "dlx", "publish", "login", "fetch",
+        ],
+    ),
+    ("yarn", &["add", "install", "upgrade", "up", "dlx", "publish", "login"]),
+    ("bun", &["add", "install", "i", "update", "x", "publish"]),
+    ("pip", &["install", "download"]),
+    ("pip3", &["install", "download"]),
+    ("pipx", &["install", "run", "inject", "upgrade"]),
+    ("uv", &["add", "sync", "tool"]),
+    ("poetry", &["add", "install", "update"]),
+    ("conda", &["install", "create", "update", "upgrade"]),
+    ("mamba", &["install", "create", "update", "upgrade"]),
+    ("micromamba", &["install", "create", "update"]),
+    ("gem", &["install", "update", "fetch", "push"]),
+    ("bundle", &["install", "update", "add"]),
+    ("go", &["install", "get"]),
+    (
+        "cargo",
+        &[
+            "install", "add", "update", "fetch", "binstall", "publish", "login", "search", "owner", "yank",
+        ],
+    ),
+    ("rustup", &["install", "update", "toolchain", "target", "component"]),
+    ("apt", &["install", "update", "upgrade", "reinstall"]),
+    ("apt-get", &["install", "update", "upgrade", "reinstall"]),
+    ("yum", &["install", "update", "upgrade", "reinstall"]),
+    ("dnf", &["install", "update", "upgrade", "reinstall"]),
+    ("zypper", &["install", "in", "update", "up"]),
+    ("apk", &["add", "update", "upgrade"]),
+    ("brew", &["install", "update", "upgrade", "reinstall", "tap"]),
+    ("choco", &["install", "update", "upgrade"]),
+    ("winget", &["install", "update", "upgrade"]),
+    ("scoop", &["install", "update"]),
+    ("snap", &["install", "refresh"]),
+    ("dotnet", &["add", "tool", "nuget", "restore"]),
+    ("nuget", &["install", "restore", "push"]),
+    ("composer", &["install", "require", "update", "global"]),
+    ("deno", &["install", "add"]),
+    ("docker", &["pull", "push", "login", "search"]),
+    ("podman", &["pull", "push", "login", "search"]),
+    ("helm", &["install", "upgrade", "pull", "push", "repo"]),
+];
+
+/// Options of package managers that take the next word as their value.
+const ARG_OPTS: &[&str] = &[
+    "--prefix",
+    "-c",
+    "-C",
+    "--cwd",
+    "--dir",
+    "--manifest-path",
+    "--filter",
+    "-F",
+    "-w",
+    "--workspace",
+    "--config",
+    "--registry",
+    "--userconfig",
+    "--globalconfig",
+    "--project",
+    "--directory",
+];
+
+/// git's global options that take the next word as their value.
+const GIT_ARG_OPTS: &[&str] = &[
+    "-c",
+    "-C",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+    "--super-prefix",
+    "--attr-source",
+];
+
+/// Credential paths and stores, matched on a lowercased line with forward slashes.
+static CREDENTIAL_PATHS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    let edge = r#"(?:^|[\s"'=:~/(])"#;
+    let end = r#"(?:/|$|[\s"')])"#;
+    [
+        (format!(r"{edge}\.ssh{end}"), ".ssh"),
+        (r"\bid_(?:rsa|dsa|ecdsa|ed25519)\b".into(), "ssh key"),
+        (format!(r"{edge}\.aws{end}"), ".aws"),
+        (format!(r"{edge}\.azure{end}"), ".azure"),
+        (r"[._]netrc\b".into(), ".netrc"),
+        (r"\.git-credentials".into(), ".git-credentials"),
+        (r"credential\.helper".into(), "credential.helper"),
+        (r"\.npmrc\b".into(), ".npmrc"),
+        (r"\.pypirc\b".into(), ".pypirc"),
+        (r"\.pgpass\b".into(), ".pgpass"),
+        (r"\.vault-token\b".into(), ".vault-token"),
+        (r"\.docker/config\.json".into(), ".docker/config.json"),
+        (r"\.kube/config|\bkubeconfig\b".into(), "kube config"),
+        (r"gh/hosts\.yml".into(), "gh hosts.yml"),
+        (r"\.gnupg\b".into(), ".gnupg"),
+        (r"\.password-store\b".into(), ".password-store"),
+        (r"\.cargo/credentials".into(), ".cargo/credentials"),
+        (r"\.gem/credentials".into(), ".gem/credentials"),
+        (
+            r"\.config/gcloud|application_default_credentials".into(),
+            "gcloud credentials",
+        ),
+        (format!(r"{edge}\.claude(?:\.json)?{end}"), ".claude"),
+        (r"\bkeychain\b".into(), "keychain"),
+        (r"/etc/shadow\b".into(), "/etc/shadow"),
+        (
+            r#"(?:^|[\s"'=:~/(._-])credentials?(?:\.[a-z]+)?(?:$|[\s"'/)])"#.into(),
+            "credentials file",
+        ),
+        (format!(r"{edge}\.env(?:\.[a-z0-9_-]+)?{end}"), ".env"),
+        (r"\.(?:pem|p12|pfx|ppk|jks|keystore|key)\b".into(), "key file"),
+        (r"\bsecrets?\.(?:toml|ya?ml|json)\b".into(), "secrets file"),
+    ]
+    .into_iter()
+    .map(|(re, label)| (Regex::new(&re).expect("credential path"), label))
+    .collect()
+});
+
+fn credential_path(lower: &str) -> Option<&'static str> {
+    CREDENTIAL_PATHS
+        .iter()
+        .find(|(re, _)| re.is_match(lower))
+        .map(|(_, label)| *label)
+}
+
+/// A word of a shell line, or a command boundary (`;`, `&`, `|`, parentheses, braces, newline).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Word {
+    Text(String),
+    Boundary,
+}
+
+/// The words of a line, split at whitespace, quotes, backticks and redirections; command separators become
+/// boundaries. Quoted text is scanned as words too, so `sh -c "curl …"` is seen.
+fn shell_words(line: &str) -> Vec<Word> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, out: &mut Vec<Word>| {
+        if !cur.is_empty() {
+            out.push(Word::Text(std::mem::take(cur)));
+        }
+    };
+    for c in line.chars() {
+        match c {
+            ';' | '&' | '|' | '(' | ')' | '{' | '}' | '\n' => {
+                flush(&mut cur, &mut out);
+                if out.last() != Some(&Word::Boundary) {
+                    out.push(Word::Boundary);
+                }
+            }
+            c if c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '<' | '>') => flush(&mut cur, &mut out),
+            c => cur.push(c),
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+/// The command name of a word: the last path component without an executable extension.
+fn basename(w: &str) -> &str {
+    let b = w.rsplit('/').next().unwrap_or(w);
+    [".exe", ".cmd", ".bat", ".com", ".ps1"]
+        .iter()
+        .find_map(|ext| b.strip_suffix(ext))
+        .unwrap_or(b)
+}
+
+/// The words up to the next command boundary.
+fn simple_command(rest: &[Word]) -> impl Iterator<Item = &str> {
+    rest.iter()
+        .take_while(|w| **w != Word::Boundary)
+        .filter_map(|w| match w {
+            Word::Text(t) => Some(t.as_str()),
+            Word::Boundary => None,
+        })
+}
+
+/// The first word that is not an option, skipping the value of an option in `arg_opts`.
+fn subcommand<'a>(rest: &'a [Word], arg_opts: &[&str]) -> Option<&'a str> {
+    let mut it = simple_command(rest);
+    while let Some(w) = it.next() {
+        if w.starts_with('-') {
+            if arg_opts.iter().any(|o| o.eq_ignore_ascii_case(w)) {
+                it.next();
+            }
+            continue;
+        }
+        return Some(w);
+    }
+    None
+}
+
+fn git_violation(rest: &[Word]) -> Option<String> {
+    let sub = subcommand(rest, GIT_ARG_OPTS)?;
+    let after: Vec<&str> = simple_command(rest).skip_while(|w| *w != sub).skip(1).collect();
+    match sub {
+        "push" => Some("runs `git push`".into()),
+        "config" => Some("runs `git config`".into()),
+        "clone" | "fetch" | "pull" | "ls-remote" | "send-email" | "daemon" => {
+            Some(format!("uses the network (`git {sub}`)"))
+        }
+        "remote"
+            if after.iter().any(|a| {
+                matches!(
+                    *a,
+                    "add" | "set-url" | "update" | "prune" | "set-head" | "show" | "get-url"
+                )
+            }) =>
+        {
+            Some("uses the network (`git remote`)".into())
+        }
+        "submodule" if after.iter().any(|a| matches!(*a, "update" | "add" | "sync" | "init")) => {
+            Some("uses the network (`git submodule`)".into())
+        }
+        "archive" if after.iter().any(|a| a.starts_with("--remote")) => {
+            Some("uses the network (`git archive --remote`)".into())
+        }
+        s if s.starts_with("credential") => Some("reads a credential store (`git credential`)".into()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brief_shell_words_split_at_separators() {
+        let w = shell_words("cd x && sh -c \"git push\"");
+        let texts: Vec<String> = w
+            .iter()
+            .map(|w| match w {
+                Word::Text(t) => t.clone(),
+                Word::Boundary => "|".into(),
+            })
+            .collect();
+        assert_eq!(texts, ["cd", "x", "|", "sh", "-c", "git", "push"]);
+    }
+
+    #[test]
+    fn brief_basename_drops_dirs_and_extensions() {
+        assert_eq!(basename("/usr/bin/curl"), "curl");
+        assert_eq!(basename("c:/tools/curl.exe"), "curl");
+        assert_eq!(basename("git"), "git");
+    }
+
+    #[test]
+    fn brief_title_split() {
+        assert_eq!(split_title("G1-S2: Parse it"), ("G1-S2".into(), "Parse it".into()));
+        assert_eq!(split_title("G1-S2 Parse it"), ("G1-S2".into(), "Parse it".into()));
+        assert_eq!(split_title("G1-S2"), ("G1-S2".into(), String::new()));
+        assert_eq!(split_title("Some words: here"), ("Some".into(), "words: here".into()));
+    }
 }

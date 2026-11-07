@@ -1,0 +1,66 @@
+---
+source: crates/caster-formats/tests/goldens.rs
+expression: "questions::parse(QUESTIONS, &en())"
+---
+[
+  {
+    "n": 4,
+    "group": "B. Later",
+    "title": "Name of the CLI",
+    "question": "Keep the working name?",
+    "context": "",
+    "options": [],
+    "default": null,
+    "blocks": [],
+    "source": null,
+    "answer": null
+  },
+  {
+    "n": 3,
+    "group": "A. Blocks the milestone",
+    "title": "Retry policy",
+    "question": "How often does the client retry a failed upload?",
+    "context": "Uploads fail about once a day on the office network.",
+    "options": [
+      {
+        "key": "a",
+        "text": "never",
+        "recommended": false
+      },
+      {
+        "key": "b",
+        "text": "three times with backoff",
+        "recommended": true
+      }
+    ],
+    "default": "b",
+    "blocks": [
+      "G2-S4"
+    ],
+    "source": "docs/design.md ~120",
+    "answer": null
+  },
+  {
+    "n": 2,
+    "group": "A. Blocks the milestone",
+    "title": "Log format",
+    "question": "Plain text or JSON lines?",
+    "context": "",
+    "options": [
+      {
+        "key": "a",
+        "text": "plain text",
+        "recommended": false
+      },
+      {
+        "key": "b",
+        "text": "JSON lines",
+        "recommended": false
+      }
+    ],
+    "default": "a",
+    "blocks": [],
+    "source": null,
+    "answer": "b, JSON lines"
+  }
+]

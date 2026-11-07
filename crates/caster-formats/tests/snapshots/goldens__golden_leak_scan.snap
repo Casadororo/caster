@@ -1,0 +1,26 @@
+---
+source: crates/caster-formats/tests/goldens.rs
+expression: "leak::scan(text, &[\"C:\\\\work\\\\primary\".to_string()])"
+---
+[
+  {
+    "rule": "LEAK",
+    "message": "contains the forbidden term `claude`",
+    "line": 2
+  },
+  {
+    "rule": "LEAK",
+    "message": "contains the forbidden term `orchestrat`",
+    "line": 2
+  },
+  {
+    "rule": "LEAK",
+    "message": "contains the forbidden term `.claude`",
+    "line": 2
+  },
+  {
+    "rule": "LEAK",
+    "message": "contains the forbidden term `C:\\work\\primary`",
+    "line": 3
+  }
+]

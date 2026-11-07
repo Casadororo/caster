@@ -1,0 +1,71 @@
+---
+source: crates/caster-formats/tests/goldens.rs
+expression: "brief::lint(&b, &BriefSection::default(), &lc)"
+---
+[
+  {
+    "rule": "BR001",
+    "message": "required section `## Inputs` is missing",
+    "line": null
+  },
+  {
+    "rule": "BR001",
+    "message": "required section `## Behaviours` is missing",
+    "line": null
+  },
+  {
+    "rule": "BR001",
+    "message": "required section `## Out of scope` is missing",
+    "line": null
+  },
+  {
+    "rule": "BR001",
+    "message": "required section `## Coordination` is missing",
+    "line": null
+  },
+  {
+    "rule": "BR001",
+    "message": "required section `## Stop rule` is missing",
+    "line": null
+  },
+  {
+    "rule": "BR001",
+    "message": "required section `## Effort` is missing",
+    "line": null
+  },
+  {
+    "rule": "BR002",
+    "message": "18 prose words, over the executor's limit of 10",
+    "line": null
+  },
+  {
+    "rule": "BR005",
+    "message": "the acceptance block has no `entry:` line naming a test through the real entry point",
+    "line": 10
+  },
+  {
+    "rule": "BR006",
+    "message": "code map entry without a `path:line` reference",
+    "line": 7
+  },
+  {
+    "rule": "BR007",
+    "message": "`BAD` is not an ID of the project's grammar",
+    "line": 1
+  },
+  {
+    "rule": "BR007",
+    "message": "the title's ID `BAD` does not match the file name's `G1-S2`",
+    "line": 1
+  },
+  {
+    "rule": "BR008",
+    "message": "contains the forbidden term `orchestrat`",
+    "line": 4
+  },
+  {
+    "rule": "BR009",
+    "message": "`run:` line uses the network (`curl`)",
+    "line": 11
+  }
+]

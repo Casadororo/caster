@@ -1,40 +1,711 @@
 //! Reviews (`caster.review/1`): JSON extraction from a final message, the Markdown form, decisions and the
 //! review packet prompt.
+//!
+//! [`from_json`] reads a reviewer's JSON leniently (severity and verdict spellings, a string decision, a line
+//! number as a string, a lens map) and fails only on a structure it cannot read. [`render_md`] writes the origin
+//! layout, plus indented detail lines and a meta comment carrying the full SHA, so [`parse_md`] reads back the
+//! same review.
 
 use crate::FormatError;
+use crate::secrets;
 use caster_contracts::config::ReviewSection;
 use caster_contracts::flow::ReviewPacket;
-use caster_contracts::review::{Decision, Review};
-use serde_json::Value;
+use caster_contracts::report::Accepted;
+use caster_contracts::review::{
+    Decision, DecisionValue, Finding, LensScore, REVIEW_CONTRACT, Review, Severity, Verdict,
+};
+use regex::Regex;
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
-pub fn from_json(_v: &Value) -> Result<Review, FormatError> {
-    todo!("F3")
+/// Reads a `caster.review/1` object. A `contract` field, when present, must name `caster.review/1`. Findings
+/// without numbers are numbered in order; duplicate numbers are refused.
+pub fn from_json(v: &Value) -> Result<Review, FormatError> {
+    let Some(obj) = v.as_object() else {
+        return Err(FormatError::Invalid("the review is not a JSON object".into()));
+    };
+    if let Some(c) = obj.get("contract")
+        && c.as_str() != Some(REVIEW_CONTRACT)
+    {
+        return Err(FormatError::Invalid(format!(
+            "the review's contract is not {REVIEW_CONTRACT}"
+        )));
+    }
+    let normalized = normalize_review(obj);
+    let mut r: Review = serde_json::from_value(Value::Object(normalized))
+        .map_err(|e| FormatError::Invalid(format!("the review does not follow {REVIEW_CONTRACT}: {e}")))?;
+    if r.findings.iter().any(|f| f.n == 0) {
+        for (i, f) in r.findings.iter_mut().enumerate() {
+            f.n = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for f in &r.findings {
+        if !seen.insert(f.n) {
+            return Err(FormatError::Invalid(format!("finding number {} appears twice", f.n)));
+        }
+    }
+    Ok(r)
 }
 
-/// The review JSON object in a reviewer's final message, fenced or bare.
-pub fn extract_json(_message: &str) -> Option<Value> {
-    todo!("F3")
+/// The problems of a review against `[review]`: no ID or SHA, a score above the scale, a lens the config does not
+/// name, more findings than `max_findings`, a finding without a summary. Empty when the review is usable.
+pub fn validate(r: &Review, cfg: &ReviewSection) -> Vec<String> {
+    let mut out = Vec::new();
+    if r.id.trim().is_empty() {
+        out.push("no `id`".to_string());
+    }
+    if r.sha.trim().is_empty() {
+        out.push("no `sha`".to_string());
+    }
+    for l in &r.lenses {
+        if l.score > cfg.scale {
+            out.push(format!(
+                "lens `{}` scores {} on a scale of {}",
+                l.name, l.score, cfg.scale
+            ));
+        }
+        if !cfg.lenses.is_empty() && !cfg.lenses.iter().any(|c| c.eq_ignore_ascii_case(&l.name)) {
+            out.push(format!("lens `{}` is not one of [review] lenses", l.name));
+        }
+    }
+    if cfg.max_findings > 0 && r.findings.len() > cfg.max_findings as usize {
+        out.push(format!(
+            "{} findings, over max_findings {}",
+            r.findings.len(),
+            cfg.max_findings
+        ));
+    }
+    for f in &r.findings {
+        if f.summary.trim().is_empty() {
+            out.push(format!("finding {} has no summary", f.n));
+        }
+    }
+    out
 }
 
-pub fn parse_md(_text: &str) -> Result<Review, FormatError> {
-    todo!("F3")
+/// The review JSON object in a reviewer's final message, fenced or bare. Among fenced `json` blocks the last one
+/// that looks like a review wins; without one, the last bare object that looks like a review; failing both, the
+/// last object found.
+pub fn extract_json(message: &str) -> Option<Value> {
+    let fenced = fenced_objects(message);
+    if let Some(v) = pick(fenced) {
+        return Some(v);
+    }
+    pick(bare_objects(message))
 }
 
-/// The review in the origin layout, rendered for `paths.reviews`.
-pub fn render_md(_r: &Review, _cfg: &ReviewSection) -> String {
-    todo!("F3")
+/// Reads a review rendered by [`render_md`].
+pub fn parse_md(text: &str) -> Result<Review, FormatError> {
+    let text = text.replace("\r\n", "\n");
+    let mut r = Review::default();
+    let mut title = false;
+    let mut current: Option<Finding> = None;
+    let mut in_also = false;
+    for (i, line) in text.lines().enumerate() {
+        let n = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        if !title {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Some(c) = TITLE.captures(line) else {
+                return Err(FormatError::Syntax {
+                    line: n,
+                    message: "the first line must be `# <ID> blind review (<sha7>), <model>`".into(),
+                });
+            };
+            r.id = c[1].to_string();
+            let sha = c[2].trim();
+            r.sha = if sha == "-" { String::new() } else { sha.to_string() };
+            r.reviewer = c.get(3).map_or(String::new(), |m| m.as_str().trim().to_string());
+            title = true;
+            continue;
+        }
+        if let Some(c) = META.captures(line) {
+            r.sha = c[1].to_string();
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Scores:") {
+            let c = SCORES.captures(rest.trim()).ok_or_else(|| FormatError::Syntax {
+                line: n,
+                message: "the Scores line must end with `(<total>/<max>). Verdict: <verdict>.`".into(),
+            })?;
+            r.lenses = parse_lenses(&c[1], n)?;
+            r.verdict = verdict_from_word(&c[4]).ok_or_else(|| FormatError::Syntax {
+                line: n,
+                message: "unknown verdict".into(),
+            })?;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Confirmed:") {
+            r.confirmed = rest.trim().to_string();
+            continue;
+        }
+        if line.trim() == "Also:" {
+            if let Some(f) = current.take() {
+                r.findings.push(f);
+            }
+            in_also = true;
+            continue;
+        }
+        if in_also {
+            if let Some(item) = line.strip_prefix("- ") {
+                r.also.push(item.trim().to_string());
+            }
+            continue;
+        }
+        if let Some(c) = FINDING.captures(line) {
+            if let Some(f) = current.take() {
+                r.findings.push(f);
+            }
+            current = Some(finding_from_line(&c, n)?);
+            continue;
+        }
+        if let Some(detail) = line.strip_prefix("   ") {
+            if let Some(f) = current.as_mut() {
+                let (k, v) = detail.split_once(':').unwrap_or((detail, ""));
+                let v = v.trim().to_string();
+                match k.trim() {
+                    "Lens" => f.lens = v,
+                    "Evidence" => f.evidence = v,
+                    "Failure" => f.failure_scenario = v,
+                    "Fix" => f.fix = v,
+                    _ => {}
+                }
+            }
+            continue;
+        }
+    }
+    if let Some(f) = current.take() {
+        r.findings.push(f);
+    }
+    if !title {
+        return Err(FormatError::Missing("the review's title line".into()));
+    }
+    Ok(r)
+}
+
+/// The review in the origin layout, rendered for `paths.reviews`:
+///
+/// - a title `# <ID> blind review (<sha7>), <model>`, then a meta comment with the full SHA;
+/// - a `Scores:` line with the total, followed by `Verdict:`;
+/// - a `Confirmed:` line;
+/// - the findings, each as `N. MUST path:line — text -> FIX: reason`, with indented `Lens:`, `Evidence:`,
+///   `Failure:` and `Fix:` lines;
+/// - the `Also:` notes.
+///
+/// Secret values are redacted ([`secrets::redact`]); [`render_md_checked`] refuses them instead.
+pub fn render_md(r: &Review, cfg: &ReviewSection) -> String {
+    secrets::redact(&render_plain(r, cfg))
+}
+
+/// [`render_md`], refusing with [`FormatError::Secret`] when the review carries a secret.
+pub fn render_md_checked(r: &Review, cfg: &ReviewSection) -> Result<String, FormatError> {
+    let text = render_plain(r, cfg);
+    secrets::check(&text)?;
+    Ok(text)
 }
 
 /// The numbers of the findings with no decision.
-pub fn undecided(_r: &Review) -> Vec<u32> {
-    todo!("F3")
+pub fn undecided(r: &Review) -> Vec<u32> {
+    r.findings
+        .iter()
+        .filter(|f| f.decision.is_none())
+        .map(|f| f.n)
+        .collect()
 }
 
-pub fn decide(_r: &mut Review, _n: u32, _d: Decision) -> Result<(), FormatError> {
-    todo!("F3")
+/// Records decision `d` on finding `n`, replacing an earlier one. The reason passes the secret lint.
+pub fn decide(r: &mut Review, n: u32, d: Decision) -> Result<(), FormatError> {
+    secrets::check(&d.reason)?;
+    let f = r
+        .findings
+        .iter_mut()
+        .find(|f| f.n == n)
+        .ok_or_else(|| FormatError::NotFound(format!("finding {n} of review {}", r.id)))?;
+    f.decision = Some(d);
+    Ok(())
 }
 
-/// The reviewer prompt of a packet: claims only.
-pub fn packet_prompt(_p: &ReviewPacket) -> String {
-    todo!("F3")
+/// The reviewer prompt of a packet: claims only. The text is deterministic, so its SHA-256 identifies the packet.
+pub fn packet_prompt(p: &ReviewPacket) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("Blind review of {} at {}.\n\n", p.id, p.sha));
+    out.push_str("You review the change alone, against the code. Nothing below is an opinion: every line is a ");
+    out.push_str("claim to check.\n\n");
+    let base = if p.base.is_empty() {
+        "the integration branch"
+    } else {
+        p.base.as_str()
+    };
+    out.push_str(&format!(
+        "- The change: `git diff {base}..{}` and `git log {base}..{}`.\n",
+        p.sha, p.sha
+    ));
+    if !p.brief_path.is_empty() {
+        let at = if p.brief_commit.is_empty() {
+            p.sha.as_str()
+        } else {
+            p.brief_commit.as_str()
+        };
+        out.push_str(&format!("- The brief: `git show {at}:{}`.\n", p.brief_path));
+    }
+    out.push('\n');
+    if !p.lenses.is_empty() {
+        out.push_str(&format!("Lenses: {}.\n\n", p.lenses.join(", ")));
+    }
+    let mut claims: Vec<String> = p.claims.clone();
+    if let Some(rep) = &p.report {
+        claims.extend(report_claims(rep));
+    }
+    if claims.is_empty() {
+        out.push_str("Claims: none were made; check the change against the brief.\n\n");
+    } else {
+        out.push_str("Claims:\n");
+        for c in &claims {
+            out.push_str("- ");
+            out.push_str(&one_line(c));
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "Return one {REVIEW_CONTRACT} object in a fenced json block, with \"id\": \"{}\" and \"sha\": \"{}\":\n",
+        p.id, p.sha
+    ));
+    out.push_str("{\"id\", \"sha\", \"reviewer\", \"lenses\": [{\"name\", \"score\"}], ");
+    out.push_str("\"verdict\": \"merge|merge_with_fixes|rework|diagnose\", \"confirmed\", ");
+    out.push_str("\"findings\": [{\"n\", \"severity\": \"MUST|SHOULD|NICE\", \"lens\", \"file\", \"line\", ");
+    out.push_str("\"summary\", \"evidence\", \"failure_scenario\", \"fix\", \"decision\": null}], \"also\": []}\n");
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// JSON.
+
+fn normalize_review(obj: &Map<String, Value>) -> Map<String, Value> {
+    let mut o = obj.clone();
+    o.remove("contract");
+    if let Some(Value::String(v)) = o.get_mut("verdict") {
+        *v = snake(v);
+    }
+    match o.get("lenses").cloned() {
+        Some(Value::Object(m)) => {
+            let arr = m
+                .into_iter()
+                .map(|(name, score)| {
+                    let mut l = Map::new();
+                    l.insert("name".into(), Value::String(name));
+                    l.insert("score".into(), score_value(&score));
+                    Value::Object(l)
+                })
+                .collect();
+            o.insert("lenses".into(), Value::Array(arr));
+        }
+        Some(Value::Array(arr)) => {
+            let arr = arr
+                .into_iter()
+                .map(|l| match l {
+                    Value::Object(mut l) => {
+                        if let Some(s) = l.get("score").cloned() {
+                            l.insert("score".into(), score_value(&s));
+                        }
+                        Value::Object(l)
+                    }
+                    other => other,
+                })
+                .collect();
+            o.insert("lenses".into(), Value::Array(arr));
+        }
+        _ => {}
+    }
+    if let Some(Value::String(s)) = o.get("also").cloned() {
+        o.insert("also".into(), Value::Array(vec![Value::String(s)]));
+    }
+    if let Some(Value::Array(fs)) = o.get_mut("findings") {
+        for f in fs.iter_mut() {
+            if let Value::Object(f) = f {
+                normalize_finding(f);
+            }
+        }
+    }
+    o
+}
+
+fn normalize_finding(f: &mut Map<String, Value>) {
+    if let Some(Value::String(s)) = f.get_mut("severity") {
+        *s = s.trim().to_ascii_uppercase();
+    }
+    match f.get("line").cloned() {
+        Some(Value::String(s)) => {
+            let v = s.trim().parse::<u32>().ok().filter(|n| *n > 0);
+            f.insert("line".into(), v.map_or(Value::Null, Value::from));
+        }
+        Some(Value::Number(n)) if n.as_u64().is_none_or(|n| n == 0) => {
+            f.insert("line".into(), Value::Null);
+        }
+        _ => {}
+    }
+    if let Some(Value::String(s)) = f.get("n").cloned()
+        && let Ok(n) = s.trim().parse::<u32>()
+    {
+        f.insert("n".into(), Value::from(n));
+    }
+    match f.get("decision").cloned() {
+        Some(Value::String(s)) => {
+            let mut d = Map::new();
+            d.insert("value".into(), Value::String(snake(&s)));
+            d.insert("reason".into(), Value::String(String::new()));
+            f.insert("decision".into(), Value::Object(d));
+        }
+        Some(Value::Object(mut d)) => {
+            if let Some(Value::String(v)) = d.get_mut("value") {
+                *v = snake(v);
+            }
+            f.insert("decision".into(), Value::Object(d));
+        }
+        _ => {}
+    }
+}
+
+/// `Merge with fixes` and `merge-with-fixes` → `merge_with_fixes`.
+fn snake(s: &str) -> String {
+    s.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c == ' ' || c == '-' { '_' } else { c })
+        .collect()
+}
+
+fn score_value(v: &Value) -> Value {
+    match v {
+        Value::Number(n) => match n.as_u64() {
+            Some(u) => Value::from(u),
+            None => Value::from(n.as_f64().map_or(0, |f| f.max(0.0).round() as u64)),
+        },
+        Value::String(s) => s
+            .trim()
+            .parse::<f64>()
+            .map_or(Value::from(0u64), |f| Value::from(f.max(0.0).round() as u64)),
+        _ => Value::from(0u64),
+    }
+}
+
+fn looks_like_review(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| {
+        o.contains_key("verdict")
+            || o.contains_key("findings")
+            || o.get("contract").and_then(Value::as_str) == Some(REVIEW_CONTRACT)
+    })
+}
+
+fn pick(objects: Vec<Value>) -> Option<Value> {
+    if let Some(v) = objects.iter().rev().find(|v| looks_like_review(v)) {
+        return Some(v.clone());
+    }
+    objects.into_iter().last()
+}
+
+/// The objects of the fenced `json` blocks (or unlabelled blocks that start with `{`).
+fn fenced_objects(message: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut block: Option<(String, bool)> = None;
+    for line in message.lines() {
+        let t = line.trim();
+        match block.as_mut() {
+            Some((body, is_json)) => {
+                if t.starts_with("```") && t.trim_start_matches('`').is_empty() {
+                    let take = *is_json || body.trim_start().starts_with('{');
+                    if take
+                        && let Ok(v) = serde_json::from_str::<Value>(body)
+                        && v.is_object()
+                    {
+                        out.push(v);
+                    }
+                    block = None;
+                } else {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+            }
+            None => {
+                if let Some(info) = t.strip_prefix("```") {
+                    let info = info.trim().to_ascii_lowercase();
+                    block = Some((String::new(), info == "json" || info == "jsonc"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Every top-level JSON object in free text.
+fn bare_objects(message: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(off) = message[i..].find('{') {
+        let start = i + off;
+        let mut it = serde_json::Deserializer::from_str(&message[start..]).into_iter::<Value>();
+        match it.next() {
+            Some(Ok(v)) if v.is_object() => {
+                out.push(v);
+                i = start + it.byte_offset();
+            }
+            _ => i = start + 1,
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Markdown.
+
+static TITLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^#\s+(\S+)\s+blind review\s+\(([^,)]+)(?:,[^)]*)?\)(?:,\s*(.+))?\s*$").expect("title")
+});
+static META: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^<!--\s*caster\.review/1\s+sha=(\S+)\s*-->\s*$").expect("meta"));
+static SCORES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*?)\s*\((\d+)/(\d+)\)\.\s*Verdict:\s*([A-Za-z_ \-]+?)\.?\s*$").expect("scores"));
+static FINDING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d+)\.\s+(MUST|SHOULD|NICE)\s+(?:([^\s—]\S*)\s+)?—\s+(.*)$").expect("finding"));
+static DECISION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*?)\s+->\s+(FIX|NO CHANGE|LATER)(?::\s*(.*))?$").expect("decision"));
+
+fn render_plain(r: &Review, cfg: &ReviewSection) -> String {
+    let mut out = String::new();
+    let sha7: String = r.sha.chars().take(7).collect();
+    // CR: Review.ref — A§6.6's title is `(<sha7>, <ref>)`; the contract has no ref yet, so the title carries the
+    // SHA alone until the field lands ([`parse_md`] already reads both forms).
+    out.push_str(&format!(
+        "# {} blind review ({})",
+        r.id,
+        if sha7.is_empty() { "-" } else { &sha7 }
+    ));
+    if !r.reviewer.is_empty() {
+        out.push_str(", ");
+        out.push_str(&one_line(&r.reviewer));
+    }
+    out.push('\n');
+    if !r.sha.is_empty() {
+        out.push_str(&format!("<!-- {REVIEW_CONTRACT} sha={} -->\n", r.sha));
+    }
+    out.push('\n');
+    let total: u32 = r.lenses.iter().map(|l| l.score).sum();
+    let max = cfg
+        .scale
+        .saturating_mul(u32::try_from(r.lenses.len()).unwrap_or(u32::MAX));
+    let scores: Vec<String> = r
+        .lenses
+        .iter()
+        .map(|l| format!("{} {}", one_line(&l.name), l.score))
+        .collect();
+    let lead = if scores.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", scores.join(", "))
+    };
+    out.push_str(&format!(
+        "Scores:{lead} ({total}/{max}). Verdict: {}.\n",
+        verdict_word(r.verdict)
+    ));
+    let confirmed = one_line(&r.confirmed);
+    if confirmed.is_empty() {
+        out.push_str("Confirmed:\n");
+    } else {
+        out.push_str(&format!("Confirmed: {confirmed}\n"));
+    }
+    if !r.findings.is_empty() {
+        out.push('\n');
+    }
+    for f in &r.findings {
+        out.push_str(&finding_line(f));
+        out.push('\n');
+        for (k, v) in [
+            ("Lens", &f.lens),
+            ("Evidence", &f.evidence),
+            ("Failure", &f.failure_scenario),
+            ("Fix", &f.fix),
+        ] {
+            let v = one_line(v);
+            if !v.is_empty() {
+                out.push_str(&format!("   {k}: {v}\n"));
+            }
+        }
+    }
+    if !r.also.is_empty() {
+        out.push_str("\nAlso:\n");
+        for a in &r.also {
+            out.push_str(&format!("- {}\n", one_line(a)));
+        }
+    }
+    out
+}
+
+/// `N. MUST path:line — text -> FIX: reason`.
+fn finding_line(f: &Finding) -> String {
+    let mut s = format!("{}. {}", f.n, severity_word(f.severity));
+    let mut loc = one_line(&f.file);
+    if let Some(l) = f.line
+        && !loc.is_empty()
+    {
+        loc.push_str(&format!(":{l}"));
+    }
+    if !loc.is_empty() {
+        s.push(' ');
+        s.push_str(&loc);
+    }
+    s.push_str(" — ");
+    s.push_str(&one_line(&f.summary));
+    if let Some(d) = &f.decision {
+        s.push_str(" -> ");
+        s.push_str(decision_word(d.value));
+        let reason = one_line(&d.reason);
+        if !reason.is_empty() {
+            s.push_str(": ");
+            s.push_str(&reason);
+        }
+    }
+    s
+}
+
+fn finding_from_line(c: &regex::Captures, n: u32) -> Result<Finding, FormatError> {
+    let mut f = Finding::default();
+    f.n = c[1].parse().map_err(|_| FormatError::Syntax {
+        line: n,
+        message: "finding number out of range".into(),
+    })?;
+    f.severity = match &c[2] {
+        "SHOULD" => Severity::Should,
+        "NICE" => Severity::Nice,
+        _ => Severity::Must,
+    };
+    if let Some(loc) = c.get(3) {
+        let loc = loc.as_str();
+        match loc.rsplit_once(':') {
+            Some((file, line)) if !line.is_empty() && line.chars().all(|c| c.is_ascii_digit()) => {
+                f.file = file.to_string();
+                f.line = line.parse().ok();
+            }
+            _ => f.file = loc.to_string(),
+        }
+    }
+    let rest = &c[4];
+    match DECISION.captures(rest) {
+        Some(d) => {
+            f.summary = d[1].to_string();
+            let value = match &d[2] {
+                "NO CHANGE" => DecisionValue::NoChange,
+                "LATER" => DecisionValue::Later,
+                _ => DecisionValue::Fix,
+            };
+            f.decision = Some(Decision::new(value, d.get(3).map_or("", |m| m.as_str()).trim()));
+        }
+        None => f.summary = rest.to_string(),
+    }
+    Ok(f)
+}
+
+fn parse_lenses(s: &str, n: u32) -> Result<Vec<LensScore>, FormatError> {
+    let mut out = Vec::new();
+    for part in s.split(", ").map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, score) = part.rsplit_once(' ').ok_or_else(|| FormatError::Syntax {
+            line: n,
+            message: "a lens score is `<name> <score>`".into(),
+        })?;
+        let score = score.parse::<u32>().map_err(|_| FormatError::Syntax {
+            line: n,
+            message: "a lens score is a whole number".into(),
+        })?;
+        out.push(LensScore::new(name.trim(), score));
+    }
+    Ok(out)
+}
+
+fn severity_word(s: Severity) -> &'static str {
+    match s {
+        Severity::Should => "SHOULD",
+        Severity::Nice => "NICE",
+        _ => "MUST",
+    }
+}
+
+fn decision_word(d: DecisionValue) -> &'static str {
+    match d {
+        DecisionValue::NoChange => "NO CHANGE",
+        DecisionValue::Later => "LATER",
+        _ => "FIX",
+    }
+}
+
+fn verdict_word(v: Verdict) -> &'static str {
+    match v {
+        Verdict::Merge => "merge",
+        Verdict::MergeWithFixes => "merge_with_fixes",
+        Verdict::Diagnose => "diagnose",
+        _ => "rework",
+    }
+}
+
+fn verdict_from_word(w: &str) -> Option<Verdict> {
+    match snake(w).as_str() {
+        "merge" => Some(Verdict::Merge),
+        "merge_with_fixes" => Some(Verdict::MergeWithFixes),
+        "rework" => Some(Verdict::Rework),
+        "diagnose" => Some(Verdict::Diagnose),
+        _ => None,
+    }
+}
+
+/// The text on one line: newlines and runs of whitespace become one space.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn report_claims(rep: &caster_contracts::report::LaneReport) -> Vec<String> {
+    let mut out = Vec::new();
+    let accepted = match rep.accepted {
+        Accepted::Yes => "yes",
+        Accepted::Partly => "partly",
+        _ => "no",
+    };
+    out.push(format!("The lane reports its acceptance as passed: {accepted}."));
+    if !rep.changed.is_empty() {
+        out.push(format!(
+            "The lane reports these files changed: {}.",
+            rep.changed.join(", ")
+        ));
+    }
+    for n in &rep.numbers {
+        out.push(format!("The lane reports: {n}."));
+    }
+    for d in &rep.deviations {
+        out.push(format!("The lane reports a deviation from the brief: {d}."));
+    }
+    for o in &rep.open {
+        out.push(format!("The lane reports as open: {o}."));
+    }
+    if !rep.gate.is_empty() {
+        out.push(format!("The lane reports the gate: {}.", rep.gate));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_snake_spellings() {
+        assert_eq!(snake("Merge with fixes"), "merge_with_fixes");
+        assert_eq!(snake("no-change"), "no_change");
+    }
+
+    #[test]
+    fn review_bare_objects_skip_non_json_braces() {
+        let found = bare_objects("set {a} then {\"verdict\":\"merge\"} and {\"x\":1}");
+        assert_eq!(found.len(), 2);
+        assert!(looks_like_review(&found[0]));
+    }
 }

@@ -1,0 +1,6 @@
+---
+source: crates/caster-formats/tests/goldens.rs
+expression: text
+---
+- 2026-11-01 G1-S2 merged (claude 9c1e2d4): Parse the config file. Review 47/60; 3 fixed, 1 later.
+- 14:05 Check the flaky upload test

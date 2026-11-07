@@ -2,7 +2,11 @@
 //! reviews, lane reports, questions, decisions, STATUS, queue notes, the plan, and the secret and leak lints.
 //!
 //! The signatures are frozen by the bootstrap; slice F3 implements the bodies (build plan §1.2). Every writer
-//! here calls [`secrets::guard`] on the user-supplied text.
+//! here passes the user-supplied text through the secret lint ([`secrets`]): the fallible writers
+//! (`questions::answer`, `plan::add`, `review::decide`) refuse a secret with [`FormatError::Secret`]; the writers
+//! whose frozen signature cannot fail (`questions::add`, `decisions::append`, `queue::note`, `status::line`,
+//! `review::render_md`) redact each secret value, and each has a `_checked` twin that refuses instead, which the
+//! ops call so the refusal reaches the caller as `SECRET_DETECTED`.
 
 pub mod brief;
 pub mod decisions;
