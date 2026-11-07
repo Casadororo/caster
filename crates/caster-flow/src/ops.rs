@@ -1,0 +1,475 @@
+//! The ops of this crate (architecture §8.2): brief, lane, gate, accept and workflow render.
+//!
+//! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2). The bodies are
+//! slice A3's; until then each `Output` renders as JSON text.
+
+use caster_contracts::CasterError;
+use caster_contracts::flow::{
+    AcceptanceResult, BriefCommitOutput, BriefLint, BriefNewOutput, BriefShow, GateInstallOutput, GateLast,
+    GateRunOutput, LaneCleanOutput, LaneCommitOutput, LanePlan, LaneSetupOutput, WorkflowRender,
+};
+use caster_contracts::input::{
+    AcceptInput, BriefCommitInput, BriefLintInput, BriefNewInput, BriefShowInput, GateCheckInput, GateInstallInput,
+    GateLastInput, GateRunInput, GateWaitInput, LaneCleanInput, LaneCommitInput, LaneListInput, LanePlanInput,
+    LaneReportInput, LaneSetupInput, LaneShowInput, WorkflowRenderInput,
+};
+use caster_contracts::report::{LaneReportOutput, LaneShow};
+use caster_contracts::state::LaneList;
+use caster_op::{Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText, render_json};
+
+caster_op::declare_output!(
+    /// An op output of this crate: it serialises as, and has the JSON Schema of, its data contract.
+    pub Out
+);
+
+/// `caster brief new` (writes the repository): write a brief skeleton for a slice.
+pub struct BriefNewOp;
+
+impl Op for BriefNewOp {
+    const NAME: &'static str = "brief.new";
+    const CLI: &'static [&'static str] = &["brief", "new"];
+    const FAMILY: Family = Family::Brief;
+    const EFFECT: Effect = Effect::Repo;
+    const ABOUT: &'static str = "Write a brief skeleton for a slice";
+    const DATA_CONTRACT: &'static str = "caster.brief.new/1";
+    type Input = BriefNewInput;
+    type Output = Out<BriefNewOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster brief lint` (reads): lint briefs (BR001 to BR009).
+pub struct BriefLintOp;
+
+impl Op for BriefLintOp {
+    const NAME: &'static str = "brief.lint";
+    const CLI: &'static [&'static str] = &["brief", "lint"];
+    const FAMILY: Family = Family::Brief;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "Lint briefs (BR001 to BR009)";
+    const DATA_CONTRACT: &'static str = "caster.brief.lint/1";
+    const MCP: Option<McpMeta> = Some(McpMeta::new("brief_lint", McpFamily::Core, McpMeta::LANE_ROLES));
+    type Input = BriefLintInput;
+    type Output = Out<BriefLint>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster brief show` (reads): show a committed brief, or one of its sections.
+pub struct BriefShowOp;
+
+impl Op for BriefShowOp {
+    const NAME: &'static str = "brief.show";
+    const CLI: &'static [&'static str] = &["brief", "show"];
+    const FAMILY: Family = Family::Brief;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "Show a committed brief, or one of its sections";
+    const DATA_CONTRACT: &'static str = "caster.brief.show/1";
+    type Input = BriefShowInput;
+    type Output = Out<BriefShow>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster brief commit` (writes the repository): commit briefs on the integration branch.
+pub struct BriefCommitOp;
+
+impl Op for BriefCommitOp {
+    const NAME: &'static str = "brief.commit";
+    const CLI: &'static [&'static str] = &["brief", "commit"];
+    const FAMILY: Family = Family::Brief;
+    const EFFECT: Effect = Effect::Repo;
+    const ABOUT: &'static str = "Commit briefs on the integration branch";
+    const DATA_CONTRACT: &'static str = "caster.brief.commit/1";
+    type Input = BriefCommitInput;
+    type Output = Out<BriefCommitOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster lane plan` (reads): the exact Agent launch for a slice.
+pub struct LanePlanOp;
+
+impl Op for LanePlanOp {
+    const NAME: &'static str = "lane.plan";
+    const CLI: &'static [&'static str] = &["lane", "plan"];
+    const FAMILY: Family = Family::Lane;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "The exact Agent launch for a slice";
+    const DATA_CONTRACT: &'static str = "caster.lane.plan/1";
+    const MCP: Option<McpMeta> = Some(McpMeta::new("lane_plan", McpFamily::Core, McpMeta::ORCHESTRATOR_ROLES));
+    type Input = LanePlanInput;
+    type Output = Out<LanePlan>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster lane setup` (writes the repository): prepare a lane worktree and record its slice ID.
+pub struct LaneSetupOp;
+
+impl Op for LaneSetupOp {
+    const NAME: &'static str = "lane.setup";
+    const CLI: &'static [&'static str] = &["lane", "setup"];
+    const FAMILY: Family = Family::Lane;
+    const EFFECT: Effect = Effect::Repo;
+    const ABOUT: &'static str = "Prepare a lane worktree and record its slice ID";
+    const DATA_CONTRACT: &'static str = "caster.lane.setup/1";
+    type Input = LaneSetupInput;
+    type Output = Out<LaneSetupOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster lane commit` (writes the repository): commit a lane through the main root's gate.
+pub struct LaneCommitOp;
+
+impl Op for LaneCommitOp {
+    const NAME: &'static str = "lane.commit";
+    const CLI: &'static [&'static str] = &["lane", "commit"];
+    const FAMILY: Family = Family::Lane;
+    const EFFECT: Effect = Effect::Repo;
+    const ABOUT: &'static str = "Commit a lane through the main root's gate";
+    const DATA_CONTRACT: &'static str = "caster.lane.commit/1";
+    type Input = LaneCommitInput;
+    type Output = Out<LaneCommitOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster lane report` (writes the ops dir): record a lane report.
+pub struct LaneReportOp;
+
+impl Op for LaneReportOp {
+    const NAME: &'static str = "lane.report";
+    const CLI: &'static [&'static str] = &["lane", "report"];
+    const FAMILY: Family = Family::Lane;
+    const EFFECT: Effect = Effect::Ops;
+    const ABOUT: &'static str = "Record a lane report";
+    const DATA_CONTRACT: &'static str = "caster.lane.report/1";
+    type Input = LaneReportInput;
+    type Output = Out<LaneReportOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster lane show` (reads): show a slice's recorded lane report.
+pub struct LaneShowOp;
+
+impl Op for LaneShowOp {
+    const NAME: &'static str = "lane.show";
+    const CLI: &'static [&'static str] = &["lane", "show"];
+    const FAMILY: Family = Family::Lane;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "Show a slice's recorded lane report";
+    const DATA_CONTRACT: &'static str = "caster.lane.show/1";
+    const MCP: Option<McpMeta> = Some(McpMeta::new(
+        "lane_report",
+        McpFamily::Core,
+        McpMeta::ORCHESTRATOR_ROLES,
+    ));
+    type Input = LaneShowInput;
+    type Output = Out<LaneShow>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster lane list` (reads): list the lanes and their worktrees.
+pub struct LaneListOp;
+
+impl Op for LaneListOp {
+    const NAME: &'static str = "lane.list";
+    const CLI: &'static [&'static str] = &["lane", "list"];
+    const FAMILY: Family = Family::Lane;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "List the lanes and their worktrees";
+    const DATA_CONTRACT: &'static str = "caster.lane.list/1";
+    type Input = LaneListInput;
+    type Output = Out<LaneList>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster lane clean` (writes the repository): remove the worktrees of merged lanes.
+pub struct LaneCleanOp;
+
+impl Op for LaneCleanOp {
+    const NAME: &'static str = "lane.clean";
+    const CLI: &'static [&'static str] = &["lane", "clean"];
+    const FAMILY: Family = Family::Lane;
+    const EFFECT: Effect = Effect::Repo;
+    const ABOUT: &'static str = "Remove the worktrees of merged lanes";
+    const DATA_CONTRACT: &'static str = "caster.lane.clean/1";
+    type Input = LaneCleanInput;
+    type Output = Out<LaneCleanOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster gate run` (writes the ops dir): run the gate and record the result.
+pub struct GateRunOp;
+
+impl Op for GateRunOp {
+    const NAME: &'static str = "gate.run";
+    const CLI: &'static [&'static str] = &["gate", "run"];
+    const FAMILY: Family = Family::Gate;
+    const EFFECT: Effect = Effect::Ops;
+    const ABOUT: &'static str = "Run the gate and record the result";
+    const DATA_CONTRACT: &'static str = "caster.gate.run/1";
+    type Input = GateRunInput;
+    type Output = Out<GateRunOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster gate wait` (reads): wait for a detached gate, up to 540 s per call.
+pub struct GateWaitOp;
+
+impl Op for GateWaitOp {
+    const NAME: &'static str = "gate.wait";
+    const CLI: &'static [&'static str] = &["gate", "wait"];
+    const FAMILY: Family = Family::Gate;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "Wait for a detached gate, up to 540 s per call";
+    const DATA_CONTRACT: &'static str = "caster.gate.run/1";
+    type Input = GateWaitInput;
+    type Output = Out<GateRunOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster gate last` (reads): the last gate record for a tree.
+pub struct GateLastOp;
+
+impl Op for GateLastOp {
+    const NAME: &'static str = "gate.last";
+    const CLI: &'static [&'static str] = &["gate", "last"];
+    const FAMILY: Family = Family::Gate;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "The last gate record for a tree";
+    const DATA_CONTRACT: &'static str = "caster.gate.last/1";
+    const MCP: Option<McpMeta> = Some(McpMeta::new("gate_last", McpFamily::Core, McpMeta::LANE_ROLES));
+    type Input = GateLastInput;
+    type Output = Out<GateLast>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster gate install` (writes the repository): generate the git hooks.
+pub struct GateInstallOp;
+
+impl Op for GateInstallOp {
+    const NAME: &'static str = "gate.install";
+    const CLI: &'static [&'static str] = &["gate", "install"];
+    const FAMILY: Family = Family::Gate;
+    const EFFECT: Effect = Effect::Repo;
+    const ABOUT: &'static str = "Generate the git hooks";
+    const DATA_CONTRACT: &'static str = "caster.gate.install/1";
+    type Input = GateInstallInput;
+    type Output = Out<GateInstallOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster gate check` (reads): check the installed git hooks.
+pub struct GateCheckOp;
+
+impl Op for GateCheckOp {
+    const NAME: &'static str = "gate.check";
+    const CLI: &'static [&'static str] = &["gate", "check"];
+    const FAMILY: Family = Family::Gate;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "Check the installed git hooks";
+    const DATA_CONTRACT: &'static str = "caster.gate.install/1";
+    type Input = GateCheckInput;
+    type Output = Out<GateInstallOutput>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster accept` (writes the ops dir): run a committed brief's acceptance lines.
+pub struct AcceptOp;
+
+impl Op for AcceptOp {
+    const NAME: &'static str = "accept";
+    const CLI: &'static [&'static str] = &["accept"];
+    const FAMILY: Family = Family::Gate;
+    const EFFECT: Effect = Effect::Ops;
+    const ABOUT: &'static str = "Run a committed brief's acceptance lines";
+    const DATA_CONTRACT: &'static str = "caster.accept/1";
+    type Input = AcceptInput;
+    type Output = Out<AcceptanceResult>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+/// `caster workflow render` (reads): render a Workflow script for a chain of slices.
+pub struct WorkflowRenderOp;
+
+impl Op for WorkflowRenderOp {
+    const NAME: &'static str = "workflow.render";
+    const CLI: &'static [&'static str] = &["workflow", "render"];
+    const FAMILY: Family = Family::Lane;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "Render a Workflow script for a chain of slices";
+    const DATA_CONTRACT: &'static str = "caster.workflow.render/1";
+    type Input = WorkflowRenderInput;
+    type Output = Out<WorkflowRender>;
+
+    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        todo!("A3")
+    }
+}
+
+// Placeholder text renderings: JSON until slice A3 writes the compact text forms.
+
+impl RenderText for Out<BriefNewOutput> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<BriefLint> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<BriefShow> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<BriefCommitOutput> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<LanePlan> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<LaneSetupOutput> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<LaneCommitOutput> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<LaneReportOutput> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<LaneShow> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<LaneList> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<LaneCleanOutput> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<GateRunOutput> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<GateLast> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<GateInstallOutput> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<AcceptanceResult> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+impl RenderText for Out<WorkflowRender> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        render_json(&self.0, out);
+    }
+}
+
+/// Registers this crate's ops, in the order of architecture §8.2.
+pub fn register(r: &mut Registry) {
+    r.add::<BriefNewOp>();
+    r.add::<BriefLintOp>();
+    r.add::<BriefShowOp>();
+    r.add::<BriefCommitOp>();
+    r.add::<LanePlanOp>();
+    r.add::<LaneSetupOp>();
+    r.add::<LaneCommitOp>();
+    r.add::<LaneReportOp>();
+    r.add::<LaneShowOp>();
+    r.add::<LaneListOp>();
+    r.add::<LaneCleanOp>();
+    r.add::<GateRunOp>();
+    r.add::<GateWaitOp>();
+    r.add::<GateLastOp>();
+    r.add::<GateInstallOp>();
+    r.add::<GateCheckOp>();
+    r.add::<AcceptOp>();
+    r.add::<WorkflowRenderOp>();
+}

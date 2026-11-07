@@ -1,0 +1,184 @@
+//! The op context: project, user config, environment facts, capabilities, clock, providers and global flags.
+
+use crate::env::{Capabilities, EnvFacts};
+use crate::output::RenderOpts;
+use crate::providers::{Clock, DoctorCheck, Providers};
+use caster_contracts::config::{ProjectConfig, UserConfig};
+use caster_contracts::{CasterError, ErrorCode};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// The output format of `--format` (`--json` is `json`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Format {
+    #[default]
+    Text,
+    Json,
+    /// One envelope per item, for streaming commands.
+    Jsonl,
+    Md,
+}
+
+/// The global flags of architecture §8.1, as the CLI adapter parsed them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GlobalOpts {
+    /// `--json`: exactly one envelope on stdout.
+    pub json: bool,
+    pub format: Format,
+    /// `--plan` / `--dry-run`: ops whose effect is not Read return their plan and write nothing.
+    pub plan: bool,
+    pub yes: bool,
+    pub quiet: bool,
+    /// `--contract <n>`: serve an older major of the data contract.
+    pub contract: Option<u32>,
+    /// `-C, --project <dir>`: run as if started in this directory.
+    pub project: Option<PathBuf>,
+    /// `--config <file>`: the user config file (overrides `CASTER_CONFIG`).
+    pub config: Option<PathBuf>,
+    pub no_color: bool,
+    /// `--timings`, written to stderr.
+    pub timings: bool,
+}
+
+/// Where the project config of a context came from (architecture §4.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ConfigSource {
+    /// `<main_root>/caster.toml` (or the integration worktree's copy when configured).
+    #[default]
+    MainRoot,
+    /// `git show <sha>:caster.toml` on the integration branch.
+    IntegrationRef { sha: String },
+    /// The discovered worktree's own copy (read-only ops).
+    Worktree,
+    /// A known project whose config is missing or invalid: built-in defaults only (§4.3).
+    Defaults,
+}
+
+/// A discovered project.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ProjectHandle {
+    /// `project.id`.
+    pub id: String,
+    pub config: ProjectConfig,
+    pub config_source: ConfigSource,
+    /// The directory that holds the `caster.toml` that was read; inside a lane, the worktree root.
+    pub root: PathBuf,
+    /// The main checkout's root (`git rev-parse --git-common-dir`'s parent).
+    pub main_root: PathBuf,
+    /// `<ops.root>/<project.id>/`.
+    pub ops_dir: PathBuf,
+}
+
+impl ProjectHandle {
+    pub fn new(
+        config: ProjectConfig,
+        config_source: ConfigSource,
+        root: PathBuf,
+        main_root: PathBuf,
+        ops_dir: PathBuf,
+    ) -> Self {
+        Self {
+            id: config.project.id.clone(),
+            config,
+            config_source,
+            root,
+            main_root,
+            ops_dir,
+        }
+    }
+}
+
+/// The system clock.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+
+/// What an op runs with. The `caster` lib builds it once per invocation (`caster::context`); tests build it with
+/// [`crate::fakes::ctx`] and assign the fields they need.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct Ctx {
+    pub cwd: PathBuf,
+    /// The discovered project; `None` outside a project, or when its config failed to load (see
+    /// [`Ctx::project_error`]).
+    pub project: Option<ProjectHandle>,
+    pub user: UserConfig,
+    /// The user config file that was read, if any.
+    pub user_file: Option<PathBuf>,
+    /// The Claude Code home, as a fact for deny lists. Only caster-claude reads under it (architecture §2).
+    pub claude_home: Option<PathBuf>,
+    pub env: EnvFacts,
+    pub caps: Capabilities,
+    pub clock: Arc<dyn Clock>,
+    pub providers: Providers,
+    /// Every doctor check: caster-doctor's and caster-exec's.
+    pub checks: Arc<Vec<Box<dyn DoctorCheck>>>,
+    pub opts: GlobalOpts,
+    /// Why the project config could not be loaded, when discovery found one that is invalid. Ops that need a
+    /// project return it; `doctor` and `config validate` report it.
+    pub project_error: Option<CasterError>,
+}
+
+impl Ctx {
+    /// A context with no project, the system clock, no doctor checks and default flags; the capabilities are
+    /// computed from `env`, `cwd` and `user`.
+    pub fn new(cwd: PathBuf, env: EnvFacts, user: UserConfig, providers: Providers) -> Self {
+        let caps = Capabilities::compute(&env, &cwd, &user);
+        Self {
+            cwd,
+            project: None,
+            user,
+            user_file: None,
+            claude_home: None,
+            env,
+            caps,
+            clock: Arc::new(SystemClock),
+            providers,
+            checks: Arc::new(Vec::new()),
+            opts: GlobalOpts::default(),
+            project_error: None,
+        }
+    }
+
+    /// The project, or the error to return when there is none: the load error of an invalid config, else
+    /// `CONFIG_MISSING`.
+    pub fn project(&self) -> Result<&ProjectHandle, CasterError> {
+        match (&self.project, &self.project_error) {
+            (Some(p), _) => Ok(p),
+            (None, Some(e)) => Err(e.clone()),
+            (None, None) => Err(CasterError::new(
+                ErrorCode::ConfigMissing,
+                "not inside a caster project (no caster.toml found)",
+            )
+            .with_run("caster init")),
+        }
+    }
+
+    /// The clock's current time.
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
+    /// Whether the op should return its plan and write nothing (`--plan`).
+    pub fn plan_only(&self) -> bool {
+        self.opts.plan
+    }
+
+    /// The text render options of this invocation.
+    pub fn render_opts(&self) -> RenderOpts {
+        RenderOpts::from_opts(&self.opts, self.env.stdout_tty)
+    }
+}

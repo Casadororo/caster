@@ -1,0 +1,401 @@
+//! Environment facts and capabilities (architecture §2, §7.2).
+//!
+//! [`EnvFacts::detect`] is the one place outside the `caster` lib, the guard's `main`, xtask and the testkit
+//! that reads the process environment. Tests never touch it: they build [`EnvFacts::from_vars`].
+
+use caster_contracts::config::UserConfig;
+use caster_contracts::ledger::Role;
+use caster_contracts::{CasterError, ErrorCode};
+use std::collections::BTreeMap;
+use std::io::IsTerminal;
+use std::path::{Component, Path, PathBuf};
+
+/// Variables that mark an agent's or a sandbox's environment. Any of them, set to any value, removes
+/// `owner_act` (architecture §7.2).
+pub const AGENT_MARKERS: &[&str] = &["CLAUDECODE", "CASTER_AGENT_SHELL", "CASTER_SANDBOX"];
+
+/// Variables that executor CLIs set inside their own sandboxes. They mark an executor environment like
+/// `CASTER_SANDBOX` does.
+///
+/// Unverified against the vendor's documentation (an `Open` item for A1, which owns the executor adapters).
+/// `CODEX_SANDBOX_NETWORK_DISABLED` signals a no-network policy rather than a full sandbox; it still counts as a
+/// marker on purpose: only the executor sets it, so the process runs for an executor, and confining it fails closed.
+pub const EXECUTOR_MARKERS: &[&str] = &["CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"];
+
+/// The process environment, captured once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EnvFacts {
+    /// Every variable, with names and values decoded lossily. The only environment access (§2).
+    pub vars: BTreeMap<String, String>,
+    /// The agent and executor markers present, by name, in the order of [`AGENT_MARKERS`] then
+    /// [`EXECUTOR_MARKERS`].
+    pub agent_markers: Vec<String>,
+    pub stdin_tty: bool,
+    pub stdout_tty: bool,
+    /// `CASTER_SANDBOX` or an executor marker is present.
+    pub sandbox: bool,
+    /// `executor` in a sandbox, else the role `CASTER_ROLE` names. A hint only: it registers nothing (§10.4).
+    pub role_hint: Option<Role>,
+}
+
+impl EnvFacts {
+    /// Captures the process environment and whether stdin and stdout are terminals.
+    pub fn detect() -> Self {
+        let vars = std::env::vars_os()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+            .collect();
+        Self::from_vars(vars, std::io::stdin().is_terminal(), std::io::stdout().is_terminal())
+    }
+
+    /// Facts from explicit variables, for tests and for hook inputs.
+    pub fn from_vars(vars: BTreeMap<String, String>, stdin_tty: bool, stdout_tty: bool) -> Self {
+        let mut facts = Self {
+            vars,
+            stdin_tty,
+            stdout_tty,
+            ..Self::default()
+        };
+        facts.agent_markers = AGENT_MARKERS
+            .iter()
+            .chain(EXECUTOR_MARKERS)
+            .filter(|k| facts.get(k).is_some())
+            .map(|k| (*k).to_string())
+            .collect();
+        facts.sandbox =
+            facts.get("CASTER_SANDBOX").is_some() || EXECUTOR_MARKERS.iter().any(|k| facts.get(k).is_some());
+        facts.role_hint = if facts.sandbox {
+            Some(Role::Executor)
+        } else {
+            facts.get("CASTER_ROLE").and_then(|r| Role::from_name(r.trim()))
+        };
+        facts
+    }
+
+    /// A variable's value. Names compare case-insensitively on Windows, as the OS does.
+    pub fn get(&self, k: &str) -> Option<&str> {
+        if let Some(v) = self.vars.get(k) {
+            return Some(v);
+        }
+        if cfg!(windows) {
+            return self
+                .vars
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(k))
+                .map(|(_, v)| v.as_str());
+        }
+        None
+    }
+
+    /// The user's home directory: `HOME`, else `USERPROFILE`.
+    pub fn home(&self) -> Option<PathBuf> {
+        ["HOME", "USERPROFILE"]
+            .iter()
+            .filter_map(|k| self.get(k))
+            .find(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+/// A capability an op may require.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Capability {
+    /// Read Claude Code data (sessions, transcripts, quota).
+    ReadClaudeData,
+    /// Act for the owner.
+    OwnerAct,
+    /// Use the network.
+    Network,
+    /// Write outside the repository and the ops dir: the user config, the plugin, executor clones and homes.
+    WriteMachine,
+}
+
+impl Capability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Capability::ReadClaudeData => "read_claude_data",
+            Capability::OwnerAct => "owner_act",
+            Capability::Network => "network",
+            Capability::WriteMachine => "write_machine",
+        }
+    }
+}
+
+/// What this invocation may do. The default grants nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Capabilities {
+    pub read_claude_data: bool,
+    pub owner_act: bool,
+    pub network: bool,
+    pub write_machine: bool,
+}
+
+impl Capabilities {
+    /// Every capability, for tests that exercise an op's body rather than the wrappers.
+    pub fn all() -> Self {
+        Self {
+            read_claude_data: true,
+            owner_act: true,
+            network: true,
+            write_machine: true,
+        }
+    }
+
+    /// The capabilities of architecture §7.2:
+    ///
+    /// - in a sandbox, or with `cwd` under a configured executor clone, nothing but plain reads;
+    /// - `owner_act` also needs no agent marker, and a terminal on both stdin and stdout.
+    pub fn compute(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Self {
+        let home = env.home();
+        let in_clone = user
+            .executors
+            .iter()
+            .filter_map(|e| expand_home(e.clone.trim(), home.as_deref()))
+            .any(|clone| is_within(cwd, &clone));
+        let confined = env.sandbox || in_clone;
+        Self {
+            read_claude_data: !confined,
+            owner_act: !confined && env.agent_markers.is_empty() && env.stdin_tty && env.stdout_tty,
+            network: !confined,
+            write_machine: !confined,
+        }
+    }
+
+    pub fn has(&self, c: Capability) -> bool {
+        match c {
+            Capability::ReadClaudeData => self.read_claude_data,
+            Capability::OwnerAct => self.owner_act,
+            Capability::Network => self.network,
+            Capability::WriteMachine => self.write_machine,
+        }
+    }
+
+    /// `OWNER_ONLY` for a missing owner capability, `CAPABILITY_DENIED` for the others.
+    pub fn require(&self, c: Capability) -> Result<(), CasterError> {
+        if self.has(c) {
+            return Ok(());
+        }
+        Err(match c {
+            Capability::OwnerAct => CasterError::new(
+                ErrorCode::OwnerOnly,
+                "an owner act: the owner runs it in their own terminal, with no agent marker in the environment",
+            ),
+            other => CasterError::new(
+                ErrorCode::CapabilityDenied,
+                format!(
+                    "capability {} is not available here (sandbox or executor clone)",
+                    other.as_str()
+                ),
+            ),
+        })
+    }
+}
+
+/// An absolute path from a configured one (an executor clone or home, a `path_extra` entry): `~` and `~/x` expand
+/// against `home`; an empty or relative path, or `~` without a home, gives `None`. The caller trims. Shared by
+/// [`Capabilities::compute`] and the `caster` lib, so the clone that confines an invocation is the clone the
+/// executor providers use.
+pub fn expand_home(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
+    if raw.is_empty() {
+        return None;
+    }
+    let path = if raw == "~" {
+        home?.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        home?.join(rest)
+    } else {
+        PathBuf::from(raw)
+    };
+    path.is_absolute().then_some(path)
+}
+
+/// Whether `path` and `other` name the same directory, compared as [`is_within`] compares.
+pub fn same_path(path: &Path, other: &Path) -> bool {
+    let (a, b) = (comparable(path), comparable(other));
+    a.components().count() == b.components().count()
+        && a.components().zip(b.components()).all(|(x, y)| same_component(x, y))
+}
+
+/// Whether `path` is `root` or inside it, comparing canonical forms when they exist and lexically cleaned forms
+/// otherwise, case-insensitively on Windows.
+pub fn is_within(path: &Path, root: &Path) -> bool {
+    let (p, r) = (comparable(path), comparable(root));
+    let mut p = p.components();
+    for rc in r.components() {
+        match p.next() {
+            Some(pc) if same_component(pc, rc) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn comparable(p: &Path) -> PathBuf {
+    let base = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let base = strip_verbatim(&base);
+    let mut out = PathBuf::new();
+    for c in base.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// `\\?\C:\x` to `C:\x`, and `\\?\UNC\server\share` to `\\server\share`.
+fn strip_verbatim(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+fn same_component(a: Component<'_>, b: Component<'_>) -> bool {
+    if cfg!(windows) {
+        a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn env_facts_find_agent_and_executor_markers() {
+        let f = EnvFacts::from_vars(vars(&[("CLAUDECODE", "1"), ("PATH", "/bin")]), true, true);
+        assert_eq!(f.agent_markers, vec!["CLAUDECODE"]);
+        assert!(!f.sandbox);
+
+        let f = EnvFacts::from_vars(vars(&[("CODEX_SANDBOX", "seatbelt")]), true, true);
+        assert_eq!(f.agent_markers, vec!["CODEX_SANDBOX"]);
+        assert!(f.sandbox);
+        assert_eq!(f.role_hint, Some(Role::Executor));
+
+        // Any value counts, even an empty one.
+        let f = EnvFacts::from_vars(vars(&[("CASTER_AGENT_SHELL", "")]), true, true);
+        assert_eq!(f.agent_markers, vec!["CASTER_AGENT_SHELL"]);
+    }
+
+    #[test]
+    fn env_facts_role_hint_reads_caster_role_outside_a_sandbox() {
+        let f = EnvFacts::from_vars(vars(&[("CASTER_ROLE", "orchestrator")]), false, false);
+        assert_eq!(f.role_hint, Some(Role::Orchestrator));
+        let f = EnvFacts::from_vars(
+            vars(&[("CASTER_ROLE", "orchestrator"), ("CASTER_SANDBOX", "1")]),
+            false,
+            false,
+        );
+        assert_eq!(f.role_hint, Some(Role::Executor));
+        let f = EnvFacts::from_vars(vars(&[("CASTER_ROLE", "nonsense")]), false, false);
+        assert_eq!(f.role_hint, None);
+    }
+
+    #[test]
+    fn capabilities_need_both_terminals_and_no_marker_for_owner_acts() {
+        let user = UserConfig::default();
+        let cwd = Path::new("/");
+        let clean = EnvFacts::from_vars(BTreeMap::new(), true, true);
+        assert_eq!(Capabilities::compute(&clean, cwd, &user), Capabilities::all());
+
+        for (stdin, stdout) in [(false, true), (true, false), (false, false)] {
+            let e = EnvFacts::from_vars(BTreeMap::new(), stdin, stdout);
+            let c = Capabilities::compute(&e, cwd, &user);
+            assert!(!c.owner_act);
+            assert!(c.network && c.read_claude_data && c.write_machine);
+        }
+
+        let agent = EnvFacts::from_vars(vars(&[("CLAUDECODE", "1")]), true, true);
+        let c = Capabilities::compute(&agent, cwd, &user);
+        assert!(!c.owner_act);
+        assert!(c.network);
+        assert_eq!(c.require(Capability::OwnerAct).unwrap_err().code, ErrorCode::OwnerOnly);
+    }
+
+    #[test]
+    fn capabilities_in_a_sandbox_allow_nothing() {
+        let e = EnvFacts::from_vars(vars(&[("CASTER_SANDBOX", "1")]), true, true);
+        let c = Capabilities::compute(&e, Path::new("/"), &UserConfig::default());
+        assert_eq!(c, Capabilities::default());
+        assert_eq!(
+            c.require(Capability::Network).unwrap_err().code,
+            ErrorCode::CapabilityDenied
+        );
+    }
+
+    #[test]
+    fn capabilities_under_an_executor_clone_allow_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clone = tmp.path().join("exec-clone");
+        std::fs::create_dir_all(clone.join("src")).unwrap();
+        let mut user = UserConfig::default();
+        let mut exec = caster_contracts::config::UserExecutor::default();
+        exec.name = "x".into();
+        exec.clone = clone.to_string_lossy().into_owned();
+        user.executors.push(exec);
+        let e = EnvFacts::from_vars(BTreeMap::new(), true, true);
+
+        assert_eq!(
+            Capabilities::compute(&e, &clone.join("src"), &user),
+            Capabilities::default()
+        );
+        assert_eq!(Capabilities::compute(&e, &clone, &user), Capabilities::default());
+        // A sibling whose name only starts like the clone is outside it.
+        let sibling = tmp.path().join("exec-clone-2");
+        std::fs::create_dir_all(&sibling).unwrap();
+        assert_eq!(Capabilities::compute(&e, &sibling, &user), Capabilities::all());
+    }
+
+    #[test]
+    fn executor_clone_paths_expand_home_and_skip_relative_ones() {
+        let home = Path::new(if cfg!(windows) {
+            r"C:\Users\someone"
+        } else {
+            "/home/someone"
+        });
+        assert_eq!(expand_home("~/clones/x", Some(home)), Some(home.join("clones/x")));
+        assert_eq!(expand_home("~", Some(home)), Some(home.to_path_buf()));
+        assert_eq!(expand_home("~/x", None), None);
+        assert_eq!(expand_home("relative/x", Some(home)), None);
+        assert_eq!(expand_home("", Some(home)), None);
+    }
+
+    #[test]
+    fn same_path_ignores_dot_segments_and_separators() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        assert!(same_path(&a, &a.join("..").join("a")));
+        assert!(!same_path(&a, tmp.path()));
+        assert!(!same_path(tmp.path(), &a));
+        // Paths that do not exist compare lexically.
+        let gone = tmp.path().join("gone");
+        assert!(same_path(&gone.join("x").join(".."), &gone));
+        assert!(!same_path(&gone.join("x"), &gone.join("xy")));
+    }
+
+    #[test]
+    fn env_lookup_ignores_case_on_windows_only() {
+        let f = EnvFacts::from_vars(vars(&[("Path", "x")]), false, false);
+        assert_eq!(f.get("Path"), Some("x"));
+        assert_eq!(f.get("PATH").is_some(), cfg!(windows));
+    }
+}

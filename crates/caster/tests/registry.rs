@@ -1,0 +1,267 @@
+//! The registry against architecture §8.2 and §9: unique names, CLI paths and MCP tools, a schema for every
+//! data contract, MCP limited to Read and Ops, and the op count. These tests run no op body.
+
+use caster::registry;
+use caster_contracts::ErrorCode;
+use caster_contracts::schema;
+use caster_op::fakes;
+use caster_op::{Capabilities, Effect, EnvFacts, McpFamily, OpEntry, Role};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
+/// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded.
+const OPS_IN_ARCHITECTURE: usize = 80;
+
+/// The MCP tools of architecture §9, by family.
+const MCP_TOOLS: &[(&str, McpFamily)] = &[
+    ("status", McpFamily::Core),
+    ("next", McpFamily::Core),
+    ("slice", McpFamily::Core),
+    ("slices", McpFamily::Core),
+    ("brief_lint", McpFamily::Core),
+    ("lane_plan", McpFamily::Core),
+    ("lane_report", McpFamily::Core),
+    ("gate_last", McpFamily::Core),
+    ("queue_note", McpFamily::Core),
+    ("review_packet", McpFamily::Review),
+    ("review_digest", McpFamily::Review),
+    ("decide", McpFamily::Review),
+    ("questions", McpFamily::Owner),
+    ("ask_add", McpFamily::Owner),
+    ("owner_state", McpFamily::Owner),
+    ("budget", McpFamily::Economy),
+    ("quota", McpFamily::Economy),
+    ("cost", McpFamily::Economy),
+    ("recover", McpFamily::Recovery),
+    ("doctor", McpFamily::Admin),
+    ("runs", McpFamily::Admin),
+    ("merge_plan", McpFamily::Admin),
+];
+
+fn entries() -> Vec<OpEntry> {
+    registry().iter().copied().collect()
+}
+
+fn unique<T: Ord + Clone + std::fmt::Debug>(what: &str, items: impl IntoIterator<Item = T>) {
+    let mut seen = BTreeSet::new();
+    let dups: Vec<T> = items.into_iter().filter(|i| !seen.insert(i.clone())).collect();
+    assert!(dups.is_empty(), "duplicate {what}: {dups:?}");
+}
+
+#[test]
+fn op_names_cli_paths_and_mcp_tools_are_unique() {
+    let ops = entries();
+    unique("op name", ops.iter().map(|e| e.name));
+    unique("CLI path", ops.iter().map(|e| e.cli.to_vec()));
+    unique("MCP tool", ops.iter().filter_map(|e| e.mcp.map(|m| m.tool)));
+}
+
+#[test]
+fn op_count_matches_the_architecture() {
+    assert_eq!(registry().len(), OPS_IN_ARCHITECTURE);
+}
+
+#[test]
+fn every_data_contract_has_a_schema() {
+    for e in entries() {
+        assert!(
+            schema::schema(e.data_contract).is_some(),
+            "{}: no schema for {}",
+            e.name,
+            e.data_contract
+        );
+    }
+}
+
+#[test]
+fn mcp_has_no_owner_ops() {
+    for e in entries().iter().filter(|e| e.mcp.is_some()) {
+        assert!(
+            matches!(e.effect, Effect::Read | Effect::Ops),
+            "{} is an MCP tool with effect {}",
+            e.name,
+            e.effect.as_str()
+        );
+    }
+}
+
+#[test]
+fn mcp_tools_are_those_of_the_architecture() {
+    let got: BTreeMap<&str, McpFamily> = entries()
+        .iter()
+        .filter_map(|e| e.mcp.map(|m| (m.tool, m.family)))
+        .collect();
+    let want: BTreeMap<&str, McpFamily> = MCP_TOOLS.iter().copied().collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn mcp_roles_follow_the_gating_table() {
+    let lane_tools = ["status", "slice", "slices", "brief_lint", "gate_last"];
+    for e in entries() {
+        let Some(m) = e.mcp else { continue };
+        assert!(
+            m.allows(Role::Orchestrator),
+            "{}: the orchestrator may call every tool",
+            m.tool
+        );
+        assert!(
+            !m.allows(Role::Reviewer) && !m.allows(Role::Digest),
+            "{}: reviewers and digests get none",
+            m.tool
+        );
+        assert!(
+            !m.allows(Role::Executor),
+            "{}: executors never reach the MCP server",
+            m.tool
+        );
+        assert_eq!(
+            m.allows(Role::Lane),
+            lane_tools.contains(&m.tool),
+            "{}: lane access",
+            m.tool
+        );
+        let scribe = lane_tools.contains(&m.tool) || m.tool == "queue_note";
+        assert_eq!(m.allows(Role::Scribe), scribe, "{}: scribe access", m.tool);
+    }
+}
+
+#[test]
+fn op_names_are_their_cli_paths_joined_with_dots() {
+    for e in entries() {
+        assert_eq!(e.name, e.cli.join("."), "{}", e.name);
+        assert!(
+            !e.about.is_empty() && e.about.chars().count() <= 100,
+            "{}: about of {} chars",
+            e.name,
+            e.about.len()
+        );
+        assert!(
+            e.data_contract.starts_with("caster.") && e.data_contract.ends_with("/1"),
+            "{}",
+            e.name
+        );
+    }
+}
+
+#[test]
+fn families_register_in_the_architecture_order() {
+    let names: Vec<&str> = entries().iter().map(|e| e.name).collect();
+    let first = |n: &str| names.iter().position(|x| *x == n).unwrap();
+    let order = [
+        "init",
+        "doctor",
+        "status",
+        "brief.new",
+        "review.packet",
+        "measure.cost",
+        "executor.list",
+    ];
+    let positions: Vec<usize> = order.iter().map(|n| first(n)).collect();
+    assert!(positions.windows(2).all(|w| w[0] < w[1]), "{order:?} at {positions:?}");
+}
+
+#[test]
+fn every_catalog_contract_is_served_by_an_op() {
+    let served: BTreeSet<&str> = entries().iter().map(|e| e.data_contract).collect();
+    // Contracts that are not an op's output: the envelope, the error, the ledger line, the review record,
+    // and the card form of `status` (its `--card` output).
+    let not_ops = [
+        "caster/1",
+        "caster.error/1",
+        "caster.ledger/1",
+        "caster.review/1",
+        "caster.status.card/1",
+    ];
+    for name in schema::contract_names() {
+        assert!(
+            served.contains(name) || not_ops.contains(&name),
+            "{name} is served by no op"
+        );
+    }
+}
+
+#[test]
+fn op_output_schemas_are_their_data_contracts() {
+    for e in entries() {
+        let output = (e.output_schema)();
+        if e.name == "status" {
+            // `--card` or `--full`: the card or the snapshot.
+            let text = serde_json::to_string(&output).unwrap();
+            assert!(text.contains("StatusCard") && text.contains("StatusSnapshot"), "{text}");
+            continue;
+        }
+        assert_eq!(output, schema::schema(e.data_contract).unwrap(), "{}", e.name);
+    }
+}
+
+#[test]
+fn op_input_schemas_are_objects() {
+    for e in entries() {
+        let input = serde_json::to_value((e.input_schema)()).unwrap();
+        assert_eq!(input["type"], "object", "{}: {input}", e.name);
+    }
+}
+
+#[test]
+fn every_op_builds_a_clap_command() {
+    for e in entries() {
+        (e.augment)(caster_op::clap::Command::new(e.name)).debug_assert();
+    }
+}
+
+#[test]
+fn owner_ops_are_refused_before_their_body_without_the_owner_capability() {
+    let reg = registry();
+    let ctx = fakes::ctx(Path::new("."));
+    let owner_ops: Vec<&str> = reg
+        .iter()
+        .filter(|e| e.effect == Effect::Owner)
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(
+        owner_ops,
+        [
+            "up",
+            "ask.answer",
+            "hold",
+            "go",
+            "signoff",
+            "allow-protected",
+            "attest-private"
+        ]
+    );
+    for name in owner_ops {
+        let err = reg.run_json(&ctx, name, serde_json::json!({})).unwrap_err();
+        assert_eq!(err.code, ErrorCode::OwnerOnly, "{name}");
+    }
+}
+
+#[test]
+fn machine_and_remote_ops_are_refused_before_their_body_in_a_sandbox() {
+    let reg = registry();
+    let mut ctx = fakes::ctx(Path::new("."));
+    ctx.env = EnvFacts::from_vars([("CASTER_SANDBOX".to_string(), "1".to_string())].into(), true, true);
+    ctx.caps = Capabilities::compute(&ctx.env, &ctx.cwd, &ctx.user);
+    let confined: Vec<&str> = reg
+        .iter()
+        .filter(|e| matches!(e.effect, Effect::Machine | Effect::Remote))
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(
+        confined,
+        [
+            "setup",
+            "uninstall",
+            "rollback",
+            "push",
+            "executor.clone",
+            "executor.install"
+        ]
+    );
+    for name in confined {
+        let err = reg.run_json(&ctx, name, serde_json::json!({})).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CapabilityDenied, "{name}");
+    }
+}
