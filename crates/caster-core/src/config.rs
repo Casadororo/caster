@@ -1,13 +1,9 @@
 //! Discovery, loading, trust, scope, presets and the `explain` key table (architecture §4).
-//!
-//! CR: `Project::handle` of architecture §7.3 is not here yet. It returns `caster_op::ProjectHandle`, and this
-//! crate's manifest has caster-op only as a dev-dependency (tier 2 may depend on tier 1, architecture §2). It is
-//! reported as `DEP caster-core caster-op` and `CR caster-core::config::Project::handle`; the patcher adds the stub
-//! `pub fn handle(&self, _user: &UserConfig) -> ProjectHandle { todo!("F1") }` with the dependency. Until then the
-//! `caster` lib's `project_handle` shim builds the handle from a [`Project`] and [`ops_root`].
+
 
 use caster_contracts::CasterError;
 use caster_contracts::config::{ConfigFinding, KeyDoc, ProjectConfig, UserConfig};
+use caster_op::ProjectHandle;
 use std::path::{Path, PathBuf};
 
 /// A loaded project config and where it lives.
@@ -42,6 +38,11 @@ impl Project {
 
     /// `git show <rev>:caster.toml` in the main root.
     pub fn load_from_git(_main_root: &Path, _rev: &str) -> Result<Self, CasterError> {
+        todo!("F1")
+    }
+
+    /// The handle ops receive (architecture §7.3): this project with the ops root resolved from the user config.
+    pub fn handle(&self, _user: &UserConfig) -> ProjectHandle {
         todo!("F1")
     }
 }

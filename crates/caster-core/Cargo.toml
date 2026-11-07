@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 caster-contracts.workspace = true
+caster-op.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 globset.workspace = true
