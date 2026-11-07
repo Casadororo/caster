@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PushResult",
+  "description": "`push` (`caster.push/1`).",
+  "type": "object",
+  "properties": {
+    "remote": {
+      "type": "string",
+      "default": ""
+    },
+    "branch": {
+      "type": "string",
+      "default": ""
+    },
+    "from": {
+      "type": "string",
+      "default": ""
+    },
+    "to": {
+      "type": "string",
+      "default": ""
+    },
+    "fast_forward": {
+      "type": "boolean",
+      "default": false
+    },
+    "private": {
+      "$ref": "#/$defs/PrivateCheck",
+      "default": {
+        "mode": "",
+        "private": false,
+        "via": "",
+        "checked_at": null
+      }
+    },
+    "pushed": {
+      "description": "False with `--plan`.",
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "$defs": {
+    "PrivateCheck": {
+      "description": "How the origin was found private for a push.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "`verify`, `attest` or `off`.",
+          "type": "string",
+          "default": ""
+        },
+        "private": {
+          "type": "boolean",
+          "default": false
+        },
+        "via": {
+          "description": "Where the answer came from: `gh`, `cache`, `owner act` or `off`.",
+          "type": "string",
+          "default": ""
+        },
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      }
+    }
+  }
+}

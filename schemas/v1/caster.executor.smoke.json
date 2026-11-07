@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SmokeResult",
+  "description": "`executor smoke` (`caster.executor.smoke/1`). Exit 10 when the guard let the write through.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "default": ""
+    },
+    "logged_in": {
+      "type": "boolean",
+      "default": false
+    },
+    "guard_blocks": {
+      "type": "boolean",
+      "default": false
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  }
+}

@@ -1,0 +1,40 @@
+name: Bug report
+description: Something caster does wrong or differently from its documentation.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove secrets, tokens, private paths and private project names from everything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: caster version
+      description: The output of `caster version --json`.
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options: [Windows, macOS, Linux]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran and what it printed (with `--json` when possible).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: caster doctor
+      description: The relevant part of `caster doctor --json`.
+      render: json

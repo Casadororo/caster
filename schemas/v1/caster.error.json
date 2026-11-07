@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CasterError",
+  "description": "The error every op returns. Messages are fixed strings plus non-secret values (architecture §6.2).",
+  "type": "object",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode",
+      "default": "INTERNAL"
+    },
+    "category": {
+      "$ref": "#/$defs/Category",
+      "default": "internal"
+    },
+    "message": {
+      "type": "string",
+      "default": ""
+    },
+    "retryable": {
+      "type": "boolean",
+      "default": false
+    },
+    "remediation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Remediation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "recovery": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Recovery"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "$defs": {
+    "ErrorCode": {
+      "description": "Every error caster reports. Serialised as `SCREAMING_SNAKE_CASE` (`GATE_FAILED`).\n\n`Debug` prints the serialised name too, so `CasterError`'s message reads `GATE_FAILED: ...`.",
+      "type": "string",
+      "enum": [
+        "USAGE",
+        "CONTRACT_UNSUPPORTED",
+        "CONFIG_MISSING",
+        "CONFIG_INVALID",
+        "CONFIG_SCOPE",
+        "CONFIG_SCHEMA_NEWER",
+        "POLICY_DENIED",
+        "CAPABILITY_DENIED",
+        "SECRET_DETECTED",
+        "OWNER_ONLY",
+        "OWNER_ANSWER_REQUIRED",
+        "PROTECTED_PATH_TOUCHED",
+        "GIT_FAILED",
+        "DIRTY_TREE",
+        "MERGE_CONFLICT",
+        "NOT_FAST_FORWARD",
+        "PUSH_REMOTE",
+        "NOT_PRIVATE",
+        "GATE_FAILED",
+        "GATE_MISSING",
+        "GATE_RUNNING",
+        "REGEN_DIRTY",
+        "REVIEW_MISSING",
+        "REVIEW_UNDECIDED",
+        "REVIEW_INVALID",
+        "REVIEW_STALE",
+        "NOT_FOUND",
+        "BRIEF_LINT",
+        "BRIEF_LEAK",
+        "BRIEF_UNCOMMITTED",
+        "ACCEPTANCE_FAILED",
+        "HOLD_ACTIVE",
+        "BUDGET_HOLD",
+        "RUN_ACTIVE",
+        "PROVIDER_UNAVAILABLE",
+        "PROVIDER_AUTH",
+        "EXECUTOR_FAILED",
+        "IO",
+        "TXN_FAILED",
+        "TXN_CONFLICT",
+        "LOCK_TIMEOUT",
+        "INTERNAL",
+        "VERSION_SKEW"
+      ]
+    },
+    "Category": {
+      "description": "The category of an error code (architecture §6.2).",
+      "type": "string",
+      "enum": [
+        "usage",
+        "config",
+        "policy",
+        "owner",
+        "git",
+        "gate",
+        "review",
+        "flow",
+        "provider",
+        "io",
+        "internal"
+      ]
+    },
+    "Remediation": {
+      "description": "What a human or agent should do about an error, for example `{action: \"run\", command: \"caster gate run\"}`.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "`run`, `ask_owner`, `edit` or `docs`.",
+          "type": "string",
+          "default": ""
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "Recovery": {
+      "description": "A machine-actionable way to recover from an error.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "retry_after"
+            },
+            "seconds": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "seconds"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "run"
+            },
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ask_owner"
+            },
+            "question": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "question"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resume"
+            },
+            "agent_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "agent_id"
+          ]
+        }
+      ]
+    }
+  }
+}

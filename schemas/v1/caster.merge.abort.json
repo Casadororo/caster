@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MergeAbort",
+  "description": "`merge abort` (`caster.merge.abort/1`).",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "default": ""
+    },
+    "restored": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

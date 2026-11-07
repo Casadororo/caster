@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VersionOutput",
+  "description": "`version` (`caster.version/1`).",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "string",
+      "default": ""
+    },
+    "contract": {
+      "description": "The envelope contract, `caster/1`.",
+      "type": "string",
+      "default": ""
+    },
+    "target": {
+      "type": "string",
+      "default": ""
+    },
+    "commit": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "plugin_tree": {
+      "description": "The plugin's embedded tree hash.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    }
+  }
+}

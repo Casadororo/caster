@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AskAdd",
+  "description": "`ask add` (`caster.ask.add/1`).",
+  "type": "object",
+  "properties": {
+    "n": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "group": {
+      "type": "string",
+      "default": ""
+    },
+    "path": {
+      "type": "string",
+      "default": ""
+    }
+  }
+}

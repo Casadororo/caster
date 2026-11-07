@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AskBoard",
+  "description": "`ask board` (`caster.ask.board/1`).",
+  "type": "object",
+  "properties": {
+    "open": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "html": {
+      "description": "The HTML file written with `--html`.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    }
+  }
+}

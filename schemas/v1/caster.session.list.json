@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionList",
+  "description": "`session list` (`caster.session.list/1`).",
+  "type": "object",
+  "properties": {
+    "sessions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "SessionInfo": {
+      "description": "One agent session (`claude agents --json`, or a job state file).",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "default": ""
+        },
+        "short_id": {
+          "description": "The job's short ID.",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "cwd": {
+          "type": "string",
+          "default": ""
+        },
+        "state": {
+          "description": "The provider's state word, for example `running` or `waiting`.",
+          "type": "string",
+          "default": ""
+        },
+        "needs": {
+          "description": "What the session waits on, when it waits.",
+          "type": "string",
+          "default": ""
+        },
+        "background": {
+          "type": "boolean",
+          "default": false
+        },
+        "live": {
+          "type": "boolean",
+          "default": false
+        },
+        "started": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "updated": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "transcript": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    }
+  }
+}

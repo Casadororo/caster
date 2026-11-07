@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Timeline",
+  "description": "`measure timeline` (`caster.measure.timeline/1`): the longest waits.",
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "default": ""
+    },
+    "total_minutes": {
+      "type": "number",
+      "format": "double",
+      "default": 0.0
+    },
+    "waits": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Wait"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "Wait": {
+      "description": "One wait between two turns.",
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "end": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "minutes": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "category": {
+          "type": "string",
+          "default": ""
+        },
+        "detail": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    }
+  }
+}

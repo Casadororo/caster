@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LaneReportOutput",
+  "description": "`lane report` (`caster.lane.report/1`).",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "default": ""
+    },
+    "report": {
+      "$ref": "#/$defs/LaneReport",
+      "default": {
+        "sha": "",
+        "accepted": "no",
+        "changed": [],
+        "numbers": [],
+        "deviations": [],
+        "open": []
+      }
+    },
+    "recorded": {
+      "type": "boolean",
+      "default": false
+    },
+    "problems": {
+      "description": "Keys the parser did not recognise or could not read.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "LaneReport": {
+      "description": "A lane's final report: at most `report_max_lines` lines of `Key: value`, parsed leniently.",
+      "type": "object",
+      "properties": {
+        "slice": {
+          "description": "The slice ID; omitted in the ledger, where the line's `id` carries it.",
+          "type": "string"
+        },
+        "sha": {
+          "type": "string",
+          "default": ""
+        },
+        "accepted": {
+          "$ref": "#/$defs/Accepted",
+          "default": "no"
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "numbers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "deviations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "open": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "gate": {
+          "description": "The gate line, for example `passed full 3m12s`.",
+          "type": "string"
+        }
+      }
+    },
+    "Accepted": {
+      "description": "Whether the slice's acceptance passed, by the lane's own account.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "yes",
+            "partly"
+          ]
+        },
+        {
+          "description": "Also the reading of a report that does not say.",
+          "type": "string",
+          "const": "no"
+        }
+      ]
+    }
+  }
+}

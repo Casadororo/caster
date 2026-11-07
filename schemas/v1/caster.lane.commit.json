@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LaneCommitOutput",
+  "description": "`lane commit` (`caster.lane.commit/1`).",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "default": ""
+    },
+    "sha": {
+      "type": "string",
+      "default": ""
+    },
+    "subject": {
+      "type": "string",
+      "default": ""
+    },
+    "gate": {
+      "description": "The gate record for the new tree, when one exists.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GateRecord"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "$defs": {
+    "GateRecord": {
+      "description": "One gate result; `gate.log` holds it as `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.\nA pass counts only for the same tree and the same verify digest.",
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/GateResult",
+          "default": "fail"
+        },
+        "tree": {
+          "description": "`git write-tree` of the index.",
+          "type": "string",
+          "default": ""
+        },
+        "mode": {
+          "$ref": "#/$defs/GateMode",
+          "default": "full"
+        },
+        "seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "verify_sha8": {
+          "description": "Digest of the verify command string.",
+          "type": "string",
+          "default": ""
+        },
+        "dirty": {
+          "description": "The worktree did not match the index; the record cannot be reused.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "GateResult": {
+      "description": "The result of a gate run.",
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "GateMode": {
+      "description": "Which gate command ran.",
+      "type": "string",
+      "enum": [
+        "full",
+        "fast"
+      ]
+    }
+  }
+}

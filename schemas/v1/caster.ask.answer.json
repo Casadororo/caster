@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AskAnswer",
+  "description": "`ask answer` (`caster.ask.answer/1`).",
+  "type": "object",
+  "properties": {
+    "n": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "act": {
+      "$ref": "#/$defs/OwnerAct",
+      "default": {
+        "act": "hold",
+        "provenance": null
+      }
+    },
+    "recorded": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "$defs": {
+    "OwnerAct": {
+      "description": "`owner.act`. An act without a provenance is not an owner act; readers must ignore it.",
+      "type": "object",
+      "properties": {
+        "act": {
+          "$ref": "#/$defs/ActKind",
+          "default": "hold"
+        },
+        "reason": {
+          "description": "The hold reason, or the reason given with `go` or `signoff`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gate": {
+          "description": "The owner gate a `signoff` covers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "description": "The question an `answer` answers.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The slice an `allow_protected` names.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paths": {
+          "description": "The protected path globs an `allow_protected` lifts.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remote_url": {
+          "description": "The remote URL an `attest_private` names.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "description": "The session a `claim_orchestrator` registers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Provenance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "ActKind": {
+      "description": "The kind of an owner act.",
+      "type": "string",
+      "enum": [
+        "hold",
+        "go",
+        "signoff",
+        "answer",
+        "claim_orchestrator",
+        "allow_protected",
+        "attest_private"
+      ]
+    },
+    "Provenance": {
+      "description": "Where an owner act came from (architecture §10.5).",
+      "oneOf": [
+        {
+          "description": "The UserPromptSubmit handler, under the conditions of architecture §10.4.",
+          "type": "object",
+          "properties": {
+            "user_prompt": {
+              "$ref": "#/$defs/UserPromptProvenance"
+            }
+          },
+          "required": [
+            "user_prompt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An `Effect::Owner` CLI op run with `caps.owner_act`.",
+          "type": "object",
+          "properties": {
+            "tty": {
+              "$ref": "#/$defs/TtyProvenance"
+            }
+          },
+          "required": [
+            "tty"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The cockpit's own hold key, in the owner's terminal.",
+          "type": "object",
+          "properties": {
+            "cockpit_key": {
+              "$ref": "#/$defs/CockpitKeyProvenance"
+            }
+          },
+          "required": [
+            "cockpit_key"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "UserPromptProvenance": {
+      "description": "`{user_prompt: {session_id, prompt_sha}}`.",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "default": ""
+        },
+        "prompt_sha": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "TtyProvenance": {
+      "description": "`{tty: {user}}`.",
+      "type": "object",
+      "properties": {
+        "user": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "CockpitKeyProvenance": {
+      "description": "`{cockpit_key: {}}`.",
+      "type": "object"
+    }
+  }
+}

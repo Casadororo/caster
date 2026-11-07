@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AskList",
+  "description": "`ask list` (`caster.ask.list/1`).",
+  "type": "object",
+  "properties": {
+    "questions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Question"
+      },
+      "default": []
+    },
+    "open": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    }
+  },
+  "$defs": {
+    "Question": {
+      "description": "One question of `questions.md`. It is open while its answer line is empty.",
+      "type": "object",
+      "properties": {
+        "n": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "group": {
+          "description": "The unnumbered group heading, for example \"A. Blocks the milestone\".",
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "question": {
+          "type": "string",
+          "default": ""
+        },
+        "context": {
+          "type": "string",
+          "default": ""
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "default": []
+        },
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "QuestionOption": {
+      "description": "One option of a question, `(a) ...`.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "default": ""
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        },
+        "recommended": {
+          "description": "Marked as the recommendation.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  }
+}

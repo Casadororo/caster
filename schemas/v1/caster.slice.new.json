@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SliceNewOutput",
+  "description": "`slice new` (`caster.slice.new/1`).",
+  "type": "object",
+  "properties": {
+    "slice": {
+      "$ref": "#/$defs/PlannedSlice",
+      "default": {
+        "id": "",
+        "title": "",
+        "depends": [],
+        "executor": "",
+        "gate": "",
+        "touches": []
+      }
+    },
+    "plan_path": {
+      "type": "string",
+      "default": ""
+    }
+  },
+  "$defs": {
+    "PlannedSlice": {
+      "description": "One planned slice (`[[slice]]` in `plan.toml`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "depends": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "executor": {
+          "type": "string",
+          "default": ""
+        },
+        "gate": {
+          "type": "string",
+          "default": ""
+        },
+        "touches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    }
+  }
+}

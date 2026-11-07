@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DoctorReport",
+  "description": "`doctor` (`caster.doctor/1`). Exit 10 when any check fails.",
+  "type": "object",
+  "properties": {
+    "checks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CheckResult"
+      },
+      "default": []
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RuleStatus"
+      },
+      "default": []
+    },
+    "fix_plan": {
+      "description": "The fix commands in order (`--fix-plan`).",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "ok": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "$defs": {
+    "CheckResult": {
+      "description": "One doctor check: an ID, a status, evidence and a fix command.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "For example `GIT004`.",
+          "type": "string",
+          "default": ""
+        },
+        "family": {
+          "description": "For example `GIT`.",
+          "type": "string",
+          "default": ""
+        },
+        "status": {
+          "$ref": "#/$defs/CheckStatus",
+          "default": "fail"
+        },
+        "message": {
+          "type": "string",
+          "default": ""
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "fix": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "CheckStatus": {
+      "description": "The result of one doctor check.",
+      "type": "string",
+      "enum": [
+        "pass",
+        "skip",
+        "warn",
+        "fail"
+      ]
+    },
+    "RuleStatus": {
+      "description": "A rule as live in this project (`doctor --rules`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "strength": {
+          "$ref": "#/$defs/Strength",
+          "default": "discipline"
+        },
+        "live": {
+          "type": "boolean",
+          "default": false
+        },
+        "enforced_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "Strength": {
+      "description": "How hard a rule's enforcement is.",
+      "oneOf": [
+        {
+          "description": "A mechanism outside the agent's reach: merge refusal, git hook, sandbox, remote.",
+          "type": "string",
+          "const": "hard"
+        },
+        {
+          "description": "A Claude Code hook, which depends on hooks firing.",
+          "type": "string",
+          "const": "soft"
+        },
+        {
+          "description": "Prose only.",
+          "type": "string",
+          "const": "discipline"
+        }
+      ]
+    }
+  }
+}

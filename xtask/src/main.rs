@@ -1,9 +1,23 @@
 //! xtask: codegen and checks for the caster workspace (architecture §7.16).
 //!
-//! Run as `cargo run -p xtask --locked -- <command>`. The bootstrap builds `genericity`; slice F6 builds the
-//! other commands, which print "not built yet" and exit 1 until then.
+//! Run as `cargo run -p xtask --locked -- <command>`. Every check prints one line per finding and a summary,
+//! and exits 0 when clean, 1 on findings and 2 when it could not run.
 
+mod budgets;
+mod capabilities;
+mod check;
 mod genericity;
+mod guard_scan;
+mod hooks_json;
+mod install;
+mod manifests;
+mod real;
+mod reference;
+mod rules;
+mod schemas;
+mod stubs;
+mod util;
+mod workspace;
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -15,70 +29,55 @@ struct Cli {
     command: Cmd,
 }
 
-/// Arguments of a command that is not built yet, accepted as given.
-#[derive(Debug, Clone, Default, clap::Args)]
-struct Pending {
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
-    args: Vec<String>,
-}
-
 #[derive(Debug, Subcommand)]
 enum Cmd {
     /// Scan the tree, or the staged blobs, for denied origin-specific terms (architecture §18).
     Genericity(genericity::GenericityArgs),
     /// Write the JSON Schemas of every data contract to schemas/v1/ (`--check` for drift).
-    Schemas(Pending),
-    /// Keep crate, plugin and marketplace versions in sync.
-    Manifests(Pending),
-    /// Check rules.toml against the tests, the chapters and the policy rule IDs.
-    Rules(Pending),
+    Schemas(schemas::SchemasArgs),
+    /// Keep crate, plugin and marketplace versions in sync (`--check` to only compare).
+    Manifests(manifests::ManifestsArgs),
+    /// Check rules.toml against the tests, the chapters and the policy rule IDs; regenerate chapter 14's table.
+    Rules(rules::RulesArgs),
     /// Check the skill listing and MCP token budgets.
-    Budgets(Pending),
-    /// Generate the reference docs by running the built `caster` binary.
-    Reference(Pending),
+    Budgets(budgets::BudgetsArgs),
+    /// Generate the reference docs by running the built `caster` binary (`--check` for drift).
+    Reference(reference::ReferenceArgs),
     /// Check the capability rules of architecture §2.
-    Capabilities(Pending),
-    /// Scan the release guard binary for leak terms.
-    GuardScan(Pending),
+    Capabilities(capabilities::CapabilitiesArgs),
+    /// Build the release guard alone and scan it for leak terms; check the release caster for the canary marker.
+    GuardScan(guard_scan::GuardScanArgs),
     /// Check plugin/hooks/hooks.json.
-    HooksJson(Pending),
+    HooksJson(hooks_json::HooksJsonArgs),
     /// Report the `todo!` stubs left.
-    Stubs(Pending),
+    Stubs(stubs::StubsArgs),
     /// Run every check.
-    Check(Pending),
+    Check(check::CheckArgs),
     /// Verify the live facts against a real Claude Code (local only, with the owner's go).
-    Real(Pending),
-    /// Install `caster` and `caster-cockpit`.
-    Install(Pending),
-}
-
-impl Cmd {
-    fn name(&self) -> &'static str {
-        match self {
-            Cmd::Genericity(_) => "genericity",
-            Cmd::Schemas(_) => "schemas",
-            Cmd::Manifests(_) => "manifests",
-            Cmd::Rules(_) => "rules",
-            Cmd::Budgets(_) => "budgets",
-            Cmd::Reference(_) => "reference",
-            Cmd::Capabilities(_) => "capabilities",
-            Cmd::GuardScan(_) => "guard-scan",
-            Cmd::HooksJson(_) => "hooks-json",
-            Cmd::Stubs(_) => "stubs",
-            Cmd::Check(_) => "check",
-            Cmd::Real(_) => "real",
-            Cmd::Install(_) => "install",
-        }
-    }
+    Real(real::RealArgs),
+    /// The hook side of `real`: records one hook input.
+    #[command(hide = true)]
+    RealProbe(real::ProbeArgs),
+    /// Install `caster` and `caster-cockpit`, then `caster-guard` in its own invocation.
+    Install(install::InstallArgs),
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match &cli.command {
         Cmd::Genericity(args) => genericity::run(args),
-        other => {
-            eprintln!("xtask {}: not built yet", other.name());
-            ExitCode::from(1)
-        }
+        Cmd::Schemas(args) => schemas::run(args),
+        Cmd::Manifests(args) => manifests::run(args),
+        Cmd::Rules(args) => rules::run(args),
+        Cmd::Budgets(args) => budgets::run(args),
+        Cmd::Reference(args) => reference::run(args),
+        Cmd::Capabilities(args) => capabilities::run(args),
+        Cmd::GuardScan(args) => guard_scan::run(args),
+        Cmd::HooksJson(args) => hooks_json::run(args),
+        Cmd::Stubs(args) => stubs::run(args),
+        Cmd::Check(args) => check::run(args),
+        Cmd::Real(args) => real::run(args),
+        Cmd::RealProbe(args) => real::probe(args),
+        Cmd::Install(args) => install::run(args),
     }
 }

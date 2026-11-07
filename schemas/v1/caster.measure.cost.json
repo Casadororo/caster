@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CostReport",
+  "description": "`measure cost` (`caster.measure.cost/1`).",
+  "type": "object",
+  "properties": {
+    "by": {
+      "description": "`role` or `category`.",
+      "type": "string",
+      "default": ""
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentCost"
+      },
+      "default": []
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CostRow"
+      },
+      "default": []
+    },
+    "total": {
+      "$ref": "#/$defs/TokenUsage",
+      "default": {
+        "input": 0,
+        "cache_write": 0,
+        "cache_read": 0,
+        "output": 0
+      }
+    },
+    "cost_eq": {
+      "type": "number",
+      "format": "double",
+      "default": 0.0
+    }
+  },
+  "$defs": {
+    "AgentCost": {
+      "description": "The cost of one agent, from its transcript, deduplicated by message ID.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "default": ""
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "agent_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "messages": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "usage": {
+          "$ref": "#/$defs/TokenUsage",
+          "default": {
+            "input": 0,
+            "cache_write": 0,
+            "cache_read": 0,
+            "output": 0
+          }
+        },
+        "by_model": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelUsage"
+          },
+          "default": []
+        },
+        "cost_eq": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        }
+      }
+    },
+    "TokenUsage": {
+      "description": "Token counts of one message, agent or slice.",
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cache_write": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cache_read": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "output": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "ModelUsage": {
+      "description": "Usage of one model within one transcript.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "default": ""
+        },
+        "usage": {
+          "$ref": "#/$defs/TokenUsage",
+          "default": {
+            "input": 0,
+            "cache_write": 0,
+            "cache_read": 0,
+            "output": 0
+          }
+        }
+      }
+    },
+    "CostRow": {
+      "description": "One cost row: summed usage per slice, role, category or model.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "What the row groups by: a slice ID, a role, a category or a model.",
+          "type": "string",
+          "default": ""
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "agents": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "usage": {
+          "$ref": "#/$defs/TokenUsage",
+          "default": {
+            "input": 0,
+            "cache_write": 0,
+            "cache_read": 0,
+            "output": 0
+          }
+        },
+        "cost_eq": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        }
+      }
+    }
+  }
+}

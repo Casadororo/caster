@@ -1,0 +1,22 @@
+name: Feature request
+description: A change to the method or to the tools.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What goes wrong or costs too much today, with numbers when you have them.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposal
+    validations:
+      required: true
+  - type: textarea
+    id: rules
+    attributes:
+      label: Rules touched
+      description: The rule IDs of methodology/rules.toml this changes or adds, if any.

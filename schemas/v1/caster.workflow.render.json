@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WorkflowRender",
+  "description": "`workflow render` (`caster.workflow.render/1`).",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/WorkflowKind",
+      "default": "lanes"
+    },
+    "ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "script": {
+      "type": "string",
+      "default": ""
+    },
+    "out": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    }
+  },
+  "$defs": {
+    "WorkflowKind": {
+      "description": "The workflow script to render.",
+      "type": "string",
+      "enum": [
+        "lanes",
+        "review_fix"
+      ]
+    }
+  }
+}

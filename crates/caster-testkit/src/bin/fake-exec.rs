@@ -1,6 +1,208 @@
 //! `fake-exec`: a stand-in executor CLI for tests. It emits a scripted stream-json run, or dumps its environment
-//! in `env-dump` mode (architecture §7.16). Slice F6 writes it.
+//! in `env-dump` mode (architecture §7.16).
+//!
+//! An adapter under test spawns it in place of a vendor CLI, with the vendor's own flags, so unknown arguments
+//! are ignored. Every setting therefore has an argument form and a variable form (the variable form survives an
+//! adapter that builds its own argv; it must be passed through the adapter's scrubbed environment):
+//!
+//! | Setting | Argument | Variable | Default |
+//! |---|---|---|---|
+//! | mode | `env-dump` (any position), or a binary name ending in `env-dump` | `FAKE_EXEC_MODE=env-dump\|stream` | `stream` |
+//! | script | `--script <file>` (one JSON line per line) | `FAKE_EXEC_SCRIPT` | a built-in run |
+//! | slice ID for `{id}` | `--id <ID>` | `FAKE_EXEC_ID` | `S1` |
+//! | delay between lines | `--delay-ms <n>` | `FAKE_EXEC_DELAY_MS` | 0 |
+//! | exit code | `--exit <n>` | `FAKE_EXEC_EXIT` | 0 |
+//! | commit a file in cwd | `--commit <path>` | `FAKE_EXEC_COMMIT` | none |
+//!
+//! In a script, `{id}`, `{session}` and `{cwd}` are replaced (JSON-escaped). `env-dump` prints one JSON object
+//! `{"args": [...], "cwd": "...", "env": {...}}` with the variables sorted by name.
 
-fn main() {
-    todo!("F6")
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+use std::time::Duration;
+
+const SESSION: &str = "fake-session-0001";
+
+#[derive(Debug, Default)]
+struct Opts {
+    env_dump: bool,
+    script: Option<PathBuf>,
+    id: Option<String>,
+    delay_ms: u64,
+    exit: u8,
+    commit: Option<String>,
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let vars: BTreeMap<String, String> = std::env::vars_os()
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+        .collect();
+    let opts = match parse(&args, &vars) {
+        Ok(o) => o,
+        Err(msg) => {
+            eprintln!("fake-exec: {msg}");
+            return ExitCode::from(2);
+        }
+    };
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let mut out = std::io::stdout().lock();
+    if opts.env_dump {
+        let dump = json!({ "args": args.get(1..).unwrap_or_default(), "cwd": cwd, "env": vars });
+        let _ = writeln!(out, "{dump}");
+        let _ = out.flush();
+        return ExitCode::from(opts.exit);
+    }
+    if let Some(path) = &opts.commit
+        && let Err(msg) = commit_file(path)
+    {
+        eprintln!("fake-exec: {msg}");
+        return ExitCode::from(3);
+    }
+    let lines = match &opts.script {
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(text) => text
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(str::to_string)
+                .collect(),
+            Err(e) => {
+                eprintln!("fake-exec: cannot read the script {}: {e}", path.display());
+                return ExitCode::from(2);
+            }
+        },
+        None => builtin_script(),
+    };
+    let id = opts.id.as_deref().unwrap_or("S1");
+    for (n, line) in lines.iter().enumerate() {
+        if n > 0 && opts.delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(opts.delay_ms));
+        }
+        let line = substitute(line, id, &cwd);
+        if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+            // The reader went away; a vendor CLI would stop too.
+            return ExitCode::from(opts.exit);
+        }
+    }
+    ExitCode::from(opts.exit)
+}
+
+fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, String> {
+    let mut o = Opts {
+        env_dump: args.first().is_some_and(|a| {
+            std::path::Path::new(a)
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().ends_with("env-dump"))
+        }),
+        ..Opts::default()
+    };
+    match vars.get("FAKE_EXEC_MODE").map(String::as_str) {
+        Some("env-dump") => o.env_dump = true,
+        Some("stream") | Some("") | None => {}
+        Some(other) => return Err(format!("unknown FAKE_EXEC_MODE {other:?}")),
+    }
+    o.script = vars
+        .get("FAKE_EXEC_SCRIPT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    o.id = vars.get("FAKE_EXEC_ID").filter(|v| !v.is_empty()).cloned();
+    if let Some(v) = vars.get("FAKE_EXEC_DELAY_MS").filter(|v| !v.is_empty()) {
+        o.delay_ms = v
+            .parse()
+            .map_err(|_| format!("FAKE_EXEC_DELAY_MS is not a number: {v:?}"))?;
+    }
+    if let Some(v) = vars.get("FAKE_EXEC_EXIT").filter(|v| !v.is_empty()) {
+        o.exit = v
+            .parse()
+            .map_err(|_| format!("FAKE_EXEC_EXIT is not an exit code: {v:?}"))?;
+    }
+    o.commit = vars.get("FAKE_EXEC_COMMIT").filter(|v| !v.is_empty()).cloned();
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        match a.as_str() {
+            "env-dump" => o.env_dump = true,
+            "--script" => o.script = Some(PathBuf::from(value("--script")?)),
+            "--id" => o.id = Some(value("--id")?),
+            "--delay-ms" => {
+                let v = value("--delay-ms")?;
+                o.delay_ms = v.parse().map_err(|_| format!("--delay-ms is not a number: {v:?}"))?;
+            }
+            "--exit" => {
+                let v = value("--exit")?;
+                o.exit = v.parse().map_err(|_| format!("--exit is not an exit code: {v:?}"))?;
+            }
+            "--commit" => o.commit = Some(value("--commit")?),
+            // A vendor flag: ignored.
+            _ => {}
+        }
+    }
+    Ok(o)
+}
+
+/// Replaces `{id}`, `{session}` and `{cwd}` with JSON-escaped values (without the quotes).
+fn substitute(line: &str, id: &str, cwd: &str) -> String {
+    let esc = |s: &str| {
+        let quoted = Value::String(s.to_string()).to_string();
+        quoted[1..quoted.len() - 1].to_string()
+    };
+    line.replace("{id}", &esc(id))
+        .replace("{session}", &esc(SESSION))
+        .replace("{cwd}", &esc(cwd))
+}
+
+/// A short, neutral run: init, a text turn, one tool call and its result, a final report, the result line.
+fn builtin_script() -> Vec<String> {
+    let report = "Slice: {id}\nCommit: none\nAccepted: yes\nChanged: none\nNumbers: 0 tests\n\
+                  Deviations: none\nOpen: none\nGate: not run";
+    [
+        json!({"type": "system", "subtype": "init", "session_id": "{session}", "cwd": "{cwd}",
+               "tools": ["Bash", "Read", "Edit"]}),
+        json!({"type": "assistant", "message": {"role": "assistant",
+               "content": [{"type": "text", "text": "Reading the brief for {id}."}]}}),
+        json!({"type": "assistant", "message": {"role": "assistant",
+               "content": [{"type": "tool_use", "id": "call_1", "name": "Bash",
+                            "input": {"command": "git status --short"}}]}}),
+        json!({"type": "user", "message": {"role": "user",
+               "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": ""}]}}),
+        json!({"type": "assistant", "message": {"role": "assistant",
+               "content": [{"type": "text", "text": report}]}}),
+        json!({"type": "result", "subtype": "success", "is_error": false, "session_id": "{session}",
+               "num_turns": 3, "result": report,
+               "usage": {"input_tokens": 1200, "output_tokens": 340, "cache_read_input_tokens": 800}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect()
+}
+
+/// Writes `path` (relative to cwd) and commits it with git, as an executor finishing its work would.
+fn commit_file(path: &str) -> Result<(), String> {
+    let p = std::path::Path::new(path);
+    if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(p, "written by fake-exec\n").map_err(|e| format!("write {path}: {e}"))?;
+    for args in [
+        vec!["add", "--", path],
+        vec!["commit", "-q", "-m", "fake-exec: add file"],
+    ] {
+        let out = Command::new("git")
+            .args(&args)
+            .output()
+            .map_err(|e| format!("spawn git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {} failed: {}",
+                args[0],
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
 }

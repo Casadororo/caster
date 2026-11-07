@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LanePlan",
+  "description": "`lane plan` (`caster.lane.plan/1`): the exact Agent launch for a slice.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "default": ""
+    },
+    "agent": {
+      "description": "`caster:lane`, or `general-purpose` with `--inline`.",
+      "type": "string",
+      "default": ""
+    },
+    "prompt": {
+      "type": "string",
+      "default": ""
+    },
+    "base": {
+      "type": "string",
+      "default": ""
+    },
+    "picks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "brief_path": {
+      "type": "string",
+      "default": ""
+    },
+    "brief_commit": {
+      "type": "string",
+      "default": ""
+    },
+    "inline": {
+      "type": "boolean",
+      "default": false
+    },
+    "resume": {
+      "description": "The surviving worktree a relaunch continues from.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  }
+}

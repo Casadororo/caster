@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConfigGet",
+  "description": "`config get` (`caster.config.get/1`).",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string",
+      "default": ""
+    },
+    "value": {
+      "default": null
+    },
+    "source": {
+      "description": "Where the value came from: `flag`, `env`, `user`, `project` or `default`.",
+      "type": "string",
+      "default": ""
+    }
+  }
+}

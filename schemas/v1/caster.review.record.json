@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReviewRecordOutput",
+  "description": "`review record` (`caster.review.record/1`).",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "default": ""
+    },
+    "sha": {
+      "type": "string",
+      "default": ""
+    },
+    "key": {
+      "description": "The review file key (`ids.review_key`).",
+      "type": "string",
+      "default": ""
+    },
+    "path": {
+      "type": "string",
+      "default": ""
+    },
+    "findings": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "undecided": {
+      "description": "Numbers of the findings without a decision.",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "default": []
+    }
+  }
+}

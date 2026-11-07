@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BriefLint",
+  "description": "`brief lint` (`caster.brief.lint/1`). Exit 10 when any brief has findings.",
+  "type": "object",
+  "properties": {
+    "briefs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BriefLintRow"
+      },
+      "default": []
+    },
+    "ok": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "$defs": {
+    "BriefLintRow": {
+      "description": "The lint result of one brief.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "path": {
+          "type": "string",
+          "default": ""
+        },
+        "words": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LintFinding"
+          },
+          "default": []
+        }
+      }
+    },
+    "LintFinding": {
+      "description": "One lint finding (`BR001` ... `BR009`, or a leak term).",
+      "type": "object",
+      "properties": {
+        "rule": {
+          "type": "string",
+          "default": ""
+        },
+        "message": {
+          "type": "string",
+          "default": ""
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        }
+      }
+    }
+  }
+}

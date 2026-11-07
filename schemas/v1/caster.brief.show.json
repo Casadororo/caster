@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BriefShow",
+  "description": "`brief show` (`caster.brief.show/1`).",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "default": ""
+    },
+    "path": {
+      "type": "string",
+      "default": ""
+    },
+    "commit": {
+      "description": "The integration-branch commit the brief was read from; none when it is not committed there.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "brief": {
+      "$ref": "#/$defs/Brief",
+      "default": {
+        "id": "",
+        "title": "",
+        "mode": "full",
+        "executor": "",
+        "effort": "",
+        "sections": [],
+        "acceptance": [],
+        "touches": [],
+        "words": 0
+      }
+    },
+    "text": {
+      "description": "The requested section only (`--section`), or the whole text.",
+      "type": "string",
+      "default": ""
+    }
+  },
+  "$defs": {
+    "Brief": {
+      "description": "A parsed brief (architecture §6.6).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "mode": {
+          "$ref": "#/$defs/BriefMode",
+          "default": "full"
+        },
+        "executor": {
+          "description": "`claude` or an executor name.",
+          "type": "string",
+          "default": ""
+        },
+        "effort": {
+          "type": "string",
+          "default": ""
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BriefSectionText"
+          },
+          "default": []
+        },
+        "acceptance": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AcceptanceCheck"
+          },
+          "default": []
+        },
+        "touches": {
+          "description": "Paths the slice expects to change (`touches:` in Coordination).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "words": {
+          "description": "Prose words; fenced blocks are excluded.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "BriefMode": {
+      "description": "A brief's mode.",
+      "type": "string",
+      "enum": [
+        "full",
+        "spike"
+      ]
+    },
+    "BriefSectionText": {
+      "description": "One `## Section` of a brief.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "body": {
+          "type": "string",
+          "default": ""
+        },
+        "line": {
+          "description": "1-based line of the heading.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "AcceptanceCheck": {
+      "description": "One line of a brief's acceptance block.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AcceptanceKind",
+          "default": "run"
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "AcceptanceKind": {
+      "description": "The kind of a line in a brief's acceptance block.",
+      "oneOf": [
+        {
+          "description": "An executable line (untrusted input: BR009 and the merger's policy apply).",
+          "type": "string",
+          "const": "run"
+        },
+        {
+          "description": "A test that goes through the real entry point.",
+          "type": "string",
+          "const": "entry"
+        },
+        {
+          "description": "A numeric claim the reviewer checks.",
+          "type": "string",
+          "const": "bar"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QuotaOutput",
+  "description": "`quota` (`caster.quota/1`).",
+  "type": "object",
+  "properties": {
+    "usage": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Usage"
+      },
+      "default": []
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/QuotaPoint"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "Usage": {
+      "description": "One quota reading of one provider. Numbers only: never a token or a header.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "description": "The provider, for example `claude` or an executor name.",
+          "type": "string",
+          "default": ""
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Window"
+          },
+          "default": []
+        },
+        "read_at": {
+          "description": "When this reading was taken (it may be an older cached one).",
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "note": {
+          "description": "Why the reading is stale or missing, as a fixed string (\"http 429\").",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "stale": {
+          "description": "True when the reading came from the cache because a fresh read failed.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "Window": {
+      "description": "One quota window of one provider (the cockpit's shape).",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "For example `5h` or `7d`.",
+          "type": "string",
+          "default": ""
+        },
+        "used": {
+          "description": "Percent used, 0 to 100.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "resets": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      }
+    },
+    "QuotaPoint": {
+      "description": "One past reading: (window label, percent used) pairs (the cockpit's history line).",
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "default": ""
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number",
+                "format": "double"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "default": []
+        }
+      }
+    }
+  }
+}

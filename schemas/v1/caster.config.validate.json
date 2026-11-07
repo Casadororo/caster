@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConfigValidate",
+  "description": "`config validate` (`caster.config.validate/1`). Exit 10 on findings.",
+  "type": "object",
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ConfigFinding"
+      },
+      "default": []
+    },
+    "ok": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "$defs": {
+    "ConfigFinding": {
+      "description": "One finding of config validation or scope checking (`CFG` IDs).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The check ID, for example `CFG002`.",
+          "type": "string",
+          "default": ""
+        },
+        "key": {
+          "description": "The dotted key the finding is about, for example `ids.track`.",
+          "type": "string",
+          "default": ""
+        },
+        "level": {
+          "$ref": "#/$defs/FindingLevel",
+          "default": "error"
+        },
+        "message": {
+          "type": "string",
+          "default": ""
+        },
+        "owner": {
+          "description": "The file that owns the key, when the finding is a scope error.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConfigFile"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FindingLevel": {
+      "description": "The severity of a config finding.",
+      "type": "string",
+      "enum": [
+        "error",
+        "warn",
+        "info"
+      ]
+    },
+    "ConfigFile": {
+      "description": "Which config file owns a key.",
+      "type": "string",
+      "enum": [
+        "project",
+        "user"
+      ]
+    }
+  }
+}

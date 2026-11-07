@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RollbackOutput",
+  "description": "`rollback` (`caster.rollback/1`).",
+  "type": "object",
+  "properties": {
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TxnResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "transactions": {
+      "description": "The journaled transactions (`--list`).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TxnSummary"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "TxnResult": {
+      "description": "An applied or rolled-back transaction.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "applied": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "rolled_back": {
+          "type": "boolean",
+          "default": false
+        },
+        "json_edits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonEdit"
+          },
+          "default": []
+        },
+        "journal": {
+          "description": "The journal directory.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "JsonEdit": {
+      "description": "One JSON settings addition: a JSON pointer and the exact value added (architecture §16).",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "default": ""
+        },
+        "pointer": {
+          "type": "string",
+          "default": ""
+        },
+        "value": {
+          "default": null
+        }
+      }
+    },
+    "TxnSummary": {
+      "description": "A journaled transaction, for `rollback --list`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "label": {
+          "type": "string",
+          "default": ""
+        },
+        "created": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "state": {
+          "$ref": "#/$defs/TxnState",
+          "default": "planned"
+        },
+        "paths": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "TxnState": {
+      "description": "The state of a journaled transaction.",
+      "type": "string",
+      "enum": [
+        "planned",
+        "applied",
+        "rolled_back",
+        "failed"
+      ]
+    }
+  }
+}

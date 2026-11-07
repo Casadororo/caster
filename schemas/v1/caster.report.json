@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReportOutput",
+  "description": "`report` (`caster.report/1`): a redacted bundle, never credentials or transcripts.",
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "default": ""
+    },
+    "included": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "redactions": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    }
+  }
+}

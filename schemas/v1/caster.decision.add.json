@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DecisionAdd",
+  "description": "`decision add` (`caster.decision.add/1`).",
+  "type": "object",
+  "properties": {
+    "entry": {
+      "$ref": "#/$defs/DecisionEntry",
+      "default": {
+        "date": "",
+        "question": null,
+        "title": "",
+        "choice": null,
+        "text": "",
+        "source": "",
+        "affects": []
+      }
+    },
+    "path": {
+      "type": "string",
+      "default": ""
+    }
+  },
+  "$defs": {
+    "DecisionEntry": {
+      "description": "One entry of the append-only `DECISIONS.md`.",
+      "type": "object",
+      "properties": {
+        "date": {
+          "description": "`yyyy-mm-dd`.",
+          "type": "string",
+          "default": ""
+        },
+        "question": {
+          "description": "The question it answers, when it came from one.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "choice": {
+          "description": "The chosen option key, when there is one.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        },
+        "source": {
+          "description": "For example \"owner prompt (session 1a2b...)\".",
+          "type": "string",
+          "default": ""
+        },
+        "affects": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    }
+  }
+}

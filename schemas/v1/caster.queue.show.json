@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QueueShow",
+  "description": "`queue show` (`caster.queue.show/1`).",
+  "type": "object",
+  "properties": {
+    "date": {
+      "type": "string",
+      "default": ""
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  }
+}

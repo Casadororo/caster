@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SchemaDump",
+  "description": "`schema dump` (`caster.schema.dump/1`).",
+  "type": "object",
+  "properties": {
+    "dir": {
+      "type": "string",
+      "default": ""
+    },
+    "written": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  }
+}

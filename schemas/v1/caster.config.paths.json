@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConfigPaths",
+  "description": "`config paths` (`caster.config.paths/1`).",
+  "type": "object",
+  "properties": {
+    "root": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "main_root": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "project_file": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "user_file": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "ops_dir": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "data_dir": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "hooks_dir": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    }
+  }
+}

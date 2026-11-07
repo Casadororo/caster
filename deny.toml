@@ -1,0 +1,62 @@
+# cargo-deny (architecture §2, §18): licences, bans, advisories and sources. Run by supply.yml.
+
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+
+# The workspace crates are unpublished and carry no licence until the owner chooses one (§20, Q1).
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace path dependencies have no version; they are never published.
+allow-wildcard-paths = true
+deny = [
+  # Network only in the providers (architecture §2, capability rules).
+  { crate = "ureq", wrappers = [
+    "caster-claude",
+    "caster-exec",
+    # Temporary: removed by I1a, which ports the cockpit onto caster-claude and caster-exec.
+    "caster-cockpit",
+  ], reason = "network access is confined to the provider crates" },
+  # Sync I/O only: no async runtime anywhere.
+  { crate = "tokio", reason = "caster is sync I/O only" },
+  { crate = "async-std", reason = "caster is sync I/O only" },
+  { crate = "smol", reason = "caster is sync I/O only" },
+  # One HTTP client, pinned in the providers.
+  { crate = "reqwest", reason = "ureq in caster-claude and caster-exec is the only HTTP client" },
+  { crate = "hyper", reason = "ureq in caster-claude and caster-exec is the only HTTP client" },
+  { crate = "curl", reason = "ureq in caster-claude and caster-exec is the only HTTP client" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

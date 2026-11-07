@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SliceList",
+  "description": "`slice list` (`caster.slice.list/1`).",
+  "type": "object",
+  "properties": {
+    "rows": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SliceRow"
+      },
+      "default": []
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    }
+  },
+  "$defs": {
+    "SliceRow": {
+      "description": "One row of `slice list`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "track": {
+          "type": "string",
+          "default": ""
+        },
+        "stage": {
+          "$ref": "#/$defs/Stage",
+          "default": "planned"
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Flag"
+          },
+          "default": []
+        },
+        "executor": {
+          "description": "`claude` or an executor name.",
+          "type": "string",
+          "default": ""
+        },
+        "lane": {
+          "description": "The lane branch or executor ref, while one exists.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "updated": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      }
+    },
+    "Stage": {
+      "description": "A slice's stage. The highest stage with evidence wins.",
+      "type": "string",
+      "enum": [
+        "planned",
+        "briefed",
+        "building",
+        "built",
+        "reviewed",
+        "merged",
+        "pushed",
+        "signed_off"
+      ]
+    },
+    "Flag": {
+      "description": "A flag shown next to the stage.",
+      "oneOf": [
+        {
+          "description": "A hold is active and the slice has not started.",
+          "type": "string",
+          "const": "held"
+        },
+        {
+          "description": "Report `accepted: no`.",
+          "type": "string",
+          "const": "rejected"
+        },
+        {
+          "description": "Rejected, with a diagnosis slice planned.",
+          "type": "string",
+          "const": "diagnose"
+        },
+        {
+          "description": "Building, with a transcript idle longer than `lane.stall_min`.",
+          "type": "string",
+          "const": "stalled"
+        },
+        {
+          "description": "Ledger `cut` with no report since.",
+          "type": "string",
+          "const": "cut"
+        },
+        {
+          "description": "The review has findings without a decision.",
+          "type": "string",
+          "const": "undecided"
+        },
+        {
+          "description": "The lane HEAD moved after the review's sha.",
+          "type": "string",
+          "const": "stale_review"
+        },
+        {
+          "description": "A lane commit without a gate record.",
+          "type": "string",
+          "const": "gate_missing"
+        },
+        {
+          "description": "An executor run lock whose process is gone, with no summary.",
+          "type": "string",
+          "const": "run_dead"
+        }
+      ]
+    }
+  }
+}

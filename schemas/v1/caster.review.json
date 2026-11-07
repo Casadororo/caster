@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Review",
+  "description": "One blind review of one slice at one commit.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "default": ""
+    },
+    "sha": {
+      "type": "string",
+      "default": ""
+    },
+    "reviewer": {
+      "description": "The reviewer's model.",
+      "type": "string",
+      "default": ""
+    },
+    "lenses": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LensScore"
+      },
+      "default": []
+    },
+    "verdict": {
+      "$ref": "#/$defs/Verdict",
+      "default": "rework"
+    },
+    "confirmed": {
+      "description": "What the reviewer confirmed against the code.",
+      "type": "string",
+      "default": ""
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "default": []
+    },
+    "also": {
+      "description": "Notes outside the findings.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "LensScore": {
+      "description": "The score of one lens, on `review.scale`.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "score": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "Verdict": {
+      "description": "A review's overall verdict.",
+      "type": "string",
+      "enum": [
+        "merge",
+        "merge_with_fixes",
+        "rework",
+        "diagnose"
+      ]
+    },
+    "Finding": {
+      "description": "One finding. `decision` is null until the orchestrator decides it.",
+      "type": "object",
+      "properties": {
+        "n": {
+          "description": "1-based number within the review.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "default": "MUST"
+        },
+        "lens": {
+          "type": "string",
+          "default": ""
+        },
+        "file": {
+          "type": "string",
+          "default": ""
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        },
+        "summary": {
+          "type": "string",
+          "default": ""
+        },
+        "evidence": {
+          "type": "string",
+          "default": ""
+        },
+        "failure_scenario": {
+          "type": "string",
+          "default": ""
+        },
+        "fix": {
+          "type": "string",
+          "default": ""
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "Severity": {
+      "description": "How much a finding matters.",
+      "type": "string",
+      "enum": [
+        "MUST",
+        "SHOULD",
+        "NICE"
+      ]
+    },
+    "Decision": {
+      "description": "A decision with its reason.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/DecisionValue",
+          "default": "fix"
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "DecisionValue": {
+      "description": "The orchestrator's decision on a finding.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "fix",
+            "later"
+          ]
+        },
+        {
+          "description": "`no-change` on the command line, `no_change` in JSON.",
+          "type": "string",
+          "const": "no_change"
+        }
+      ]
+    }
+  }
+}

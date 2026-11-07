@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ForkReport",
+  "description": "`measure forks` (`caster.measure.forks/1`).",
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "default": ""
+    },
+    "leaves": {
+      "description": "More than one leaf means the conversation forked.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ForkLeaf"
+      },
+      "default": []
+    },
+    "forks": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    }
+  },
+  "$defs": {
+    "ForkLeaf": {
+      "description": "A leaf of a transcript's uuid/parentUuid tree.",
+      "type": "object",
+      "properties": {
+        "uuid": {
+          "type": "string",
+          "default": ""
+        },
+        "depth": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "last": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      }
+    }
+  }
+}

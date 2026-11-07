@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReviewDecideOutput",
+  "description": "`review decide` (`caster.review.decide/1`).",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "default": ""
+    },
+    "n": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "decision": {
+      "$ref": "#/$defs/Decision",
+      "default": {
+        "value": "fix",
+        "reason": ""
+      }
+    },
+    "undecided": {
+      "description": "Findings still undecided after this one.",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "Decision": {
+      "description": "A decision with its reason.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/DecisionValue",
+          "default": "fix"
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "DecisionValue": {
+      "description": "The orchestrator's decision on a finding.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "fix",
+            "later"
+          ]
+        },
+        {
+          "description": "`no-change` on the command line, `no_change` in JSON.",
+          "type": "string",
+          "const": "no_change"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Budget",
+  "description": "`budget` (`caster.budget/1`).",
+  "type": "object",
+  "properties": {
+    "verdict": {
+      "$ref": "#/$defs/Verdict",
+      "default": "go"
+    },
+    "reason": {
+      "description": "One line, for example \"projected 79 % at reset with one big lane\".",
+      "type": "string",
+      "default": ""
+    },
+    "window_used_pct": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "format": "double",
+      "default": null
+    },
+    "resets_in_min": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0,
+      "default": null
+    },
+    "pace": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Pace"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "calibration": {
+      "$ref": "#/$defs/Calibration",
+      "default": {
+        "n": 0,
+        "r2": 0.0,
+        "slope": 0.0,
+        "intercept": 0.0,
+        "calibrated": false
+      }
+    },
+    "usage": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Usage"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "Verdict": {
+      "description": "The budget verdict.",
+      "type": "string",
+      "enum": [
+        "go",
+        "slow",
+        "hold"
+      ]
+    },
+    "Pace": {
+      "description": "Burn rate and projection of one window (from caster-core's `pace`).",
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "string",
+          "default": ""
+        },
+        "burn_per_hour": {
+          "description": "Percent per hour.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "projected_at_reset": {
+          "description": "Projected percent at reset.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "label": {
+          "description": "`on`, `ahead` or `behind` of an even burn.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "Calibration": {
+      "description": "The cost model learned from quota deltas against `cost_eq` (least squares).",
+      "type": "object",
+      "properties": {
+        "n": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "r2": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "slope": {
+          "description": "Window percent per unit of `cost_eq`.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "intercept": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "calibrated": {
+          "description": "False below `n = 5` or `r2 = 0.5`; then nothing is guessed.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "Usage": {
+      "description": "One quota reading of one provider. Numbers only: never a token or a header.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "description": "The provider, for example `claude` or an executor name.",
+          "type": "string",
+          "default": ""
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Window"
+          },
+          "default": []
+        },
+        "read_at": {
+          "description": "When this reading was taken (it may be an older cached one).",
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "note": {
+          "description": "Why the reading is stale or missing, as a fixed string (\"http 429\").",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "stale": {
+          "description": "True when the reading came from the cache because a fresh read failed.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "Window": {
+      "description": "One quota window of one provider (the cockpit's shape).",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "For example `5h` or `7d`.",
+          "type": "string",
+          "default": ""
+        },
+        "used": {
+          "description": "Percent used, 0 to 100.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "resets": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      }
+    }
+  }
+}

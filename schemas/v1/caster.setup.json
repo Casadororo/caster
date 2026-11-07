@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SetupOutput",
+  "description": "`setup` (`caster.setup/1`).",
+  "type": "object",
+  "properties": {
+    "plan": {
+      "$ref": "#/$defs/TxnPlan",
+      "default": {
+        "id": "",
+        "label": "",
+        "steps": []
+      }
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TxnResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "plugin_mode": {
+      "description": "`local`, `github` or `none`.",
+      "type": "string",
+      "default": ""
+    },
+    "plugin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PluginInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "ops_dir": {
+      "type": "string",
+      "default": ""
+    },
+    "user_config": {
+      "type": "string",
+      "default": ""
+    }
+  },
+  "$defs": {
+    "TxnPlan": {
+      "description": "A transaction's plan: what would change, as unified diffs. Printed before anything is written.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "label": {
+          "type": "string",
+          "default": ""
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TxnStep"
+          },
+          "default": []
+        }
+      }
+    },
+    "TxnStep": {
+      "description": "One planned step, with its unified diff.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "default": ""
+        },
+        "action": {
+          "$ref": "#/$defs/TxnAction",
+          "default": "create"
+        },
+        "diff": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "TxnAction": {
+      "description": "What a transaction step does to its path.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "create",
+            "replace",
+            "delete"
+          ]
+        },
+        {
+          "description": "An additive merge between `>>> caster` markers.",
+          "type": "string",
+          "const": "merge"
+        },
+        {
+          "description": "A key-by-key JSON settings merge, journaled as `JsonEdit`s.",
+          "type": "string",
+          "const": "json_merge"
+        },
+        {
+          "description": "A git config change (`core.hooksPath`, `core.longpaths`).",
+          "type": "string",
+          "const": "git_config"
+        }
+      ]
+    },
+    "TxnResult": {
+      "description": "An applied or rolled-back transaction.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "applied": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "rolled_back": {
+          "type": "boolean",
+          "default": false
+        },
+        "json_edits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonEdit"
+          },
+          "default": []
+        },
+        "journal": {
+          "description": "The journal directory.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "JsonEdit": {
+      "description": "One JSON settings addition: a JSON pointer and the exact value added (architecture §16).",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "default": ""
+        },
+        "pointer": {
+          "type": "string",
+          "default": ""
+        },
+        "value": {
+          "default": null
+        }
+      }
+    },
+    "PluginInfo": {
+      "description": "One installed plugin.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "marketplace": {
+          "type": "string",
+          "default": ""
+        },
+        "version": {
+          "type": "string",
+          "default": ""
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope",
+          "default": "project"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "Scope": {
+      "description": "A plugin installation scope.",
+      "type": "string",
+      "enum": [
+        "user",
+        "project",
+        "local"
+      ]
+    }
+  }
+}

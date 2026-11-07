@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReviewCheck",
+  "description": "`review check` (`caster.review.check/1`). Exit 10 when any row is not ok.",
+  "type": "object",
+  "properties": {
+    "rows": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReviewCheckRow"
+      },
+      "default": []
+    },
+    "ok": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "$defs": {
+    "ReviewCheckRow": {
+      "description": "One row of `review check`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "sha": {
+          "type": "string",
+          "default": ""
+        },
+        "undecided": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "default": []
+        },
+        "stale": {
+          "description": "The lane HEAD moved after the review's sha (architecture §3.3).",
+          "type": "boolean",
+          "default": false
+        },
+        "ok": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  }
+}

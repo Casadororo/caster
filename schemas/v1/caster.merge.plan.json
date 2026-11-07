@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MergePlan",
+  "description": "`merge plan` (`caster.merge.plan/1`).",
+  "type": "object",
+  "properties": {
+    "rows": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MergePlanRow"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "MergePlanRow": {
+      "description": "One slice in `merge plan`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "ready": {
+          "type": "boolean",
+          "default": false
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "protected": {
+          "description": "Protected paths the lane commits touch.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    }
+  }
+}

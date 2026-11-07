@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "QueueNote",
+  "description": "`queue note` (`caster.queue.note/1`).",
+  "type": "object",
+  "properties": {
+    "date": {
+      "type": "string",
+      "default": ""
+    },
+    "line": {
+      "description": "The line written, `- 14:05 <text>`.",
+      "type": "string",
+      "default": ""
+    },
+    "path": {
+      "type": "string",
+      "default": ""
+    }
+  }
+}

@@ -1,0 +1,576 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SliceDetail",
+  "description": "`slice show` (`caster.slice.show/1`).",
+  "type": "object",
+  "properties": {
+    "row": {
+      "$ref": "#/$defs/SliceRow",
+      "default": {
+        "id": "",
+        "title": "",
+        "track": "",
+        "stage": "planned",
+        "flags": [],
+        "executor": "",
+        "lane": null,
+        "updated": null
+      }
+    },
+    "planned": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PlannedSlice"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "brief_path": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "brief_commit": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "lane_head": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "merge_sha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "report": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LaneReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "review": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Review"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "gate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GateRecord"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EvidenceItem"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "SliceRow": {
+      "description": "One row of `slice list`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "track": {
+          "type": "string",
+          "default": ""
+        },
+        "stage": {
+          "$ref": "#/$defs/Stage",
+          "default": "planned"
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Flag"
+          },
+          "default": []
+        },
+        "executor": {
+          "description": "`claude` or an executor name.",
+          "type": "string",
+          "default": ""
+        },
+        "lane": {
+          "description": "The lane branch or executor ref, while one exists.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "updated": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      }
+    },
+    "Stage": {
+      "description": "A slice's stage. The highest stage with evidence wins.",
+      "type": "string",
+      "enum": [
+        "planned",
+        "briefed",
+        "building",
+        "built",
+        "reviewed",
+        "merged",
+        "pushed",
+        "signed_off"
+      ]
+    },
+    "Flag": {
+      "description": "A flag shown next to the stage.",
+      "oneOf": [
+        {
+          "description": "A hold is active and the slice has not started.",
+          "type": "string",
+          "const": "held"
+        },
+        {
+          "description": "Report `accepted: no`.",
+          "type": "string",
+          "const": "rejected"
+        },
+        {
+          "description": "Rejected, with a diagnosis slice planned.",
+          "type": "string",
+          "const": "diagnose"
+        },
+        {
+          "description": "Building, with a transcript idle longer than `lane.stall_min`.",
+          "type": "string",
+          "const": "stalled"
+        },
+        {
+          "description": "Ledger `cut` with no report since.",
+          "type": "string",
+          "const": "cut"
+        },
+        {
+          "description": "The review has findings without a decision.",
+          "type": "string",
+          "const": "undecided"
+        },
+        {
+          "description": "The lane HEAD moved after the review's sha.",
+          "type": "string",
+          "const": "stale_review"
+        },
+        {
+          "description": "A lane commit without a gate record.",
+          "type": "string",
+          "const": "gate_missing"
+        },
+        {
+          "description": "An executor run lock whose process is gone, with no summary.",
+          "type": "string",
+          "const": "run_dead"
+        }
+      ]
+    },
+    "PlannedSlice": {
+      "description": "One planned slice (`[[slice]]` in `plan.toml`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "depends": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "executor": {
+          "type": "string",
+          "default": ""
+        },
+        "gate": {
+          "type": "string",
+          "default": ""
+        },
+        "touches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "LaneReport": {
+      "description": "A lane's final report: at most `report_max_lines` lines of `Key: value`, parsed leniently.",
+      "type": "object",
+      "properties": {
+        "slice": {
+          "description": "The slice ID; omitted in the ledger, where the line's `id` carries it.",
+          "type": "string"
+        },
+        "sha": {
+          "type": "string",
+          "default": ""
+        },
+        "accepted": {
+          "$ref": "#/$defs/Accepted",
+          "default": "no"
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "numbers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "deviations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "open": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "gate": {
+          "description": "The gate line, for example `passed full 3m12s`.",
+          "type": "string"
+        }
+      }
+    },
+    "Accepted": {
+      "description": "Whether the slice's acceptance passed, by the lane's own account.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "yes",
+            "partly"
+          ]
+        },
+        {
+          "description": "Also the reading of a report that does not say.",
+          "type": "string",
+          "const": "no"
+        }
+      ]
+    },
+    "Review": {
+      "description": "One blind review of one slice at one commit.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "sha": {
+          "type": "string",
+          "default": ""
+        },
+        "reviewer": {
+          "description": "The reviewer's model.",
+          "type": "string",
+          "default": ""
+        },
+        "lenses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LensScore"
+          },
+          "default": []
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict",
+          "default": "rework"
+        },
+        "confirmed": {
+          "description": "What the reviewer confirmed against the code.",
+          "type": "string",
+          "default": ""
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "default": []
+        },
+        "also": {
+          "description": "Notes outside the findings.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "LensScore": {
+      "description": "The score of one lens, on `review.scale`.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "score": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "Verdict": {
+      "description": "A review's overall verdict.",
+      "type": "string",
+      "enum": [
+        "merge",
+        "merge_with_fixes",
+        "rework",
+        "diagnose"
+      ]
+    },
+    "Finding": {
+      "description": "One finding. `decision` is null until the orchestrator decides it.",
+      "type": "object",
+      "properties": {
+        "n": {
+          "description": "1-based number within the review.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "default": "MUST"
+        },
+        "lens": {
+          "type": "string",
+          "default": ""
+        },
+        "file": {
+          "type": "string",
+          "default": ""
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        },
+        "summary": {
+          "type": "string",
+          "default": ""
+        },
+        "evidence": {
+          "type": "string",
+          "default": ""
+        },
+        "failure_scenario": {
+          "type": "string",
+          "default": ""
+        },
+        "fix": {
+          "type": "string",
+          "default": ""
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "Severity": {
+      "description": "How much a finding matters.",
+      "type": "string",
+      "enum": [
+        "MUST",
+        "SHOULD",
+        "NICE"
+      ]
+    },
+    "Decision": {
+      "description": "A decision with its reason.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/DecisionValue",
+          "default": "fix"
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "DecisionValue": {
+      "description": "The orchestrator's decision on a finding.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "fix",
+            "later"
+          ]
+        },
+        {
+          "description": "`no-change` on the command line, `no_change` in JSON.",
+          "type": "string",
+          "const": "no_change"
+        }
+      ]
+    },
+    "GateRecord": {
+      "description": "One gate result; `gate.log` holds it as `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.\nA pass counts only for the same tree and the same verify digest.",
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/GateResult",
+          "default": "fail"
+        },
+        "tree": {
+          "description": "`git write-tree` of the index.",
+          "type": "string",
+          "default": ""
+        },
+        "mode": {
+          "$ref": "#/$defs/GateMode",
+          "default": "full"
+        },
+        "seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "verify_sha8": {
+          "description": "Digest of the verify command string.",
+          "type": "string",
+          "default": ""
+        },
+        "dirty": {
+          "description": "The worktree did not match the index; the record cannot be reused.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "GateResult": {
+      "description": "The result of a gate run.",
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "GateMode": {
+      "description": "Which gate command ran.",
+      "type": "string",
+      "enum": [
+        "full",
+        "fast"
+      ]
+    },
+    "EvidenceItem": {
+      "description": "One piece of evidence behind a stage.",
+      "type": "object",
+      "properties": {
+        "stage": {
+          "$ref": "#/$defs/Stage",
+          "default": "planned"
+        },
+        "source": {
+          "description": "Where it was found: `plan`, `brief`, `trailer`, `subject`, `ledger`, `review`, `run`, `remote`.",
+          "type": "string",
+          "default": ""
+        },
+        "detail": {
+          "type": "string",
+          "default": ""
+        },
+        "matched": {
+          "description": "Whether this evidence holds.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  }
+}

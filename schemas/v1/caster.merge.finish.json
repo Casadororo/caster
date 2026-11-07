@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MergeResult",
+  "description": "`merge finish` (`caster.merge.finish/1`).",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "default": ""
+    },
+    "sha": {
+      "type": "string",
+      "default": ""
+    },
+    "subject": {
+      "type": "string",
+      "default": ""
+    },
+    "status_line": {
+      "type": "string",
+      "default": ""
+    },
+    "gate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GateRecord"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "acceptance": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AcceptanceResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "rendered_review": {
+      "description": "The rendered review's path, when `review.commit_rendered` is set.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    }
+  },
+  "$defs": {
+    "GateRecord": {
+      "description": "One gate result; `gate.log` holds it as `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.\nA pass counts only for the same tree and the same verify digest.",
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/GateResult",
+          "default": "fail"
+        },
+        "tree": {
+          "description": "`git write-tree` of the index.",
+          "type": "string",
+          "default": ""
+        },
+        "mode": {
+          "$ref": "#/$defs/GateMode",
+          "default": "full"
+        },
+        "seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "verify_sha8": {
+          "description": "Digest of the verify command string.",
+          "type": "string",
+          "default": ""
+        },
+        "dirty": {
+          "description": "The worktree did not match the index; the record cannot be reused.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "GateResult": {
+      "description": "The result of a gate run.",
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "GateMode": {
+      "description": "Which gate command ran.",
+      "type": "string",
+      "enum": [
+        "full",
+        "fast"
+      ]
+    },
+    "AcceptanceResult": {
+      "description": "`accept` (`caster.accept/1`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "brief_commit": {
+          "type": "string",
+          "default": ""
+        },
+        "dir": {
+          "type": "string",
+          "default": ""
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AcceptanceRun"
+          },
+          "default": []
+        },
+        "ok": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "AcceptanceRun": {
+      "description": "One acceptance line as run.",
+      "type": "object",
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/AcceptanceCheck",
+          "default": {
+            "kind": "run",
+            "text": "",
+            "line": 0
+          }
+        },
+        "exit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "default": null
+        },
+        "seconds": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "ok": {
+          "type": "boolean",
+          "default": false
+        },
+        "denied": {
+          "description": "Why the line was refused before it ran (BR009 or the merger's policy).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "tail": {
+          "description": "The last lines of output.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "AcceptanceCheck": {
+      "description": "One line of a brief's acceptance block.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AcceptanceKind",
+          "default": "run"
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "AcceptanceKind": {
+      "description": "The kind of a line in a brief's acceptance block.",
+      "oneOf": [
+        {
+          "description": "An executable line (untrusted input: BR009 and the merger's policy apply).",
+          "type": "string",
+          "const": "run"
+        },
+        {
+          "description": "A test that goes through the real entry point.",
+          "type": "string",
+          "const": "entry"
+        },
+        {
+          "description": "A numeric claim the reviewer checks.",
+          "type": "string",
+          "const": "bar"
+        }
+      ]
+    }
+  }
+}

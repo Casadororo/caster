@@ -1,0 +1,1080 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StatusSnapshot",
+  "description": "`status --full` (`caster.status/1`); also what the cockpit's `--json` prints.",
+  "type": "object",
+  "properties": {
+    "card": {
+      "$ref": "#/$defs/StatusCard",
+      "default": {
+        "project": "",
+        "at": "1970-01-01T00:00:00Z",
+        "integration": {
+          "branch": "",
+          "head": "",
+          "ahead": 0,
+          "behind": 0,
+          "dirty": 0
+        },
+        "hold": {
+          "active": false,
+          "since": null,
+          "reason": null
+        },
+        "running": [],
+        "ready": {
+          "brief": [],
+          "launch": [],
+          "review": [],
+          "decide": [],
+          "merge": [],
+          "push": 0
+        },
+        "owner": {
+          "open_questions": 0,
+          "gates_waiting": [],
+          "needs_owner": false
+        },
+        "budget": {
+          "window_used_pct": null,
+          "pace": "",
+          "verdict": "go",
+          "resets_in_min": null
+        },
+        "executors": [],
+        "next": [],
+        "warnings": []
+      }
+    },
+    "slices": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SliceRow"
+      },
+      "default": []
+    },
+    "lanes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LaneInfo"
+      },
+      "default": []
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "default": []
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RunSummary"
+      },
+      "default": []
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Question"
+      },
+      "default": []
+    },
+    "usage": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Usage"
+      },
+      "default": []
+    },
+    "stamp": {
+      "description": "The git stamp the snapshot was computed for.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "StatusCard": {
+      "description": "`status --card` (`caster.status.card/1`): 1.5k tokens or fewer.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "default": ""
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "integration": {
+          "$ref": "#/$defs/Integration",
+          "default": {
+            "branch": "",
+            "head": "",
+            "ahead": 0,
+            "behind": 0,
+            "dirty": 0
+          }
+        },
+        "hold": {
+          "$ref": "#/$defs/HoldState",
+          "default": {
+            "active": false,
+            "since": null,
+            "reason": null
+          }
+        },
+        "running": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunningItem"
+          },
+          "default": []
+        },
+        "ready": {
+          "$ref": "#/$defs/ReadySets",
+          "default": {
+            "brief": [],
+            "launch": [],
+            "review": [],
+            "decide": [],
+            "merge": [],
+            "push": 0
+          }
+        },
+        "owner": {
+          "$ref": "#/$defs/OwnerSummary",
+          "default": {
+            "open_questions": 0,
+            "gates_waiting": [],
+            "needs_owner": false
+          }
+        },
+        "budget": {
+          "$ref": "#/$defs/BudgetSummary",
+          "default": {
+            "window_used_pct": null,
+            "pace": "",
+            "verdict": "go",
+            "resets_in_min": null
+          }
+        },
+        "executors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExecutorSummary"
+          },
+          "default": []
+        },
+        "next": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NextAction"
+          },
+          "default": []
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "Integration": {
+      "description": "The integration branch (StatusCard `integration`).",
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string",
+          "default": ""
+        },
+        "head": {
+          "type": "string",
+          "default": ""
+        },
+        "ahead": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "behind": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "dirty": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "HoldState": {
+      "description": "The hold (StatusCard `hold`).",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean",
+          "default": false
+        },
+        "since": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "RunningItem": {
+      "description": "One running item (StatusCard `running`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "$ref": "#/$defs/RunKind",
+          "default": "agent"
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "age_min": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "state": {
+          "description": "For example `working` or `waiting`.",
+          "type": "string",
+          "default": ""
+        },
+        "stalled": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "RunKind": {
+      "description": "What runs a piece of work.",
+      "type": "string",
+      "enum": [
+        "agent",
+        "workflow",
+        "executor"
+      ]
+    },
+    "ReadySets": {
+      "description": "What is ready for each step (StatusCard `ready`).",
+      "type": "object",
+      "properties": {
+        "brief": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "launch": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "review": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "decide": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "merge": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "push": {
+          "description": "Commits owed to the remote.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "OwnerSummary": {
+      "description": "What the owner is needed for (StatusCard `owner`).",
+      "type": "object",
+      "properties": {
+        "open_questions": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "gates_waiting": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "needs_owner": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "BudgetSummary": {
+      "description": "The budget in brief (StatusCard `budget`).",
+      "type": "object",
+      "properties": {
+        "window_used_pct": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        },
+        "pace": {
+          "type": "string",
+          "default": ""
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict",
+          "default": "go"
+        },
+        "resets_in_min": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        }
+      }
+    },
+    "Verdict": {
+      "description": "The budget verdict.",
+      "type": "string",
+      "enum": [
+        "go",
+        "slow",
+        "hold"
+      ]
+    },
+    "ExecutorSummary": {
+      "description": "One executor in brief (StatusCard `executors`).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "running": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "window_used_pct": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        }
+      }
+    },
+    "NextAction": {
+      "description": "One ranked action of `next`, `recover` or the StatusCard.",
+      "type": "object",
+      "properties": {
+        "rank": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/ActionKind",
+          "default": "ask_owner"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "type": "string",
+          "default": ""
+        },
+        "do": {
+          "$ref": "#/$defs/ActionDo",
+          "default": {}
+        },
+        "est_window_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      }
+    },
+    "ActionKind": {
+      "description": "The kind of a `next` action (architecture §6.4).",
+      "type": "string",
+      "enum": [
+        "push",
+        "merge",
+        "decide",
+        "review",
+        "resume",
+        "relaunch",
+        "check_stalled",
+        "check_run",
+        "launch",
+        "launch_executor",
+        "brief",
+        "ask_owner"
+      ]
+    },
+    "ActionDo": {
+      "description": "A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,\nor runs `cmd` (in the background when `background` is true, only for `launch_executor`).",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "args": true,
+        "cmd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "background": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "SliceRow": {
+      "description": "One row of `slice list`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "track": {
+          "type": "string",
+          "default": ""
+        },
+        "stage": {
+          "$ref": "#/$defs/Stage",
+          "default": "planned"
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Flag"
+          },
+          "default": []
+        },
+        "executor": {
+          "description": "`claude` or an executor name.",
+          "type": "string",
+          "default": ""
+        },
+        "lane": {
+          "description": "The lane branch or executor ref, while one exists.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "updated": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      }
+    },
+    "Stage": {
+      "description": "A slice's stage. The highest stage with evidence wins.",
+      "type": "string",
+      "enum": [
+        "planned",
+        "briefed",
+        "building",
+        "built",
+        "reviewed",
+        "merged",
+        "pushed",
+        "signed_off"
+      ]
+    },
+    "Flag": {
+      "description": "A flag shown next to the stage.",
+      "oneOf": [
+        {
+          "description": "A hold is active and the slice has not started.",
+          "type": "string",
+          "const": "held"
+        },
+        {
+          "description": "Report `accepted: no`.",
+          "type": "string",
+          "const": "rejected"
+        },
+        {
+          "description": "Rejected, with a diagnosis slice planned.",
+          "type": "string",
+          "const": "diagnose"
+        },
+        {
+          "description": "Building, with a transcript idle longer than `lane.stall_min`.",
+          "type": "string",
+          "const": "stalled"
+        },
+        {
+          "description": "Ledger `cut` with no report since.",
+          "type": "string",
+          "const": "cut"
+        },
+        {
+          "description": "The review has findings without a decision.",
+          "type": "string",
+          "const": "undecided"
+        },
+        {
+          "description": "The lane HEAD moved after the review's sha.",
+          "type": "string",
+          "const": "stale_review"
+        },
+        {
+          "description": "A lane commit without a gate record.",
+          "type": "string",
+          "const": "gate_missing"
+        },
+        {
+          "description": "An executor run lock whose process is gone, with no summary.",
+          "type": "string",
+          "const": "run_dead"
+        }
+      ]
+    },
+    "LaneInfo": {
+      "description": "A recorded lane (`lanes.json`): an Agent or Workflow lane, or a pending launch keyed by ID.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "kind": {
+          "$ref": "#/$defs/LaneKind",
+          "default": "agent"
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "agent_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "worktree": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "started": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "state": {
+          "description": "`pending`, `running`, `reported`, `stalled` or `cut`.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "LaneKind": {
+      "description": "The kind of a lane branch (architecture §3.4).",
+      "oneOf": [
+        {
+          "description": "An Agent subagent in a worktree (`worktree-agent-*`).",
+          "type": "string",
+          "const": "agent"
+        },
+        {
+          "description": "A Workflow lane (`worktree-wf_*`).",
+          "type": "string",
+          "const": "workflow"
+        }
+      ]
+    },
+    "SessionInfo": {
+      "description": "One agent session (`claude agents --json`, or a job state file).",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "default": ""
+        },
+        "short_id": {
+          "description": "The job's short ID.",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "cwd": {
+          "type": "string",
+          "default": ""
+        },
+        "state": {
+          "description": "The provider's state word, for example `running` or `waiting`.",
+          "type": "string",
+          "default": ""
+        },
+        "needs": {
+          "description": "What the session waits on, when it waits.",
+          "type": "string",
+          "default": ""
+        },
+        "background": {
+          "type": "boolean",
+          "default": false
+        },
+        "live": {
+          "type": "boolean",
+          "default": false
+        },
+        "started": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "updated": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "transcript": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "RunSummary": {
+      "description": "The summary of one executor run (`caster.run/1`, `<ops>/runs/<N>/<ID>.summary.json`).",
+      "type": "object",
+      "properties": {
+        "executor": {
+          "type": "string",
+          "default": ""
+        },
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "exit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "default": null
+        },
+        "timed_out": {
+          "type": "boolean",
+          "default": false
+        },
+        "events": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "tool_calls": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_message": {
+          "description": "At most 2,000 characters.",
+          "type": "string",
+          "default": ""
+        },
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Handoff"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "branch_head": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "TokenUsage": {
+      "description": "Token counts of one message, agent or slice.",
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cache_write": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cache_read": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "output": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "Handoff": {
+      "description": "The executor's handoff note (`build/<ID>/handoff.md`), parsed.",
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "type": "string",
+          "default": ""
+        },
+        "sha": {
+          "type": "string",
+          "default": ""
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "Question": {
+      "description": "One question of `questions.md`. It is open while its answer line is empty.",
+      "type": "object",
+      "properties": {
+        "n": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "group": {
+          "description": "The unnumbered group heading, for example \"A. Blocks the milestone\".",
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "question": {
+          "type": "string",
+          "default": ""
+        },
+        "context": {
+          "type": "string",
+          "default": ""
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "default": []
+        },
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "QuestionOption": {
+      "description": "One option of a question, `(a) ...`.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "default": ""
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        },
+        "recommended": {
+          "description": "Marked as the recommendation.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "Usage": {
+      "description": "One quota reading of one provider. Numbers only: never a token or a header.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "description": "The provider, for example `claude` or an executor name.",
+          "type": "string",
+          "default": ""
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Window"
+          },
+          "default": []
+        },
+        "read_at": {
+          "description": "When this reading was taken (it may be an older cached one).",
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "note": {
+          "description": "Why the reading is stale or missing, as a fixed string (\"http 429\").",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "stale": {
+          "description": "True when the reading came from the cache because a fresh read failed.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "Window": {
+      "description": "One quota window of one provider (the cockpit's shape).",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "For example `5h` or `7d`.",
+          "type": "string",
+          "default": ""
+        },
+        "used": {
+          "description": "Percent used, 0 to 100.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "resets": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      }
+    }
+  }
+}

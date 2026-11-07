@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LaneList",
+  "description": "`lane list` (`caster.lane.list/1`).",
+  "type": "object",
+  "properties": {
+    "lanes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LaneInfo"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "LaneInfo": {
+      "description": "A recorded lane (`lanes.json`): an Agent or Workflow lane, or a pending launch keyed by ID.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "kind": {
+          "$ref": "#/$defs/LaneKind",
+          "default": "agent"
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "agent_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "worktree": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "started": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "state": {
+          "description": "`pending`, `running`, `reported`, `stalled` or `cut`.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "LaneKind": {
+      "description": "The kind of a lane branch (architecture §3.4).",
+      "oneOf": [
+        {
+          "description": "An Agent subagent in a worktree (`worktree-agent-*`).",
+          "type": "string",
+          "const": "agent"
+        },
+        {
+          "description": "A Workflow lane (`worktree-wf_*`).",
+          "type": "string",
+          "const": "workflow"
+        }
+      ]
+    }
+  }
+}

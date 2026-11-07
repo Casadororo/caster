@@ -1,0 +1,1397 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConfigShow",
+  "description": "`config show` (`caster.config.show/1`).",
+  "type": "object",
+  "properties": {
+    "project": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "user": {
+      "$ref": "#/$defs/UserConfig",
+      "default": {
+        "schema": 1,
+        "claude": {
+          "home": "",
+          "cli": "claude"
+        },
+        "ops": {
+          "root": ""
+        },
+        "projects": {},
+        "executors": [],
+        "budget": {
+          "claude": {
+            "window": "5h",
+            "window_share_of_week": 0.0,
+            "measured": ""
+          }
+        },
+        "cost_weights": {
+          "default": {
+            "input": 1.0,
+            "cache_write": 1.25,
+            "cache_read": 0.1,
+            "output": 5.0
+          }
+        },
+        "quota": {
+          "claude": true,
+          "refresh_secs": 300
+        },
+        "cockpit": {
+          "refresh_secs": 5,
+          "recent_days": 3,
+          "plan_days": 30
+        }
+      }
+    },
+    "effective": {
+      "description": "True with `--effective`: defaults, presets and overrides applied.",
+      "type": "boolean",
+      "default": false
+    },
+    "project_file": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "user_file": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    }
+  },
+  "$defs": {
+    "ProjectConfig": {
+      "description": "The committed `caster.toml`.",
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 1
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectSection",
+          "default": {
+            "id": "",
+            "name": "",
+            "owner_language": "en",
+            "milestone": ""
+          }
+        },
+        "git": {
+          "$ref": "#/$defs/GitSection",
+          "default": {
+            "remote": "origin",
+            "remote_url": "",
+            "require_private": "verify",
+            "integration_branch": "main",
+            "integration_worktree": "",
+            "protected": [
+              "main",
+              "release/*"
+            ],
+            "push_refs": [
+              "main"
+            ],
+            "hooks_path": ".caster/hooks",
+            "hooks_chain": [],
+            "lane_branch_globs": [
+              {
+                "glob": "worktree-agent-*",
+                "kind": "agent"
+              },
+              {
+                "glob": "worktree-wf_*",
+                "kind": "workflow"
+              }
+            ]
+          }
+        },
+        "guard": {
+          "$ref": "#/$defs/GuardSection",
+          "default": {
+            "protected_paths": [
+              "caster.toml",
+              ".caster/**",
+              ".claude/settings*.json",
+              ".claude-plugin/**",
+              ".github/workflows/**",
+              ".gitattributes",
+              ".gitmodules",
+              "AGENTS.md",
+              "CLAUDE.md",
+              "{paths.briefs}/**",
+              "{paths.plan}",
+              "{paths.status}",
+              "{paths.decisions}",
+              "{paths.reviews}/**"
+            ]
+          }
+        },
+        "ids": {
+          "$ref": "#/$defs/IdsSection",
+          "default": {
+            "track": "[A-Z]+[0-9]+",
+            "step": "[A-Z][A-Z0-9]*",
+            "separator": "-",
+            "step_required": false,
+            "review_key": "{id|lower}",
+            "legacy_studies": false
+          }
+        },
+        "commits": {
+          "$ref": "#/$defs/CommitsSection",
+          "default": {
+            "brief": "Brief {ids}: {summary}",
+            "lane": "{id}: {summary}",
+            "merge": "{id} merged ({executor} {sha7}): {summary}",
+            "plan": "Plan {track}: {summary}",
+            "owner": "Owner {date}: {summary}",
+            "legacy_direct": true
+          }
+        },
+        "paths": {
+          "$ref": "#/$defs/PathsSection",
+          "default": {
+            "briefs": "docs/process/briefs",
+            "plan": "docs/process/plan.toml",
+            "status": "docs/process/STATUS.md",
+            "decisions": "docs/process/DECISIONS.md",
+            "reviews": "docs/process/reviews",
+            "methodology": "docs/process/methodology.md",
+            "pipeline_log": "docs/process/pipeline_log.md",
+            "questions": "@ops/questions.md",
+            "scratch": "build/{id}"
+          }
+        },
+        "gate": {
+          "$ref": "#/$defs/GateSection",
+          "default": {
+            "verify": "",
+            "fast": "",
+            "fast_paths": [
+              "**/*.md",
+              "docs/**"
+            ],
+            "timeout_min": 30,
+            "detach_after_min": 8
+          }
+        },
+        "lane": {
+          "$ref": "#/$defs/LaneSection",
+          "default": {
+            "setup": [],
+            "link_dirs": [],
+            "copy_dirs": [],
+            "report_max_lines": 10,
+            "stall_min": 20,
+            "max_parallel": 4
+          }
+        },
+        "brief": {
+          "$ref": "#/$defs/BriefSection",
+          "default": {
+            "max_words": 400,
+            "sections": [
+              "Goal",
+              "Inputs",
+              "Behaviours",
+              "Code map",
+              "Acceptance",
+              "Out of scope",
+              "Coordination",
+              "Stop rule",
+              "Effort"
+            ],
+            "require_entry_point_test": true
+          }
+        },
+        "review": {
+          "$ref": "#/$defs/ReviewSection",
+          "default": {
+            "lenses": [
+              "correctness",
+              "tests",
+              "architecture",
+              "blast radius",
+              "security",
+              "docs/scope"
+            ],
+            "scale": 10,
+            "max_findings": 12,
+            "commit_rendered": true,
+            "test_commands": []
+          }
+        },
+        "merge": {
+          "$ref": "#/$defs/MergeSection",
+          "default": {
+            "regen": "",
+            "rerun_acceptance": true
+          }
+        },
+        "roles": {
+          "$ref": "#/$defs/RolesSection",
+          "default": {
+            "orchestrator": {
+              "model": "opus",
+              "effort": "high"
+            },
+            "lane": {
+              "model": "opus",
+              "effort": "high"
+            },
+            "fixer": {
+              "model": "opus",
+              "effort": "medium"
+            },
+            "reviewer": {
+              "model": "sonnet"
+            },
+            "brief_writer": {
+              "model": "sonnet"
+            },
+            "merger": {
+              "model": "sonnet",
+              "escalate": "opus"
+            },
+            "scribe": {
+              "model": "haiku"
+            },
+            "digest": {
+              "model": "haiku"
+            }
+          }
+        },
+        "owner": {
+          "$ref": "#/$defs/OwnerSection",
+          "default": {
+            "go_words": [],
+            "hold_words": [],
+            "hold_blocks": [
+              "lane",
+              "brief-writer",
+              "executor"
+            ]
+          }
+        },
+        "owner_gates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OwnerGate"
+          },
+          "default": []
+        },
+        "orchestrator": {
+          "$ref": "#/$defs/OrchestratorSection",
+          "default": {
+            "context_guard": "deny",
+            "max_read_lines": 200,
+            "snapshot_max_age_min": 10
+          }
+        },
+        "policy": {
+          "$ref": "#/$defs/PolicySection",
+          "default": {
+            "deny_bash": [],
+            "secret_paths": []
+          }
+        },
+        "executors": {
+          "description": "Executors this project allows, by name. None by default.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ProjectExecutor"
+          },
+          "default": {}
+        },
+        "areas": {
+          "description": "The cockpit's work map. Default: one area, \"All\".",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Area"
+          },
+          "default": [
+            {
+              "name": "All",
+              "groups": []
+            }
+          ]
+        },
+        "questions": {
+          "description": "Question markers for `owner_language = \"custom\"`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuestionsSection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "ProjectSection": {
+      "description": "`[project]`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Key into the ops dir and the user config; `init` sets it to the repository directory's slug.",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "owner_language": {
+          "description": "Locale preset: `en`, `pt-BR`, or `custom` with a `[questions]` table.",
+          "type": "string",
+          "default": "en"
+        },
+        "milestone": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "GitSection": {
+      "description": "`[git]`.",
+      "type": "object",
+      "properties": {
+        "remote": {
+          "description": "The only push target.",
+          "type": "string",
+          "default": "origin"
+        },
+        "remote_url": {
+          "description": "Optional regex the remote URL must match.",
+          "type": "string",
+          "default": ""
+        },
+        "require_private": {
+          "$ref": "#/$defs/RequirePrivate",
+          "default": "verify"
+        },
+        "integration_branch": {
+          "type": "string",
+          "default": "main"
+        },
+        "integration_worktree": {
+          "description": "\"\" means the main checkout.",
+          "type": "string",
+          "default": ""
+        },
+        "protected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "main",
+            "release/*"
+          ]
+        },
+        "push_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "main"
+          ]
+        },
+        "hooks_path": {
+          "type": "string",
+          "default": ".caster/hooks"
+        },
+        "hooks_chain": {
+          "description": "Previous hook directories found by `init`, run after caster's hooks.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "lane_branch_globs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LaneBranchGlob"
+          },
+          "default": [
+            {
+              "glob": "worktree-agent-*",
+              "kind": "agent"
+            },
+            {
+              "glob": "worktree-wf_*",
+              "kind": "workflow"
+            }
+          ]
+        }
+      }
+    },
+    "RequirePrivate": {
+      "description": "How push knows the origin is private: \"verify\", \"attest\" or false.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "verify",
+            "attest"
+          ]
+        },
+        {
+          "const": false
+        }
+      ]
+    },
+    "LaneBranchGlob": {
+      "description": "A branch glob that recognises lane branches, with their kind.",
+      "type": "object",
+      "properties": {
+        "glob": {
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "$ref": "#/$defs/LaneKind",
+          "default": "agent"
+        }
+      }
+    },
+    "LaneKind": {
+      "description": "The kind of a lane branch (architecture §3.4).",
+      "oneOf": [
+        {
+          "description": "An Agent subagent in a worktree (`worktree-agent-*`).",
+          "type": "string",
+          "const": "agent"
+        },
+        {
+          "description": "A Workflow lane (`worktree-wf_*`).",
+          "type": "string",
+          "const": "workflow"
+        }
+      ]
+    },
+    "GuardSection": {
+      "description": "`[guard]`: paths no lane, fixer or executor may change. `{paths.<key>}` expands to that path.",
+      "type": "object",
+      "properties": {
+        "protected_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "caster.toml",
+            ".caster/**",
+            ".claude/settings*.json",
+            ".claude-plugin/**",
+            ".github/workflows/**",
+            ".gitattributes",
+            ".gitmodules",
+            "AGENTS.md",
+            "CLAUDE.md",
+            "{paths.briefs}/**",
+            "{paths.plan}",
+            "{paths.status}",
+            "{paths.decisions}",
+            "{paths.reviews}/**"
+          ]
+        }
+      }
+    },
+    "IdsSection": {
+      "description": "`[ids]`: the structural ID grammar (architecture §3.2).",
+      "type": "object",
+      "properties": {
+        "track": {
+          "type": "string",
+          "default": "[A-Z]+[0-9]+"
+        },
+        "step": {
+          "type": "string",
+          "default": "[A-Z][A-Z0-9]*"
+        },
+        "separator": {
+          "description": "Must be non-empty.",
+          "type": "string",
+          "default": "-"
+        },
+        "step_required": {
+          "type": "boolean",
+          "default": false
+        },
+        "review_key": {
+          "description": "File key: `{id|lower}`, `{track}`, `{step}`, `{step|lower}`.",
+          "type": "string",
+          "default": "{id|lower}"
+        },
+        "legacy_studies": {
+          "description": "Read study commits (`slices W3-W11`) as planned slices.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "CommitsSection": {
+      "description": "`[commits]`: subject templates (architecture §3.4).",
+      "type": "object",
+      "properties": {
+        "brief": {
+          "type": "string",
+          "default": "Brief {ids}: {summary}"
+        },
+        "lane": {
+          "type": "string",
+          "default": "{id}: {summary}"
+        },
+        "merge": {
+          "type": "string",
+          "default": "{id} merged ({executor} {sha7}): {summary}"
+        },
+        "plan": {
+          "type": "string",
+          "default": "Plan {track}: {summary}"
+        },
+        "owner": {
+          "type": "string",
+          "default": "Owner {date}: {summary}"
+        },
+        "legacy_direct": {
+          "description": "A bare `<ID>: ...` commit on the integration branch counts as merged.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "PathsSection": {
+      "description": "`[paths]`. An `@ops/` prefix means the durable ops dir (architecture §5).",
+      "type": "object",
+      "properties": {
+        "briefs": {
+          "type": "string",
+          "default": "docs/process/briefs"
+        },
+        "plan": {
+          "type": "string",
+          "default": "docs/process/plan.toml"
+        },
+        "status": {
+          "type": "string",
+          "default": "docs/process/STATUS.md"
+        },
+        "decisions": {
+          "type": "string",
+          "default": "docs/process/DECISIONS.md"
+        },
+        "reviews": {
+          "type": "string",
+          "default": "docs/process/reviews"
+        },
+        "methodology": {
+          "type": "string",
+          "default": "docs/process/methodology.md"
+        },
+        "pipeline_log": {
+          "type": "string",
+          "default": "docs/process/pipeline_log.md"
+        },
+        "questions": {
+          "type": "string",
+          "default": "@ops/questions.md"
+        },
+        "scratch": {
+          "type": "string",
+          "default": "build/{id}"
+        }
+      }
+    },
+    "GateSection": {
+      "description": "`[gate]`. `verify` and `fast` come from the preset; the minimal valid file sets `verify`.",
+      "type": "object",
+      "properties": {
+        "verify": {
+          "description": "Any shell command, run by sh; or a list of steps.",
+          "$ref": "#/$defs/GateVerify",
+          "default": ""
+        },
+        "fast": {
+          "description": "Docs-only path; \"\" disables it.",
+          "type": "string",
+          "default": ""
+        },
+        "fast_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/*.md",
+            "docs/**"
+          ]
+        },
+        "timeout_min": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 30
+        },
+        "detach_after_min": {
+          "description": "Lanes use `gate run --detach` and `gate wait` above this median duration.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 8
+        }
+      }
+    },
+    "GateVerify": {
+      "description": "`gate.verify`: one shell command, or a list of steps for the resumable foreground gate (architecture §8.3).",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "LaneSection": {
+      "description": "`[lane]`.",
+      "type": "object",
+      "properties": {
+        "setup": {
+          "description": "Commands for a fresh worktree, timed per step.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "link_dirs": {
+          "description": "Immutable, content-addressed caches only: hard-linked file by file.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "copy_dirs": {
+          "description": "Caches written in place: copied (reflink when possible).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "report_max_lines": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 10
+        },
+        "stall_min": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 20
+        },
+        "max_parallel": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 4
+        }
+      }
+    },
+    "BriefSection": {
+      "description": "`[brief]`.",
+      "type": "object",
+      "properties": {
+        "max_words": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 400
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "Goal",
+            "Inputs",
+            "Behaviours",
+            "Code map",
+            "Acceptance",
+            "Out of scope",
+            "Coordination",
+            "Stop rule",
+            "Effort"
+          ]
+        },
+        "require_entry_point_test": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "ReviewSection": {
+      "description": "`[review]`.",
+      "type": "object",
+      "properties": {
+        "lenses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "correctness",
+            "tests",
+            "architecture",
+            "blast radius",
+            "security",
+            "docs/scope"
+          ]
+        },
+        "scale": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 10
+        },
+        "max_findings": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 12
+        },
+        "commit_rendered": {
+          "type": "boolean",
+          "default": true
+        },
+        "test_commands": {
+          "description": "Commands reviewers may run, besides `gate.verify` and `gate.fast`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "MergeSection": {
+      "description": "`[merge]`.",
+      "type": "object",
+      "properties": {
+        "regen": {
+          "description": "Run twice; the second run must leave no diff.",
+          "type": "string",
+          "default": ""
+        },
+        "rerun_acceptance": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "RolesSection": {
+      "description": "`[roles]`.",
+      "type": "object",
+      "properties": {
+        "orchestrator": {
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "opus",
+            "effort": "high"
+          }
+        },
+        "lane": {
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "opus",
+            "effort": "high"
+          }
+        },
+        "fixer": {
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "opus",
+            "effort": "medium"
+          }
+        },
+        "reviewer": {
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "sonnet"
+          }
+        },
+        "brief_writer": {
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "sonnet"
+          }
+        },
+        "merger": {
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "sonnet",
+            "escalate": "opus"
+          }
+        },
+        "scribe": {
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "haiku"
+          }
+        },
+        "digest": {
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "haiku"
+          }
+        }
+      }
+    },
+    "RoleModel": {
+      "description": "The model of one role.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "default": ""
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "escalate": {
+          "description": "The model to escalate to (the merger on conflict).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "OwnerSection": {
+      "description": "`[owner]`: words added to the locale's, and the roles a hold blocks.",
+      "type": "object",
+      "properties": {
+        "go_words": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "hold_words": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "hold_blocks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "lane",
+            "brief-writer",
+            "executor"
+          ]
+        }
+      }
+    },
+    "OwnerGate": {
+      "description": "`[[owner_gates]]`: a gate the owner signs off, covering slice ID globs.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "covers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "OrchestratorSection": {
+      "description": "`[orchestrator]`.",
+      "type": "object",
+      "properties": {
+        "context_guard": {
+          "$ref": "#/$defs/ContextGuard",
+          "default": "deny"
+        },
+        "max_read_lines": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 200
+        },
+        "snapshot_max_age_min": {
+          "description": "An older `snapshot.json` is recomputed before a launch check.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 10
+        }
+      }
+    },
+    "ContextGuard": {
+      "description": "The orchestrator context guard mode.",
+      "type": "string",
+      "enum": [
+        "deny",
+        "warn",
+        "off"
+      ]
+    },
+    "PolicySection": {
+      "description": "`[policy]`: added to the built-in rules (architecture §11).",
+      "type": "object",
+      "properties": {
+        "deny_bash": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DenyBashRule"
+          },
+          "default": []
+        },
+        "secret_paths": {
+          "description": "Extra globs never readable by agents.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "DenyBashRule": {
+      "description": "A project-specific Bash rule (`R-PROJ-*`).",
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "description": "A regex over the command.",
+          "type": "string",
+          "default": ""
+        },
+        "unless": {
+          "description": "A regex that, when it matches too, lets the command pass.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "ProjectExecutor": {
+      "description": "`[executors.<name>]`: an executor this project allows (a process fact).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "brief_max_words": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 300
+        },
+        "forbidden_terms": {
+          "description": "Added to the leak lint (architecture §12.4).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "tools": {
+          "description": "Toolchain binaries linked into the executor's PATH shim.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "hide": {
+          "description": "Extra paths hidden from the executor's sparse checkout.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "Area": {
+      "description": "`[[areas]]`: the cockpit work map.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "QuestionsSection": {
+      "description": "`[questions]`: custom question markers, for `owner_language = \"custom\"`. Unset keys keep the `en` marker.",
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocks": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "UserConfig": {
+      "description": "The user config, `<config_dir>/caster/config.toml`. It holds locations and measurements, never secrets.",
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 1
+        },
+        "claude": {
+          "$ref": "#/$defs/ClaudeSection",
+          "default": {
+            "home": "",
+            "cli": "claude"
+          }
+        },
+        "ops": {
+          "$ref": "#/$defs/OpsSection",
+          "default": {
+            "root": ""
+          }
+        },
+        "projects": {
+          "description": "Project entries written by `setup`, keyed by project ID.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/UserProject"
+          },
+          "default": {}
+        },
+        "executors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UserExecutor"
+          },
+          "default": []
+        },
+        "budget": {
+          "description": "Budget settings per provider (`[budget.claude]`).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/BudgetCfg"
+          },
+          "default": {
+            "claude": {
+              "window": "5h",
+              "window_share_of_week": 0.0,
+              "measured": ""
+            }
+          }
+        },
+        "cost_weights": {
+          "description": "`cost_eq` weights per model family (`[cost_weights.default]`, `[cost_weights.opus]` ...).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CostWeights"
+          },
+          "default": {
+            "default": {
+              "input": 1.0,
+              "cache_write": 1.25,
+              "cache_read": 0.1,
+              "output": 5.0
+            }
+          }
+        },
+        "quota": {
+          "$ref": "#/$defs/QuotaSection",
+          "default": {
+            "claude": true,
+            "refresh_secs": 300
+          }
+        },
+        "cockpit": {
+          "$ref": "#/$defs/CockpitSection",
+          "default": {
+            "refresh_secs": 5,
+            "recent_days": 3,
+            "plan_days": 30
+          }
+        }
+      }
+    },
+    "ClaudeSection": {
+      "description": "`[claude]` in the user config.",
+      "type": "object",
+      "properties": {
+        "home": {
+          "description": "\"\" means `$CLAUDE_CONFIG_DIR`, else `~/.claude`.",
+          "type": "string",
+          "default": ""
+        },
+        "cli": {
+          "type": "string",
+          "default": "claude"
+        }
+      }
+    },
+    "OpsSection": {
+      "description": "`[ops]` in the user config.",
+      "type": "object",
+      "properties": {
+        "root": {
+          "description": "\"\" means `<data_local_dir>/caster/ops`.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "UserProject": {
+      "description": "`[projects.<id>]` in the user config (machine facts only).",
+      "type": "object",
+      "properties": {
+        "repo": {
+          "description": "Lets the cockpit and doctor find the repository from anywhere.",
+          "type": "string",
+          "default": ""
+        },
+        "orchestrator": {
+          "description": "`auto`, or a job name or short ID.",
+          "type": "string",
+          "default": "auto"
+        }
+      }
+    },
+    "UserExecutor": {
+      "description": "`[[executors]]` in the user config: where an executor lives on this machine.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "description": "Adapter: `kimi`, `codex` or `generic`.",
+          "type": "string",
+          "default": "generic"
+        },
+        "project": {
+          "type": "string",
+          "default": ""
+        },
+        "clone": {
+          "description": "A separate clone; never a worktree of the primary.",
+          "type": "string",
+          "default": ""
+        },
+        "home": {
+          "description": "The isolated vendor home; caster records its location, never its contents.",
+          "type": "string",
+          "default": ""
+        },
+        "cli": {
+          "type": "string",
+          "default": ""
+        },
+        "quota": {
+          "type": "boolean",
+          "default": true
+        },
+        "path_extra": {
+          "description": "Extra directories allowed on the executor's PATH.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "env_pass": {
+          "description": "Extra variable names passed through.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "BudgetCfg": {
+      "description": "Budget settings of one provider (user config `[budget.<provider>]`).",
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "string",
+          "default": "5h"
+        },
+        "window_share_of_week": {
+          "description": "0 means uncalibrated; `budget --calibrate` sets it once measured.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "measured": {
+          "description": "Date of that measurement.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "CostWeights": {
+      "description": "`cost_eq` weights relative to input tokens, per model family (user config `[cost_weights.<family>]`).\nThe defaults are the list-price ratios at release time.",
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "cache_write": {
+          "type": "number",
+          "format": "double",
+          "default": 1.25
+        },
+        "cache_read": {
+          "type": "number",
+          "format": "double",
+          "default": 0.1
+        },
+        "output": {
+          "type": "number",
+          "format": "double",
+          "default": 5.0
+        }
+      }
+    },
+    "QuotaSection": {
+      "description": "`[quota]` in the user config.",
+      "type": "object",
+      "properties": {
+        "claude": {
+          "type": "boolean",
+          "default": true
+        },
+        "refresh_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 300
+        }
+      }
+    },
+    "CockpitSection": {
+      "description": "`[cockpit]` in the user config.",
+      "type": "object",
+      "properties": {
+        "refresh_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 5
+        },
+        "recent_days": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 3
+        },
+        "plan_days": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 30
+        }
+      }
+    }
+  }
+}

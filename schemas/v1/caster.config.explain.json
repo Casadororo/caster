@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KeyDoc",
+  "description": "`config explain <key>`: the owning file, the default and the documentation (`caster.config.explain/1`).",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string",
+      "default": ""
+    },
+    "file": {
+      "$ref": "#/$defs/ConfigFile",
+      "default": "project"
+    },
+    "default": {
+      "default": null
+    },
+    "doc": {
+      "type": "string",
+      "default": ""
+    }
+  },
+  "$defs": {
+    "ConfigFile": {
+      "description": "Which config file owns a key.",
+      "type": "string",
+      "enum": [
+        "project",
+        "user"
+      ]
+    }
+  }
+}

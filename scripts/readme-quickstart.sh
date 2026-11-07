@@ -1,0 +1,44 @@
+#!/bin/sh
+# Runs the README quickstart against a fresh fixture repository (architecture §18, docs.yml).
+#
+# The quickstart is the first ```sh block after the line `<!-- caster quickstart -->` in the README. It runs
+# with `set -eu` in a new git repository with one empty commit, with the given dir first on PATH (the built
+# `caster`), and with an isolated HOME and git config, so it touches nothing outside the fixture.
+#
+# Usage: sh scripts/readme-quickstart.sh README.md <dir holding the caster binary>
+set -eu
+
+readme="${1:?usage: readme-quickstart.sh README.md BIN_DIR}"
+bin_dir="${2:?usage: readme-quickstart.sh README.md BIN_DIR}"
+marker="<!-- caster quickstart -->"
+
+grep -qF "$marker" "$readme" || { echo "quickstart: $readme has no $marker line" >&2; exit 1; }
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+awk -v marker="$marker" '
+  index($0, marker) { seen = 1; next }
+  seen && !inside && /^```(sh|bash|shell)[[:space:]]*$/ { inside = 1; next }
+  inside && /^```[[:space:]]*$/ { exit }
+  inside { print }
+' "$readme" > "$tmp/quickstart.sh"
+
+[ -s "$tmp/quickstart.sh" ] || { echo "quickstart: no sh block after $marker" >&2; exit 1; }
+echo "quickstart: running"
+sed 's/^/  | /' "$tmp/quickstart.sh"
+
+mkdir -p "$tmp/home" "$tmp/project"
+export HOME="$tmp/home"
+export XDG_CONFIG_HOME="$tmp/home/.config"
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME="quickstart" GIT_AUTHOR_EMAIL="quickstart@example.invalid"
+export GIT_COMMITTER_NAME="quickstart" GIT_COMMITTER_EMAIL="quickstart@example.invalid"
+export PATH="$bin_dir:$PATH"
+
+cd "$tmp/project"
+git -c init.defaultBranch=main init -q
+git commit -q --allow-empty -m "Initial commit"
+sh -eu "$tmp/quickstart.sh"
+echo "quickstart: ok"

@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NextOutput",
+  "description": "`next` (`caster.next/1`).",
+  "type": "object",
+  "properties": {
+    "verdict": {
+      "$ref": "#/$defs/Verdict",
+      "default": "go"
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NextAction"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "Verdict": {
+      "description": "The budget verdict.",
+      "type": "string",
+      "enum": [
+        "go",
+        "slow",
+        "hold"
+      ]
+    },
+    "NextAction": {
+      "description": "One ranked action of `next`, `recover` or the StatusCard.",
+      "type": "object",
+      "properties": {
+        "rank": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/ActionKind",
+          "default": "ask_owner"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "type": "string",
+          "default": ""
+        },
+        "do": {
+          "$ref": "#/$defs/ActionDo",
+          "default": {}
+        },
+        "est_window_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        }
+      }
+    },
+    "ActionKind": {
+      "description": "The kind of a `next` action (architecture §6.4).",
+      "type": "string",
+      "enum": [
+        "push",
+        "merge",
+        "decide",
+        "review",
+        "resume",
+        "relaunch",
+        "check_stalled",
+        "check_run",
+        "launch",
+        "launch_executor",
+        "brief",
+        "ask_owner"
+      ]
+    },
+    "ActionDo": {
+      "description": "A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,\nor runs `cmd` (in the background when `background` is true, only for `launch_executor`).",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "args": true,
+        "cmd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "background": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

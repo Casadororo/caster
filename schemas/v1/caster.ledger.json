@@ -1,0 +1,1205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LedgerLine",
+  "description": "One ledger line: `{v, ts, src, kind, ...}`, where `kind` and the remaining keys are the event.\n\nDeserialising is lenient: a line without `kind`, or with a kind this version does not know, reads as\n`Event::Other`, so readers accept lines written by newer versions.",
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "src": {
+      "$ref": "#/$defs/Source"
+    }
+  },
+  "required": [
+    "v",
+    "ts",
+    "src"
+  ],
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "session.role"
+        }
+      },
+      "$ref": "#/$defs/SessionRole",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "lane.started"
+        }
+      },
+      "$ref": "#/$defs/LaneStarted",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "lane.reported"
+        }
+      },
+      "$ref": "#/$defs/LaneReported",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "lane.stalled"
+        }
+      },
+      "$ref": "#/$defs/LaneStalled",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "commit"
+        }
+      },
+      "$ref": "#/$defs/CommitEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "gate.passed"
+        }
+      },
+      "$ref": "#/$defs/GateEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "gate.failed"
+        }
+      },
+      "$ref": "#/$defs/GateEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "review.recorded"
+        }
+      },
+      "$ref": "#/$defs/ReviewRecorded",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "finding.decided"
+        }
+      },
+      "$ref": "#/$defs/FindingDecided",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "acceptance.run"
+        }
+      },
+      "$ref": "#/$defs/AcceptanceRunEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "merged"
+        }
+      },
+      "$ref": "#/$defs/MergedEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "pushed"
+        }
+      },
+      "$ref": "#/$defs/PushedEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "ask.added"
+        }
+      },
+      "$ref": "#/$defs/AskAdded",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "owner.act"
+        }
+      },
+      "$ref": "#/$defs/OwnerAct",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "cut"
+        }
+      },
+      "$ref": "#/$defs/CutEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "recovered"
+        }
+      },
+      "$ref": "#/$defs/RecoveredEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "executor.run"
+        }
+      },
+      "$ref": "#/$defs/ExecutorRunEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "cost"
+        }
+      },
+      "$ref": "#/$defs/CostEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "txn"
+        }
+      },
+      "$ref": "#/$defs/TxnEvent",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "description": "A line without a kind, or of a kind this version does not know.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "other"
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    }
+  ],
+  "$defs": {
+    "Source": {
+      "description": "Who wrote a ledger line: `{hook, session_id, agent_id?}`, `{cli: op, role}`, `{cockpit: true}` or\n`{import: true}`. Unset fields are omitted.",
+      "type": "object",
+      "properties": {
+        "hook": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cli": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cockpit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "import": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "Role": {
+      "description": "A role in a caster project (architecture §3.1, §10.5).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "owner",
+            "orchestrator",
+            "lane",
+            "reviewer",
+            "fixer",
+            "brief_writer",
+            "merger",
+            "scribe",
+            "digest",
+            "executor"
+          ]
+        },
+        {
+          "description": "Any other subagent: the lane restrictions except worktree confinement.",
+          "type": "string",
+          "const": "subagent"
+        },
+        {
+          "description": "A session that is none of the above.",
+          "type": "string",
+          "const": "interactive"
+        }
+      ]
+    },
+    "RoleVia": {
+      "description": "How a session became the orchestrator. Not an owner act.",
+      "type": "string",
+      "enum": [
+        "up_token",
+        "user_prompt"
+      ]
+    },
+    "SessionRole": {
+      "description": "`session.role`.",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "default": ""
+        },
+        "role": {
+          "$ref": "#/$defs/Role",
+          "default": "interactive"
+        },
+        "via": {
+          "$ref": "#/$defs/RoleVia",
+          "default": "up_token"
+        }
+      }
+    },
+    "LaneStarted": {
+      "description": "`lane.started`: a lane subagent started (the ID may come later, from `lane setup --id`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "agent_id": {
+          "type": "string",
+          "default": ""
+        },
+        "agent_type": {
+          "type": "string",
+          "default": ""
+        },
+        "worktree": {
+          "type": "string",
+          "default": ""
+        },
+        "branch": {
+          "type": "string",
+          "default": ""
+        },
+        "base": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "LaneReport": {
+      "description": "A lane's final report: at most `report_max_lines` lines of `Key: value`, parsed leniently.",
+      "type": "object",
+      "properties": {
+        "slice": {
+          "description": "The slice ID; omitted in the ledger, where the line's `id` carries it.",
+          "type": "string"
+        },
+        "sha": {
+          "type": "string",
+          "default": ""
+        },
+        "accepted": {
+          "$ref": "#/$defs/Accepted",
+          "default": "no"
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "numbers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "deviations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "open": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "gate": {
+          "description": "The gate line, for example `passed full 3m12s`.",
+          "type": "string"
+        }
+      }
+    },
+    "Accepted": {
+      "description": "Whether the slice's acceptance passed, by the lane's own account.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "yes",
+            "partly"
+          ]
+        },
+        {
+          "description": "Also the reading of a report that does not say.",
+          "type": "string",
+          "const": "no"
+        }
+      ]
+    },
+    "LaneReported": {
+      "description": "`lane.reported`: a lane's parsed final report.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "report": {
+          "$ref": "#/$defs/LaneReport",
+          "default": {
+            "sha": "",
+            "accepted": "no",
+            "changed": [],
+            "numbers": [],
+            "deviations": [],
+            "open": []
+          }
+        }
+      }
+    },
+    "LaneStalled": {
+      "description": "`lane.stalled`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "agent_id": {
+          "type": "string",
+          "default": ""
+        },
+        "idle_min": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        }
+      }
+    },
+    "GateRecord": {
+      "description": "One gate result; `gate.log` holds it as `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.\nA pass counts only for the same tree and the same verify digest.",
+      "type": "object",
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/GateResult",
+          "default": "fail"
+        },
+        "tree": {
+          "description": "`git write-tree` of the index.",
+          "type": "string",
+          "default": ""
+        },
+        "mode": {
+          "$ref": "#/$defs/GateMode",
+          "default": "full"
+        },
+        "seconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "verify_sha8": {
+          "description": "Digest of the verify command string.",
+          "type": "string",
+          "default": ""
+        },
+        "dirty": {
+          "description": "The worktree did not match the index; the record cannot be reused.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "GateResult": {
+      "description": "The result of a gate run.",
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "GateMode": {
+      "description": "Which gate command ran.",
+      "type": "string",
+      "enum": [
+        "full",
+        "fast"
+      ]
+    },
+    "CommitEvent": {
+      "description": "`commit`: a commit seen by the PostToolUse hook, with its gate evidence.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "sha": {
+          "type": "string",
+          "default": ""
+        },
+        "tree": {
+          "type": "string",
+          "default": ""
+        },
+        "branch": {
+          "type": "string",
+          "default": ""
+        },
+        "gate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GateRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "GateEvent": {
+      "description": "`gate.passed` and `gate.failed`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "dir": {
+          "type": "string",
+          "default": ""
+        },
+        "record": {
+          "$ref": "#/$defs/GateRecord",
+          "default": {
+            "result": "fail",
+            "tree": "",
+            "mode": "full",
+            "seconds": 0,
+            "ts": "1970-01-01T00:00:00Z",
+            "verify_sha8": "",
+            "dirty": false
+          }
+        }
+      }
+    },
+    "ReviewRecorded": {
+      "description": "`review.recorded`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "key": {
+          "type": "string",
+          "default": ""
+        },
+        "sha": {
+          "type": "string",
+          "default": ""
+        },
+        "reviewer": {
+          "type": "string",
+          "default": ""
+        },
+        "findings": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "Decision": {
+      "description": "A decision with its reason.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/DecisionValue",
+          "default": "fix"
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "DecisionValue": {
+      "description": "The orchestrator's decision on a finding.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "fix",
+            "later"
+          ]
+        },
+        {
+          "description": "`no-change` on the command line, `no_change` in JSON.",
+          "type": "string",
+          "const": "no_change"
+        }
+      ]
+    },
+    "FindingDecided": {
+      "description": "`finding.decided`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "n": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision",
+          "default": {
+            "value": "fix",
+            "reason": ""
+          }
+        }
+      }
+    },
+    "AcceptanceRunEvent": {
+      "description": "`acceptance.run`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "brief_commit": {
+          "type": "string",
+          "default": ""
+        },
+        "ok": {
+          "type": "boolean",
+          "default": false
+        },
+        "failed": {
+          "description": "The `run:` lines that failed or were refused.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "MergedEvent": {
+      "description": "`merged`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "sha": {
+          "type": "string",
+          "default": ""
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "executor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "PushedEvent": {
+      "description": "`pushed`.",
+      "type": "object",
+      "properties": {
+        "remote": {
+          "type": "string",
+          "default": ""
+        },
+        "branch": {
+          "type": "string",
+          "default": ""
+        },
+        "from": {
+          "type": "string",
+          "default": ""
+        },
+        "to": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "AskAdded": {
+      "description": "`ask.added`.",
+      "type": "object",
+      "properties": {
+        "n": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "group": {
+          "type": "string",
+          "default": ""
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "ActKind": {
+      "description": "The kind of an owner act.",
+      "type": "string",
+      "enum": [
+        "hold",
+        "go",
+        "signoff",
+        "answer",
+        "claim_orchestrator",
+        "allow_protected",
+        "attest_private"
+      ]
+    },
+    "Provenance": {
+      "description": "Where an owner act came from (architecture §10.5).",
+      "oneOf": [
+        {
+          "description": "The UserPromptSubmit handler, under the conditions of architecture §10.4.",
+          "type": "object",
+          "properties": {
+            "user_prompt": {
+              "$ref": "#/$defs/UserPromptProvenance"
+            }
+          },
+          "required": [
+            "user_prompt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An `Effect::Owner` CLI op run with `caps.owner_act`.",
+          "type": "object",
+          "properties": {
+            "tty": {
+              "$ref": "#/$defs/TtyProvenance"
+            }
+          },
+          "required": [
+            "tty"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The cockpit's own hold key, in the owner's terminal.",
+          "type": "object",
+          "properties": {
+            "cockpit_key": {
+              "$ref": "#/$defs/CockpitKeyProvenance"
+            }
+          },
+          "required": [
+            "cockpit_key"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "UserPromptProvenance": {
+      "description": "`{user_prompt: {session_id, prompt_sha}}`.",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "default": ""
+        },
+        "prompt_sha": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "TtyProvenance": {
+      "description": "`{tty: {user}}`.",
+      "type": "object",
+      "properties": {
+        "user": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "CockpitKeyProvenance": {
+      "description": "`{cockpit_key: {}}`.",
+      "type": "object"
+    },
+    "OwnerAct": {
+      "description": "`owner.act`. An act without a provenance is not an owner act; readers must ignore it.",
+      "type": "object",
+      "properties": {
+        "act": {
+          "$ref": "#/$defs/ActKind",
+          "default": "hold"
+        },
+        "reason": {
+          "description": "The hold reason, or the reason given with `go` or `signoff`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gate": {
+          "description": "The owner gate a `signoff` covers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "description": "The question an `answer` answers.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The slice an `allow_protected` names.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paths": {
+          "description": "The protected path globs an `allow_protected` lifts.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remote_url": {
+          "description": "The remote URL an `attest_private` names.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "description": "The session a `claim_orchestrator` registers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Provenance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "CutEvent": {
+      "description": "`cut`: a usage cut or stop failure, the recovery anchor.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "The error class, a fixed string.",
+          "type": "string",
+          "default": ""
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "lanes": {
+          "description": "The lanes running at the cut, by ID or agent ID.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "RecoveredEvent": {
+      "description": "`recovered`.",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "action": {
+          "description": "`resume`, `relaunch`, `workflow` or `executor`.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "ExecutorRunEvent": {
+      "description": "`executor.run`.",
+      "type": "object",
+      "properties": {
+        "executor": {
+          "type": "string",
+          "default": ""
+        },
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "exit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "default": null
+        },
+        "timed_out": {
+          "type": "boolean",
+          "default": false
+        },
+        "summary": {
+          "description": "The summary file, `<ops>/runs/<executor>/<ID>.summary.json`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    },
+    "TokenUsage": {
+      "description": "Token counts of one message, agent or slice.",
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cache_write": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cache_read": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "output": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        }
+      }
+    },
+    "CostEvent": {
+      "description": "`cost`: the usage of one agent, summed from its transcript.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "agent_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "usage": {
+          "$ref": "#/$defs/TokenUsage",
+          "default": {
+            "input": 0,
+            "cache_write": 0,
+            "cache_read": 0,
+            "output": 0
+          }
+        },
+        "cost_eq": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        }
+      }
+    },
+    "TxnOutcome": {
+      "description": "What happened to a transaction.",
+      "type": "string",
+      "enum": [
+        "applied",
+        "rolled_back"
+      ]
+    },
+    "TxnEvent": {
+      "description": "`txn`.",
+      "type": "object",
+      "properties": {
+        "txn": {
+          "type": "string",
+          "default": ""
+        },
+        "label": {
+          "type": "string",
+          "default": ""
+        },
+        "outcome": {
+          "$ref": "#/$defs/TxnOutcome",
+          "default": "applied"
+        }
+      }
+    }
+  }
+}

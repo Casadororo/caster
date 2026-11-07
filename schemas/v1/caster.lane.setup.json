@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LaneSetupOutput",
+  "description": "`lane setup` (`caster.lane.setup/1`).",
+  "type": "object",
+  "properties": {
+    "dir": {
+      "type": "string",
+      "default": ""
+    },
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StepTiming"
+      },
+      "default": []
+    },
+    "linked": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "copied": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "StepTiming": {
+      "description": "The timing of one step (lane setup, gate steps).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "seconds": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "ok": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  }
+}
