@@ -1,80 +1,360 @@
 //! Files: atomic writes, managed blocks, worktree roots, the JSON settings merge (§16) and transactions.
 
+mod json;
+mod txn;
+
+pub use json::{json_merge, json_unmerge};
+pub use txn::{Txn, WriteMode};
+
+use crate::err;
 use caster_contracts::CasterError;
-use caster_contracts::adopt::{JsonEdit, TxnPlan, TxnResult, TxnSummary};
-use serde_json::Value;
+use chrono::{DateTime, Utc};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Writes a temp file next to `p`, then renames it over `p`.
-pub fn atomic_write(_p: &Path, _bytes: &[u8]) -> Result<(), CasterError> {
-    todo!("F2")
+///
+/// The temp file is flushed to disk before the rename, takes the permissions of the file it replaces, and is
+/// removed when anything fails. Missing parent directories are created. On Windows a rename that meets a
+/// sharing violation (another process has the file open) is retried for about half a second.
+pub fn atomic_write(p: &Path, bytes: &[u8]) -> Result<(), CasterError> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    fs::create_dir_all(&dir).map_err(|e| err::io("cannot create", &dir, &e))?;
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = dir.join(format!(
+        ".{name}.{}-{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        if let Ok(meta) = fs::metadata(p) {
+            fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        Ok::<(), std::io::Error>(())
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(err::io("cannot write", p, &e));
+    }
+    if let Err(e) = rename_retrying(&tmp, p) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err::io("cannot replace", p, &e));
+    }
+    #[cfg(unix)]
+    if let Ok(d) = fs::File::open(&dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// `fs::rename`, retried while Windows reports the target as in use.
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 0u32;
+    loop {
+        match fs::rename(from, to) {
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 10 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(10 * u64::from(attempt)));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// The marker lines of a managed block. A comment that opens a block comment (`<!--`, `/*`) is closed on the
+/// same line, so the markers stay invisible in Markdown and C-like files.
+fn markers(name: &str, comment: &str) -> (String, String) {
+    let close = match comment.trim() {
+        "<!--" => " -->",
+        "/*" => " */",
+        _ => "",
+    };
+    let open = if comment.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{} ", comment.trim())
+    };
+    (
+        format!("{open}>>> caster {name}{close}"),
+        format!("{open}<<< caster {name}{close}"),
+    )
+}
+
+/// The line ending a text uses: CRLF when its first line ends so, else LF.
+fn eol_of(text: &str) -> &'static str {
+    match text.find('\n') {
+        Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => "\r\n",
+        _ => "\n",
+    }
+}
+
+/// Byte ranges of the lines of a text, each with its line ending.
+fn line_spans(text: &str) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            spans.push((start, i + 1));
+            start = i + 1;
+        }
+    }
+    if start < text.len() {
+        spans.push((start, text.len()));
+    }
+    spans
+}
+
+/// A line's byte range in a text, line ending included.
+type Span = (usize, usize);
+
+/// The line spans of the start marker and of its end marker, when present.
+fn find_block(text: &str, start: &str, end: &str) -> Option<(Span, Option<Span>)> {
+    let spans = line_spans(text);
+    let is = |span: &Span, m: &str| text[span.0..span.1].trim() == m;
+    let i = spans.iter().position(|s| is(s, start))?;
+    let j = spans[i + 1..].iter().position(|s| is(s, end)).map(|k| spans[i + 1 + k]);
+    Some((spans[i], j))
 }
 
 /// `text` with the block `name` set to `body`, between `<comment> >>> caster <name>` and
 /// `<comment> <<< caster <name>` markers; added at the end when absent.
-pub fn managed_block(_text: &str, _name: &str, _comment: &str, _body: &str) -> String {
-    todo!("F2")
+///
+/// Only the lines between the markers change. The block uses the text's line ending. A start marker without
+/// its end marker is replaced by the whole block, so content after it is never taken into the block.
+pub fn managed_block(text: &str, name: &str, comment: &str, body: &str) -> String {
+    let (start, end) = markers(name, comment);
+    let eol = eol_of(text);
+    let mut inner = String::new();
+    for line in body.lines() {
+        inner.push_str(line);
+        inner.push_str(eol);
+    }
+    let block = format!("{start}{eol}{inner}{end}{eol}");
+    match find_block(text, &start, &end) {
+        Some((s, Some(e))) => format!("{}{start}{eol}{inner}{}", &text[..s.0], &text[e.0..]),
+        Some((s, None)) => format!("{}{block}{}", &text[..s.0], &text[s.1..]),
+        None if text.is_empty() => block,
+        None => {
+            let mut out = text.to_string();
+            if !out.ends_with('\n') {
+                out.push_str(eol);
+            }
+            if !out.ends_with(&format!("{eol}{eol}")) && out != eol {
+                out.push_str(eol);
+            }
+            out.push_str(&block);
+            out
+        }
+    }
+}
+
+/// `text` without the block `name` (its markers and body). One blank line that separated it from the content
+/// before it goes too. Text without the block comes back unchanged.
+pub fn remove_managed_block(text: &str, name: &str, comment: &str) -> String {
+    let (start, end) = markers(name, comment);
+    let Some((s, Some(e))) = find_block(text, &start, &end) else {
+        return text.to_string();
+    };
+    let mut head = text[..s.0].to_string();
+    let tail = &text[e.1..];
+    let eol = eol_of(text);
+    if tail.is_empty() && head.ends_with(&format!("{eol}{eol}")) {
+        head.truncate(head.len() - eol.len());
+    }
+    head + tail
+}
+
+/// The blocks of a text written with markers: `(name, comment, body)` for each complete block, in order.
+pub fn managed_blocks(text: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let t = line.trim();
+        let Some(at) = t.find(">>> caster ") else {
+            continue;
+        };
+        let comment = t[..at].trim().to_string();
+        let rest = &t[at + ">>> caster ".len()..];
+        let name = rest.split_whitespace().next().unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let (_, end) = markers(&name, &comment);
+        let mut body = String::new();
+        let mut closed = false;
+        for inner in lines.by_ref() {
+            if inner.trim() == end {
+                closed = true;
+                break;
+            }
+            body.push_str(inner);
+            body.push('\n');
+        }
+        if closed {
+            out.push((name, comment, body));
+        }
+    }
+    out
 }
 
 /// Walks up from `cwd` to a directory holding a `.git` file or directory, without calling git.
-pub fn worktree_root(_cwd: &Path) -> Option<PathBuf> {
-    todo!("F2")
+pub fn worktree_root(cwd: &Path) -> Option<PathBuf> {
+    let start = std::path::absolute(cwd).ok()?;
+    start
+        .ancestors()
+        .find(|d| fs::symlink_metadata(d.join(".git")).is_ok())
+        .map(Path::to_path_buf)
 }
 
-/// Merges a JSON fragment into a settings file's text and journals each edit. Refuses a file with comments, or
-/// one that does not re-serialise identically.
-pub fn json_merge(_text: &str, _fragment: &Value) -> Result<(String, Vec<JsonEdit>), CasterError> {
-    todo!("F2")
+/// The lowercase hex sha256 of some bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    err::sha256_hex(bytes)
 }
 
-/// Removes exactly the journaled edits.
-pub fn json_unmerge(_text: &str, _edits: &[JsonEdit]) -> Result<String, CasterError> {
-    todo!("F2")
+/// The last `bytes` of a file, starting at a line boundary.
+pub fn tail(p: &Path, bytes: u64) -> std::io::Result<String> {
+    let mut f = fs::File::open(p)?;
+    let len = f.metadata()?.len();
+    let start = len.saturating_sub(bytes);
+    f.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf)?;
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    Ok(if start > 0 {
+        text.split_once('\n').map(|(_, r)| r.to_string()).unwrap_or_default()
+    } else {
+        text
+    })
 }
 
-/// How a transaction writes one file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum WriteMode {
-    /// A new file; refused when it exists.
-    Create,
-    /// The whole file.
-    Replace,
-    /// Managed blocks only; the rest of the file is kept.
-    Merge,
-    /// A JSON settings merge; the edits are journaled for `uninstall`.
-    JsonMerge,
+/// The first line of a file (reads at most 64 KiB).
+pub fn first_line(p: &Path) -> std::io::Result<String> {
+    let mut f = fs::File::open(p)?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let n = f.read(&mut buf)?;
+    let text = String::from_utf8_lossy(&buf[..n]);
+    Ok(text.lines().next().unwrap_or("").to_string())
 }
 
-/// A journaled multi-file write: plan (with diffs), backup with sha256, atomic apply, readback, rollback.
-#[derive(Debug)]
-pub struct Txn {
-    _journal: PathBuf,
+/// A file's modification time.
+pub fn mtime(p: &Path) -> Option<DateTime<Utc>> {
+    fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(DateTime::<Utc>::from)
 }
 
-impl Txn {
-    pub fn begin(_journal_root: &Path, _label: &str) -> Result<Self, CasterError> {
-        todo!("F2")
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_starts_on_a_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("t.txt");
+        std::fs::write(&f, "first line\nsecond\nthird\n").unwrap();
+        assert_eq!(tail(&f, 9).unwrap(), "third\n");
+        assert_eq!(first_line(&f).unwrap(), "first line");
     }
 
-    pub fn write(&mut self, _path: &Path, _bytes: Vec<u8>, _mode: WriteMode) -> &mut Self {
-        todo!("F2")
+    #[test]
+    fn io_managed_block_appends_then_replaces_in_place() {
+        let text = "# mine\nkeep = 1\n";
+        let once = managed_block(text, "rules", "#", "a = 1\nb = 2");
+        assert_eq!(
+            once,
+            "# mine\nkeep = 1\n\n# >>> caster rules\na = 1\nb = 2\n# <<< caster rules\n"
+        );
+        let edited = once.replace("keep = 1", "keep = 2") + "after = 3\n";
+        let twice = managed_block(&edited, "rules", "#", "c = 3\n");
+        assert_eq!(
+            twice,
+            "# mine\nkeep = 2\n\n# >>> caster rules\nc = 3\n# <<< caster rules\nafter = 3\n"
+        );
+        assert_eq!(managed_block(&twice, "rules", "#", "c = 3\n"), twice, "idempotent");
+        assert_eq!(managed_block("", "x", "#", "y"), "# >>> caster x\ny\n# <<< caster x\n");
     }
 
-    /// The steps with unified diffs.
-    pub fn plan(&self) -> TxnPlan {
-        todo!("F2")
+    #[test]
+    fn io_managed_block_keeps_crlf_and_closes_html_comments() {
+        let md = "Title\r\nText\r\n";
+        let out = managed_block(md, "rules", "<!--", "- one\n- two\n");
+        assert_eq!(
+            out,
+            "Title\r\nText\r\n\r\n<!-- >>> caster rules -->\r\n- one\r\n- two\r\n<!-- <<< caster rules -->\r\n"
+        );
+        assert_eq!(remove_managed_block(&out, "rules", "<!--"), md);
+        assert_eq!(remove_managed_block(md, "rules", "<!--"), md);
     }
 
-    pub fn apply(self) -> Result<TxnResult, CasterError> {
-        todo!("F2")
+    #[test]
+    fn io_managed_block_orphan_start_does_not_swallow_content() {
+        let text = "a\n# >>> caster x\nuser line\n";
+        let out = managed_block(text, "x", "#", "body");
+        assert_eq!(out, "a\n# >>> caster x\nbody\n# <<< caster x\nuser line\n");
     }
 
-    pub fn rollback(_journal_root: &Path, _id: &str) -> Result<TxnResult, CasterError> {
-        todo!("F2")
+    #[test]
+    fn io_managed_blocks_lists_complete_blocks() {
+        let text =
+            "x\n# >>> caster a\n1\n# <<< caster a\n<!-- >>> caster b -->\n2\n<!-- <<< caster b -->\n# >>> caster c\n";
+        let blocks = managed_blocks(text);
+        assert_eq!(
+            blocks,
+            vec![
+                ("a".to_string(), "#".to_string(), "1\n".to_string()),
+                ("b".to_string(), "<!--".to_string(), "2\n".to_string()),
+            ]
+        );
     }
 
-    pub fn list(_journal_root: &Path) -> Vec<TxnSummary> {
-        todo!("F2")
+    #[test]
+    fn io_atomic_write_replaces_and_creates_parents() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a").join("b").join("f.json");
+        atomic_write(&p, b"one").unwrap();
+        atomic_write(&p, b"two").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"two");
+        let leftovers: Vec<_> = fs::read_dir(p.parent().unwrap()).unwrap().collect();
+        assert_eq!(leftovers.len(), 1, "no temp file left behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn io_atomic_write_keeps_the_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("hook");
+        fs::write(&p, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        atomic_write(&p, b"#!/bin/sh\nexit 0\n").unwrap();
+        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+
+    #[test]
+    fn io_worktree_root_finds_git_file_or_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let deep = repo.join("src").join("x");
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        assert_eq!(worktree_root(&deep).unwrap(), repo);
+        let wt = dir.path().join("wt");
+        fs::create_dir_all(wt.join("a")).unwrap();
+        fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+        assert_eq!(worktree_root(&wt.join("a")).unwrap(), wt);
     }
 }

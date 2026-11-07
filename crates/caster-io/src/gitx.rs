@@ -1,17 +1,32 @@
 //! Git access. Every call runs with `--no-optional-locks`, `-c core.quotePath=false`, `LC_ALL=C` and
 //! `GIT_TERMINAL_PROMPT=0`.
+//!
+//! Errors are `GIT_FAILED` unless a more precise code applies (`MERGE_CONFLICT`, `NOT_FAST_FORWARD`). Their
+//! messages carry one line of git's own output with any URL credentials removed. Revisions, ranges, remotes and
+//! patterns that git would read as options are refused before any call.
+//!
+//! Needs git 2.40 or later (`merge-tree --write-tree --merge-base`, `worktree list -z`).
 
-use caster_contracts::CasterError;
+use crate::proc::{self, Output};
+use crate::text::{one_line, parse_time};
 use caster_contracts::state::Integration;
+use caster_contracts::{CasterError, ErrorCode};
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
 
 /// A repository or worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Git {
+    /// The top level of the work tree, or the git dir of a bare repository.
     dir: PathBuf,
+    env: GitEnv,
+    timeout: Option<Duration>,
 }
 
 /// One commit of a log, with its trailers.
@@ -76,119 +91,915 @@ pub struct PushOutcome {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Stamp(pub Vec<Option<SystemTime>>);
 
+/// Extra environment for every git call of a [`Git`] handle (and of a transaction's git config steps): variables
+/// removed, then variables set. Production code uses the default (nothing extra); tests pass the hermetic
+/// environment of `caster_op::fakes::git_test_env` (architecture §17):
+///
+/// ```no_run
+/// # use caster_io::gitx::{Git, GitEnv};
+/// # fn main() -> Result<(), caster_contracts::CasterError> {
+/// # let scratch = std::path::Path::new("scratch");
+/// # let repo = scratch.join("repo");
+/// let hermetic = caster_op::fakes::git_test_env(scratch);
+/// let env = GitEnv::new(hermetic.vars().iter().cloned(), hermetic.removed().iter().copied());
+/// let git = Git::open_with(&repo, env)?;
+/// # let _ = git;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitEnv {
+    set: Vec<(OsString, OsString)>,
+    remove: Vec<OsString>,
+}
+
+impl GitEnv {
+    pub fn new<K, V, R>(set: impl IntoIterator<Item = (K, V)>, remove: impl IntoIterator<Item = R>) -> Self
+    where
+        K: Into<OsString>,
+        V: Into<OsString>,
+        R: Into<OsString>,
+    {
+        Self {
+            set: set.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+            remove: remove.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// Applies the environment to a command: removals first, then the variables set.
+    pub fn apply(&self, cmd: &mut Command) {
+        for k in &self.remove {
+            cmd.env_remove(k);
+        }
+        for (k, v) in &self.set {
+            cmd.env(k, v);
+        }
+    }
+}
+
+/// A `git` command with the fixed options and environment of every call (module docs), run in `dir`.
+pub(crate) fn git_command(dir: &Path, env: &GitEnv, args: &[&OsStr]) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(dir)
+        .arg("--no-optional-locks")
+        .args(["-c", "core.quotePath=false"])
+        .args(args)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    env.apply(&mut cmd);
+    cmd
+}
+
+/// Runs git in `dir`; spawn failures become `GIT_FAILED`.
+pub(crate) fn git_exec(
+    dir: &Path,
+    env: &GitEnv,
+    args: &[&OsStr],
+    stdin: Option<&[u8]>,
+    timeout: Option<Duration>,
+) -> Result<Output, CasterError> {
+    proc::execute(git_command(dir, env, args), "git", stdin, timeout)
+        .map_err(|e| CasterError::new(ErrorCode::GitFailed, e.message))
+}
+
+/// The error for a failed git call: the subcommand and one line of its output.
+pub(crate) fn git_error(code: ErrorCode, args: &[&OsStr], out: &Output) -> CasterError {
+    let sub = args
+        .iter()
+        .map(|a| a.to_string_lossy())
+        .find(|a| !a.starts_with('-') && !a.contains('='))
+        .unwrap_or_default();
+    let what = if out.timed_out {
+        "timed out".to_string()
+    } else {
+        summarize(&out.stderr)
+    };
+    CasterError::new(code, format!("git {sub} failed: {what}"))
+}
+
+/// The line of git's stderr that says what went wrong, flattened, shortened and without URL credentials.
+pub(crate) fn summarize(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let pick = lines
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+        .or(lines.last())
+        .copied()
+        .unwrap_or("no output");
+    one_line(&scrub_urls(pick), 240)
+}
+
+/// Removes the user-info part (`user:token@`) of every URL in a text.
+pub fn scrub_urls(text: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/@\s'\x22]*@").expect("valid regex"));
+    re.replace_all(text, "$1").into_owned()
+}
+
+/// Refuses a revision, range, remote or pattern that git would read as an option.
+fn arg_ok(what: &str, value: &str) -> Result<(), CasterError> {
+    if value.is_empty() || value.starts_with('-') || value.contains(['\n', '\r', '\0']) {
+        return Err(CasterError::new(
+            ErrorCode::GitFailed,
+            format!("invalid {what}: {}", one_line(value, 80)),
+        ));
+    }
+    Ok(())
+}
+
 impl Git {
-    pub fn open(_dir: &Path) -> Result<Self, CasterError> {
-        todo!("F2")
+    /// Opens the repository or worktree containing `dir`.
+    pub fn open(dir: &Path) -> Result<Self, CasterError> {
+        Self::open_with(dir, GitEnv::default())
+    }
+
+    /// [`Git::open`] with an extra environment for every call.
+    pub fn open_with(dir: &Path, env: GitEnv) -> Result<Self, CasterError> {
+        if !dir.is_dir() {
+            return Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("not a git repository: {}", dir.display()),
+            ));
+        }
+        let probe = Self {
+            dir: dir.to_path_buf(),
+            env,
+            timeout: None,
+        };
+        let top = probe.exec(&["rev-parse", "--show-toplevel"], None)?;
+        let root = if top.success() {
+            top.stdout.trim().to_string()
+        } else {
+            let bare = probe.exec(&["rev-parse", "--is-bare-repository"], None)?;
+            if !(bare.success() && bare.stdout.trim() == "true") {
+                return Err(CasterError::new(
+                    ErrorCode::GitFailed,
+                    format!("not a git repository: {}", dir.display()),
+                ));
+            }
+            probe.text(&["rev-parse", "--absolute-git-dir"])?.trim().to_string()
+        };
+        Ok(Self {
+            dir: PathBuf::from(root),
+            ..probe
+        })
+    }
+
+    /// Bounds every later call of this handle (push and fetch included) by a timeout.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
+    }
+
+    /// The environment this handle adds to every call.
+    pub fn env(&self) -> &GitEnv {
+        &self.env
+    }
+
+    /// The same repository's handle for another worktree (or any directory inside it).
+    pub fn at(&self, dir: &Path) -> Result<Self, CasterError> {
+        let mut g = Self::open_with(dir, self.env.clone())?;
+        g.timeout = self.timeout;
+        Ok(g)
+    }
+
+    fn exec(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Output, CasterError> {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        git_exec(&self.dir, &self.env, &args, stdin, self.timeout)
+    }
+
+    /// Stdout of a call that must succeed.
+    fn text(&self, args: &[&str]) -> Result<String, CasterError> {
+        let out = self.exec(args, None)?;
+        if out.success() {
+            Ok(out.stdout)
+        } else {
+            Err(fail(args, &out))
+        }
     }
 
     /// A file at a revision; `None` when the path does not exist there (trusted reads, §4.3).
-    pub fn show_file(&self, _rev: &str, _path: &str) -> Result<Option<String>, CasterError> {
-        todo!("F2")
+    ///
+    /// The blob is read with `git cat-file blob`, so no textconv, filter or line-ending conversion applies.
+    pub fn show_file(&self, rev: &str, path: &str) -> Result<Option<String>, CasterError> {
+        arg_ok("revision", rev)?;
+        let path = path.replace('\\', "/");
+        let path = path.trim_start_matches("./");
+        let spec = format!("{rev}:{path}");
+        let out = self.exec(&["cat-file", "blob", &spec], None)?;
+        if out.success() {
+            return Ok(Some(out.stdout));
+        }
+        if self.resolves(&format!("{rev}^{{tree}}"))? {
+            Ok(None)
+        } else {
+            Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("unknown revision {}", one_line(rev, 80)),
+            ))
+        }
     }
 
-    /// The paths a range changes (the protected-path check).
-    pub fn changed_paths(&self, _range: &str) -> Result<Vec<String>, CasterError> {
-        todo!("F2")
+    /// Whether a revision expression names an object.
+    fn resolves(&self, spec: &str) -> Result<bool, CasterError> {
+        Ok(self.exec(&["rev-parse", "--verify", "--quiet", spec], None)?.success())
+    }
+
+    /// The full SHA of a revision.
+    pub fn rev_parse(&self, rev: &str) -> Result<String, CasterError> {
+        arg_ok("revision", rev)?;
+        Ok(self
+            .text(&["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?
+            .trim()
+            .to_string())
+    }
+
+    /// The paths a range changes (the protected-path check): the diff between the range's endpoints, `A..B` for
+    /// the two commits and `A...B` from their merge base. Renames count as the old and the new path.
+    pub fn changed_paths(&self, range: &str) -> Result<Vec<String>, CasterError> {
+        arg_ok("range", range)?;
+        let out = self.text(&[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            range,
+            "--",
+        ])?;
+        Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
     }
 
     /// A non-cone sparse checkout of exactly these patterns (§12.2).
-    pub fn sparse_checkout(&self, _patterns: &[String]) -> Result<(), CasterError> {
-        todo!("F2")
+    pub fn sparse_checkout(&self, patterns: &[String]) -> Result<(), CasterError> {
+        if let Some(bad) = patterns.iter().find(|p| p.contains(['\n', '\r', '\0'])) {
+            return Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("invalid sparse pattern: {}", one_line(bad, 80)),
+            ));
+        }
+        let mut input = patterns.join("\n");
+        input.push('\n');
+        let args = ["sparse-checkout", "set", "--no-cone", "--stdin"];
+        let out = self.exec(&args, Some(input.as_bytes()))?;
+        if out.success() { Ok(()) } else { Err(fail(&args, &out)) }
     }
 
+    /// The top level of the work tree (the git dir for a bare repository).
     pub fn toplevel(&self) -> &Path {
-        todo!("F2")
+        &self.dir
     }
 
+    /// The directory the refs, objects and shared config live in (the git dir of the main worktree).
     pub fn common_dir(&self) -> Result<PathBuf, CasterError> {
-        todo!("F2")
+        let out = self.text(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        Ok(PathBuf::from(out.trim()))
     }
 
+    /// This worktree's own git dir (its `HEAD` and index).
+    pub fn git_dir(&self) -> Result<PathBuf, CasterError> {
+        let out = self.text(&["rev-parse", "--absolute-git-dir"])?;
+        Ok(PathBuf::from(out.trim()))
+    }
+
+    /// The full SHA of `HEAD`; `GIT_FAILED` before the first commit.
     pub fn head(&self) -> Result<String, CasterError> {
-        todo!("F2")
+        Ok(self
+            .text(&["rev-parse", "--verify", "HEAD^{commit}"])?
+            .trim()
+            .to_string())
+    }
+
+    /// The branch `HEAD` points to, without `refs/heads/`; `None` when detached.
+    pub fn current_branch(&self) -> Result<Option<String>, CasterError> {
+        let out = self.exec(&["symbolic-ref", "--quiet", "--short", "HEAD"], None)?;
+        Ok(match out.code {
+            Some(0) => Some(out.stdout.trim().to_string()),
+            Some(1) => None,
+            _ => return Err(fail(&["symbolic-ref"], &out)),
+        })
     }
 
     /// The integration branch against its remote, over the last `days`.
-    pub fn integration(&self, _branch: &str, _remote: &str, _days: i64) -> Result<Integration, CasterError> {
-        todo!("F2")
+    ///
+    /// `head` is the abbreviated SHA of the branch tip; `ahead` and `behind` count against
+    /// `refs/remotes/<remote>/<branch>` and are 0 when that ref does not exist; `dirty` counts the changed and
+    /// untracked paths of the worktree that has the branch checked out (0 when none has). `_days` is the
+    /// cockpit's recent-commit window: the contract carries no commit list, so nothing depends on it.
+    pub fn integration(&self, branch: &str, remote: &str, _days: i64) -> Result<Integration, CasterError> {
+        arg_ok("branch", branch)?;
+        arg_ok("remote", remote)?;
+        let local = format!("refs/heads/{branch}");
+        let head = self
+            .text(&["rev-parse", "--short=7", "--verify", &format!("{local}^{{commit}}")])?
+            .trim()
+            .to_string();
+        let tracking = format!("refs/remotes/{remote}/{branch}");
+        let (mut ahead, mut behind) = (0, 0);
+        if self.resolves(&format!("{tracking}^{{commit}}"))? {
+            let counts = self.text(&["rev-list", "--left-right", "--count", &format!("{local}...{tracking}")])?;
+            let mut it = counts.split_whitespace().map(|n| n.parse::<u32>().unwrap_or(0));
+            ahead = it.next().unwrap_or(0);
+            behind = it.next().unwrap_or(0);
+        }
+        let dirty = self
+            .worktrees()?
+            .into_iter()
+            .find(|w| !w.bare && w.branch.as_deref() == Some(branch) && w.path.is_dir())
+            .and_then(|w| self.at(&w.path).ok())
+            .map(|g| g.dirty())
+            .transpose()?
+            .unwrap_or(0);
+        let mut i = Integration::default();
+        i.branch = branch.to_string();
+        i.head = head;
+        i.ahead = ahead;
+        i.behind = behind;
+        i.dirty = dirty;
+        Ok(i)
     }
 
     /// Commits of a range, with trailers; `grep_ere` filters messages (`git log -E --grep`).
-    pub fn log(
-        &self,
-        _range: &str,
-        _grep_ere: Option<&str>,
-        _days: Option<i64>,
-    ) -> Result<Vec<CommitInfo>, CasterError> {
-        todo!("F2")
+    pub fn log(&self, range: &str, grep_ere: Option<&str>, days: Option<i64>) -> Result<Vec<CommitInfo>, CasterError> {
+        arg_ok("range", range)?;
+        let format = "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s%x1f%b%x1f%(trailers:only=true,unfold=true)%x1e";
+        let mut args: Vec<String> = vec!["log".into(), "--no-color".into(), format.into()];
+        if let Some(ere) = grep_ere {
+            args.push("-E".into());
+            args.push(format!("--grep={ere}"));
+        }
+        if let Some(d) = days {
+            args.push(format!("--since={d}.days.ago"));
+        }
+        args.push(range.into());
+        args.push("--".into());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Ok(parse_log(&self.text(&args)?))
     }
 
-    pub fn refs(&self, _glob: &str) -> Result<Vec<RefInfo>, CasterError> {
-        todo!("F2")
+    pub fn refs(&self, glob: &str) -> Result<Vec<RefInfo>, CasterError> {
+        let format = "--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)%09%(subject)";
+        let out = if glob.is_empty() {
+            self.text(&["for-each-ref", format])?
+        } else {
+            arg_ok("ref pattern", glob)?;
+            self.text(&["for-each-ref", format, glob])?
+        };
+        Ok(parse_refs(&out))
     }
 
     pub fn worktrees(&self) -> Result<Vec<WorktreeInfo>, CasterError> {
-        todo!("F2")
+        Ok(parse_worktrees(&self.text(&[
+            "worktree",
+            "list",
+            "--porcelain",
+            "-z",
+        ])?))
     }
 
     /// The number of changed and untracked paths.
     pub fn dirty(&self) -> Result<u32, CasterError> {
-        todo!("F2")
+        let out = self.text(&["status", "--porcelain=v1", "-z", "--untracked-files=normal"])?;
+        Ok(count_status(&out))
     }
 
     /// `git write-tree` of the index.
     pub fn write_tree(&self) -> Result<String, CasterError> {
-        todo!("F2")
+        Ok(self.text(&["write-tree"])?.trim().to_string())
     }
 
-    /// Whether the worktree matches the index (no unstaged change).
+    /// Whether the worktree matches the index (no unstaged change). An untracked, not ignored file is a
+    /// mismatch too: a gate that ran with it present did not test the tree the index holds.
     pub fn worktree_matches_index(&self) -> Result<bool, CasterError> {
-        todo!("F2")
+        let args = ["diff", "--quiet", "--no-ext-diff"];
+        let out = self.exec(&args, None)?;
+        match out.code {
+            Some(0) => {}
+            Some(1) => return Ok(false),
+            _ => return Err(fail(&args, &out)),
+        }
+        let untracked = self.text(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        Ok(untracked.is_empty())
     }
 
-    pub fn merge_tree(&self, _base: &str, _ours: &str, _theirs: &str) -> Result<MergeTreeOutcome, CasterError> {
-        todo!("F2")
+    /// A merge of `theirs` into `ours` computed without touching the worktree or the index
+    /// (`git merge-tree --write-tree`). An empty `base` lets git find the merge base.
+    pub fn merge_tree(&self, base: &str, ours: &str, theirs: &str) -> Result<MergeTreeOutcome, CasterError> {
+        arg_ok("revision", ours)?;
+        arg_ok("revision", theirs)?;
+        let mut args = vec![
+            "merge-tree".to_string(),
+            "--write-tree".into(),
+            "--name-only".into(),
+            "-z".into(),
+            "--no-messages".into(),
+        ];
+        if !base.is_empty() {
+            arg_ok("revision", base)?;
+            args.push(format!("--merge-base={base}"));
+        }
+        args.push(ours.into());
+        args.push(theirs.into());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.exec(&args, None)?;
+        let mut fields = out.stdout.split('\0');
+        let tree = fields.next().unwrap_or("").trim().to_string();
+        match out.code {
+            Some(0) if !tree.is_empty() => Ok(MergeTreeOutcome::Clean { tree }),
+            Some(1) if !tree.is_empty() => {
+                let mut paths: Vec<String> = Vec::new();
+                for p in fields.take_while(|f| !f.is_empty()) {
+                    if !paths.iter().any(|q| q == p) {
+                        paths.push(p.to_string());
+                    }
+                }
+                Ok(MergeTreeOutcome::Conflicts { tree, paths })
+            }
+            _ => Err(fail(&args, &out)),
+        }
     }
 
-    pub fn cherry_pick_no_commit(&self, _shas: &[String]) -> Result<(), CasterError> {
-        todo!("F2")
+    /// Applies commits to the index and worktree without committing. A conflict fails with `MERGE_CONFLICT`
+    /// naming the conflicted paths, and leaves the conflict in place for the caller to resolve or abort.
+    pub fn cherry_pick_no_commit(&self, shas: &[String]) -> Result<(), CasterError> {
+        if shas.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec!["cherry-pick", "--no-commit"];
+        for s in shas {
+            arg_ok("revision", s)?;
+            args.push(s);
+        }
+        let out = self.exec(&args, None)?;
+        if out.success() {
+            return Ok(());
+        }
+        let conflicted = self
+            .text(&["diff", "--name-only", "-z", "--diff-filter=U"])
+            .unwrap_or_default();
+        let paths: Vec<&str> = conflicted.split('\0').filter(|p| !p.is_empty()).collect();
+        if paths.is_empty() {
+            Err(fail(&args, &out))
+        } else {
+            Err(CasterError::new(
+                ErrorCode::MergeConflict,
+                format!("cherry-pick conflicts in {}", one_line(&paths.join(", "), 200)),
+            ))
+        }
     }
 
     /// A commit through the hooks in `hooks_path` (pinned with `-c core.hooksPath=`); returns the new SHA.
+    ///
+    /// The message is the subject, a blank line, the body and a blank line before the trailers, committed
+    /// verbatim except for surrounding whitespace (`--cleanup=whitespace`, so a body line starting with `#`
+    /// stays). Hooks run; a hook that refuses fails the commit with `GIT_FAILED`.
     pub fn commit(
         &self,
-        _subject: &str,
-        _body: &str,
-        _trailers: &[(String, String)],
-        _hooks_path: &Path,
+        subject: &str,
+        body: &str,
+        trailers: &[(String, String)],
+        hooks_path: &Path,
     ) -> Result<String, CasterError> {
-        todo!("F2")
+        let message = commit_message(subject, body, trailers)?;
+        let hooks = format!("core.hooksPath={}", hooks_path.to_string_lossy().replace('\\', "/"));
+        let args = [
+            "-c",
+            hooks.as_str(),
+            "commit",
+            "--quiet",
+            "--cleanup=whitespace",
+            "--file=-",
+        ];
+        let out = self.exec(&args, Some(message.as_bytes()))?;
+        if !out.success() {
+            return Err(fail(&args, &out));
+        }
+        self.head()
     }
 
     /// Never `--force`: `git -c push.default=nothing push --porcelain --no-recurse-submodules --no-follow-tags
     /// <remote> refs/heads/<b>:refs/heads/<b>`, so a configured `remote.*.push` cannot force.
-    pub fn push(&self, _remote: &str, _branch: &str) -> Result<PushOutcome, CasterError> {
-        todo!("F2")
+    ///
+    /// A rejected non-fast-forward fails with `NOT_FAST_FORWARD`; a remote refusal or a refusing `pre-push` hook
+    /// fails with `GIT_FAILED`.
+    pub fn push(&self, remote: &str, branch: &str) -> Result<PushOutcome, CasterError> {
+        arg_ok("remote", remote)?;
+        self.check_branch(branch)?;
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        let local = self.rev_parse(&format!("refs/heads/{branch}"))?;
+        let args = [
+            "-c",
+            "push.default=nothing",
+            "push",
+            "--porcelain",
+            "--no-recurse-submodules",
+            "--no-follow-tags",
+            "--",
+            remote,
+            refspec.as_str(),
+        ];
+        let out = self.exec(&args, None)?;
+        let Some((flag, summary)) = porcelain_status(&out.stdout, &refspec) else {
+            return Err(fail(&args, &out));
+        };
+        let mut outcome = PushOutcome {
+            remote: remote.to_string(),
+            refspec: refspec.clone(),
+            old: None,
+            new: local.clone(),
+            up_to_date: false,
+        };
+        match flag {
+            '=' => {
+                outcome.old = Some(local);
+                outcome.up_to_date = true;
+            }
+            ' ' => {
+                let old = summary.split("..").next().unwrap_or("").trim();
+                outcome.old = Some(self.rev_parse(old).unwrap_or_else(|_| old.to_string()));
+            }
+            '*' => {}
+            '!' => {
+                let reason = summary
+                    .split_once('(')
+                    .map(|(_, r)| r.trim_end_matches(')').trim())
+                    .unwrap_or(summary.as_str());
+                let code = if ["non-fast-forward", "fetch first", "stale info"]
+                    .iter()
+                    .any(|r| reason.contains(r))
+                {
+                    ErrorCode::NotFastForward
+                } else {
+                    ErrorCode::GitFailed
+                };
+                return Err(CasterError::new(
+                    code,
+                    format!("push of {branch} rejected: {}", one_line(&scrub_urls(reason), 160)),
+                ));
+            }
+            other => {
+                return Err(CasterError::new(
+                    ErrorCode::GitFailed,
+                    format!("push of {branch} reported an unexpected update ({other:?})"),
+                ));
+            }
+        }
+        if !out.success() {
+            return Err(fail(&args, &out));
+        }
+        Ok(outcome)
     }
 
-    pub fn remote_url(&self, _remote: &str, _push: bool) -> Result<String, CasterError> {
-        todo!("F2")
+    /// Refuses a name that is not a valid branch name.
+    fn check_branch(&self, branch: &str) -> Result<(), CasterError> {
+        arg_ok("branch", branch)?;
+        let out = self.exec(&["check-ref-format", &format!("refs/heads/{branch}")], None)?;
+        if out.success() {
+            Ok(())
+        } else {
+            Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("invalid branch name: {}", one_line(branch, 80)),
+            ))
+        }
     }
 
-    pub fn is_ancestor(&self, _a: &str, _b: &str) -> Result<bool, CasterError> {
-        todo!("F2")
+    /// The fetch or push URL of a remote, as configured (it may carry credentials: do not print it).
+    pub fn remote_url(&self, remote: &str, push: bool) -> Result<String, CasterError> {
+        arg_ok("remote", remote)?;
+        let mut args = vec!["remote", "get-url"];
+        if push {
+            args.push("--push");
+        }
+        args.push(remote);
+        let out = self.exec(&args, None)?;
+        if out.success() {
+            Ok(out.stdout.trim().to_string())
+        } else {
+            Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("no remote {}", one_line(remote, 80)),
+            ))
+        }
     }
 
-    pub fn fetch(&self, _from: &str, _refspec: &str) -> Result<(), CasterError> {
-        todo!("F2")
+    /// Whether `a` is an ancestor of (or equal to) `b`.
+    pub fn is_ancestor(&self, a: &str, b: &str) -> Result<bool, CasterError> {
+        arg_ok("revision", a)?;
+        arg_ok("revision", b)?;
+        let args = ["merge-base", "--is-ancestor", a, b];
+        let out = self.exec(&args, None)?;
+        match out.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(fail(&args, &out)),
+        }
     }
 
-    /// The files whose modification times stamp the repository state for these branches.
-    pub fn watched(&self, _branches: &[&str]) -> Vec<PathBuf> {
-        todo!("F2")
+    /// Fetches one refspec from a remote name, URL or path, without tags or submodules.
+    pub fn fetch(&self, from: &str, refspec: &str) -> Result<(), CasterError> {
+        arg_ok("remote", from)?;
+        arg_ok("refspec", refspec)?;
+        let args = [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--",
+            from,
+            refspec,
+        ];
+        let out = self.exec(&args, None)?;
+        if out.success() { Ok(()) } else { Err(fail(&args, &out)) }
     }
 
-    pub fn stamp(_paths: &[PathBuf]) -> Stamp {
-        todo!("F2")
+    /// The files whose modification times stamp the repository state for these branches: this worktree's
+    /// `HEAD` and index, the packed refs, the ref folders new branches appear in, each branch's local and
+    /// remote-tracking ref, the worktree list and the reftable list. Empty when git cannot be asked.
+    pub fn watched(&self, branches: &[&str]) -> Vec<PathBuf> {
+        let Ok(out) = self.text(&["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]) else {
+            return Vec::new();
+        };
+        let mut lines = out.lines().map(|l| PathBuf::from(l.trim()));
+        let (Some(git), Some(common)) = (lines.next(), lines.next()) else {
+            return Vec::new();
+        };
+        let under = |base: &Path, rel: &str| rel.split('/').fold(base.to_path_buf(), |p, s| p.join(s));
+        let mut w = vec![
+            git.join("HEAD"),
+            git.join("index"),
+            common.join("packed-refs"),
+            under(&common, "refs/heads"),
+            under(&common, "refs/remotes"),
+            common.join("worktrees"),
+            under(&common, "reftable/tables.list"),
+        ];
+        let remotes: Vec<PathBuf> = std::fs::read_dir(under(&common, "refs/remotes"))
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default();
+        w.extend(remotes.iter().cloned());
+        for b in branches {
+            w.push(under(&common, &format!("refs/heads/{b}")));
+            for r in &remotes {
+                w.push(under(r, b));
+            }
+        }
+        w
+    }
+
+    pub fn stamp(paths: &[PathBuf]) -> Stamp {
+        Stamp(
+            paths
+                .iter()
+                .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+                .collect(),
+        )
+    }
+}
+
+/// The error for a failed call of this module.
+fn fail(args: &[&str], out: &Output) -> CasterError {
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    git_error(ErrorCode::GitFailed, &args, out)
+}
+
+/// The message `commit` writes: subject, body and trailers, separated by blank lines.
+fn commit_message(subject: &str, body: &str, trailers: &[(String, String)]) -> Result<String, CasterError> {
+    let subject = subject.split_whitespace().collect::<Vec<_>>().join(" ");
+    if subject.is_empty() {
+        return Err(CasterError::new(ErrorCode::Internal, "a commit needs a subject"));
+    }
+    let mut msg = subject;
+    let body = body.trim();
+    if !body.is_empty() {
+        msg.push_str("\n\n");
+        msg.push_str(body);
+    }
+    if !trailers.is_empty() {
+        msg.push_str("\n\n");
+        for (k, v) in trailers {
+            let key_ok = !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if !key_ok || v.contains(['\n', '\r']) {
+                return Err(CasterError::new(
+                    ErrorCode::Internal,
+                    format!("invalid trailer {}", one_line(k, 40)),
+                ));
+            }
+            msg.push_str(&format!("{k}: {}\n", v.trim()));
+        }
+    }
+    if !msg.ends_with('\n') {
+        msg.push('\n');
+    }
+    Ok(msg)
+}
+
+/// The flag and summary of the porcelain status line for `refspec`.
+fn porcelain_status(stdout: &str, refspec: &str) -> Option<(char, String)> {
+    stdout.lines().find_map(|line| {
+        let mut f = line.splitn(3, '\t');
+        let flag = f.next()?;
+        let spec = f.next()?;
+        if spec != refspec || flag.chars().count() != 1 {
+            return None;
+        }
+        Some((flag.chars().next()?, f.next().unwrap_or("").to_string()))
+    })
+}
+
+/// Parses `git log` output in the format of [`Git::log`].
+pub fn parse_log(out: &str) -> Vec<CommitInfo> {
+    out.split('\x1e')
+        .map(|r| r.trim_start_matches(['\n', '\r']))
+        .filter(|r| !r.trim().is_empty())
+        .filter_map(|r| {
+            let mut p = r.splitn(7, '\x1f');
+            let sha = p.next()?.trim().to_string();
+            let parents = p.next()?.split_whitespace().map(str::to_string).collect();
+            let author = p.next()?.to_string();
+            let when = parse_time(p.next()?);
+            let subject = p.next()?.to_string();
+            let body = p.next().unwrap_or("").trim_end().to_string();
+            let trailers = p
+                .next()
+                .unwrap_or("")
+                .lines()
+                .filter_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    let k = k.trim();
+                    (!k.is_empty() && !k.contains(char::is_whitespace)).then(|| (k.to_string(), v.trim().to_string()))
+                })
+                .collect();
+            Some(CommitInfo {
+                sha,
+                parents,
+                author,
+                when,
+                subject,
+                body,
+                trailers,
+            })
+        })
+        .collect()
+}
+
+/// Parses `git for-each-ref` output: name, SHA, committer date and subject, tab-separated.
+pub fn parse_refs(out: &str) -> Vec<RefInfo> {
+    out.lines()
+        .filter_map(|l| {
+            let mut p = l.splitn(4, '\t');
+            let name = p.next()?.to_string();
+            Some(RefInfo {
+                name,
+                sha: p.next()?.to_string(),
+                when: parse_time(p.next()?),
+                subject: p.next().unwrap_or("").to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Parses `git worktree list --porcelain -z`.
+pub fn parse_worktrees(out: &str) -> Vec<WorktreeInfo> {
+    let mut all = Vec::new();
+    let mut cur: Option<WorktreeInfo> = None;
+    for field in out.split('\0') {
+        if field.is_empty() {
+            all.extend(cur.take());
+            continue;
+        }
+        let (key, value) = field.split_once(' ').unwrap_or((field, ""));
+        match key {
+            "worktree" => {
+                all.extend(cur.take());
+                cur = Some(WorktreeInfo {
+                    path: PathBuf::from(value),
+                    ..WorktreeInfo::default()
+                });
+            }
+            "HEAD" => cur.iter_mut().for_each(|w| w.head = value.to_string()),
+            "branch" => cur
+                .iter_mut()
+                .for_each(|w| w.branch = Some(value.strip_prefix("refs/heads/").unwrap_or(value).to_string())),
+            "bare" => cur.iter_mut().for_each(|w| w.bare = true),
+            "locked" => cur.iter_mut().for_each(|w| w.locked = true),
+            "prunable" => cur.iter_mut().for_each(|w| w.prunable = true),
+            _ => {}
+        }
+    }
+    all.extend(cur);
+    all
+}
+
+/// Counts the entries of `git status --porcelain=v1 -z` (a rename or copy carries its old path as an extra field).
+fn count_status(out: &str) -> u32 {
+    let mut n = 0;
+    let mut fields = out.split('\0').filter(|f| !f.is_empty());
+    while let Some(entry) = fields.next() {
+        n += 1;
+        let xy = entry.get(..2).unwrap_or("");
+        if xy.contains(['R', 'C']) {
+            fields.next();
+        }
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refs_parse() {
+        let r = parse_refs(
+            "refs/heads/worktree-agent-a3a8\t37b4ec7\t2026-10-31T17:20:00-03:00\tG21-S2: fix heads\nrefs/heads/kimi/D1\t7ac0beb\t2026-10-31T13:00:00-03:00\tD1: package\n",
+        );
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].sha, "37b4ec7");
+        assert_eq!(r[1].subject, "D1: package");
+        assert!(r[0].when.is_some());
+        assert_eq!(r[1].name, "refs/heads/kimi/D1");
+    }
+
+    #[test]
+    fn io_scrub_urls_drops_credentials() {
+        let s = scrub_urls("fatal: unable to access 'https://user:ghp_secret@example.com/r.git/': 403");
+        assert!(!s.contains("ghp_secret") && !s.contains("user:"), "{s}");
+        assert!(s.contains("https://example.com/r.git/"));
+        assert_eq!(scrub_urls("ssh://git@host/x"), "ssh://host/x");
+        assert_eq!(scrub_urls("no url here"), "no url here");
+    }
+
+    #[test]
+    fn io_summarize_prefers_fatal_lines() {
+        let s = summarize("hint: something\nfatal: bad revision 'x'\nhint: more\n");
+        assert_eq!(s, "fatal: bad revision 'x'");
+        assert_eq!(summarize(""), "no output");
+    }
+
+    #[test]
+    fn io_log_records_split_with_trailers() {
+        let out = "abc\x1fp1 p2\x1fAda\x1f2026-11-01T10:00:00+00:00\x1fG1-S2: subject\x1fbody line\n\nSlice: G1-S2\n\x1fSlice: G1-S2\nGate: passed\n\x1e\n\
+                   def\x1f\x1fBob\x1f2026-11-01T09:00:00Z\x1froot\x1f\x1f\x1e\n";
+        let c = parse_log(out);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].parents, ["p1", "p2"]);
+        assert_eq!(c[0].body, "body line\n\nSlice: G1-S2");
+        assert_eq!(
+            c[0].trailers,
+            [("Slice".into(), "G1-S2".into()), ("Gate".into(), "passed".into())]
+        );
+        assert!(c[0].when.is_some());
+        assert_eq!(c[1].sha, "def");
+        assert!(c[1].parents.is_empty() && c[1].trailers.is_empty() && c[1].body.is_empty());
+    }
+
+    #[test]
+    fn io_worktree_porcelain_parses() {
+        let out = "worktree /r\0HEAD aaa\0branch refs/heads/main\0\0worktree /r/wt\0HEAD bbb\0detached\0locked\0\0\
+                   worktree /bare\0bare\0\0";
+        let w = parse_worktrees(out);
+        assert_eq!(w.len(), 3);
+        assert_eq!(w[0].branch.as_deref(), Some("main"));
+        assert_eq!(w[1].branch, None);
+        assert!(w[1].locked && !w[1].prunable);
+        assert!(w[2].bare);
+    }
+
+    #[test]
+    fn io_status_counts_renames_once() {
+        assert_eq!(count_status(" M a\0R  new\0old\0?? u\0"), 3);
+        assert_eq!(count_status(""), 0);
+    }
+
+    #[test]
+    fn io_commit_message_layout() {
+        let m = commit_message(
+            "G1-S2: do it",
+            "# a heading\n\ntext\n",
+            &[("Slice".into(), "G1-S2".into())],
+        )
+        .unwrap();
+        assert_eq!(m, "G1-S2: do it\n\n# a heading\n\ntext\n\nSlice: G1-S2\n");
+        assert!(commit_message("  ", "", &[]).is_err());
+        assert!(commit_message("s", "", &[("Bad Key".into(), "v".into())]).is_err());
+        assert!(commit_message("s", "", &[("K".into(), "a\nb".into())]).is_err());
+    }
+
+    #[test]
+    fn io_porcelain_status_matches_the_refspec() {
+        let out = "To /tmp/origin.git\n \trefs/heads/main:refs/heads/main\tabc1234..def5678\n\
+                   !\trefs/heads/x:refs/heads/x\t[rejected] (non-fast-forward)\nDone\n";
+        let (flag, summary) = porcelain_status(out, "refs/heads/main:refs/heads/main").unwrap();
+        assert_eq!((flag, summary.as_str()), (' ', "abc1234..def5678"));
+        assert_eq!(porcelain_status(out, "refs/heads/x:refs/heads/x").unwrap().0, '!');
+        assert!(porcelain_status(out, "refs/heads/y:refs/heads/y").is_none());
     }
 }
