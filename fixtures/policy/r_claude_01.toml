@@ -1,0 +1,80 @@
+# R-CLAUDE-01: agents never start, attach to or resume Claude sessions (the denied_commands of the spec).
+
+rule = "R-CLAUDE-01"
+
+[[case]]
+command = '''claude -p "summarise the log"'''
+expect = "deny"
+
+[[case]]
+command = "claude --print hi"
+expect = "deny"
+
+[[case]]
+command = '''claude --bg "do the thing"'''
+expect = "deny"
+
+[[case]]
+command = "claude attach 1234"
+expect = "deny"
+
+[[case]]
+command = "claude --resume abc"
+expect = "deny"
+
+[[case]]
+command = "claude --continue"
+expect = "deny"
+
+[[case]]
+command = "claude --model opus -p hi"
+expect = "deny"
+note = "the flag after another option"
+
+[[case]]
+command = "claude.cmd -p x"
+expect = "deny"
+note = "the npm shim on Windows"
+
+[[case]]
+command = "bash -lc 'claude -p hi'"
+expect = "deny"
+
+[[case]]
+command = "& claude --print x"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "claude stop job1"
+expect = "deny"
+
+[[case]]
+command = "claude -p x"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "claude --version"
+expect = "allow"
+
+[[case]]
+command = "claude plugin validate ."
+expect = "allow"
+
+[[case]]
+command = "claude agents --json"
+expect = "allow"
+
+[[case]]
+command = '''echo "claude -p"'''
+expect = "allow"
+
+[[case]]
+command = '''git commit -m "claude --resume is denied"'''
+expect = "allow"
+
+[[case]]
+command = "claude-review --print"
+expect = "allow"
+note = "another command"

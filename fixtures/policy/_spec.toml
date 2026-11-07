@@ -1,0 +1,121 @@
+# The base PolicySpec of every policy table (crates/caster-policy/tests/policy_tables.rs).
+#
+# Placeholders, substituted before parsing: {root} is an absolute directory (C:/w on Windows, /w elsewhere),
+# {posix} is the same directory as Git Bash writes it (/c/w on Windows, /w elsewhere), and {home} is
+# {root}/home. A table's [spec] is merged over this file (tables merge, other values replace); a case's own
+# `spec` is merged over that, and its `actor` replaces the actor. An empty path means "not set".
+#
+# The lane works in {root}/wt/lane; the main checkout is {root}/repo, which is also the integration
+# worktree unless a table sets roots.integration.
+
+actor = "lane"
+remote = "origin"
+integration = "main"
+push_refs = ["main"]
+protected = ["main", "release/*"]
+protected_paths = [
+  "caster.toml",
+  ".caster/**",
+  "AGENTS.md",
+  "docs/process/briefs/**",
+  "docs/process/plan.toml",
+  "docs/process/STATUS.md",
+  "docs/process/DECISIONS.md",
+  "docs/process/reviews/**",
+]
+hooks_path = ".caster/hooks"
+secret_paths = ["~/.ssh/**", "~/.aws/credentials", "**/.env", "~/.config/vendor/token.json"]
+owner_commands = [
+  ["caster", "hold"],
+  ["caster", "go"],
+  ["caster", "signoff"],
+  ["caster", "up"],
+  ["caster", "ask", "answer"],
+  ["caster", "allow-protected"],
+  ["caster", "attest-private"],
+  ["caster", "decision", "add"],
+  ["caster", "cockpit"],
+  ["caster-cockpit"],
+]
+test_commands = ["cargo test --workspace", "cargo fmt --check"]
+orchestrator_guard = "deny"
+max_read_lines = 200
+fail = "closed"
+
+[roots]
+repo = "{root}/repo"
+worktree = "{root}/wt/lane"
+briefs = "{root}/repo/docs/process/briefs"
+reviews = "{root}/repo/docs/process/reviews"
+decisions = "{root}/repo/docs/process/DECISIONS.md"
+git_common = "{root}/repo/.git"
+ops = "{root}/ops/proj"
+executor_homes = ["{root}/exec-home"]
+home = "{home}"
+
+# The session commands agents may not use (R-CLAUDE-01), as caster-hooks fills them.
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["-p"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["--print"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["--bg"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["attach"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["respawn"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["resume"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["--resume"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["-r"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["--continue"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["-c"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["rm"]
+
+[[denied_commands]]
+kind = "name"
+name = "claude"
+args = ["stop"]
+
+[[deny_bash]]
+id = "R-PROJ-1"
+pattern = '^\./scripts/load-test\b'
+unless = '--quick'
+reason = "Load tests run only in a quiet window."

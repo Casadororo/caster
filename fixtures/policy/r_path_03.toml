@@ -1,0 +1,58 @@
+# R-PATH-03: the merger writes only inside the integration worktree ({root}/integ here).
+
+rule = "R-PATH-03"
+
+[spec]
+actor = "merger"
+
+[spec.roots]
+integration = "{root}/integ"
+worktree = ""
+
+[[case]]
+command = "echo x > {root}/repo/x.txt"
+expect = "deny"
+
+[[case]]
+command = "cp a {root}/wt/lane/b"
+expect = "deny"
+
+[[case]]
+command = "touch /tmp/x"
+expect = "deny"
+
+[[case]]
+command = "cd {posix}/repo && touch x"
+expect = "deny"
+
+[[case]]
+command = "Set-Content -Path {root}/other/x.txt -Value 1"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+path = "{root}/wt/lane/src/a.rs"
+access = "write"
+expect = "deny"
+
+[[case]]
+command = "echo x > STATUS.tmp"
+expect = "allow"
+note = "the merger starts in the integration worktree"
+
+[[case]]
+command = "echo x > {root}/integ/src/a.rs"
+expect = "allow"
+
+[[case]]
+path = "{root}/integ/docs/process/STATUS.md"
+access = "write"
+expect = "allow"
+
+[[case]]
+command = "cat {root}/repo/README.md"
+expect = "allow"
+
+[[case]]
+command = "caster merge stage G1-S2"
+expect = "allow"

@@ -1,0 +1,2519 @@
+//! The rule engine behind [`crate::check_bash`], [`crate::check_path`] and [`crate::guard_check`].
+//!
+//! A [`View`] is the one shape both specs reduce to: the actor, the roots in comparison-key form, the pattern
+//! sets and the deny lists. A command is lexed once; each segment then goes through the rules in a fixed order
+//! (environment, owner and denied commands, git, background, reviewer allowlist, context guard, project rules,
+//! written paths, read paths), and the first deny wins. An ask (the context guard in `warn` mode) is returned
+//! only when nothing denies.
+//!
+//! Rules that only the primary side needs compile with the `primary` feature; without it only the executor
+//! actor, the git rules, the path rules and neutral texts exist (architecture §2).
+
+use crate::git::{self, GitArg, GitCall, GitGlobal};
+#[cfg(feature = "primary")]
+use crate::lex::Sep;
+use crate::lex::{self, Dialect, Seg, Word, command_name};
+use crate::paths::{self, PatternSet, Reach, inside, key, key_str};
+use crate::{Access, Actor, CommandMatch, FailMode, GuardSpec, PolicySpec, Shell};
+#[cfg(feature = "primary")]
+use crate::{BashRule, GuardMode};
+use std::path::{Path, PathBuf};
+
+/// A rule a check can report. The primary-only rules exist only with the `primary` feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rule {
+    Git01,
+    Git02,
+    Git03,
+    Git04,
+    Lane04,
+    Path01,
+    Exec01,
+    /// The command name is computed at run time.
+    Dynamic,
+    /// The command cannot be parsed.
+    Parse,
+    #[cfg(feature = "primary")]
+    Own01,
+    #[cfg(feature = "primary")]
+    Claude01,
+    #[cfg(feature = "primary")]
+    Ctx01,
+    #[cfg(feature = "primary")]
+    Lane01,
+    #[cfg(feature = "primary")]
+    Lane02,
+    #[cfg(feature = "primary")]
+    Path02,
+    #[cfg(feature = "primary")]
+    Path03,
+    #[cfg(feature = "primary")]
+    Rev01,
+    #[cfg(feature = "primary")]
+    Rev02,
+    #[cfg(feature = "primary")]
+    Proj,
+}
+
+/// The rule ID a check reports for a command it cannot parse (with `FailMode::Closed`).
+pub const RULE_UNPARSABLE: &str = "PARSE";
+/// The rule ID a check reports for a command whose name is only known when it runs.
+pub const RULE_DYNAMIC: &str = "DYNAMIC";
+
+impl Rule {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Rule::Git01 => "R-GIT-01",
+            Rule::Git02 => "R-GIT-02",
+            Rule::Git03 => "R-GIT-03",
+            Rule::Git04 => "R-GIT-04",
+            Rule::Lane04 => "R-LANE-04",
+            Rule::Path01 => "R-PATH-01",
+            Rule::Exec01 => "R-EXEC-01",
+            Rule::Dynamic => RULE_DYNAMIC,
+            Rule::Parse => RULE_UNPARSABLE,
+            #[cfg(feature = "primary")]
+            Rule::Own01 => "R-OWN-01",
+            #[cfg(feature = "primary")]
+            Rule::Claude01 => "R-CLAUDE-01",
+            #[cfg(feature = "primary")]
+            Rule::Ctx01 => "R-CTX-01",
+            #[cfg(feature = "primary")]
+            Rule::Lane01 => "R-LANE-01",
+            #[cfg(feature = "primary")]
+            Rule::Lane02 => "R-LANE-02",
+            #[cfg(feature = "primary")]
+            Rule::Path02 => "R-PATH-02",
+            #[cfg(feature = "primary")]
+            Rule::Path03 => "R-PATH-03",
+            #[cfg(feature = "primary")]
+            Rule::Rev01 => "R-REV-01",
+            #[cfg(feature = "primary")]
+            Rule::Rev02 => "R-REV-02",
+            #[cfg(feature = "primary")]
+            Rule::Proj => "R-PROJ-*",
+        }
+    }
+}
+
+/// What a rule found; the texts are built from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "primary"), allow(dead_code))]
+pub(crate) enum What {
+    Unparsable,
+    Dynamic,
+    Ambiguous(String),
+    RawPush(String),
+    NoVerify,
+    NoVerifyShort,
+    HooksPathOverride,
+    ConfigEnv,
+    ConfigInclude,
+    ExecPath,
+    HooksPathConfig,
+    GitEnv(String),
+    Rewrite(String, String),
+    CheckoutProtected(String),
+    Worktree(String),
+    CleanOutsideScratch,
+    ConfigWrite,
+    Owner(String),
+    DeniedCommand(String),
+    Background,
+    BackgroundOp,
+    Detached(String),
+    BulkDiff(String),
+    LogRead(String),
+    Secret(String),
+    ExecutorHome,
+    OpsWrite(String),
+    Outside(String, &'static str),
+    Protected(String),
+    Decisions(String),
+    ReviewRead(String),
+    NotAllowed(String),
+    NetMember,
+    ReviewerEnv(String),
+    ScratchOnly(String),
+    ReviewerWrite,
+    Project(String, String),
+    NotLiteral(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Hit {
+    pub rule: Rule,
+    pub what: What,
+}
+
+fn hit(rule: Rule, what: What) -> Hit {
+    Hit { rule, what }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Out {
+    Allow,
+    Deny(Hit),
+    Ask(Hit),
+}
+
+/// The actor, with every role present whatever the features (only `Executor` is built without `primary`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "primary"), allow(dead_code))]
+pub(crate) enum Kind {
+    Interactive,
+    Orchestrator,
+    Lane,
+    Fixer,
+    Reviewer,
+    BriefWriter,
+    Merger,
+    Scribe,
+    Digest,
+    Subagent,
+    Executor,
+}
+
+impl Kind {
+    fn of(actor: Actor) -> Kind {
+        match actor {
+            #[cfg(feature = "primary")]
+            Actor::Interactive => Kind::Interactive,
+            #[cfg(feature = "primary")]
+            Actor::Orchestrator => Kind::Orchestrator,
+            #[cfg(feature = "primary")]
+            Actor::Lane => Kind::Lane,
+            #[cfg(feature = "primary")]
+            Actor::Fixer => Kind::Fixer,
+            #[cfg(feature = "primary")]
+            Actor::Reviewer => Kind::Reviewer,
+            #[cfg(feature = "primary")]
+            Actor::BriefWriter => Kind::BriefWriter,
+            #[cfg(feature = "primary")]
+            Actor::Merger => Kind::Merger,
+            #[cfg(feature = "primary")]
+            Actor::Scribe => Kind::Scribe,
+            #[cfg(feature = "primary")]
+            Actor::Digest => Kind::Digest,
+            #[cfg(feature = "primary")]
+            Actor::Subagent => Kind::Subagent,
+            Actor::Executor => Kind::Executor,
+        }
+    }
+
+    /// Every subagent role (R-GIT-04, R-LANE-01, the dynamic-command denial).
+    fn subagent(self) -> bool {
+        matches!(
+            self,
+            Kind::Lane
+                | Kind::Fixer
+                | Kind::Reviewer
+                | Kind::BriefWriter
+                | Kind::Merger
+                | Kind::Scribe
+                | Kind::Digest
+                | Kind::Subagent
+        )
+    }
+
+    /// Subagents and executors: a command no rule can read is refused.
+    fn strict(self) -> bool {
+        self.subagent() || self == Kind::Executor
+    }
+
+    /// The roles that may not change protected paths (R-LANE-04).
+    fn guards_protected(self) -> bool {
+        matches!(self, Kind::Lane | Kind::Fixer | Kind::Subagent | Kind::Executor)
+    }
+
+    #[cfg(feature = "primary")]
+    fn reviewer(self) -> bool {
+        matches!(self, Kind::Reviewer | Kind::Digest)
+    }
+}
+
+/// Where a command runs: the facts the frozen `check_bash` cannot take as arguments.
+pub(crate) struct At<'a> {
+    pub cwd: PathBuf,
+    pub branch: Option<String>,
+    pub canon: &'a dyn Fn(&Path) -> Option<PathBuf>,
+}
+
+/// A spec reduced to what the rules compare against.
+pub(crate) struct View<'a> {
+    pub kind: Kind,
+    integration: String,
+    protected_branches: Vec<String>,
+    hooks_path: String,
+    home: Option<PathBuf>,
+    repo: Option<String>,
+    repo_path: Option<PathBuf>,
+    worktree: Option<String>,
+    integ: Option<String>,
+    roots: Vec<String>,
+    #[cfg_attr(not(feature = "primary"), allow(dead_code))]
+    briefs: Option<String>,
+    #[cfg_attr(not(feature = "primary"), allow(dead_code))]
+    reviews: Vec<String>,
+    #[cfg_attr(not(feature = "primary"), allow(dead_code))]
+    decisions: Vec<String>,
+    ops: Option<String>,
+    git_caster: Option<String>,
+    exec_homes: Vec<String>,
+    read_also: Vec<String>,
+    secret: PatternSet,
+    protected: PatternSet,
+    denied: &'a [CommandMatch],
+    fail: FailMode,
+    /// Outside a lane worktree, the checkout is taken to be on the integration branch (the primary side).
+    assume_integration: bool,
+    #[cfg(feature = "primary")]
+    owner: &'a [Vec<String>],
+    #[cfg(feature = "primary")]
+    tests: Vec<Vec<String>>,
+    #[cfg(feature = "primary")]
+    deny_bash: &'a [BashRule],
+    #[cfg(feature = "primary")]
+    ctx_guard: GuardMode,
+    #[cfg(feature = "primary")]
+    read_commands: &'a [Vec<String>],
+}
+
+fn opt_key(p: &Option<PathBuf>) -> Option<String> {
+    p.as_ref().filter(|p| !p.as_os_str().is_empty()).map(|p| key(p))
+}
+
+/// A root-relative path (`docs/process/reviews`) placed under every root, so the copy in a lane worktree is
+/// covered as well as the one in the main checkout.
+fn under_roots(path: Option<&String>, anchors: &[&String], roots: &[String]) -> Vec<String> {
+    let Some(path) = path else { return Vec::new() };
+    let mut out = vec![path.clone()];
+    for anchor in anchors {
+        if let Some(rel) = paths::relative(path, anchor)
+            && !rel.is_empty()
+        {
+            for root in roots {
+                let candidate = format!("{}/{}", root.trim_end_matches('/'), rel);
+                if !out.contains(&candidate) {
+                    out.push(candidate);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `CR: PolicySpec::read_commands` — argv prefixes of the registry's Read-effect ops, for the R-REV-01
+/// allowlist. Until the field exists, no `caster` op is on the reviewer's allowlist.
+#[cfg(feature = "primary")]
+fn read_commands(_p: &PolicySpec) -> &'static [Vec<String>] {
+    &[]
+}
+
+impl<'a> View<'a> {
+    pub(crate) fn from_policy(p: &'a PolicySpec) -> View<'a> {
+        let home = p.roots.home.clone().filter(|h| !h.as_os_str().is_empty());
+        let repo_path = (!p.roots.repo.as_os_str().is_empty()).then(|| p.roots.repo.clone());
+        let repo = repo_path.as_ref().map(|r| key(r));
+        let worktree = opt_key(&p.roots.worktree);
+        let integ = opt_key(&p.roots.integration);
+        let mut roots: Vec<String> = Vec::new();
+        for r in [&worktree, &integ, &repo].into_iter().flatten() {
+            if !roots.contains(r) {
+                roots.push(r.clone());
+            }
+        }
+        let anchors: Vec<String> = [&repo, &integ].into_iter().flatten().cloned().collect();
+        let anchors: Vec<&String> = anchors.iter().collect();
+        let mut protected = PatternSet::default();
+        for root in &roots {
+            for pat in &p.protected_paths {
+                protected.add_under(root, pat);
+            }
+        }
+        let secret = secret_set(&p.secret_paths, home.as_deref(), &roots);
+        View {
+            kind: Kind::of(p.actor),
+            integration: p.integration.clone(),
+            protected_branches: p.protected.clone(),
+            hooks_path: p.hooks_path.clone(),
+            home,
+            repo,
+            repo_path,
+            worktree,
+            integ,
+            briefs: opt_key(&p.roots.briefs),
+            reviews: under_roots(opt_key(&p.roots.reviews).as_ref(), &anchors, &roots),
+            decisions: under_roots(opt_key(&p.roots.decisions).as_ref(), &anchors, &roots),
+            ops: opt_key(&p.roots.ops),
+            git_caster: opt_key(&p.roots.git_common).map(|g| format!("{g}/caster")),
+            exec_homes: p.roots.executor_homes.iter().map(|h| key(h)).collect(),
+            read_also: Vec::new(),
+            roots,
+            secret,
+            protected,
+            denied: &p.denied_commands,
+            fail: p.fail,
+            assume_integration: true,
+            #[cfg(feature = "primary")]
+            owner: &p.owner_commands,
+            #[cfg(feature = "primary")]
+            tests: test_prefixes(&p.test_commands),
+            #[cfg(feature = "primary")]
+            deny_bash: &p.deny_bash,
+            #[cfg(feature = "primary")]
+            ctx_guard: p.orchestrator_guard,
+            #[cfg(feature = "primary")]
+            read_commands: read_commands(p),
+        }
+    }
+
+    pub(crate) fn from_guard(g: &'a GuardSpec) -> View<'a> {
+        let clone = (!g.clone.as_os_str().is_empty()).then(|| key(&g.clone));
+        View {
+            kind: Kind::Executor,
+            integration: g.integration.clone(),
+            protected_branches: if g.integration.is_empty() {
+                Vec::new()
+            } else {
+                vec![g.integration.clone()]
+            },
+            hooks_path: g.hooks_path.clone(),
+            home: None,
+            repo: clone.clone(),
+            repo_path: (!g.clone.as_os_str().is_empty()).then(|| g.clone.clone()),
+            worktree: clone.clone(),
+            integ: None,
+            roots: clone.iter().cloned().collect(),
+            briefs: None,
+            reviews: Vec::new(),
+            decisions: Vec::new(),
+            ops: None,
+            git_caster: None,
+            exec_homes: Vec::new(),
+            read_also: g.read_also.iter().map(|p| key(p)).collect(),
+            secret: PatternSet::default(),
+            protected: PatternSet::default(),
+            denied: &g.denied_commands,
+            fail: g.fail,
+            assume_integration: false,
+            #[cfg(feature = "primary")]
+            owner: &[],
+            #[cfg(feature = "primary")]
+            tests: Vec::new(),
+            #[cfg(feature = "primary")]
+            deny_bash: &[],
+            #[cfg(feature = "primary")]
+            ctx_guard: GuardMode::Off,
+            #[cfg(feature = "primary")]
+            read_commands: &[],
+        }
+    }
+
+    pub(crate) fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    /// The directory a command runs in when the caller does not say: the lane worktree, the integration
+    /// worktree for the merger, else the main root.
+    pub(crate) fn default_cwd(&self) -> PathBuf {
+        #[cfg(feature = "primary")]
+        if self.kind == Kind::Merger
+            && let Some(i) = &self.integ
+        {
+            return PathBuf::from(i);
+        }
+        let in_lane = matches!(
+            self.kind,
+            Kind::Lane | Kind::Fixer | Kind::Subagent | Kind::Executor | Kind::Reviewer | Kind::Digest
+        );
+        let lane = self.worktree.as_ref().map(PathBuf::from);
+        let main = self.repo_path.clone();
+        let (first, second) = if in_lane { (lane, main) } else { (main, lane) };
+        first.or(second).unwrap_or_else(|| PathBuf::from("/"))
+    }
+
+    fn protected_branch(&self, branch: &str) -> bool {
+        let b = branch.trim();
+        let b = b
+            .strip_prefix("refs/heads/")
+            .or_else(|| b.strip_prefix("heads/"))
+            .unwrap_or(b);
+        if b.is_empty() {
+            return false;
+        }
+        self.protected_branches.iter().any(|pat| {
+            if pat == b {
+                return true;
+            }
+            globset::GlobBuilder::new(pat)
+                .literal_separator(false)
+                .case_insensitive(true)
+                .build()
+                .map(|g| g.compile_matcher().is_match(b))
+                .unwrap_or(false)
+        }) || (cfg!(windows) && self.protected_branches.iter().any(|p| p.eq_ignore_ascii_case(b)))
+    }
+
+    /// The branch checked out in `dir` (a key), as far as the check can tell without reading the repository.
+    fn branch_in(&self, dir: &str, at: &At, initial: bool) -> Option<String> {
+        if initial && at.branch.is_some() {
+            return at.branch.clone();
+        }
+        if !self.assume_integration {
+            return None;
+        }
+        if let Some(w) = &self.worktree
+            && inside(dir, w)
+        {
+            return None;
+        }
+        let in_main = [&self.integ, &self.repo].into_iter().flatten().any(|r| inside(dir, r));
+        (in_main || initial).then(|| self.integration.clone())
+    }
+
+    fn ambiguous_denied(&self) -> bool {
+        !(matches!(self.kind, Kind::Orchestrator | Kind::Interactive) && self.fail == FailMode::Open)
+    }
+
+    fn fail(&self) -> Out {
+        match self.fail {
+            FailMode::Open => Out::Allow,
+            _ => Out::Deny(hit(Rule::Parse, What::Unparsable)),
+        }
+    }
+
+    // ---- commands ---------------------------------------------------------------------------------------------
+
+    pub(crate) fn command(&self, command: &str, shell: Shell, background: bool, at: &At) -> Out {
+        #[cfg(feature = "primary")]
+        if background && self.kind.subagent() {
+            return Out::Deny(hit(Rule::Lane01, What::Background));
+        }
+        #[cfg(not(feature = "primary"))]
+        let _ = background;
+        let mut st = St {
+            cwd: at.cwd.clone(),
+            cwd_known: true,
+            nest: 0,
+        };
+        self.command_in(command, shell, at, &mut st)
+    }
+
+    fn command_in(&self, command: &str, shell: Shell, at: &At, st: &mut St) -> Out {
+        let segs = match lex::lex(command, shell) {
+            Ok(s) => s,
+            Err(_) => return self.fail(),
+        };
+        if let Some(name) = dotnet_env_assignment(command)
+            && git_env_denied(&name, "1")
+        {
+            return Out::Deny(hit(Rule::Git02, What::GitEnv(name)));
+        }
+        let mut ask = None;
+        for i in 0..segs.len() {
+            match self.segment(&segs, i, st, at) {
+                Out::Allow => {}
+                Out::Deny(h) => return Out::Deny(h),
+                Out::Ask(h) => {
+                    ask.get_or_insert(h);
+                }
+            }
+        }
+        ask.map_or(Out::Allow, Out::Ask)
+    }
+
+    fn segment(&self, segs: &[Seg], i: usize, st: &mut St, at: &At) -> Out {
+        let seg = &segs[i];
+        for (k, v) in &seg.env {
+            if git_env_denied(k, v) {
+                return Out::Deny(hit(Rule::Git02, What::GitEnv(k.clone())));
+            }
+        }
+        let cwd = match &seg.chdir {
+            Some(w) => match self.literal(w) {
+                Some(t) => self.abs(&t, &st.cwd, at),
+                None => {
+                    if self.kind.strict() {
+                        return Out::Deny(hit(Rule::Dynamic, What::NotLiteral(w.text.clone())));
+                    }
+                    st.cwd.clone()
+                }
+            },
+            None => st.cwd.clone(),
+        };
+        #[cfg(feature = "primary")]
+        if seg.net_member && self.kind.reviewer() {
+            return Out::Deny(hit(Rule::Rev01, What::NetMember));
+        }
+        if seg.words.is_empty() {
+            return self.redirects(seg, &cwd, st, at);
+        }
+        if seg.dynamic {
+            if self.kind.strict() {
+                return Out::Deny(hit(Rule::Dynamic, What::Dynamic));
+            }
+            return self.redirects(seg, &cwd, st, at);
+        }
+        let argv = seg.argv();
+        let name = command_name(&argv[0]);
+        let mut ask: Option<Hit> = None;
+        macro_rules! take {
+            ($out:expr) => {
+                match $out {
+                    Out::Allow => {}
+                    Out::Deny(h) => return Out::Deny(h),
+                    Out::Ask(h) => {
+                        ask.get_or_insert(h);
+                    }
+                }
+            };
+        }
+        #[cfg(feature = "primary")]
+        if self.kind != Kind::Interactive
+            && let Some(cmd) = self.owner.iter().find(|pat| matches_prefix(&argv, pat))
+        {
+            return Out::Deny(hit(Rule::Own01, What::Owner(cmd.join(" "))));
+        }
+        if self.denied.iter().any(|cm| matches_command(cm, &argv)) {
+            return Out::Deny(hit(self.denied_rule(), What::DeniedCommand(name.clone())));
+        }
+        if name == "git" {
+            take!(self.git(seg, segs, i, &cwd, st, at));
+        } else if name == "gh" {
+            for what in [["gh", "repo", "sync"], ["gh", "pr", "merge"]] {
+                let pat: Vec<String> = what.iter().map(|s| s.to_string()).collect();
+                if matches_prefix(&argv, &pat) {
+                    return Out::Deny(hit(Rule::Git01, What::RawPush(what.join(" "))));
+                }
+            }
+        }
+        #[cfg(feature = "primary")]
+        {
+            take!(self.background(seg, segs, i, &name));
+            if self.kind.reviewer() {
+                take!(self.reviewer_env(seg, &argv));
+            }
+            if self.kind.reviewer() && name != "git" {
+                take!(self.reviewer_command(seg, &argv, &name, &cwd, st));
+            }
+            take!(self.context_guard(seg, segs, i, &name));
+            take!(self.project_rules(seg, &name));
+        }
+        // Arguments completed from standard input (`xargs`) can turn a listed command into anything.
+        if seg.stdin_args && self.kind.strict() && (name == "git" || name == "gh" || self.names_a_listed_command(&name))
+        {
+            return Out::Deny(hit(Rule::Dynamic, What::Dynamic));
+        }
+        take!(self.written_paths(seg, &name, &cwd, st, at));
+        take!(self.read_paths(seg, &name, &cwd, at));
+        if matches!(
+            name.as_str(),
+            "cd" | "pushd" | "chdir" | "set-location" | "sl" | "popd" | "pop-location"
+        ) {
+            self.change_dir(seg, &name, st, at);
+        }
+        ask.map_or(Out::Allow, Out::Ask)
+    }
+
+    fn denied_rule(&self) -> Rule {
+        #[cfg(feature = "primary")]
+        if self.kind != Kind::Executor {
+            return Rule::Claude01;
+        }
+        Rule::Exec01
+    }
+
+    fn names_a_listed_command(&self, name: &str) -> bool {
+        #[cfg(feature = "primary")]
+        if self
+            .owner
+            .iter()
+            .any(|p| p.first().is_some_and(|n| command_name(n) == name))
+        {
+            return true;
+        }
+        self.denied.iter().any(|cm| match cm {
+            CommandMatch::Name { name: n, .. } => command_name(n) == name,
+            CommandMatch::Sha256 { basename_sha256 } => {
+                crate::sha256::hex(name.as_bytes()).eq_ignore_ascii_case(basename_sha256)
+            }
+        })
+    }
+
+    fn change_dir(&self, seg: &Seg, name: &str, st: &mut St, at: &At) {
+        if matches!(name, "popd" | "pop-location") {
+            st.cwd_known = false;
+            return;
+        }
+        let target = seg
+            .words
+            .iter()
+            .skip(1)
+            .find(|w| !w.text.starts_with('-') || w.text == "-");
+        match target {
+            None => {
+                if let Some(h) = self.home() {
+                    st.cwd = h.to_path_buf();
+                }
+            }
+            Some(w) if w.text == "-" => st.cwd_known = false,
+            Some(w) => match self.literal(w) {
+                Some(t) => st.cwd = self.abs(&t, &st.cwd, at),
+                None => st.cwd_known = false,
+            },
+        }
+    }
+
+    // ---- git --------------------------------------------------------------------------------------------------
+
+    fn git(&self, seg: &Seg, segs: &[Seg], i: usize, cwd: &Path, st: &mut St, at: &At) -> Out {
+        let argv = seg.argv();
+        let call = git::parse(&argv);
+        // A computed subcommand or global option can be anything.
+        let sub_index = argv
+            .iter()
+            .position(|a| Some(a) == call.subcommand.as_ref())
+            .unwrap_or(argv.len());
+        if self.kind.strict() && seg.words.iter().take(sub_index + 1).skip(1).any(|w| w.dynamic) {
+            return Out::Deny(hit(Rule::Dynamic, What::Dynamic));
+        }
+        // The directory git works in.
+        let mut dir = cwd.to_path_buf();
+        let mut initial = true;
+        for g in &call.globals {
+            if let GitGlobal::Dir(d) = g {
+                match self
+                    .literal(&Word::lit(d.clone()))
+                    .filter(|_| !seg_word_dynamic(seg, d))
+                {
+                    Some(t) => dir = self.abs(&t, &dir, at),
+                    None if self.kind.strict() => return Out::Deny(hit(Rule::Dynamic, What::NotLiteral(d.clone()))),
+                    None => {}
+                }
+                initial = false;
+            }
+        }
+        // `-c alias.<sub>=...`: what the alias runs is what counts.
+        if let Some(sub) = &call.subcommand
+            && let Some(alias) = call.globals.iter().find_map(|g| match g {
+                GitGlobal::Config { key, value: Some(v) } if key.eq_ignore_ascii_case(&format!("alias.{sub}")) => {
+                    Some(v.clone())
+                }
+                _ => None,
+            })
+        {
+            if st.nest >= lex::MAX_DEPTH {
+                return self.fail();
+            }
+            st.nest += 1;
+            let rest = argv[sub_index + 1..]
+                .iter()
+                .map(|a| quote_sh(a))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let expanded = match alias.strip_prefix('!') {
+                Some(shell) => format!("{shell} {rest}"),
+                None => {
+                    let globals = argv[1..sub_index]
+                        .iter()
+                        .map(|a| quote_sh(a))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!("git {globals} {alias} {rest}")
+                }
+            };
+            let out = self.command_in(&expanded, Shell::Sh, at, st);
+            st.nest -= 1;
+            if out != Out::Allow {
+                return out;
+            }
+        }
+        for g in &call.globals {
+            match g {
+                GitGlobal::Config { key, value } => {
+                    let lk = key.to_lowercase();
+                    if lk == "core.hookspath" && !self.hooks_path_ok(value.as_deref(), &dir, at) {
+                        return Out::Deny(hit(Rule::Git02, What::HooksPathOverride));
+                    }
+                    if lk.starts_with("include.") || lk.starts_with("includeif.") {
+                        return Out::Deny(hit(Rule::Git02, What::ConfigInclude));
+                    }
+                }
+                GitGlobal::ConfigEnv(_) => return Out::Deny(hit(Rule::Git02, What::ConfigEnv)),
+                GitGlobal::ExecPath(Some(_)) => return Out::Deny(hit(Rule::Git02, What::ExecPath)),
+                _ => {}
+            }
+        }
+        let Some(sub) = call.subcommand.as_deref() else {
+            return Out::Allow;
+        };
+        let pos = call.positionals();
+        // R-GIT-01: the only route to the remote is `caster push`.
+        if matches!(sub, "push" | "send-pack" | "http-push") || (sub == "subtree" && pos.first() == Some(&"push")) {
+            return Out::Deny(hit(Rule::Git01, What::RawPush(format!("git {sub}"))));
+        }
+        // R-GIT-02: never skip the hooks or swap the hooks dir.
+        if call.args.iter().any(git::is_no_verify) {
+            return Out::Deny(hit(Rule::Git02, What::NoVerify));
+        }
+        if let Some(GitArg::Ambiguous { written, .. }) = call.args.iter().find(|a| {
+            matches!(a, GitArg::Ambiguous { candidates, .. }
+                if candidates.iter().any(|c| c == "no-verify" || c == "verify"))
+        }) {
+            return Out::Deny(hit(Rule::Git02, What::Ambiguous(written.clone())));
+        }
+        if matches!(sub, "commit" | "merge")
+            && call
+                .args
+                .iter()
+                .any(|a| matches!(a, GitArg::Opt { letter: Some('n'), .. }))
+        {
+            return Out::Deny(hit(Rule::Git02, What::NoVerifyShort));
+        }
+        if sub == "config" && config_writes_hooks_path(&call) {
+            return Out::Deny(hit(Rule::Git02, What::HooksPathConfig));
+        }
+        // R-GIT-03: no history rewrite on protected branches.
+        let branch = self.branch_in(&key(&dir), at, initial);
+        if let Some(h) = self.rewrite(sub, &call, branch.as_deref()) {
+            return Out::Deny(h);
+        }
+        // R-GIT-04: subagents stay on their branch and leave git config alone.
+        if self.kind.strict()
+            && let Some(h) = self.git_subagent(sub, &call, &dir, at)
+        {
+            return Out::Deny(h);
+        }
+        #[cfg(feature = "primary")]
+        {
+            if self.kind.reviewer()
+                && let Some(h) = reviewer_git(sub, &call)
+            {
+                return Out::Deny(h);
+            }
+            let ctx = self.context_git(sub, &call, segs, i);
+            if ctx != Out::Allow {
+                return ctx;
+            }
+        }
+        #[cfg(not(feature = "primary"))]
+        let _ = (segs, i);
+        // A git command that works in another checkout is a write there.
+        if !initial
+            && !git_reads_only(sub, &call)
+            && let Some(h) = self.confinement(&key(&dir), Reach::File)
+        {
+            return Out::Deny(h);
+        }
+        // Files git itself removes or moves.
+        if matches!(sub, "rm" | "mv") {
+            let reach = Reach::Tree;
+            for p in &pos {
+                let target = self.abs(p, &dir, at);
+                if let Some(h) = self.write_verdict(&key(&target), reach, paths::has_glob_meta(p), true, st) {
+                    return Out::Deny(h);
+                }
+            }
+        }
+        // Commands git runs for us.
+        if sub == "rebase" {
+            for a in &call.args {
+                if let GitArg::Opt {
+                    name, value: Some(v), ..
+                } = a
+                    && name == "exec"
+                {
+                    let out = self.nested(v, at, st);
+                    if out != Out::Allow {
+                        return out;
+                    }
+                }
+            }
+        }
+        if sub == "submodule" && pos.first() == Some(&"foreach") {
+            let script = pos[1..].join(" ");
+            let out = self.nested(&script, at, st);
+            if out != Out::Allow {
+                return out;
+            }
+        }
+        if sub == "bisect" && pos.first() == Some(&"run") && pos.len() > 1 {
+            let script = pos[1..].iter().map(|a| quote_sh(a)).collect::<Vec<_>>().join(" ");
+            let out = self.nested(&script, at, st);
+            if out != Out::Allow {
+                return out;
+            }
+        }
+        Out::Allow
+    }
+
+    fn nested(&self, command: &str, at: &At, st: &mut St) -> Out {
+        if st.nest >= lex::MAX_DEPTH {
+            return self.fail();
+        }
+        st.nest += 1;
+        let out = self.command_in(command, Shell::Sh, at, st);
+        st.nest -= 1;
+        out
+    }
+
+    fn hooks_path_ok(&self, value: Option<&str>, dir: &Path, at: &At) -> bool {
+        let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+            return false;
+        };
+        let configured = self.hooks_path.trim();
+        if configured.is_empty() {
+            return false;
+        }
+        let rel = |s: &str| key_str(s.trim_start_matches("./"));
+        if !Path::new(v).is_absolute() && !v.starts_with('/') && !v.starts_with('~') && rel(v) == rel(configured) {
+            return true;
+        }
+        let given = key(&self.abs(v, dir, at));
+        [&self.repo, &self.integ, &self.worktree]
+            .into_iter()
+            .flatten()
+            .any(|root| given == key_str(&format!("{root}/{}", configured.trim_start_matches("./"))))
+    }
+
+    fn rewrite(&self, sub: &str, call: &GitCall, branch: Option<&str>) -> Option<Hit> {
+        let on_protected = branch.is_some_and(|b| self.protected_branch(b));
+        let cur = branch.unwrap_or_default().to_string();
+        let has = |n: &str| call.has(n) || (self.ambiguous_denied() && call.ambiguous_with(n));
+        let deny = |what: &str, b: &str| Some(hit(Rule::Git03, What::Rewrite(what.to_string(), b.to_string())));
+        let pos = call.positionals();
+        match sub {
+            "reset" => {
+                for mode in ["hard", "soft", "keep", "merge"] {
+                    if has(mode) && on_protected {
+                        return deny(&format!("git reset --{mode}"), &cur);
+                    }
+                }
+            }
+            "rebase" => {
+                if ["abort", "quit", "show-current-patch", "edit-todo"]
+                    .iter()
+                    .any(|n| call.has(n))
+                {
+                    return None;
+                }
+                let before = call.positionals_before_dashdash();
+                if let Some(b) = before.get(1)
+                    && self.protected_branch(b)
+                {
+                    return deny("git rebase", b);
+                }
+                if on_protected {
+                    return deny("git rebase", &cur);
+                }
+            }
+            "commit" => {
+                if has("amend") && on_protected {
+                    return deny("git commit --amend", &cur);
+                }
+            }
+            "filter-branch" => {
+                if on_protected
+                    || pos.iter().any(|p| self.protected_branch(p))
+                    || call.args.iter().any(|a| matches!(a, GitArg::Unknown { written, .. } if written == "--all" || written == "--branches"))
+                {
+                    return deny("git filter-branch", if on_protected { &cur } else { "the protected branches" });
+                }
+            }
+            "filter-repo" => {
+                let refs = call
+                    .args
+                    .iter()
+                    .any(|a| matches!(a, GitArg::Unknown { written, .. } if written == "--refs"));
+                if on_protected || !refs || pos.iter().any(|p| self.protected_branch(p)) {
+                    return deny("git filter-repo", if on_protected { &cur } else { "every branch" });
+                }
+            }
+            "branch" => {
+                let del = has("delete") || has("D");
+                let mv = has("move") || has("M") || has("copy") || has("C");
+                let force = has("force") || has("D") || has("M") || has("C");
+                if del || mv {
+                    if let Some(b) = pos.iter().find(|p| self.protected_branch(p)) {
+                        return deny(&format!("git branch {}", if del { "-D" } else { "-m" }), b);
+                    }
+                    if mv && pos.len() == 1 && on_protected {
+                        return deny("git branch -m", &cur);
+                    }
+                } else if force && let Some(b) = pos.first().filter(|b| self.protected_branch(b)) {
+                    return deny("git branch -f", b);
+                }
+            }
+            "checkout" => {
+                if let Some(b) = call.value("B").filter(|b| self.protected_branch(b)) {
+                    return deny("git checkout -B", b);
+                }
+            }
+            "switch" => {
+                if let Some(b) = call.value("force-create").filter(|b| self.protected_branch(b)) {
+                    return deny("git switch -C", b);
+                }
+            }
+            "update-ref" => {
+                if let Some(b) = pos
+                    .iter()
+                    .find(|p| self.protected_branch(p.trim_start_matches("refs/heads/")))
+                {
+                    return deny("git update-ref", b);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn git_subagent(&self, sub: &str, call: &GitCall, dir: &Path, at: &At) -> Option<Hit> {
+        match sub {
+            "checkout" => {
+                if ["b", "B", "orphan", "detach", "patch"].iter().any(|n| call.has(n)) {
+                    return None;
+                }
+                let before = call.positionals_before_dashdash();
+                if before.len() == 1 && !call.has_dashdash() && self.protected_branch(before[0]) {
+                    return Some(hit(Rule::Git04, What::CheckoutProtected(before[0].to_string())));
+                }
+                if before.len() == 1 && call.has_dashdash() {
+                    return None;
+                }
+                None
+            }
+            "switch" => {
+                if ["create", "force-create", "orphan", "detach"]
+                    .iter()
+                    .any(|n| call.has(n))
+                {
+                    return None;
+                }
+                call.positionals()
+                    .first()
+                    .filter(|b| self.protected_branch(b))
+                    .map(|b| hit(Rule::Git04, What::CheckoutProtected(b.to_string())))
+            }
+            "worktree" => {
+                let verb = call.positionals().first().map(|s| s.to_string()).unwrap_or_default();
+                matches!(verb.as_str(), "add" | "remove" | "move").then(|| hit(Rule::Git04, What::Worktree(verb)))
+            }
+            "clean" => {
+                let force = call.has("force") || call.ambiguous_with("force");
+                let wide = call.has("x") || call.has("X") || call.has("d");
+                if !(force && wide) {
+                    return None;
+                }
+                let pos = call.positionals();
+                let scratch: Vec<String> = self.roots.iter().map(|r| format!("{r}/build")).collect();
+                let all_scratch = !pos.is_empty()
+                    && pos.iter().all(|p| {
+                        let k = key(&self.abs(p, dir, at));
+                        scratch.iter().any(|s| inside(&k, s) && k != *s)
+                    });
+                (!all_scratch).then(|| hit(Rule::Git04, What::CleanOutsideScratch))
+            }
+            "config" => {
+                let reads = [
+                    "get",
+                    "get-all",
+                    "get-regexp",
+                    "get-urlmatch",
+                    "list",
+                    "get-color",
+                    "get-colorbool",
+                ];
+                let read_flag = reads.iter().any(|n| call.has(n));
+                let read_verb = matches!(call.positionals().first(), Some(&"get") | Some(&"list"));
+                let writes = call.args.iter().any(|a| {
+                    matches!(a, GitArg::Opt { name, .. }
+                        if matches!(name.as_str(), "add" | "unset" | "unset-all" | "replace-all" | "rename-section"
+                            | "remove-section" | "edit"))
+                        || matches!(a, GitArg::Ambiguous { .. } | GitArg::Unknown { .. })
+                });
+                ((!read_flag && !read_verb) || writes).then(|| hit(Rule::Git04, What::ConfigWrite))
+            }
+            _ => None,
+        }
+    }
+
+    // ---- paths ------------------------------------------------------------------------------------------------
+
+    pub(crate) fn abs(&self, text: &str, cwd: &Path, at: &At) -> PathBuf {
+        let expanded = expand_home_vars(text, self.home());
+        paths::normalize(&expanded, cwd, self.home(), at.canon)
+    }
+
+    /// The literal text of a path word, home variables expanded; `None` when part of it is computed.
+    fn literal(&self, w: &Word) -> Option<String> {
+        let t = expand_home_vars(&w.text, self.home());
+        if w.dynamic && (t == w.text || t.contains('$') || t.contains('`') || t.contains("(...)")) {
+            return None;
+        }
+        Some(t)
+    }
+
+    /// The confinement of a writing actor: `None` when `k` is inside it.
+    fn confinement(&self, k: &str, _reach: Reach) -> Option<Hit> {
+        let (root, rule, label): (Option<&String>, Rule, &'static str) = match self.kind {
+            Kind::Executor => (
+                self.worktree.as_ref().or(self.repo.as_ref()),
+                Rule::Exec01,
+                "this repository",
+            ),
+            #[cfg(feature = "primary")]
+            Kind::Lane | Kind::Fixer => (
+                self.worktree.as_ref().or(self.repo.as_ref()),
+                Rule::Path02,
+                "the lane worktree",
+            ),
+            #[cfg(feature = "primary")]
+            Kind::BriefWriter => (
+                self.briefs.as_ref().or(self.repo.as_ref()),
+                Rule::Path02,
+                "paths.briefs",
+            ),
+            #[cfg(feature = "primary")]
+            Kind::Merger => (
+                self.integ.as_ref().or(self.repo.as_ref()),
+                Rule::Path03,
+                "the integration worktree",
+            ),
+            _ => return None,
+        };
+        let root = root?;
+        (!inside(k, root)).then(|| hit(rule, What::Outside(k.to_string(), label)))
+    }
+
+    /// Whether a write to `k` (a key) is refused. `bash` is true for a Bash write target, false for a tool.
+    fn write_verdict(&self, k: &str, reach: Reach, glob: bool, bash: bool, st: &St) -> Option<Hit> {
+        if self.secret.hits(k, reach, glob) {
+            return Some(hit(Rule::Path01, What::Secret(k.to_string())));
+        }
+        let covers = |root: &String| inside(k, root) || (reach == Reach::Tree && inside(root, k));
+        if self.exec_homes.iter().any(covers) {
+            return Some(hit(Rule::Path01, What::ExecutorHome));
+        }
+        if [&self.ops, &self.git_caster].into_iter().flatten().any(covers) {
+            return Some(hit(Rule::Path01, What::OpsWrite(k.to_string())));
+        }
+        if !st.cwd_known && self.kind.strict() {
+            return Some(hit(Rule::Dynamic, What::NotLiteral(k.to_string())));
+        }
+        #[cfg(feature = "primary")]
+        if self.kind.reviewer() {
+            if !bash {
+                return Some(hit(Rule::Rev01, What::ReviewerWrite));
+            }
+            let in_scratch = self.roots.iter().any(|r| {
+                let s = format!("{r}/build");
+                inside(k, &s) && k != s
+            });
+            return (!in_scratch).then(|| hit(Rule::Rev01, What::ScratchOnly(k.to_string())));
+        }
+        #[cfg(not(feature = "primary"))]
+        let _ = bash;
+        if self.kind.guards_protected() && self.protected.hits(k, reach, glob) {
+            return Some(hit(Rule::Lane04, What::Protected(k.to_string())));
+        }
+        #[cfg(feature = "primary")]
+        if matches!(self.kind, Kind::Lane | Kind::Fixer | Kind::Subagent) && self.decisions.iter().any(covers) {
+            return Some(hit(Rule::Lane02, What::Decisions(k.to_string())));
+        }
+        self.confinement(k, reach)
+    }
+
+    fn read_verdict(&self, k: &str, glob: bool, path_like: bool) -> Option<Hit> {
+        if self.secret.hits(k, Reach::File, glob) {
+            return Some(hit(Rule::Path01, What::Secret(k.to_string())));
+        }
+        if self.exec_homes.iter().any(|h| inside(k, h)) {
+            return Some(hit(Rule::Path01, What::ExecutorHome));
+        }
+        if self.kind == Kind::Executor && path_like {
+            let clone = self.worktree.as_ref().or(self.repo.as_ref());
+            let ok = clone.is_some_and(|r| inside(k, r)) || self.read_also.iter().any(|r| inside(k, r));
+            if !ok {
+                return Some(hit(Rule::Exec01, What::Outside(k.to_string(), "this repository")));
+            }
+        }
+        #[cfg(feature = "primary")]
+        if self.kind.reviewer() {
+            let blind = self.reviews.iter().chain(self.decisions.iter()).chain(self.ops.iter());
+            for b in blind {
+                if inside(k, b) {
+                    return Some(hit(Rule::Rev02, What::ReviewRead(k.to_string())));
+                }
+            }
+        }
+        None
+    }
+
+    /// A tool's read or write of one path (`check_path`, and the guard's tool calls).
+    pub(crate) fn path(&self, raw: &str, cwd: &Path, access: Access, canon: &dyn Fn(&Path) -> Option<PathBuf>) -> Out {
+        let raw = raw.trim();
+        if raw.is_empty() || paths::is_device(raw) {
+            return Out::Allow;
+        }
+        let at = At {
+            cwd: cwd.to_path_buf(),
+            branch: None,
+            canon,
+        };
+        let k = key(&self.abs(raw, cwd, &at));
+        let glob = paths::has_glob_meta(raw);
+        let st = St {
+            cwd: cwd.to_path_buf(),
+            cwd_known: true,
+            nest: 0,
+        };
+        let found = match access {
+            Access::Write => self.write_verdict(&k, Reach::File, glob, false, &st),
+            _ => self.read_verdict(&k, glob, true),
+        };
+        found.map_or(Out::Allow, Out::Deny)
+    }
+
+    fn redirects(&self, seg: &Seg, cwd: &Path, st: &St, at: &At) -> Out {
+        for r in &seg.redirects {
+            if let Some(h) = self.target(&r.target, Reach::File, r.writes(), cwd, st, at) {
+                return Out::Deny(h);
+            }
+        }
+        Out::Allow
+    }
+
+    /// Checks one target word, written (`write`) or read.
+    fn target(&self, w: &Word, reach: Reach, write: bool, cwd: &Path, st: &St, at: &At) -> Option<Hit> {
+        if paths::is_device(&w.text) || w.text.is_empty() {
+            return None;
+        }
+        let Some(text) = self.literal(w) else {
+            if write && self.writes_confined() {
+                return Some(self.not_literal(&w.text));
+            }
+            return None;
+        };
+        if paths::is_device(&text) {
+            return None;
+        }
+        let k = key(&self.abs(&text, cwd, at));
+        if write {
+            self.write_verdict(&k, reach, w.glob, true, st)
+        } else {
+            self.read_verdict(&k, w.glob, true)
+        }
+    }
+
+    /// The actor's writes are confined to a root, so a target the check cannot read is refused.
+    fn writes_confined(&self) -> bool {
+        match self.kind {
+            Kind::Executor => true,
+            #[cfg(feature = "primary")]
+            Kind::Lane | Kind::Fixer | Kind::BriefWriter | Kind::Merger | Kind::Reviewer | Kind::Digest => true,
+            _ => false,
+        }
+    }
+
+    fn not_literal(&self, text: &str) -> Hit {
+        let rule = match self.kind {
+            #[cfg(feature = "primary")]
+            Kind::Lane | Kind::Fixer | Kind::BriefWriter => Rule::Path02,
+            #[cfg(feature = "primary")]
+            Kind::Merger => Rule::Path03,
+            #[cfg(feature = "primary")]
+            Kind::Reviewer | Kind::Digest => Rule::Rev01,
+            _ => Rule::Exec01,
+        };
+        hit(rule, What::NotLiteral(text.to_string()))
+    }
+
+    fn written_paths(&self, seg: &Seg, name: &str, cwd: &Path, st: &St, at: &At) -> Out {
+        for r in &seg.redirects {
+            if let Some(h) = self.target(&r.target, Reach::File, r.writes(), cwd, st, at) {
+                return Out::Deny(h);
+            }
+        }
+        for (w, reach) in write_targets(seg, name) {
+            if let Some(h) = self.target(&w, reach, true, cwd, st, at) {
+                return Out::Deny(h);
+            }
+        }
+        Out::Allow
+    }
+
+    fn read_paths(&self, seg: &Seg, name: &str, cwd: &Path, at: &At) -> Out {
+        let skip = message_value_indexes(seg, name);
+        for (idx, w) in seg.words.iter().enumerate().skip(1) {
+            if skip.contains(&idx) {
+                continue;
+            }
+            let Some(candidate) = read_candidate(w, seg.dialect) else {
+                continue;
+            };
+            let Some(text) = self.literal(&candidate) else {
+                if self.kind == Kind::Executor && path_like(&candidate.text) {
+                    return Out::Deny(self.not_literal(&candidate.text));
+                }
+                continue;
+            };
+            if paths::is_device(&text) {
+                continue;
+            }
+            let k = key(&self.abs(&text, cwd, at));
+            if let Some(h) = self.read_verdict(&k, candidate.glob, path_like(&text)) {
+                return Out::Deny(h);
+            }
+        }
+        Out::Allow
+    }
+
+    // ---- primary-only rules -----------------------------------------------------------------------------------
+
+    #[cfg(feature = "primary")]
+    fn background(&self, seg: &Seg, segs: &[Seg], i: usize, name: &str) -> Out {
+        if !self.kind.subagent() {
+            return Out::Allow;
+        }
+        if seg.detached {
+            return Out::Deny(hit(Rule::Lane01, What::Detached(name.to_string())));
+        }
+        if matches!(name, "disown" | "start-job" | "sajb" | "start-threadjob") {
+            return Out::Deny(hit(Rule::Lane01, What::Detached(name.to_string())));
+        }
+        if seg.sep == Sep::Background {
+            let waited = segs[i + 1..].iter().any(|s| {
+                s.depth <= seg.depth
+                    && s.words
+                        .first()
+                        .is_some_and(|w| matches!(command_name(&w.text).as_str(), "wait" | "wait-job" | "receive-job"))
+            });
+            if !waited {
+                return Out::Deny(hit(Rule::Lane01, What::BackgroundOp));
+            }
+        }
+        Out::Allow
+    }
+
+    #[cfg(feature = "primary")]
+    fn reviewer_command(&self, seg: &Seg, argv: &[String], name: &str, cwd: &Path, st: &St) -> Out {
+        let deny = |what: &str| Out::Deny(hit(Rule::Rev01, What::NotAllowed(what.to_string())));
+        // The configured test commands, run inside the lane worktree.
+        if self.tests.iter().any(|t| starts_with_command(argv, t)) {
+            if let Some(w) = &self.worktree
+                && (!st.cwd_known || !inside(&key(cwd), w))
+            {
+                return deny(&format!("{} outside the lane worktree", argv.join(" ")));
+            }
+            return Out::Allow;
+        }
+        if self.read_commands.iter().any(|p| matches_prefix(argv, p)) {
+            return Out::Allow;
+        }
+        let flags = || argv.iter().skip(1).filter(|a| a.starts_with('-'));
+        let ok = match seg.dialect {
+            Dialect::Pwsh => PWSH_READ.contains(&name),
+            _ => SH_READ.contains(&name),
+        };
+        if !ok {
+            return deny(name);
+        }
+        let bad = match name {
+            "find" => argv.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprint0" | "-fprintf" | "-fls"
+                )
+            }),
+            // GNU sort takes unique prefixes of its long options; Windows `sort.exe` writes with `/o`. In
+            // PowerShell the bare word `sort` is the `Sort-Object` alias, which cannot write.
+            "sort" if !(seg.dialect == Dialect::Pwsh && argv[0].eq_ignore_ascii_case("sort")) => {
+                argv.iter().skip(1).any(|a| {
+                    let lower = a.to_lowercase();
+                    long_prefix(a, "output", 1)
+                        || long_prefix(a, "compress-program", 2)
+                        || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))
+                        || lower == "/o"
+                        || lower == "/output"
+                        || lower.starts_with("/o:")
+                })
+            }
+            "rg" => flags().any(|a| {
+                a == "--pre" || a.starts_with("--pre=") || a == "--hostname-bin" || a.starts_with("--hostname-bin=")
+            }),
+            "file" => flags().any(|a| long_prefix(a, "compile", 2) || (!a.starts_with("--") && a.contains('C'))),
+            "uniq" => argv.iter().skip(1).filter(|a| !a.starts_with('-')).count() > 1,
+            // Without a script block, `ForEach-Object Delete` calls the method on every input object.
+            "foreach-object" | "foreach" | "%" if seg.dialect == Dialect::Pwsh => seg.words.iter().skip(1).any(|w| {
+                let flag = w.text.to_lowercase();
+                let known =
+                    !w.quoted && flag.len() >= 2 && ["-begin", "-process", "-end"].iter().any(|f| f.starts_with(&flag));
+                !w.block && !known
+            }),
+            _ => false,
+        };
+        if bad {
+            return deny(&argv.join(" "));
+        }
+        Out::Allow
+    }
+
+    /// An environment prefix can make a read-only command run another program (`GIT_EXTERNAL_DIFF`, `PAGER`,
+    /// `RIPGREP_CONFIG_PATH`, `PATH`), so a reviewer sets only locale and display variables. The configured
+    /// test commands run the project's code anyway and take any prefix.
+    #[cfg(feature = "primary")]
+    fn reviewer_env(&self, seg: &Seg, argv: &[String]) -> Out {
+        if self.tests.iter().any(|t| starts_with_command(argv, t)) {
+            return Out::Allow;
+        }
+        match seg.env.iter().find(|(k, _)| !reviewer_env_ok(k)) {
+            Some((k, _)) => Out::Deny(hit(Rule::Rev01, What::ReviewerEnv(k.clone()))),
+            None => Out::Allow,
+        }
+    }
+
+    #[cfg(feature = "primary")]
+    fn context_guard(&self, seg: &Seg, segs: &[Seg], i: usize, name: &str) -> Out {
+        if self.kind != Kind::Orchestrator || self.ctx_guard == GuardMode::Off {
+            return Out::Allow;
+        }
+        if !matches!(name, "cat" | "type" | "get-content" | "gc" | "less" | "more" | "bat") {
+            return Out::Allow;
+        }
+        let log = seg
+            .words
+            .iter()
+            .skip(1)
+            .find(|w| !w.text.starts_with('-') && w.text.to_lowercase().ends_with(".log"));
+        match log {
+            Some(w) if !output_contained(segs, i) => self.ctx(What::LogRead(w.text.clone())),
+            _ => Out::Allow,
+        }
+    }
+
+    #[cfg(feature = "primary")]
+    fn ctx(&self, what: What) -> Out {
+        match self.ctx_guard {
+            GuardMode::Warn => Out::Ask(hit(Rule::Ctx01, what)),
+            GuardMode::Off => Out::Allow,
+            _ => Out::Deny(hit(Rule::Ctx01, what)),
+        }
+    }
+
+    #[cfg(feature = "primary")]
+    fn context_git(&self, sub: &str, call: &GitCall, segs: &[Seg], i: usize) -> Out {
+        if self.kind != Kind::Orchestrator || self.ctx_guard == GuardMode::Off || output_contained(segs, i) {
+            return Out::Allow;
+        }
+        let written: Vec<String> = call
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                GitArg::Unknown { written, .. } => Some(written.clone()),
+                GitArg::Opt { name, letter, .. } => Some(match letter {
+                    Some(c) => format!("-{c}"),
+                    None => format!("--{name}"),
+                }),
+                _ => None,
+            })
+            .collect();
+        let has = |opts: &[&str]| {
+            written.iter().any(|w| {
+                opts.iter()
+                    .any(|o| w == o || (o.starts_with("--") && w.starts_with(&format!("{o}="))))
+            })
+        };
+        const SUMMARY: &[&str] = &[
+            "--stat",
+            "--numstat",
+            "--shortstat",
+            "--dirstat",
+            "--name-only",
+            "--name-status",
+            "--quiet",
+            "--exit-code",
+            "--compact-summary",
+            "--summary",
+            "--raw",
+            "--check",
+            "--no-patch",
+            "-s",
+        ];
+        const PATCH: &[&str] = &[
+            "-p",
+            "-u",
+            "--patch",
+            "--patch-with-stat",
+            "--patch-with-raw",
+            "--cc",
+            "--unified",
+        ];
+        let patch_flag = has(PATCH) || written.iter().any(|w| w.starts_with("-U") || w.starts_with("-L"));
+        match sub {
+            "diff" => {
+                if has(SUMMARY) && !patch_flag {
+                    return Out::Allow;
+                }
+                self.ctx(What::BulkDiff("git diff".into()))
+            }
+            "show" => {
+                let blob = call.positionals().iter().any(|p| p.contains(':'));
+                if (has(SUMMARY) && !patch_flag) || (blob && !patch_flag) {
+                    return Out::Allow;
+                }
+                self.ctx(What::BulkDiff("git show".into()))
+            }
+            "log" | "whatchanged" => {
+                if patch_flag || written.iter().any(|w| w == "-c") {
+                    return self.ctx(What::BulkDiff(format!("git {sub} -p")));
+                }
+                Out::Allow
+            }
+            "stash" => {
+                if call.positionals().first() == Some(&"show") && patch_flag {
+                    return self.ctx(What::BulkDiff("git stash show -p".into()));
+                }
+                Out::Allow
+            }
+            _ => Out::Allow,
+        }
+    }
+
+    #[cfg(feature = "primary")]
+    fn project_rules(&self, seg: &Seg, name: &str) -> Out {
+        if self.deny_bash.is_empty() {
+            return Out::Allow;
+        }
+        let skip = message_value_indexes(seg, name);
+        let text = seg
+            .words
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !skip.contains(i))
+            .map(|(_, w)| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        for rule in self.deny_bash {
+            let Ok(re) = regex::Regex::new(&rule.pattern) else {
+                continue;
+            };
+            if !re.is_match(&text) {
+                continue;
+            }
+            let spared = rule
+                .unless
+                .as_deref()
+                .and_then(|u| regex::Regex::new(u).ok())
+                .is_some_and(|u| u.is_match(&text));
+            if !spared {
+                return Out::Deny(hit(Rule::Proj, What::Project(rule.id.clone(), rule.reason.clone())));
+            }
+        }
+        Out::Allow
+    }
+}
+
+struct St {
+    cwd: PathBuf,
+    cwd_known: bool,
+    nest: u8,
+}
+
+fn seg_word_dynamic(seg: &Seg, text: &str) -> bool {
+    seg.words.iter().any(|w| w.text == text && w.dynamic)
+}
+
+/// Single-quotes a word for sh.
+pub(crate) fn quote_sh(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn secret_set(patterns: &[String], home: Option<&Path>, roots: &[String]) -> PatternSet {
+    let mut set = PatternSet::default();
+    for pat in patterns {
+        let pat = pat.trim();
+        if pat.is_empty() {
+            continue;
+        }
+        let expanded = paths::expand_home(pat, home);
+        let expanded = paths::msys_to_native(&expanded).replace('\\', "/");
+        let absolute = Path::new(&expanded).is_absolute()
+            || expanded.starts_with('/')
+            || (expanded.len() > 1 && expanded.as_bytes()[1] == b':');
+        if absolute || expanded.starts_with("**/") {
+            set.add(&expanded);
+        } else if !expanded.contains('/') {
+            set.add(&format!("**/{expanded}"));
+        } else {
+            for root in roots {
+                set.add_under(root, &expanded);
+            }
+        }
+    }
+    set
+}
+
+/// `$HOME`, `${HOME}`, `$USERPROFILE`, `$env:USERPROFILE`, `%USERPROFILE%` and `~` at the start of a path.
+fn expand_home_vars(text: &str, home: Option<&Path>) -> String {
+    let Some(home) = home else {
+        return text.to_string();
+    };
+    const PREFIXES: &[&str] = &[
+        "${HOME}",
+        "$HOME",
+        "${USERPROFILE}",
+        "$USERPROFILE",
+        "$env:HOME",
+        "$env:USERPROFILE",
+        "%USERPROFILE%",
+        "~",
+    ];
+    for p in PREFIXES {
+        if text.len() >= p.len() && text.is_char_boundary(p.len()) && text[..p.len()].eq_ignore_ascii_case(p) {
+            let rest = &text[p.len()..];
+            if rest.is_empty() || rest.starts_with(['/', '\\']) {
+                return format!("{}{}", home.to_string_lossy(), rest);
+            }
+        }
+    }
+    text.to_string()
+}
+
+/// `dest/<name of src>`: where a copy of `src` lands when `dest` is a directory. `None` when the source has no
+/// name of its own (`.`, `..`, `dir/.`).
+fn below(dest: &Word, src: &Word) -> Option<Word> {
+    let base = src
+        .text
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    if base.is_empty() || base == "." || base == ".." || src.text.ends_with("/.") {
+        return None;
+    }
+    Some(Word {
+        text: format!("{}/{base}", dest.text.trim_end_matches(['/', '\\'])),
+        dynamic: dest.dynamic || src.dynamic,
+        glob: dest.glob || src.glob,
+        ..dest.clone()
+    })
+}
+
+fn path_like(t: &str) -> bool {
+    let b = t.as_bytes();
+    t.starts_with(['/', '\\', '~'])
+        || t.contains('/')
+        || t.contains('\\')
+        || t == ".."
+        || (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic())
+}
+
+/// The word, or its `--opt=value` value, when it may name a path to read.
+fn read_candidate(w: &Word, dialect: Dialect) -> Option<Word> {
+    let t = w.text.as_str();
+    if t.is_empty() || t.contains("://") || is_scp_like(t) {
+        return None;
+    }
+    if t.starts_with('-') && !w.first_quoted {
+        let value = if t.starts_with("--") {
+            t.split_once('=').map(|(_, v)| v)
+        } else if dialect == Dialect::Pwsh {
+            t.split_once(':').map(|(_, v)| v)
+        } else {
+            None
+        }?;
+        if value.is_empty() {
+            return None;
+        }
+        return Some(Word {
+            text: value.to_string(),
+            ..w.clone()
+        });
+    }
+    if dialect == Dialect::Cmd && t.starts_with('/') && (t.len() <= 4 || t.contains(':')) {
+        return None;
+    }
+    // A quoted `~` is not expanded by sh, so `"~/x is a path"` is text, not a home path.
+    let home = t.starts_with('~') && !(w.first_quoted && dialect == Dialect::Sh);
+    let absolute = path_like(t) && (home || t.starts_with(['/', '\\']) || t.as_bytes().get(1) == Some(&b':'));
+    if t.chars().any(char::is_whitespace) && !absolute {
+        return None;
+    }
+    Some(w.clone())
+}
+
+fn is_scp_like(t: &str) -> bool {
+    match (t.find('@'), t.find(':')) {
+        (Some(a), Some(c)) => a > 0 && c > a + 1 && !t[..c].contains('/'),
+        _ => false,
+    }
+}
+
+/// Word indexes that are git message values (`-m`, `--message`, `-F`, `--file`): data, never paths or flags.
+fn message_value_indexes(seg: &Seg, name: &str) -> Vec<usize> {
+    if name != "git" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut i = 1;
+    while i < seg.words.len() {
+        let t = seg.words[i].text.as_str();
+        if t == "--" {
+            break;
+        }
+        if matches!(t, "-m" | "--message" | "-F" | "--file") {
+            out.push(i + 1);
+            i += 2;
+            continue;
+        }
+        if t.starts_with("--message=") || t.starts_with("--file=") {
+            out.push(i);
+        } else if t.starts_with('-') && !t.starts_with("--") && t.len() > 2 {
+            // A bundle that ends with a value-taking letter takes the next word; with text after it, the rest.
+            let body = &t[1..];
+            if let Some(pos) = body.find(['m', 'F']) {
+                if pos + 1 == body.len() {
+                    out.push(i + 1);
+                    i += 2;
+                    continue;
+                }
+                out.push(i);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The files a command writes, as the lexer identifies them (redirections are handled separately).
+fn write_targets(seg: &Seg, name: &str) -> Vec<(Word, Reach)> {
+    let words = &seg.words;
+    match seg.dialect {
+        Dialect::Pwsh => pwsh_write_targets(words, name),
+        Dialect::Cmd => cmd_write_targets(words, name),
+        Dialect::Sh => sh_write_targets(words, name),
+    }
+}
+
+/// Positional arguments, skipping options and the values of the options in `with_value`.
+fn positionals<'w>(words: &'w [Word], with_value: &[&str]) -> Vec<&'w Word> {
+    let mut out = Vec::new();
+    let mut i = 1;
+    let mut end = false;
+    while i < words.len() {
+        let w = &words[i];
+        let t = w.text.as_str();
+        if !end && t == "--" {
+            end = true;
+            i += 1;
+            continue;
+        }
+        if !end && t.len() > 1 && t.starts_with('-') && !w.first_quoted {
+            let takes = with_value
+                .iter()
+                .any(|o| t == *o || (!o.starts_with("--") && t.starts_with(o) && t.len() > o.len() && false));
+            i += if takes { 2 } else { 1 };
+            continue;
+        }
+        out.push(w);
+        i += 1;
+    }
+    out
+}
+
+fn opt_value(words: &[Word], short: &str, long: &str) -> Option<Word> {
+    let mut i = 1;
+    while i < words.len() {
+        let t = words[i].text.as_str();
+        if t == "--" {
+            return None;
+        }
+        if t == short || t == long {
+            return words.get(i + 1).cloned();
+        }
+        if let Some(v) = t.strip_prefix(&format!("{long}=")) {
+            return Some(Word {
+                text: v.to_string(),
+                ..words[i].clone()
+            });
+        }
+        i += 1;
+    }
+    None
+}
+
+fn has_short(words: &[Word], letters: &str, longs: &[&str]) -> bool {
+    words.iter().skip(1).any(|w| {
+        let t = w.text.as_str();
+        longs.contains(&t)
+            || (t.starts_with('-') && !t.starts_with("--") && t[1..].chars().any(|c| letters.contains(c)))
+    })
+}
+
+fn sh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
+    let all = |pos: Vec<&Word>, reach: Reach| pos.into_iter().map(|w| (w.clone(), reach)).collect::<Vec<_>>();
+    match name {
+        "rm" => {
+            let reach = if has_short(words, "rR", &["--recursive"]) {
+                Reach::Tree
+            } else {
+                Reach::File
+            };
+            all(positionals(words, &[]), reach)
+        }
+        "rmdir" | "shred" | "unlink" => all(positionals(words, &[]), Reach::File),
+        "mkdir" => all(positionals(words, &["-m", "--mode"]), Reach::File),
+        "touch" => all(
+            positionals(words, &["-d", "-t", "-r", "--date", "--reference"]),
+            Reach::File,
+        ),
+        "tee" => all(positionals(words, &[]), Reach::File),
+        "truncate" => all(positionals(words, &["-s", "-r", "--size", "--reference"]), Reach::File),
+        "cp" | "mv" | "install" | "rsync" | "scp" => {
+            let value_opts: &[&str] = &["-t", "--target-directory", "-S", "--suffix", "-m", "-o", "-g", "-e"];
+            let pos = positionals(words, value_opts);
+            let mut out = Vec::new();
+            // What a copy can write: the destination itself, and below a destination directory each source's
+            // name (a whole tree for `mv` and a recursive copy). rsync and scp copy a dir's contents: any of it.
+            let exact = matches!(name, "cp" | "mv" | "install");
+            let tree = name == "mv" || has_short(words, "rRa", &["--recursive", "--archive"]);
+            let src_reach = if tree { Reach::Tree } else { Reach::File };
+            let into = |out: &mut Vec<(Word, Reach)>, dest: &Word, sources: &[&Word], dir_only: bool| {
+                if !exact {
+                    out.push((dest.clone(), Reach::Tree));
+                    return;
+                }
+                if !dir_only {
+                    out.push((dest.clone(), src_reach));
+                }
+                for src in sources {
+                    match below(dest, src) {
+                        Some(w) => out.push((w, src_reach)),
+                        None => out.push((dest.clone(), Reach::Tree)),
+                    }
+                }
+            };
+            if let Some(dest) = opt_value(words, "-t", "--target-directory") {
+                if name == "mv" {
+                    out.extend(pos.iter().map(|w| ((*w).clone(), Reach::Tree)));
+                }
+                into(&mut out, &dest, &pos, true);
+            } else if name == "install" && has_short(words, "d", &["--directory"]) {
+                out.extend(pos.iter().map(|w| ((*w).clone(), Reach::File)));
+            } else if pos.len() >= 2 {
+                let (sources, dest) = pos.split_at(pos.len() - 1);
+                if name == "mv" {
+                    out.extend(sources.iter().map(|w| ((*w).clone(), Reach::Tree)));
+                }
+                into(&mut out, dest[0], sources, false);
+            }
+            out
+        }
+        "ln" => {
+            let pos = positionals(words, &["-t", "--target-directory", "-S", "--suffix"]);
+            if let Some(dest) = opt_value(words, "-t", "--target-directory") {
+                return vec![(dest, Reach::File)];
+            }
+            match pos.len() {
+                0 => Vec::new(),
+                1 => {
+                    let base = pos[0]
+                        .text
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or(&pos[0].text)
+                        .to_string();
+                    vec![(
+                        Word {
+                            text: base,
+                            ..pos[0].clone()
+                        },
+                        Reach::File,
+                    )]
+                }
+                n => vec![(pos[n - 1].clone(), Reach::File)],
+            }
+        }
+        "sed" => {
+            let in_place = words.iter().skip(1).any(|w| {
+                let t = w.text.as_str();
+                t.starts_with("--in-place") || (t.starts_with('-') && !t.starts_with("--") && t.contains('i'))
+            });
+            if !in_place {
+                return Vec::new();
+            }
+            let scripted = words.iter().any(|w| {
+                matches!(w.text.as_str(), "-e" | "-f" | "--expression" | "--file")
+                    || w.text.starts_with("--expression=")
+                    || w.text.starts_with("--file=")
+            });
+            let pos = positionals(words, &["-e", "-f", "--expression", "--file", "-l", "--line-length"]);
+            let skip = usize::from(!scripted);
+            all(pos.into_iter().skip(skip).collect(), Reach::File)
+        }
+        "dd" => words
+            .iter()
+            .skip(1)
+            .filter_map(|w| {
+                w.text.strip_prefix("of=").map(|t| {
+                    (
+                        Word {
+                            text: t.to_string(),
+                            ..w.clone()
+                        },
+                        Reach::File,
+                    )
+                })
+            })
+            .collect(),
+        "chmod" | "chown" | "chgrp" => {
+            let reach = if has_short(words, "R", &["--recursive"]) {
+                Reach::Tree
+            } else {
+                Reach::File
+            };
+            let reference = words.iter().any(|w| w.text.starts_with("--reference"));
+            let pos = positionals(words, &[]);
+            all(pos.into_iter().skip(usize::from(!reference)).collect(), reach)
+        }
+        "curl" => {
+            let mut out = Vec::new();
+            for (s, l) in [("-o", "--output"), ("-D", "--dump-header"), ("-c", "--cookie-jar")] {
+                if let Some(w) = opt_value(words, s, l) {
+                    out.push((w, Reach::File));
+                }
+            }
+            out
+        }
+        "wget" => {
+            let mut out = Vec::new();
+            for (s, l, reach) in [
+                ("-O", "--output-document", Reach::File),
+                ("-o", "--output-file", Reach::File),
+                ("-P", "--directory-prefix", Reach::Tree),
+            ] {
+                if let Some(w) = opt_value(words, s, l) {
+                    out.push((w, reach));
+                }
+            }
+            out
+        }
+        "tar" => {
+            let extract = words.iter().skip(1).any(|w| {
+                w.text == "--extract"
+                    || w.text == "--get"
+                    || (!w.text.starts_with("--")
+                        && w.text
+                            .trim_start_matches('-')
+                            .starts_with(|c: char| c.is_ascii_alphabetic())
+                        && w.text.contains('x'))
+            });
+            if !extract {
+                return Vec::new();
+            }
+            opt_value(words, "-C", "--directory")
+                .map(|w| vec![(w, Reach::Tree)])
+                .unwrap_or_default()
+        }
+        "unzip" => opt_value(words, "-d", "--directory")
+            .map(|w| vec![(w, Reach::Tree)])
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn pwsh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
+    const SWITCHES: &[&str] = &["recurse", "force", "whatif", "confirm", "passthru", "container"];
+    let path = || lex::ps_param(words, &["path", "literalpath", "pspath", "lp"], Some(0), SWITCHES);
+    match name {
+        "remove-item" | "ri" | "rm" | "del" | "erase" | "rd" | "rmdir" => {
+            path().map(|w| vec![(w, Reach::Tree)]).unwrap_or_default()
+        }
+        "clear-content" | "clc" => path().map(|w| vec![(w, Reach::File)]).unwrap_or_default(),
+        "new-item" | "ni" | "mkdir" | "md" => {
+            let mut out = Vec::new();
+            if let Some(mut p) = path() {
+                if let Some(n) = lex::ps_param(words, &["name"], None, SWITCHES) {
+                    p.text = format!("{}/{}", p.text, n.text);
+                }
+                out.push((p, Reach::File));
+            } else if let Some(n) = lex::ps_param(words, &["name"], None, SWITCHES) {
+                out.push((n, Reach::File));
+            }
+            out
+        }
+        "copy-item" | "cpi" | "cp" | "copy" => lex::ps_param(words, &["destination"], Some(1), SWITCHES)
+            .map(|w| vec![(w, Reach::Tree)])
+            .unwrap_or_default(),
+        "move-item" | "mi" | "mv" | "move" => {
+            let mut out = Vec::new();
+            if let Some(p) = path() {
+                out.push((p, Reach::Tree));
+            }
+            if let Some(d) = lex::ps_param(words, &["destination"], Some(1), SWITCHES) {
+                out.push((d, Reach::Tree));
+            }
+            out
+        }
+        "rename-item" | "rni" | "ren" => {
+            let mut out = Vec::new();
+            if let Some(p) = path() {
+                if let Some(n) = lex::ps_param(words, &["newname"], Some(1), SWITCHES) {
+                    let parent = match p.text.rfind(['/', '\\']) {
+                        Some(i) => p.text[..i].to_string(),
+                        None => ".".to_string(),
+                    };
+                    out.push((
+                        Word {
+                            text: format!("{parent}/{}", n.text),
+                            ..n
+                        },
+                        Reach::File,
+                    ));
+                }
+                out.push((p, Reach::Tree));
+            }
+            out
+        }
+        "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => lex::ps_param(words, &["outfile"], None, SWITCHES)
+            .map(|w| vec![(w, Reach::File)])
+            .unwrap_or_default(),
+        "expand-archive" => lex::ps_param(words, &["destinationpath"], Some(1), SWITCHES)
+            .map(|w| vec![(w, Reach::Tree)])
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn cmd_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
+    let pos: Vec<&Word> = words.iter().skip(1).filter(|w| !w.text.starts_with('/')).collect();
+    let recursive = words.iter().any(|w| w.text.eq_ignore_ascii_case("/s"));
+    match name {
+        "del" | "erase" => pos
+            .into_iter()
+            .map(|w| (w.clone(), if recursive { Reach::Tree } else { Reach::File }))
+            .collect(),
+        "rd" | "rmdir" => pos.into_iter().map(|w| (w.clone(), Reach::Tree)).collect(),
+        "md" | "mkdir" => pos.into_iter().map(|w| (w.clone(), Reach::File)).collect(),
+        "copy" | "xcopy" | "robocopy" => pos
+            .last()
+            .map(|w| vec![((*w).clone(), Reach::Tree)])
+            .unwrap_or_default(),
+        "move" | "ren" | "rename" => pos.into_iter().map(|w| (w.clone(), Reach::Tree)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The git subcommands that only read (a `-C` into another checkout is then harmless).
+fn git_reads_only(sub: &str, call: &GitCall) -> bool {
+    match sub {
+        "log" | "show" | "diff" | "status" | "rev-parse" | "ls-files" | "ls-tree" | "cat-file" | "grep" | "blame"
+        | "merge-base" | "describe" | "for-each-ref" | "shortlog" | "name-rev" | "rev-list" | "show-ref"
+        | "version" | "help" | "count-objects" | "var" | "check-ignore" | "check-attr" | "diff-tree" | "diff-index"
+        | "diff-files" | "reflog" | "whatchanged" => true,
+        "branch" | "tag" => {
+            call.args
+                .iter()
+                .all(|a| matches!(a, GitArg::Opt { name, .. } if LIST_FLAGS.contains(&name.as_str())))
+                || call.has("list")
+        }
+        "worktree" | "remote" | "stash" => matches!(call.positionals().first(), None | Some(&"list") | Some(&"show")),
+        "config" => {
+            ["get", "get-all", "get-regexp", "list"].iter().any(|n| call.has(n))
+                || matches!(call.positionals().first(), Some(&"get") | Some(&"list"))
+        }
+        _ => false,
+    }
+}
+
+const LIST_FLAGS: &[&str] = &[
+    "list",
+    "all",
+    "remotes",
+    "verbose",
+    "quiet",
+    "contains",
+    "no-contains",
+    "merged",
+    "no-merged",
+    "points-at",
+    "sort",
+    "format",
+    "show-current",
+    "column",
+    "color",
+    "ignore-case",
+    "abbrev",
+    "omit-empty",
+    "n",
+];
+
+fn config_writes_hooks_path(call: &GitCall) -> bool {
+    let reads = [
+        "get",
+        "get-all",
+        "get-regexp",
+        "get-urlmatch",
+        "list",
+        "get-color",
+        "get-colorbool",
+    ];
+    let pos = call.positionals();
+    let (verb, keys): (Option<&str>, &[&str]) = match pos.first() {
+        Some(&v)
+            if matches!(
+                v,
+                "get" | "set" | "unset" | "list" | "rename-section" | "remove-section" | "edit"
+            ) =>
+        {
+            (Some(v), &pos[1..])
+        }
+        _ => (None, &pos[..]),
+    };
+    let names_key = keys.first().is_some_and(|k| k.eq_ignore_ascii_case("core.hookspath"))
+        || call.args.iter().any(|a| match a {
+            GitArg::Opt {
+                name, value: Some(v), ..
+            } => name == "value" && v.to_lowercase().contains("hookspath"),
+            _ => false,
+        });
+    if !names_key {
+        return false;
+    }
+    match verb {
+        Some("get") | Some("list") => false,
+        Some(_) => true,
+        None => {
+            let read = reads.iter().any(|n| call.has(n));
+            let writes = ["add", "unset", "unset-all", "replace-all"].iter().any(|n| call.has(n));
+            writes || (!read && keys.len() >= 2)
+        }
+    }
+}
+
+/// `[Environment]::SetEnvironmentVariable('NAME', ...)` in a PowerShell command: the name it sets.
+fn dotnet_env_assignment(command: &str) -> Option<String> {
+    let lower = command.to_lowercase();
+    let at = lower.find("setenvironmentvariable")?;
+    let rest = &command[at + "setenvironmentvariable".len()..];
+    let rest = rest.trim_start().strip_prefix('(')?.trim_start();
+    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let body = &rest[1..];
+    let end = body.find(quote)?;
+    Some(body[..end].to_string())
+}
+
+/// The environment variables that skip or redirect the git hooks (R-GIT-02).
+fn git_env_denied(name: &str, value: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    match n.as_str() {
+        "GIT_CONFIG_COUNT"
+        | "GIT_CONFIG_PARAMETERS"
+        | "GIT_CONFIG_GLOBAL"
+        | "GIT_CONFIG_SYSTEM"
+        | "GIT_DIR"
+        | "GIT_WORK_TREE"
+        | "SKIP" => true,
+        "HUSKY" | "LEFTHOOK" => value.trim() == "0",
+        _ => n.starts_with("GIT_CONFIG_KEY_") || n.starts_with("GIT_CONFIG_VALUE_"),
+    }
+}
+
+/// Whether `argv` matches `pattern`: the command name, then the pattern's words as the first positional
+/// arguments (options may sit between them, with or without a value), and its options anywhere before `--`.
+pub(crate) fn matches_prefix(argv: &[String], pattern: &[String]) -> bool {
+    let (Some(first), Some(name)) = (argv.first(), pattern.first()) else {
+        return false;
+    };
+    if command_name(first) != command_name(name) {
+        return false;
+    }
+    let tokens: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
+    let end = tokens.iter().position(|t| *t == "--").unwrap_or(tokens.len());
+    let (opts, words): (Vec<&str>, Vec<&str>) = pattern[1..]
+        .iter()
+        .map(String::as_str)
+        .partition(|p| p.starts_with('-') && p.len() > 1);
+    if !opts.iter().all(|o| has_option(&tokens[..end], o)) {
+        return false;
+    }
+    if words.is_empty() {
+        return true;
+    }
+    // Positional words in order; an option before a word may or may not take the next token as its value.
+    let n = tokens.len();
+    let m = words.len();
+    let mut reach = vec![vec![false; m + 1]; n + 2];
+    reach[0][0] = true;
+    for i in 0..=n {
+        for j in 0..m {
+            if !reach[i][j] || i >= n {
+                continue;
+            }
+            let t = tokens[i];
+            if t == words[j] {
+                reach[i + 1][j + 1] = true;
+            }
+            if t.starts_with('-') && t.len() > 1 && t != "--" {
+                reach[i + 1][j] = true;
+                if i + 2 <= n {
+                    reach[i + 2][j] = true;
+                }
+            }
+        }
+    }
+    (0..=n).any(|i| reach[i][m])
+}
+
+fn has_option(tokens: &[&str], opt: &str) -> bool {
+    if let Some(long) = opt.strip_prefix("--") {
+        return tokens
+            .iter()
+            .any(|t| *t == opt || t.strip_prefix("--").is_some_and(|b| b.starts_with(&format!("{long}="))));
+    }
+    let letters: Vec<char> = opt[1..].chars().collect();
+    tokens.iter().any(|t| {
+        *t == opt
+            || (letters.len() == 1
+                && t.starts_with('-')
+                && !t.starts_with("--")
+                && t.len() > 2
+                && t[1..].chars().all(|c| c.is_ascii_alphabetic())
+                && t[1..].contains(letters[0]))
+    })
+}
+
+/// Whether a command matches a [`CommandMatch`].
+pub(crate) fn matches_command(cm: &CommandMatch, argv: &[String]) -> bool {
+    let Some(first) = argv.first() else { return false };
+    match cm {
+        CommandMatch::Name { name, args } => {
+            if args.is_empty() {
+                return command_name(first) == command_name(name);
+            }
+            let mut pattern = vec![name.clone()];
+            pattern.extend(args.iter().cloned());
+            matches_prefix(argv, &pattern)
+        }
+        CommandMatch::Sha256 { basename_sha256 } => {
+            crate::sha256::hex(command_name(first).as_bytes()).eq_ignore_ascii_case(basename_sha256.trim())
+        }
+    }
+}
+
+/// The test commands as argv prefixes, each segment of each command on its own.
+#[cfg(feature = "primary")]
+fn test_prefixes(commands: &[String]) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    for c in commands {
+        if let Ok(segs) = lex::lex(c, Shell::Sh) {
+            for s in segs {
+                if !s.words.is_empty() && !s.dynamic {
+                    out.push(s.argv());
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(feature = "primary")]
+fn starts_with_command(argv: &[String], prefix: &[String]) -> bool {
+    argv.len() >= prefix.len()
+        && !prefix.is_empty()
+        && command_name(&argv[0]) == command_name(&prefix[0])
+        && argv[1..prefix.len()] == prefix[1..]
+}
+
+/// The segment's standard output goes to a file or into a filter that bounds it (`head`, `tail`, `grep` ...).
+#[cfg(feature = "primary")]
+fn output_contained(segs: &[Seg], i: usize) -> bool {
+    let seg = &segs[i];
+    if seg.redirects.iter().any(|r| r.writes() && r.stdout) {
+        return true;
+    }
+    if seg.sep != Sep::Pipe {
+        return false;
+    }
+    let Some(next) = segs[i + 1..].iter().find(|s| s.depth <= seg.depth) else {
+        return false;
+    };
+    next.words.first().is_some_and(|w| {
+        matches!(
+            command_name(&w.text).as_str(),
+            "head"
+                | "tail"
+                | "grep"
+                | "egrep"
+                | "fgrep"
+                | "rg"
+                | "wc"
+                | "select-object"
+                | "select"
+                | "select-string"
+                | "sls"
+                | "measure-object"
+                | "measure"
+                | "findstr"
+        )
+    })
+}
+
+#[cfg(feature = "primary")]
+fn reviewer_git(sub: &str, call: &GitCall) -> Option<Hit> {
+    let deny = |what: String| Some(hit(Rule::Rev01, What::NotAllowed(what)));
+    for g in &call.globals {
+        match g {
+            GitGlobal::Config { key, .. } => {
+                let k = key.to_lowercase();
+                if !(k.starts_with("color.") || k == "core.quotepath") {
+                    return deny(format!("git -c {key}"));
+                }
+            }
+            GitGlobal::Unknown(u) => return deny(format!("git {u}")),
+            _ => {}
+        }
+    }
+    const READ: &[&str] = &[
+        "log",
+        "show",
+        "diff",
+        "status",
+        "rev-parse",
+        "ls-files",
+        "ls-tree",
+        "cat-file",
+        "grep",
+        "blame",
+        "merge-base",
+        "describe",
+        "for-each-ref",
+        "shortlog",
+        "name-rev",
+        "version",
+        "help",
+    ];
+    let written_bad = call.args.iter().any(|a| match a {
+        GitArg::Unknown { written, .. } => {
+            written.starts_with("--output")
+                || written.starts_with("--open-files-in-pager")
+                || (sub == "grep" && written.starts_with("-O"))
+        }
+        _ => false,
+    });
+    // `--ext-diff`, `--textconv` and `cat-file --filters` run programs named in the repository config.
+    let runs_program = call.args.iter().any(|a| match a {
+        GitArg::Unknown { written, .. } => {
+            long_prefix(written, "ext-diff", 3) || long_prefix(written, "textconv", 5) || written == "--filters"
+        }
+        GitArg::Opt { name, .. } => matches!(name.as_str(), "ext-diff" | "textconv" | "filters"),
+        _ => false,
+    });
+    if READ.contains(&sub) {
+        if runs_program {
+            return deny(format!("git {sub} with an external diff or text conversion"));
+        }
+        return written_bad.then(|| {
+            hit(
+                Rule::Rev01,
+                What::NotAllowed(format!("git {sub} with an output file or pager")),
+            )
+        });
+    }
+    match sub {
+        "branch" | "tag" => {
+            let listing = call.has("list") || (sub == "tag" && call.has("verify"));
+            let options_ok = call.args.iter().all(|a| match a {
+                GitArg::Opt { name, .. } => LIST_FLAGS.contains(&name.as_str()) || (sub == "tag" && name == "verify"),
+                GitArg::Positional(_) | GitArg::EndOfOptions => true,
+                _ => false,
+            });
+            let positionals_ok = call.positionals().is_empty() || listing;
+            (!(options_ok && positionals_ok))
+                .then(|| hit(Rule::Rev01, What::NotAllowed(format!("git {sub} (only listing)"))))
+        }
+        "worktree" => (call.positionals().first() != Some(&"list"))
+            .then(|| hit(Rule::Rev01, What::NotAllowed("git worktree (only list)".into()))),
+        _ => deny(format!("git {sub}")),
+    }
+}
+
+/// `--<full>` or a unique prefix of it at least `min` letters long, with or without `=value`.
+#[cfg(feature = "primary")]
+fn long_prefix(arg: &str, full: &str, min: usize) -> bool {
+    arg.strip_prefix("--")
+        .map(|n| n.split_once('=').map_or(n, |(name, _)| name))
+        .is_some_and(|n| n.len() >= min && full.starts_with(n))
+}
+
+/// The environment variables a reviewer may set before a read-only command: locale and display only.
+#[cfg(feature = "primary")]
+fn reviewer_env_ok(name: &str) -> bool {
+    let upper = name.to_uppercase();
+    upper.starts_with("LC_")
+        || matches!(
+            upper.as_str(),
+            "LANG" | "LANGUAGE" | "TZ" | "NO_COLOR" | "CLICOLOR" | "CLICOLOR_FORCE" | "TERM" | "COLUMNS" | "LINES"
+        )
+}
+
+#[cfg(feature = "primary")]
+const SH_READ: &[&str] = &[
+    "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq", "cut", "diff", "cmp", "stat",
+    "file", "pwd", "echo", "printf", "find", "cd", "pushd", "popd", "true", "false",
+];
+
+#[cfg(feature = "primary")]
+const PWSH_READ: &[&str] = &[
+    "get-content",
+    "gc",
+    "cat",
+    "type",
+    "get-childitem",
+    "gci",
+    "dir",
+    "ls",
+    "select-string",
+    "sls",
+    "measure-object",
+    "measure",
+    "sort-object",
+    "sort",
+    "select-object",
+    "select",
+    "get-location",
+    "gl",
+    "pwd",
+    "write-output",
+    "echo",
+    "write",
+    "get-item",
+    "gi",
+    "compare-object",
+    "compare",
+    "diff",
+    "test-path",
+    "resolve-path",
+    "rvpa",
+    "where-object",
+    "where",
+    "?",
+    "foreach-object",
+    "foreach",
+    "%",
+    "format-table",
+    "ft",
+    "format-list",
+    "fl",
+    "out-string",
+    "get-unique",
+    "gu",
+    "group-object",
+    "group",
+    "set-location",
+    "sl",
+    "cd",
+    "chdir",
+    "push-location",
+    "pushd",
+    "pop-location",
+    "popd",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn prefix_matching_skips_options() {
+        let pat = v(&["tool", "go"]);
+        assert!(matches_prefix(&v(&["tool", "go"]), &pat));
+        assert!(matches_prefix(&v(&["/opt/bin/TOOL.exe", "--json", "go"]), &pat));
+        assert!(matches_prefix(&v(&["tool", "-C", "dir", "go", "x"]), &pat));
+        assert!(!matches_prefix(&v(&["tool", "lane", "commit", "-m", "go"]), &pat));
+        assert!(!matches_prefix(&v(&["tool", "gone"]), &pat));
+        let pat = v(&["tool", "ask", "answer"]);
+        assert!(matches_prefix(&v(&["tool", "ask", "--json", "answer", "1", "x"]), &pat));
+        assert!(!matches_prefix(&v(&["tool", "ask", "add"]), &pat));
+        let pat = v(&["agent", "-p"]);
+        assert!(matches_prefix(&v(&["agent", "--model", "m", "-p", "hi"]), &pat));
+        assert!(matches_prefix(&v(&["agent", "-cp"]), &pat));
+        assert!(!matches_prefix(&v(&["agent", "--", "-p"]), &pat));
+        let pat = v(&["agent", "--print"]);
+        assert!(matches_prefix(&v(&["agent", "--print=json"]), &pat));
+    }
+
+    #[test]
+    fn sha256_command_match() {
+        let cm = CommandMatch::Sha256 {
+            basename_sha256: crate::sha256::hex(b"tool"),
+        };
+        assert!(matches_command(&cm, &v(&["C:\\bin\\Tool.EXE", "x"])));
+        assert!(!matches_command(&cm, &v(&["tools"])));
+    }
+
+    #[test]
+    fn git_env_names() {
+        assert!(git_env_denied("git_dir", "x"));
+        assert!(git_env_denied("GIT_CONFIG_KEY_0", "core.hooksPath"));
+        assert!(git_env_denied("HUSKY", "0"));
+        assert!(!git_env_denied("HUSKY", "1"));
+        assert!(git_env_denied("SKIP", ""));
+        assert!(!git_env_denied("GIT_AUTHOR_NAME", "x"));
+        assert_eq!(
+            dotnet_env_assignment("[Environment]::SetEnvironmentVariable('GIT_DIR', 'x')").as_deref(),
+            Some("GIT_DIR")
+        );
+    }
+
+    /// The R-REV-01 path for `caster` ops with effect Read, ready for `CR: PolicySpec::read_commands`: a listed
+    /// prefix passes for the reviewer, anything else still meets the allowlist.
+    #[cfg(feature = "primary")]
+    #[test]
+    fn reviewer_read_ops_follow_read_commands() {
+        let p = PolicySpec {
+            actor: crate::Actor::Reviewer,
+            roots: crate::Roots {
+                repo: PathBuf::from(if cfg!(windows) { "C:/w/repo" } else { "/w/repo" }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let listed = vec![v(&["caster", "status"])];
+        let mut view = View::from_policy(&p);
+        view.read_commands = &listed;
+        let canon = |_: &Path| None;
+        let at = At {
+            cwd: view.default_cwd(),
+            branch: None,
+            canon: &canon,
+        };
+        assert_eq!(view.command("caster status --json", Shell::Sh, false, &at), Out::Allow);
+        assert!(matches!(
+            view.command("caster lane commit G1 -m x", Shell::Sh, false, &at),
+            Out::Deny(Hit { rule: Rule::Rev01, .. })
+        ));
+        view.read_commands = &[];
+        assert!(matches!(
+            view.command("caster status --json", Shell::Sh, false, &at),
+            Out::Deny(Hit { rule: Rule::Rev01, .. })
+        ));
+    }
+
+    #[test]
+    fn home_variables_expand() {
+        let home = Path::new("/h");
+        assert_eq!(expand_home_vars("$HOME/.ssh", Some(home)), "/h/.ssh");
+        assert_eq!(expand_home_vars("${HOME}", Some(home)), "/h");
+        assert_eq!(expand_home_vars("$env:USERPROFILE\\x", Some(home)), "/h\\x");
+        assert_eq!(expand_home_vars("$HOMEDIR/x", Some(home)), "$HOMEDIR/x");
+    }
+}

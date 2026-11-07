@@ -1,0 +1,44 @@
+# R-REV-02: a review never sees other reviews, the decisions or the ops dir.
+
+rule = "R-REV-02"
+
+[spec]
+actor = "reviewer"
+
+[[case]]
+command = "cat docs/process/reviews/g1-s1.md"
+expect = "deny"
+note = "the copy in the lane worktree"
+
+[[case]]
+path = "{root}/repo/docs/process/reviews/g1-s1.md"
+access = "read"
+expect = "deny"
+
+[[case]]
+path = "{root}/repo/docs/process/DECISIONS.md"
+access = "read"
+expect = "deny"
+
+[[case]]
+command = "grep -n FIX {root}/ops/proj/reviews/g1-s2.json"
+expect = "deny"
+
+[[case]]
+command = "cat {root}/ops/proj/ledger.jsonl"
+actor = "digest"
+expect = "deny"
+
+[[case]]
+command = "cat src/lib.rs"
+expect = "allow"
+
+[[case]]
+path = "{root}/wt/lane/docs/process/briefs/G1-S2.md"
+access = "read"
+expect = "allow"
+
+[[case]]
+command = "cat docs/process/reviews/g1-s1.md"
+actor = "lane"
+expect = "allow"

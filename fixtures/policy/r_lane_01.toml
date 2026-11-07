@@ -1,0 +1,68 @@
+# R-LANE-01: subagents never run background commands: not through the tool's run_in_background flag, and not
+# through `&`, nohup, setsid or a detached Start-Process. The orchestrator may background `caster run`.
+
+rule = "R-LANE-01"
+
+[[case]]
+command = "cargo test"
+background = true
+expect = "deny"
+
+[[case]]
+command = "cargo build &"
+expect = "deny"
+
+[[case]]
+command = "nohup cargo test > build/G1-S2/test.log"
+expect = "deny"
+
+[[case]]
+command = "setsid long-task"
+expect = "deny"
+
+[[case]]
+command = "sh -c 'sleep 100 &'"
+expect = "deny"
+
+[[case]]
+command = "Start-Process cargo -ArgumentList 'test'"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "Start-Job { cargo test }"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "git log"
+actor = "reviewer"
+background = true
+expect = "deny"
+
+[[case]]
+command = "cargo test"
+expect = "allow"
+
+[[case]]
+command = "caster run G1-S2 --executor kimi"
+actor = "orchestrator"
+background = true
+expect = "allow"
+
+[[case]]
+command = "cargo build & cargo test & wait"
+expect = "allow"
+
+[[case]]
+command = "Start-Process cargo -ArgumentList 'test' -Wait -NoNewWindow"
+shell = "powershell"
+expect = "allow"
+
+[[case]]
+command = '''echo "a & b"'''
+expect = "allow"
+
+[[case]]
+command = "caster gate run --detach"
+expect = "allow"

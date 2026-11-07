@@ -1,0 +1,109 @@
+# R-GIT-03: no history rewrite on protected branches (main, release/*). Outside a lane worktree a command is
+# taken to run on the integration branch unless the case names the branch.
+
+rule = "R-GIT-03"
+
+[spec]
+actor = "orchestrator"
+
+[[case]]
+command = "git reset --hard HEAD~1"
+expect = "deny"
+
+[[case]]
+command = "git reset --har origin/main"
+expect = "deny"
+note = "abbreviation of --hard"
+
+[[case]]
+command = "git commit --amend --no-edit"
+expect = "deny"
+
+[[case]]
+command = "git rebase -i HEAD~3"
+expect = "deny"
+
+[[case]]
+command = "git reset --hard"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "git branch -D main"
+actor = "lane"
+expect = "deny"
+
+[[case]]
+command = "git branch -f release/1.0 HEAD"
+actor = "lane"
+expect = "deny"
+
+[[case]]
+command = "git checkout -B main origin/main"
+actor = "lane"
+expect = "deny"
+
+[[case]]
+command = "git rebase origin/main main"
+actor = "lane"
+expect = "deny"
+
+[[case]]
+command = "git filter-branch --tree-filter 'rm x' HEAD"
+expect = "deny"
+
+[[case]]
+command = "git update-ref -d refs/heads/main"
+actor = "lane"
+expect = "deny"
+
+[[case]]
+command = "git commit --amend -m x"
+actor = "lane"
+cwd = "{root}/wt/lane"
+branch = "main"
+expect = "deny"
+note = "the hook says the worktree is on main"
+
+[[case]]
+command = "git -C {posix}/repo commit --amend -m x"
+actor = "lane"
+expect = "deny"
+note = "git -C into the main checkout"
+
+[[case]]
+command = "bash -c 'git reset --hard'"
+expect = "deny"
+
+[[case]]
+command = "git commit --amend --no-edit"
+actor = "lane"
+expect = "allow"
+note = "a lane's own branch"
+
+[[case]]
+command = "git reset --soft HEAD~1"
+actor = "lane"
+expect = "allow"
+
+[[case]]
+command = "git reset HEAD file.txt"
+expect = "allow"
+
+[[case]]
+command = "git rebase --abort"
+expect = "allow"
+
+[[case]]
+command = "git branch -d feature && git branch topic main"
+expect = "allow"
+
+[[case]]
+command = '''git commit -m "reset --hard was wrong"'''
+expect = "allow"
+
+[[case]]
+command = "git reset --hard"
+branch = "feature"
+cwd = "{root}/repo"
+expect = "allow"

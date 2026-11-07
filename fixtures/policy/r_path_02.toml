@@ -1,0 +1,83 @@
+# R-PATH-02: lanes and fixers write only inside their worktree ({root}/wt/lane). The brief-writer writes
+# only under paths.briefs.
+
+rule = "R-PATH-02"
+
+[[case]]
+command = "echo x > {root}/repo/src/lib.rs"
+expect = "deny"
+
+[[case]]
+command = "cp a.txt ../other/"
+expect = "deny"
+
+[[case]]
+command = "touch /tmp/scratch.txt"
+expect = "deny"
+
+[[case]]
+command = "cd .. && echo x > notes.txt"
+expect = "deny"
+
+[[case]]
+command = "git -C {posix}/repo add -A"
+expect = "deny"
+note = "a writing git command in the main checkout"
+
+[[case]]
+command = "New-Item -Path {root}/repo/x.txt -ItemType File"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "echo x > $OUT"
+expect = "deny"
+note = "a target that is only known at run time"
+
+[[case]]
+command = "rm {root}/repo/README.md"
+actor = "fixer"
+expect = "deny"
+
+[[case]]
+path = "{root}/repo/x.rs"
+access = "write"
+expect = "deny"
+
+[[case]]
+path = "{root}/repo/src/main.rs"
+access = "write"
+actor = "brief_writer"
+expect = "deny"
+
+[[case]]
+command = "echo x > src/a.rs"
+expect = "allow"
+
+[[case]]
+command = "echo x > {posix}/wt/lane/src/a.rs"
+expect = "allow"
+
+[[case]]
+command = "cp {root}/repo/README.md docs/"
+expect = "allow"
+
+[[case]]
+command = "git -C {root}/repo log --oneline -3"
+expect = "allow"
+
+[[case]]
+path = "{root}/wt/lane/src/x.rs"
+access = "write"
+expect = "allow"
+
+[[case]]
+command = "echo x > {root}/repo/notes.txt"
+actor = "subagent"
+expect = "allow"
+
+[[case]]
+path = "{root}/repo/docs/process/briefs/G1-S3.md"
+access = "write"
+actor = "brief_writer"
+expect = "allow"

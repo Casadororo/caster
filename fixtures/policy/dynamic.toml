@@ -1,0 +1,63 @@
+# Commands no rule can read. A command name that is only known at run time is refused for subagents and
+# executors ("DYNAMIC") and allowed for the orchestrator and interactive roles; a command the lexer cannot
+# split follows the spec's fail mode ("PARSE" when it fails closed).
+
+rule = "DYNAMIC"
+
+[[case]]
+command = "$CMD push"
+expect = "deny"
+
+[[case]]
+command = '''eval "$X"'''
+expect = "deny"
+
+[[case]]
+command = "$(echo git) push"
+expect = "deny"
+
+[[case]]
+command = '''bash -c "$SCRIPT"'''
+expect = "deny"
+
+[[case]]
+command = "cat steps.txt | sh"
+expect = "deny"
+
+[[case]]
+command = "echo push | xargs git"
+expect = "deny"
+
+[[case]]
+command = "iex 'git push'"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "& $tool push"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "echo 'unterminated"
+expect = "deny"
+rule = "PARSE"
+
+[[case]]
+command = "$CMD status"
+actor = "orchestrator"
+expect = "allow"
+
+[[case]]
+command = "X=git; $X status"
+expect = "allow"
+note = "a variable assigned earlier in the same command"
+
+[[case]]
+command = "echo $HOME && ls ${PWD}"
+expect = "allow"
+
+[[case]]
+command = "echo 'unterminated"
+spec = { fail = "open" }
+expect = "allow"

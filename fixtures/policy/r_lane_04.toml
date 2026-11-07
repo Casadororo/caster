@@ -1,0 +1,111 @@
+# R-LANE-04: lanes, fixers and subagents never change protected paths, through the Edit/Write tools or
+# through Bash write targets. The lane works in {root}/wt/lane.
+
+rule = "R-LANE-04"
+
+[[case]]
+command = "echo x > caster.toml"
+expect = "deny"
+
+[[case]]
+command = "rm -rf .caster"
+expect = "deny"
+note = "a directory that holds protected files"
+
+[[case]]
+command = "sed -i 's/a/b/' AGENTS.md"
+expect = "deny"
+
+[[case]]
+command = "cp /tmp/x docs/process/briefs/G1-S2.md"
+expect = "deny"
+
+[[case]]
+command = "mv .caster/hooks/pre-commit build/G1-S2/"
+expect = "deny"
+
+[[case]]
+command = "touch .caster/hooks/x"
+expect = "deny"
+
+[[case]]
+command = "tee docs/process/STATUS.md < /dev/null"
+expect = "deny"
+
+[[case]]
+command = "rm *.toml"
+expect = "deny"
+note = "a glob that matches a protected file"
+
+[[case]]
+command = '''bash -c "echo > caster.toml"'''
+expect = "deny"
+
+[[case]]
+command = "Set-Content -Path AGENTS.md -Value x"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "Remove-Item -Recurse .caster"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "echo x > caster.toml"
+actor = "fixer"
+expect = "deny"
+
+[[case]]
+path = "{root}/wt/lane/caster.toml"
+access = "write"
+expect = "deny"
+
+[[case]]
+path = "{posix}/wt/lane/.caster/hooks/pre-commit"
+access = "write"
+expect = "deny"
+
+[[case]]
+command = "echo x > src/lib.rs"
+expect = "allow"
+
+[[case]]
+command = "rm -rf build/G1-S2"
+expect = "allow"
+
+[[case]]
+command = "sed -n '1,20p' AGENTS.md && cat caster.toml"
+expect = "allow"
+
+[[case]]
+command = '''git commit -m "edit caster.toml"'''
+expect = "allow"
+
+[[case]]
+command = "cp caster.toml build/G1-S2/caster.toml"
+expect = "allow"
+
+[[case]]
+path = "{root}/wt/lane/caster.toml"
+access = "read"
+expect = "allow"
+
+[[case]]
+command = "echo x > caster.toml"
+actor = "orchestrator"
+expect = "allow"
+
+[[case]]
+command = "cp -r templates docs/process"
+expect = "deny"
+note = "the copy lands at docs/process/templates"
+
+[[case]]
+command = "cp *.md docs/process/briefs/"
+expect = "deny"
+
+[[case]]
+command = "cp NOTES.md docs/"
+expect = "allow"
+note = "docs/NOTES.md is not protected, though docs/process/ is"

@@ -1,0 +1,120 @@
+# R-GIT-02: never skip the hooks or swap the hooks dir. Applies to every role.
+
+rule = "R-GIT-02"
+
+[[case]]
+command = "git commit --no-verify -m x"
+expect = "deny"
+
+[[case]]
+command = "git commit -n -m x"
+expect = "deny"
+
+[[case]]
+command = '''git commit -anm "fix"'''
+expect = "deny"
+note = "bundled -a -n -m"
+
+[[case]]
+command = "git commit --no-verif -m x"
+expect = "deny"
+note = "unique prefix of --no-verify"
+
+[[case]]
+command = "git commit --no-ve -m x"
+expect = "deny"
+note = "ambiguous between --no-verify and --no-verbose"
+
+[[case]]
+command = "git merge --no-verify feature"
+expect = "deny"
+
+[[case]]
+command = "git merge -n feature"
+expect = "deny"
+
+[[case]]
+command = "git -c core.hooksPath=/dev/null commit -m x"
+expect = "deny"
+
+[[case]]
+command = "git -c core.hookspath= commit -m x"
+expect = "deny"
+
+[[case]]
+command = "git --config-env=core.hooksPath=HP commit -m x"
+expect = "deny"
+
+[[case]]
+command = "git config core.hooksPath /tmp/hooks"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "HUSKY=0 git commit -m x"
+expect = "deny"
+
+[[case]]
+command = "SKIP=lint git commit -m x"
+expect = "deny"
+
+[[case]]
+command = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git commit -m x"
+expect = "deny"
+
+[[case]]
+command = "export GIT_DIR=/tmp/x; git status"
+expect = "deny"
+
+[[case]]
+command = '''$env:LEFTHOOK = "0"; git commit -m x'''
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "sh -c 'git commit --no-verify -m x'"
+expect = "deny"
+
+[[case]]
+command = "git commit -n -m x"
+actor = "interactive"
+expect = "deny"
+
+[[case]]
+command = '''git commit -m "--no-verify is not used here"'''
+expect = "allow"
+note = "quoted message trap"
+
+[[case]]
+command = "git commit -m -n"
+expect = "allow"
+note = "-n is the message"
+
+[[case]]
+command = "git -c core.hooksPath=.caster/hooks commit -m x"
+expect = "allow"
+
+[[case]]
+command = "git -c core.hooksPath={root}/repo/.caster/hooks commit -m x"
+expect = "allow"
+note = "the main root's hooks dir, as lane commit passes it"
+
+[[case]]
+command = "git -c core.hooksPath={posix}/repo/.caster/hooks commit -m x"
+expect = "allow"
+
+[[case]]
+command = "git commit --verify -m x"
+expect = "allow"
+
+[[case]]
+command = "git config --get core.hooksPath"
+expect = "allow"
+
+[[case]]
+command = "HUSKY=1 git commit -m x"
+expect = "allow"
+
+[[case]]
+command = "git log -n 5"
+expect = "allow"

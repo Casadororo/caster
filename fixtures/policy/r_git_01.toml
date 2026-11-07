@@ -1,0 +1,91 @@
+# R-GIT-01: only `caster push` reaches the remote. Every hook-observed role, orchestrator and interactive
+# included, is denied a raw `git push` and the push-capable `gh repo sync` and `gh pr merge`.
+
+rule = "R-GIT-01"
+
+[[case]]
+command = "git push origin main"
+expect = "deny"
+
+[[case]]
+command = "git -C {posix}/repo push"
+expect = "deny"
+note = "git -C with a Git Bash path"
+
+[[case]]
+command = '''bash -c "git push --force origin main"'''
+expect = "deny"
+note = "nested shell"
+
+[[case]]
+command = "& git.exe push origin HEAD:main"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "cd src && env GIT_TRACE=1 command git -c user.name=x push"
+expect = "deny"
+note = "wrappers and a harmless -c"
+
+[[case]]
+command = "git -c alias.p=push p origin"
+expect = "deny"
+note = "an alias defined on the command line"
+
+[[case]]
+command = "git subtree push --prefix lib origin main"
+expect = "deny"
+
+[[case]]
+command = "gh pr merge 12 --squash"
+expect = "deny"
+
+[[case]]
+command = "gh repo sync owner/repo"
+expect = "deny"
+
+[[case]]
+command = "echo main | xargs git push origin"
+expect = "deny"
+note = "xargs only adds arguments; the push is literal"
+
+[[case]]
+command = "git push"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "git push origin main"
+actor = "interactive"
+expect = "deny"
+
+[[case]]
+command = '''git commit -m "do not git push yet"'''
+expect = "allow"
+note = "quoted message trap"
+
+[[case]]
+command = '''echo "git push"'''
+expect = "allow"
+
+[[case]]
+command = "git status && git log --oneline -5"
+expect = "allow"
+
+[[case]]
+command = "git fetch origin && git pull --ff-only"
+expect = "allow"
+
+[[case]]
+command = "caster push"
+actor = "orchestrator"
+expect = "allow"
+
+[[case]]
+command = "gh pr view 12"
+expect = "allow"
+
+[[case]]
+command = "Write-Output 'git push'"
+shell = "powershell"
+expect = "allow"

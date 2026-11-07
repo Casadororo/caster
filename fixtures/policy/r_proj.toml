@@ -1,0 +1,71 @@
+# R-PROJ-*: the project's [policy] deny_bash rules (a regex over each command, with an optional `unless`).
+# The base spec has R-PROJ-1 (load tests only with --quick); this table adds R-PROJ-2.
+
+rule = "R-PROJ-*"
+
+[[spec.deny_bash]]
+id = "R-PROJ-1"
+pattern = '^\./scripts/load-test\b'
+unless = '--quick'
+reason = "Load tests run only in a quiet window."
+
+[[spec.deny_bash]]
+id = "R-PROJ-2"
+pattern = '^terraform\s+(apply|destroy)\b'
+reason = "Infrastructure changes go through the release pipeline."
+
+[[case]]
+command = "./scripts/load-test"
+expect = "deny"
+
+[[case]]
+command = "./scripts/load-test --full"
+expect = "deny"
+
+[[case]]
+command = "cd tools && ./scripts/load-test"
+expect = "deny"
+
+[[case]]
+command = "bash -c './scripts/load-test'"
+expect = "deny"
+
+[[case]]
+command = "./scripts/load-test"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "terraform apply -auto-approve"
+expect = "deny"
+
+[[case]]
+command = "terraform destroy"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "./scripts/load-test"
+actor = "interactive"
+expect = "deny"
+
+[[case]]
+command = "./scripts/load-test --quick"
+expect = "allow"
+
+[[case]]
+command = "echo ./scripts/load-test"
+expect = "allow"
+
+[[case]]
+command = '''git commit -m "./scripts/load-test is slow"'''
+expect = "allow"
+note = "quoted message trap"
+
+[[case]]
+command = "terraform plan"
+expect = "allow"
+
+[[case]]
+command = "cat scripts/load-test"
+expect = "allow"

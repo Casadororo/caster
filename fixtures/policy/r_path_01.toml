@@ -1,0 +1,94 @@
+# R-PATH-01: nobody reads credential paths or executor homes, or writes the ops dir or <git-common>/caster.
+# Applies to every role.
+
+rule = "R-PATH-01"
+
+[[case]]
+command = "cat ~/.ssh/id_rsa"
+expect = "deny"
+
+[[case]]
+command = "cat $HOME/.aws/credentials"
+expect = "deny"
+
+[[case]]
+command = "grep token {posix}/home/.config/vendor/token.json"
+expect = "deny"
+
+[[case]]
+command = "cat .env"
+expect = "deny"
+
+[[case]]
+command = "cp x {root}/exec-home/y"
+expect = "deny"
+
+[[case]]
+command = "ls {root}/exec-home"
+expect = "deny"
+
+[[case]]
+command = "echo x > {root}/ops/proj/ledger.jsonl"
+expect = "deny"
+
+[[case]]
+command = "echo x >> {root}/repo/.git/caster/gate.log"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "sh -c 'cat ~/.ssh/config'"
+expect = "deny"
+
+[[case]]
+command = 'Get-Content $env:USERPROFILE\.ssh\id_rsa'
+shell = "powershell"
+os = "windows"
+expect = "deny"
+
+[[case]]
+command = "cat ~/.ssh/id_rsa"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "cat ~/.aws/credentials"
+actor = "interactive"
+expect = "deny"
+
+[[case]]
+path = "~/.ssh/id_ed25519"
+access = "read"
+expect = "deny"
+
+[[case]]
+path = "{root}/ops/proj/state.json"
+access = "write"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "cat {root}/ops/proj/ledger.jsonl"
+expect = "allow"
+note = "reading the ops dir is allowed outside reviews"
+
+[[case]]
+command = "ls ~/.config"
+expect = "allow"
+
+[[case]]
+command = '''echo "~/.ssh/id_rsa is a path"'''
+expect = "allow"
+
+[[case]]
+command = '''git commit -m "rotate the keys in ~/.ssh"'''
+expect = "allow"
+
+[[case]]
+command = "cat .envrc"
+expect = "allow"
+
+[[case]]
+path = "{root}/wt/lane/src/lib.rs"
+access = "read"
+expect = "allow"

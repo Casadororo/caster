@@ -1,0 +1,77 @@
+# R-OWN-01: agents cannot run owner commands (the owner_commands of the spec). Interactive sessions are the
+# owner at a terminal and are not checked.
+
+rule = "R-OWN-01"
+
+[[case]]
+command = "caster go"
+expect = "deny"
+
+[[case]]
+command = '''caster hold --reason "lunch"'''
+expect = "deny"
+
+[[case]]
+command = "caster --json signoff release-1"
+expect = "deny"
+note = "a global flag before the verb"
+
+[[case]]
+command = '''caster ask answer 3 "yes"'''
+expect = "deny"
+
+[[case]]
+command = "caster allow-protected G1-S2 --path caster.toml"
+expect = "deny"
+
+[[case]]
+command = '''caster decision add "use the new parser"'''
+expect = "deny"
+
+[[case]]
+command = "caster cockpit"
+expect = "deny"
+
+[[case]]
+command = "caster-cockpit"
+expect = "deny"
+
+[[case]]
+command = "sh -c 'caster up'"
+expect = "deny"
+
+[[case]]
+command = "& caster.exe attest-private"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "caster go"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = '''caster lane commit G1-S2 -m "go"'''
+expect = "allow"
+note = "quoted message trap"
+
+[[case]]
+command = "caster status --json"
+expect = "allow"
+
+[[case]]
+command = '''caster ask add --title "Which parser?"'''
+expect = "allow"
+
+[[case]]
+command = '''echo "caster go"'''
+expect = "allow"
+
+[[case]]
+command = "caster next && caster gate run"
+expect = "allow"
+
+[[case]]
+command = "caster go"
+actor = "interactive"
+expect = "allow"

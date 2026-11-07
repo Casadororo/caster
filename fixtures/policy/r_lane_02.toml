@@ -1,0 +1,40 @@
+# R-LANE-02: lanes, fixers and subagents never edit DECISIONS (STATUS is covered by the protected paths).
+# The protected paths are narrowed here so that this rule, not R-LANE-04, answers.
+
+rule = "R-LANE-02"
+
+[spec]
+protected_paths = ["caster.toml"]
+
+[[case]]
+command = "echo x >> docs/process/DECISIONS.md"
+expect = "deny"
+note = "the copy in the lane worktree"
+
+[[case]]
+path = "{root}/wt/lane/docs/process/DECISIONS.md"
+access = "write"
+expect = "deny"
+
+[[case]]
+command = "echo x >> {root}/repo/docs/process/DECISIONS.md"
+actor = "subagent"
+expect = "deny"
+
+[[case]]
+command = "Add-Content docs/process/DECISIONS.md 'x'"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "cat docs/process/DECISIONS.md"
+expect = "allow"
+
+[[case]]
+command = "echo x > docs/process/NOTES.md"
+expect = "allow"
+
+[[case]]
+command = "echo x >> {root}/repo/docs/process/DECISIONS.md"
+actor = "orchestrator"
+expect = "allow"

@@ -1,0 +1,91 @@
+# R-CTX-01: the orchestrator's context stays small. Whole patches and whole logs are refused unless the
+# output is bounded (head, tail, grep) or goes to a file. In warn mode the answer is an ask.
+
+rule = "R-CTX-01"
+
+[spec]
+actor = "orchestrator"
+
+[[case]]
+command = "git diff"
+expect = "deny"
+
+[[case]]
+command = "git diff HEAD~1 -- src/"
+expect = "deny"
+
+[[case]]
+command = "git show HEAD"
+expect = "deny"
+
+[[case]]
+command = "git log -p -3"
+expect = "deny"
+
+[[case]]
+command = "git log --patch"
+expect = "deny"
+
+[[case]]
+command = "git diff --stat -p"
+expect = "deny"
+
+[[case]]
+command = "cat build/gate.log"
+expect = "deny"
+
+[[case]]
+command = "Get-Content {root}/repo/build/x.log"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "sh -c 'git diff'"
+expect = "deny"
+
+[[case]]
+command = "git diff"
+spec = { orchestrator_guard = "warn" }
+expect = "ask"
+
+[[case]]
+command = "git diff --stat"
+expect = "allow"
+
+[[case]]
+command = "git diff --name-only HEAD~1"
+expect = "allow"
+
+[[case]]
+command = "git show --stat HEAD"
+expect = "allow"
+
+[[case]]
+command = "git show HEAD:caster.toml"
+expect = "allow"
+
+[[case]]
+command = "git log --oneline -20"
+expect = "allow"
+
+[[case]]
+command = "git diff | head -50"
+expect = "allow"
+
+[[case]]
+command = "cat build/gate.log | tail -20"
+expect = "allow"
+
+[[case]]
+command = "git diff > build/G1-S2/review.diff"
+expect = "allow"
+
+[[case]]
+command = "git diff"
+actor = "lane"
+expect = "allow"
+
+[[case]]
+command = "git diff"
+spec = { orchestrator_guard = "off" }
+expect = "allow"

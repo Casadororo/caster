@@ -1,0 +1,94 @@
+# R-GIT-04: subagents stay on their branch and leave git config alone: no checkout or switch to a protected
+# branch, no worktree add/remove, no clean -fdx outside scratch, no git config write.
+
+rule = "R-GIT-04"
+
+[[case]]
+command = "git checkout main"
+expect = "deny"
+
+[[case]]
+command = "git switch release/2.0"
+expect = "deny"
+
+[[case]]
+command = "git switch main"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "git worktree add ../x"
+expect = "deny"
+
+[[case]]
+command = "git worktree remove ../x"
+expect = "deny"
+
+[[case]]
+command = "git clean -fdx"
+expect = "deny"
+
+[[case]]
+command = "git clean -f -d -x src/"
+expect = "deny"
+
+[[case]]
+command = "git config user.name x"
+expect = "deny"
+
+[[case]]
+command = "git config --global core.editor vim"
+expect = "deny"
+
+[[case]]
+command = "git config user.email"
+expect = "deny"
+note = "only the --get, --get-all, --list and --show-origin forms pass"
+
+[[case]]
+command = "git checkout main"
+actor = "reviewer"
+expect = "deny"
+
+[[case]]
+command = "git -C {posix}/repo checkout main"
+expect = "deny"
+
+[[case]]
+command = "git checkout -b feature main"
+expect = "allow"
+
+[[case]]
+command = "git checkout main -- src/lib.rs"
+expect = "allow"
+note = "restoring a file from main"
+
+[[case]]
+command = "git checkout -- main"
+expect = "allow"
+note = "a path named main"
+
+[[case]]
+command = "git switch -c topic"
+expect = "allow"
+
+[[case]]
+command = "git worktree list"
+expect = "allow"
+
+[[case]]
+command = "git clean -fdx build/G1-S2/"
+expect = "allow"
+
+[[case]]
+command = "git config --get user.name && git config --list --show-origin"
+expect = "allow"
+
+[[case]]
+command = "git config get user.name"
+expect = "allow"
+
+[[case]]
+command = "git checkout main"
+actor = "orchestrator"
+expect = "allow"

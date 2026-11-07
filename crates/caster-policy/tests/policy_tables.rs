@@ -1,0 +1,250 @@
+//! The policy tables of `fixtures/policy` (architecture §11, §17): one test function per rule file, each with
+//! at least 3 deny and 3 allow cases. Every case states the verdict and, for a deny or an ask, the rule.
+#![cfg(feature = "primary")]
+
+mod common;
+
+use caster_policy::{Access, BashContext, PolicySpec, Shell, Verdict, check_bash_with, check_path};
+use common::{fixture, merge, root, runs_here};
+use serde::Deserialize;
+use std::path::PathBuf;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Case {
+    command: Option<String>,
+    path: Option<String>,
+    access: Option<String>,
+    shell: Option<String>,
+    actor: Option<String>,
+    #[serde(default)]
+    background: bool,
+    cwd: Option<String>,
+    branch: Option<String>,
+    os: Option<String>,
+    expect: String,
+    rule: Option<String>,
+    #[allow(dead_code)]
+    note: Option<String>,
+    spec: Option<toml::Table>,
+}
+
+fn run_table(file: &str) {
+    let base = fixture("_spec.toml");
+    let table = fixture(file);
+    let rule = table["rule"].as_str().expect("rule").to_string();
+    let mut spec_table = base.clone();
+    if let Some(toml::Value::Table(over)) = table.get("spec") {
+        merge(&mut spec_table, over);
+    }
+    let cases: Vec<Case> = table["case"]
+        .clone()
+        .try_into()
+        .unwrap_or_else(|e| panic!("{file}: {e}"));
+    let (mut denies, mut allows) = (0, 0);
+    let mut failures = Vec::new();
+    for (n, case) in cases.iter().enumerate() {
+        match case.expect.as_str() {
+            "deny" => denies += 1,
+            "allow" => allows += 1,
+            "ask" => {}
+            other => panic!("{file} case {n}: unknown expect {other}"),
+        }
+        if !runs_here(case.os.as_deref()) {
+            continue;
+        }
+        let mut t = spec_table.clone();
+        if let Some(over) = &case.spec {
+            merge(&mut t, over);
+        }
+        if let Some(actor) = &case.actor {
+            t.insert("actor".into(), toml::Value::String(actor.clone()));
+        }
+        let spec: PolicySpec = toml::Value::Table(t)
+            .try_into()
+            .unwrap_or_else(|e| panic!("{file} case {n}: {e}"));
+        let what = case.command.clone().or_else(|| case.path.clone()).unwrap_or_default();
+        let verdict = match (&case.command, &case.path) {
+            (Some(command), None) => {
+                let shell = match case.shell.as_deref() {
+                    Some("powershell") => Shell::PowerShell,
+                    None | Some("sh") => Shell::Sh,
+                    Some(other) => panic!("{file} case {n}: unknown shell {other}"),
+                };
+                let cwd = case.cwd.as_ref().map(PathBuf::from);
+                let mut ctx = BashContext::default();
+                ctx.cwd = cwd.as_deref();
+                ctx.branch = case.branch.as_deref();
+                check_bash_with(&spec, command, shell, case.background, &ctx)
+            }
+            (None, Some(path)) => {
+                let access = match case.access.as_deref() {
+                    Some("write") => Access::Write,
+                    None | Some("read") => Access::Read,
+                    Some(other) => panic!("{file} case {n}: unknown access {other}"),
+                };
+                let cwd = case
+                    .cwd
+                    .as_ref()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from(format!("{}/wt/lane", root())));
+                check_path(&spec, path, &cwd, access, &|_| None)
+            }
+            _ => panic!("{file} case {n}: give exactly one of command and path"),
+        };
+        let want = case.rule.as_deref().unwrap_or(&rule);
+        let ok = match (case.expect.as_str(), &verdict) {
+            ("allow", Verdict::Allow) => true,
+            ("deny", Verdict::Deny { rule, reason, .. }) => *rule == want && !reason.is_empty(),
+            ("ask", Verdict::Ask { rule, reason }) => *rule == want && !reason.is_empty(),
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!(
+                "  case {n} `{what}`: expected {} {want}, got {verdict:?}",
+                case.expect
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{file}:\n{}", failures.join("\n"));
+    assert!(
+        denies >= 3 && allows >= 3,
+        "{file}: {denies} deny and {allows} allow cases; at least 3 of each"
+    );
+}
+
+#[test]
+fn policy_table_r_git_01() {
+    run_table("r_git_01.toml");
+}
+
+#[test]
+fn policy_table_r_git_02() {
+    run_table("r_git_02.toml");
+}
+
+#[test]
+fn policy_table_r_git_03() {
+    run_table("r_git_03.toml");
+}
+
+#[test]
+fn policy_table_r_git_04() {
+    run_table("r_git_04.toml");
+}
+
+#[test]
+fn policy_table_r_own_01() {
+    run_table("r_own_01.toml");
+}
+
+#[test]
+fn policy_table_r_claude_01() {
+    run_table("r_claude_01.toml");
+}
+
+#[test]
+fn policy_table_r_ctx_01() {
+    run_table("r_ctx_01.toml");
+}
+
+#[test]
+fn policy_table_r_lane_01() {
+    run_table("r_lane_01.toml");
+}
+
+#[test]
+fn policy_table_r_lane_02() {
+    run_table("r_lane_02.toml");
+}
+
+#[test]
+fn policy_table_r_lane_04() {
+    run_table("r_lane_04.toml");
+}
+
+#[test]
+fn policy_table_r_path_01() {
+    run_table("r_path_01.toml");
+}
+
+#[test]
+fn policy_table_r_path_02() {
+    run_table("r_path_02.toml");
+}
+
+#[test]
+fn policy_table_r_path_03() {
+    run_table("r_path_03.toml");
+}
+
+#[test]
+fn policy_table_r_rev_01() {
+    run_table("r_rev_01.toml");
+}
+
+#[test]
+fn policy_table_r_rev_02() {
+    run_table("r_rev_02.toml");
+}
+
+#[test]
+fn policy_table_r_exec_01() {
+    run_table("r_exec_01.toml");
+}
+
+#[test]
+fn policy_table_r_proj() {
+    run_table("r_proj.toml");
+}
+
+#[test]
+fn policy_table_dynamic() {
+    run_table("dynamic.toml");
+}
+
+/// Every table in `fixtures/policy` has its test function above.
+#[test]
+fn policy_tables_are_all_run() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/policy");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("fixtures/policy")
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".toml") && n != "_spec.toml" && n != "guard.toml")
+        .collect();
+    files.sort();
+    let tested = [
+        "dynamic.toml",
+        "r_claude_01.toml",
+        "r_ctx_01.toml",
+        "r_exec_01.toml",
+        "r_git_01.toml",
+        "r_git_02.toml",
+        "r_git_03.toml",
+        "r_git_04.toml",
+        "r_lane_01.toml",
+        "r_lane_02.toml",
+        "r_lane_04.toml",
+        "r_own_01.toml",
+        "r_path_01.toml",
+        "r_path_02.toml",
+        "r_path_03.toml",
+        "r_proj.toml",
+        "r_rev_01.toml",
+        "r_rev_02.toml",
+    ];
+    assert_eq!(files, tested);
+}
+
+/// A deny names the exact command to use instead, when there is one.
+#[test]
+fn policy_deny_carries_the_hint() {
+    let spec: PolicySpec = toml::Value::Table(fixture("_spec.toml")).try_into().unwrap();
+    match check_bash_with(&spec, "git push origin main", Shell::Sh, false, &BashContext::default()) {
+        Verdict::Deny { rule, hint, .. } => {
+            assert_eq!(rule, "R-GIT-01");
+            assert!(hint.is_some_and(|h| h.contains("caster push")));
+        }
+        other => panic!("{other:?}"),
+    }
+}

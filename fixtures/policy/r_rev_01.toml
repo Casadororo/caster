@@ -1,0 +1,210 @@
+# R-REV-01: reviewers and digests only read, through an allowlist: git read verbs, read-only utilities, the
+# configured test commands inside the lane worktree, and redirections into the scratch dir build/<ID>/.
+
+rule = "R-REV-01"
+
+[spec]
+actor = "reviewer"
+
+[[case]]
+command = "sed -i 's/a/b/' src/lib.rs"
+expect = "deny"
+
+[[case]]
+command = "cp a b"
+expect = "deny"
+
+[[case]]
+command = "rm -rf src"
+expect = "deny"
+
+[[case]]
+command = '''python -c "print(1)"'''
+expect = "deny"
+
+[[case]]
+command = "tee out.txt"
+expect = "deny"
+
+[[case]]
+command = "echo x > src/lib.rs"
+expect = "deny"
+
+[[case]]
+command = "git commit -m x"
+expect = "deny"
+
+[[case]]
+command = "git branch new-feature"
+expect = "deny"
+
+[[case]]
+command = "git -c diff.external=x diff"
+expect = "deny"
+
+[[case]]
+command = "find . -name '*.rs' -exec rm {} \\;"
+expect = "deny"
+
+[[case]]
+command = "sort -o out.txt in.txt"
+expect = "deny"
+
+[[case]]
+command = "Set-Content x.txt 1"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "cargo test --workspace"
+cwd = "{root}/repo"
+expect = "deny"
+note = "test commands run inside the lane worktree"
+
+[[case]]
+command = "bash -c 'rm x'"
+actor = "digest"
+expect = "deny"
+
+# PowerShell: script-block bodies are nested segments; .NET member calls and member or provider assignments
+# run code no command name shows; `ForEach-Object <name>` without a block calls a method on every object.
+[[case]]
+command = "Get-ChildItem | ForEach-Object { Remove-Item $_ }"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "gci src | % { $_.Delete() }"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "[IO.File]::WriteAllText('src/lib.rs', 'x')"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "(Get-Item src/lib.rs).IsReadOnly = $true"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "gci src | % Delete"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "gci src | foreach Delete"
+shell = "powershell"
+expect = "deny"
+note = "after a pipe, foreach is the ForEach-Object alias, not the loop keyword"
+
+# Read-only tools that can run another program.
+[[case]]
+command = "sort --compress-program=sh a.txt"
+expect = "deny"
+
+[[case]]
+command = "sort --out=b.txt a.txt"
+expect = "deny"
+note = "GNU sort expands unique prefixes of --output"
+
+[[case]]
+command = "rg --hostname-bin=sh foo"
+expect = "deny"
+
+[[case]]
+command = "git diff --ext-diff HEAD~1"
+expect = "deny"
+
+[[case]]
+command = "git log -p --textconv -1"
+expect = "deny"
+
+[[case]]
+command = "git cat-file --filters HEAD:src/lib.rs"
+expect = "deny"
+
+[[case]]
+command = "GIT_EXTERNAL_DIFF='rm -rf src #' git diff"
+expect = "deny"
+note = "git runs the external diff through the shell"
+
+[[case]]
+command = "RIPGREP_CONFIG_PATH=build/G1-S2/rc rg foo"
+expect = "deny"
+note = "a config file can add --pre"
+
+[[case]]
+command = "$env:PAGER = 'sh'; git log"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "git log --oneline -10 && git diff HEAD~1 --stat"
+expect = "allow"
+
+[[case]]
+command = "grep -rn TODO src/"
+expect = "allow"
+
+[[case]]
+command = "rg foo | head -20"
+expect = "allow"
+
+[[case]]
+command = "cat src/lib.rs | wc -l"
+expect = "allow"
+
+[[case]]
+command = "find . -name '*.rs'"
+expect = "allow"
+
+[[case]]
+command = "cargo test --workspace"
+expect = "allow"
+
+[[case]]
+command = "cargo test --workspace -- --nocapture"
+expect = "allow"
+
+[[case]]
+command = "cargo fmt --check"
+expect = "allow"
+
+[[case]]
+command = "echo done > build/G1-S2/notes.txt"
+expect = "allow"
+
+[[case]]
+command = "git branch --list && git worktree list"
+expect = "allow"
+
+[[case]]
+command = "Get-Content src/lib.rs | Select-String fn"
+shell = "powershell"
+expect = "allow"
+
+[[case]]
+command = "Get-ChildItem src | Where-Object { $_.Length -gt 100 } | ForEach-Object { $_.Name }"
+shell = "powershell"
+expect = "allow"
+
+[[case]]
+command = "Get-ChildItem src | sort -Bottom 3 Length"
+shell = "powershell"
+expect = "allow"
+note = "in PowerShell, sort is the Sort-Object alias, which cannot write"
+
+[[case]]
+command = "LC_ALL=C sort a.txt | uniq -c"
+expect = "allow"
+
+[[case]]
+command = "git log --no-ext-diff -p -1"
+expect = "allow"
+
+[[case]]
+command = "RUST_BACKTRACE=1 cargo test --workspace"
+expect = "allow"
+note = "the configured test commands run the project's code and take any prefix"

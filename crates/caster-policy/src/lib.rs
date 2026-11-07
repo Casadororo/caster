@@ -10,13 +10,27 @@
 //!
 //! The types below are frozen by the bootstrap (build plan §1.2): the implementing slice fills in the functions
 //! and may add private items and new `pub` items, but does not change these types.
+//!
+//! A deny's `rule` is a rule ID of `methodology/rules.toml` (`R-GIT-01` ...), or one of two markers for a
+//! command no rule can read: [`RULE_UNPARSABLE`] (the lexer failed and the spec fails closed) and
+//! [`RULE_DYNAMIC`] (the command name, or a path a confined actor writes, is only known when it runs). The
+//! guard's denies carry a neutral kind instead (see [`guard_check`]).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+mod engine;
+pub mod git;
+mod guard;
 pub mod lex;
 pub mod paths;
+mod sha256;
+mod texts;
+
+pub use engine::{RULE_DYNAMIC, RULE_UNPARSABLE};
+pub use guard::guard_check_with;
+pub use texts::GUARD_REASON;
 
 /// Who is acting. With the `primary` feature off, only [`Actor::Executor`] exists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -281,25 +295,104 @@ impl GuardInput {
     }
 }
 
+/// A canonicalisation callback: the canonical form of an existing path, `None` when it does not exist.
+pub type Canon<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
+
+/// Facts about where a command runs that [`check_bash`] cannot take: the hook passes them from its input.
+///
+/// Construct it with `BashContext::default()` and set the fields that are known.
+#[derive(Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct BashContext<'a> {
+    /// The directory the command starts in. Without it, the actor's natural root: the lane worktree, the
+    /// integration worktree for the merger, else the main root.
+    pub cwd: Option<&'a Path>,
+    /// The branch checked out in `cwd`, read by the hook from the worktree's `HEAD` without spawning git.
+    /// Without it, a command run outside a lane worktree is taken to run on the integration branch.
+    pub branch: Option<&'a str>,
+    /// Canonicalises an existing directory (the hooks pass dunce), as for [`check_path`].
+    pub canon: Option<Canon<'a>>,
+}
+
+impl std::fmt::Debug for BashContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BashContext")
+            .field("cwd", &self.cwd)
+            .field("branch", &self.branch)
+            .field("canon", &self.canon.map(|_| "fn"))
+            .finish()
+    }
+}
+
+fn no_canon(_: &Path) -> Option<PathBuf> {
+    None
+}
+
+fn verdict(out: engine::Out) -> Verdict {
+    match out {
+        engine::Out::Allow => Verdict::Allow,
+        engine::Out::Deny(h) => {
+            let (reason, hint) = texts::texts(&h);
+            Verdict::Deny {
+                rule: h.rule.id(),
+                reason,
+                hint,
+            }
+        }
+        engine::Out::Ask(h) => {
+            let (reason, _) = texts::texts(&h);
+            Verdict::Ask {
+                rule: h.rule.id(),
+                reason,
+            }
+        }
+    }
+}
+
 /// Checks one Bash or PowerShell command for the spec's actor. `background` is the tool's
 /// `run_in_background` flag (R-LANE-01).
-pub fn check_bash(_p: &PolicySpec, _command: &str, _shell: Shell, _background: bool) -> Verdict {
-    todo!("F4")
+pub fn check_bash(p: &PolicySpec, command: &str, shell: Shell, background: bool) -> Verdict {
+    check_bash_with(p, command, shell, background, &BashContext::default())
+}
+
+/// [`check_bash`] with the facts of where the command runs. The orchestrator's context guard answers
+/// [`Verdict::Ask`] in `warn` mode; every other rule denies.
+pub fn check_bash_with(p: &PolicySpec, command: &str, shell: Shell, background: bool, ctx: &BashContext) -> Verdict {
+    let view = engine::View::from_policy(p);
+    let canon: &dyn Fn(&Path) -> Option<PathBuf> = match ctx.canon {
+        Some(c) => c,
+        None => &no_canon,
+    };
+    let base = view.default_cwd();
+    let cwd = match ctx.cwd {
+        Some(c) => paths::normalize(&c.to_string_lossy(), &base, view.home(), canon),
+        None => base,
+    };
+    let at = engine::At {
+        cwd,
+        branch: ctx.branch.map(str::to_string),
+        canon,
+    };
+    verdict(view.command(command, shell, background, &at))
 }
 
 /// Checks one path a tool reads or writes. `canon` canonicalises an existing directory (the hooks pass dunce),
 /// so that a junction or symlink inside a worktree cannot point out of it.
 pub fn check_path(
-    _p: &PolicySpec,
-    _raw: &str,
-    _cwd: &Path,
-    _access: Access,
-    _canon: &dyn Fn(&Path) -> Option<PathBuf>,
+    p: &PolicySpec,
+    raw: &str,
+    cwd: &Path,
+    access: Access,
+    canon: &dyn Fn(&Path) -> Option<PathBuf>,
 ) -> Verdict {
-    todo!("F4")
+    let view = engine::View::from_policy(p);
+    verdict(view.path(raw, cwd, access, canon))
 }
 
 /// The executor guard's check. Reasons are always neutral: no rule ID, no rule text, no tool name (§7.6).
-pub fn guard_check(_g: &GuardSpec, _input: &GuardInput) -> Verdict {
-    todo!("F4")
+///
+/// A deny's `rule` is a neutral kind: `path`, `publish`, `hooks`, `history`, `branch`, `command`, `dynamic`
+/// or `input`; its reason is [`GUARD_REASON`]. Use [`guard_check_with`] to follow links inside the clone.
+pub fn guard_check(g: &GuardSpec, input: &GuardInput) -> Verdict {
+    guard_check_with(g, input, &no_canon)
 }

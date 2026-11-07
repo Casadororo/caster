@@ -2,9 +2,16 @@
 //! resolved, `$( )` and backticks as nested segments, wrappers unwrapped (`sh -c`, `pwsh -Command`, `cmd /c`,
 //! `eval`, `env`, `command`, `exec`, `nohup`, `time`, `xargs`), environment prefixes kept with their segment,
 //! and recursion stopped at depth 3.
+//!
+//! It parses the command the way the shell would rather than stripping quotes: a flag inside a quoted commit
+//! message stays one word of data. Nested commands (`$( )`, backticks, `<( )`, heredoc substitutions,
+//! `find -exec`) come out before the command that contains them, because they run first. A word whose value is
+//! only known when the command runs (an unknown variable, a substitution) is marked dynamic; a segment whose
+//! command name is dynamic is marked so that the rules can refuse it.
 
 use crate::Shell;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// One simple command after unwrapping.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +52,2762 @@ impl LexError {
     }
 }
 
+/// The deepest nesting the lexer follows: a command inside `sh -c`, `$( )`, backticks or `eval` is one level
+/// deeper than the command that holds it. Anything deeper is a [`LexError`].
+pub const MAX_DEPTH: u8 = 3;
+
+/// Groups and blocks that do not add a depth level (`( )`, `{ }`) still nest the parser; this bounds them.
+const MAX_NEST: u32 = 64;
+
 /// Splits a command into its segments, nested ones included.
-pub fn split(_command: &str, _shell: Shell) -> Result<Vec<Segment>, LexError> {
-    todo!("F4")
+pub fn split(command: &str, shell: Shell) -> Result<Vec<Segment>, LexError> {
+    Ok(lex(command, shell)?.into_iter().map(Seg::into_segment).collect())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The internal model, richer than `Segment`: the rules read it directly.
+
+/// The syntax a command string is written in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    #[default]
+    Sh,
+    Pwsh,
+    /// `cmd.exe`, reached only through `cmd /c`.
+    Cmd,
+}
+
+/// One word of a command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Word {
+    pub text: String,
+    /// Part of the word is only known when the command runs.
+    pub dynamic: bool,
+    /// The word holds a quoted or escaped part.
+    pub quoted: bool,
+    /// The word starts with a quote (in PowerShell, an expression rather than a command name).
+    pub first_quoted: bool,
+    /// The word holds an unquoted glob character.
+    pub glob: bool,
+    /// A PowerShell script block whose content was lexed as nested segments.
+    pub block: bool,
+    /// The word calls a .NET member: `$f.Delete()`, `[IO.File]::WriteAllText(...)`, `$items.ForEach('x')`.
+    pub invokes: bool,
+}
+
+impl Word {
+    pub(crate) fn lit(text: impl Into<String>) -> Self {
+        Word {
+            text: text.into(),
+            ..Word::default()
+        }
+    }
+}
+
+/// What follows a segment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Sep {
+    #[default]
+    End,
+    Seq,
+    And,
+    Or,
+    Pipe,
+    Background,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RedirOp {
+    Write,
+    Append,
+    Read,
+    ReadWrite,
+}
+
+/// A redirection to or from a file. Descriptor duplications (`2>&1`) are not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Redir {
+    pub op: RedirOp,
+    /// The redirection covers standard output (`>`, `1>`, `&>`, `*>`), not only another descriptor.
+    pub stdout: bool,
+    pub target: Word,
+}
+
+impl Redir {
+    pub(crate) fn writes(&self) -> bool {
+        matches!(self.op, RedirOp::Write | RedirOp::Append | RedirOp::ReadWrite)
+    }
+}
+
+/// One simple command, as the rules see it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Seg {
+    pub words: Vec<Word>,
+    pub env: Vec<(String, String)>,
+    pub redirects: Vec<Redir>,
+    pub depth: u8,
+    pub dynamic: bool,
+    pub sep: Sep,
+    pub dialect: Dialect,
+    /// The arguments are completed from standard input (`xargs`), so they are unknown.
+    pub stdin_args: bool,
+    /// The command was started detached from the call (`nohup`, `setsid`, `Start-Process` without `-Wait`).
+    pub detached: bool,
+    /// The directory the command runs in, when a wrapper names one (`env -C`, `-WorkingDirectory`).
+    pub chdir: Option<Word>,
+    /// PowerShell code that no command name shows: a .NET member call (`$f.Delete()`,
+    /// `[IO.File]::WriteAllText(...)`) or an assignment to a member or provider path (`$f.IsReadOnly = 1`,
+    /// `${c:.txt} = 'x'`). The segment is kept even when its words are an expression and were dropped.
+    pub net_member: bool,
+}
+
+impl Seg {
+    fn into_segment(self) -> Segment {
+        Segment {
+            argv: self.words.into_iter().map(|w| w.text).collect(),
+            env: self.env,
+            redirects: self
+                .redirects
+                .into_iter()
+                .filter(Redir::writes)
+                .map(|r| r.target.text)
+                .collect(),
+            depth: self.depth,
+            dynamic: self.dynamic,
+        }
+    }
+
+    pub(crate) fn argv(&self) -> Vec<String> {
+        self.words.iter().map(|w| w.text.clone()).collect()
+    }
+}
+
+/// The lowercase basename of a command word without an executable extension: `C:\Git\cmd\git.exe` → `git`.
+pub(crate) fn command_name(word: &str) -> String {
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word).to_lowercase();
+    if let Some((stem, ext)) = base.rsplit_once('.')
+        && !stem.is_empty()
+        && matches!(
+            ext,
+            "exe" | "com" | "cmd" | "bat" | "ps1" | "sh" | "bash" | "py" | "pyw" | "js" | "mjs" | "cjs"
+        )
+    {
+        return stem.to_string();
+    }
+    base
+}
+
+type Env = Vec<(String, String)>;
+type R<T> = Result<T, LexError>;
+
+/// Lexes a top-level command.
+pub(crate) fn lex(command: &str, shell: Shell) -> R<Vec<Seg>> {
+    let dialect = match shell {
+        Shell::PowerShell => Dialect::Pwsh,
+        _ => Dialect::Sh,
+    };
+    lex_str(command, dialect, 0, Vec::new(), HashMap::new(), 0)
+}
+
+fn lex_str(src: &str, dialect: Dialect, depth: u8, env: Env, vars: HashMap<String, String>, nest: u32) -> R<Vec<Seg>> {
+    if depth > MAX_DEPTH {
+        return Err(LexError::new(0, "the command nests deeper than 3 levels"));
+    }
+    let mut lx = Lx::new(src, dialect, vars, nest);
+    let mut env = env;
+    lx.parse_list(None, depth, &mut env)?;
+    Ok(lx.out)
+}
+
+#[derive(Debug, Default)]
+struct Raw {
+    words: Vec<Word>,
+    assigns: Vec<(String, String, bool)>,
+    redirects: Vec<Redir>,
+    /// PowerShell call operator `&` (or dot-sourcing) before the command name.
+    call: bool,
+    /// `name()`: a sh function definition; its body follows as segments of its own.
+    funcdef: bool,
+}
+
+struct Heredoc {
+    delim: String,
+    strip_tabs: bool,
+    expand: bool,
+    depth: u8,
+    env: Env,
+}
+
+#[derive(Default)]
+struct WordBuf {
+    words: Vec<Word>,
+    cur: Word,
+    started: bool,
+}
+
+impl WordBuf {
+    fn push_char(&mut self, c: char) {
+        self.cur.text.push(c);
+        self.started = true;
+    }
+
+    fn push_str(&mut self, s: &str) {
+        self.cur.text.push_str(s);
+        self.started = true;
+    }
+
+    fn mark_quoted(&mut self) {
+        if !self.started {
+            self.cur.first_quoted = true;
+        }
+        self.cur.quoted = true;
+        self.started = true;
+    }
+
+    /// An unquoted expansion: its value is split into fields on whitespace.
+    fn split_value(&mut self, value: &str) {
+        let ws = |c: char| c == ' ' || c == '\t' || c == '\n';
+        if value.is_empty() {
+            return;
+        }
+        if value.starts_with(ws) {
+            self.break_word();
+        }
+        for (i, part) in value.split(ws).filter(|p| !p.is_empty()).enumerate() {
+            if i > 0 {
+                self.break_word();
+            }
+            self.push_str(part);
+        }
+        if value.ends_with(ws) {
+            self.break_word();
+        }
+    }
+
+    fn break_word(&mut self) {
+        if self.started {
+            self.words.push(std::mem::take(&mut self.cur));
+            self.started = false;
+        }
+    }
+
+    fn finish(mut self) -> Vec<Word> {
+        self.break_word();
+        self.words
+    }
+}
+
+enum Step {
+    Done,
+    Again,
+    Consumed,
+}
+
+struct Lx {
+    chars: Vec<char>,
+    offs: Vec<usize>,
+    pos: usize,
+    dialect: Dialect,
+    vars: HashMap<String, String>,
+    out: Vec<Seg>,
+    nest: u32,
+    heredocs: Vec<Heredoc>,
+    /// The segment being finished follows a `|`, so a PowerShell `foreach` is `ForEach-Object`, not the loop.
+    after_pipe: bool,
+}
+
+fn is_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_squote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}')
+}
+
+fn is_dquote(c: char) -> bool {
+    matches!(c, '"' | '\u{201C}' | '\u{201D}' | '\u{201E}')
+}
+
+/// The PowerShell text before a `(` names a member, so the `(` calls it: `$f.Delete`, `[IO.File]::Delete`,
+/// `$x.$name`.
+fn names_member(text: &str) -> bool {
+    let rest = text.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+    if rest.len() == text.len() {
+        return false;
+    }
+    let rest = rest.strip_suffix('$').unwrap_or(rest);
+    (rest.len() > 1 && rest.ends_with('.')) || rest.ends_with("::")
+}
+
+/// A PowerShell assignment to a member or a provider path, which can change a file:
+/// `$f.IsReadOnly = $true`, `(Get-Item f).LastWriteTime = $d`, `${c:\f.txt} = 'x'`.
+fn member_assignment(words: &[Word]) -> bool {
+    let Some(w0) = words.first() else {
+        return false;
+    };
+    if w0.first_quoted {
+        return false;
+    }
+    let (lhs, inline) = match w0.text.split_once('=') {
+        Some((l, _)) if !l.is_empty() && !l.ends_with(['!', '<', '>']) => (l, true),
+        _ => (w0.text.as_str(), false),
+    };
+    let op = inline
+        || words
+            .get(1)
+            .is_some_and(|w| !w.quoted && matches!(w.text.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "??="));
+    if !op || !lhs.starts_with(['$', '(', '[']) {
+        return false;
+    }
+    let lower = lhs.to_lowercase();
+    let provider = lower.starts_with("${") && lower.contains(':') && !lower.starts_with("${env:");
+    provider || lhs.contains('.')
+}
+
+/// A `NAME=value` word: the name and the value.
+pub(crate) fn split_assignment(text: &str) -> Option<(String, String)> {
+    let (name, value) = text.split_once('=')?;
+    let name = name.strip_suffix('+').unwrap_or(name);
+    is_name(name).then(|| (name.to_string(), value.to_string()))
+}
+
+const SH_LEAD_KEYWORDS: &[&str] = &[
+    "!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac",
+];
+
+const SH_STATEMENTS: &[&str] = &["for", "select", "case", "function", "[[", "]]", "in", "coproc"];
+
+const PWSH_KEYWORDS: &[&str] = &[
+    "if",
+    "elseif",
+    "else",
+    "foreach",
+    "for",
+    "while",
+    "do",
+    "until",
+    "switch",
+    "try",
+    "catch",
+    "finally",
+    "trap",
+    "function",
+    "filter",
+    "param",
+    "begin",
+    "process",
+    "end",
+    "return",
+    "throw",
+    "exit",
+    "break",
+    "continue",
+    "data",
+    "dynamicparam",
+    "class",
+    "enum",
+    "using",
+    "workflow",
+    "parallel",
+    "sequence",
+];
+
+impl Lx {
+    fn new(src: &str, dialect: Dialect, vars: HashMap<String, String>, nest: u32) -> Self {
+        let mut chars = Vec::with_capacity(src.len());
+        let mut offs = Vec::with_capacity(src.len() + 1);
+        for (i, c) in src.char_indices() {
+            chars.push(c);
+            offs.push(i);
+        }
+        offs.push(src.len());
+        Lx {
+            chars,
+            offs,
+            pos: 0,
+            dialect,
+            vars,
+            out: Vec::new(),
+            nest,
+            heredocs: Vec::new(),
+            after_pipe: false,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn peek_at(&self, n: usize) -> Option<char> {
+        self.chars.get(self.pos + n).copied()
+    }
+
+    fn bump(&mut self) {
+        if self.pos < self.chars.len() {
+            self.pos += 1;
+        }
+    }
+
+    fn next_char(&mut self) -> Option<char> {
+        let c = self.peek();
+        self.bump();
+        c
+    }
+
+    fn slice(&self, from: usize, to: usize) -> String {
+        self.chars[from.min(self.chars.len())..to.min(self.chars.len())]
+            .iter()
+            .collect()
+    }
+
+    fn err(&self, message: &str) -> LexError {
+        LexError::new(self.offs[self.pos.min(self.chars.len())], message)
+    }
+
+    fn rest_starts_with(&self, s: &str) -> bool {
+        s.chars().enumerate().all(|(i, c)| self.peek_at(i) == Some(c))
+    }
+
+    fn skip_blanks(&mut self) {
+        loop {
+            match self.peek() {
+                Some(' ' | '\t' | '\r') => self.bump(),
+                Some('\\') if self.dialect == Dialect::Sh && self.peek_at(1) == Some('\n') => {
+                    self.bump();
+                    self.bump();
+                }
+                Some('\\')
+                    if self.dialect == Dialect::Sh
+                        && self.peek_at(1) == Some('\r')
+                        && self.peek_at(2) == Some('\n') =>
+                {
+                    self.pos += 3;
+                }
+                Some('`') if self.dialect == Dialect::Pwsh && matches!(self.peek_at(1), Some('\n' | '\r')) => {
+                    self.bump();
+                    if self.peek() == Some('\r') {
+                        self.bump();
+                    }
+                    if self.peek() == Some('\n') {
+                        self.bump();
+                    }
+                }
+                Some('^') if self.dialect == Dialect::Cmd && self.peek_at(1) == Some('\n') => {
+                    self.bump();
+                    self.bump();
+                }
+                _ => return,
+            }
+        }
+    }
+
+    fn skip_comment(&mut self) {
+        while let Some(c) = self.peek() {
+            if c == '\n' {
+                return;
+            }
+            self.bump();
+        }
+    }
+
+    fn skip_block_comment(&mut self) -> R<()> {
+        self.pos += 2;
+        loop {
+            match self.peek() {
+                None => return Err(self.err("unterminated block comment")),
+                Some('#') if self.peek_at(1) == Some('>') => {
+                    self.pos += 2;
+                    return Ok(());
+                }
+                _ => self.bump(),
+            }
+        }
+    }
+
+    fn is_sep(&self, c: char) -> bool {
+        match self.dialect {
+            Dialect::Sh => matches!(c, ';' | '&' | '|' | '\n' | '(' | ')'),
+            Dialect::Pwsh => matches!(c, ';' | '&' | '|' | '\n' | ')' | '}'),
+            Dialect::Cmd => matches!(c, '&' | '|' | '\n' | '(' | ')'),
+        }
+    }
+
+    fn enter(&mut self) -> R<()> {
+        self.nest += 1;
+        if self.nest > MAX_NEST {
+            return Err(self.err("the command nests too deeply"));
+        }
+        Ok(())
+    }
+
+    /// Parses commands up to `term` (consumed) or the end of input.
+    fn parse_list(&mut self, term: Option<char>, depth: u8, env: &mut Env) -> R<()> {
+        let mut parens = 0u32;
+        let mut piped = false;
+        loop {
+            self.skip_blanks();
+            let Some(c) = self.peek() else {
+                if term.is_some() {
+                    return Err(self.err("a group or substitution is not closed"));
+                }
+                return Ok(());
+            };
+            if Some(c) == term && parens == 0 {
+                self.bump();
+                return Ok(());
+            }
+            match c {
+                '\n' => {
+                    self.bump();
+                    self.read_heredocs()?;
+                    continue;
+                }
+                ';' | '|' => {
+                    self.bump();
+                    continue;
+                }
+                '#' if self.dialect != Dialect::Cmd => {
+                    self.skip_comment();
+                    continue;
+                }
+                '<' if self.dialect == Dialect::Pwsh && self.peek_at(1) == Some('#') => {
+                    self.skip_block_comment()?;
+                    continue;
+                }
+                '(' if self.dialect != Dialect::Pwsh => {
+                    self.bump();
+                    parens += 1;
+                    continue;
+                }
+                ')' if self.dialect != Dialect::Pwsh => {
+                    self.bump();
+                    parens = parens.saturating_sub(1);
+                    continue;
+                }
+                '&' if self.dialect == Dialect::Cmd => {
+                    self.bump();
+                    continue;
+                }
+                ')' | '}' if self.dialect == Dialect::Pwsh => {
+                    self.bump();
+                    continue;
+                }
+                _ => {}
+            }
+            let start = self.pos;
+            let raw = self.parse_command(depth, env, term)?;
+            let sep = self.read_sep();
+            self.after_pipe = piped;
+            self.finish(raw, sep, depth, env)?;
+            piped = sep == Sep::Pipe;
+            if self.pos == start {
+                self.bump();
+            }
+        }
+    }
+
+    fn parse_command(&mut self, depth: u8, env: &Env, term: Option<char>) -> R<Raw> {
+        let mut raw = Raw::default();
+        loop {
+            self.skip_blanks();
+            let Some(c) = self.peek() else { break };
+            if Some(c) == term {
+                break;
+            }
+            if self.dialect == Dialect::Sh
+                && c == '&'
+                && self.peek_at(1) == Some('>')
+                && let Some(r) = self.try_redirect(depth, env)?
+            {
+                raw.redirects.extend(r);
+                continue;
+            }
+            if self.dialect == Dialect::Pwsh && c == '&' && self.peek_at(1) != Some('&') && raw.words.is_empty() {
+                self.bump();
+                raw.call = true;
+                continue;
+            }
+            if self.dialect == Dialect::Sh
+                && c == '('
+                && raw.words.len() == 1
+                && raw.assigns.is_empty()
+                && self.paren_pair_follows()
+            {
+                raw.funcdef = true;
+                break;
+            }
+            if self.is_sep(c) {
+                break;
+            }
+            if c == '#' && self.dialect != Dialect::Cmd {
+                break;
+            }
+            if self.dialect == Dialect::Pwsh && c == '<' && self.peek_at(1) == Some('#') {
+                self.skip_block_comment()?;
+                continue;
+            }
+            if let Some(r) = self.try_redirect(depth, env)? {
+                raw.redirects.extend(r);
+                continue;
+            }
+            if self.dialect == Dialect::Pwsh
+                && self.rest_starts_with("--%")
+                && matches!(self.peek_at(3), None | Some(' ' | '\t' | '\r' | '\n'))
+            {
+                self.pos += 3;
+                let start = self.pos;
+                while let Some(c) = self.peek() {
+                    if c == '\n' || c == '|' {
+                        break;
+                    }
+                    self.bump();
+                }
+                let rest = self.slice(start, self.pos);
+                raw.words.extend(rest.split_whitespace().map(Word::lit));
+                continue;
+            }
+            let before = self.pos;
+            let words = self.read_word(depth, env)?;
+            if self.pos == before {
+                break;
+            }
+            for w in words {
+                if self.dialect == Dialect::Sh
+                    && raw.words.is_empty()
+                    && !w.first_quoted
+                    && let Some((k, v)) = split_assignment(&w.text)
+                {
+                    raw.assigns.push((k, v, w.dynamic));
+                    continue;
+                }
+                raw.words.push(w);
+            }
+        }
+        Ok(raw)
+    }
+
+    /// `()` follows, possibly with blanks: the tail of a function definition `name ()`.
+    fn paren_pair_follows(&mut self) -> bool {
+        let mut i = 1;
+        while matches!(self.peek_at(i), Some(' ' | '\t')) {
+            i += 1;
+        }
+        if self.peek_at(i) == Some(')') {
+            self.pos += i + 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn read_sep(&mut self) -> Sep {
+        self.skip_blanks();
+        match self.peek() {
+            None => Sep::End,
+            Some(';') => {
+                self.bump();
+                while matches!(self.peek(), Some(';' | '&')) {
+                    self.bump();
+                }
+                Sep::Seq
+            }
+            Some('&') => {
+                self.bump();
+                if self.peek() == Some('&') {
+                    self.bump();
+                    Sep::And
+                } else if self.dialect == Dialect::Cmd {
+                    Sep::Seq
+                } else {
+                    Sep::Background
+                }
+            }
+            Some('|') => {
+                self.bump();
+                match self.peek() {
+                    Some('|') => {
+                        self.bump();
+                        Sep::Or
+                    }
+                    Some('&') if self.dialect == Dialect::Sh => {
+                        self.bump();
+                        Sep::Pipe
+                    }
+                    _ => Sep::Pipe,
+                }
+            }
+            _ => Sep::Seq,
+        }
+    }
+
+    /// A redirection at the current position, with its target. `Ok(None)` when there is none; `Ok(Some(vec![]))`
+    /// for a descriptor duplication or a here-string, which name no file.
+    fn try_redirect(&mut self, depth: u8, env: &Env) -> R<Option<Vec<Redir>>> {
+        let save = self.pos;
+        let mut fd = String::new();
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() || (self.dialect == Dialect::Pwsh && c == '*' && fd.is_empty()) {
+                fd.push(c);
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let to_stdout = fd.is_empty() || fd == "1" || fd == "*";
+        let op = match self.peek() {
+            Some('>') => {
+                self.bump();
+                match self.peek() {
+                    Some('>') => {
+                        self.bump();
+                        RedirOp::Append
+                    }
+                    Some('|') if self.dialect == Dialect::Sh => {
+                        self.bump();
+                        RedirOp::Write
+                    }
+                    Some('&') => {
+                        self.bump();
+                        if matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == '-') {
+                            while matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == '-') {
+                                self.bump();
+                            }
+                            return Ok(Some(Vec::new()));
+                        }
+                        RedirOp::Write
+                    }
+                    Some('(') if self.dialect == Dialect::Sh && fd.is_empty() => {
+                        self.pos = save;
+                        return Ok(None);
+                    }
+                    _ => RedirOp::Write,
+                }
+            }
+            Some('<') => {
+                if self.dialect == Dialect::Sh && fd.is_empty() && self.peek_at(1) == Some('(') {
+                    self.pos = save;
+                    return Ok(None);
+                }
+                self.bump();
+                match self.peek() {
+                    Some('<') if self.dialect == Dialect::Sh => {
+                        self.bump();
+                        if self.peek() == Some('<') {
+                            self.bump();
+                            // A here-string: its word is data, though its substitutions run.
+                            self.skip_blanks();
+                            let _ = self.read_word(depth, env)?;
+                            return Ok(Some(Vec::new()));
+                        }
+                        let strip_tabs = if self.peek() == Some('-') {
+                            self.bump();
+                            true
+                        } else {
+                            false
+                        };
+                        self.skip_blanks();
+                        let words = self.read_word(depth, env)?;
+                        let Some(delim) = words.into_iter().next() else {
+                            return Err(self.err("a here-document has no delimiter"));
+                        };
+                        self.heredocs.push(Heredoc {
+                            delim: delim.text,
+                            strip_tabs,
+                            expand: !delim.quoted,
+                            depth,
+                            env: env.clone(),
+                        });
+                        return Ok(Some(Vec::new()));
+                    }
+                    Some('>') => {
+                        self.bump();
+                        RedirOp::ReadWrite
+                    }
+                    Some('&') => {
+                        self.bump();
+                        while matches!(self.peek(), Some(c) if c.is_ascii_digit() || c == '-') {
+                            self.bump();
+                        }
+                        return Ok(Some(Vec::new()));
+                    }
+                    _ => RedirOp::Read,
+                }
+            }
+            Some('&') if self.dialect == Dialect::Sh && fd.is_empty() && self.peek_at(1) == Some('>') => {
+                self.pos += 2;
+                if self.peek() == Some('>') {
+                    self.bump();
+                    RedirOp::Append
+                } else {
+                    RedirOp::Write
+                }
+            }
+            _ => {
+                self.pos = save;
+                return Ok(None);
+            }
+        };
+        let stdout = to_stdout && op != RedirOp::Read;
+        self.skip_blanks();
+        let words = self.read_word(depth, env)?;
+        let Some(target) = words.into_iter().next() else {
+            return Err(self.err("a redirection has no target"));
+        };
+        Ok(Some(vec![Redir { op, stdout, target }]))
+    }
+
+    fn read_word(&mut self, depth: u8, env: &Env) -> R<Vec<Word>> {
+        match self.dialect {
+            Dialect::Sh => self.read_word_sh(depth, env),
+            Dialect::Pwsh => self.read_word_pwsh(depth, env),
+            Dialect::Cmd => Ok(self.read_word_cmd()),
+        }
+    }
+
+    // ---- sh ---------------------------------------------------------------------------------------------------
+
+    fn read_word_sh(&mut self, depth: u8, env: &Env) -> R<Vec<Word>> {
+        let mut wb = WordBuf::default();
+        while let Some(c) = self.peek() {
+            match c {
+                ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | ')' => break,
+                '(' => {
+                    // An array assignment `a=(1 2)` keeps its parentheses in the word.
+                    let text = &wb.cur.text;
+                    if let Some(name) = text.strip_suffix('=')
+                        && is_name(name.strip_suffix('+').unwrap_or(name))
+                    {
+                        let mut level = 0u32;
+                        while let Some(x) = self.next_char() {
+                            wb.push_char(x);
+                            match x {
+                                '(' => level += 1,
+                                ')' => {
+                                    level -= 1;
+                                    if level == 0 {
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                '<' | '>' => {
+                    if !wb.started && self.peek_at(1) == Some('(') {
+                        self.pos += 2;
+                        self.nested_list(')', depth + 1, env)?;
+                        wb.cur.dynamic = true;
+                        wb.push_str(if c == '<' { "<(...)" } else { ">(...)" });
+                        continue;
+                    }
+                    break;
+                }
+                '\\' => {
+                    self.bump();
+                    match self.peek() {
+                        None => wb.push_char('\\'),
+                        Some('\n') => self.bump(),
+                        Some(x) => {
+                            self.bump();
+                            wb.cur.quoted = true;
+                            wb.push_char(x);
+                        }
+                    }
+                }
+                '\'' => {
+                    self.bump();
+                    wb.mark_quoted();
+                    loop {
+                        match self.next_char() {
+                            None => return Err(self.err("a single quote is not closed")),
+                            Some('\'') => break,
+                            Some(x) => wb.push_char(x),
+                        }
+                    }
+                }
+                '"' => {
+                    self.bump();
+                    wb.mark_quoted();
+                    self.read_dquote_sh(&mut wb, depth, env)?;
+                }
+                '$' => self.read_dollar_sh(&mut wb, false, depth, env)?,
+                '`' => self.read_backtick(&mut wb, depth, env)?,
+                '*' | '?' | '[' => {
+                    self.bump();
+                    wb.cur.glob = true;
+                    wb.push_char(c);
+                }
+                _ => {
+                    self.bump();
+                    wb.push_char(c);
+                }
+            }
+        }
+        Ok(wb.finish())
+    }
+
+    fn read_dquote_sh(&mut self, wb: &mut WordBuf, depth: u8, env: &Env) -> R<()> {
+        loop {
+            match self.peek() {
+                None => return Err(self.err("a double quote is not closed")),
+                Some('"') => {
+                    self.bump();
+                    return Ok(());
+                }
+                Some('\\') => {
+                    self.bump();
+                    match self.peek() {
+                        Some(x @ ('$' | '`' | '"' | '\\')) => {
+                            self.bump();
+                            wb.push_char(x);
+                        }
+                        Some('\n') => self.bump(),
+                        Some(_) => wb.push_char('\\'),
+                        None => return Err(self.err("a double quote is not closed")),
+                    }
+                }
+                Some('$') => self.read_dollar_sh(wb, true, depth, env)?,
+                Some('`') => self.read_backtick(wb, depth, env)?,
+                Some(x) => {
+                    self.bump();
+                    wb.push_char(x);
+                }
+            }
+        }
+    }
+
+    fn substitute(&self, wb: &mut WordBuf, name: &str, quoted: bool, written: &str) {
+        match self.vars.get(name) {
+            Some(value) if quoted => wb.push_str(value),
+            Some(value) => wb.split_value(value),
+            None => {
+                wb.cur.dynamic = true;
+                wb.push_str(written);
+            }
+        }
+    }
+
+    fn read_dollar_sh(&mut self, wb: &mut WordBuf, quoted: bool, depth: u8, env: &Env) -> R<()> {
+        let start = self.pos;
+        self.bump();
+        match self.peek() {
+            Some('(') => {
+                if self.peek_at(1) == Some('(') {
+                    self.pos += 2;
+                    self.read_arith(depth, env)?;
+                } else {
+                    self.bump();
+                    self.nested_list(')', depth + 1, env)?;
+                }
+                wb.cur.dynamic = true;
+                let text = self.slice(start, self.pos);
+                wb.push_str(&text);
+            }
+            Some('{') => {
+                self.bump();
+                let inner_start = self.pos;
+                self.read_braced(depth, env)?;
+                let inner = self.slice(inner_start, self.pos.saturating_sub(1));
+                let written = self.slice(start, self.pos);
+                if is_name(&inner) || (inner.len() == 1 && inner.chars().all(|c| c.is_ascii_digit())) {
+                    self.substitute(wb, &inner, quoted, &written);
+                } else {
+                    wb.cur.dynamic = true;
+                    wb.push_str(&written);
+                }
+            }
+            Some('\'') if !quoted => {
+                self.bump();
+                wb.mark_quoted();
+                self.read_ansi_c(wb)?;
+            }
+            Some('"') if !quoted => {
+                self.bump();
+                wb.mark_quoted();
+                self.read_dquote_sh(wb, depth, env)?;
+            }
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                let name_start = self.pos;
+                while matches!(self.peek(), Some(x) if x.is_ascii_alphanumeric() || x == '_') {
+                    self.bump();
+                }
+                let name = self.slice(name_start, self.pos);
+                let written = self.slice(start, self.pos);
+                self.substitute(wb, &name, quoted, &written);
+            }
+            Some(c) if c.is_ascii_digit() || "@*#?$!-".contains(c) => {
+                self.bump();
+                let written = self.slice(start, self.pos);
+                self.substitute(wb, &c.to_string(), quoted, &written);
+            }
+            _ => wb.push_char('$'),
+        }
+        Ok(())
+    }
+
+    fn read_ansi_c(&mut self, wb: &mut WordBuf) -> R<()> {
+        loop {
+            match self.next_char() {
+                None => return Err(self.err("a single quote is not closed")),
+                Some('\'') => return Ok(()),
+                Some('\\') => {
+                    let Some(e) = self.next_char() else {
+                        return Err(self.err("a single quote is not closed"));
+                    };
+                    match e {
+                        'n' => wb.push_char('\n'),
+                        't' => wb.push_char('\t'),
+                        'r' => wb.push_char('\r'),
+                        'a' => wb.push_char('\u{7}'),
+                        'b' => wb.push_char('\u{8}'),
+                        'e' | 'E' => wb.push_char('\u{1b}'),
+                        'f' => wb.push_char('\u{c}'),
+                        'v' => wb.push_char('\u{b}'),
+                        'x' | 'u' | 'U' => {
+                            let max = match e {
+                                'x' => 2,
+                                'u' => 4,
+                                _ => 8,
+                            };
+                            let mut digits = String::new();
+                            while digits.len() < max && matches!(self.peek(), Some(h) if h.is_ascii_hexdigit()) {
+                                digits.push(self.next_char().unwrap_or('0'));
+                            }
+                            match u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32) {
+                                Some(ch) => wb.push_char(ch),
+                                None => wb.push_str(&format!("\\{e}{digits}")),
+                            }
+                        }
+                        '0'..='7' => {
+                            let mut digits = e.to_string();
+                            while digits.len() < 3 && matches!(self.peek(), Some('0'..='7')) {
+                                digits.push(self.next_char().unwrap_or('0'));
+                            }
+                            let value = u32::from_str_radix(&digits, 8).unwrap_or(0);
+                            wb.push_char(char::from_u32(value).unwrap_or('\0'));
+                        }
+                        other => wb.push_char(other),
+                    }
+                }
+                Some(x) => wb.push_char(x),
+            }
+        }
+    }
+
+    /// The body of `$(( ))`, after the opening `$((`; substitutions inside it run.
+    fn read_arith(&mut self, depth: u8, env: &Env) -> R<()> {
+        let mut level = 2u32;
+        let mut scratch = WordBuf::default();
+        loop {
+            match self.peek() {
+                None => return Err(self.err("an arithmetic expansion is not closed")),
+                Some('(') => {
+                    self.bump();
+                    level += 1;
+                }
+                Some(')') => {
+                    self.bump();
+                    level -= 1;
+                    if level == 0 {
+                        return Ok(());
+                    }
+                }
+                Some('$') => self.read_dollar_sh(&mut scratch, true, depth, env)?,
+                Some('`') => self.read_backtick(&mut scratch, depth, env)?,
+                Some(_) => self.bump(),
+            }
+        }
+    }
+
+    /// The body of `${ }`, after the opening brace, through the closing one.
+    fn read_braced(&mut self, depth: u8, env: &Env) -> R<()> {
+        let mut level = 1u32;
+        let mut scratch = WordBuf::default();
+        loop {
+            match self.peek() {
+                None => return Err(self.err("a parameter expansion is not closed")),
+                Some('{') => {
+                    self.bump();
+                    level += 1;
+                }
+                Some('}') => {
+                    self.bump();
+                    level -= 1;
+                    if level == 0 {
+                        return Ok(());
+                    }
+                }
+                Some('\\') => {
+                    self.bump();
+                    self.bump();
+                }
+                Some('\'') => {
+                    self.bump();
+                    loop {
+                        match self.next_char() {
+                            None => return Err(self.err("a single quote is not closed")),
+                            Some('\'') => break,
+                            Some(_) => {}
+                        }
+                    }
+                }
+                Some('"') => {
+                    self.bump();
+                    self.read_dquote_sh(&mut scratch, depth, env)?;
+                }
+                Some('$') => self.read_dollar_sh(&mut scratch, true, depth, env)?,
+                Some('`') => self.read_backtick(&mut scratch, depth, env)?,
+                Some(_) => self.bump(),
+            }
+        }
+    }
+
+    fn read_backtick(&mut self, wb: &mut WordBuf, depth: u8, env: &Env) -> R<()> {
+        let start = self.pos;
+        self.bump();
+        let mut content = String::new();
+        loop {
+            match self.next_char() {
+                None => return Err(self.err("a backquote is not closed")),
+                Some('`') => break,
+                Some('\\') => match self.peek() {
+                    Some(x @ ('`' | '\\' | '$')) => {
+                        self.bump();
+                        content.push(x);
+                    }
+                    Some(_) => content.push('\\'),
+                    None => return Err(self.err("a backquote is not closed")),
+                },
+                Some(x) => content.push(x),
+            }
+        }
+        self.nested_string(&content, Dialect::Sh, depth + 1, env.clone(), self.vars.clone())?;
+        wb.cur.dynamic = true;
+        let text = self.slice(start, self.pos);
+        wb.push_str(&text);
+        Ok(())
+    }
+
+    // ---- PowerShell -------------------------------------------------------------------------------------------
+
+    fn read_word_pwsh(&mut self, depth: u8, env: &Env) -> R<Vec<Word>> {
+        let mut wb = WordBuf::default();
+        while let Some(c) = self.peek() {
+            match c {
+                ' ' | '\t' | '\r' | '\n' | ';' | '|' | ')' | '}' | '&' | '>' | '<' => break,
+                '(' => {
+                    if names_member(&wb.cur.text) {
+                        wb.cur.invokes = true;
+                    }
+                    self.bump();
+                    self.group(')', depth, env)?;
+                    wb.cur.dynamic = true;
+                    wb.push_str("(...)");
+                }
+                '{' => {
+                    self.bump();
+                    self.group('}', depth, env)?;
+                    if !wb.started {
+                        wb.cur.block = true;
+                    }
+                    wb.push_str("{...}");
+                }
+                '$' => self.read_dollar_pwsh(&mut wb, depth, env)?,
+                '@' => match self.peek_at(1) {
+                    Some('(') => {
+                        self.pos += 2;
+                        self.nested_list(')', depth + 1, env)?;
+                        wb.cur.dynamic = true;
+                        wb.push_str("@(...)");
+                    }
+                    Some('{') => {
+                        self.pos += 2;
+                        self.group('}', depth, env)?;
+                        wb.cur.dynamic = true;
+                        wb.push_str("@{...}");
+                    }
+                    Some(q) if (is_dquote(q) || is_squote(q)) && self.herestring_opens() => {
+                        self.read_herestring(&mut wb, is_dquote(q), depth, env)?;
+                    }
+                    Some(x) if x.is_alphanumeric() || x == '_' => {
+                        let start = self.pos;
+                        self.bump();
+                        while matches!(self.peek(), Some(y) if y.is_alphanumeric() || y == '_') {
+                            self.bump();
+                        }
+                        wb.cur.dynamic = true;
+                        let text = self.slice(start, self.pos);
+                        wb.push_str(&text);
+                    }
+                    _ => {
+                        self.bump();
+                        wb.push_char('@');
+                    }
+                },
+                q if is_squote(q) => {
+                    self.bump();
+                    wb.mark_quoted();
+                    loop {
+                        match self.next_char() {
+                            None => return Err(self.err("a single quote is not closed")),
+                            Some(x) if is_squote(x) => {
+                                if matches!(self.peek(), Some(y) if is_squote(y)) {
+                                    self.bump();
+                                    wb.push_char(x);
+                                } else {
+                                    break;
+                                }
+                            }
+                            Some(x) => wb.push_char(x),
+                        }
+                    }
+                }
+                q if is_dquote(q) => {
+                    self.bump();
+                    wb.mark_quoted();
+                    self.read_dquote_pwsh(&mut wb, depth, env)?;
+                }
+                '`' => {
+                    self.bump();
+                    match self.next_char() {
+                        None => {}
+                        Some('\n') => break,
+                        Some('\r') => {
+                            if self.peek() == Some('\n') {
+                                self.bump();
+                            }
+                            break;
+                        }
+                        Some(x) => {
+                            wb.cur.quoted = true;
+                            wb.push_char(pwsh_escape(x));
+                        }
+                    }
+                }
+                '[' if !wb.started => {
+                    let mut level = 0u32;
+                    while let Some(x) = self.next_char() {
+                        wb.push_char(x);
+                        match x {
+                            '[' => level += 1,
+                            ']' => {
+                                level -= 1;
+                                if level == 0 {
+                                    break;
+                                }
+                            }
+                            '\n' => return Err(self.err("a type literal is not closed")),
+                            _ => {}
+                        }
+                    }
+                }
+                '*' | '?' | '[' => {
+                    self.bump();
+                    wb.cur.glob = true;
+                    wb.push_char(c);
+                }
+                '#' if !wb.started => break,
+                _ => {
+                    self.bump();
+                    wb.push_char(c);
+                }
+            }
+        }
+        Ok(wb.finish())
+    }
+
+    /// `@"` or `@'` followed by the end of the line: a here-string.
+    fn herestring_opens(&self) -> bool {
+        let mut i = 2;
+        while matches!(self.peek_at(i), Some(' ' | '\t')) {
+            i += 1;
+        }
+        matches!(self.peek_at(i), Some('\n' | '\r'))
+    }
+
+    fn read_herestring(&mut self, wb: &mut WordBuf, expand: bool, depth: u8, env: &Env) -> R<()> {
+        self.pos += 2;
+        while matches!(self.peek(), Some(' ' | '\t' | '\r')) {
+            self.bump();
+        }
+        self.bump();
+        wb.mark_quoted();
+        let start = self.pos;
+        loop {
+            let line_start = self.pos;
+            if self.peek().is_none() {
+                return Err(self.err("a here-string is not closed"));
+            }
+            let at_close = matches!(self.peek(), Some(q) if (expand && is_dquote(q)) || (!expand && is_squote(q)))
+                && self.peek_at(1) == Some('@');
+            if at_close {
+                let body = self.slice(start, line_start);
+                self.pos += 2;
+                if expand {
+                    self.scan_expansions(&body, Dialect::Pwsh, depth, env)?;
+                }
+                wb.push_str(body.trim_end_matches(['\n', '\r']));
+                return Ok(());
+            }
+            while let Some(c) = self.next_char() {
+                if c == '\n' {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn read_dquote_pwsh(&mut self, wb: &mut WordBuf, depth: u8, env: &Env) -> R<()> {
+        loop {
+            match self.peek() {
+                None => return Err(self.err("a double quote is not closed")),
+                Some(q) if is_dquote(q) => {
+                    self.bump();
+                    if matches!(self.peek(), Some(r) if is_dquote(r)) {
+                        self.bump();
+                        wb.push_char('"');
+                    } else {
+                        return Ok(());
+                    }
+                }
+                Some('`') => {
+                    self.bump();
+                    match self.next_char() {
+                        None => return Err(self.err("a double quote is not closed")),
+                        Some(x) => wb.push_char(pwsh_escape(x)),
+                    }
+                }
+                Some('$') => self.read_dollar_pwsh(wb, depth, env)?,
+                Some(x) => {
+                    self.bump();
+                    wb.push_char(x);
+                }
+            }
+        }
+    }
+
+    fn read_dollar_pwsh(&mut self, wb: &mut WordBuf, depth: u8, env: &Env) -> R<()> {
+        let start = self.pos;
+        self.bump();
+        match self.peek() {
+            Some('(') => {
+                self.bump();
+                self.nested_list(')', depth + 1, env)?;
+                wb.cur.dynamic = true;
+                let text = self.slice(start, self.pos);
+                wb.push_str(&text);
+            }
+            Some('{') => {
+                self.bump();
+                let name_start = self.pos;
+                loop {
+                    match self.next_char() {
+                        None => return Err(self.err("a variable name is not closed")),
+                        Some('}') => break,
+                        Some('`') => self.bump(),
+                        Some(_) => {}
+                    }
+                }
+                let name = self.slice(name_start, self.pos - 1);
+                let written = self.slice(start, self.pos);
+                self.pwsh_var(wb, &name, &written);
+            }
+            Some(c) if c.is_alphanumeric() || c == '_' || c == '?' || c == '^' || c == '$' => {
+                let name_start = self.pos;
+                if matches!(c, '?' | '^' | '$') {
+                    self.bump();
+                } else {
+                    while matches!(self.peek(), Some(x) if x.is_alphanumeric() || x == '_' || x == ':') {
+                        // A drive-qualified name such as `env:X`; a trailing `:` is not part of it.
+                        if self.peek() == Some(':')
+                            && !matches!(self.peek_at(1), Some(y) if y.is_alphanumeric() || y == '_')
+                        {
+                            break;
+                        }
+                        self.bump();
+                    }
+                }
+                let name = self.slice(name_start, self.pos);
+                let written = self.slice(start, self.pos);
+                self.pwsh_var(wb, &name, &written);
+            }
+            _ => wb.push_char('$'),
+        }
+        Ok(())
+    }
+
+    fn pwsh_var(&self, wb: &mut WordBuf, name: &str, written: &str) {
+        let lower = name.to_lowercase();
+        if matches!(lower.as_str(), "true" | "false" | "null") {
+            wb.push_str(written);
+            return;
+        }
+        match self.vars.get(&lower) {
+            Some(v) => wb.push_str(v),
+            None => {
+                wb.cur.dynamic = true;
+                wb.push_str(written);
+            }
+        }
+    }
+
+    /// A PowerShell `( )`, `{ }` or `@{ }` body: lexed as nested segments at the same depth.
+    fn group(&mut self, term: char, depth: u8, env: &Env) -> R<()> {
+        self.enter()?;
+        let mut inner = env.clone();
+        self.parse_list(Some(term), depth, &mut inner)?;
+        self.nest -= 1;
+        Ok(())
+    }
+
+    // ---- cmd --------------------------------------------------------------------------------------------------
+
+    fn read_word_cmd(&mut self) -> Vec<Word> {
+        let mut wb = WordBuf::default();
+        while let Some(c) = self.peek() {
+            match c {
+                ' ' | '\t' | '\r' | '\n' | '&' | '|' | '(' | ')' | '<' | '>' => break,
+                '^' => {
+                    self.bump();
+                    if let Some(x) = self.next_char()
+                        && x != '\n'
+                    {
+                        wb.cur.quoted = true;
+                        wb.push_char(x);
+                    }
+                }
+                '"' => {
+                    self.bump();
+                    wb.mark_quoted();
+                    while let Some(x) = self.next_char() {
+                        if x == '"' {
+                            break;
+                        }
+                        wb.push_char(x);
+                    }
+                }
+                '%' => {
+                    let start = self.pos;
+                    self.bump();
+                    let mut j = 0;
+                    while matches!(self.peek_at(j), Some(x) if x != '%' && !x.is_whitespace()) {
+                        j += 1;
+                    }
+                    if j > 0 && self.peek_at(j) == Some('%') {
+                        self.pos += j + 1;
+                        wb.cur.dynamic = true;
+                        let text = self.slice(start, self.pos);
+                        wb.push_str(&text);
+                    } else if matches!(self.peek(), Some(x) if x.is_ascii_digit() || x == '~' || x == '*') {
+                        while matches!(self.peek(), Some(x) if !x.is_whitespace() && !"&|<>()".contains(x)) {
+                            self.bump();
+                        }
+                        wb.cur.dynamic = true;
+                        let text = self.slice(start, self.pos);
+                        wb.push_str(&text);
+                    } else {
+                        wb.push_char('%');
+                    }
+                }
+                '*' | '?' => {
+                    self.bump();
+                    wb.cur.glob = true;
+                    wb.push_char(c);
+                }
+                _ => {
+                    self.bump();
+                    wb.push_char(c);
+                }
+            }
+        }
+        wb.finish()
+    }
+
+    // ---- nesting ----------------------------------------------------------------------------------------------
+
+    /// A same-stream substitution (`$( )`, `<( )`, `@( )`): its commands are one level deeper.
+    fn nested_list(&mut self, term: char, depth: u8, env: &Env) -> R<()> {
+        if depth > MAX_DEPTH {
+            return Err(self.err("the command nests deeper than 3 levels"));
+        }
+        self.enter()?;
+        let mut inner = env.clone();
+        self.parse_list(Some(term), depth, &mut inner)?;
+        self.nest -= 1;
+        Ok(())
+    }
+
+    /// A string that runs as a command (`sh -c`, backticks, `eval`): lexed on its own, one level deeper.
+    fn nested_string(
+        &mut self,
+        src: &str,
+        dialect: Dialect,
+        depth: u8,
+        env: Env,
+        vars: HashMap<String, String>,
+    ) -> R<()> {
+        if depth > MAX_DEPTH {
+            return Err(self.err("the command nests deeper than 3 levels"));
+        }
+        if self.nest + 1 > MAX_NEST {
+            return Err(self.err("the command nests too deeply"));
+        }
+        let segs = lex_str(src, dialect, depth, env, vars, self.nest + 1)
+            .map_err(|e| LexError::new(self.offs[self.pos.min(self.chars.len())], e.message))?;
+        self.out.extend(segs);
+        Ok(())
+    }
+
+    /// Runs the substitutions of an expanding here-document or here-string body.
+    fn scan_expansions(&mut self, body: &str, dialect: Dialect, depth: u8, env: &Env) -> R<()> {
+        let mut sub = Lx::new(body, dialect, self.vars.clone(), self.nest);
+        let mut scratch = WordBuf::default();
+        while let Some(c) = sub.peek() {
+            match (c, dialect) {
+                ('\\', Dialect::Sh) | ('`', Dialect::Pwsh) => {
+                    sub.bump();
+                    sub.bump();
+                }
+                ('$', Dialect::Sh) => sub.read_dollar_sh(&mut scratch, true, depth, env)?,
+                ('`', Dialect::Sh) => sub.read_backtick(&mut scratch, depth, env)?,
+                ('$', _) => sub.read_dollar_pwsh(&mut scratch, depth, env)?,
+                _ => sub.bump(),
+            }
+        }
+        self.out.append(&mut sub.out);
+        Ok(())
+    }
+
+    fn read_heredocs(&mut self) -> R<()> {
+        let docs = std::mem::take(&mut self.heredocs);
+        for doc in docs {
+            let mut body = String::new();
+            loop {
+                if self.peek().is_none() {
+                    break;
+                }
+                let start = self.pos;
+                while let Some(c) = self.next_char() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+                let line = self.slice(start, self.pos);
+                let line = line.trim_end_matches('\n').trim_end_matches('\r');
+                let cmp = if doc.strip_tabs {
+                    line.trim_start_matches('\t')
+                } else {
+                    line
+                };
+                if cmp == doc.delim {
+                    break;
+                }
+                body.push_str(line);
+                body.push('\n');
+            }
+            if doc.expand {
+                self.scan_expansions(&body, Dialect::Sh, doc.depth, &doc.env)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- statements -------------------------------------------------------------------------------------------
+
+    fn finish(&mut self, raw: Raw, sep: Sep, depth: u8, env: &mut Env) -> R<()> {
+        if raw.funcdef {
+            return Ok(());
+        }
+        let mut words = raw.words;
+        let mut prefix: Env = Vec::new();
+        let mut call = raw.call;
+        let mut net_member = self.dialect == Dialect::Pwsh && words.iter().any(|w| w.invokes);
+        for (k, v, dynamic) in &raw.assigns {
+            prefix.push((k.clone(), v.clone()));
+            if words.is_empty() && !dynamic {
+                self.vars.insert(k.clone(), v.clone());
+            }
+        }
+        match self.dialect {
+            Dialect::Sh => {
+                while let Some(w0) = words.first() {
+                    if !w0.quoted && SH_LEAD_KEYWORDS.contains(&w0.text.as_str()) {
+                        words.remove(0);
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(w0) = words.first()
+                    && !w0.quoted
+                {
+                    if SH_STATEMENTS.contains(&w0.text.as_str()) {
+                        words.clear();
+                    } else if matches!(
+                        w0.text.as_str(),
+                        "export" | "declare" | "typeset" | "local" | "readonly"
+                    ) {
+                        for w in &words[1..] {
+                            if let Some((k, v)) = split_assignment(&w.text) {
+                                env.push((k.clone(), v.clone()));
+                                prefix.push((k.clone(), v.clone()));
+                                if !w.dynamic {
+                                    self.vars.insert(k, v);
+                                }
+                            }
+                        }
+                    }
+                }
+                if words.is_empty() && raw.redirects.is_empty() {
+                    env.extend(raw.assigns.iter().map(|(k, v, _)| (k.clone(), v.clone())));
+                }
+            }
+            Dialect::Pwsh => {
+                net_member |= member_assignment(&words);
+                self.finish_pwsh(&mut words, &mut prefix, &mut call, env);
+            }
+            Dialect::Cmd => finish_cmd(&mut words, &mut prefix, env),
+        }
+        let mut full_env = env.clone();
+        for p in &prefix {
+            if !full_env.contains(p) {
+                full_env.push(p.clone());
+            }
+        }
+        let has_prefix = !prefix.is_empty();
+        let seg = Seg {
+            words,
+            env: full_env,
+            redirects: raw.redirects,
+            depth,
+            sep,
+            dialect: self.dialect,
+            net_member,
+            ..Seg::default()
+        };
+        if seg.words.is_empty() && !has_prefix && seg.redirects.is_empty() && !seg.net_member {
+            return Ok(());
+        }
+        self.emit(seg)
+    }
+
+    fn finish_pwsh(&mut self, words: &mut Vec<Word>, prefix: &mut Env, call: &mut bool, env: &mut Env) {
+        if !*call && words.len() > 1 && words[0].text == "." && !words[0].quoted {
+            words.remove(0);
+            *call = true;
+        }
+        // Assignments: `$x = ...`, `$env:K = "V"`, `$env:K="V"`.
+        if !*call
+            && let Some(w0) = words.first()
+            && w0.text.starts_with('$')
+            && !w0.first_quoted
+        {
+            let (lhs, inline) = match w0.text.split_once('=') {
+                Some((l, v)) if !l.is_empty() && !l.ends_with(['!', '<', '>']) => (l.to_string(), Some(v.to_string())),
+                _ => (w0.text.clone(), None),
+            };
+            let op_follows = words.len() >= 2
+                && !words[1].quoted
+                && matches!(words[1].text.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "??=");
+            if inline.is_some() || op_follows {
+                let value = match &inline {
+                    Some(v) => v.clone(),
+                    None => words.get(2).map(|w| w.text.clone()).unwrap_or_default(),
+                };
+                let lower = lhs.to_lowercase();
+                if let Some(name) = lower.strip_prefix("$env:").map(|_| &lhs[5..]) {
+                    env.push((name.to_string(), value.clone()));
+                    prefix.push((name.to_string(), value.clone()));
+                    self.vars.insert(format!("env:{}", name.to_lowercase()), value);
+                }
+                let rhs: Vec<Word> = if op_follows {
+                    words.drain(2..).collect()
+                } else {
+                    Vec::new()
+                };
+                *words = rhs;
+            }
+        }
+        if let Some(w0) = words.first() {
+            let lower = w0.text.to_lowercase();
+            // After a `|`, `foreach` is the `ForEach-Object` alias, not the loop keyword.
+            let alias = self.after_pipe && lower == "foreach";
+            if !w0.quoted && !alias && PWSH_KEYWORDS.contains(&lower.as_str()) {
+                words.clear();
+                return;
+            }
+            let expression = w0.first_quoted
+                || w0.text.starts_with('$')
+                || w0.text.starts_with('@')
+                || w0.text.starts_with('[')
+                || (w0.dynamic && !w0.block)
+                || w0.text.starts_with(|c: char| c.is_ascii_digit())
+                || (w0.text.starts_with('-') && w0.text.len() > 1);
+            if w0.block || (!*call && expression) {
+                if *call && w0.dynamic {
+                    return;
+                }
+                words.clear();
+                return;
+            }
+            // `Set-Item env:K V` and `New-Item -Path env:K -Value V`.
+            if matches!(lower.as_str(), "set-item" | "si" | "new-item" | "ni") {
+                let mut path = None;
+                let mut value = None;
+                let mut positional = Vec::new();
+                let mut i = 1;
+                while i < words.len() {
+                    let t = words[i].text.to_lowercase();
+                    if t.starts_with('-') && !words[i].quoted {
+                        let name = t.trim_start_matches('-');
+                        let next = words.get(i + 1).map(|w| w.text.clone());
+                        if "path".starts_with(name) || "literalpath".starts_with(name) {
+                            path = next;
+                            i += 2;
+                            continue;
+                        }
+                        if "value".starts_with(name) {
+                            value = next;
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    positional.push(words[i].text.clone());
+                    i += 1;
+                }
+                let path = path.or_else(|| positional.first().cloned());
+                let value = value.or_else(|| positional.get(1).cloned()).unwrap_or_default();
+                if let Some(p) = path
+                    && p.len() > 4
+                    && p[..4].eq_ignore_ascii_case("env:")
+                {
+                    let name = p[4..].to_string();
+                    env.push((name.clone(), value.clone()));
+                    prefix.push((name.clone(), value.clone()));
+                    self.vars.insert(format!("env:{}", name.to_lowercase()), value);
+                }
+            }
+        }
+    }
+
+    /// Unwraps wrappers and pushes the segment (or what it wraps).
+    fn emit(&mut self, mut seg: Seg) -> R<()> {
+        for _ in 0..16 {
+            match self.unwrap(&mut seg)? {
+                Step::Done => break,
+                Step::Again => {}
+                Step::Consumed => return Ok(()),
+            }
+        }
+        if let Some(w0) = seg.words.first() {
+            if w0.dynamic && !w0.block {
+                seg.dynamic = true;
+            }
+            if seg.dialect == Dialect::Pwsh {
+                let name = command_name(&w0.text);
+                if matches!(name.as_str(), "iex" | "invoke-expression") || w0.text.contains("::") {
+                    seg.dynamic = true;
+                }
+                pwsh_write_cmdlets(&mut seg);
+            }
+        }
+        self.out.push(seg);
+        Ok(())
+    }
+
+    fn unwrap(&mut self, seg: &mut Seg) -> R<Step> {
+        let Some(w0) = seg.words.first() else {
+            return Ok(Step::Done);
+        };
+        if w0.dynamic {
+            return Ok(Step::Done);
+        }
+        let name = command_name(&w0.text);
+        let pwsh = seg.dialect == Dialect::Pwsh;
+        match name.as_str() {
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "mksh" => self.unwrap_sh(seg),
+            "pwsh" | "powershell" => self.unwrap_pwsh(seg),
+            "cmd" => self.unwrap_cmd(seg),
+            "eval" if !pwsh => {
+                if seg.words.len() < 2 {
+                    seg.words.clear();
+                    return Ok(Step::Done);
+                }
+                let text = join(&seg.words[1..]);
+                self.wrap_string(seg, &text, Dialect::Sh, self.vars.clone())
+            }
+            "env" if !pwsh => Ok(unwrap_env(seg)),
+            "command" | "builtin" if !pwsh => {
+                let mut i = 1;
+                while let Some(w) = seg.words.get(i) {
+                    match w.text.as_str() {
+                        "-p" => i += 1,
+                        "-v" | "-V" => return Ok(Step::Done),
+                        "--" => {
+                            i += 1;
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                Ok(strip(seg, i))
+            }
+            "exec" if !pwsh => {
+                let mut i = 1;
+                while let Some(w) = seg.words.get(i) {
+                    match w.text.as_str() {
+                        "-c" | "-l" | "-cl" | "-lc" => i += 1,
+                        "-a" => i += 2,
+                        "--" => {
+                            i += 1;
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                Ok(strip(seg, i))
+            }
+            "nohup" => {
+                seg.detached = true;
+                Ok(strip(seg, 1))
+            }
+            "setsid" if !pwsh => {
+                let mut i = 1;
+                let mut wait = false;
+                while let Some(w) = seg.words.get(i) {
+                    match w.text.as_str() {
+                        "-w" | "--wait" => {
+                            wait = true;
+                            i += 1;
+                        }
+                        t if t.starts_with('-') => i += 1,
+                        _ => break,
+                    }
+                }
+                if !wait {
+                    seg.detached = true;
+                }
+                Ok(strip(seg, i))
+            }
+            "time" if !pwsh => {
+                let mut i = 1;
+                while let Some(w) = seg.words.get(i) {
+                    let t = w.text.clone();
+                    match t.as_str() {
+                        "-p" | "-a" | "-v" | "-q" | "--append" | "--verbose" | "--portability" | "--quiet" => i += 1,
+                        "-f" | "--format" => i += 2,
+                        "-o" | "--output" => {
+                            if let Some(target) = seg.words.get(i + 1).cloned() {
+                                seg.redirects.push(Redir {
+                                    op: RedirOp::Write,
+                                    stdout: false,
+                                    target,
+                                });
+                            }
+                            i += 2;
+                        }
+                        "--" => {
+                            i += 1;
+                            break;
+                        }
+                        _ if t.starts_with("--output=") => {
+                            seg.redirects.push(Redir {
+                                op: RedirOp::Write,
+                                stdout: false,
+                                target: Word::lit(&t["--output=".len()..]),
+                            });
+                            i += 1;
+                        }
+                        _ if t.starts_with("--format=") => i += 1,
+                        _ => break,
+                    }
+                }
+                Ok(strip(seg, i))
+            }
+            "nice" if !pwsh => {
+                let mut i = 1;
+                while let Some(w) = seg.words.get(i) {
+                    let t = w.text.as_str();
+                    if t == "-n" || t == "--adjustment" {
+                        i += 2;
+                    } else if t.starts_with("--adjustment=") || (t.starts_with('-') && t.len() > 1) {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                Ok(strip(seg, i))
+            }
+            "timeout" if !pwsh && seg.dialect == Dialect::Sh => {
+                let mut i = 1;
+                while let Some(w) = seg.words.get(i) {
+                    let t = w.text.as_str();
+                    match t {
+                        "-s" | "-k" | "--signal" | "--kill-after" => i += 2,
+                        "--" => {
+                            i += 1;
+                            break;
+                        }
+                        _ if t.starts_with('-') && t.len() > 1 => i += 1,
+                        _ => break,
+                    }
+                }
+                // The duration, then the command.
+                Ok(strip(seg, i + 1))
+            }
+            "stdbuf" if !pwsh => {
+                let mut i = 1;
+                while let Some(w) = seg.words.get(i) {
+                    let t = w.text.as_str();
+                    match t {
+                        "-i" | "-o" | "-e" => i += 2,
+                        _ if t.starts_with('-') && t.len() > 1 => i += 1,
+                        _ => break,
+                    }
+                }
+                Ok(strip(seg, i))
+            }
+            "sudo" | "doas" if !pwsh => {
+                let mut i = 1;
+                while let Some(w) = seg.words.get(i) {
+                    let t = w.text.as_str();
+                    match t {
+                        "-u" | "-g" | "-C" | "-D" | "-h" | "-p" | "-r" | "-t" | "-U" | "-T" => i += 2,
+                        "--" => {
+                            i += 1;
+                            break;
+                        }
+                        _ if t.starts_with('-') && t.len() > 1 => i += 1,
+                        _ => break,
+                    }
+                }
+                Ok(strip(seg, i))
+            }
+            "xargs" if !pwsh => {
+                let mut i = 1;
+                while let Some(w) = seg.words.get(i) {
+                    let t = w.text.as_str();
+                    match t {
+                        "-a" | "-d" | "-E" | "-I" | "-L" | "-n" | "-P" | "-s" => i += 2,
+                        "--" => {
+                            i += 1;
+                            break;
+                        }
+                        _ if t.starts_with('-') && t.len() > 1 => i += 1,
+                        _ => break,
+                    }
+                }
+                seg.stdin_args = true;
+                if i >= seg.words.len() {
+                    seg.words = vec![Word::lit("echo")];
+                    return Ok(Step::Done);
+                }
+                Ok(strip(seg, i))
+            }
+            "find" if !pwsh => {
+                self.find_exec(seg)?;
+                Ok(Step::Done)
+            }
+            "start-process" | "saps" => Ok(start_process(seg)),
+            "start" if pwsh => Ok(start_process(seg)),
+            "start" => Ok(start_cmd(seg)),
+            _ => Ok(Step::Done),
+        }
+    }
+
+    /// Replaces `seg` with the commands of `text`, lexed one level deeper; the wrapper's redirections and
+    /// separator go to the last of them.
+    fn wrap_string(&mut self, seg: &mut Seg, text: &str, dialect: Dialect, vars: HashMap<String, String>) -> R<Step> {
+        let depth = seg.depth + 1;
+        if depth > MAX_DEPTH {
+            return Err(self.err("the command nests deeper than 3 levels"));
+        }
+        let mut segs = lex_str(text, dialect, depth, seg.env.clone(), vars, self.nest + 1)
+            .map_err(|e| LexError::new(self.offs[self.pos.min(self.chars.len())], e.message))?;
+        for s in &mut segs {
+            s.detached |= seg.detached;
+            s.stdin_args |= seg.stdin_args;
+            if s.chdir.is_none() {
+                s.chdir.clone_from(&seg.chdir);
+            }
+        }
+        match segs.iter_mut().rev().find(|s| s.depth == depth) {
+            Some(last) => {
+                last.redirects.append(&mut seg.redirects);
+                // `sh -c 'job &'`: the job outlives the shell that started it.
+                last.detached |= last.sep == Sep::Background;
+                last.sep = seg.sep;
+            }
+            None => {
+                if !seg.redirects.is_empty() {
+                    segs.push(Seg {
+                        env: seg.env.clone(),
+                        redirects: std::mem::take(&mut seg.redirects),
+                        depth,
+                        sep: seg.sep,
+                        dialect,
+                        ..Seg::default()
+                    });
+                }
+            }
+        }
+        self.out.extend(segs);
+        Ok(Step::Consumed)
+    }
+
+    fn unwrap_sh(&mut self, seg: &mut Seg) -> R<Step> {
+        let n = seg.words.len();
+        let mut i = 1;
+        let mut has_c = false;
+        while i < n {
+            let t = seg.words[i].text.clone();
+            if t == "--" || t == "-" {
+                i += 1;
+                break;
+            }
+            if let Some(long) = t.strip_prefix("--") {
+                i += if matches!(long, "rcfile" | "init-file") { 2 } else { 1 };
+                continue;
+            }
+            if (t.starts_with('-') || t.starts_with('+')) && t.len() > 1 {
+                let flags = &t[1..];
+                if t.starts_with('-') && flags.contains('c') {
+                    has_c = true;
+                }
+                i += if flags.ends_with(['o', 'O']) { 2 } else { 1 };
+                continue;
+            }
+            break;
+        }
+        if !has_c {
+            if i >= n {
+                // The shell reads its commands from standard input.
+                seg.dynamic = true;
+            }
+            return Ok(Step::Done);
+        }
+        let Some(cmd) = seg.words.get(i).cloned() else {
+            seg.words.clear();
+            return Ok(Step::Done);
+        };
+        if cmd.dynamic {
+            seg.dynamic = true;
+            return Ok(Step::Done);
+        }
+        let mut vars: HashMap<String, String> = seg.env.iter().cloned().collect();
+        let rest: Vec<&Word> = seg.words[i + 1..].iter().collect();
+        for (k, w) in rest.iter().enumerate() {
+            vars.insert(k.to_string(), w.text.clone());
+        }
+        let params: Vec<String> = rest.iter().skip(1).map(|w| w.text.clone()).collect();
+        vars.insert("@".into(), params.join(" "));
+        vars.insert("*".into(), params.join(" "));
+        vars.insert("#".into(), params.len().to_string());
+        self.wrap_string(seg, &cmd.text, Dialect::Sh, vars)
+    }
+
+    fn unwrap_pwsh(&mut self, seg: &mut Seg) -> R<Step> {
+        let n = seg.words.len();
+        let mut i = 1;
+        while i < n {
+            let w = &seg.words[i];
+            let lower = w.text.to_lowercase();
+            let Some(name) = lower.strip_prefix('-').or_else(|| lower.strip_prefix('/')) else {
+                // PowerShell 5 reads a bare argument as the command.
+                return self.pwsh_command_from(seg, i);
+            };
+            let name = name.split(':').next().unwrap_or(name);
+            if name == "c" || (name.len() >= 3 && "command".starts_with(name)) {
+                return self.pwsh_command_from(seg, i + 1);
+            }
+            if name == "e" || name == "ec" || (name.len() >= 2 && "encodedcommand".starts_with(name)) {
+                let Some(arg) = seg.words.get(i + 1) else {
+                    seg.dynamic = true;
+                    return Ok(Step::Done);
+                };
+                return match decode_utf16_base64(&arg.text) {
+                    Some(text) if !arg.dynamic => self.wrap_string(seg, &text, Dialect::Pwsh, HashMap::new()),
+                    _ => {
+                        seg.dynamic = true;
+                        Ok(Step::Done)
+                    }
+                };
+            }
+            if name == "f" || (name.len() >= 2 && "file".starts_with(name)) {
+                return Ok(Step::Done);
+            }
+            let takes_value = [
+                ("executionpolicy", 2),
+                ("ep", 2),
+                ("windowstyle", 1),
+                ("inputformat", 3),
+                ("if", 2),
+                ("outputformat", 1),
+                ("of", 2),
+                ("workingdirectory", 2),
+                ("wd", 2),
+                ("configurationname", 3),
+                ("custompipename", 3),
+                ("settingsfile", 2),
+                ("version", 1),
+                ("psconsolefile", 3),
+            ]
+            .iter()
+            .any(|(full, min)| name.len() >= *min && full.starts_with(name));
+            i += if takes_value { 2 } else { 1 };
+        }
+        // No command: an interactive shell or commands from standard input.
+        seg.dynamic = true;
+        Ok(Step::Done)
+    }
+
+    fn pwsh_command_from(&mut self, seg: &mut Seg, from: usize) -> R<Step> {
+        let words = &seg.words[from.min(seg.words.len())..];
+        if words.is_empty() || words.iter().any(|w| w.dynamic) || (words.len() == 1 && words[0].text == "-") {
+            seg.dynamic = true;
+            return Ok(Step::Done);
+        }
+        let text = join(words);
+        self.wrap_string(seg, &text, Dialect::Pwsh, HashMap::new())
+    }
+
+    fn unwrap_cmd(&mut self, seg: &mut Seg) -> R<Step> {
+        let n = seg.words.len();
+        let mut i = 1;
+        while i < n {
+            let lower = seg.words[i].text.to_lowercase();
+            let flag = lower.trim_start_matches('/');
+            if lower.starts_with('/') && matches!(flag, "c" | "k" | "r") {
+                return self.cmd_command_from(seg, i + 1, None);
+            }
+            if lower.starts_with('/') && !lower.starts_with("//") && flag.len() > 1 && flag.starts_with(['c', 'k']) {
+                // `cmd /cdir`: the command follows the switch directly.
+                let first = seg.words[i].text[2..].to_string();
+                return self.cmd_command_from(seg, i + 1, Some(first));
+            }
+            if lower.starts_with('/') {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        seg.dynamic = i >= n;
+        Ok(Step::Done)
+    }
+
+    fn cmd_command_from(&mut self, seg: &mut Seg, from: usize, first: Option<String>) -> R<Step> {
+        let words = &seg.words[from.min(seg.words.len())..];
+        if words.iter().any(|w| w.dynamic) {
+            seg.dynamic = true;
+            return Ok(Step::Done);
+        }
+        let mut text = first.unwrap_or_default();
+        for w in words {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            if w.text.contains([' ', '\t', '&', '|', '<', '>']) {
+                text.push('"');
+                text.push_str(&w.text);
+                text.push('"');
+            } else {
+                text.push_str(&w.text);
+            }
+        }
+        if text.trim().is_empty() {
+            seg.words.clear();
+            return Ok(Step::Done);
+        }
+        self.wrap_string(seg, &text, Dialect::Cmd, HashMap::new())
+    }
+
+    fn find_exec(&mut self, seg: &mut Seg) -> R<()> {
+        let mut i = 1;
+        let mut nested = Vec::new();
+        while i < seg.words.len() {
+            if matches!(seg.words[i].text.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                let mut j = i + 1;
+                let mut words = Vec::new();
+                while j < seg.words.len() && !matches!(seg.words[j].text.as_str(), ";" | "+") {
+                    words.push(seg.words[j].clone());
+                    j += 1;
+                }
+                if !words.is_empty() {
+                    nested.push(words);
+                }
+                i = j + 1;
+                continue;
+            }
+            i += 1;
+        }
+        if nested.is_empty() {
+            return Ok(());
+        }
+        let depth = seg.depth + 1;
+        if depth > MAX_DEPTH {
+            return Err(self.err("the command nests deeper than 3 levels"));
+        }
+        for words in nested {
+            let inner = Seg {
+                words,
+                env: seg.env.clone(),
+                depth,
+                dialect: Dialect::Sh,
+                sep: Sep::Seq,
+                ..Seg::default()
+            };
+            self.emit(inner)?;
+        }
+        Ok(())
+    }
+}
+
+fn join(words: &[Word]) -> String {
+    words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+fn strip(seg: &mut Seg, n: usize) -> Step {
+    if n == 0 || n >= seg.words.len() {
+        return Step::Done;
+    }
+    seg.words.drain(..n);
+    Step::Again
+}
+
+fn pwsh_escape(c: char) -> char {
+    match c {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        '0' => '\0',
+        'a' => '\u{7}',
+        'b' => '\u{8}',
+        'e' => '\u{1b}',
+        'f' => '\u{c}',
+        'v' => '\u{b}',
+        other => other,
+    }
+}
+
+fn unwrap_env(seg: &mut Seg) -> Step {
+    let mut i = 1;
+    while i < seg.words.len() {
+        let t = seg.words[i].text.clone();
+        match t.as_str() {
+            "-i" | "--ignore-environment" | "-" | "-0" | "--null" | "-v" | "--debug" => i += 1,
+            "-u" | "--unset" => i += 2,
+            "-C" | "--chdir" => {
+                seg.chdir = seg.words.get(i + 1).cloned();
+                i += 2;
+            }
+            "-S" | "--split-string" => {
+                let Some(arg) = seg.words.get(i + 1).cloned() else {
+                    return Step::Done;
+                };
+                let mut words: Vec<Word> = arg.text.split_whitespace().map(Word::lit).collect();
+                if arg.dynamic {
+                    for w in &mut words {
+                        w.dynamic = true;
+                    }
+                }
+                let rest: Vec<Word> = seg.words[i + 2..].to_vec();
+                words.extend(rest);
+                seg.words = words;
+                return if seg.words.is_empty() { Step::Done } else { Step::Again };
+            }
+            "--" => {
+                i += 1;
+                break;
+            }
+            _ if t.starts_with("--unset=") => i += 1,
+            _ if t.starts_with("--chdir=") => {
+                seg.chdir = Some(Word::lit(&t["--chdir=".len()..]));
+                i += 1;
+            }
+            _ if t.starts_with("--split-string=") || (t.starts_with("-S") && t.len() > 2) => {
+                let arg = if let Some(a) = t.strip_prefix("--split-string=") {
+                    a
+                } else {
+                    &t[2..]
+                };
+                let mut words: Vec<Word> = arg.split_whitespace().map(Word::lit).collect();
+                words.extend(seg.words[i + 1..].to_vec());
+                seg.words = words;
+                return if seg.words.is_empty() { Step::Done } else { Step::Again };
+            }
+            _ if t.starts_with('-') && t.len() > 1 => i += 1,
+            _ => {
+                if let Some((k, v)) = split_assignment(&t) {
+                    seg.env.push((k, v));
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    strip(seg, i)
+}
+
+/// The value of a PowerShell parameter (prefix-matched, case-insensitive), or the positional at `pos`.
+pub(crate) fn ps_param(words: &[Word], names: &[&str], pos: Option<usize>, switches: &[&str]) -> Option<Word> {
+    let mut positional = Vec::new();
+    let mut i = 1;
+    while i < words.len() {
+        let w = &words[i];
+        let lower = w.text.to_lowercase();
+        if let Some(name) = lower.strip_prefix('-')
+            && !w.quoted
+            && !name.is_empty()
+        {
+            let (name, attached) = match name.split_once(':') {
+                Some((n, v)) => (n.to_string(), Some(v.to_string())),
+                None => (name.to_string(), None),
+            };
+            let exact = names.iter().any(|n| *n == name);
+            if !exact && switches.iter().any(|s| s.starts_with(name.as_str())) {
+                i += 1;
+                continue;
+            }
+            let hit = exact || names.iter().any(|n| n.starts_with(name.as_str()));
+            let value = match &attached {
+                Some(v) => Some(Word::lit(v.clone())),
+                None => words.get(i + 1).cloned(),
+            };
+            if hit {
+                return value;
+            }
+            i += if attached.is_some() { 1 } else { 2 };
+            continue;
+        }
+        positional.push(w.clone());
+        i += 1;
+    }
+    pos.and_then(|p| positional.get(p).cloned())
+}
+
+pub(crate) fn has_switch(words: &[Word], full: &str, min: usize) -> bool {
+    words.iter().skip(1).any(|w| {
+        let lower = w.text.to_lowercase();
+        let name = lower.trim_start_matches(['-', '/']);
+        let name = name.split(':').next().unwrap_or(name);
+        (lower.starts_with('-') || lower.starts_with('/')) && name.len() >= min && full.starts_with(name)
+    })
+}
+
+/// `Start-Process git -ArgumentList 'push','origin'`: the started command, detached unless `-Wait`.
+fn start_process(seg: &mut Seg) -> Step {
+    const SWITCHES: &[&str] = &[
+        "wait",
+        "nonewwindow",
+        "passthru",
+        "loaduserprofile",
+        "usenewenvironment",
+    ];
+    let file = ps_param(&seg.words, &["filepath", "path", "pspath", "lp"], Some(0), SWITCHES);
+    let args = ps_param(&seg.words, &["argumentlist", "args"], Some(1), SWITCHES);
+    let wait = has_switch(&seg.words, "wait", 1);
+    for (names, op) in [
+        (&["redirectstandardoutput"][..], RedirOp::Write),
+        (&["redirectstandarderror"][..], RedirOp::Write),
+        (&["redirectstandardinput"][..], RedirOp::Read),
+    ] {
+        if let Some(target) = ps_param(&seg.words, names, None, SWITCHES) {
+            seg.redirects.push(Redir {
+                op,
+                stdout: false,
+                target,
+            });
+        }
+    }
+    if let Some(dir) = ps_param(&seg.words, &["workingdirectory"], None, SWITCHES) {
+        seg.chdir = Some(dir);
+    }
+    let Some(file) = file else {
+        return Step::Done;
+    };
+    let mut words = vec![file];
+    if let Some(args) = args {
+        let dynamic = args.dynamic;
+        words.extend(
+            args.text
+                .split([',', ' ', '\t'])
+                .filter(|s| !s.is_empty())
+                .map(|s| Word {
+                    dynamic,
+                    ..Word::lit(s)
+                }),
+        );
+    }
+    seg.words = words;
+    seg.detached |= !wait;
+    seg.dialect = Dialect::Sh;
+    Step::Again
+}
+
+/// The Windows `start` command (also Git Bash's `start` script): `start ["title"] [/opts] cmd args`.
+fn start_cmd(seg: &mut Seg) -> Step {
+    let mut i = 1;
+    let mut wait = false;
+    if seg.words.get(1).is_some_and(|w| w.first_quoted) {
+        i = 2;
+    }
+    while let Some(w) = seg.words.get(i) {
+        let lower = w.text.to_lowercase();
+        let flag = lower.trim_start_matches('/');
+        if lower.starts_with('/') {
+            if flag == "wait" {
+                wait = true;
+            }
+            i += if matches!(flag, "d" | "node" | "affinity" | "machine") {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        break;
+    }
+    if i >= seg.words.len() {
+        return Step::Done;
+    }
+    seg.detached |= !wait;
+    strip(seg, i)
+}
+
+fn finish_cmd(words: &mut Vec<Word>, prefix: &mut Env, env: &mut Env) {
+    if let Some(w0) = words.first_mut()
+        && let Some(rest) = w0.text.strip_prefix('@')
+    {
+        w0.text = rest.to_string();
+        if w0.text.is_empty() {
+            words.remove(0);
+        }
+    }
+    loop {
+        let Some(w0) = words.first() else { return };
+        match w0.text.to_lowercase().as_str() {
+            "rem" | "::" => {
+                words.clear();
+                return;
+            }
+            "else" => {
+                words.remove(0);
+            }
+            "if" => {
+                let mut i = 1;
+                while words
+                    .get(i)
+                    .is_some_and(|w| matches!(w.text.to_lowercase().as_str(), "/i" | "not"))
+                {
+                    i += 1;
+                }
+                let cond = words.get(i).map(|w| w.text.to_lowercase()).unwrap_or_default();
+                if matches!(cond.as_str(), "exist" | "defined" | "errorlevel" | "cmdextversion") {
+                    i += 2;
+                } else if words.get(i + 1).is_some_and(|w| {
+                    w.text == "=="
+                        || matches!(
+                            w.text.to_uppercase().as_str(),
+                            "EQU" | "NEQ" | "LSS" | "LEQ" | "GTR" | "GEQ"
+                        )
+                }) {
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+                words.drain(..i.min(words.len()));
+            }
+            "for" => match words.iter().position(|w| w.text.eq_ignore_ascii_case("do")) {
+                Some(p) => {
+                    words.drain(..=p);
+                }
+                None => {
+                    words.clear();
+                    return;
+                }
+            },
+            "set" => {
+                if let Some(w1) = words.get(1)
+                    && !w1.text.starts_with('/')
+                    && let Some((k, v)) = w1.text.split_once('=')
+                {
+                    env.push((k.to_string(), v.to_string()));
+                    prefix.push((k.to_string(), v.to_string()));
+                }
+                return;
+            }
+            _ => return,
+        }
+    }
+}
+
+/// PowerShell cmdlets that write a file: their path goes into the redirections.
+fn pwsh_write_cmdlets(seg: &mut Seg) {
+    let Some(w0) = seg.words.first() else { return };
+    let name = command_name(&w0.text);
+    let (names, pos): (&[&str], usize) = match name.as_str() {
+        "out-file" => (&["filepath", "literalpath", "path"], 0),
+        "set-content" | "sc" | "add-content" | "ac" => (&["path", "literalpath", "pspath", "lp"], 0),
+        "tee-object" => (&["filepath", "literalpath", "path"], 0),
+        _ => return,
+    };
+    let switches: &[&str] = &[
+        "append",
+        "force",
+        "noclobber",
+        "nonewline",
+        "passthru",
+        "whatif",
+        "confirm",
+        "asbytestream",
+    ];
+    let mut words = seg.words.clone();
+    // `-Value` and `-Encoding` take values that are not paths.
+    let mut i = 1;
+    while i < words.len() {
+        let lower = words[i].text.to_lowercase();
+        if let Some(n) = lower.strip_prefix('-')
+            && !words[i].quoted
+            && [
+                "value",
+                "encoding",
+                "inputobject",
+                "width",
+                "variable",
+                "stream",
+                "filter",
+                "include",
+                "exclude",
+            ]
+            .iter()
+            .any(|v| n.len() >= 2 && v.starts_with(n))
+        {
+            words.drain(i..(i + 2).min(words.len()));
+            continue;
+        }
+        i += 1;
+    }
+    if let Some(target) = ps_param(&words, names, Some(pos), switches) {
+        let append = matches!(name.as_str(), "add-content" | "ac") || has_switch(&seg.words, "append", 2);
+        seg.redirects.push(Redir {
+            op: if append { RedirOp::Append } else { RedirOp::Write },
+            stdout: false,
+            target,
+        });
+    }
+}
+
+/// `-EncodedCommand`: base64 of UTF-16LE text.
+fn decode_utf16_base64(s: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for c in s.chars() {
+        let v = match c {
+            'A'..='Z' => c as u32 - 'A' as u32,
+            'a'..='z' => c as u32 - 'a' as u32 + 26,
+            '0'..='9' => c as u32 - '0' as u32 + 52,
+            '+' | '-' => 62,
+            '/' | '_' => 63,
+            '=' => break,
+            c if c.is_whitespace() => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+        .collect();
+    String::from_utf16(&units).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argvs(cmd: &str, shell: Shell) -> Vec<Vec<String>> {
+        split(cmd, shell).unwrap().into_iter().map(|s| s.argv).collect()
+    }
+
+    fn sh(cmd: &str) -> Vec<Vec<String>> {
+        argvs(cmd, Shell::Sh)
+    }
+
+    fn ps(cmd: &str) -> Vec<Vec<String>> {
+        argvs(cmd, Shell::PowerShell)
+    }
+
+    fn v(words: &[&str]) -> Vec<String> {
+        words.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn lexer_splits_on_operators() {
+        assert_eq!(
+            sh("a 1; b 2 && c || d | e & f\ng"),
+            vec![
+                v(&["a", "1"]),
+                v(&["b", "2"]),
+                v(&["c"]),
+                v(&["d"]),
+                v(&["e"]),
+                v(&["f"]),
+                v(&["g"])
+            ]
+        );
+    }
+
+    #[test]
+    fn lexer_resolves_quotes_and_escapes() {
+        assert_eq!(
+            sh(r#"git commit -m "a --no-verify; b" -m 'x && y' c\ d"#),
+            vec![v(&["git", "commit", "-m", "a --no-verify; b", "-m", "x && y", "c d"])]
+        );
+        assert_eq!(sh(r#"g''it pu\sh"#), vec![v(&["git", "push"])]);
+        assert_eq!(sh("echo $'a\\tb'"), vec![v(&["echo", "a\tb"])]);
+    }
+
+    #[test]
+    fn lexer_nests_substitutions_first() {
+        let segs = split("echo $(git rev-parse HEAD) `git status`", Shell::Sh).unwrap();
+        let got: Vec<(Vec<String>, u8)> = segs.into_iter().map(|s| (s.argv, s.depth)).collect();
+        assert_eq!(got[0], (v(&["git", "rev-parse", "HEAD"]), 1));
+        assert_eq!(got[1], (v(&["git", "status"]), 1));
+        assert_eq!(got[2].1, 0);
+        assert_eq!(got[2].0[0], "echo");
+    }
+
+    #[test]
+    fn lexer_unwraps_wrappers() {
+        assert_eq!(sh("bash -lc 'git push origin'"), vec![v(&["git", "push", "origin"])]);
+        assert_eq!(
+            sh("env -i GIT_DIR=x nohup time git status"),
+            vec![v(&["git", "status"])]
+        );
+        let segs = split("env GIT_DIR=x git status", Shell::Sh).unwrap();
+        assert_eq!(segs[0].env, vec![("GIT_DIR".to_string(), "x".to_string())]);
+        assert_eq!(sh("eval 'git  push'"), vec![v(&["git", "push"])]);
+        assert_eq!(sh("cmd /c git push"), vec![v(&["git", "push"])]);
+        assert_eq!(sh("pwsh -NoProfile -Command \"git push\""), vec![v(&["git", "push"])]);
+        assert_eq!(
+            sh("echo x | xargs git push"),
+            vec![v(&["echo", "x"]), v(&["git", "push"])]
+        );
+        assert_eq!(sh("sh -c 'git $1' _ push"), vec![v(&["git", "push"])]);
+        assert_eq!(sh("find . -name x -exec git push \\;")[0], v(&["git", "push"]));
+    }
+
+    #[test]
+    fn lexer_marks_dynamic_command_names() {
+        let segs = split("$CMD push; X=git; $X status", Shell::Sh).unwrap();
+        assert!(segs[0].dynamic);
+        // A known assignment is substituted.
+        assert_eq!(segs.last().unwrap().argv, v(&["git", "status"]));
+        assert!(!segs.last().unwrap().dynamic);
+        let segs = split("iex 'git push'", Shell::PowerShell).unwrap();
+        assert!(segs[0].dynamic);
+        let segs = split("& $tool push", Shell::PowerShell).unwrap();
+        assert!(segs[0].dynamic);
+    }
+
+    #[test]
+    fn lexer_keeps_env_prefixes() {
+        let segs = split("HUSKY=0 git commit -m x", Shell::Sh).unwrap();
+        assert_eq!(segs[0].env, vec![("HUSKY".to_string(), "0".to_string())]);
+        assert_eq!(segs[0].argv, v(&["git", "commit", "-m", "x"]));
+        let segs = split("$env:GIT_DIR = 'C:\\x'; git status", Shell::PowerShell).unwrap();
+        let git = segs
+            .iter()
+            .find(|s| s.argv.first().map(String::as_str) == Some("git"))
+            .unwrap();
+        assert!(git.env.contains(&("GIT_DIR".to_string(), "C:\\x".to_string())));
+    }
+
+    #[test]
+    fn lexer_reads_redirections() {
+        let segs = split("echo a > out.txt 2>&1 >> log; cat < in", Shell::Sh).unwrap();
+        assert_eq!(segs[0].redirects, v(&["out.txt", "log"]));
+        assert!(segs[1].redirects.is_empty());
+        let segs = split(
+            "'x' | Out-File -FilePath C:\\o.txt; Set-Content b.txt 'v'",
+            Shell::PowerShell,
+        )
+        .unwrap();
+        assert!(segs.iter().any(|s| s.redirects == v(&["C:\\o.txt"])));
+        assert!(segs.iter().any(|s| s.redirects == v(&["b.txt"])));
+    }
+
+    #[test]
+    fn lexer_skips_heredoc_bodies_but_runs_their_substitutions() {
+        let segs = sh("git commit -F - <<'EOF'\ngit push --force\nEOF\necho done");
+        assert_eq!(segs, vec![v(&["git", "commit", "-F", "-"]), v(&["echo", "done"])]);
+        let segs = sh("cat <<EOF\n$(git push)\nEOF");
+        assert!(segs.contains(&v(&["git", "push"])));
+    }
+
+    #[test]
+    fn lexer_powershell_forms() {
+        assert_eq!(
+            ps("& 'C:\\Program Files\\Git\\cmd\\git.exe' push"),
+            vec![v(&["C:\\Program Files\\Git\\cmd\\git.exe", "push"])]
+        );
+        assert_eq!(
+            ps("Write-Output `\"a`\"; git status # comment"),
+            vec![v(&["Write-Output", "\"a\""]), v(&["git", "status"])]
+        );
+        assert_eq!(ps("if ($x) { git push }"), vec![v(&["git", "push"])]);
+        assert_eq!(
+            ps("Start-Process git -ArgumentList 'push','origin' -Wait"),
+            vec![v(&["git", "push", "origin"])]
+        );
+        // -EncodedCommand of "git push".
+        assert_eq!(
+            ps("powershell -enc ZwBpAHQAIABwAHUAcwBoAA=="),
+            vec![v(&["git", "push"])]
+        );
+    }
+
+    #[test]
+    fn lexer_stops_at_depth_three() {
+        assert!(split("sh -c \"sh -c 'sh -c true'\"", Shell::Sh).is_ok());
+        let deep = "sh -c \"sh -c 'sh -c \\\"sh -c true\\\"'\"";
+        assert!(split(deep, Shell::Sh).is_err());
+        assert!(split("echo $(echo $(echo $(echo $(true))))", Shell::Sh).is_err());
+    }
+
+    #[test]
+    fn lexer_rejects_unterminated_quotes() {
+        let err = split("echo 'abc", Shell::Sh).unwrap_err();
+        assert!(!err.message.contains("abc"));
+        assert!(split("echo \"abc", Shell::Sh).is_err());
+        assert!(split("echo $(true", Shell::Sh).is_err());
+        assert!(split("Write-Output 'x", Shell::PowerShell).is_err());
+    }
+
+    #[test]
+    fn command_name_strips_paths_and_extensions() {
+        assert_eq!(command_name("C:\\Git\\cmd\\GIT.EXE"), "git");
+        assert_eq!(command_name("/usr/bin/git"), "git");
+        assert_eq!(command_name("tool.cmd"), "tool");
+        assert_eq!(command_name("python3.12"), "python3.12");
+        assert_eq!(command_name(".hidden"), ".hidden");
+    }
 }
