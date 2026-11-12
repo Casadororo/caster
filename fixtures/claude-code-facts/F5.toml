@@ -1,0 +1,38 @@
+# Claude Code facts confirmed by slice F5 (architecture §20, build plan §1.7). Integration (I2a) merges this
+# file into fixtures/claude-code-facts.toml.
+#
+# Also confirmed with read-only help commands (Claude Code 2.1.319, 2026-11-07), for the PluginSource argv of
+# architecture §10.1 (crates/caster-claude/src/plugins.rs):
+#   claude plugin list --json                      JSON array: id ("<name>@<marketplace>"), version, scope
+#                                                  (user | project | local | managed | synced), enabled,
+#                                                  installPath, installedAt, lastUpdated, errors, notes
+#   claude plugin marketplace add <source> --scope user|project|local
+#   claude plugin marketplace remove <name>        (every scope when --scope is omitted)
+#   claude plugin install <plugin> --scope user|project|local   (-y only accepts a marketplace-declared command;
+#                                                  caster never passes it)
+#   claude plugin update <plugin>
+#   claude plugin uninstall <plugin> --scope user|project|local
+#   claude plugin validate --json <path>           {success, manifest: {file, errors, warnings}, contents: [...]},
+#                                                  findings {path, message}; exit 1 when invalid; --strict turns
+#                                                  warnings into errors
+
+[V7]
+fact = "`claude agents --json` fields, and whether `claude --bg` accepts a name flag"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-07"
+claude_version = "2.1.319"
+evidence = "`claude agents --help`: `--json` prints active sessions (interactive and background) as a JSON array, `--all` with `--json` adds completed background sessions. The array's fields (keys only were read): id (the short ID), sessionId, name, cwd, kind (background | interactive), state (working | blocked | done ...), startedAt (epoch ms), and pid and status (busy) for a running one. `claude --help`: `-n, --name <name>` sets a display name for a session, beside `--bg, --background`, which prints the ID that `claude attach`, `logs`, `stop` and `rm` take."
+fallback = "the jobs/*/state.json fallback; no name"
+unverified = "the exact wording `claude --bg` prints around the short ID (live): the parser takes the first eight-hex-digit token, else a lone word, else fails with PROVIDER_UNAVAILABLE"
+
+[V8]
+fact = "Claude OAuth credential location per OS (file vs macOS Keychain), from the docs only"
+method = "docs"
+status = "verified"
+checked = "2026-11-07"
+source = "https://code.claude.com/docs/en/iam (Credential management)"
+evidence = "macOS: the encrypted macOS Keychain; when the Keychain rejects the write, `~/.claude/.credentials.json` (mode 0600). Linux: `~/.claude/.credentials.json` (mode 0600). Windows: `%USERPROFILE%\\.claude\\.credentials.json`. With `CLAUDE_CONFIG_DIR` set, the file lives under that directory and the macOS Keychain entry is keyed to that directory."
+fallback = "quota shows unknown"
+behaviour = "ClaudeQuota reads `<claude home>/.credentials.json` first; on macOS, for the default home only, it then reads the Keychain with `security find-generic-password -s <service> -w`, output piped. A custom CLAUDE_CONFIG_DIR's Keychain key is not documented, so it is not guessed: the quota reads unknown."
+unverified = "the Keychain service name (`Claude Code-credentials`) is not in the documentation; when it is wrong the read finds nothing and the quota shows unknown (the fallback)"

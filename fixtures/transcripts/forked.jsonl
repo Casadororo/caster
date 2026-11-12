@@ -1,0 +1,11 @@
+{"type":"user","uuid":"r1","parentUuid":null,"timestamp":"2026-11-01T11:00:00Z","message":{"role":"user","content":"Lane B2: write the tests."}}
+{"type":"assistant","uuid":"a1","parentUuid":"r1","timestamp":"2026-11-01T11:00:10Z","message":{"id":"m1","model":"claude-opus-5-5","content":[{"type":"text","text":"Starting."}]}}
+{"type":"user","uuid":"b1","parentUuid":"a1","timestamp":"2026-11-01T11:01:00Z","message":{"role":"user","content":"continue"}}
+{"type":"assistant","uuid":"c1","parentUuid":"b1","timestamp":"2026-11-01T11:02:00Z","message":{"id":"m2","model":"claude-opus-5-5","content":[{"type":"text","text":"First copy goes on."}]}}
+{"type":"progress","uuid":"p1","parentUuid":"c1","timestamp":"2026-11-01T11:02:30Z","data":{"type":"hook_progress"}}
+{"type":"file-history-snapshot","messageId":"m2","snapshot":{}}
+{"type":"user","uuid":"b2","parentUuid":"a1","timestamp":"2026-11-01T11:03:00Z","message":{"role":"user","content":"continue"}}
+{"type":"assistant","uuid":"c2","parentUuid":"b2","timestamp":"2026-11-01T11:04:00Z","message":{"id":"m3","model":"claude-opus-5-5","content":[{"type":"text","text":"Second copy goes on."}]}}
+{"type":"progress","uuid":"p2","parentUuid":"c2","timestamp":"2026-11-01T11:04:30Z","data":{"type":"hook_progress"}}
+{"type":"assistant","uuid":"d2","parentUuid":"c2","timestamp":"2026-11-01T11:05:00Z","message":{"id":"m4","model":"claude-opus-5-5","content":[{"type":"text","text":"Second copy writes the same files."}]}}
+{"type":"system","uuid":"s2","parentUuid":"d2","timestamp":"2026-11-01T11:05:01Z","subtype":"turn_duration","durationMs":1000}
