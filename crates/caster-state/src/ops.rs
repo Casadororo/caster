@@ -1,25 +1,36 @@
 //! The ops of this crate (architecture §8.2): state, economy, recovery, questions, decisions, owner acts, queue.
 //!
-//! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2). The bodies are
-//! slice A2's; until then each `Output` renders as JSON text.
+//! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2). Text output is compact
+//! (architecture §8.1); agents use `--json`.
 
-use crate::StatusOutput;
-use caster_contracts::CasterError;
-use caster_contracts::economy::{Budget, QuotaOutput};
+use crate::economy::{self, QuotaMode};
+use crate::evidence::Readers;
+use crate::snapshot::{self, compute};
+use crate::{Detail, Evidence, SliceState, StatusOutput, owner, recover};
+use caster_contracts::economy::{Budget, QuotaOutput, Usage};
+use caster_contracts::flow::PlannedSlice;
 use caster_contracts::input::{
     AllowProtectedInput, AskAddInput, AskAnswerInput, AskBoardInput, AskListInput, AttestPrivateInput, BudgetInput,
-    DecisionAddInput, DecisionListInput, GoInput, HoldInput, NextInput, OwnerStateInput, QueueNoteInput,
+    DecisionAddInput, DecisionListInput, GoInput, HoldInput, IncludePart, NextInput, OwnerStateInput, QueueNoteInput,
     QueueShowInput, QuotaInput, RecoverInput, SessionListInput, SignoffInput, SliceExplainInput, SliceListInput,
     SliceNewInput, SliceShowInput, StatusInput,
 };
+use caster_contracts::ledger::{ActKind, OwnerAct, Provenance};
 use caster_contracts::owner::{
     AskAdd, AskAnswer, AskBoard, AskList, DecisionAdd, DecisionList, OwnerActOutput, QueueNote, QueueShow,
 };
 use caster_contracts::session::SessionList;
 use caster_contracts::state::{
-    NextOutput, OwnerState, RecoverOutput, SliceDetail, SliceList, SliceNewOutput, StageExplain,
+    EvidenceItem, Flag, NextAction, NextOutput, OwnerState, RecoverOutput, SliceDetail, SliceList, SliceNewOutput,
+    SliceRow, Stage, StageExplain, StatusSnapshot,
 };
-use caster_op::{Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText, render_json};
+use caster_contracts::{CasterError, ErrorCode};
+use caster_io::ledger::{Filter, Ledger};
+use caster_op::{Capability, Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText};
+use std::fmt::Write as _;
+
+/// How many actions `next` returns without `--limit`.
+const DEFAULT_NEXT: usize = 10;
 
 caster_op::declare_output!(
     /// An op output of this crate: it serialises as, and has the JSON Schema of, its data contract.
@@ -40,8 +51,12 @@ impl Op for StatusOp {
     type Input = StatusInput;
     type Output = StatusOutput;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        if input.full {
+            Ok(StatusOutput::Full(crate::snapshot(ctx, Detail::Full)?))
+        } else {
+            Ok(StatusOutput::Card(crate::snapshot(ctx, Detail::Card)?.card))
+        }
     }
 }
 
@@ -59,8 +74,16 @@ impl Op for NextOp {
     type Input = NextInput;
     type Output = Out<NextOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        let limit = input
+            .limit
+            .map_or(DEFAULT_NEXT, |l| usize::try_from(l).unwrap_or(usize::MAX));
+        let c = compute(ctx, &mut Readers::default(), QuotaMode::Live)?;
+        snapshot::store(ctx, &c.snapshot);
+        let mut out = NextOutput::default();
+        out.verdict = c.budget.verdict;
+        out.actions = c.actions.into_iter().take(limit).collect();
+        Ok(out.into())
     }
 }
 
@@ -78,8 +101,28 @@ impl Op for SliceListOp {
     type Input = SliceListInput;
     type Output = Out<SliceList>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        let since = match input.since.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) => Some(
+                chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                    .map_err(|_| CasterError::new(ErrorCode::Usage, format!("invalid date {d}: use yyyy-mm-dd")))?,
+            ),
+            None => None,
+        };
+        let snap = crate::snapshot(ctx, Detail::Full)?;
+        let rows: Vec<SliceRow> = snap
+            .slices
+            .into_iter()
+            .filter(|r| input.stage.is_none_or(|s| r.stage == s))
+            .filter(|r| input.track.as_deref().is_none_or(|t| r.track == t.trim()))
+            .filter(|r| input.flag.is_none_or(|f| r.flags.contains(&f)))
+            .filter(|r| since.is_none_or(|d| r.updated.is_some_and(|u| u.date_naive() >= d)))
+            .collect();
+        let (rows, next_cursor) = owner::page(rows, input.cursor.as_deref(), input.limit)?;
+        let mut out = SliceList::default();
+        out.rows = rows;
+        out.next_cursor = next_cursor;
+        Ok(out.into())
     }
 }
 
@@ -97,8 +140,24 @@ impl Op for SliceShowOp {
     type Input = SliceShowInput;
     type Output = Out<SliceDetail>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        let (e, s) = find_slice(ctx, &input.id)?;
+        let mut d = SliceDetail::default();
+        d.row = s.row.clone();
+        d.planned = s.facts.planned.clone();
+        d.brief_path = s.facts.brief_path.clone();
+        d.brief_commit = s.facts.brief_commit.clone();
+        d.lane_head = s.facts.lane_head.clone();
+        d.merge_sha = s.facts.merge_sha.clone();
+        d.report = s.facts.report.clone();
+        d.gate = s.facts.gate.clone();
+        if input.include.contains(&IncludePart::Review) {
+            d.review = e.reviews.get(&s.facts.review_key).cloned();
+        }
+        if input.include.contains(&IncludePart::Evidence) {
+            d.evidence = s.evidence.clone();
+        }
+        Ok(d.into())
     }
 }
 
@@ -115,8 +174,14 @@ impl Op for SliceExplainOp {
     type Input = SliceExplainInput;
     type Output = Out<StageExplain>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        let (_, s) = find_slice(ctx, &input.id)?;
+        let mut out = StageExplain::default();
+        out.id = s.id.raw.clone();
+        out.stage = s.row.stage;
+        out.flags = s.row.flags.clone();
+        out.chain = s.evidence.clone();
+        Ok(out.into())
     }
 }
 
@@ -133,8 +198,8 @@ impl Op for SliceNewOp {
     type Input = SliceNewInput;
     type Output = Out<SliceNewOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        slice_new(ctx, input).map(Into::into)
     }
 }
 
@@ -151,8 +216,11 @@ impl Op for SessionListOp {
     type Input = SessionListInput;
     type Output = Out<SessionList>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        ctx.caps.require(Capability::ReadClaudeData)?;
+        let mut out = SessionList::default();
+        out.sessions = ctx.providers.sessions.sessions(input.all)?;
+        Ok(out.into())
     }
 }
 
@@ -170,8 +238,11 @@ impl Op for BudgetOp {
     type Input = BudgetInput;
     type Output = Out<Budget>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        let p = ctx.project()?;
+        let ledger = Ledger::open(&p.ops_dir)?.read(&Filter::default())?;
+        let usage = economy::usages(ctx, QuotaMode::Live);
+        Ok(economy::budget_of(ctx, &usage, &ledger, input.calibrate).into())
     }
 }
 
@@ -189,8 +260,34 @@ impl Op for QuotaOp {
     type Input = QuotaInput;
     type Output = Out<QuotaOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        let provider = input.provider.as_deref().map(str::trim).filter(|x| !x.is_empty());
+        if let Some(name) = provider
+            && ctx.providers.quota(name).is_none()
+        {
+            return Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!("no quota source named {name}"),
+            ));
+        }
+        let mut out = QuotaOutput::default();
+        out.usage = economy::usages(ctx, QuotaMode::Live)
+            .into_iter()
+            .filter(|u| provider.is_none_or(|n| u.provider == n))
+            .collect();
+        if let Some(h) = input.history.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+            let span = economy::parse_span(h).ok_or_else(|| {
+                CasterError::new(
+                    ErrorCode::Usage,
+                    format!("invalid history span {h}: use 90m, 24h or 7d"),
+                )
+            })?;
+            out.history = economy::history(ctx, ctx.now() - span)
+                .into_iter()
+                .filter(|q| provider.is_none_or(|n| q.source == n))
+                .collect();
+        }
+        Ok(out.into())
     }
 }
 
@@ -212,8 +309,12 @@ impl Op for RecoverOp {
     type Input = RecoverInput;
     type Output = Out<RecoverOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        let p = ctx.project()?;
+        let (g, c) = snapshot::grammar(p)?;
+        let e = crate::gather(ctx)?;
+        let slices = crate::derive(&e, &g, &c, ctx.now());
+        Ok(recover::recover(ctx, &e, &slices).into())
     }
 }
 
@@ -231,8 +332,8 @@ impl Op for AskAddOp {
     type Input = AskAddInput;
     type Output = Out<AskAdd>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::ask_add(ctx, &input).map(Into::into)
     }
 }
 
@@ -250,8 +351,8 @@ impl Op for AskListOp {
     type Input = AskListInput;
     type Output = Out<AskList>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::ask_list(ctx, input.open, input.cursor.as_deref(), input.limit).map(Into::into)
     }
 }
 
@@ -268,8 +369,8 @@ impl Op for AskAnswerOp {
     type Input = AskAnswerInput;
     type Output = Out<AskAnswer>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::ask_answer(ctx, input.n, &input.text).map(Into::into)
     }
 }
 
@@ -286,8 +387,8 @@ impl Op for AskBoardOp {
     type Input = AskBoardInput;
     type Output = Out<AskBoard>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::ask_board(ctx, input.html.as_deref()).map(Into::into)
     }
 }
 
@@ -306,8 +407,8 @@ impl Op for DecisionAddOp {
     type Input = DecisionAddInput;
     type Output = Out<DecisionAdd>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::decision_add(ctx, input.from_question, input.text.as_deref()).map(Into::into)
     }
 }
 
@@ -324,8 +425,8 @@ impl Op for DecisionListOp {
     type Input = DecisionListInput;
     type Output = Out<DecisionList>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::decision_list(ctx).map(Into::into)
     }
 }
 
@@ -347,8 +448,8 @@ impl Op for OwnerStateOp {
     type Input = OwnerStateInput;
     type Output = Out<OwnerState>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::owner_state(ctx).map(Into::into)
     }
 }
 
@@ -365,8 +466,8 @@ impl Op for HoldOp {
     type Input = HoldInput;
     type Output = Out<OwnerActOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::record_act(ctx, "hold", owner::act(ActKind::Hold, input.reason.as_deref())).map(Into::into)
     }
 }
 
@@ -383,8 +484,8 @@ impl Op for GoOp {
     type Input = GoInput;
     type Output = Out<OwnerActOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::record_act(ctx, "go", owner::act(ActKind::Go, input.reason.as_deref())).map(Into::into)
     }
 }
 
@@ -401,8 +502,8 @@ impl Op for SignoffOp {
     type Input = SignoffInput;
     type Output = Out<OwnerActOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::signoff(ctx, &input.gate, input.reason.as_deref()).map(Into::into)
     }
 }
 
@@ -419,8 +520,8 @@ impl Op for AllowProtectedOp {
     type Input = AllowProtectedInput;
     type Output = Out<OwnerActOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::allow_protected(ctx, &input.id, &input.paths).map(Into::into)
     }
 }
 
@@ -437,8 +538,8 @@ impl Op for AttestPrivateOp {
     type Input = AttestPrivateInput;
     type Output = Out<OwnerActOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::attest_private(ctx, input.remote.as_deref()).map(Into::into)
     }
 }
 
@@ -456,8 +557,8 @@ impl Op for QueueNoteOp {
     type Input = QueueNoteInput;
     type Output = Out<QueueNote>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::queue_note(ctx, &input.text).map(Into::into)
     }
 }
 
@@ -474,124 +575,618 @@ impl Op for QueueShowOp {
     type Input = QueueShowInput;
     type Output = Out<QueueShow>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A2")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::queue_show(ctx, input.date.as_deref()).map(Into::into)
     }
 }
 
-// Placeholder text renderings: JSON until slice A2 writes the compact text forms.
+// ----- helpers of the op bodies -----
+
+/// The evidence and the derived state of one slice. The ID may be a known slice's short form (its step), when
+/// exactly one known slice has that step.
+fn find_slice(ctx: &Ctx, raw: &str) -> Result<(Evidence, SliceState), CasterError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(CasterError::new(ErrorCode::Usage, "a slice ID is required"));
+    }
+    let p = ctx.project()?;
+    let (g, c) = snapshot::grammar(p)?;
+    let e = crate::gather(ctx)?;
+    let mut slices = crate::derive(&e, &g, &c, ctx.now());
+    let pos = slices.iter().position(|s| s.id.raw == raw).or_else(|| {
+        let ids = crate::known_ids(&e, &g, &c);
+        let found = ids.find_known(&g, raw);
+        match found.as_slice() {
+            [one] if raw.chars().all(|ch| ch.is_ascii_alphanumeric()) => {
+                slices.iter().position(|s| s.id.raw == one.raw)
+            }
+            _ => None,
+        }
+    });
+    match pos {
+        Some(i) => Ok((e, slices.swap_remove(i))),
+        None => Err(snapshot::unknown_slice(raw)),
+    }
+}
+
+/// `slice new <ID>`: a `[[slice]]` table appended to the plan.
+fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterError> {
+    let p = ctx.project()?;
+    let id = input.id.trim();
+    if id.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "caster slice new: a slice ID is required",
+        ));
+    }
+    let g = caster_core::ids::IdGrammar::from_cfg(&p.config.ids)?;
+    if !g.is_id(id) {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            format!("{id} is not a slice ID of this project's grammar (ids.track, ids.step)"),
+        ));
+    }
+    for d in &input.depends {
+        if !g.is_id(d.trim()) {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("--depends {d} is not a slice ID"),
+            ));
+        }
+    }
+    let executor = input
+        .executor
+        .as_deref()
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .unwrap_or(caster_core::conventions::PRIMARY_EXECUTOR)
+        .to_string();
+    if executor != caster_core::conventions::PRIMARY_EXECUTOR
+        && !p.config.executors.get(&executor).is_some_and(|x| x.enabled)
+    {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            format!("executor {executor} is not enabled in caster.toml [executors]"),
+        ));
+    }
+    let gate = input.gate.as_deref().map(str::trim).unwrap_or("").to_string();
+    if !gate.is_empty() && !p.config.owner_gates.iter().any(|x| x.name.trim() == gate) {
+        return Err(CasterError::new(
+            ErrorCode::NotFound,
+            format!("no owner gate named {gate} in [[owner_gates]]"),
+        ));
+    }
+    let mut s = PlannedSlice::default();
+    s.id = id.to_string();
+    s.title = input.title.as_deref().map(str::trim).unwrap_or("").to_string();
+    s.depends = input
+        .depends
+        .iter()
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+        .collect();
+    s.executor = executor;
+    s.gate = gate;
+    // The lock covers the read too, so a concurrent writer cannot lose an update (`--plan` writes nothing).
+    let _lock = if ctx.plan_only() {
+        None
+    } else {
+        Some(caster_io::opsfs::lock(&p.ops_dir)?)
+    };
+    let (path, text) = owner::plan_text(p)?;
+    owner::parse_plan(&text)?;
+    let new_text = caster_formats::plan::add(&text, &s).map_err(|e| match e {
+        caster_formats::FormatError::Invalid(m) if m.contains("already planned") => {
+            CasterError::new(ErrorCode::TxnConflict, m)
+        }
+        other => other.into_error(ErrorCode::Usage),
+    })?;
+    if !ctx.plan_only() {
+        caster_io::fsx::atomic_write(&path, new_text.as_bytes())?;
+    }
+    let mut out = SliceNewOutput::default();
+    out.slice = s;
+    out.plan_path = p.config.paths.plan.clone();
+    Ok(out)
+}
+
+// ----- text renderings -----
+
+fn stage_word(s: Stage) -> &'static str {
+    match s {
+        Stage::Planned => "planned",
+        Stage::Briefed => "briefed",
+        Stage::Building => "building",
+        Stage::Built => "built",
+        Stage::Reviewed => "reviewed",
+        Stage::Merged => "merged",
+        Stage::Pushed => "pushed",
+        Stage::SignedOff => "signed_off",
+        _ => "unknown",
+    }
+}
+
+fn flag_word(f: Flag) -> &'static str {
+    match f {
+        Flag::Held => "held",
+        Flag::Rejected => "rejected",
+        Flag::Diagnose => "diagnose",
+        Flag::Stalled => "stalled",
+        Flag::Cut => "cut",
+        Flag::Undecided => "undecided",
+        Flag::StaleReview => "stale_review",
+        Flag::GateMissing => "gate_missing",
+        Flag::RunDead => "run_dead",
+        _ => "flag",
+    }
+}
+
+fn act_word(a: ActKind) -> &'static str {
+    match a {
+        ActKind::Hold => "hold",
+        ActKind::Go => "go",
+        ActKind::Signoff => "signoff",
+        ActKind::Answer => "answer",
+        ActKind::ClaimOrchestrator => "claim_orchestrator",
+        ActKind::AllowProtected => "allow_protected",
+        ActKind::AttestPrivate => "attest_private",
+        _ => "act",
+    }
+}
+
+fn kind_word(k: caster_contracts::state::ActionKind) -> &'static str {
+    use caster_contracts::state::ActionKind as K;
+    match k {
+        K::Push => "push",
+        K::Merge => "merge",
+        K::Decide => "decide",
+        K::Review => "review",
+        K::Resume => "resume",
+        K::Relaunch => "relaunch",
+        K::CheckStalled => "check_stalled",
+        K::CheckRun => "check_run",
+        K::Launch => "launch",
+        K::LaunchExecutor => "launch_executor",
+        K::Brief => "brief",
+        K::AskOwner => "ask_owner",
+        _ => "action",
+    }
+}
+
+fn row_line(r: &SliceRow) -> String {
+    let mut s = format!("{:<12} {:<10}", r.id, stage_word(r.stage));
+    if !r.flags.is_empty() {
+        let flags: Vec<&str> = r.flags.iter().map(|f| flag_word(*f)).collect();
+        let _ = write!(s, " [{}]", flags.join(","));
+    }
+    if r.executor != caster_core::conventions::PRIMARY_EXECUTOR && !r.executor.is_empty() {
+        let _ = write!(s, " ({})", r.executor);
+    }
+    if !r.title.is_empty() {
+        let _ = write!(s, " {}", r.title);
+    }
+    s.trim_end().to_string()
+}
+
+fn chain_line(i: &EvidenceItem) -> String {
+    format!(
+        "  {} {:<10} {:<8} {}",
+        if i.matched { "+" } else { "-" },
+        stage_word(i.stage),
+        i.source,
+        i.detail
+    )
+}
+
+fn action_line(a: &NextAction) -> String {
+    let mut s = format!("{}. {}", a.rank, kind_word(a.kind));
+    if let Some(id) = &a.id {
+        let _ = write!(s, " {id}");
+    }
+    let _ = write!(s, ": {}", a.why);
+    let d = &a.do_;
+    let what = match (&d.agent, &d.prompt, &d.tool, &d.cmd) {
+        (Some(agent), Some(prompt), _, _) => format!("{agent} \u{2190} {prompt}"),
+        (agent, None, Some(tool), _) => {
+            let call = match &d.args {
+                Some(v) => format!("{tool} {v}"),
+                None => tool.clone(),
+            };
+            match agent {
+                Some(agent) => format!("{call} \u{2192} {agent}"),
+                None => call,
+            }
+        }
+        (_, _, _, Some(cmd)) => {
+            if d.background == Some(true) {
+                format!("{cmd} (background)")
+            } else {
+                cmd.clone()
+            }
+        }
+        _ => String::new(),
+    };
+    if !what.is_empty() {
+        let _ = write!(s, "\n   do: {what}");
+    }
+    s
+}
+
+fn usage_line(u: &Usage) -> String {
+    let mut s = u.provider.clone();
+    for w in &u.windows {
+        let _ = write!(s, "  {} {:.0} %", w.label, w.used);
+        if let Some(r) = w.resets {
+            let _ = write!(s, " (resets {})", r.format("%Y-%m-%d %H:%M UTC"));
+        }
+    }
+    if u.windows.is_empty() {
+        s.push_str("  no reading");
+    }
+    if u.stale {
+        s.push_str("  [stale]");
+    }
+    if let Some(n) = &u.note {
+        let _ = write!(s, "  ({n})");
+    }
+    s
+}
+
+/// The full snapshot as text: the card's facts, then one line per slice.
+pub(crate) fn render_snapshot(s: &StatusSnapshot, out: &mut String, _opts: &RenderOpts) {
+    out.push_str(&crate::card_text(&s.card));
+    if !s.slices.is_empty() {
+        out.push_str("Slices:\n");
+        for r in &s.slices {
+            out.push_str("  ");
+            out.push_str(&row_line(r));
+            out.push('\n');
+        }
+    }
+    let open = s.questions.iter().filter(|q| q.is_open()).count();
+    if open > 0 {
+        let _ = writeln!(out, "Open questions: {open}");
+    }
+    for e in &s.errors {
+        let _ = writeln!(out, "error: {e}");
+    }
+}
 
 impl RenderText for Out<NextOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let _ = writeln!(out, "Budget verdict: {}", snapshot::verdict_word(self.0.verdict));
+        if self.0.actions.is_empty() {
+            out.push_str("Nothing to do.\n");
+        }
+        for a in &self.0.actions {
+            out.push_str(&action_line(a));
+            out.push('\n');
+        }
     }
 }
 
 impl RenderText for Out<SliceList> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        if self.0.rows.is_empty() {
+            out.push_str("No slices.\n");
+        }
+        for r in &self.0.rows {
+            out.push_str(&row_line(r));
+            out.push('\n');
+        }
+        if let Some(c) = &self.0.next_cursor {
+            let _ = writeln!(out, "(more: --cursor {c})");
+        }
     }
 }
 
 impl RenderText for Out<SliceDetail> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let d = &self.0;
+        out.push_str(&row_line(&d.row));
+        out.push('\n');
+        if let Some(p) = &d.planned
+            && !p.depends.is_empty()
+        {
+            let _ = writeln!(out, "  depends: {}", p.depends.join(", "));
+        }
+        for (k, v) in [
+            ("brief", &d.brief_path),
+            ("brief commit", &d.brief_commit),
+            ("lane", &d.row.lane),
+            ("lane head", &d.lane_head),
+            ("merge", &d.merge_sha),
+        ] {
+            if let Some(v) = v {
+                let _ = writeln!(out, "  {k}: {v}");
+            }
+        }
+        if let Some(r) = &d.report {
+            let _ = writeln!(out, "  report: accepted {:?} at {}", r.accepted, r.sha);
+        }
+        if let Some(gr) = &d.gate {
+            let _ = writeln!(out, "  gate: pass for tree {} ({}s)", gr.tree, gr.seconds);
+        }
+        if let Some(rv) = &d.review {
+            let undecided = caster_formats::review::undecided(rv);
+            let _ = writeln!(
+                out,
+                "  review: {} at {}, {} findings, {} undecided",
+                rv.reviewer,
+                rv.sha,
+                rv.findings.len(),
+                undecided.len()
+            );
+        }
+        if !d.evidence.is_empty() {
+            out.push_str("  evidence:\n");
+            for i in &d.evidence {
+                out.push_str(&chain_line(i));
+                out.push('\n');
+            }
+        }
     }
 }
 
 impl RenderText for Out<StageExplain> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let x = &self.0;
+        let _ = write!(out, "{} is {}", x.id, stage_word(x.stage));
+        if !x.flags.is_empty() {
+            let flags: Vec<&str> = x.flags.iter().map(|f| flag_word(*f)).collect();
+            let _ = write!(out, " [{}]", flags.join(","));
+        }
+        out.push('\n');
+        for i in &x.chain {
+            out.push_str(&chain_line(i));
+            out.push('\n');
+        }
     }
 }
 
 impl RenderText for Out<SliceNewOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let _ = writeln!(out, "planned {} in {}", self.0.slice.id, self.0.plan_path);
     }
 }
 
 impl RenderText for Out<SessionList> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        if self.0.sessions.is_empty() {
+            out.push_str("No sessions.\n");
+        }
+        for s in &self.0.sessions {
+            let _ = writeln!(
+                out,
+                "{:<10} {:<10} {}{}",
+                s.short_id,
+                s.state,
+                s.name,
+                if s.live { "" } else { " (ended)" }
+            );
+        }
     }
 }
 
 impl RenderText for Out<Budget> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let b = &self.0;
+        let _ = writeln!(out, "{}: {}", snapshot::verdict_word(b.verdict), b.reason);
+        if let Some(p) = &b.pace {
+            let burn = p
+                .burn_per_hour
+                .map(|x| format!("{x:.1} %/h"))
+                .unwrap_or_else(|| "no burn yet".into());
+            let _ = writeln!(
+                out,
+                "pace: {} ({burn})",
+                if p.label.is_empty() { "unknown" } else { &p.label }
+            );
+        }
+        let c = &b.calibration;
+        if c.calibrated {
+            let _ = writeln!(out, "calibrated: n {} r2 {:.2} slope {:.6}", c.n, c.r2, c.slope);
+        } else {
+            let _ = writeln!(out, "uncalibrated (n {}, r2 {:.2})", c.n, c.r2);
+        }
     }
 }
 
 impl RenderText for Out<QuotaOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        if self.0.usage.is_empty() {
+            out.push_str("No quota readings.\n");
+        }
+        for u in &self.0.usage {
+            out.push_str(&usage_line(u));
+            out.push('\n');
+        }
+        if !self.0.history.is_empty() {
+            let _ = writeln!(out, "history: {} readings", self.0.history.len());
+        }
     }
 }
 
 impl RenderText for Out<RecoverOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        match self.0.cut_at {
+            Some(t) => {
+                let _ = writeln!(out, "Last cut: {}", t.format("%Y-%m-%d %H:%M UTC"));
+            }
+            None => out.push_str("No cut recorded.\n"),
+        }
+        if self.0.actions.is_empty() {
+            out.push_str("Nothing to recover.\n");
+        }
+        for a in &self.0.actions {
+            out.push_str(&action_line(a));
+            out.push('\n');
+        }
     }
 }
 
 impl RenderText for Out<AskAdd> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let _ = writeln!(out, "question {} added to {} ({})", self.0.n, self.0.group, self.0.path);
     }
 }
 
 impl RenderText for Out<AskList> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let _ = writeln!(out, "{} open", self.0.open);
+        for q in &self.0.questions {
+            let mut s = format!("{}. {}", q.n, q.title);
+            if let Some(d) = &q.default {
+                let _ = write!(s, " (default {d})");
+            }
+            if !q.blocks.is_empty() {
+                let _ = write!(s, " blocks {}", q.blocks.join(", "));
+            }
+            match q.answer.as_deref().filter(|a| !a.trim().is_empty()) {
+                Some(a) => {
+                    let _ = write!(s, " = {}", caster_io::text::one_line(a, 80));
+                }
+                None => s.push_str(" [open]"),
+            }
+            out.push_str(&s);
+            out.push('\n');
+        }
+        if let Some(c) = &self.0.next_cursor {
+            let _ = writeln!(out, "(more: --cursor {c})");
+        }
     }
 }
 
 impl RenderText for Out<AskAnswer> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let state = if self.0.recorded {
+            "recorded"
+        } else {
+            "not recorded (plan)"
+        };
+        let _ = writeln!(out, "answer to question {} {state}", self.0.n);
     }
 }
 
 impl RenderText for Out<AskBoard> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let _ = writeln!(out, "{} open questions", self.0.open);
+        if let Some(h) = &self.0.html {
+            let _ = writeln!(out, "board written to {h}");
+        }
     }
 }
 
 impl RenderText for Out<DecisionAdd> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let _ = writeln!(
+            out,
+            "decision {} {} added to {}",
+            self.0.entry.date, self.0.entry.title, self.0.path
+        );
     }
 }
 
 impl RenderText for Out<DecisionList> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        if self.0.entries.is_empty() {
+            out.push_str("No decisions.\n");
+        }
+        for e in &self.0.entries {
+            let q = e.question.map(|n| format!("Q{n} ")).unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "{} {q}{}: {}",
+                e.date,
+                e.title,
+                caster_io::text::one_line(&e.text, 100)
+            );
+        }
     }
 }
 
 impl RenderText for Out<OwnerState> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let s = &self.0;
+        if s.hold.active {
+            let since = s
+                .hold
+                .since
+                .map(|t| t.format(" since %Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_default();
+            let reason = s.hold.reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default();
+            let _ = writeln!(out, "hold: active{since}{reason}");
+        } else {
+            out.push_str("hold: none\n");
+        }
+        let open: Vec<String> = s.open_questions.iter().map(u32::to_string).collect();
+        let _ = writeln!(
+            out,
+            "open questions: {}",
+            if open.is_empty() {
+                "none".to_string()
+            } else {
+                open.join(", ")
+            }
+        );
+        for g in &s.gates {
+            let state = if g.signed_off { "signed off" } else { "not signed off" };
+            let mut line = format!("gate {}: {state}", g.name);
+            if !g.waiting_on.is_empty() {
+                let _ = write!(line, ", waiting on {}", g.waiting_on.join(", "));
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        for a in &s.recent {
+            out.push_str(&act_line(a));
+            out.push('\n');
+        }
     }
+}
+
+fn act_line(a: &OwnerAct) -> String {
+    let mut s = format!("act {}", act_word(a.act));
+    for v in [&a.gate, &a.id, &a.remote_url, &a.reason].into_iter().flatten() {
+        let _ = write!(s, " {v}");
+    }
+    if let Some(n) = a.question {
+        let _ = write!(s, " Q{n}");
+    }
+    let via = match &a.provenance {
+        Some(Provenance::Tty(_)) => "tty",
+        Some(Provenance::UserPrompt(_)) => "owner prompt",
+        Some(Provenance::CockpitKey(_)) => "cockpit key",
+        _ => "none",
+    };
+    let _ = write!(s, " ({via})");
+    s
 }
 
 impl RenderText for Out<OwnerActOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let state = if self.0.recorded {
+            "recorded"
+        } else {
+            "not recorded (plan)"
+        };
+        let _ = writeln!(out, "{} {state}", act_line(&self.0.act));
     }
 }
 
 impl RenderText for Out<QueueNote> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let _ = writeln!(out, "{} ({})", self.0.line, self.0.path);
     }
 }
 
 impl RenderText for Out<QueueShow> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let _ = writeln!(out, "queue {}", self.0.date);
+        for n in &self.0.notes {
+            out.push_str(n);
+            out.push('\n');
+        }
     }
 }
 

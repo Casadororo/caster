@@ -1,25 +1,47 @@
 //! caster-state: stage derivation, status and the StatusCard, `next`, budget, recovery, the owner ops and the
 //! collector (architecture §7.9, §3.3, §13, §14).
 //!
-//! The signatures are frozen by the bootstrap; slice A2 implements the bodies (build plan §1.2).
+//! - [`gather`] reads the evidence once; [`derive`] turns it into each known slice's stage, flags and evidence
+//!   chain (cockpit's `pipeline::build`, generalised);
+//! - [`snapshot`] and [`card`] build `caster.status/1` and `caster.status.card/1`, cached in `<ops>/snapshot.json`
+//!   keyed by the state stamp; [`card_text`] is the card's fact-only text copy;
+//! - [`next`] ranks the actions of architecture §13, each with a ready `do` payload;
+//! - [`Collector`] is the cockpit's collector thread.
 
+mod collector;
+mod derive;
+mod economy;
+mod evidence;
+mod next;
 mod ops;
+mod owner;
+mod paths;
+mod recover;
+mod snapshot;
+pub mod studies;
 
+pub use derive::{SliceFacts, known_ids};
+pub use evidence::RunEvidence;
 pub use ops::*;
+pub use snapshot::{CARD_TEXT_MAX, action_fact, card_text};
 
 use caster_contracts::CasterError;
-use caster_contracts::flow::Plan;
+use caster_contracts::config::ProjectConfig;
+use caster_contracts::exec::RunSummary;
+use caster_contracts::flow::{GateRecord, Plan};
 use caster_contracts::ids::SliceId;
 use caster_contracts::ledger::LedgerLine;
-use caster_contracts::session::SessionInfo;
-use caster_contracts::state::{EvidenceItem, Integration, NextAction, SliceRow, StatusCard, StatusSnapshot};
+use caster_contracts::review::Review;
+use caster_contracts::session::{SessionInfo, SubagentInfo};
+use caster_contracts::state::{EvidenceItem, Integration, LaneInfo, NextAction, SliceRow, StatusCard, StatusSnapshot};
 use caster_core::conventions::Conventions;
 use caster_core::ids::IdGrammar;
 use caster_io::gitx::{CommitInfo, RefInfo, Stamp, WorktreeInfo};
 use caster_op::schemars::JsonSchema;
-use caster_op::{Ctx, RenderOpts, RenderText, render_json};
+use caster_op::{Ctx, RenderOpts, RenderText};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -28,9 +50,10 @@ use std::sync::mpsc::{Receiver, Sender};
 #[non_exhaustive]
 pub struct Evidence {
     pub integration: Integration,
-    /// Commits of the integration branch and the lane branches, with trailers.
+    /// Commits of the integration branch that name an ID-shaped token (`git log -E --grep` with the grammar's ERE),
+    /// newest first, with trailers. The lane branches' own commits are in [`Evidence::lane_commits`].
     pub commits: Vec<CommitInfo>,
-    /// Lane branches and executor refs.
+    /// Lane branches and executor refs, newest first.
     pub refs: Vec<RefInfo>,
     pub worktrees: Vec<WorktreeInfo>,
     pub ledger: Vec<LedgerLine>,
@@ -40,6 +63,34 @@ pub struct Evidence {
     pub sessions: Vec<SessionInfo>,
     /// The git stamp the evidence was gathered at.
     pub stamp: Stamp,
+    /// The project config the evidence was read with (stall time, owner gates, conventions, paths).
+    pub config: ProjectConfig,
+    /// Each lane branch's or executor ref's own commits (`<integration>..<ref>`), newest first, by full ref name.
+    pub lane_commits: BTreeMap<String, Vec<CommitInfo>>,
+    /// Whether `<remote>/<integration_branch>` exists.
+    pub remote_known: bool,
+    /// Integration commits that are not on the remote yet.
+    pub unpushed: BTreeSet<String>,
+    /// Review records (`<ops>/reviews/<key>.json`) by key.
+    pub reviews: BTreeMap<String, Review>,
+    /// The records of `<git-common-dir>/caster/gate.log`.
+    pub gates: Vec<GateRecord>,
+    /// The digests of the verify commands a gate pass may carry.
+    pub verify_digests: Vec<String>,
+    /// The trees of the lane heads, by commit.
+    pub trees: BTreeMap<String, String>,
+    /// Executor runs, from `<ops>/runs/`.
+    pub runs: Vec<RunEvidence>,
+    /// Recorded lanes (`<ops>/lanes.json`).
+    pub lanes: Vec<LaneInfo>,
+    /// Subagents of this repository's live sessions.
+    pub subagents: Vec<SubagentInfo>,
+    /// Minutes each subagent's transcript has been silent, by agent ID.
+    pub idle: BTreeMap<String, f64>,
+    /// Legacy study commits (`ids.legacy_studies`).
+    pub studies: Vec<studies::StudyCommit>,
+    /// One line per source that could not be read ("git: ...").
+    pub errors: Vec<String>,
 }
 
 /// One slice's derived state.
@@ -50,6 +101,8 @@ pub struct SliceState {
     pub row: SliceRow,
     /// The evidence chain behind the stage (`slice explain`).
     pub evidence: Vec<EvidenceItem>,
+    /// The facts behind the row: the brief, lane, report, review, gate and run.
+    pub facts: SliceFacts,
 }
 
 /// How much a snapshot holds.
@@ -75,37 +128,50 @@ pub enum StatusOutput {
     Full(StatusSnapshot),
 }
 
-// Placeholder text rendering: JSON until slice A2 writes the compact text form.
 impl RenderText for StatusOutput {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(self, out);
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        match self {
+            StatusOutput::Card(c) => out.push_str(&card_text(c)),
+            StatusOutput::Full(s) => ops::render_snapshot(s, out, opts),
+        }
     }
 }
 
 /// Reads the evidence of the context's project.
-pub fn gather(_ctx: &Ctx) -> Result<Evidence, CasterError> {
-    todo!("A2")
+pub fn gather(ctx: &Ctx) -> Result<Evidence, CasterError> {
+    evidence::gather_with(ctx, &mut evidence::Readers::default())
 }
 
 /// Every known slice's stage and flags: cockpit's `pipeline::build`, generalised (known IDs only, the
 /// grammar, the conventions, trailers first, ledger evidence, flags).
-pub fn derive(_e: &Evidence, _g: &IdGrammar, _c: &Conventions, _now: DateTime<Utc>) -> Vec<SliceState> {
-    todo!("A2")
+pub fn derive(e: &Evidence, g: &IdGrammar, c: &Conventions, now: DateTime<Utc>) -> Vec<SliceState> {
+    derive::derive_all(e, g, c, now)
 }
 
 /// The snapshot at this detail, from `snapshot.json` when its git stamp is current.
-pub fn snapshot(_ctx: &Ctx, _detail: Detail) -> Result<StatusSnapshot, CasterError> {
-    todo!("A2")
+pub fn snapshot(ctx: &Ctx, detail: Detail) -> Result<StatusSnapshot, CasterError> {
+    if let Some(s) = snapshot::cached(ctx, detail) {
+        return Ok(snapshot::trim(s, detail));
+    }
+    let c = snapshot::compute(ctx, &mut evidence::Readers::default(), economy::QuotaMode::Live)?;
+    snapshot::store(ctx, &c.snapshot);
+    Ok(snapshot::trim(c.snapshot, detail))
 }
 
 /// The StatusCard; writes `snapshot.json`.
-pub fn card(_ctx: &Ctx) -> Result<StatusCard, CasterError> {
-    todo!("A2")
+pub fn card(ctx: &Ctx) -> Result<StatusCard, CasterError> {
+    let c = snapshot::compute(ctx, &mut evidence::Readers::default(), economy::QuotaMode::Live)?;
+    snapshot::store(ctx, &c.snapshot);
+    Ok(c.snapshot.card)
 }
 
 /// The ranked next actions, at most `limit`.
-pub fn next(_ctx: &Ctx, _limit: usize) -> Result<Vec<NextAction>, CasterError> {
-    todo!("A2")
+pub fn next(ctx: &Ctx, limit: usize) -> Result<Vec<NextAction>, CasterError> {
+    let c = snapshot::compute(ctx, &mut evidence::Readers::default(), economy::QuotaMode::Live)?;
+    snapshot::store(ctx, &c.snapshot);
+    let mut actions = c.actions;
+    actions.truncate(limit);
+    Ok(actions)
 }
 
 /// Builds a fresh context for each collection round.
@@ -123,21 +189,29 @@ pub enum Command {
 
 /// The cockpit's collector: snapshots on a timer, quotas on their own slower timer.
 pub struct Collector {
-    _ctx_factory: CtxFactory,
+    ctx_factory: CtxFactory,
+    state: collector::State,
 }
 
 impl Collector {
-    pub fn new(_ctx_factory: CtxFactory) -> Self {
-        todo!("A2")
+    pub fn new(ctx_factory: CtxFactory) -> Self {
+        Self::make(ctx_factory)
     }
 
     /// One full snapshot now.
     pub fn snapshot(&mut self) -> StatusSnapshot {
-        todo!("A2")
+        self.round()
     }
 
     /// Starts the collector thread: snapshots arrive on the receiver; commands force a round.
     pub fn spawn(self) -> (Receiver<StatusSnapshot>, Sender<Command>) {
-        todo!("A2")
+        self.start()
     }
+}
+
+/// The summary files of a project's executor runs, newest first.
+pub fn run_summaries(e: &Evidence) -> Vec<RunSummary> {
+    let mut v: Vec<RunSummary> = e.runs.iter().filter_map(|r| r.summary.clone()).collect();
+    v.sort_by_key(|s| std::cmp::Reverse(s.started_at));
+    v
 }

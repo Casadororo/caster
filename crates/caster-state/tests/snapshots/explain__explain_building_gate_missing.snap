@@ -1,0 +1,15 @@
+---
+source: crates/caster-state/tests/explain.rs
+expression: "w.explain_text(\"G1-S2\")"
+---
+G1-S2 is building [gate_missing]
+  + planned    trailer  plan commit a3a6d74
+  + planned    plan     docs/process/plan.toml entry
+  + briefed    trailer  brief commit 80cd550 on main
+  + briefed    brief    docs/process/briefs/G1-S2.md on main
+  + building   trailer  lane commit 04de48a on worktree-agent-g1-s2
+  - built      ledger   no accepted report, gated lane commit or finished executor run
+  - reviewed   review   no reviews/g1-s2.json at a lane commit
+  - merged     trailer  no merge commit on main
+  - pushed     remote   no merge commit on origin/main
+  - signed_off ledger   no owner signoff for a gate that covers it

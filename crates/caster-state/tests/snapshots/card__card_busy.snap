@@ -1,0 +1,13 @@
+---
+source: crates/caster-state/tests/card.rs
+expression: text
+---
+Project fixture at 2026-11-01 14:02 UTC: main at fdc3243, 8 ahead and 0 behind the remote, 0 changed paths.
+Work is on hold since 2026-11-01 13:57 UTC (reviewing the plan).
+Budget verdict: go.
+Running: G1-S5 (agent, 0 min, working); G1-S6 (agent, 50 min, cut).
+Ready: to merge G1-S3; to review G1-S4; 8 commits to push.
+Owner: 1 open question; gates waiting for sign-off: first-light.
+Commits are ready to push (8 commits on main not on origin/main).
+G1-S3 is ready to merge (reviewed at 9f37f2b, 0/0 decided).
+G1-S4 is ready for review (built at 4424b87, not reviewed).

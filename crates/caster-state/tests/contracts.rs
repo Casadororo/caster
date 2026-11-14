@@ -1,0 +1,108 @@
+//! Every op of this crate, run through the registry's JSON path, returns data that validates against its output
+//! schema and renders a text.
+
+mod common;
+
+use caster_contracts::ledger::{CutEvent, Event};
+use caster_op::Registry;
+use common::{World, repo};
+use serde_json::{Value, json};
+
+/// G1-S1 pushed after a gated, reviewed lane; G1-S2 built and reviewed with a finding; G1-S3 cut; G1-S4 planned.
+fn world() -> World {
+    let r = repo()
+        .plan("G1", &["G1-S1", "G1-S2", "G1-S3", "G1-S4"])
+        .brief("G1-S1")
+        .lane("G1-S1", &[("src/g1-s1.txt", "one\n")]);
+    let w = World::new(r);
+    let head = w.repo.lane_head("G1-S1").unwrap().to_string();
+    w.gate_pass(&head);
+    w.review("G1-S1", &head, 0);
+    let r = w
+        .repo
+        .merge("G1-S1")
+        .push()
+        .brief("G1-S2")
+        .lane("G1-S2", &[("src/g1-s2.txt", "one\n")])
+        .brief("G1-S3")
+        .lane("G1-S3", &[("src/g1-s3.txt", "one\n")]);
+    let w = World::new(r);
+    let head = w.repo.lane_head("G1-S2").unwrap().to_string();
+    w.gate_pass(&head);
+    w.review("G1-S2", &head, 1);
+    let mut c = CutEvent::default();
+    c.error = "usage limit".into();
+    c.lanes = vec!["G1-S3".into()];
+    w.event(-10, Event::Cut(c));
+    w
+}
+
+fn check(r: &Registry, w: &World, name: &str, input: Value) -> Value {
+    let entry = r.get(name).unwrap_or_else(|| panic!("{name} is registered"));
+    let out = r
+        .run_json(&w.ctx(), name, input)
+        .unwrap_or_else(|e| panic!("{name}: {} {}", e.code.as_str(), e.message));
+    let schema = (entry.output_schema)().to_value();
+    let validator = jsonschema::validator_for(&schema).expect("the output schema compiles");
+    let errors: Vec<String> = validator.iter_errors(&out.json).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{name}: {errors:?}\n{}", out.json);
+    assert!(!out.text.trim().is_empty(), "{name}: an empty text");
+    out.json
+}
+
+#[test]
+fn every_op_output_matches_its_schema() {
+    let w = world();
+    let mut r = Registry::new();
+    caster_state::register(&mut r);
+    let mut ran = Vec::new();
+    let calls: Vec<(&str, Value)> = vec![
+        (
+            "ask.add",
+            json!({"title": "Storage", "question": "TOML or JSON?", "options": ["A=TOML", "B=JSON"]}),
+        ),
+        ("ask.list", json!({})),
+        ("ask.board", json!({})),
+        ("ask.answer", json!({"n": 1, "text": "A"})),
+        ("decision.add", json!({"from_question": 1})),
+        ("decision.add", json!({"text": "Keep the plan in TOML."})),
+        ("decision.list", json!({})),
+        ("queue.note", json!({"text": "look at the parser after G1-S2"})),
+        ("queue.show", json!({})),
+        ("hold", json!({"reason": "pause"})),
+        ("owner.state", json!({})),
+        ("go", json!({})),
+        ("allow-protected", json!({"id": "G1-S2", "paths": ["Cargo.lock"]})),
+        ("status", json!({})),
+        ("status", json!({"full": true})),
+        ("next", json!({})),
+        ("slice.list", json!({})),
+        ("slice.show", json!({"id": "G1-S2"})),
+        ("slice.explain", json!({"id": "G1-S3"})),
+        (
+            "slice.new",
+            json!({"id": "G1-S5", "title": "The writer", "depends": ["G1-S4"]}),
+        ),
+        ("session.list", json!({})),
+        ("budget", json!({})),
+        ("quota", json!({})),
+        ("recover", json!({})),
+    ];
+    for (name, input) in calls {
+        check(&r, &w, name, input);
+        ran.push(name);
+    }
+    for e in r.iter() {
+        if !["signoff", "attest-private"].contains(&e.name) {
+            assert!(ran.contains(&e.name), "{} is not exercised", e.name);
+        }
+    }
+    let list = check(&r, &w, "slice.list", json!({}));
+    let ids: Vec<&str> = list["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["G1-S1", "G1-S2", "G1-S3", "G1-S4", "G1-S5"]);
+}

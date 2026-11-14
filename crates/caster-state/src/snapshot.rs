@@ -1,0 +1,549 @@
+//! The snapshot and the StatusCard (architecture §6.4, §14): computed from the evidence, cached in
+//! `<ops>/snapshot.json` keyed by the state stamp (the git stamp and the ops files) with its `at` time, and the
+//! card's fact-only text copy (no `do` payload, no imperative sentence, 1,500 characters or fewer).
+
+use crate::derive::derive_all;
+use crate::economy::{self, QuotaMode};
+use crate::evidence::{Readers, gather_with, state_key};
+use crate::next::{self, Inputs};
+use crate::paths::{git_env, integration_dir, project_path};
+use crate::{Detail, Evidence, SliceState};
+use caster_contracts::economy::{Budget, Usage};
+use caster_contracts::owner::Question;
+use caster_contracts::state::{
+    ActionKind, BudgetSummary, ExecutorSummary, Flag, NextAction, ReadySets, RunKind, RunningItem, Stage, StatusCard,
+    StatusSnapshot,
+};
+use caster_contracts::{CasterError, ErrorCode};
+use caster_core::conventions::Conventions;
+use caster_core::ids::{IdGrammar, Ids};
+use caster_io::gitx::{Git, Stamp};
+use caster_op::{Ctx, ProjectHandle};
+use chrono::Duration;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// The most characters of the card's text copy (architecture §6.4, R-CTX-01).
+pub const CARD_TEXT_MAX: usize = 1500;
+/// The most IDs a ready set, running list or warning list of the card holds.
+const CARD_LIST_MAX: usize = 6;
+/// The most `next` actions the card carries.
+const CARD_NEXT_MAX: usize = 3;
+/// The snapshot cache file in the ops dir.
+pub(crate) const SNAPSHOT_FILE: &str = "snapshot.json";
+
+/// Everything one computation produced.
+pub(crate) struct Computed {
+    pub budget: Budget,
+    pub actions: Vec<NextAction>,
+    pub snapshot: StatusSnapshot,
+}
+
+/// The grammar and conventions of a project.
+pub(crate) fn grammar(p: &ProjectHandle) -> Result<(IdGrammar, Conventions), CasterError> {
+    let c = Conventions::from_project(&p.config)?;
+    Ok((c.grammar().clone(), c))
+}
+
+/// The open and answered questions of `paths.questions`; a missing file has none.
+pub(crate) fn questions(p: &ProjectHandle) -> Vec<Question> {
+    let path = project_path(p, &p.config.paths.questions);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let loc = caster_core::locale::resolve(&p.config);
+    let mut qs = caster_formats::questions::parse(&text, &loc);
+    qs.sort_by_key(|q| q.n);
+    qs
+}
+
+/// Gathers, derives and ranks: the whole state at this moment.
+pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Result<Computed, CasterError> {
+    let p = ctx.project()?;
+    let now = ctx.now();
+    let (g, c) = grammar(p)?;
+    let e = gather_with(ctx, readers)?;
+    let slices = derive_all(&e, &g, &c, now);
+    let usage = economy::usages(ctx, quotas);
+    let budget = economy::budget_of(ctx, &usage, &e.ledger, false);
+    let questions = questions(p);
+    let actions = next::rank(&Inputs {
+        ctx,
+        project: p,
+        evidence: &e,
+        slices: &slices,
+        questions: &questions,
+        verdict: budget.verdict,
+        now,
+    });
+    let card = build_card(ctx, p, &e, &g, &slices, &questions, &budget, &usage, &actions);
+    let mut snap = StatusSnapshot::default();
+    snap.card = card;
+    snap.slices = slices.iter().map(|s| s.row.clone()).collect();
+    snap.lanes = e.lanes.clone();
+    snap.sessions = e.sessions.clone();
+    snap.runs = e.runs.iter().filter_map(|r| r.summary.clone()).collect();
+    snap.questions = questions.clone();
+    snap.usage = usage;
+    snap.stamp = Some(state_key(ctx, &e.stamp));
+    snap.errors = e.errors.clone();
+    Ok(Computed {
+        budget,
+        actions,
+        snapshot: snap,
+    })
+}
+
+/// The StatusCard.
+#[allow(clippy::too_many_arguments)]
+fn build_card(
+    ctx: &Ctx,
+    p: &ProjectHandle,
+    e: &Evidence,
+    g: &IdGrammar,
+    slices: &[SliceState],
+    questions: &[Question],
+    budget: &Budget,
+    usage: &[Usage],
+    actions: &[NextAction],
+) -> StatusCard {
+    let now = ctx.now();
+    let mut card = StatusCard::default();
+    card.project = p.id.clone();
+    card.at = now;
+    card.integration = e.integration.clone();
+    card.hold = caster_core::owner::hold_state(&e.ledger);
+
+    // Running: slices building, then pending launches not yet started.
+    let mut running: Vec<RunningItem> = Vec::new();
+    for s in slices.iter().filter(|s| s.row.stage == Stage::Building) {
+        let mut r = RunningItem::default();
+        r.id = s.id.raw.clone();
+        r.kind = if s.facts.run_active {
+            RunKind::Executor
+        } else {
+            s.facts.lane_kind.unwrap_or_default()
+        };
+        r.agent_id = s.facts.agent_id.clone();
+        let started = s.facts.started_at.or_else(|| {
+            e.runs
+                .iter()
+                .find(|x| x.id == s.id.raw && x.active())
+                .and_then(|x| x.lock.as_ref().map(|l| l.started_at))
+        });
+        r.age_min = started.map_or(0, |t| minutes(now - t));
+        r.stalled = s.row.flags.contains(&Flag::Stalled);
+        r.state = if s.row.flags.contains(&Flag::Cut) {
+            "cut"
+        } else if r.stalled {
+            "stalled"
+        } else {
+            "working"
+        }
+        .to_string();
+        running.push(r);
+    }
+    for l in e.lanes.iter().filter(|l| l.state == "pending") {
+        let Some(id) = &l.id else { continue };
+        if running.iter().any(|r| r.id == *id) {
+            continue;
+        }
+        let mut r = RunningItem::default();
+        r.id = id.clone();
+        r.kind = match l.kind {
+            caster_contracts::config::LaneKind::Workflow => RunKind::Workflow,
+            _ => RunKind::Agent,
+        };
+        r.agent_id = l.agent_id.clone();
+        r.age_min = l.started.map_or(0, |t| minutes(now - t));
+        r.state = "pending".into();
+        running.push(r);
+    }
+    running.truncate(CARD_LIST_MAX);
+    card.running = running;
+
+    // Ready sets.
+    let mut ready = ReadySets::default();
+    let ids_of = |pred: &dyn Fn(&NextAction) -> bool| -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for a in actions.iter().filter(|a| pred(a)) {
+            if let Some(id) = &a.id
+                && !v.contains(id)
+            {
+                v.push(id.clone());
+            }
+        }
+        v.truncate(CARD_LIST_MAX);
+        v
+    };
+    ready.brief = ids_of(&|a| a.kind == ActionKind::Brief);
+    ready.launch = ids_of(&|a| matches!(a.kind, ActionKind::Launch | ActionKind::LaunchExecutor));
+    ready.review = ids_of(&|a| a.kind == ActionKind::Review);
+    ready.decide = ids_of(&|a| a.kind == ActionKind::Decide);
+    ready.merge = ids_of(&|a| a.kind == ActionKind::Merge);
+    ready.push = e.integration.ahead;
+    card.ready = ready;
+
+    // The owner.
+    let open = u32::try_from(questions.iter().filter(|q| q.is_open()).count()).unwrap_or(u32::MAX);
+    card.owner.open_questions = open;
+    card.owner.gates_waiting = next::gates_waiting(p, e, slices);
+    card.owner.gates_waiting.truncate(CARD_LIST_MAX);
+    card.owner.needs_owner = open > 0
+        || !card.owner.gates_waiting.is_empty()
+        || budget.verdict == caster_contracts::economy::Verdict::Hold
+        || slices
+            .iter()
+            .any(|s| s.row.flags.contains(&Flag::Rejected) && !s.row.flags.contains(&Flag::Diagnose));
+
+    // The budget.
+    let mut b = BudgetSummary::default();
+    b.window_used_pct = budget.window_used_pct.map(|x| x.clamp(0.0, 1000.0).round() as u32);
+    b.pace = budget.pace.as_ref().map(|x| x.label.clone()).unwrap_or_default();
+    b.verdict = budget.verdict;
+    b.resets_in_min = budget.resets_in_min;
+    card.budget = b;
+
+    // Executors: the project's enabled ones and any with runs.
+    let mut names: BTreeSet<String> = p
+        .config
+        .executors
+        .iter()
+        .filter(|(_, x)| x.enabled)
+        .map(|(n, _)| n.clone())
+        .collect();
+    names.extend(e.runs.iter().map(|r| r.executor.clone()));
+    let window = economy::budget_cfg(ctx).window;
+    let window = if window.trim().is_empty() {
+        "5h".to_string()
+    } else {
+        window
+    };
+    card.executors = names
+        .into_iter()
+        .take(CARD_LIST_MAX)
+        .map(|n| {
+            let mut x = ExecutorSummary::default();
+            x.running = e
+                .runs
+                .iter()
+                .find(|r| r.executor == n && r.active())
+                .map(|r| r.id.clone());
+            x.window_used_pct = usage
+                .iter()
+                .find(|u| u.provider == n)
+                .and_then(|u| economy::window_pct(u, &window));
+            x.name = n;
+            x
+        })
+        .collect();
+
+    card.next = actions.iter().take(CARD_NEXT_MAX).cloned().collect();
+    card.warnings = warnings(e, g, slices);
+    card
+}
+
+/// The card's warnings: failed sources, worktrees of merged lanes, ID case collisions.
+fn warnings(e: &Evidence, g: &IdGrammar, slices: &[SliceState]) -> Vec<String> {
+    let mut w: Vec<String> = Vec::new();
+    let merged_branches: BTreeSet<&str> = slices
+        .iter()
+        .filter(|s| s.row.stage >= Stage::Merged)
+        .filter_map(|s| s.facts.lane_branch.as_deref())
+        .collect();
+    let stale = e
+        .worktrees
+        .iter()
+        .filter(|wt| wt.branch.as_deref().is_some_and(|b| merged_branches.contains(b)))
+        .count();
+    if stale > 0 {
+        let word = if stale == 1 { "worktree" } else { "worktrees" };
+        w.push(format!("{stale} merged {word} not cleaned"));
+    }
+    if cfg!(any(windows, target_os = "macos")) {
+        let mut ids = Ids::default();
+        for s in slices {
+            ids.insert(s.id.clone());
+        }
+        for (a, b) in ids.case_collisions(g) {
+            w.push(format!("W_ID_CASE_COLLISION: {a} and {b} share a review key"));
+        }
+    }
+    w.extend(e.errors.iter().cloned());
+    w.truncate(CARD_LIST_MAX);
+    w
+}
+
+/// Whole minutes, never negative.
+fn minutes(d: Duration) -> u32 {
+    u32::try_from(d.num_minutes().max(0)).unwrap_or(u32::MAX)
+}
+
+/// The snapshot cache: the snapshot with how much it holds.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Cached {
+    /// `full` or `card`.
+    pub detail: String,
+    #[serde(flatten)]
+    pub snapshot: StatusSnapshot,
+}
+
+/// The state stamp of a project now, without gathering: the git stamp and the ops files.
+pub(crate) fn current_key(ctx: &Ctx) -> Option<String> {
+    let p = ctx.project().ok()?;
+    let git = Git::open_with(&integration_dir(p), git_env(&ctx.env)).ok()?;
+    let branch = p.config.git.integration_branch.as_str();
+    let stamp = Stamp(Git::stamp(&git.watched(&[branch])).0);
+    Some(state_key(ctx, &stamp))
+}
+
+/// The cached snapshot, when its stamp is current and it is younger than `orchestrator.snapshot_max_age_min`.
+pub(crate) fn cached(ctx: &Ctx, detail: Detail) -> Option<StatusSnapshot> {
+    let p = ctx.project().ok()?;
+    let c: Cached = caster_io::opsfs::read_json(&p.ops_dir.join(SNAPSHOT_FILE))?;
+    if detail == Detail::Full && c.detail != "full" {
+        return None;
+    }
+    let max_age = Duration::minutes(i64::from(p.config.orchestrator.snapshot_max_age_min.max(1)));
+    let age = ctx.now() - c.snapshot.card.at;
+    if age < Duration::zero() || age > max_age {
+        return None;
+    }
+    let key = current_key(ctx)?;
+    (c.snapshot.stamp.as_deref() == Some(key.as_str())).then_some(c.snapshot)
+}
+
+/// Writes the snapshot cache (best effort: a cache that cannot be written changes no answer). `--plan` writes
+/// nothing, not even this cache.
+pub(crate) fn store(ctx: &Ctx, snap: &StatusSnapshot) {
+    if ctx.plan_only() {
+        return;
+    }
+    let Ok(p) = ctx.project() else { return };
+    let c = Cached {
+        detail: "full".into(),
+        snapshot: snap.clone(),
+    };
+    let Ok(_lock) = caster_io::opsfs::lock(&p.ops_dir) else {
+        return;
+    };
+    let _ = caster_io::opsfs::write_json(&p.ops_dir.join(SNAPSHOT_FILE), &c);
+}
+
+/// A snapshot trimmed to a detail.
+pub(crate) fn trim(mut s: StatusSnapshot, detail: Detail) -> StatusSnapshot {
+    if detail == Detail::Card {
+        let card = std::mem::take(&mut s.card);
+        let stamp = s.stamp.take();
+        let errors = std::mem::take(&mut s.errors);
+        s = StatusSnapshot::default();
+        s.card = card;
+        s.stamp = stamp;
+        s.errors = errors;
+    }
+    s
+}
+
+/// The fact sentence a `next` action stands for, with no payload and no imperative.
+pub fn action_fact(a: &NextAction) -> String {
+    let id = a.id.as_deref().unwrap_or("");
+    match a.kind {
+        ActionKind::Push => format!("Commits are ready to push ({}).", a.why),
+        ActionKind::Merge => format!("{id} is ready to merge ({}).", a.why),
+        ActionKind::Decide => format!("{id} has findings to decide ({}).", a.why),
+        ActionKind::Review => format!("{id} is ready for review ({}).", a.why),
+        ActionKind::Resume | ActionKind::Relaunch => format!("{id} was cut ({}).", a.why),
+        ActionKind::CheckStalled => format!("{id} is stalled ({}).", a.why),
+        ActionKind::CheckRun => format!("The run of {id} needs a check ({}).", a.why),
+        ActionKind::Launch => format!("{id} is ready to launch ({}).", a.why),
+        ActionKind::LaunchExecutor => format!("{id} is ready for its executor ({}).", a.why),
+        ActionKind::Brief => format!("{id} has no brief ({}).", a.why),
+        ActionKind::AskOwner => format!("The owner is needed: {}.", a.why),
+        _ => format!("{id}: {}.", a.why),
+    }
+}
+
+/// `a, b, c +2 more`.
+fn list(ids: &[String], total: usize) -> String {
+    let mut s = ids.join(", ");
+    if total > ids.len() {
+        s.push_str(&format!(" +{} more", total - ids.len()));
+    }
+    s
+}
+
+/// The card as fact sentences, for hook `additionalContext` and the text of `status --card` (architecture §6.4):
+/// states, counts and IDs, never a `do` payload or an imperative, at most [`CARD_TEXT_MAX`] characters. Lines
+/// are dropped from the least important up when the text would be longer.
+pub fn card_text(c: &StatusCard) -> String {
+    let mut lines: Vec<(u8, String)> = Vec::new();
+    let i = &c.integration;
+    lines.push((
+        0,
+        format!(
+            "Project {} at {}: {} at {}, {} ahead and {} behind the remote, {} changed paths.",
+            c.project,
+            c.at.format("%Y-%m-%d %H:%M UTC"),
+            i.branch,
+            if i.head.is_empty() { "(none)" } else { i.head.as_str() },
+            i.ahead,
+            i.behind,
+            i.dirty
+        ),
+    ));
+    if c.hold.active {
+        let since = c
+            .hold
+            .since
+            .map(|t| format!(" since {}", t.format("%Y-%m-%d %H:%M UTC")))
+            .unwrap_or_default();
+        let reason = c
+            .hold
+            .reason
+            .as_deref()
+            .map(|r| format!(" ({})", one_line(r, 120)))
+            .unwrap_or_default();
+        lines.push((0, format!("Work is on hold{since}{reason}.")));
+    }
+    let b = &c.budget;
+    let mut budget = format!("Budget verdict: {}", verdict_word(b.verdict));
+    if let Some(p) = b.window_used_pct {
+        budget.push_str(&format!(", window {p} % used"));
+    }
+    if !b.pace.is_empty() {
+        budget.push_str(&format!(", pace {}", b.pace));
+    }
+    if let Some(m) = b.resets_in_min {
+        budget.push_str(&format!(", resets in {m} min"));
+    }
+    budget.push('.');
+    lines.push((1, budget));
+    if c.running.is_empty() {
+        lines.push((2, "Nothing is running.".into()));
+    } else {
+        let items: Vec<String> = c
+            .running
+            .iter()
+            .map(|r| format!("{} ({}, {} min, {})", r.id, kind_word(r.kind), r.age_min, r.state))
+            .collect();
+        lines.push((2, format!("Running: {}.", items.join("; "))));
+    }
+    let r = &c.ready;
+    let mut ready: Vec<String> = Vec::new();
+    for (word, ids) in [
+        ("to merge", &r.merge),
+        ("to decide", &r.decide),
+        ("to review", &r.review),
+        ("to launch", &r.launch),
+        ("to brief", &r.brief),
+    ] {
+        if !ids.is_empty() {
+            ready.push(format!("{word} {}", list(ids, ids.len())));
+        }
+    }
+    if r.push > 0 {
+        ready.push(format!("{} {} to push", r.push, plural(r.push, "commit", "commits")));
+    }
+    if !ready.is_empty() {
+        lines.push((2, format!("Ready: {}.", ready.join("; "))));
+    }
+    let o = &c.owner;
+    if o.open_questions > 0 || !o.gates_waiting.is_empty() {
+        let mut s = format!(
+            "Owner: {} open {}",
+            o.open_questions,
+            plural(o.open_questions, "question", "questions")
+        );
+        if !o.gates_waiting.is_empty() {
+            s.push_str(&format!("; gates waiting for sign-off: {}", o.gates_waiting.join(", ")));
+        }
+        s.push('.');
+        lines.push((1, s));
+    }
+    for (n, a) in c.next.iter().enumerate() {
+        lines.push((3 + u8::try_from(n).unwrap_or(9), one_line(&action_fact(a), 220)));
+    }
+    if !c.executors.is_empty() {
+        let items: Vec<String> = c
+            .executors
+            .iter()
+            .map(|x| {
+                let mut s = x.name.clone();
+                match &x.running {
+                    Some(id) => s.push_str(&format!(" running {id}")),
+                    None => s.push_str(" idle"),
+                }
+                if let Some(p) = x.window_used_pct {
+                    s.push_str(&format!(", window {p} %"));
+                }
+                s
+            })
+            .collect();
+        lines.push((7, format!("Executors: {}.", items.join("; "))));
+    }
+    for w in &c.warnings {
+        lines.push((8, format!("Warning: {}.", one_line(w, 160).trim_end_matches('.'))));
+    }
+    // Drop the least important lines until the text fits.
+    loop {
+        let text = join_lines(&lines);
+        if text.chars().count() <= CARD_TEXT_MAX || lines.len() <= 1 {
+            return clip(&text, CARD_TEXT_MAX);
+        }
+        let worst = lines
+            .iter()
+            .enumerate()
+            .max_by_key(|(n, (prio, _))| (*prio, *n))
+            .map(|(n, _)| n)
+            .unwrap_or(0);
+        lines.remove(worst);
+    }
+}
+
+/// `one` for 1, `many` otherwise.
+fn plural<N: Into<u64>>(n: N, one: &'static str, many: &'static str) -> &'static str {
+    if n.into() == 1 { one } else { many }
+}
+
+fn join_lines(lines: &[(u8, String)]) -> String {
+    let mut s = lines.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n");
+    s.push('\n');
+    s
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(2)).collect();
+    out.push_str("…\n");
+    out
+}
+
+fn one_line(s: &str, n: usize) -> String {
+    caster_io::text::one_line(s, n)
+}
+
+pub(crate) fn verdict_word(v: caster_contracts::economy::Verdict) -> &'static str {
+    match v {
+        caster_contracts::economy::Verdict::Go => "go",
+        caster_contracts::economy::Verdict::Slow => "slow",
+        caster_contracts::economy::Verdict::Hold => "hold",
+        _ => "unknown",
+    }
+}
+
+pub(crate) fn kind_word(k: RunKind) -> &'static str {
+    match k {
+        RunKind::Agent => "agent",
+        RunKind::Workflow => "workflow",
+        RunKind::Executor => "executor",
+        _ => "lane",
+    }
+}
+
+/// The error for an ID that names no known slice.
+pub(crate) fn unknown_slice(id: &str) -> CasterError {
+    CasterError::new(ErrorCode::NotFound, format!("no known slice {id}")).with_run("caster slice list")
+}

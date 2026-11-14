@@ -1,0 +1,15 @@
+---
+source: crates/caster-state/tests/explain.rs
+expression: "w.explain_text(\"G1-S1\")"
+---
+G1-S1 is pushed
+  + planned    trailer  plan commit a3a6d74
+  + planned    plan     docs/process/plan.toml entry
+  + briefed    trailer  brief commit 83cd669 on main
+  + briefed    brief    docs/process/briefs/G1-S1.md on main
+  + building   trailer  lane commit fb5042f on worktree-agent-g1-s1
+  + built      gate     gate pass for the tree of fb5042f (full 3m12s)
+  + reviewed   review   reviews/g1-s1.json at fb5042f
+  + merged     trailer  merge commit 98fbafa on main
+  + pushed     remote   98fbafa is on origin/main
+  - signed_off ledger   no owner signoff for a gate that covers it
