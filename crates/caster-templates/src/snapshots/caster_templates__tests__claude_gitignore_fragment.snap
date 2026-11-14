@@ -1,0 +1,6 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# caster: the worktrees of agent lanes. This file sits in a directory executors never see.
+worktrees/

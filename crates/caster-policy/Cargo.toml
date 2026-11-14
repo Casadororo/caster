@@ -15,7 +15,6 @@ default = ["primary"]
 primary = []
 
 [dependencies]
-chrono.workspace = true
 globset.workspace = true
 regex.workspace = true
 serde.workspace = true

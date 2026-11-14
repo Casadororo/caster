@@ -75,11 +75,47 @@ pub fn sparse_patterns(cfg: &ProjectConfig, hide: &[String]) -> Vec<String> {
     out
 }
 
-/// The URL the clone is made from: the primary's `git.remote` fetch URL.
+/// The URL the clone is made from: the primary's `git.remote` fetch URL, with a relative local path resolved
+/// against the main root (where the primary's git resolves it), so the clone reaches the same origin and records
+/// a URL that means the same from its own directory.
 fn origin_url(ctx: &Ctx) -> Result<String, CasterError> {
     let p = ctx.project()?;
     let g = Git::open_with(&p.main_root, crate::git::git_env(ctx))?;
-    g.remote_url(&p.config.git.remote, false)
+    Ok(resolve_local_url(
+        &g.remote_url(&p.config.git.remote, false)?,
+        &p.main_root,
+    ))
+}
+
+/// A remote URL that is a relative local path (`../origin.git`), joined to `base` and normalised, with `/`
+/// separators; any other URL (`scheme://`, `file:`, scp-like `host:path`, an absolute path) as written.
+pub fn resolve_local_url(url: &str, base: &Path) -> String {
+    let u = url.trim();
+    if u.is_empty() || u.contains("://") || u.starts_with("file:") {
+        return u.to_string();
+    }
+    let path = Path::new(u);
+    if path.is_absolute() || u.starts_with(['/', '\\']) {
+        return u.to_string();
+    }
+    // scp-like syntax: a colon before the first slash (a Windows drive letter is a path, and absolute above).
+    if let Some(colon) = u.find(':') {
+        let slash = u.find(['/', '\\']).unwrap_or(usize::MAX);
+        if colon < slash {
+            return u.to_string();
+        }
+    }
+    let mut out = PathBuf::new();
+    for c in base.join(path).components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out.to_string_lossy().replace('\\', "/")
 }
 
 /// Whether a directory is missing or empty.
@@ -401,6 +437,24 @@ pub(crate) fn clone_facts(ctx: &Ctx, env: &ExecEnv) -> CloneFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_url_resolves_a_relative_local_path() {
+        let base = Path::new("/work/repo");
+        let resolved = resolve_local_url("../origin.git", base);
+        assert!(resolved.ends_with("/work/origin.git"), "{resolved}");
+        assert!(!resolved.contains('\\') && !resolved.contains(".."), "{resolved}");
+        assert!(resolve_local_url("./o.git", base).ends_with("/work/repo/o.git"));
+        for kept in [
+            "https://example.com/acme/api.git",
+            "ssh://git@example.com/acme/api.git",
+            "git@example.com:acme/api.git",
+            "file:///srv/api.git",
+            "/srv/api.git",
+        ] {
+            assert_eq!(resolve_local_url(kept, base), kept);
+        }
+    }
 
     #[test]
     fn sparse_patterns_hide_the_primary_and_keep_the_hooks() {

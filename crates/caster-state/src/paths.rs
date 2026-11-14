@@ -1,8 +1,9 @@
 //! Where the state lives: the integration worktree, project files and ops files, the quota cache, and the
 //! environment every git call of this crate runs with.
 
+use caster_contracts::config::UserConfig;
 use caster_io::gitx::GitEnv;
-use caster_op::{Ctx, EnvFacts, ProjectHandle};
+use caster_op::{EnvFacts, ProjectHandle};
 use std::path::{Path, PathBuf};
 
 /// The variables a git child gets from the captured environment: every `GIT_*` variable, and the ones git reads its
@@ -32,7 +33,7 @@ const GIT_REDIRECTS: &[&str] = &[
 ];
 
 /// The git environment of a context (see [`GIT_PASS`] and [`GIT_REDIRECTS`]).
-pub(crate) fn git_env(env: &EnvFacts) -> GitEnv {
+pub fn git_env(env: &EnvFacts) -> GitEnv {
     let set: Vec<(String, String)> = env
         .vars
         .iter()
@@ -45,7 +46,7 @@ pub(crate) fn git_env(env: &EnvFacts) -> GitEnv {
 
 /// The directory of the integration branch: `git.integration_worktree` when set (relative to the main root), else
 /// the main checkout.
-pub(crate) fn integration_dir(p: &ProjectHandle) -> PathBuf {
+pub fn integration_dir(p: &ProjectHandle) -> PathBuf {
     let w = p.config.git.integration_worktree.trim();
     if w.is_empty() {
         return p.main_root.clone();
@@ -59,7 +60,7 @@ pub(crate) fn integration_dir(p: &ProjectHandle) -> PathBuf {
 }
 
 /// A configured project path: `@ops/<rest>` lives in the ops dir, anything else in the integration worktree.
-pub(crate) fn project_path(p: &ProjectHandle, rel: &str) -> PathBuf {
+pub fn project_path(p: &ProjectHandle, rel: &str) -> PathBuf {
     let rel = rel.trim();
     match rel.strip_prefix("@ops/") {
         Some(rest) => join_rel(&p.ops_dir, rest),
@@ -76,9 +77,9 @@ pub(crate) fn join_rel(base: &Path, rel: &str) -> PathBuf {
 
 /// The quota cache, numbers only (architecture §5): `<data_local_dir>/caster/quota`, the sibling of the default ops
 /// root. With a configured `ops.root` it is `<ops.root>/.quota` (a dot dir, which no project ID can name).
-pub(crate) fn quota_dir(ctx: &Ctx) -> PathBuf {
-    let root = caster_core::config::ops_root(&ctx.user);
-    if ctx.user.ops.root.trim().is_empty() {
+pub fn quota_dir(user: &UserConfig) -> PathBuf {
+    let root = caster_core::config::ops_root(user);
+    if user.ops.root.trim().is_empty() {
         match root.parent() {
             Some(parent) => parent.join("quota"),
             None => root.join(".quota"),

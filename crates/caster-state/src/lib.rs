@@ -15,7 +15,7 @@ mod evidence;
 mod next;
 mod ops;
 mod owner;
-mod paths;
+pub mod paths;
 mod recover;
 mod snapshot;
 pub mod studies;
@@ -133,6 +133,13 @@ impl RenderText for StatusOutput {
         match self {
             StatusOutput::Card(c) => out.push_str(&card_text(c)),
             StatusOutput::Full(s) => ops::render_snapshot(s, out, opts),
+        }
+    }
+
+    fn data_contract(&self) -> Option<&'static str> {
+        match self {
+            StatusOutput::Card(_) => Some("caster.status.card/1"),
+            StatusOutput::Full(_) => None,
         }
     }
 }

@@ -34,7 +34,8 @@ The stage is derived from evidence; the highest stage with evidence wins.
 
 ## The path
 
-1. **Plan**: `caster slice new <ID> --title "<title>" [--depends <ID>...]`.
+1. **Plan**: `caster slice new <ID> --title "<title>" [--depends <ID>...] --commit` (the plan commit, through
+   the gate hook; no raw `git commit`).
 2. **Brief**: `caster:brief-writer` writes `<briefs>/<ID>.md` and lints it; the orchestrator commits it with
    `caster brief commit <ID> -m "<summary>"`. Only the committed brief counts.
 3. **Launch**: `caster lane plan <ID>` prints the lane prompt and the base; pass it unchanged to

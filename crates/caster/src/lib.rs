@@ -92,19 +92,13 @@ fn build(opts: &GlobalOpts, env: EnvFacts, cwd: PathBuf, discovery: Discovery) -
 
     let (project, project_error) = match discovery {
         Discovery::Walk => match Project::discover(&cwd) {
-            Ok(p) => {
-                let source = if same_path(&p.root, &p.main_root) {
-                    ConfigSource::MainRoot
-                } else {
-                    ConfigSource::Worktree
-                };
-                (Some(project_handle(p, &user, source)), None)
-            }
+            Ok(p) => (Some(p.handle(&user)), None),
             Err(e) if e.code == ErrorCode::ConfigMissing => (None, None),
             Err(e) => (None, Some(e)),
         },
-        Discovery::Trusted => match Project::discover_trusted(&cwd)? {
-            Trusted::Project(p) => (Some(project_handle(p, &user, ConfigSource::MainRoot)), None),
+        // A repository the user config lists under `[projects]` is known too (architecture §4.3).
+        Discovery::Trusted => match Project::discover_trusted_for(&cwd, &user)? {
+            Trusted::Project(p) => (Some(p.handle(&user)), None),
             Trusted::KnownInvalid { main_root, error } => (Some(defaults_handle(&main_root, &user)), Some(error)),
             Trusted::NotAProject => (None, None),
         },
@@ -123,14 +117,6 @@ fn build(opts: &GlobalOpts, env: EnvFacts, cwd: PathBuf, discovery: Discovery) -
     checks.extend(caster_exec::doctor_checks());
     ctx.checks = Arc::new(checks);
     Ok(ctx)
-}
-
-/// The handle of a loaded project: its ops dir is `<ops.root>/<project.id>/`.
-// CR: caster-core::config::Project::handle (architecture §7.3) waits for `DEP caster-core caster-op`; once the
-// patch lands and F1 implements it, the Walk and Trusted arms call `p.handle(&user)` and this shim goes.
-fn project_handle(p: Project, user: &UserConfig, source: ConfigSource) -> ProjectHandle {
-    let ops_dir = caster_core::config::ops_root(user).join(&p.cfg.project.id);
-    ProjectHandle::new(p.cfg, source, p.root, p.main_root, ops_dir)
 }
 
 /// The handle of a known project whose config did not load: built-in defaults, and the project ID the user

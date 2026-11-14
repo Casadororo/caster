@@ -31,6 +31,12 @@ impl RenderOpts {
 /// The human-readable form of an output. Text is compact by default (architecture §8.1); agents use `--json`.
 pub trait RenderText {
     fn render_text(&self, out: &mut String, opts: &RenderOpts);
+
+    /// The data contract of this output when it is not the op's own: `status --card` serves
+    /// `caster.status.card/1` from an op whose contract is `caster.status/1` (architecture §8.2).
+    fn data_contract(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// An op's output as the adapters need it: the JSON `data` of the envelope and the text form.
@@ -41,6 +47,8 @@ pub struct Rendered {
     /// The envelope's `warnings`. [`render`] fills them from the coded entries of the output's top-level
     /// `warnings` list (see [`data_warnings`]); a caller that builds a `Rendered` itself sets them directly.
     pub warnings: Vec<Warning>,
+    /// The envelope's `data_contract` when it is not the op's (see [`RenderText::data_contract`]).
+    pub data_contract: Option<&'static str>,
 }
 
 /// Serialises an output and renders its text.
@@ -50,7 +58,12 @@ pub fn render<T: Serialize + RenderText + ?Sized>(out: &T, opts: &RenderOpts) ->
     let mut text = String::new();
     out.render_text(&mut text, opts);
     let warnings = data_warnings(&json);
-    Ok(Rendered { json, text, warnings })
+    Ok(Rendered {
+        json,
+        text,
+        warnings,
+        data_contract: out.data_contract(),
+    })
 }
 
 /// The envelope warnings carried by an op's data: each entry of its top-level `warnings` list that is a

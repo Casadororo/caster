@@ -328,7 +328,6 @@ dependencies = [
 name = "caster"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "assert_cmd",
  "caster-adopt",
  "caster-claude",
@@ -338,26 +337,20 @@ dependencies = [
  "caster-doctor",
  "caster-exec",
  "caster-flow",
- "caster-formats",
  "caster-hooks",
  "caster-io",
  "caster-mcp",
  "caster-merge",
  "caster-op",
- "caster-policy",
  "caster-state",
- "caster-templates",
  "caster-testkit",
- "chrono",
  "insta",
  "jsonschema",
  "predicates",
  "proptest",
  "regex",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
 ]
 
@@ -367,7 +360,6 @@ version = "0.1.0"
 dependencies = [
  "caster-contracts",
  "caster-core",
- "caster-formats",
  "caster-io",
  "caster-op",
  "caster-templates",
@@ -378,12 +370,10 @@ dependencies = [
  "include_dir",
  "insta",
  "proptest",
- "regex",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
  "toml_edit",
  "walkdir",
@@ -404,8 +394,6 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tempfile",
- "thiserror 2.0.21",
- "toml",
  "ureq",
 ]
 
@@ -415,18 +403,14 @@ version = "0.1.0"
 dependencies = [
  "caster-contracts",
  "caster-op",
- "chrono",
  "clap",
  "clap_complete",
  "insta",
  "jsonschema",
  "proptest",
- "regex",
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
- "toml",
 ]
 
 [[package]]
@@ -468,7 +452,6 @@ dependencies = [
  "insta",
  "jsonschema",
  "proptest",
- "regex",
  "schemars",
  "serde",
  "serde_json",
@@ -490,10 +473,8 @@ dependencies = [
  "insta",
  "proptest",
  "regex",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
 ]
 
@@ -516,7 +497,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
  "walkdir",
 ]
@@ -535,18 +515,13 @@ dependencies = [
  "caster-templates",
  "caster-testkit",
  "chrono",
- "hex",
  "insta",
  "predicates",
  "proptest",
- "regex",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
- "toml_edit",
  "ureq",
  "which",
 ]
@@ -565,16 +540,11 @@ dependencies = [
  "caster-testkit",
  "chrono",
  "globset",
- "hex",
  "insta",
  "proptest",
- "regex",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "tempfile",
- "thiserror 2.0.21",
- "toml",
 ]
 
 [[package]]
@@ -583,7 +553,6 @@ version = "0.1.0"
 dependencies = [
  "caster-contracts",
  "caster-op",
- "chrono",
  "insta",
  "proptest",
  "regex",
@@ -601,7 +570,6 @@ dependencies = [
  "assert_cmd",
  "caster-contracts",
  "caster-policy",
- "chrono",
  "insta",
  "predicates",
  "proptest",
@@ -609,7 +577,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
 ]
 
@@ -625,17 +592,13 @@ dependencies = [
  "caster-policy",
  "caster-testkit",
  "chrono",
- "globset",
- "hex",
  "insta",
  "jsonschema",
  "proptest",
  "regex",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
 ]
 
@@ -646,7 +609,6 @@ dependencies = [
  "caster-contracts",
  "caster-op",
  "chrono",
- "dunce",
  "fs4",
  "hex",
  "insta",
@@ -658,9 +620,6 @@ dependencies = [
  "similar 3.2.1",
  "sysinfo",
  "tempfile",
- "thiserror 2.0.21",
- "toml",
- "toml_edit",
  "which",
 ]
 
@@ -670,15 +629,12 @@ version = "0.1.0"
 dependencies = [
  "caster-contracts",
  "caster-op",
- "chrono",
  "insta",
  "jsonschema",
  "proptest",
- "regex",
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
 ]
 
@@ -694,16 +650,12 @@ dependencies = [
  "caster-testkit",
  "chrono",
  "globset",
- "hex",
  "insta",
  "proptest",
  "regex",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "tempfile",
- "thiserror 2.0.21",
- "toml",
 ]
 
 [[package]]
@@ -716,20 +668,16 @@ dependencies = [
  "clap",
  "insta",
  "proptest",
- "regex",
  "schemars",
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
- "toml",
 ]
 
 [[package]]
 name = "caster-policy"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "globset",
  "insta",
  "proptest",
@@ -753,7 +701,6 @@ dependencies = [
  "caster-op",
  "caster-testkit",
  "chrono",
- "globset",
  "insta",
  "jsonschema",
  "proptest",
@@ -761,8 +708,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
- "toml",
 ]
 
 [[package]]
@@ -771,7 +716,6 @@ version = "0.1.0"
 dependencies = [
  "caster-contracts",
  "caster-op",
- "chrono",
  "gray_matter",
  "include_dir",
  "insta",
@@ -781,7 +725,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
 ]
 
@@ -792,15 +735,12 @@ dependencies = [
  "assert_cmd",
  "caster-contracts",
  "caster-op",
- "chrono",
  "insta",
  "predicates",
  "proptest",
  "regex",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
 ]
 
@@ -1230,12 +1170,6 @@ name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
-
-[[package]]
-name = "dunce"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dyn-clone"
@@ -4172,7 +4106,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
  "walkdir",
 ]

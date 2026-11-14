@@ -87,6 +87,16 @@ pub struct PushOutcome {
     pub up_to_date: bool,
 }
 
+/// One path's entry in the index, as [`Git::index_entry`] reads it, so [`Git::restore_index_entry`] can put it
+/// back after a refused commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexEntry {
+    /// The octal mode, for example `100644`.
+    pub mode: String,
+    /// The blob's object name.
+    pub oid: String,
+}
+
 /// The modification times of the watched files: equal stamps mean nothing git-visible changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Stamp(pub Vec<Option<SystemTime>>);
@@ -338,6 +348,65 @@ impl Git {
             "--",
         ])?;
         Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
+    }
+
+    /// The staged paths: `git diff --cached --name-only -z --no-renames`.
+    pub fn staged_paths(&self) -> Result<Vec<String>, CasterError> {
+        let out = self.text(&[
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--",
+        ])?;
+        Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
+    }
+
+    /// `git add -- <paths>` (paths relative to the top level, `/`-separated).
+    pub fn add(&self, paths: &[&str]) -> Result<(), CasterError> {
+        let mut args = vec!["add", "--"];
+        args.extend_from_slice(paths);
+        self.text(&args).map(|_| ())
+    }
+
+    /// The index entry of one path (`git ls-files -s`), or `None` when the path is not in the index. A path with
+    /// unmerged stages fails with `GIT_FAILED`.
+    pub fn index_entry(&self, path: &str) -> Result<Option<IndexEntry>, CasterError> {
+        arg_ok("path", path)?;
+        let out = self.text(&["ls-files", "-s", "-z", "--", path])?;
+        let mut entries = out.split('\0').filter(|l| !l.is_empty());
+        let Some(line) = entries.next() else {
+            return Ok(None);
+        };
+        let (meta, name) = line.split_once('\t').unwrap_or((line, ""));
+        let mut meta = meta.split(' ');
+        let (mode, oid, stage) = (meta.next(), meta.next(), meta.next());
+        match (mode, oid, stage) {
+            (Some(mode), Some(oid), Some("0")) if name == path && entries.next().is_none() => Ok(Some(IndexEntry {
+                mode: mode.to_string(),
+                oid: oid.to_string(),
+            })),
+            _ => Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("{} is unmerged or not a single index entry", one_line(path, 80)),
+            )),
+        }
+    }
+
+    /// Puts back what [`Git::index_entry`] read: the same mode and blob, or no entry at all. The work tree is
+    /// not touched.
+    pub fn restore_index_entry(&self, path: &str, entry: Option<&IndexEntry>) -> Result<(), CasterError> {
+        arg_ok("path", path)?;
+        match entry {
+            Some(e) => {
+                let info = format!("{},{},{path}", e.mode, e.oid);
+                self.text(&["update-index", "--add", "--cacheinfo", &info])
+            }
+            None => self.text(&["update-index", "--force-remove", "--", path]),
+        }
+        .map(|_| ())
     }
 
     /// A non-cone sparse checkout of exactly these patterns (§12.2).

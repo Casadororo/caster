@@ -1,6 +1,6 @@
 //! `executor smoke` (architecture §12.3): the CLI is logged in, and the guard blocks a write outside the clone.
 //! A stand-in guard (`fake-exec`, answering with a fixed exit code) covers the decision logic; the real guard's
-//! smoke needs `caster-guard` built on its own (architecture §2, feature unification), so it waits for I2b.
+//! smoke runs the built `caster-guard` (`cargo build -p caster-guard --bins` first; no vendor CLI is involved).
 
 mod common;
 
@@ -59,7 +59,6 @@ fn exec_smoke_against_a_fake_guard() {
 }
 
 #[test]
-#[ignore = "I2b"]
 fn exec_smoke_with_the_real_guard() {
     let w = World::new();
     let ctx = w.ctx();

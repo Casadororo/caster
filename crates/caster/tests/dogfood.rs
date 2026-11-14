@@ -63,3 +63,57 @@ fn dogfood_policy_denies_agents_the_real_provider_runs() {
         "{allowed:#}"
     );
 }
+
+/// caster gates its own commits with the hooks `caster gate install` writes (build plan §3 I2b): the committed
+/// `.caster/hooks/pre-commit` and `pre-push` are exactly that output for this `caster.toml`, and the
+/// staged-content checks they chain are in `pre-commit.d/`.
+#[test]
+fn dogfood_hooks_are_what_gate_install_writes() {
+    let w = World::new(FixtureRepo::new("main"));
+    let root = repo_root();
+    let (env, _) = w.envelope_in(w.scratch(), &["gate", "check", "-C", &fwd(&root)], &[]);
+    let data = &env["data"];
+    let mut hooks: Vec<&str> = data["hooks"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    hooks.sort_unstable();
+    assert_eq!(hooks, ["pre-commit", "pre-push"], "{env:#}");
+    // Whether this clone's git uses the dir is a machine fact (a fresh clone has no core.hooksPath); the files
+    // themselves must match.
+    let findings: Vec<&str> = data["findings"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let stale: Vec<&str> = findings
+        .into_iter()
+        .filter(|f| f.starts_with("pre-commit") || f.starts_with("pre-push"))
+        .collect();
+    assert!(stale.is_empty(), "{stale:?}");
+    let checks = std::fs::read_to_string(root.join(".caster/hooks/pre-commit.d/staged-content")).unwrap();
+    assert!(checks.starts_with("#!/bin/sh\n") && !checks.contains('\r'));
+}
+
+/// The committed hooks keep their executable mode in the index: a checkout with `core.fileMode=false` takes the
+/// mode from there, and the generated hook skips (with a warning) a chained file that is not executable, which
+/// would turn the staged-content checks off. A file not yet tracked is skipped here.
+#[test]
+fn dogfood_hooks_are_executable_in_the_index() {
+    let w = World::new(FixtureRepo::new("main"));
+    let root = repo_root();
+    let files = [
+        ".caster/hooks/pre-commit",
+        ".caster/hooks/pre-push",
+        ".caster/hooks/pre-commit.d/staged-content",
+    ];
+    let mut args = vec!["ls-files", "--stage", "--"];
+    args.extend(files);
+    let listed = w.git_in(&root, &args);
+    for line in listed.lines() {
+        let (meta, path) = line.split_once('\t').unwrap_or((line, ""));
+        assert!(
+            meta.starts_with("100755 "),
+            "{path} is not executable in the index: {line}"
+        );
+    }
+}

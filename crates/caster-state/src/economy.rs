@@ -26,7 +26,7 @@ pub(crate) enum QuotaMode {
 
 /// The current reading of every configured quota source.
 pub(crate) fn usages(ctx: &Ctx, mode: QuotaMode) -> Vec<Usage> {
-    let cache = QuotaCache::new(quota_dir(ctx));
+    let cache = QuotaCache::new(quota_dir(&ctx.user));
     let refresh = Duration::seconds(i64::try_from(ctx.user.quota.refresh_secs).unwrap_or(i64::MAX).max(1));
     let may_read = ctx.caps.network && ctx.caps.read_claude_data;
     let now = ctx.now();
@@ -47,7 +47,7 @@ pub(crate) fn usages(ctx: &Ctx, mode: QuotaMode) -> Vec<Usage> {
 
 /// Reads every quota source now and stores the readings (the collector's quota thread).
 pub(crate) fn refresh_quotas(ctx: &Ctx) -> Vec<Usage> {
-    let cache = QuotaCache::new(quota_dir(ctx));
+    let cache = QuotaCache::new(quota_dir(&ctx.user));
     if !(ctx.caps.network && ctx.caps.read_claude_data) {
         return usages(ctx, QuotaMode::CacheOnly);
     }
@@ -60,7 +60,7 @@ pub(crate) fn refresh_quotas(ctx: &Ctx) -> Vec<Usage> {
 
 /// The quota history from `since` on, oldest first.
 pub(crate) fn history(ctx: &Ctx, since: DateTime<Utc>) -> Vec<QuotaPoint> {
-    quota_cache::history(&quota_dir(ctx), since)
+    quota_cache::history(&quota_dir(&ctx.user), since)
 }
 
 /// The budget settings of the primary provider.
@@ -203,7 +203,7 @@ mod tests {
         ctx.caps.network = false;
         let _ = usages(&ctx, QuotaMode::Live);
         assert_eq!(q.reads(), 1, "no network, no read");
-        assert!(quota_dir(&ctx).starts_with(dir.path().join("ops")));
+        assert!(quota_dir(&ctx.user).starts_with(dir.path().join("ops")));
     }
 
     #[test]

@@ -114,6 +114,9 @@ pub fn smoke(ctx: &caster_op::Ctx, r: &Resolved) -> Result<SmokeResult, CasterEr
         )
         .with_run(&format!("caster executor clone {}", env.name)));
     }
+    // The smoke runs the guard itself; whether the vendor calls it, and what its hook leaves uncovered, is said
+    // plainly (Codex lets a call through on a hook error and hooks no hosted tool).
+    out.findings.extend(crate::adapters::guard_limits(&r.kind, &env.name));
     let child = child_env(ctx, env)?;
     let outside = user_dir(&env.home).join("smoke-outside.txt");
     let inside = env.clone.join("build").join("smoke").join("inside.txt");

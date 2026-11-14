@@ -405,6 +405,43 @@ fn gate_pre_commit_hook_refuses_a_failing_gate() {
     assert!(!marker.exists(), "the chain does not run after a refused gate");
 }
 
+/// A chained file in `pre-commit.d/` that lost its executable mode is skipped with a warning, never silently.
+#[test]
+fn gate_pre_commit_hook_warns_on_a_chained_file_that_is_not_executable() {
+    let w = World::with_config(&config());
+    let marker = w.repo.scratch().join("chain.log");
+    // No shebang and no mode bit: not executable for sh on every OS.
+    w.repo.write(
+        ".caster/hooks/pre-commit.d/off",
+        &format!("echo ran >> '{}'\n", sh_path(&marker)),
+    );
+    GateInstallOp::run(&w.ctx(), GateInstallInput::default()).expect("gate install");
+    w.repo.git(&["config", "core.hooksPath", ".caster/hooks"]);
+    w.repo.write("src.txt", "x\n");
+    w.repo.git(&["add", "--all"]);
+    let (ok, stderr) = git_commit(&w, &["-q", "-m", "first"]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stderr.contains("caster: skipped pre-commit.d/off, which is not executable"),
+        "{stderr}"
+    );
+    assert!(!marker.exists(), "the file is skipped");
+    #[cfg(unix)]
+    {
+        let check = GateCheckOp::run(&w.ctx(), GateCheckInput::default())
+            .expect("gate check")
+            .0;
+        assert!(
+            check
+                .findings
+                .iter()
+                .any(|f| f.starts_with("pre-commit.d/off is not executable")),
+            "{:?}",
+            check.findings
+        );
+    }
+}
+
 #[test]
 fn gate_install_lfs_delegates_and_passthrough() {
     let w = World::with_config(&config_full(
@@ -466,4 +503,29 @@ fn gate_install_lfs_delegates_and_passthrough() {
     plan_ctx.opts.plan = true;
     GateInstallOp::run(&plan_ctx, GateInstallInput::default()).expect("gate install --plan");
     assert_eq!(read("pre-push"), "#!/bin/sh\nexit 0\n", "--plan writes nothing");
+}
+
+/// `gate install` over a tracked hook: the index entry becomes executable, and its staged blob stays the one
+/// that was there, so the install stages no content.
+#[test]
+fn gate_install_sets_the_index_mode_without_staging_content() {
+    let w = World::with_config(&config());
+    w.repo.write(".caster/hooks/pre-commit", "#!/bin/sh\nexit 0\n");
+    w.repo.git(&["add", "--", ".caster/hooks/pre-commit"]);
+    w.repo
+        .git(&["update-index", "--chmod=-x", "--", ".caster/hooks/pre-commit"]);
+    w.repo.git(&["commit", "-q", "--no-verify", "-m", "an old hook"]);
+    let entry = |w: &World| w.repo.git(&["ls-files", "--stage", "--", ".caster/hooks/pre-commit"]);
+    let before = entry(&w);
+    assert!(before.starts_with("100644 "), "{before}");
+    GateInstallOp::run(&w.ctx(), GateInstallInput::default()).expect("gate install");
+    let after = entry(&w);
+    let blob = |e: &str| e.split_whitespace().nth(1).map(str::to_string);
+    assert!(after.starts_with("100755 "), "{after}");
+    assert_eq!(blob(&after), blob(&before), "the staged content is unchanged");
+    assert_ne!(
+        w.repo.git(&["diff", "--name-only"]),
+        "",
+        "the new hook text is a worktree change, not a staged one"
+    );
 }

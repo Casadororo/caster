@@ -175,6 +175,7 @@ pub fn install(ctx: &Ctx, r: &Resolved, opts: &InstallOpts) -> Result<ExecutorIn
     let mut out = ExecutorInstall::default();
     out.name = env.name.clone();
     out.shim = tools.iter().map(|t| t.name.clone()).collect();
+    out.notes = crate::adapters::guard_limits(&r.kind, &env.name);
     if ctx.plan_only() {
         out.plan = plan;
         return Ok(out);

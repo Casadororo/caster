@@ -11,14 +11,12 @@ workspace = true
 
 [dependencies]
 caster-contracts.workspace = true
-chrono.workspace = true
 gray_matter.workspace = true
 include_dir.workspace = true
 minijinja.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]

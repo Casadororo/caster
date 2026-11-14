@@ -343,7 +343,7 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
     out.id = id.raw.clone();
     out.sha = r.sha.clone();
     out.key = key.clone();
-    out.path = path.display().to_string();
+    out.path = path.to_string_lossy().replace('\\', "/");
     out.findings = u32::try_from(r.findings.len()).unwrap_or(u32::MAX);
     out.undecided = review::undecided(&r);
     if ctx.plan_only() {

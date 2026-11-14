@@ -1,5 +1,6 @@
-//! The bootstrap pre-commit hook (`.caster/hooks/pre-commit`, build plan 1.8), run by a real `git commit` in a
-//! temporary repository. The hook runs this package's xtask binary through `CASTER_XTASK`.
+//! The staged-content checks (`.caster/hooks/pre-commit.d/staged-content`, build plan 1.8), run as a temporary
+//! repository's pre-commit by a real `git commit`; the generated pre-commit of this repository chains them after
+//! the gate. The script runs this package's xtask binary through `CASTER_XTASK`.
 
 mod support;
 
@@ -8,11 +9,11 @@ use std::process::{Command, Output};
 use support::Repo;
 
 fn hook_source() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.caster/hooks/pre-commit");
-    std::fs::read_to_string(path).expect("the bootstrap hook exists")
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.caster/hooks/pre-commit.d/staged-content");
+    std::fs::read_to_string(path).expect("the staged-content checks exist")
 }
 
-/// A repository whose `core.hooksPath` is `.caster/hooks`, holding a copy of the bootstrap hook.
+/// A repository whose `core.hooksPath` is `.caster/hooks`, with a copy of the checks as its pre-commit.
 fn hooked_repo() -> Repo {
     let repo = Repo::new();
     repo.write(".caster/hooks/pre-commit", hook_source());
@@ -51,14 +52,14 @@ fn fake_private_key() -> String {
 }
 
 #[test]
-fn bootstrap_hook_is_lf_posix_sh() {
+fn staged_checks_is_lf_posix_sh() {
     let text = hook_source();
     assert!(text.starts_with("#!/bin/sh\n"));
     assert!(!text.contains('\r'), "the hook must have LF line endings");
 }
 
 #[test]
-fn bootstrap_hook_accepts_clean_change() {
+fn staged_checks_accepts_clean_change() {
     let repo = hooked_repo();
     repo.write("src/lib.rs", "pub fn answer() -> u32 {\n    42\n}\n");
     repo.write("scripts/run.sh", "#!/bin/sh\necho ok\n");
@@ -69,7 +70,7 @@ fn bootstrap_hook_accepts_clean_change() {
 }
 
 #[test]
-fn bootstrap_hook_refuses_private_key_header() {
+fn staged_checks_refuses_private_key_header() {
     let repo = hooked_repo();
     let key = fake_private_key();
     repo.write("config/deploy.pem", &key);
@@ -89,7 +90,7 @@ fn bootstrap_hook_refuses_private_key_header() {
 }
 
 #[test]
-fn bootstrap_hook_refuses_crlf_shell_script() {
+fn staged_checks_refuses_crlf_shell_script() {
     let repo = hooked_repo();
     repo.write("scripts/run.sh", "#!/bin/sh\r\necho ok\r\n");
     repo.git_ok(&["add", "scripts"]);
@@ -103,7 +104,7 @@ fn bootstrap_hook_refuses_crlf_shell_script() {
 }
 
 #[test]
-fn bootstrap_hook_refuses_file_over_one_mib() {
+fn staged_checks_refuses_file_over_one_mib() {
     let repo = hooked_repo();
     repo.write("data/big.bin", vec![b'a'; 1024 * 1024 + 1]);
     repo.write("data/ok.bin", vec![b'a'; 1024 * 1024]);
@@ -116,7 +117,7 @@ fn bootstrap_hook_refuses_file_over_one_mib() {
 }
 
 #[test]
-fn bootstrap_hook_refuses_denied_term() {
+fn staged_checks_refuses_denied_term() {
     let repo = hooked_repo();
     let terms = repo.scratch_file("terms.txt", "zorblax\n");
     repo.write("notes.md", "Built for Zorblax.\n");
@@ -132,7 +133,7 @@ fn bootstrap_hook_refuses_denied_term() {
 }
 
 #[test]
-fn bootstrap_hook_ignores_unstaged_content() {
+fn staged_checks_ignores_unstaged_content() {
     let repo = hooked_repo();
     repo.write("a.txt", "clean\n");
     repo.git_ok(&["add", "a.txt"]);

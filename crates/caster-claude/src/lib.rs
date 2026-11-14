@@ -80,6 +80,12 @@ impl ClaudeHome {
         }
     }
 
+    /// Whether a configured home names the default location, `~/.claude` (with either separator), which a user
+    /// config leaves empty.
+    pub fn is_default(configured: &str) -> bool {
+        matches!(configured.trim(), "~/.claude" | "~\\.claude")
+    }
+
     /// A home at a known root.
     pub fn at(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }

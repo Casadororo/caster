@@ -146,6 +146,11 @@ pub struct StageExplain {
 pub struct SliceNewOutput {
     pub slice: PlannedSlice,
     pub plan_path: String,
+    /// With `--commit`: the plan commit's subject (also under `--plan`) and SHA.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sha: String,
 }
 
 /// The integration branch (StatusCard `integration`).

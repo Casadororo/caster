@@ -49,8 +49,6 @@
 - [Configuration](reference/config.md)
 - [Data contracts](reference/contracts.md)
 - [Errors and exit codes](reference/errors.md)
-- [Doctor checks]()
-- [File formats]()
 
 # Security
 

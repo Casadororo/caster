@@ -2,6 +2,5 @@
 source: crates/caster-templates/src/tests.rs
 expression: "redact(&render_for(name, \"rust\"))"
 ---
-# caster: lane scratch and the worktrees of agent lanes.
+# caster: lane scratch.
 build/
-.claude/worktrees/

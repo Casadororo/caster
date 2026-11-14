@@ -151,29 +151,31 @@ impl Drop for CanaryServer {
 fn accept_loop(listener: &TcpListener, shared: &Shared, reply: &Reply) {
     while !shared.stop.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => {
-                if let Some(req) = handle(stream, reply)
-                    && let Ok(mut all) = shared.requests.lock()
-                {
-                    all.push(req);
-                }
-            }
+            Ok((stream, _)) => handle(stream, shared, reply),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
             Err(_) => std::thread::sleep(POLL),
         }
     }
 }
 
-/// Reads one request, answers it and closes the connection. A malformed request gets a 400 and is not recorded.
-fn handle(stream: TcpStream, reply: &Reply) -> Option<RecordedRequest> {
+/// Reads one request, records it, answers it and closes the connection. A malformed request gets a 400 and is
+/// not recorded. The request is recorded before the answer is written, so a client that has read the answer
+/// always finds its request in [`CanaryServer::requests`].
+fn handle(stream: TcpStream, shared: &Shared, reply: &Reply) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let mut writer = stream.try_clone().ok()?;
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
     let mut reader = BufReader::new(stream);
-    let parsed = read_request(&mut reader);
-    let (status, headers, body) = match &parsed {
-        Some(_) => (reply.status, reply.headers.clone(), reply.body.clone()),
+    let (status, headers, body) = match read_request(&mut reader) {
+        Some(req) => {
+            if let Ok(mut all) = shared.requests.lock() {
+                all.push(req);
+            }
+            (reply.status, reply.headers.clone(), reply.body.clone())
+        }
         None => (400, Vec::new(), "bad request".to_string()),
     };
     let mut head = format!("HTTP/1.1 {status} {}\r\n", reason(status));
@@ -185,7 +187,6 @@ fn handle(stream: TcpStream, reply: &Reply) -> Option<RecordedRequest> {
     let _ = writer.write_all(body.as_bytes());
     let _ = writer.flush();
     let _ = writer.shutdown(std::net::Shutdown::Both);
-    parsed
 }
 
 /// Parses an HTTP/1.1 request: the request line, the headers and the body.

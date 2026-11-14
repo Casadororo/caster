@@ -42,7 +42,7 @@ caster status --card
 caster next
 ```
 
-`init` writes `caster.toml`, the agent rule blocks in `AGENTS.md` and `CLAUDE.md`, `docs/process/` and the git hooks, after showing them as diffs (`caster init --plan`). It chains hook managers and Git LFS instead of replacing them, and `caster rollback` undoes it. With a known stack, drop `--preset generic` and the gate commands come from the detected preset; otherwise set `[gate] verify` in `caster.toml` to the command your project already trusts. Then check the result:
+`init` writes `caster.toml`, the agent rule blocks in `AGENTS.md` and `CLAUDE.md`, `docs/process/` and the git hooks, after showing them as diffs (`caster init --plan`). It chains hook managers and Git LFS instead of replacing them, and `caster rollback` undoes it. With a known stack, drop `--preset generic` and the gate commands come from the detected preset; otherwise set `[gate] verify` in `caster.toml` to the command your project already trusts. The quickstart leaves the plan uncommitted, because the generated pre-commit hook refuses every commit until the gate is set: set `[gate] verify`, run `caster gate install`, commit the adoption, and from then on plan with `caster slice new T1 --commit`, which commits the plan through the gate. Then check the result:
 
 ```sh
 caster config validate

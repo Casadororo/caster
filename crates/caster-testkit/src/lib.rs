@@ -19,6 +19,30 @@ pub use fixture::{FIXTURE_EPOCH, FixtureRepo, LANE_EXECUTOR, brief_text, lane_br
 
 use std::path::{Path, PathBuf};
 
+/// The variables a spawned binary needs from the test runner to start processes at all: what Windows needs to
+/// run programs and find its system files, the temp dirs, and `PATH` for git and sh.
+pub const SYSTEM_VARS: &[&str] = &[
+    "PATH",
+    "SYSTEMROOT",
+    "SystemRoot",
+    "WINDIR",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+];
+
+/// The runner's values of [`SYSTEM_VARS`], for a test that spawns a built binary with `env_clear()`: nothing
+/// else of the runner's environment (agent markers, credentials) passes. Only this dev-only crate reads it.
+pub fn system_env() -> Vec<(&'static str, std::ffi::OsString)> {
+    SYSTEM_VARS
+        .iter()
+        .filter_map(|k| std::env::var_os(k).map(|v| (*k, v)))
+        .collect()
+}
+
 /// The package that builds each workspace binary, for the "build it first" message of [`built_bin`].
 const BIN_PACKAGES: &[(&str, &str)] = &[
     ("caster", "caster"),

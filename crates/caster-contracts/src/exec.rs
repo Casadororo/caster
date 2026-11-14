@@ -123,6 +123,9 @@ pub struct ExecutorInstall {
     pub result: Option<TxnResult>,
     /// The binaries linked into the PATH shim.
     pub shim: Vec<String>,
+    /// What the vendor's hook does not cover, in plain words (Codex: its tool hook fails open).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// `executor smoke` (`caster.executor.smoke/1`). Exit 10 when the guard let the write through.

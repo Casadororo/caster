@@ -295,8 +295,16 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
             format!("{id:?} is not a slug: use letters, digits, '.', '_' and '-' (at most 64), starting alphanumeric"),
         );
     }
+    // `init` on a repository with no known toolchain writes `verify = ""` for the owner to fill: the file loads,
+    // and the gate (its hook and `gate run`) refuses every commit until a command is set.
     if p.gate.verify.is_empty() {
-        add("CFG001", "gate.verify", Error, "gate.verify is required".into());
+        add(
+            "CFG001",
+            "gate.verify",
+            Warn,
+            "gate.verify is not set: the gate refuses every commit until it is; set it, then run `caster gate install`"
+                .into(),
+        );
     }
 
     let lang = p.project.owner_language.trim();
@@ -676,7 +684,9 @@ pub fn scope_check(raw_project: &toml::Table, raw_user: &toml::Table) -> Vec<Con
                 for (id, entry) in entries {
                     if let toml::Value::Table(fields) = entry {
                         for f in fields.keys() {
-                            if is_top(f, ConfigFile::Project) && f != "schema" {
+                            // `orchestrator` is both a `[projects.<id>]` machine fact and a caster.toml section:
+                            // a field the key table knows for the entry is never out of scope.
+                            if is_top(f, ConfigFile::Project) && f != "schema" && !is_user_project_field(f) {
                                 out.push(scope_finding(&format!("projects.{id}.{f}"), ConfigFile::Project));
                             }
                         }
@@ -709,6 +719,11 @@ fn is_user_executor_field(f: &str) -> bool {
     ROWS.iter()
         .any(|r| r.file == ConfigFile::User && r.key.strip_prefix("executors[].") == Some(f))
         && !is_project_executor_field(f)
+}
+
+fn is_user_project_field(f: &str) -> bool {
+    ROWS.iter()
+        .any(|r| r.file == ConfigFile::User && r.key.strip_prefix("projects.<id>.") == Some(f))
 }
 
 fn is_project_executor_field(f: &str) -> bool {
@@ -906,12 +921,13 @@ fn scope_error(origin: &str, f: &ConfigFinding) -> CasterError {
         .with_run(&format!("caster config explain {}", f.key))
 }
 
+/// Whether the file sets `gate.verify`: a command or a list of steps, possibly still empty (an empty one loads
+/// with a [`validate`] warning; a missing one is an error, as architecture §4.1 makes it required).
 fn has_verify(raw: &toml::Table) -> bool {
-    match raw.get("gate").and_then(|g| g.get("verify")) {
-        Some(toml::Value::String(s)) => !s.trim().is_empty(),
-        Some(toml::Value::Array(a)) => a.iter().any(|x| x.as_str().is_some_and(|s| !s.trim().is_empty())),
-        _ => false,
-    }
+    matches!(
+        raw.get("gate").and_then(|g| g.get("verify")),
+        Some(toml::Value::String(_) | toml::Value::Array(_))
+    )
 }
 
 fn parse_project(text: &str, origin: &str, root: &Path) -> Result<ProjectConfig, CasterError> {

@@ -436,7 +436,7 @@ fn finish_pending(ctx: &Ctx, ops: &Path) -> Result<Option<TxnResult>, CasterErro
         }
         let mut r = TxnResult::default();
         complete(&dir, &stash, &mut intent).map_err(|e| cut_error(e, &txn))?;
-        r.journal = journal.join(&txn).to_string_lossy().into_owned();
+        r.journal = paths::fwd(&journal.join(&txn));
         r.id = txn;
         result = Some(r);
     }

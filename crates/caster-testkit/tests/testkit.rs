@@ -46,6 +46,19 @@ fn canary_server_redirecting_mode_sends_a_302() {
 }
 
 #[test]
+fn canary_server_records_each_request_before_its_answer() {
+    // A client that has read the answer must already find its request recorded: no race with the server thread.
+    let server = CanaryServer::start(200, "{}");
+    for i in 1..=200 {
+        let answer = send(&server, &format!("GET /n/{i} HTTP/1.1\r\nHost: x\r\n\r\n"));
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), i, "request {i} not recorded when its answer arrived");
+        assert_eq!(reqs[i - 1].path, format!("/n/{i}"));
+    }
+}
+
+#[test]
 fn canary_server_answers_400_to_garbage_and_records_nothing() {
     let server = CanaryServer::start(200, "{}");
     let answer = send(&server, "not http\r\n\r\n");

@@ -189,7 +189,13 @@ fn json_run_is_one_envelope_for_every_op() {
         let shown = line.join(" ");
         assert_eq!(env["contract"], "caster/1", "caster {shown}: {env:#}");
         assert_eq!(env["op"], e.name, "caster {shown}: {env:#}");
-        assert_eq!(env["data_contract"], e.data_contract, "caster {shown}: {env:#}");
+        // `status` serves its card, with the card's own contract, unless asked for `--full`.
+        let contract = if e.name == "status" && !line.iter().any(|a| a == "--full") {
+            "caster.status.card/1"
+        } else {
+            e.data_contract
+        };
+        assert_eq!(env["data_contract"], contract, "caster {shown}: {env:#}");
         assert!(
             implied_exit(&env).contains(&run.code),
             "caster {shown}: exit {} for {env:#}",
@@ -231,10 +237,8 @@ fn json_run_is_one_envelope_for_every_op() {
 }
 
 /// The commands the binary dispatches before the CLI adapter (`mcp`, `mcp serve`, `cockpit`) also answer
-/// `--help --json` with one envelope, as every command does; `cargo xtask reference` walks their `--help` too
-/// (seam S2 of `build/I2a/seams.md`).
+/// `--help --json` with one envelope, as every command does; `cargo xtask reference` walks their `--help` too.
 #[test]
-#[ignore = "I2b"]
 fn json_help_is_one_envelope_for_binary_dispatched_commands() {
     let w = World::new(FixtureRepo::new("main"));
     for path in [&["mcp"][..], &["mcp", "serve"], &["cockpit"]] {

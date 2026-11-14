@@ -101,7 +101,11 @@ fn adopt_setup_local_materialises_and_installs() {
     ));
     assert_eq!(entry["orchestrator"].as_str(), Some("auto"));
     assert!(w.ops_root.join("work").is_dir());
-    assert_eq!(out.ops_dir, w.ops_root.join("work").to_string_lossy());
+    // Paths in outputs are written with `/` on every OS.
+    assert_eq!(
+        out.ops_dir,
+        w.ops_root.join("work").to_string_lossy().replace('\\', "/")
+    );
 }
 
 #[test]

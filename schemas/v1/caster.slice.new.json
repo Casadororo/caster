@@ -18,6 +18,13 @@
     "plan_path": {
       "type": "string",
       "default": ""
+    },
+    "subject": {
+      "description": "With `--commit`: the plan commit's subject (also under `--plan`) and SHA.",
+      "type": "string"
+    },
+    "sha": {
+      "type": "string"
     }
   },
   "$defs": {

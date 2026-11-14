@@ -34,6 +34,13 @@
         "type": "string"
       },
       "default": []
+    },
+    "notes": {
+      "description": "What the vendor's hook does not cover, in plain words (Codex: its tool hook fails open).",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "$defs": {

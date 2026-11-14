@@ -318,6 +318,25 @@ fn load_minimal_file_with_defaults_and_preset() {
     );
 }
 
+/// `init` on a repository with no known toolchain writes `verify = ""` for the owner to fill: the file loads, and
+/// validation warns (never errs) that the gate refuses every commit until a command is set.
+#[test]
+fn load_accepts_an_empty_verify_with_a_warning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join(PROJECT_FILE);
+    let text = "schema = 1\n[project]\nid = \"x\"\n[gate]\nverify = \"\"\n";
+    write_cfg(tmp.path(), text);
+    let p = Project::load(&f).unwrap();
+    assert!(p.cfg.gate.verify.is_empty());
+    for found in [validate(&p.cfg), lint_project(text, None)] {
+        let levels: Vec<(String, String, FindingLevel)> = found.into_iter().map(|x| (x.id, x.key, x.level)).collect();
+        assert_eq!(
+            levels,
+            [("CFG001".to_string(), "gate.verify".to_string(), FindingLevel::Warn)]
+        );
+    }
+}
+
 #[test]
 fn load_refuses_bad_files() {
     let tmp = tempfile::tempdir().unwrap();
@@ -343,11 +362,6 @@ fn load_refuses_bad_files() {
             "schema = 1\n[project]\nid = \"x\"\n",
             ErrorCode::ConfigInvalid,
             "gate.verify is required",
-        ),
-        (
-            "schema = 1\n[project]\nid = \"x\"\n[gate]\nverify = \"\"\n",
-            ErrorCode::ConfigInvalid,
-            "gate.verify",
         ),
         ("schema = 1\n\n[project\nid = 1\n", ErrorCode::ConfigInvalid, ":3:"),
         (
@@ -536,6 +550,13 @@ fn config_scope_executor_shapes_and_project_entries() {
         sorted_keys(scope_check(&toml::Table::new(), &user)),
         ["projects.demo.ids"]
     );
+    // `orchestrator` names a caster.toml section too, but in a `[projects.<id>]` entry it is the entry's own field.
+    let user: toml::Table = "[projects.demo]\nrepo = \"x\"\norchestrator = \"auto\"\n"
+        .parse()
+        .unwrap();
+    assert!(scope_check(&toml::Table::new(), &user).is_empty());
+    let text = "schema = 1\n[projects.demo]\nrepo = \"x\"\norchestrator = \"nightly\"\n";
+    assert!(lint_user(text).is_empty(), "{:?}", lint_user(text));
     // Clean files have no findings, and the shared `schema` is in both.
     let p: toml::Table = MAIN_CFG.parse().unwrap();
     let u: toml::Table = "schema = 1\n[ops]\nroot = \"\"\n[[executors]]\nname = \"e1\"\n"

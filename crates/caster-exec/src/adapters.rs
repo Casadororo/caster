@@ -45,6 +45,26 @@ pub fn adapter_with(kind: &str, opts: AdapterOpts) -> Option<Box<dyn Executor>> 
     }
 }
 
+/// What an executor's guard hook does not cover, in plain words, for `executor install` and `executor smoke`.
+///
+/// Codex runs the guard as a `PreToolUse` hook of its config.toml (its hooks docs, checked 2026-11-14), but it
+/// lets a tool call run when the hook errors or times out, and it hooks no hosted tool (web search): there the
+/// guard is a guardrail, the workspace-write sandbox and the PATH shim are the outer limits, and only a live run
+/// shows Codex calling the hook (the smoke runs the guard itself). The two switches each run passes
+/// (`-c features.hooks=true` and `--dangerously-bypass-hook-trust`) come from those docs and stay unverified
+/// until that live run: a key Codex names otherwise would leave the hook off.
+pub fn guard_limits(kind: &str, name: &str) -> Vec<String> {
+    match kind {
+        "codex" => vec![format!(
+            "{name}: Codex runs the guard as its PreToolUse hook but lets a tool call through when the hook errors \
+             or times out, and hooks no hosted tool (web search); the workspace-write sandbox and the PATH shim \
+             are the outer limits. The switches that turn the hook on (-c features.hooks=true, \
+             --dangerously-bypass-hook-trust) are unverified: only a live run shows Codex calling the hook"
+        )],
+        _ => Vec::new(),
+    }
+}
+
 /// The vendor config file an adapter merges its block into: `<home>/config.toml` for kimi and codex.
 pub fn vendor_config(kind: &str, home: &Path) -> Option<PathBuf> {
     matches!(kind, "kimi" | "codex").then(|| home.join("config.toml"))
@@ -302,7 +322,8 @@ impl Executor for Kimi {
 // ----- codex -----
 
 /// Codex CLI: `exec --json` in the workspace-write sandbox with no approvals, the guard hook trusted for the
-/// invocation (Codex otherwise skips a config hook it has not recorded as trusted), home `CODEX_HOME`.
+/// invocation (Codex otherwise skips a config hook it has not recorded as trusted) and hooks switched on from the
+/// command line (a `.codex/` layer in the clone cannot turn them off), home `CODEX_HOME`. See [`guard_limits`].
 struct Codex {
     opts: AdapterOpts,
 }
@@ -329,6 +350,8 @@ impl Executor for Codex {
             "workspace-write",
             "-c",
             "approval_policy=\"never\"",
+            "-c",
+            "features.hooks=true",
             "--dangerously-bypass-hook-trust",
         ]
         .iter()
@@ -661,7 +684,20 @@ mod tests {
         let a = args(&c.command(&req("codex")).unwrap());
         assert_eq!(&a[..4], ["exec", "--json", "--sandbox", "workspace-write"]);
         assert!(a.contains(&"--dangerously-bypass-hook-trust".to_string()));
+        assert!(
+            a.windows(2).any(|w| w == ["-c", "features.hooks=true"]),
+            "hooks are on whatever the clone's own layer says: {a:?}"
+        );
         assert!(a.last().unwrap().starts_with("Read build/T5/brief.md"));
+        let limits = guard_limits("codex", "cx").join(" ");
+        assert!(
+            limits.contains("errors or times out")
+                && limits.contains("unverified")
+                && limits.contains("features.hooks=true")
+                && limits.contains("live run"),
+            "{limits}"
+        );
+        assert!(guard_limits("kimi", "k").is_empty());
         assert!(c.quota(&req("codex").env).is_none());
         let lines = [
             r#"{"type":"thread.started","thread_id":"th-1"}"#,

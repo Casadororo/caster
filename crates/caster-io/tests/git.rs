@@ -433,6 +433,39 @@ fn io_git_commit_runs_the_pinned_hooks() {
 }
 
 #[test]
+fn io_git_index_entry_round_trips_after_an_add() {
+    let r = Repo::new();
+    r.commit("a.txt", "a\n", "A");
+    let git = r.open();
+    let staged = |g: &Git| g.staged_paths().unwrap();
+
+    // A tracked path: the entry is HEAD's, and putting it back undoes an add.
+    let before = git.index_entry("a.txt").unwrap().expect("a.txt is in the index");
+    assert_eq!(before.mode, "100644");
+    assert_eq!(before.oid, r.git(&["rev-parse", "HEAD:a.txt"]));
+    r.write("a.txt", "changed\n");
+    git.add(&["a.txt"]).unwrap();
+    assert_eq!(staged(&git), ["a.txt"]);
+    git.restore_index_entry("a.txt", Some(&before)).unwrap();
+    assert!(staged(&git).is_empty(), "the add is undone");
+    assert_eq!(
+        fs::read_to_string(r.root.join("a.txt")).unwrap(),
+        "changed\n",
+        "the work tree stays"
+    );
+
+    // An untracked path has no entry, and putting "none" back removes the added one.
+    r.write("new.txt", "n\n");
+    assert_eq!(git.index_entry("new.txt").unwrap(), None);
+    git.add(&["new.txt"]).unwrap();
+    assert!(git.index_entry("new.txt").unwrap().is_some());
+    git.restore_index_entry("new.txt", None).unwrap();
+    assert_eq!(git.index_entry("new.txt").unwrap(), None);
+    assert!(r.root.join("new.txt").is_file(), "the file stays");
+    assert!(git.index_entry("-x").is_err(), "an option-like path is refused");
+}
+
+#[test]
 fn io_git_integration_counts_ahead_behind_and_dirty() {
     let r = Repo::new();
     r.commit("a.txt", "a\n", "A");

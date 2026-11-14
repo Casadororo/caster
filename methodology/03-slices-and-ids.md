@@ -37,7 +37,7 @@
 
 ## How caster enforces it
 
-- `caster slice new <ID> --title T --depends ID…` adds a planned slice to `plan.toml`; `caster slice list --stage S` and `caster slice show <ID>` read state; `caster slice explain <ID>` prints the evidence chain behind the stage.
+- `caster slice new <ID> --title T --depends ID… --commit` adds a planned slice to `plan.toml` and commits it with the plan subject and trailer; `caster slice list --stage S` and `caster slice show <ID>` read state; `caster slice explain <ID>` prints the evidence chain behind the stage.
 - An invalid pattern or an empty separator fails at load with `CONFIG_INVALID`, pointing at the key. Two known IDs whose review keys differ only by case raise `W_ID_CASE_COLLISION` on Windows and macOS.
 - Brief lint rule BR007 rejects a brief whose ID does not match its file name or the grammar.
 - `caster brief commit`, `caster lane commit` and `caster merge finish` write the subjects and trailers from `[commits]`, so evidence is uniform without anyone remembering a format.

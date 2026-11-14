@@ -39,11 +39,15 @@ caster_run_chained() {
 }
 
 # The same-named hook of every chained directory, then every executable in <hooks dir>/<hook>.d/. The first
-# failure stops the chain and fails the hook.
+# failure stops the chain and fails the hook. A file in <hook>.d/ that is not executable is skipped with a
+# warning, so a lost file mode cannot turn a check off silently.
 caster_chain() {
   caster_hook=$1
   shift
   for caster_h in "$caster_hooks/$caster_hook.d"/*; do
+    if [ -f "$caster_h" ] && [ ! -x "$caster_h" ]; then
+      echo "caster: skipped $caster_hook.d/${caster_h##*/}, which is not executable" >&2
+    fi
     caster_run_chained "$caster_h" "$@" || return $?
   done
   return 0

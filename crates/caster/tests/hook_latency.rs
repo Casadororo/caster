@@ -3,7 +3,8 @@
 //! CI runners.
 //!
 //! The 50 ms budget is the optimised binary's: `cargo test -p caster --release --locked --test hook_latency`
-//! asserts it, and that command is a separate gate step (seam S8 of `build/I2a/seams.md`). A debug build (the
+//! asserts it, and that command is a separate gate step (the release-candidate check of build plan §3 I2b; the
+//! nightly CI job runs it on a Windows runner and keeps the trend). A debug build (the
 //! default `cargo test`) is held to the CI budget, since an unoptimised binary on a busy machine says little about
 //! the shipped one; the measured numbers are printed either way, for the trend.
 

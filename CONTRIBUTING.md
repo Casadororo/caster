@@ -61,7 +61,7 @@ The credential tests exist only with the `canary-endpoint` features, so the full
 
 ## Pull requests
 
-- The repository's hooks path is `.caster/hooks`; the pre-commit hook checks the staged content. Never skip it.
+- The repository's hooks path is `.caster/hooks`, with the hooks `caster gate install` writes for this `caster.toml` (caster gates its own commits). The pre-commit hook runs the gate (the full verify steps, or the genericity check alone for a docs-only change; a pass already in `gate.log` for the staged tree counts), then the staged-content checks of `.caster/hooks/pre-commit.d/staged-content` (secrets, LF endings, 1 MiB, genericity). After changing `[gate]`, run `caster gate install` again. Never skip the hooks.
 - Fill in the PR template's **Verification** (every command run and what it printed) and **Not verified** (what the change was not tested against, or "nothing") sections.
 - Every change is reviewed by the repository owner (CODEOWNERS).
 - Workflows pin every action by SHA and use least-privilege permissions.

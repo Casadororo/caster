@@ -11,7 +11,7 @@
 //!   `<hooks dir>/<hook>.d/` directory provides, so a hook manager found by `init` keeps working.
 //!
 //! The files are written with LF endings and, on unix, mode 0755; a hook git already tracks gets the executable
-//! bit in the index too (`git update-index --chmod=+x`). `gate check` compares the files with what `gate install`
+//! bit in the index too, its staged content unchanged (`git update-index --cacheinfo`). `gate check` compares the files with what `gate install`
 //! would write, and checks `core.hooksPath`.
 
 use crate::site::{Site, git_raw, git_text, slash};
@@ -231,14 +231,31 @@ pub(crate) fn install_op(ctx: &Ctx, _input: GateInstallInput) -> Result<GateInst
         atomic_write(&path, text.as_bytes())?;
         make_executable(&path)?;
         if let Some(rel) = rel_to(&path, &main_root) {
-            let tracked = git_raw(ctx, &main_root, &["ls-files", "--error-unmatch", "--", &rel])?;
-            if tracked.success() {
-                git_text(ctx, &main_root, &["update-index", "--chmod=+x", "--", &rel])?;
-            }
+            index_mode_executable(ctx, &main_root, &rel)?;
         }
     }
     out.ok = true;
     Ok(out)
+}
+
+/// Gives a hook git already tracks the executable mode in the index, and nothing else: the entry keeps its
+/// blob, so `gate install` stages no content (`update-index --chmod` would stage the new text too, in a tree
+/// where someone else decides what gets committed).
+fn index_mode_executable(ctx: &Ctx, main_root: &Path, rel: &str) -> Result<(), CasterError> {
+    let staged = git_text(ctx, main_root, &["ls-files", "--stage", "--", rel])?;
+    let Some(line) = staged.lines().next() else {
+        return Ok(());
+    };
+    let mut words = line.split_whitespace();
+    let (Some(mode), Some(oid)) = (words.next(), words.next()) else {
+        return Ok(());
+    };
+    if mode != "100644" {
+        return Ok(());
+    }
+    let info = format!("100755,{oid},{rel}");
+    git_text(ctx, main_root, &["update-index", "--cacheinfo", &info])?;
+    Ok(())
 }
 
 /// `path` relative to `root`, with forward slashes, when it is inside it.
@@ -273,6 +290,25 @@ pub(crate) fn check_op(ctx: &Ctx, _input: GateCheckInput) -> Result<GateInstallO
                     out.findings.push(format!("{name} is not executable"));
                 }
             }
+        }
+        // The hook skips (with a warning) a chained file in `<hook>.d/` that is not executable.
+        let chained_dir = exp.dir.join(format!("{name}.d"));
+        let mut chained: Vec<_> = std::fs::read_dir(&chained_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && !is_executable(p))
+            .collect();
+        chained.sort();
+        for p in chained {
+            let file = p
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out.findings.push(format!(
+                "{name}.d/{file} is not executable, so the {name} hook skips it"
+            ));
         }
     }
     let hp = git_raw(ctx, &main_root, &["config", "--get", "core.hooksPath"])?;

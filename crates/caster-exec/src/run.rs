@@ -564,7 +564,7 @@ pub(crate) fn run(ctx: &Ctx, req: &RunRequest) -> Result<RunSummary, CasterError
     ev.id = req.id.raw.clone();
     ev.exit = exit;
     ev.timed_out = timed_out;
-    ev.summary = Some(summary_path.to_string_lossy().into_owned());
+    ev.summary = Some(crate::paths::slashes(&summary_path));
     caster_io::ledger::Ledger::open(&p.ops_dir)?.append_at(
         ctx.now(),
         Event::ExecutorRun(ev),

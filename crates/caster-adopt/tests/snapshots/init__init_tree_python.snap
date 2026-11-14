@@ -9,6 +9,7 @@ plan:
   create AGENTS.md
   create CLAUDE.md
   create .gitignore
+  create .claude/.gitignore
   create .gitattributes
   create .claude/settings.json
   create docs/process/methodology.md
@@ -25,6 +26,7 @@ plan:
 files:
   .caster/hooks/pre-commit
   .caster/hooks/pre-push
+  .claude/.gitignore
   .claude/settings.json
   .gitattributes
   .gitignore

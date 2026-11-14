@@ -18,7 +18,6 @@ name = "caster"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
 caster-adopt.workspace = true
 caster-claude.workspace = true
 caster-cli.workspace = true
@@ -27,20 +26,14 @@ caster-core.workspace = true
 caster-doctor.workspace = true
 caster-exec.workspace = true
 caster-flow.workspace = true
-caster-formats.workspace = true
 caster-hooks.workspace = true
 caster-io.workspace = true
 caster-mcp.workspace = true
 caster-merge.workspace = true
 caster-op.workspace = true
-caster-policy.workspace = true
 caster-state.workspace = true
-caster-templates.workspace = true
-chrono.workspace = true
 regex.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]

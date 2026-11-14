@@ -186,7 +186,7 @@ impl OldConfig {
         if let Some(h) = self
             .claude_home
             .as_deref()
-            .filter(|h| !matches!(*h, "~/.claude" | "~\\.claude"))
+            .filter(|h| !caster_claude::ClaudeHome::is_default(h))
         {
             out.push(Block::table(&["claude"]).key("home", str_v(h), None));
         }

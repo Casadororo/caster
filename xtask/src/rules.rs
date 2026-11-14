@@ -9,7 +9,8 @@
 //! | RUL004 | rule IDs are unique |
 //! | RUL005 | the generated table of chapter 14 is current (with `--check`) |
 //!
-//! The test names come from `cargo test --workspace --features <canary features> -- --list` (architecture §17:
+//! The test names come from `cargo test --workspace --exclude xtask --features <canary features> -- --list`, plus
+//! a source scan of xtask's own tests (architecture §17:
 //! the credential tests exist only with the `canary-endpoint` features), from a file (`--tests-from`, one name
 //! or one `cargo test -- --list` line per line), or from a source scan (`--scan`, `#[test]` functions).
 
@@ -78,10 +79,15 @@ pub fn parse_test_list(text: &str) -> BTreeSet<String> {
 /// Test function names from a source scan: every `fn` that follows a `#[test]` attribute (possibly after other
 /// attributes), in every member's `src`, `tests` and `benches`.
 pub fn scan_tests(root: &Path) -> Result<BTreeSet<String>> {
+    scan_members(root, &|_| true)
+}
+
+/// [`scan_tests`] over the members whose package name `keep` accepts.
+fn scan_members(root: &Path, keep: &dyn Fn(&str) -> bool) -> Result<BTreeSet<String>> {
     let fn_re =
         Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)").expect("fn regex");
     let mut out = BTreeSet::new();
-    for m in crate::workspace::members(root)? {
+    for m in crate::workspace::members(root)?.into_iter().filter(|m| keep(&m.name)) {
         for path in m.rust_files(&["src", "tests", "benches"]) {
             let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
             let mut pending = false;
@@ -109,11 +115,16 @@ pub fn scan_tests(root: &Path) -> Result<BTreeSet<String>> {
 }
 
 /// The workspace's test names as cargo lists them, with the canary features on.
+///
+/// xtask itself is left out of the listing and scanned instead: building its test targets under the workspace's
+/// unified features would rebuild the xtask binary that is running this check, which Windows refuses to replace.
 pub fn cargo_tests(root: &Path) -> Result<BTreeSet<String>> {
     let mut cmd = cargo();
     cmd.current_dir(root).args([
         "test",
         "--workspace",
+        "--exclude",
+        "xtask",
         "--locked",
         "--features",
         CANARY_FEATURES,
@@ -122,8 +133,10 @@ pub fn cargo_tests(root: &Path) -> Result<BTreeSet<String>> {
         "--format",
         "terse",
     ]);
-    let out = output(&mut cmd, "cargo test --workspace -- --list")?;
-    Ok(parse_test_list(&out))
+    let out = output(&mut cmd, "cargo test --workspace --exclude xtask -- --list")?;
+    let mut names = parse_test_list(&out);
+    names.extend(scan_members(root, &|name| name == "xtask")?);
+    Ok(names)
 }
 
 fn is_enforced(rule: &Rule) -> bool {

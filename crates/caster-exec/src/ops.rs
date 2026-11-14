@@ -330,6 +330,9 @@ impl RenderText for Out<ExecutorInstall> {
         } else {
             let _ = writeln!(out, "PATH shim: {}", self.shim.join(", "));
         }
+        for n in &self.notes {
+            let _ = writeln!(out, "note: {n}");
+        }
     }
 }
 

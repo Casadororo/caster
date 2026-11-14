@@ -235,6 +235,7 @@ fn mcp_stub() -> Command {
 fn cockpit_stub() -> Command {
     Command::new(COCKPIT)
         .about("Open the owner's cockpit (the caster-cockpit binary)")
+        .after_help("The arguments go to caster-cockpit unchanged; `caster-cockpit --help` lists its own flags.")
         .arg(
             Arg::new("args")
                 .value_name("ARGS")

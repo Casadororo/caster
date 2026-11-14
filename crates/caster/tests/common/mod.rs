@@ -330,17 +330,11 @@ impl World {
         self.git_in(dir, &["commit", "-q", "--cleanup=strip", "-m", message]);
     }
 
-    /// Text with this world's scratch dir, in every spelling, replaced by `[scratch]`, and the separators of the
-    /// paths below it written as `/`, so a golden reads the same on every OS.
+    /// Text with this world's scratch dir, in every spelling, replaced by `[scratch]`. Caster writes the paths of
+    /// its JSON outputs and ledger lines with `/` on every OS, so the paths below it are left as written and a
+    /// golden fails on any `\` left.
     pub fn redact_paths(&self, text: &str) -> String {
-        let redacted = redact_dir(text, self.scratch());
-        static BELOW: OnceLock<Regex> = OnceLock::new();
-        let below = BELOW.get_or_init(|| Regex::new(r#"\[scratch\][^"\s]*"#).expect("a valid regex"));
-        below
-            .replace_all(&redacted, |c: &regex::Captures| {
-                c[0].replace("\\\\", "/").replace('\\', "/")
-            })
-            .into_owned()
+        redact_dir(text, self.scratch())
     }
 }
 

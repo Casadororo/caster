@@ -17,12 +17,8 @@
 //! 13. `recover`
 //! 14. an executor `run` + `fetch`
 //!
-//! The goldens are the ledger, `status --card` and STATUS.md, with timestamps, SHAs and paths redacted.
-//!
-//! One project-level setting departs from the defaults: `[executors.kimi] hide = [".gitignore"]`. Without it the
-//! executor's tree shows the `.gitignore` block `init` writes, which names the agent's worktree dir, so the leak
-//! lint refuses every run (seam S1 of `build/I2a/seams.md`); `executor_runs_in_a_default_init_repo` keeps that
-//! case, ignored until I2b.
+//! The goldens are the ledger, `status --card` and STATUS.md, with timestamps, SHAs and paths redacted. After the
+//! adoption commit only the documented ops touch the repository: no raw `git commit` plans a slice.
 
 mod common;
 
@@ -83,7 +79,7 @@ fn review(id: &str, sha: &str) -> String {
 }
 
 /// The scenario's world after step 1: `init --yes`, the owner's gate settings, `gate install` and the commit.
-fn adopted(executor_hide: bool) -> World {
+fn adopted() -> World {
     let w = World::with_readme();
     let init = w.ok(&["init", "--yes", "--id", PROJECT]);
     assert_eq!(init["preset"], "generic");
@@ -94,13 +90,10 @@ fn adopted(executor_hide: bool) -> World {
         text.contains("verify = \"\""),
         "the generic preset leaves the gate unset"
     );
-    let hide = if executor_hide { "hide = [\".gitignore\"]\n" } else { "" };
     let text = text
         .replace("verify = \"\"", &format!("verify = \"{VERIFY}\""))
         .replace("require_private = \"verify\"", "require_private = false")
-        + &format!(
-            "\n[[owner_gates]]\nname = \"milestone-1\"\ncovers = [\"G1-*\"]\n\n[executors.kimi]\nenabled = true\n{hide}"
-        );
+        + "\n[[owner_gates]]\nname = \"milestone-1\"\ncovers = [\"G1-*\"]\n\n[executors.kimi]\nenabled = true\n";
     std::fs::write(&toml_path, text).unwrap();
     // The hook bakes in `verify`, so a changed gate needs `gate install` (the init text says so).
     let installed = w.ok(&["gate", "install"]);
@@ -111,16 +104,22 @@ fn adopted(executor_hide: bool) -> World {
     w
 }
 
-/// `slice new` for `id`, committed with the plan subject and trailer through the hooks.
+/// `slice new --commit` for `id`: the plan commit, with the plan subject and trailer, through the hooks.
 fn plan_slice(w: &World, id: &str, title: &str, extra: &[&str]) {
-    let mut args = vec!["slice", "new", id, "--title", title];
+    let mut args = vec!["slice", "new", id, "--title", title, "--commit"];
     args.extend_from_slice(extra);
     let new = w.ok(&args);
     assert_eq!(new["slice"]["id"], id);
     assert_eq!(new["plan_path"], "docs/process/plan.toml");
-    // No op commits the plan (seam S3); the orchestrator commits it with the plan subject.
-    w.git_in(w.root(), &["add", "--", "docs/process/plan.toml"]);
-    w.commit_in(w.root(), &format!("Plan G1: {title}\n\nCaster-Plan: {id}"));
+    assert_eq!(new["subject"], format!("Plan G1: {title}"));
+    assert_eq!(new["sha"], w.repo.head());
+    let body = w.git_in(w.root(), &["log", "-1", "--format=%B"]);
+    assert!(body.contains(&format!("Caster-Plan: {id}")), "{body}");
+    assert_eq!(
+        w.git_in(w.root(), &["status", "--porcelain"]),
+        "",
+        "the plan is committed"
+    );
 }
 
 /// `brief new`, the brief written in full, `brief lint` and `brief commit`; returns the brief commit.
@@ -145,6 +144,11 @@ fn brief_slice(w: &World, id: &str, text: &str, executor: Option<&str>) -> Strin
     assert_eq!(lint["briefs"][0]["findings"], json!([]));
     let committed = w.ok(&["brief", "commit", id, "-m", &format!("brief {id}")]);
     assert_eq!(committed["subject"], format!("Brief {id}: brief {id}"));
+    assert_eq!(
+        w.git_in(w.root(), &["status", "--porcelain"]),
+        "",
+        "slice new --commit, brief new, lint and commit leave nothing behind"
+    );
     committed["sha"].as_str().unwrap().to_string()
 }
 
@@ -225,8 +229,8 @@ fn executor_entry(w: &World) -> String {
     )
 }
 
-/// Step 14's preparation: the executor entry, its clone and its installation.
-fn prepare_executor(w: &mut World) {
+/// Step 14's preparation: the executor entry, its clone and its installation. Returns `executor clone`'s data.
+fn prepare_executor(w: &mut World) -> Value {
     w.user_config(&executor_entry(w));
     let listed = w.ok(&["executor", "list"]);
     let kimi = &listed["executors"][0];
@@ -246,12 +250,13 @@ fn prepare_executor(w: &mut World) {
     let env = one_json(&String::from_utf8_lossy(&out.stdout)).unwrap();
     assert!(env["ok"] == true, "executor install: {env:#}");
     assert!(env["data"]["plan"]["steps"].as_array().is_some_and(|s| !s.is_empty()));
+    cloned
 }
 
 #[test]
 fn scenario_a_day_in_the_project() {
     // 1. init --yes, the owner's gate, gate install, and the adoption commit through the generated hook.
-    let mut w = adopted(true);
+    let mut w = adopted();
     let root = fwd(w.root());
     let scratch = fwd(w.scratch());
     assert_eq!(w.git_in(w.root(), &["config", "core.hooksPath"]), ".caster/hooks");
@@ -555,7 +560,15 @@ fn scenario_a_day_in_the_project() {
     let ledger: Vec<String> = w.ledger().iter().map(|l| golden(&w, &l.to_string())).collect();
     insta::assert_snapshot!("scenario_ledger", ledger.join("\n"));
 
-    let card = w.ok(&["status", "--card"]);
+    let (envelope, code) = w.envelope_in(w.root(), &["status", "--card"], &[]);
+    assert_eq!(
+        (code, envelope["data_contract"].clone()),
+        (0, json!("caster.status.card/1")),
+        "the card has its own contract"
+    );
+    let full = w.envelope_in(w.root(), &["status", "--full"], &[]).0;
+    assert_eq!(full["data_contract"], "caster.status/1");
+    let card = envelope["data"].clone();
     insta::assert_snapshot!(
         "scenario_status_card",
         golden(&w, &serde_json::to_string_pretty(&card).unwrap())
@@ -576,11 +589,11 @@ fn golden(w: &World, text: &str) -> String {
 }
 
 /// Step 14 in a repository adopted with the defaults and pushed: the executor's tree, cloned from the origin,
-/// must not leak the primary's agent (seam S1 of `build/I2a/seams.md`).
+/// does not leak the primary's agent (the agents' worktree dir is ignored from inside `.claude/`, which the
+/// sparse tree hides).
 #[test]
-#[ignore = "I2b"]
 fn executor_runs_in_a_default_init_repo() {
-    let mut w = adopted(false);
+    let mut w = adopted();
     plan_slice(&w, S3, "Add the motto", &["--executor", "kimi"]);
     brief_slice(
         &w,
@@ -590,8 +603,7 @@ fn executor_runs_in_a_default_init_repo() {
     );
     // The executor clones the origin, so the adoption must be there.
     assert_eq!(w.ok(&["push"])["pushed"], true);
-    w.user_config(&executor_entry(&w));
-    let cloned = w.ok(&["executor", "clone", "kimi"]);
+    let cloned = prepare_executor(&mut w);
     assert_eq!(cloned["leaks"], json!([]), "the init-written files leak: {cloned:#}");
     let run = w.ok_in(
         w.root(),
@@ -602,12 +614,11 @@ fn executor_runs_in_a_default_init_repo() {
 }
 
 /// Step 14 when the primary's origin is a relative URL (`../origin.git`, as a clone made with a relative path
-/// leaves it): the executor's clone must reach the same origin, and `run` must accept that clone (seam S6 of
-/// `build/I2a/seams.md`; today the URL is used as written, so it resolves against the wrong dir).
+/// leaves it): the executor's clone reaches the same origin, resolved against the main root, and `run` accepts
+/// that clone.
 #[test]
-#[ignore = "I2b"]
 fn executor_runs_with_a_relative_origin_url() {
-    let mut w = adopted(true);
+    let mut w = adopted();
     w.git_in(w.root(), &["remote", "set-url", "origin", "../origin.git"]);
     plan_slice(&w, S3, "Add the motto", &["--executor", "kimi"]);
     brief_slice(
@@ -629,13 +640,62 @@ fn executor_runs_with_a_relative_origin_url() {
 }
 
 /// `init --yes` on a repository with no toolchain writes a `caster.toml` that loads: `status` and
-/// `config validate` work before the owner picks a gate (seam S5 of `build/I2a/seams.md`; today the generic
-/// preset writes `verify = ""`, which the loader refuses).
+/// `config validate` work before the owner picks a gate, which validation reports as a warning.
 #[test]
-#[ignore = "I2b"]
 fn init_writes_a_loadable_config_on_a_generic_repo() {
     let w = World::with_readme();
     w.ok(&["init", "--yes", "--id", PROJECT]);
-    assert_eq!(w.ok(&["config", "validate"])["ok"], true);
+    let validated = w.ok(&["config", "validate"]);
+    assert_eq!(validated["ok"], true, "{validated:#}");
+    assert!(
+        validated.to_string().contains("gate.verify is not set"),
+        "{validated:#}"
+    );
     assert_eq!(w.ok(&["status", "--card"])["project"], PROJECT);
+}
+
+/// `slice new --commit` refused by the gate (the generic preset's empty `gate.verify` refuses every commit)
+/// leaves nothing behind: the plan write and its staging are undone, so the same command runs again, and
+/// succeeds once the owner sets the gate.
+#[test]
+fn slice_new_commit_refused_by_the_gate_can_run_again() {
+    let w = World::with_readme();
+    w.ok(&["init", "--yes", "--id", PROJECT]);
+    w.git_in(w.root(), &["add", "-A"]);
+    // The refusing hook would stop the adoption commit too; the fixture's owner skips it here.
+    w.git_in(
+        w.root(),
+        &[
+            "commit",
+            "-q",
+            "--no-verify",
+            "-m",
+            "Owner 2026-01-01: adopt caster\n\nCaster-Stage: owner",
+        ],
+    );
+    let head = w.repo.head();
+    let plan = w.root().join("docs/process/plan.toml");
+    let plan_before = std::fs::read(&plan).ok();
+    for attempt in 1..=2 {
+        let (err, _) = w.fail(&["slice", "new", S1, "--title", "Add the greeting", "--commit"]);
+        assert_eq!(err["code"], "GIT_FAILED", "attempt {attempt}: {err:#}");
+        assert_eq!(w.repo.head(), head, "attempt {attempt}: no commit");
+        assert_eq!(
+            w.git_in(w.root(), &["status", "--porcelain"]),
+            "",
+            "attempt {attempt}: the refused plan commit leaves the tree clean"
+        );
+        assert_eq!(std::fs::read(&plan).ok(), plan_before, "attempt {attempt}");
+    }
+    // The owner sets the gate and reinstalls the hook; the same command now commits the plan.
+    let toml_path = w.root().join("caster.toml");
+    let text = std::fs::read_to_string(&toml_path)
+        .unwrap()
+        .replace("verify = \"\"", &format!("verify = \"{VERIFY}\""))
+        .replace("require_private = \"verify\"", "require_private = false");
+    std::fs::write(&toml_path, text).unwrap();
+    assert_eq!(w.ok(&["gate", "install"])["ok"], true);
+    w.git_in(w.root(), &["add", "-A"]);
+    w.commit_in(w.root(), "Owner 2026-01-01: set the gate\n\nCaster-Stage: owner");
+    plan_slice(&w, S1, "Add the greeting", &[]);
 }

@@ -285,7 +285,7 @@ The loader rejects a key placed in the wrong file with `CONFIG_SCOPE`, and the e
 
 ### 4.1 `caster.toml` (repository root, committed, found by walking up from cwd)
 
-The minimal valid file is `schema = 1`, `[project] id`, and `[gate] verify`. Every other key below shows its default.
+The minimal valid file is `schema = 1`, `[project] id`, and `[gate] verify`. Every other key below shows its default. An empty `gate.verify` (the `generic` preset's value) still loads, with a `CFG001` warning, so `status` and `config validate` work right after `init`; the gate refuses every commit until it is set, and the generated pre-commit hook does too.
 
 ```toml
 schema = 1
@@ -603,7 +603,7 @@ Each op's output type lives in `caster-contracts`. xtask writes each schema to `
 
 The catalog: `init`, `setup`, `uninstall`, `rollback`, `up`, `doctor`, `config.*`, `status` (full), `status.card` (StatusCard), `next`, `slice.list`, `slice.show`, `slice.explain`, `budget`, `quota`, `session.list`, `recover`, `brief.lint`, `brief.show`, `lane.plan`, `lane.report`, `lane.list`, `lane.clean`, `gate.run`, `gate.last`, `accept`, `review.packet`, `review.record`, `review.check`, `review.show`, `merge.plan`, `merge.stage`, `merge.finish`, `push`, `ask.*`, `decision.*`, `owner.*`, `queue.*`, `executor.*`, `run`, `measure.cost`, `measure.timeline`, `measure.context`, `measure.forks`, `workflow.render`.
 
-The exact fields are the Rust types in §7.1. Two contracts are the ones agents read most, so their shapes are fixed here.
+The exact fields are the Rust types in §7.1. Fields are only ever added (§6.3); recent additions are `slice.new`'s `subject` and `sha` (the plan commit of `slice new --commit`; the subject also under `--plan`) and `executor.install`'s `notes` (what the vendor's hook does not cover, such as Codex's fail-open tool hook). Two contracts are the ones agents read most, so their shapes are fixed here.
 
 **`caster.status.card/1`** (StatusCard, 1.5k tokens or fewer):
 
@@ -1207,7 +1207,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | `next` | `--limit N` | R | `caster.next/1` | `next` (core) | |
 | `slice list` | `--stage S --track T --since D --flag F` | R | `caster.slice.list/1` | `slices` (core) | |
 | `slice show <ID>` / `explain <ID>` | `--include evidence,review,brief` | R | `caster.slice.show/1` / `.explain/1` | `slice` (core) | 4 |
-| `slice new <ID>` | `--title T --depends ID… --executor N --gate G` | P | `caster.slice.new/1` | | 5 |
+| `slice new <ID>` | `--title T --depends ID… --executor N --gate G --commit` | P | `caster.slice.new/1` | | 5 |
 | `session list` | `--all` | R | `caster.session.list/1` | | 7 |
 | `budget` | `--calibrate` | R | `caster.budget/1` | `budget` (economy) | 7 |
 | `quota` | `--provider P --history H` | R | `caster.quota/1` | `quota` (economy) | 7 |
@@ -1673,7 +1673,7 @@ An adapter implements `Executor` (§7.8). It ships three presets:
 | Preset | Runs | Notes |
 |---|---|---|
 | `kimi` | `kimi -p --output-format stream-json` | home variable `KIMI_CODE_HOME`; quota from the coding endpoint; the host must be one of the adapter's pinned hosts (§2) and the path must end in `/coding/v1` |
-| `codex` | `codex exec --json` | |
+| `codex` | `codex exec --json` in the workspace-write sandbox, hooks switched on per run (`-c features.hooks=true`) | home variable `CODEX_HOME`; the guard is a `[[hooks.PreToolUse]]` group with no matcher. Codex lets a call through when the hook errors or times out and hooks no hosted tool, so the sandbox and the PATH shim are its outer limits: `executor install` and `executor smoke` say so, and only a live run shows Codex calling the hook (the per-run switches come from Codex's docs and are unverified until then) |
 | `generic` | a command template with `{brief}`, `{clone}`, `{id}` | optional JSONL field map; no quota |
 
 The project decides which executors are allowed (`[executors.<name>]`, none by default). The machine says where they live (`[[executors]]`).
@@ -1865,7 +1865,8 @@ process/briefs/_TEMPLATE.md.j2 (FULL and SPIKE)    process/reviews/README.md.j2
 hooks/{pre-commit,pre-push}.sh.j2   (LF, mode 0755, `git update-index --chmod=+x`; chain and LFS sections)
 hooks/lfs.sh.j2                      post-checkout, post-commit, post-merge delegates, only when LFS is in use
 gitattributes.fragment               .caster/hooks/* text eol=lf
-gitignore.fragment                   build/, .claude/worktrees/
+gitignore.fragment                   build/ (the root .gitignore, which executors see)
+claude.gitignore.fragment            worktrees/, in .claude/.gitignore (hidden from executors' sparse tree)
 settings.fragment.json               permissions.deny for credential paths and Bash(git push *);
                                      CLAUDE_CODE_AUTO_COMPACT_WINDOW (economy profile)
 lane/contract.md.j2                  single source: lane-contract skill body, --inline prompt, workflow preamble

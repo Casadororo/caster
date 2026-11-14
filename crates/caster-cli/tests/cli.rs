@@ -779,6 +779,7 @@ fn cli_envelope_carries_data_or_error() {
             json: json!({"rows": [], "warnings": ["W_OVERLAP touches src/**"]}),
             text: String::new(),
             warnings: vec![Warning::new("W_OVERLAP", "touches src/**")],
+            data_contract: None,
         }),
         Meta::new("9.9.9", Some("p".into()), 5),
     );

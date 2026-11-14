@@ -720,7 +720,7 @@ Every acceptance list also includes, for each crate the slice owns, `cargo fmt -
   - `cargo fmt --all -- --check`
   - `claude plugin validate . --strict`, if available
   - `cargo install --path crates/caster --locked --root build/I2b/inst`, then `build/I2b/inst/bin/caster doctor --json` in a fresh `init`-ed fixture repo returns `ok`, with only `FCT001` warnings for unverified facts
-  - the spawned `caster hook pre-tool-use` p95 is under 50 ms on this machine (the CI assertion uses 150 ms on Windows runners)
+  - the spawned `caster hook pre-tool-use` p95 is under 50 ms on this machine: `cargo test -p caster --release --locked --test hook_latency`, run with no other build on the machine (the CI assertion uses 150 ms on Windows runners)
 - **Model:** opus, xhigh. **Estimate:** 3.5 h.
 
 ### Wave 4: release review

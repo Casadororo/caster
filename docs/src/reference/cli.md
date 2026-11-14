@@ -831,6 +831,8 @@ Options:
       --depends <ID>...  
       --executor <N>     
       --gate <G>         The owner gate that covers it
+      --commit           Also commit the plan file, alone, with the plan subject and a `Caster-Plan`
+                         trailer (through the gate hook)
   -h, --help             Print help
 
 Global options:
@@ -838,8 +840,8 @@ Global options:
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
-      --plan             Print the plan and change nothing [alias: --dry-run]
       --yes              Answer yes to every confirmation
+      --plan             Print the plan and change nothing [alias: --dry-run]
       --quiet            Print the shortest useful text
       --no-color         Never colour the text output
       --timings          Print timings to stderr
@@ -2804,4 +2806,6 @@ Global options:
       --no-color         Never colour the text output
       --timings          Print timings to stderr
       --contract <N>     Serve major N of the data contract
+
+The arguments go to caster-cockpit unchanged; `caster-cockpit --help` lists its own flags.
 ```

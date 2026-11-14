@@ -5,7 +5,7 @@ This guide takes one slice, `T1`, from plan to push. Run it once end to end, wit
 ## 1. Plan the slice (orchestrator)
 
 ```sh
-caster slice new T1 --title "Parse the config file"
+caster slice new T1 --title "Parse the config file" --commit
 caster slice show T1
 ```
 

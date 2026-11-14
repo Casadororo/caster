@@ -25,7 +25,7 @@ memory or prose.
 
 | Job | Who | How |
 |---|---|---|
-| Plan a slice | orchestrator | `caster slice new <ID> --title "<title>"` |
+| Plan a slice | orchestrator | `caster slice new <ID> --title "<title>" --commit` |
 | Write a brief | `caster:brief-writer` | prompt `Brief <ID>.`; then `caster brief commit <ID> -m "<summary>"` |
 | Launch a lane | `caster:lane` | the prompt printed by `caster lane plan <ID>`, unchanged |
 | Run a chain of slices | Workflow tool | the script from `caster workflow render lanes --ids <ID>...` |

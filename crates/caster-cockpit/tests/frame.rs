@@ -20,20 +20,6 @@ const CONFIG: &str = "schema = 1\n\n[project]\nid = \"demo\"\nname = \"Demo\"\nm
                       [[areas]]\nname = \"core\"\ngroups = [\"G1\"]\n\n\
                       [[areas]]\nname = \"tools\"\ngroups = [\"G2\"]\n";
 
-/// The variables a Windows process needs, and `PATH` for git.
-const PASSED: &[&str] = &[
-    "PATH",
-    "SYSTEMROOT",
-    "SystemRoot",
-    "WINDIR",
-    "SYSTEMDRIVE",
-    "COMSPEC",
-    "PATHEXT",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-];
-
 /// A path as text with forward slashes, for the TOML written here.
 fn fwd(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
@@ -77,11 +63,7 @@ impl World {
         let s = self.repo.scratch();
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_caster-cockpit"));
         cmd.env_clear().current_dir(self.repo.root()).args(args);
-        for k in PASSED {
-            if let Some(v) = std::env::var_os(k) {
-                cmd.env(k, v);
-            }
-        }
+        cmd.envs(caster_testkit::system_env());
         for (k, v) in self.repo.git_env().vars() {
             cmd.env(k, v);
         }

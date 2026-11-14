@@ -38,7 +38,10 @@ impl Mode {
 /// The envelope of an op's result: `data` on success, `error` on failure (architecture §6.1).
 pub(crate) fn envelope_of(op: &OpEntry, r: Result<Rendered, CasterError>, meta: Meta) -> Envelope {
     match r {
-        Ok(rendered) => Envelope::success(op.name, op.data_contract, rendered.json, rendered.warnings, meta),
+        Ok(rendered) => {
+            let contract = rendered.data_contract.unwrap_or(op.data_contract);
+            Envelope::success(op.name, contract, rendered.json, rendered.warnings, meta)
+        }
         Err(e) => Envelope::failure(op.name, op.data_contract, e, meta),
     }
 }

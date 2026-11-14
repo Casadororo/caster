@@ -668,7 +668,7 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
     s.executor = executor;
     s.gate = gate;
     // The lock covers the read too, so a concurrent writer cannot lose an update (`--plan` writes nothing).
-    let _lock = if ctx.plan_only() {
+    let lock = if ctx.plan_only() {
         None
     } else {
         Some(caster_io::opsfs::lock(&p.ops_dir)?)
@@ -681,13 +681,143 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
         }
         other => other.into_error(ErrorCode::Usage),
     })?;
+    let mut out = SliceNewOutput::default();
+    let commit = if input.commit {
+        Some(PlanCommit::prepare(ctx, p, &g, &s)?)
+    } else {
+        None
+    };
+    let existed = path.exists();
     if !ctx.plan_only() {
         caster_io::fsx::atomic_write(&path, new_text.as_bytes())?;
     }
-    let mut out = SliceNewOutput::default();
+    // The commit runs the gate hook, which may take minutes: other writers wait for the plan write only.
+    drop(lock);
+    if let Some(c) = commit {
+        out.subject = c.subject.clone();
+        if !ctx.plan_only() {
+            out.sha = c.commit().inspect_err(|_| {
+                let old = existed.then_some(text.as_str());
+                undo_plan_write(&p.ops_dir, &path, &new_text, old);
+            })?;
+        }
+    }
     out.slice = s;
     out.plan_path = p.config.paths.plan.clone();
     Ok(out)
+}
+
+/// Undoes `slice new`'s plan write after its commit failed, so the same `slice new --commit` runs again once the
+/// gate passes: the old text goes back (`None`: the file did not exist), under the ops lock, unless another writer
+/// changed the plan since. Best effort: the commit's error is the one reported.
+fn undo_plan_write(ops_dir: &std::path::Path, path: &std::path::Path, written: &str, old: Option<&str>) {
+    let Ok(_lock) = caster_io::opsfs::lock(ops_dir) else {
+        return;
+    };
+    if !std::fs::read(path).is_ok_and(|now| now == written.as_bytes()) {
+        return;
+    }
+    match old {
+        Some(old) => {
+            let _ = caster_io::fsx::atomic_write(path, old.as_bytes());
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// `slice new --commit`: the plan file committed alone on the integration branch, with the plan subject and a
+/// `Caster-Plan` trailer (architecture §3.4), through the main root's hooks like every caster commit.
+struct PlanCommit {
+    git: caster_io::gitx::Git,
+    rel: String,
+    /// The plan's index entry before the commit stages it, put back if the commit fails.
+    staged_before: Option<caster_io::gitx::IndexEntry>,
+    subject: String,
+    trailers: Vec<(String, String)>,
+    hooks: std::path::PathBuf,
+}
+
+impl PlanCommit {
+    /// Checks everything before the plan is written: the integration worktree is on its branch and holds no
+    /// other staged change, and the subject carries no secret.
+    fn prepare(
+        ctx: &Ctx,
+        p: &caster_op::ProjectHandle,
+        g: &caster_core::ids::IdGrammar,
+        s: &PlannedSlice,
+    ) -> Result<Self, CasterError> {
+        use crate::paths::{git_env, integration_dir};
+        use caster_core::conventions::{CommitKind, Conventions};
+        let git = caster_io::gitx::Git::open_with(&integration_dir(p), git_env(&ctx.env))?;
+        let branch = p.config.git.integration_branch.trim();
+        let current = git.current_branch()?;
+        if current.as_deref() != Some(branch) {
+            return Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!(
+                    "the integration worktree is on {}, not {branch}; the plan commit goes on {branch}",
+                    current.as_deref().unwrap_or("a detached HEAD")
+                ),
+            ));
+        }
+        // `paths.plan` is relative to the integration worktree, whose top level is the repository's.
+        let plan = p.config.paths.plan.trim().replace('\\', "/");
+        // The same segments `project_path` joins, so the path matches git's own spelling of the staged file.
+        let rel = plan
+            .split('/')
+            .filter(|c| !c.is_empty() && *c != ".")
+            .collect::<Vec<_>>()
+            .join("/");
+        if rel.is_empty() || plan.starts_with("@ops/") || rel.split('/').any(|c| c == "..") {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("paths.plan ({plan}) is not in the repository, so it cannot be committed"),
+            ));
+        }
+        let others: Vec<String> = git.staged_paths()?.into_iter().filter(|x| *x != rel).collect();
+        if !others.is_empty() {
+            return Err(CasterError::new(
+                ErrorCode::DirtyTree,
+                format!(
+                    "other changes are staged in the integration worktree ({}); a plan commit holds the plan only",
+                    caster_io::text::one_line(&others.join(", "), 120)
+                ),
+            ));
+        }
+        let id = g
+            .parse(&s.id)
+            .ok_or_else(|| CasterError::new(ErrorCode::Usage, format!("{} is not a slice ID", s.id)))?;
+        let summary = if s.title.is_empty() {
+            format!("plan {}", s.id)
+        } else {
+            s.title.clone()
+        };
+        caster_formats::secrets::guard(&summary)?;
+        let conv = Conventions::from_cfg(&p.config.commits, g)?;
+        let kind = CommitKind::Plan { ids: vec![id] };
+        let staged_before = git.index_entry(&rel)?;
+        Ok(Self {
+            subject: conv.subject_at(&kind, &summary, None, ctx.now().date_naive()),
+            trailers: conv.trailers(&kind),
+            hooks: p.main_root.join(p.config.git.hooks_path.trim()),
+            git,
+            rel,
+            staged_before,
+        })
+    }
+
+    /// Stages the plan file and commits it; returns the SHA. When the commit fails (a refusing gate hook), the
+    /// plan's index entry is put back as it was, so nothing stays staged.
+    fn commit(self) -> Result<String, CasterError> {
+        self.git.add(&[&self.rel])?;
+        self.git
+            .commit(&self.subject, "", &self.trailers, &self.hooks)
+            .inspect_err(|_| {
+                let _ = self.git.restore_index_entry(&self.rel, self.staged_before.as_ref());
+            })
+    }
 }
 
 // ----- text renderings -----

@@ -73,8 +73,15 @@ pub fn known_ids(e: &Evidence, g: &IdGrammar, c: &Conventions) -> Ids {
         }
     };
     for cm in all_commits(e) {
-        for id in kind_ids(&c.classify(&cm.subject, &cm.trailers)) {
-            add(&id.raw);
+        match c.classify(&cm.subject, &cm.trailers) {
+            // A plan's IDs are known from the plan file and its `Caster-Plan` trailers (collected above) only: a
+            // plan subject names a track (`Plan G1: …`) and free text, neither of which makes a slice.
+            CommitKind::Plan { .. } => {}
+            kind => {
+                for id in kind_ids(&kind) {
+                    add(&id.raw);
+                }
+            }
         }
     }
     for r in &e.refs {
@@ -927,6 +934,23 @@ mod tests {
         );
         let known: Vec<String> = known_ids(&e, &dg, &dc).iter().map(|i| i.raw.clone()).collect();
         assert_eq!(known, ["G28-E6B"]);
+    }
+
+    /// A plan commit made by hand, without trailers, names its track in the subject (`Plan G1: …`): the track is
+    /// not a slice, and neither are the IDs its free text mentions. With a `Caster-Plan` trailer the IDs are known.
+    #[test]
+    fn known_ids_skip_a_plan_subject_without_trailers() {
+        let (g, c) = conventions();
+        let now = Utc::now();
+        let e = evidence(vec![commit("p1p1p1p1", "Plan G1: G1-S1 and G1-S2", now)], &[]);
+        assert!(known_ids(&e, &g, &c).is_empty());
+        assert!(derive_all(&e, &g, &c, now).is_empty(), "no slice row for the track");
+        let mut planned = commit("p2p2p2p2", "Plan G1: the greeting", now);
+        planned.trailers = vec![("Caster-Plan".to_string(), "G1-S1".to_string())];
+        let e = evidence(vec![planned], &[]);
+        let known: Vec<String> = known_ids(&e, &g, &c).iter().map(|i| i.raw.clone()).collect();
+        assert_eq!(known, ["G1-S1"]);
+        assert_eq!(get(&derive_all(&e, &g, &c, now), "G1-S1").row.stage, Stage::Planned);
     }
 
     #[test]

@@ -828,6 +828,14 @@ pub(crate) fn run(ctx: &Ctx, input: InitInput) -> Result<InitOutput, CasterError
         WriteMode::Merge,
         false,
     );
+    // The agents' worktree dir is ignored from inside `.claude/`, which the executors' sparse tree hides: the
+    // root `.gitignore` is visible to them and must not name the primary (architecture §12.4).
+    plan.file(
+        root.join(".claude").join(".gitignore"),
+        fragment_block("gitignore", "claude.gitignore.fragment", &t)?.into_bytes(),
+        WriteMode::Merge,
+        false,
+    );
     plan.file(
         root.join(".gitattributes"),
         fragment_block("gitattributes", "gitattributes.fragment", &t)?.into_bytes(),

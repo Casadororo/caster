@@ -1,3 +1,2 @@
-# caster: lane scratch and the worktrees of agent lanes.
+# caster: lane scratch.
 build/
-.claude/worktrees/

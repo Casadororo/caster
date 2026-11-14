@@ -410,9 +410,9 @@ impl Txn {
         write_manifest(&dir, &manifest)?;
         let mut result = TxnResult::default();
         result.id = self.id.clone();
-        result.applied = manifest.steps.iter().map(|s| s.path.clone()).collect();
+        result.applied = manifest.steps.iter().map(|s| slashed(Path::new(&s.path))).collect();
         result.json_edits = manifest.steps.iter().flat_map(|s| s.json_edits.clone()).collect();
-        result.journal = dir.to_string_lossy().into_owned();
+        result.journal = slashed(&dir);
         Ok(result)
     }
 
@@ -524,10 +524,15 @@ impl Txn {
         write_manifest(&dir, &manifest)?;
         let mut result = TxnResult::default();
         result.id = manifest.id.clone();
-        result.applied = manifest.steps.iter().rev().map(|s| s.path.clone()).collect();
+        result.applied = manifest
+            .steps
+            .iter()
+            .rev()
+            .map(|s| slashed(Path::new(&s.path)))
+            .collect();
         result.rolled_back = true;
         result.json_edits = manifest.steps.iter().flat_map(|s| s.json_edits.clone()).collect();
-        result.journal = dir.to_string_lossy().into_owned();
+        result.journal = slashed(&dir);
         Ok(result)
     }
 
@@ -564,10 +569,15 @@ fn action_for(before: &Option<Vec<u8>>, existing: TxnAction) -> TxnAction {
     if before.is_some() { existing } else { TxnAction::Create }
 }
 
+/// A path as plans and results show it: with `/` on every OS (the journal's own manifest keeps native paths).
+fn slashed(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
 fn pending_target(p: &Pending) -> (String, TxnAction) {
     match p {
         Pending::Write { path, mode, .. } => (
-            path.to_string_lossy().into_owned(),
+            slashed(path),
             match mode {
                 WriteMode::Create => TxnAction::Create,
                 WriteMode::Replace => TxnAction::Replace,
@@ -575,8 +585,8 @@ fn pending_target(p: &Pending) -> (String, TxnAction) {
                 WriteMode::JsonMerge => TxnAction::JsonMerge,
             },
         ),
-        Pending::Delete { path } => (path.to_string_lossy().into_owned(), TxnAction::Delete),
-        Pending::GitConfig { file, .. } => (file.to_string_lossy().into_owned(), TxnAction::GitConfig),
+        Pending::Delete { path } => (slashed(path), TxnAction::Delete),
+        Pending::GitConfig { file, .. } => (slashed(file), TxnAction::GitConfig),
     }
 }
 
@@ -593,7 +603,7 @@ fn step_of(p: &Prepared) -> TxnStep {
             ..
         } => {
             let shown = path.to_string_lossy().replace('\\', "/");
-            s.path = path.to_string_lossy().into_owned();
+            s.path = shown.clone();
             s.action = *action;
             s.diff = if before == after && *exec {
                 format!("--- a/{shown}\n+++ b/{shown}\nold mode 100644\nnew mode 100755\n")
@@ -603,7 +613,7 @@ fn step_of(p: &Prepared) -> TxnStep {
         }
         Prepared::Git { file, key, old, new } => {
             let shown = file.to_string_lossy().replace('\\', "/");
-            s.path = file.to_string_lossy().into_owned();
+            s.path = shown.clone();
             s.action = TxnAction::GitConfig;
             let mut d = format!("--- a/{shown}\n+++ b/{shown}\n@@ {key} @@\n");
             if let Some(o) = old {

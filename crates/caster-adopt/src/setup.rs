@@ -160,9 +160,9 @@ pub(crate) fn run(ctx: &Ctx, input: SetupInput) -> Result<SetupOutput, CasterErr
     let p = ctx.project()?.clone();
     let mut out = SetupOutput::default();
     out.plugin_mode = mode_word(input.plugin).to_string();
-    out.ops_dir = p.ops_dir.to_string_lossy().into_owned();
+    out.ops_dir = fwd(&p.ops_dir);
     let user_file = user_config_file(ctx)?;
-    out.user_config = user_file.to_string_lossy().into_owned();
+    out.user_config = fwd(&user_file);
 
     let journal = machine_journal(&ctx.user);
     let records = record::dir_of(&journal);

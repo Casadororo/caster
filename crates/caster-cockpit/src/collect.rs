@@ -24,9 +24,10 @@ use caster_contracts::state::{Flag, SliceRow, StatusSnapshot};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::conventions::{CommitKind, Conventions};
 use caster_core::ids::{IdGrammar, Ids};
-use caster_io::gitx::{CommitInfo, Git, GitEnv, RefInfo, Stamp};
+use caster_io::gitx::{CommitInfo, Git, RefInfo, Stamp};
 use caster_io::text::one_line;
-use caster_op::{Ctx, EnvFacts, ProjectHandle};
+use caster_op::{Ctx, ProjectHandle};
+use caster_state::paths::{git_env, integration_dir, project_path, quota_dir};
 use caster_state::studies::StudyReader;
 use caster_state::{CtxFactory, Detail};
 use chrono::{DateTime, Duration, Utc};
@@ -544,85 +545,6 @@ fn questions(p: &ProjectHandle, cfg: &Config) -> Vec<Question> {
     qs
 }
 
-// CR: caster-state::paths::git_env — the git environment of a context (architecture §17), private to caster-state;
-// this copy follows the same rule, so the cockpit's git calls are hermetic wherever caster-state's are.
-/// The variables a git child gets from the captured environment: every `GIT_*` variable and the ones git reads its
-/// user-level files and locale from; the redirecting variables the captured environment lacks are removed.
-fn git_env(env: &EnvFacts) -> GitEnv {
-    const PASS: &[&str] = &["HOME", "XDG_CONFIG_HOME", "LC_ALL"];
-    const REDIRECTS: &[&str] = &[
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-        "GIT_PREFIX",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-        "GIT_CONFIG_NOSYSTEM",
-        "GIT_QUARANTINE_PATH",
-    ];
-    let set: Vec<(String, String)> = env
-        .vars
-        .iter()
-        .filter(|(k, _)| k.starts_with("GIT_") || PASS.iter().any(|p| p.eq_ignore_ascii_case(k)))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    let remove: Vec<&str> = REDIRECTS.iter().copied().filter(|k| env.get(k).is_none()).collect();
-    GitEnv::new(set, remove)
-}
-
-// CR: caster-state::paths::integration_dir — the integration worktree's directory (architecture §4.1), private to
-// caster-state; this copy follows the same rule.
-/// `git.integration_worktree` when set (relative to the main root), else the main checkout.
-fn integration_dir(p: &ProjectHandle) -> PathBuf {
-    let w = p.config.git.integration_worktree.trim();
-    if w.is_empty() {
-        return p.main_root.clone();
-    }
-    let path = PathBuf::from(w);
-    if path.is_absolute() {
-        path
-    } else {
-        p.main_root.join(path)
-    }
-}
-
-// CR: caster-state::paths::project_path — a configured project path (`@ops/<rest>` in the ops dir), private to
-// caster-state; this copy follows the same rule.
-/// A configured project path: `@ops/<rest>` lives in the ops dir, anything else in the integration worktree.
-fn project_path(p: &ProjectHandle, rel: &str) -> PathBuf {
-    let rel = rel.trim();
-    let (base, rest) = match rel.strip_prefix("@ops/") {
-        Some(rest) => (p.ops_dir.clone(), rest),
-        None => (integration_dir(p), rel),
-    };
-    rest.split(['/', '\\'])
-        .filter(|s| !s.is_empty() && *s != ".")
-        .fold(base, |acc, s| acc.join(s))
-}
-
-// CR: caster-state::paths::quota_dir — the quota cache and history directory (architecture §5), private to
-// caster-state; this copy follows the same rule.
-/// `<data_local_dir>/caster/quota`, or `<ops.root>/.quota` with a configured `ops.root`.
-fn quota_dir(user: &UserConfig) -> PathBuf {
-    let root = caster_core::config::ops_root(user);
-    if user.ops.root.trim().is_empty() {
-        match root.parent() {
-            Some(parent) => parent.join("quota"),
-            None => root.join(".quota"),
-        }
-    } else {
-        root.join(".quota")
-    }
-}
-
 /// `caster.status/1` now, as `caster status --full --json` gives it in its envelope's `data` (`--json`).
 pub fn status_json(ctx: &Ctx) -> Result<String, CasterError> {
     let s = caster_state::snapshot(ctx, Detail::Full)?;
@@ -698,7 +620,7 @@ mod tests {
     use caster_contracts::state::ExecutorSummary;
     use caster_core::config::Project;
     use caster_op::fakes::FakeQuota;
-    use caster_op::{Capabilities, ConfigSource, fakes};
+    use caster_op::{Capabilities, ConfigSource, EnvFacts, fakes};
     use caster_testkit::FixtureRepo;
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -1014,7 +936,7 @@ mod tests {
         assert_eq!(quota_dir(&user), Path::new("/data/ops").join(".quota"));
     }
 
-    /// Guards the CR copy of `quota_dir`: the history the cockpit reads is the one caster-state's quota read wrote.
+    /// The history the cockpit reads is the one caster-state's quota read wrote.
     #[test]
     fn cockpit_quota_history_reads_where_state_writes() {
         let repo = work();

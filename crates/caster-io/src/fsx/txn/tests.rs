@@ -89,11 +89,20 @@ fn io_txn_round_trip_apply_and_rollback() {
     );
     assert!(plan.steps[4].diff.contains("+++ /dev/null"), "{}", plan.steps[4].diff);
     assert!(!fx.journal.exists(), "planning writes nothing");
+    // Plans and results show paths with `/` on every OS.
+    assert!(plan.steps.iter().all(|s| !s.path.contains('\\')), "{:?}", plan.steps);
+    assert!(
+        plan.steps[1].path.ends_with("/deep/dir/b.txt"),
+        "{}",
+        plan.steps[1].path
+    );
 
     let id = txn.id().to_string();
     let result = txn.apply().unwrap();
     assert_eq!(result.id, id);
     assert_eq!(result.applied.len(), 5);
+    assert!(result.applied.iter().all(|p| !p.contains('\\')), "{:?}", result.applied);
+    assert!(!result.journal.contains('\\'), "{}", result.journal);
     assert_eq!(result.json_edits.len(), 2);
     assert!(result.json_edits.iter().all(|e| e.file.ends_with("settings.json")));
     assert_eq!(read(&fx.p("a.txt")), "new\n");

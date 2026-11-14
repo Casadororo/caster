@@ -48,12 +48,12 @@ Each doctor finding names its fix. Commit the adoption the way the project commi
 ## 4. Plan a first slice
 
 ```sh
-caster slice new T1 --title "Parse the config file"
+caster slice new T1 --title "Parse the config file" --commit
 caster brief new T1 --mode full
 caster status --card
 caster next
 ```
 
-`slice new` adds the slice to `docs/process/plan.toml`; `brief new` writes the skeleton of `docs/process/briefs/T1.md`. A brief is 400 words of prose or fewer, with an executable acceptance block; `caster brief lint T1` says what is missing. The orchestrator normally has `caster:brief-writer` write it.
+`slice new` adds the slice to `docs/process/plan.toml` and, with `--commit`, commits it; `brief new` writes the skeleton of `docs/process/briefs/T1.md`. A brief is 400 words of prose or fewer, with an executable acceptance block; `caster brief lint T1` says what is missing. The orchestrator normally has `caster:brief-writer` write it.
 
 From here, [your first slice](../guides/first-slice.md) takes T1 through a lane, a review, a merge and a push, and [the orchestrator as a background job](../guides/orchestrator-as-background-job.md) hands the loop to Claude Code.

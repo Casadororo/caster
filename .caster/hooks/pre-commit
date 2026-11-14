@@ -1,120 +1,123 @@
 #!/bin/sh
-# caster bootstrap pre-commit hook (build plan 1.8).
+# caster pre-commit hook: the project gate (architecture §8.3). Written by caster 0.1.0; after
+# changing [gate] in caster.toml, re-run `caster gate install` instead of editing this file.
 #
-# It checks the staged content only, because the shared working tree holds other builders' unfinished files:
-#   1. no secret pattern on an added line of the staged diff (the pattern class is named, never the value);
-#   2. LF line endings in staged *.sh files and hook files;
-#   3. no staged file over 1 MiB;
-#   4. `xtask genericity --staged`.
-# Full builds are the wave exit check's job. Slice I2b replaces this hook with the one `caster gate install`
-# generates.
-#
-# CASTER_XTASK may name a built xtask binary to run instead of `cargo run -q -p xtask --locked`.
+# 1. If gate.log already has a pass for the staged tree and this verify command, the commit goes ahead.
+# 2. Otherwise the fast gate runs when every staged path matches gate.fast_paths, else the full gate.
+# 3. The result is appended to <git common dir>/caster/gate.log, only when the worktree matches the index.
+# 4. The chained hooks run last.
+# The hook never calls caster, so commits by people and by executors are verified the same way.
 
-set -u
-LC_ALL=C
-export LC_ALL
+caster_verify_sha8='5b127fc7'
+caster_top=$(git rev-parse --show-toplevel) || exit 1
+caster_common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || exit 1
+caster_hooks=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 
-top=$(git rev-parse --show-toplevel) || exit 1
-cd "$top" || exit 1
-
-fail=0
-tab=$(printf '\t')
-max_bytes=1048576
-
-say() {
-    printf 'pre-commit: %s\n' "$1" >&2
+# A hooks_chain entry as a directory: absolute as is, `.git/...` under the git common dir (so it also works
+# from a linked worktree), anything else under the top of the worktree.
+caster_dir_of() {
+  case $1 in
+    /* | [A-Za-z]:[\\/]*) printf '%s\n' "$1" ;;
+    .git) printf '%s\n' "$caster_common" ;;
+    .git/*) printf '%s/%s\n' "$caster_common" "${1#.git/}" ;;
+    *) printf '%s/%s\n' "$caster_top" "$1" ;;
+  esac
 }
 
-# Staged entries: "<blob id> <path>" for every added, copied, modified or type-changed path (no submodules).
-raw=$(git -c core.quotePath=false diff --cached --raw --no-renames --no-abbrev --diff-filter=ACMT) || {
-    say "cannot list the staged changes"
-    exit 1
+# Runs one chained hook if it exists and is executable, with the hook's arguments and, for a hook that reads
+# stdin, the same input. A file that is this hook itself is skipped, so a chain cannot loop.
+caster_run_chained() {
+  caster_f=$1
+  shift
+  [ -f "$caster_f" ] && [ -x "$caster_f" ] || return 0
+  caster_real="$(cd "$(dirname "$caster_f")" && pwd -P)/$(basename "$caster_f")"
+  [ "$caster_real" = "$caster_hooks/$caster_hook" ] && return 0
+  if [ -n "${caster_stdin+set}" ]; then
+    printf '%s' "$caster_stdin" | "$caster_f" "$@"
+  else
+    "$caster_f" "$@"
+  fi
 }
-list=$(printf '%s\n' "$raw" | while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    meta=${line%%"$tab"*}
-    path=${line#*"$tab"}
-    # meta is ":<old mode> <new mode> <old id> <new id> <status>"
-    # shellcheck disable=SC2086
-    set -- $meta
-    [ "$2" = 160000 ] && continue
-    printf '%s %s\n' "$4" "$path"
-done)
 
-if [ -n "$list" ]; then
-    # 3. Size.
-    big=$(printf '%s\n' "$list" | git cat-file --batch-check='%(objectsize) %(rest)' |
-        awk -v max="$max_bytes" '$1 > max { sub(/^[0-9]+ /, ""); print }')
-    if [ -n "$big" ]; then
-        printf '%s\n' "$big" | while IFS= read -r p; do say "staged file over 1 MiB: $p"; done
-        fail=1
+# The same-named hook of every chained directory, then every executable in <hooks dir>/<hook>.d/. The first
+# failure stops the chain and fails the hook. A file in <hook>.d/ that is not executable is skipped with a
+# warning, so a lost file mode cannot turn a check off silently.
+caster_chain() {
+  caster_hook=$1
+  shift
+  for caster_h in "$caster_hooks/$caster_hook.d"/*; do
+    if [ -f "$caster_h" ] && [ ! -x "$caster_h" ]; then
+      echo "caster: skipped $caster_hook.d/${caster_h##*/}, which is not executable" >&2
     fi
+    caster_run_chained "$caster_h" "$@" || return $?
+  done
+  return 0
+}
+caster_log_dir="$caster_common/caster"
+caster_log="$caster_log_dir/gate.log"
 
-    # 2. Line endings of shell scripts and hooks.
-    crlf=$(printf '%s\n' "$list" | while IFS= read -r item; do
-        id=${item%% *}
-        path=${item#* }
-        case "$path" in
-            *.sh | *.sh.j2 | .caster/hooks/*) ;;
-            *) continue ;;
-        esac
-        n=$(git cat-file blob "$id" | tr -dc '\r' | wc -c)
-        [ $((n)) -gt 0 ] && printf '%s\n' "$path"
-    done)
-    if [ -n "$crlf" ]; then
-        printf '%s\n' "$crlf" | while IFS= read -r p; do say "CRLF line endings in $p (shell scripts and hooks need LF)"; done
-        fail=1
-    fi
+caster_full() {
+  sh -c 'cargo fmt --all -- --check' || return $?
+  sh -c 'cargo clippy --workspace --all-targets --locked -- -D warnings' || return $?
+  sh -c 'cargo test --workspace --locked --features caster-claude/canary-endpoint,caster-exec/canary-endpoint' || return $?
+  sh -c 'cargo run -q -p xtask --locked -- check' || return $?
+  return 0
+}
 
-    # 1. Secret patterns on added lines, as "<file><TAB><line>". File headers are tracked so that an added
-    # line that happens to start with "++ " is not taken for one.
-    added=$(git -c core.quotePath=false diff --cached --no-color --no-ext-diff --no-textconv -U0 --no-renames \
-        --diff-filter=ACMT --src-prefix=a/ --dst-prefix=b/ |
-        awk '/^diff --git / { header = 1; next }
-             header && /^\+\+\+ / { file = substr($0, 7); header = 0; next }
-             /^@@/ { header = 0; next }
-             !header && /^\+/ { print file "\t" substr($0, 2) }')
-    if [ -n "$added" ]; then
-        check() { # <class> <extended regex>
-            files=$(printf '%s\n' "$added" | grep -E -e "$2" | cut -f1 | sort -u)
-            if [ -n "$files" ]; then
-                printf '%s\n' "$files" | while IFS= read -r f; do say "secret pattern ($1) in $f"; done
-                fail=1
-            fi
-        }
-        check "private key" '-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY( BLOCK)?-----'
-        check "AWS access key" '(AKIA|ASIA)[0-9A-Z]{16}'
-        check "GitHub token" '(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{30,}'
-        check "Anthropic key" 'sk-ant-[A-Za-z0-9_-]{20,}'
-        check "OpenAI key" 'sk-(proj-)?[A-Za-z0-9_-]{32,}'
-        check "Slack token" 'xox[abposr]-[A-Za-z0-9-]{10,}'
-        check "Google API key" 'AIza[0-9A-Za-z_-]{35}'
-        check "Stripe key" '(sk|rk)_live_[0-9A-Za-z]{20,}'
-        check "npm token" 'npm_[A-Za-z0-9]{36}'
-        check "bearer token" '[Bb]earer [A-Za-z0-9._~+/-]{30,}'
-        check "basic auth header" '[Aa]uthorization: *[Bb]asic [A-Za-z0-9+/]{20,}'
-    fi
+caster_fast() {
+  sh -c 'cargo run -q -p xtask --locked -- genericity --staged'
+}
+
+caster_tree=$(git write-tree) || exit 1
+caster_short=$(printf '%s' "$caster_tree" | cut -c1-7)
+
+if [ -f "$caster_log" ] && grep -q "^pass $caster_tree [a-z]* [0-9]* [^ ]* $caster_verify_sha8\$" "$caster_log"; then
+  echo "caster: the gate already passed for tree $caster_short" >&2
+  caster_chain pre-commit "$@"
+  exit $?
 fi
 
-# 4. Genericity of the staged blobs.
-if [ -n "${CASTER_XTASK:-}" ]; then
-    "$CASTER_XTASK" genericity --staged || fail=1
+caster_mode=full
+if git -c core.quotePath=false diff --cached --name-only --no-renames | {
+  caster_n=0
+  while IFS= read -r caster_p; do
+    caster_n=$((caster_n + 1))
+    case $caster_p in
+      *.md|*/*.md|docs/*|methodology/*) ;;
+      *) exit 1 ;;
+    esac
+  done
+  [ "$caster_n" -gt 0 ]
+}; then
+  caster_mode=fast
+fi
+
+mkdir -p "$caster_log_dir" || exit 1
+echo "caster: running the $caster_mode gate for tree $caster_short" >&2
+caster_start=$(date +%s)
+if [ "$caster_mode" = fast ]; then
+  caster_fast
 else
-    command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
-    if [ ! -f "$top/xtask/Cargo.toml" ]; then
-        say "no xtask in this repository; set CASTER_XTASK to a built xtask binary"
-        fail=1
-    elif ! command -v cargo >/dev/null 2>&1; then
-        say "cargo not found; set CASTER_XTASK to a built xtask binary"
-        fail=1
-    else
-        cargo run -q -p xtask --locked -- genericity --staged || fail=1
-    fi
+  caster_full
+fi
+caster_status=$?
+caster_end=$(date +%s)
+if [ "$caster_status" -eq 0 ]; then
+  caster_result=pass
+else
+  caster_result=fail
 fi
 
-if [ "$fail" -ne 0 ]; then
-    say "commit refused by the bootstrap hook; fix the staged content and commit again"
-    exit 1
+if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+  printf '%s %s %s %s %s %s\n' "$caster_result" "$caster_tree" "$caster_mode" "$((caster_end - caster_start))" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$caster_verify_sha8" >>"$caster_log"
+else
+  echo "caster: the worktree differs from the index, so this result is not recorded" >&2
 fi
-exit 0
+
+if [ "$caster_status" -ne 0 ]; then
+  echo "caster: the $caster_mode gate failed (exit $caster_status); the commit is refused" >&2
+  exit 1
+fi
+caster_chain pre-commit "$@"
+exit $?

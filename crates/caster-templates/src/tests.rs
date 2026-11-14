@@ -203,7 +203,7 @@ fn templates_sh_hooks_have_lf_and_a_shebang() {
 #[test]
 fn templates_executor_files_contain_no_leak_term() {
     // Everything an executor can see: its brief, its vendor blocks and launchers, and the files of the clone's
-    // sparse tree that caster writes (AGENTS.md, the hooks, .gitattributes).
+    // sparse tree that caster writes (AGENTS.md, the hooks, .gitattributes, .gitignore).
     let mut seen = Vec::new();
     for name in list("executors/") {
         seen.push((name.to_string(), source(name).unwrap().to_string()));
@@ -211,7 +211,7 @@ fn templates_executor_files_contain_no_leak_term() {
             seen.push((format!("{name} ({preset})"), render_for(name, preset)));
         }
     }
-    for name in ["AGENTS.md.j2", "gitattributes.fragment"]
+    for name in ["AGENTS.md.j2", "gitattributes.fragment", "gitignore.fragment"]
         .into_iter()
         .chain(list("hooks/"))
     {
@@ -663,6 +663,7 @@ fn templates_list_source_and_output_names() {
         "CLAUDE.md.j2",
         "gitattributes.fragment",
         "gitignore.fragment",
+        "claude.gitignore.fragment",
         "settings.fragment.json",
         "lane/contract.md.j2",
         "process/methodology.md.j2",

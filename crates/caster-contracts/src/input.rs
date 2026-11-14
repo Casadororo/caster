@@ -351,6 +351,9 @@ pub struct SliceNewInput {
     /// The owner gate that covers it.
     #[arg(long, value_name = "G")]
     pub gate: Option<String>,
+    /// Also commit the plan file, alone, with the plan subject and a `Caster-Plan` trailer (through the gate hook).
+    #[arg(long)]
+    pub commit: bool,
 }
 
 /// `session list`.

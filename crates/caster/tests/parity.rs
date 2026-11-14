@@ -187,7 +187,11 @@ fn parity_world() -> World {
 type Outcome = Result<String, String>;
 
 fn normalise(w: &World, v: &Value) -> String {
-    redact_volatile(&w.redact_paths(&v.to_string()))
+    // A queue note's line starts with its wall-clock minute, which the two worlds may straddle.
+    static MINUTE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let minute = MINUTE.get_or_init(|| regex::Regex::new(r#""line":"- \d{2}:\d{2} "#).expect("a valid regex"));
+    let text = redact_volatile(&w.redact_paths(&v.to_string()));
+    minute.replace_all(&text, r#""line":"- [hh:mm] "#).into_owned()
 }
 
 /// The CLI outcome of each call, in world `w`.
