@@ -1,0 +1,10 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/user-prompt.interactive.hold.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "UserPromptSubmit",
+    "additionalContext": "Owner act recorded: hold (waiting for CI).\nWork on hold since 14:02 UTC (waiting for CI)."
+  }
+}

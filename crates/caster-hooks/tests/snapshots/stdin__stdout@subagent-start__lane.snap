@@ -1,0 +1,10 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/subagent-start.lane.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "SubagentStart",
+    "additionalContext": "Lane G1-S1: its setup command is `caster lane setup --id G1-S1`; its scratch dir is build/G1-S1 in its worktree."
+  }
+}

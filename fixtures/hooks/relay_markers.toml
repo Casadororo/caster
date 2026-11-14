@@ -1,0 +1,29 @@
+# Relay markers (architecture §10.4, fact V6): text that wraps a message relayed into a session's prompt from
+# another agent, session or channel. A UserPromptSubmit prompt that contains one of these (ignoring ASCII case)
+# is never an owner act. The wrapper text of relayed messages is unverified (V6), so this is the conservative
+# default list: tag openers and phrases a relay is known or likely to use. Owner acts also require the exact
+# short forms (a go word alone, `signoff <gate>`, `Q<n>: <text>` ...), so a relayed sentence rarely matches.
+#
+# Extend the list when V6 is checked live; never shorten it without that evidence.
+
+markers = [
+  "<teammate-message",
+  "<teammate_message",
+  "<cross-session-message",
+  "<cross_session_message",
+  "<agent-message",
+  "<agent_message",
+  "<subagent-message",
+  "<task-notification",
+  "<task_notification",
+  "<channel-message",
+  "<channel_message",
+  "<system-reminder",
+  "<background-task",
+  "<remote-message",
+  "[message from",
+  "message from session",
+  "message from agent",
+  "relayed message",
+  "forwarded message",
+]

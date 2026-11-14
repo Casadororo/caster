@@ -1,0 +1,12 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "SendMessage",
+  "tool_input": {
+    "to": "wf7c1d2e3f4a5b6c7",
+    "message": "Resume G1-S2"
+  },
+  "tool_use_id": "toolu_05"
+}

@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.orchestrator.diff.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "R-CTX-01: `git diff` prints whole patches into the orchestrator's context. Use: git diff --stat, or ask caster:digest for the detail"
+  }
+}

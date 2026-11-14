@@ -1,0 +1,10 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/subagent-start.merger.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "SubagentStart",
+    "additionalContext": "Merger: the integration worktree is [scratch]/work on main; its scratch dir is build/merge."
+  }
+}

@@ -1,0 +1,146 @@
+//! Role resolution (architecture §10.5), first match wins:
+//!
+//! 1. `CASTER_SANDBOX` or an executor marker → `executor` (guard-only; a Claude hook should not see it);
+//! 2. `agent_type` = `caster:<name>` → that role;
+//! 3. any other `agent_type` or `agent_id` → `subagent` (the lane restrictions except worktree confinement);
+//! 4. `session_id` registered in `<ops>/sessions.json` as orchestrator → `orchestrator`;
+//! 5. otherwise → `interactive`.
+//!
+//! The orchestrator registration (step 4) happens only through the up token or an owner-typed
+//! `/caster:orchestrate` (§10.4); a prompt that merely starts with that text in a nested or relayed session
+//! registers nothing.
+
+use crate::files;
+use crate::util;
+use caster_contracts::hook::HookInput;
+use caster_contracts::ledger::Role;
+use caster_op::Ctx;
+use caster_policy::Actor;
+use std::path::{Path, PathBuf};
+
+/// The plugin prefix of caster's agent types (`caster:lane`).
+pub(crate) const AGENT_PREFIX: &str = "caster:";
+
+/// The role of a caster agent type (`caster:lane` → lane); `None` for anything else.
+pub(crate) fn caster_agent(agent_type: &str) -> Option<Role> {
+    let name = agent_type.trim().strip_prefix(AGENT_PREFIX)?;
+    Role::ALL.iter().copied().find(|r| r.agent_name() == Some(name))
+}
+
+/// The role of a hook input (§10.5).
+pub fn resolve_role(ctx: &Ctx, input: &HookInput) -> Role {
+    if ctx.env.sandbox {
+        return Role::Executor;
+    }
+    let from_input = role_from_input(input);
+    if from_input != Role::Interactive {
+        return from_input;
+    }
+    let session = input.session_id.trim();
+    if !session.is_empty()
+        && let Some(ops) = ctx.project.as_ref().and_then(util::ops_dir)
+        && files::is_orchestrator(ops, session)
+    {
+        return Role::Orchestrator;
+    }
+    Role::Interactive
+}
+
+/// Steps 2 and 3 of the resolution, from the input alone: the role an `agent_type` names, `subagent` for any
+/// other agent, else `interactive`. The failure policy uses it when no context could be built.
+pub(crate) fn role_from_input(input: &HookInput) -> Role {
+    let agent_type = input.agent_type.as_deref().map(str::trim).unwrap_or("");
+    if let Some(r) = caster_agent(agent_type) {
+        return r;
+    }
+    let agent_id = input.agent_id.as_deref().map(str::trim).unwrap_or("");
+    if !agent_type.is_empty() || !agent_id.is_empty() {
+        return Role::Subagent;
+    }
+    Role::Interactive
+}
+
+/// Whether a role is a subagent role (the failure policy denies for these).
+pub(crate) fn is_subagent(role: Role) -> bool {
+    !matches!(role, Role::Orchestrator | Role::Interactive | Role::Owner)
+}
+
+/// The policy actor of a role. The owner acts through the interactive session.
+pub fn actor_of(role: Role) -> Actor {
+    match role {
+        Role::Orchestrator => Actor::Orchestrator,
+        Role::Lane => Actor::Lane,
+        Role::Reviewer => Actor::Reviewer,
+        Role::Fixer => Actor::Fixer,
+        Role::BriefWriter => Actor::BriefWriter,
+        Role::Merger => Actor::Merger,
+        Role::Scribe => Actor::Scribe,
+        Role::Digest => Actor::Digest,
+        Role::Executor => Actor::Executor,
+        Role::Subagent => Actor::Subagent,
+        _ => Actor::Interactive,
+    }
+}
+
+/// The worktree a role works in: the worktree holding `cwd` for the roles that work in a lane's or a reviewed
+/// lane's worktree. The merger's root is the integration worktree, which the spec sets from the config; the
+/// orchestrator and interactive sessions have none.
+pub(crate) fn worktree_of(role: Role, cwd: &Path) -> Option<PathBuf> {
+    match role {
+        Role::Lane
+        | Role::Fixer
+        | Role::Subagent
+        | Role::Reviewer
+        | Role::Digest
+        | Role::Scribe
+        | Role::BriefWriter
+        | Role::Executor => caster_io::fsx::worktree_root(cwd),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(agent_type: Option<&str>, agent_id: Option<&str>) -> HookInput {
+        let mut i = HookInput::default();
+        i.agent_type = agent_type.map(str::to_string);
+        i.agent_id = agent_id.map(str::to_string);
+        i
+    }
+
+    #[test]
+    fn caster_agent_types_name_their_role() {
+        assert_eq!(caster_agent("caster:lane"), Some(Role::Lane));
+        assert_eq!(caster_agent("caster:brief-writer"), Some(Role::BriefWriter));
+        assert_eq!(caster_agent("caster:digest"), Some(Role::Digest));
+        assert_eq!(caster_agent("lane"), None, "a bare name may be anybody's agent");
+        assert_eq!(caster_agent("caster:orchestrator"), None);
+        assert_eq!(caster_agent("other:lane"), None);
+    }
+
+    #[test]
+    fn roles_from_input_follow_the_resolution_order() {
+        assert_eq!(
+            role_from_input(&input(Some("caster:reviewer"), Some("a1"))),
+            Role::Reviewer
+        );
+        assert_eq!(role_from_input(&input(Some("general-purpose"), None)), Role::Subagent);
+        assert_eq!(role_from_input(&input(None, Some("a1"))), Role::Subagent);
+        assert_eq!(
+            role_from_input(&input(Some("caster:unknown"), Some("a1"))),
+            Role::Subagent
+        );
+        assert_eq!(role_from_input(&input(None, None)), Role::Interactive);
+    }
+
+    #[test]
+    fn actors_follow_roles() {
+        assert_eq!(actor_of(Role::Owner), Actor::Interactive);
+        assert_eq!(actor_of(Role::BriefWriter), Actor::BriefWriter);
+        assert_eq!(actor_of(Role::Subagent), Actor::Subagent);
+        assert!(is_subagent(Role::Lane) && is_subagent(Role::Subagent) && is_subagent(Role::Executor));
+        assert!(!is_subagent(Role::Orchestrator) && !is_subagent(Role::Interactive));
+    }
+}

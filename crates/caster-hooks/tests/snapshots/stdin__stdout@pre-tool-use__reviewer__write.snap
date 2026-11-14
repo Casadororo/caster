@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.reviewer.write.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "R-REV-01: `rm` is not on the reviewer's read-only allowlist. Use: use read-only commands and the configured test commands"
+  }
+}

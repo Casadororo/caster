@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.lane.mcp-next.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "MCP: the caster tool `next` is not available to caster:lane (MCP role gating)."
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "subagent_type": "caster:lane",
+    "description": "Lane G1-S1",
+    "prompt": "Slice G1-S1. Brief docs/process/briefs/G1-S1.md (sha 3f2a91c0). Base 4be1c07. Picks: none."
+  },
+  "tool_use_id": "toolu_03"
+}

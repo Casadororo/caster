@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.orchestrator.sendmessage-workflow.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "R-WF-01: `wf7c1d2e3f4a5b6c7` is a workflow agent of G1-S2: a message forks a second live copy that writes the same worktree. Use: the Workflow tool with resumeFromRunId"
+  }
+}

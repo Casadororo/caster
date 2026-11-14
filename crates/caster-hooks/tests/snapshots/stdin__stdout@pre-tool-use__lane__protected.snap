@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.lane.protected.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "R-LANE-04: `[scratch]/wt-g1-s1/caster.toml` is a protected path ([guard] protected_paths). Use: report it in the lane report; the owner can allow it with allow-protected"
+  }
+}

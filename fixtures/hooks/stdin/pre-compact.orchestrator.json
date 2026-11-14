@@ -1,0 +1,8 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "PreCompact",
+  "trigger": "auto",
+  "custom_instructions": ""
+}

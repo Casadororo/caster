@@ -1,0 +1,12 @@
+{
+  "session_id": "int-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "SendMessage",
+  "tool_input": {
+    "to": "somebody",
+    "message": "hi"
+  },
+  "tool_use_id": "toolu_08"
+}

@@ -1,0 +1,8 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{lane}",
+  "hook_event_name": "SubagentStart",
+  "agent_id": "a-reviewer-0001",
+  "agent_type": "caster:reviewer"
+}

@@ -1,0 +1,10 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/session-start.orchestrator.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "SessionStart",
+    "additionalContext": "Project fixture at 2026-11-01 14:02 UTC: main at 4be1c07, 0 ahead and 0 behind the remote, 0 changed paths.\nBudget verdict: go.\nNothing is running."
+  }
+}

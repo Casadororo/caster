@@ -1,0 +1,10 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/user-prompt.orchestrator.answer.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "UserPromptSubmit",
+    "additionalContext": "Owner act recorded: answer to Q1."
+  }
+}

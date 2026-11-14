@@ -1,0 +1,10 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/user-prompt.interactive.relayed.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "UserPromptSubmit",
+    "additionalContext": "Not recorded as an owner act: the prompt carries a relayed message."
+  }
+}

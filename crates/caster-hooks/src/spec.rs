@@ -1,0 +1,382 @@
+//! The Claude-side policy specs (architecture §4.3, §11): [`build`] fills a `PolicySpec` from the trusted config
+//! for a project with a valid one, and [`universal`] fills the degraded-mode spec of a known project whose config
+//! is missing or invalid.
+//!
+//! The policy crate names no tool: every deny list comes from here. This is the one place outside caster-claude
+//! that names Claude Code paths and commands, and only to deny them (architecture §2): the session commands of
+//! R-CLAUDE-01 ([`SESSION_FLAGS`]), the owner commands of R-OWN-01 ([`OWNER_COMMANDS`]) and the credential paths of
+//! R-PATH-01 ([`builtin_secret_paths`]).
+
+use crate::util::{self, canon_or, join_rel};
+use caster_contracts::config::{ContextGuard, ProjectConfig};
+use caster_contracts::{CasterError, ErrorCode};
+use caster_core::config::{Project, Trusted};
+use caster_op::{ConfigSource, Ctx, Effect, ProjectHandle, Registry, expand_home};
+use caster_policy::{Actor, BashRule, CommandMatch, FailMode, GuardMode, PolicySpec, Roots};
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+
+/// The `claude` arguments that start, attach to or resume a session (R-CLAUDE-01): print, background, attach,
+/// respawn, resume, continue, and the job commands `rm` and `stop`.
+pub const SESSION_FLAGS: &[&str] = &[
+    "-p",
+    "--print",
+    "--bg",
+    "attach",
+    "respawn",
+    "resume",
+    "--resume",
+    "-r",
+    "--continue",
+    "-c",
+    "rm",
+    "stop",
+];
+
+/// The owner commands as argv prefixes (R-OWN-01). `decision add --from-question N` is the policy engine's one
+/// exception: it records an answer the owner already gave.
+pub const OWNER_COMMANDS: &[&[&str]] = &[
+    &["caster", "hold"],
+    &["caster", "go"],
+    &["caster", "signoff"],
+    &["caster", "up"],
+    &["caster", "ask", "answer"],
+    &["caster", "allow-protected"],
+    &["caster", "attest-private"],
+    &["caster", "decision", "add"],
+    &["caster", "cockpit"],
+    &["caster-cockpit"],
+];
+
+/// The Claude Code home's directory name under a user home, named only for the deny list.
+const CLAUDE_DIR: &str = ".claude";
+
+/// The built-in credential paths (R-PATH-01): the Claude Code credential file (under `claude_home`, or the
+/// default home dir when it is not known), SSH and cloud keys, the git, forge and registry credential stores, and
+/// `.env` files anywhere. `[policy] secret_paths` adds to them.
+pub fn builtin_secret_paths(claude_home: Option<&Path>) -> Vec<String> {
+    let claude_credentials = match claude_home {
+        Some(h) => util::display(&h.join(".credentials.json")),
+        None => format!("~/{CLAUDE_DIR}/.credentials.json"),
+    };
+    let mut out = vec![claude_credentials];
+    out.extend(
+        [
+            "~/.ssh/**",
+            "~/.aws/**",
+            "~/.azure/**",
+            "~/.config/gcloud/**",
+            "~/.gnupg/**",
+            "~/.config/gh/**",
+            "~/AppData/Roaming/GitHub CLI/**",
+            "~/.docker/config.json",
+            "~/.kube/config",
+            "~/.netrc",
+            "~/_netrc",
+            "~/.git-credentials",
+            "~/.npmrc",
+            "~/.pypirc",
+            "~/.cargo/credentials",
+            "~/.cargo/credentials.toml",
+            "**/.env",
+        ]
+        .iter()
+        .map(|s| (*s).to_string()),
+    );
+    out
+}
+
+/// What a spec needs besides the config: the user's home, the Claude Code home, the executor homes and the ops
+/// dir.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Facts {
+    pub home: Option<PathBuf>,
+    pub claude_home: Option<PathBuf>,
+    pub executor_homes: Vec<PathBuf>,
+    pub ops: Option<PathBuf>,
+}
+
+impl Facts {
+    pub fn of(ctx: &Ctx, project: Option<&ProjectHandle>) -> Self {
+        let home = ctx.env.home();
+        let executor_homes = ctx
+            .user
+            .executors
+            .iter()
+            .filter_map(|e| expand_home(e.home.trim(), home.as_deref()))
+            .map(|h| canon_or(&h))
+            .collect();
+        Self {
+            claude_home: ctx.claude_home.clone(),
+            executor_homes,
+            ops: project.and_then(util::ops_dir).map(canon_or),
+            home: home.map(|h| canon_or(&h)),
+        }
+    }
+}
+
+/// The spec of `actor` for `project` (the trusted one of the call): [`full`] from its config, or [`universal`] when
+/// there is no project or its config did not load (`degraded`). `registry` puts its Read ops on the reviewer
+/// allowlist.
+pub(crate) fn build(
+    ctx: &Ctx,
+    project: Option<&ProjectHandle>,
+    registry: Option<&Registry>,
+    actor: Actor,
+    worktree: Option<&Path>,
+    degraded: bool,
+) -> PolicySpec {
+    let facts = Facts::of(ctx, project);
+    let mut spec = match project {
+        Some(p) if !degraded => full(p, actor, worktree, &facts),
+        Some(p) => universal(&p.main_root, actor, worktree, &facts),
+        None => {
+            let root = caster_io::fsx::worktree_root(&ctx.cwd).unwrap_or_else(|| ctx.cwd.clone());
+            universal(&main_root_of(&root), actor, worktree, &facts)
+        }
+    };
+    if let Some(r) = registry {
+        spec.read_commands = read_commands(r);
+    }
+    spec
+}
+
+/// The trusted project for a handle whose config is a worktree's own copy (§4.3): the main root's config, read
+/// without spawning git, with its ops dir; or built-in defaults and the load error when the main root's config is
+/// missing or invalid. The defaults keep the project ID only when the user config lists the main root under that
+/// ID, so a copy edited in a lane cannot point the records at another project's ops dir.
+pub(crate) fn retrust<'a>(ctx: &Ctx, p: &ProjectHandle) -> (Cow<'a, ProjectHandle>, Option<CasterError>) {
+    let ops_root = p.ops_dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    let defaults = |main_root: PathBuf| -> ProjectHandle {
+        let mut cfg = ProjectConfig::default();
+        if let Some((id, _)) = ctx
+            .user
+            .projects
+            .iter()
+            .find(|(_, e)| !e.repo.trim().is_empty() && caster_op::same_path(Path::new(e.repo.trim()), &main_root))
+        {
+            cfg.project.id = id.clone();
+        }
+        let ops = if cfg.project.id.is_empty() {
+            PathBuf::new()
+        } else {
+            ops_root.join(&cfg.project.id)
+        };
+        ProjectHandle::new(cfg, ConfigSource::Defaults, main_root.clone(), main_root, ops)
+    };
+    match Project::discover_trusted(&p.root) {
+        Ok(Trusted::Project(t)) => {
+            let ops = ops_root.join(&t.cfg.project.id);
+            let handle = ProjectHandle::new(t.cfg, ConfigSource::MainRoot, t.root, t.main_root, ops);
+            (Cow::Owned(handle), None)
+        }
+        Ok(Trusted::KnownInvalid { main_root, error }) => (Cow::Owned(defaults(main_root)), Some(error)),
+        _ => (
+            Cow::Owned(defaults(p.main_root.clone())),
+            Some(CasterError::new(
+                ErrorCode::ConfigMissing,
+                "the main checkout has no trusted caster.toml",
+            )),
+        ),
+    }
+}
+
+/// The main checkout of the repository whose worktree is rooted at `root`: the parent of its `.git` common dir.
+fn main_root_of(root: &Path) -> PathBuf {
+    util::git_dir(root)
+        .map(|g| util::common_dir(&g))
+        .and_then(|c| {
+            (c.file_name().and_then(|n| n.to_str()) == Some(".git"))
+                .then(|| c.parent().map(Path::to_path_buf))
+                .flatten()
+        })
+        .unwrap_or_else(|| root.to_path_buf())
+}
+
+/// The full spec of a project with a valid trusted config.
+pub(crate) fn full(p: &ProjectHandle, actor: Actor, worktree: Option<&Path>, facts: &Facts) -> PolicySpec {
+    let cfg = &p.config;
+    let integ = util::integration_dir(p);
+    let mut s = common(cfg, actor, worktree, &p.main_root, &integ, facts);
+    s.secret_paths.extend(
+        cfg.policy
+            .secret_paths
+            .iter()
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty()),
+    );
+    let mut tests: Vec<String> = cfg.gate.verify.steps().iter().map(|x| (*x).to_string()).collect();
+    tests.push(cfg.gate.fast.clone());
+    tests.extend(cfg.review.test_commands.iter().cloned());
+    tests.retain(|t| !t.trim().is_empty());
+    tests.dedup();
+    s.test_commands = tests;
+    s.deny_bash = cfg
+        .policy
+        .deny_bash
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            BashRule::new(
+                format!("R-PROJ-{}", i + 1),
+                r.pattern.clone(),
+                r.unless.clone(),
+                r.reason.clone(),
+            )
+        })
+        .collect();
+    s.orchestrator_guard = match cfg.orchestrator.context_guard {
+        ContextGuard::Warn => GuardMode::Warn,
+        ContextGuard::Off => GuardMode::Off,
+        _ => GuardMode::Deny,
+    };
+    s.max_read_lines = cfg.orchestrator.max_read_lines;
+    s
+}
+
+/// The universal spec of a known project whose trusted config is missing or invalid (§4.3): R-GIT-01, R-GIT-02,
+/// R-PATH-01, R-OWN-01, R-CLAUDE-01 and R-LANE-04 with the default protected paths, with `remote = "origin"` and
+/// integration `main`. The actor's own built-in rules stay (they need no config); the context guard is off and
+/// no project rule or test command is known.
+pub(crate) fn universal(main_root: &Path, actor: Actor, worktree: Option<&Path>, facts: &Facts) -> PolicySpec {
+    let cfg = ProjectConfig::default();
+    let mut s = common(&cfg, actor, worktree, main_root, main_root, facts);
+    s.orchestrator_guard = GuardMode::Off;
+    s.max_read_lines = cfg.orchestrator.max_read_lines;
+    s
+}
+
+/// The parts every spec shares: git facts, protected paths, roots, credential paths and the denied commands.
+fn common(
+    cfg: &ProjectConfig,
+    actor: Actor,
+    worktree: Option<&Path>,
+    main_root: &Path,
+    integ: &Path,
+    facts: &Facts,
+) -> PolicySpec {
+    let mut s = PolicySpec::default();
+    s.actor = actor;
+    s.remote = non_empty(&cfg.git.remote, "origin");
+    s.integration = non_empty(&cfg.git.integration_branch, "main");
+    s.push_refs = cfg.git.push_refs.clone();
+    s.protected = cfg.git.protected.clone();
+    s.protected_paths = caster_core::config::protected_paths(cfg);
+    s.hooks_path = non_empty(&cfg.git.hooks_path, ".caster/hooks");
+    s.roots = roots(cfg, worktree, main_root, integ, facts);
+    s.secret_paths = builtin_secret_paths(facts.claude_home.as_deref());
+    s.denied_commands = session_commands(actor);
+    s.owner_commands = OWNER_COMMANDS
+        .iter()
+        .map(|c| c.iter().map(|w| (*w).to_string()).collect())
+        .collect();
+    // An interactive session is a person's: a command the lexer cannot read is theirs to run. Every agent fails
+    // closed.
+    s.fail = if actor == Actor::Interactive {
+        FailMode::Open
+    } else {
+        FailMode::Closed
+    };
+    s
+}
+
+fn non_empty(v: &str, default: &str) -> String {
+    let v = v.trim();
+    if v.is_empty() {
+        default.to_string()
+    } else {
+        v.to_string()
+    }
+}
+
+/// The roots of a spec, in canonical form so they compare with the canonicalised paths of the checks.
+fn roots(cfg: &ProjectConfig, worktree: Option<&Path>, main_root: &Path, integ: &Path, facts: &Facts) -> Roots {
+    let repo = canon_or(main_root);
+    let integ = canon_or(integ);
+    let under_integ = |rel: &str| -> Option<PathBuf> {
+        let rel = rel.trim();
+        (!rel.is_empty() && !rel.starts_with("@ops/")).then(|| canon_or(&join_rel(&integ, rel)))
+    };
+    let mut r = Roots::default();
+    r.worktree = worktree.map(canon_or);
+    r.integration = (!caster_op::same_path(&integ, &repo)).then(|| integ.clone());
+    r.briefs = under_integ(&cfg.paths.briefs);
+    r.reviews = under_integ(&cfg.paths.reviews);
+    r.decisions = under_integ(&cfg.paths.decisions);
+    r.status = under_integ(&cfg.paths.status);
+    r.git_common = Some(canon_or(
+        &util::git_dir(&repo)
+            .map(|g| util::common_dir(&g))
+            .unwrap_or_else(|| repo.join(".git")),
+    ));
+    r.repo = repo;
+    r.ops = facts.ops.clone();
+    r.executor_homes = facts.executor_homes.clone();
+    r.home = facts.home.clone();
+    r
+}
+
+/// The session commands denied to an actor (R-CLAUDE-01): every agent; an interactive session is a person's.
+fn session_commands(actor: Actor) -> Vec<CommandMatch> {
+    if actor == Actor::Interactive {
+        return Vec::new();
+    }
+    SESSION_FLAGS
+        .iter()
+        .map(|flag| CommandMatch::Name {
+            name: "claude".into(),
+            args: vec![(*flag).to_string()],
+        })
+        .collect()
+}
+
+/// The argv prefixes of the registry's Read ops (`caster status`, `caster slice show` ...), for the reviewer
+/// allowlist (R-REV-01).
+fn read_commands(r: &Registry) -> Vec<Vec<String>> {
+    r.iter()
+        .filter(|e| e.effect == Effect::Read)
+        .map(|e| {
+            let mut v = vec!["caster".to_string()];
+            v.extend(e.cli.iter().map(|w| (*w).to_string()));
+            v
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_commands_spare_the_interactive_session() {
+        assert!(session_commands(Actor::Interactive).is_empty());
+        let lane = session_commands(Actor::Lane);
+        assert_eq!(lane.len(), SESSION_FLAGS.len());
+        assert!(lane.contains(&CommandMatch::Name {
+            name: "claude".into(),
+            args: vec!["--bg".into()],
+        }));
+    }
+
+    #[test]
+    fn builtin_secrets_name_the_claude_credentials() {
+        let with_home = builtin_secret_paths(Some(Path::new("/h/cc")));
+        assert_eq!(with_home[0], "/h/cc/.credentials.json");
+        let without = builtin_secret_paths(None);
+        assert!(without[0].ends_with("/.credentials.json") && without[0].starts_with("~/"));
+        assert!(without.iter().any(|p| p == "**/.env"));
+    }
+
+    #[test]
+    fn universal_spec_uses_the_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = universal(tmp.path(), Actor::Lane, None, &Facts::default());
+        assert_eq!(s.remote, "origin");
+        assert_eq!(s.integration, "main");
+        assert!(s.protected_paths.iter().any(|p| p == "caster.toml"));
+        assert!(s.protected_paths.iter().any(|p| p == "docs/process/STATUS.md"));
+        assert_eq!(s.orchestrator_guard, GuardMode::Off);
+        assert!(s.test_commands.is_empty() && s.deny_bash.is_empty());
+        assert_eq!(s.fail, FailMode::Closed);
+    }
+}

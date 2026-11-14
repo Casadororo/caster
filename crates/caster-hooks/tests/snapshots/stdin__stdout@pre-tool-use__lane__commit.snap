@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.lane.commit.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "R-GIT-02: a lane commits through the project gate with the main checkout's hooks and the slice trailers; a plain `git commit` in a worktree can skip both. Use: caster lane commit G1-S1 -m \"<summary>\""
+  }
+}

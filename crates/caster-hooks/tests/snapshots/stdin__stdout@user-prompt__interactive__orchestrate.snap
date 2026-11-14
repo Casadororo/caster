@@ -1,0 +1,10 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/user-prompt.interactive.orchestrate.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "UserPromptSubmit",
+    "additionalContext": "This session is the orchestrator of fixture (owner prompt)."
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "SubagentStop",
+  "stop_hook_active": false,
+  "last_assistant_message": "build.log:12 - one warning",
+  "agent_id": "a-digest-0001",
+  "agent_type": "caster:digest"
+}

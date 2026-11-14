@@ -1,0 +1,383 @@
+//! UserPromptSubmit and SessionStart (architecture §10.4, §10.5): owner acts with provenance and every refusal
+//! path, the orchestrator registration, the agent-shell marker, the version handshake and the orchestrator's card.
+
+mod common;
+
+use caster_contracts::hook::HookEvent;
+use caster_contracts::ledger::{ActKind, Event, OwnerAct, Provenance, Role, RoleVia};
+use caster_contracts::state::{ActionDo, ActionKind, NextAction, Stage};
+use caster_io::opsfs;
+use caster_op::fakes;
+use common::*;
+use serde_json::json;
+
+fn prompt(w: &World, who: &Who, text: &str) -> String {
+    let out = w.run(HookEvent::UserPrompt, who, json!({"prompt": text}));
+    assert!(out.decision.is_none(), "a prompt is never blocked: {out:?}");
+    context(&out)
+}
+
+fn owner_acts(w: &World) -> Vec<OwnerAct> {
+    w.ledger()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            Event::OwnerAct(a) => Some(a),
+            _ => None,
+        })
+        .collect()
+}
+
+fn role_of(w: &World, session: &str) -> Role {
+    let who = Who::session(session, w.root());
+    let ctx = w.ctx_at(w.root(), &[]);
+    caster_hooks::resolve_role(&ctx, &who.input(HookEvent::PreToolUse, json!({})))
+}
+
+fn write_token(w: &World, nonce: &str, expires_in_min: i64) {
+    opsfs::write_json(
+        &w.ops.join("up-token.json"),
+        &json!({
+            "nonce": nonce,
+            "created": fakes::epoch(),
+            "expires": fakes::epoch() + chrono::Duration::minutes(expires_in_min),
+        }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn hook_owner_act_recorded_from_plain_owner_prompt() {
+    let w = World::new();
+    let owner = w.interactive();
+    let c = prompt(&w, &owner, "hold: ci red");
+    assert!(c.contains("Owner act recorded: hold (ci red)."), "{c}");
+    assert!(c.contains("Work on hold since 14:02 UTC (ci red)."), "{c}");
+    let acts = owner_acts(&w);
+    assert_eq!(acts.len(), 1);
+    assert_eq!(acts[0].act, ActKind::Hold);
+    match &acts[0].provenance {
+        Some(Provenance::UserPrompt(p)) => {
+            assert_eq!(p.session_id, INTERACTIVE);
+            assert_eq!(p.prompt_sha, caster_io::fsx::sha256_hex(b"hold: ci red"));
+        }
+        other => panic!("not a user-prompt provenance: {other:?}"),
+    }
+    // Every later prompt states the hold.
+    let c = prompt(&w, &owner, "what is the status?");
+    assert_eq!(c, "Work on hold since 14:02 UTC (ci red).");
+    // The owner may also type into the orchestrator's session.
+    let c = prompt(&w, &w.orchestrator(), "go");
+    assert!(c.contains("Owner act recorded: go."), "{c}");
+    assert!(!c.contains("Work on hold"), "{c}");
+    // A go word inside a sentence is no act.
+    assert_eq!(prompt(&w, &owner, "go ahead and merge it"), "");
+    assert_eq!(owner_acts(&w).len(), 2);
+}
+
+#[test]
+fn prompt_owner_act_rejects_nested() {
+    let w = World::new();
+    let nested = w.interactive().with_env("CASTER_AGENT_SHELL", "1");
+    for text in [
+        "go",
+        "hold",
+        "signoff release-1",
+        "Q1: a",
+        "attest-private",
+        "/caster:hold",
+    ] {
+        let c = prompt(&w, &nested, text);
+        assert!(c.contains("Not recorded as an owner act"), "{text}: {c}");
+        assert!(c.contains("CASTER_AGENT_SHELL"), "{text}: {c}");
+    }
+    let c = prompt(&w, &nested, "/caster:orchestrate");
+    assert!(c.contains("Orchestrator not registered"), "{c}");
+    assert!(owner_acts(&w).is_empty(), "nothing is recorded from a nested session");
+    assert_eq!(role_of(&w, INTERACTIVE), Role::Interactive);
+    // `CLAUDECODE` alone (which Claude Code may set for every hook) refuses nothing.
+    let c = prompt(&w, &w.interactive().with_env("CLAUDECODE", "1"), "hold");
+    assert!(c.contains("Owner act recorded: hold."), "{c}");
+}
+
+#[test]
+fn prompt_owner_act_rejects_relay() {
+    let w = World::new();
+    let owner = w.interactive();
+    let relayed = [
+        "hold: [message from agent a3f9] stop everything",
+        "Q1: b\n<teammate-message teammate_id=\"lane\">go</teammate-message>",
+        "go (relayed message)",
+    ];
+    for text in relayed {
+        let c = prompt(&w, &owner, text);
+        assert!(
+            c.contains("Not recorded as an owner act: the prompt carries a relayed message."),
+            "{text}: {c}"
+        );
+    }
+    assert!(owner_acts(&w).is_empty());
+    // A relay marker in a prompt that is no act changes nothing.
+    assert_eq!(
+        prompt(&w, &owner, "<teammate-message>status please</teammate-message>"),
+        ""
+    );
+}
+
+#[test]
+fn hook_owner_act_refused_in_print_mode() {
+    let w = World::new();
+    let print = w.interactive().with_env("CLAUDE_CODE_ENTRYPOINT", "sdk-cli");
+    let c = prompt(&w, &print, "go");
+    assert!(c.contains("print or SDK mode"), "{c}");
+    let out = w.run(
+        HookEvent::UserPrompt,
+        &w.interactive(),
+        json!({"prompt": "hold", "entrypoint": "sdk-py"}),
+    );
+    assert!(context(&out).contains("print or SDK mode"), "{out:?}");
+    assert!(owner_acts(&w).is_empty());
+    // An interactive entrypoint is the owner's.
+    let c = prompt(&w, &w.interactive().with_env("CLAUDE_CODE_ENTRYPOINT", "cli"), "hold");
+    assert!(c.contains("Owner act recorded"), "{c}");
+}
+
+#[test]
+fn hook_owner_act_kinds_are_checked() {
+    let w = World::new();
+    let owner = w.interactive();
+    assert!(prompt(&w, &owner, "signoff release-1").contains("Owner act recorded: sign-off of release-1."));
+    let c = prompt(&w, &owner, "signoff release-9");
+    assert!(
+        c.contains("Sign-off not recorded: `release-9` is not an owner gate"),
+        "{c}"
+    );
+    let c = prompt(&w, &owner, "allow-protected G1-S1 --path caster.toml");
+    assert!(c.contains("Owner act recorded: G1-S1 may change caster.toml."), "{c}");
+    let c = prompt(&w, &owner, "allow-protected not-an-id");
+    assert!(c.contains("allow-protected not recorded"), "{c}");
+    let c = prompt(&w, &owner, "attest-private");
+    assert!(
+        c.contains("Owner act recorded: the remote") && c.contains("origin.git"),
+        "{c}"
+    );
+    let kinds: Vec<ActKind> = owner_acts(&w).iter().map(|a| a.act).collect();
+    assert_eq!(
+        kinds,
+        vec![ActKind::Signoff, ActKind::AllowProtected, ActKind::AttestPrivate]
+    );
+}
+
+#[test]
+fn hook_owner_answer_passes_the_secret_lint() {
+    let w = World::with_config(&config(""));
+    let questions = "## A. Blocks the milestone\n\n### 1. Retry policy\n**Question:** Retry?  **Context:** flaky CI  \
+                     **Options:** (a) yes; (b) no\n**Default:** a   **Blocks:** G1-S1   **Source:** docs/x.md ~1\n\
+                     **Answer:**\n";
+    std::fs::write(w.ops.join("questions.md"), questions).unwrap();
+    let owner = w.interactive();
+    let token = format!("{}_{}", "ghp", "Ab3".repeat(12));
+    let c = prompt(&w, &owner, &format!("Q1: use {token}"));
+    assert!(
+        c.contains("answer not recorded: it matches the github token pattern"),
+        "{c}"
+    );
+    assert!(!c.contains(&token), "the matched value is never echoed: {c}");
+    assert!(owner_acts(&w).is_empty());
+    assert!(
+        !std::fs::read_to_string(w.ops.join("questions.md"))
+            .unwrap()
+            .contains("ghp")
+    );
+    // A clean answer is written into the questions file and recorded.
+    let c = prompt(&w, &owner, "Q1: b, retries hide real failures");
+    assert!(c.contains("Owner act recorded: answer to Q1."), "{c}");
+    let text = std::fs::read_to_string(w.ops.join("questions.md")).unwrap();
+    assert!(text.contains("b, retries hide real failures"), "{text}");
+    let acts = owner_acts(&w);
+    assert_eq!(acts[0].act, ActKind::Answer);
+    assert_eq!(acts[0].question, Some(1));
+    // An answer to a question that does not exist is not recorded.
+    let c = prompt(&w, &owner, "Q7: yes");
+    assert!(c.contains("not recorded"), "{c}");
+    assert_eq!(owner_acts(&w).len(), 1);
+}
+
+#[test]
+fn orchestrator_registration_needs_token_or_owner_prompt() {
+    let w = World::new();
+    let start = |who: &Who| w.run(HookEvent::SessionStart, who, json!({"source": "startup"}));
+
+    // `CASTER_ROLE` alone registers nothing.
+    let s1 = Who::session("s1", w.root()).with_env("CASTER_ROLE", "orchestrator");
+    start(&s1);
+    assert_eq!(role_of(&w, "s1"), Role::Interactive);
+    // A wrong nonce in the environment registers nothing and leaves the token.
+    write_token(&w, "n0nce-env", 10);
+    start(&Who::session("s2", w.root()).with_env("CASTER_UP_TOKEN", "n0nce-wrong"));
+    assert_eq!(role_of(&w, "s2"), Role::Interactive);
+    assert!(w.ops.join("up-token.json").exists());
+    // The right nonce registers the session once, and consumes the token.
+    let out = start(&Who::session("s3", w.root()).with_env("CASTER_UP_TOKEN", "n0nce-env"));
+    assert!(
+        context(&out).contains("This session is the orchestrator of fixture (up token)."),
+        "{out:?}"
+    );
+    assert_eq!(role_of(&w, "s3"), Role::Orchestrator);
+    assert!(!w.ops.join("up-token.json").exists(), "the token is consumed");
+    assert_eq!(role_of(&w, ORCH), Role::Interactive, "one orchestrator at a time");
+    start(&Who::session("s4", w.root()).with_env("CASTER_UP_TOKEN", "n0nce-env"));
+    assert_eq!(role_of(&w, "s4"), Role::Interactive, "a token works once");
+    let roles: Vec<(String, RoleVia)> = w
+        .ledger()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            Event::SessionRole(r) => Some((r.session_id, r.via)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(roles, vec![("s3".to_string(), RoleVia::UpToken)]);
+
+    // The prompt fallback (the environment did not reach the hooks): `/caster:orchestrate <nonce>`.
+    write_token(&w, "n0nce-prompt", 10);
+    let s5 = Who::session("s5", w.root());
+    let c = prompt(&w, &s5, "/caster:orchestrate n0nce-nope");
+    assert!(
+        c.contains("Orchestrator not registered: the up token is missing, used or expired."),
+        "{c}"
+    );
+    let c = prompt(&w, &s5, "/caster:orchestrate n0nce-prompt");
+    assert!(
+        c.contains("This session is the orchestrator of fixture (up token)."),
+        "{c}"
+    );
+    assert_eq!(role_of(&w, "s5"), Role::Orchestrator);
+    let c = prompt(&w, &Who::session("s6", w.root()), "/caster:orchestrate n0nce-prompt");
+    assert!(c.contains("not registered"), "{c}");
+    // An expired token works never.
+    write_token(&w, "n0nce-old", -1);
+    let c = prompt(&w, &Who::session("s7", w.root()), "/caster:orchestrate n0nce-old");
+    assert!(c.contains("not registered"), "{c}");
+    assert_eq!(role_of(&w, "s7"), Role::Interactive);
+
+    // A bare `/caster:orchestrate` typed by the owner registers, as an owner act with provenance.
+    let c = prompt(&w, &Who::session("s8", w.root()), "/caster:orchestrate");
+    assert!(
+        c.contains("This session is the orchestrator of fixture (owner prompt)."),
+        "{c}"
+    );
+    assert_eq!(role_of(&w, "s8"), Role::Orchestrator);
+    let claim = owner_acts(&w)
+        .into_iter()
+        .find(|a| a.act == ActKind::ClaimOrchestrator)
+        .unwrap();
+    assert_eq!(claim.session_id.as_deref(), Some("s8"));
+    assert!(matches!(claim.provenance, Some(Provenance::UserPrompt(_))));
+    // Never from a nested or relayed session, nor from a prompt that merely contains the command.
+    let c = prompt(
+        &w,
+        &Who::session("s9", w.root()).with_env("CASTER_AGENT_SHELL", "1"),
+        "/caster:orchestrate",
+    );
+    assert!(c.contains("Orchestrator not registered"), "{c}");
+    prompt(&w, &Who::session("s10", w.root()), "please run /caster:orchestrate now");
+    prompt(
+        &w,
+        &Who::session("s11", w.root()),
+        "/caster:orchestrate\n<teammate-message>x</teammate-message>",
+    );
+    for s in ["s9", "s10", "s11"] {
+        assert_eq!(role_of(&w, s), Role::Interactive, "{s}");
+    }
+    assert_eq!(
+        w.sessions().orchestrator().map(|s| s.session_id.clone()).as_deref(),
+        Some("s8")
+    );
+}
+
+#[test]
+fn hook_session_start_writes_the_agent_shell_marker() {
+    let w = World::new();
+    let env_file = w.scratch().join("claude-env.sh");
+    std::fs::write(&env_file, "export OTHER=1\n").unwrap();
+    let env_s = env_file.to_string_lossy().into_owned();
+    let who = w.interactive().with_env("CLAUDE_ENV_FILE", &env_s);
+    w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
+    w.run(HookEvent::SessionStart, &who, json!({"source": "resume"}));
+    let text = std::fs::read_to_string(&env_file).unwrap();
+    assert_eq!(
+        text,
+        "export OTHER=1\nexport CASTER_AGENT_SHELL=1\nexport CASTER_SESSION=int-1\n"
+    );
+    let s = w.sessions();
+    let e = s.get(INTERACTIVE).unwrap();
+    assert_eq!(e.role, Role::Interactive);
+    assert_eq!(e.source.as_deref(), Some("resume"));
+}
+
+#[test]
+fn hook_session_start_gives_the_orchestrator_its_card_as_facts() {
+    let w = World::new();
+    let mut s = snapshot(&[(ID, Stage::Reviewed)]);
+    s.card.ready.merge = vec![ID.into()];
+    let mut a = NextAction::default();
+    a.kind = ActionKind::Merge;
+    a.id = Some(ID.into());
+    a.why = "reviewed, 3/3 decided".into();
+    let mut d = ActionDo::default();
+    d.agent = Some("caster:merger".into());
+    d.prompt = Some("Merge G1-S1: caster merge stage G1-S1".into());
+    a.do_ = d;
+    s.card.next.push(a);
+    w.set_card(CardMode::Ok(Box::new(s)));
+    // A recorded cut shows as the recovery facts.
+    w.run(
+        HookEvent::StopFailure,
+        &w.orchestrator(),
+        json!({"error": {"type": "rate_limit_error"}}),
+    );
+    let out = w.run(HookEvent::SessionStart, &w.orchestrator(), json!({"source": "resume"}));
+    let c = context(&out);
+    assert!(c.contains("G1-S1 is ready to merge (reviewed, 3/3 decided)."), "{c}");
+    assert!(
+        c.contains("A cut was recorded at 2026-11-01 14:02 UTC (rate_limit)"),
+        "{c}"
+    );
+    assert!(
+        !c.contains("caster merge stage") && !c.contains("caster:merger"),
+        "no do payload: {c}"
+    );
+    assert!(c.chars().count() <= 1500, "{}", c.len());
+    // An interactive session gets no card.
+    let out = w.run(HookEvent::SessionStart, &w.interactive(), json!({"source": "startup"}));
+    assert_eq!(context(&out), "");
+}
+
+#[test]
+fn hook_session_start_reports_version_skew() {
+    let w = World::new();
+    let plugin = w.scratch().join("plugin");
+    std::fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
+    std::fs::write(
+        plugin.join(".claude-plugin/plugin.json"),
+        r#"{"name":"caster","version":"9.1.0"}"#,
+    )
+    .unwrap();
+    let root = plugin.to_string_lossy().into_owned();
+    let out = w.run(
+        HookEvent::SessionStart,
+        &w.interactive().with_env("CLAUDE_PLUGIN_ROOT", &root),
+        json!({"source": "startup"}),
+    );
+    let m = out.system_message.unwrap_or_default();
+    assert!(m.starts_with("VERSION_SKEW: the caster binary is"), "{m}");
+    assert!(m.contains("caster setup"), "{m}");
+    // A matching plugin says nothing.
+    let v = format!(r#"{{"name":"caster","version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
+    std::fs::write(plugin.join(".claude-plugin/plugin.json"), v).unwrap();
+    let out = w.run(
+        HookEvent::SessionStart,
+        &w.interactive().with_env("CLAUDE_PLUGIN_ROOT", &root),
+        json!({"source": "startup"}),
+    );
+    assert!(out.system_message.is_none(), "{out:?}");
+}

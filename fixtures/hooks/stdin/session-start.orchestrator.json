@@ -1,0 +1,7 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "SessionStart",
+  "source": "resume"
+}

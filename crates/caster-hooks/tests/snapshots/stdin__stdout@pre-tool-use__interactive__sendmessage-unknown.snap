@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.interactive.sendmessage-unknown.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "ask",
+    "permissionDecisionReason": "R-WF-01: `somebody` is not a recorded caster agent or session. Use: the relaunch action of `caster recover`"
+  }
+}

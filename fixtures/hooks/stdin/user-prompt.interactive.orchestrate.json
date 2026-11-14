@@ -1,0 +1,7 @@
+{
+  "session_id": "int-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "/caster:orchestrate"
+}

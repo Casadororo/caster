@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.orchestrator.reviewer-launch.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "R-REV-03: a reviewer is launched with the exact prompt `caster review packet G1-S1` recorded, and this prompt differs from it. Use: this prompt, unchanged:\nReview G1-S1 at 9c1e2d4.\nClaims:\n- run: git status --short\nReturn caster.review/1 JSON."
+  }
+}

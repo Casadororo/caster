@@ -1,0 +1,5 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/subagent-stop.digest.json
+---
+(no output)

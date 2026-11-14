@@ -1,0 +1,77 @@
+# Claude Code facts behind the hook handlers, recorded by slice A4 (architecture §20, build plan §1.7).
+# Integration (I2a) merges this file into fixtures/claude-code-facts.toml. Every fact here is `live`: it needs a
+# running session, which builders may not start. Each ships with its fallback active, doctor FCT001 reports it as
+# unverified, and `cargo xtask real` confirms it later with the owner's go. Recorded on 2026-11-14 against Claude
+# Code 2.1.325 (`claude --version`); no session was started.
+
+[V4]
+fact = "CLAUDE_ENV_FILE is available to plugin SessionStart hooks"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a plugin SessionStart hook in a running session, and a Bash command afterwards that shows the variables."
+fallback = "active: session-start writes `export CASTER_AGENT_SHELL=1` and `export CASTER_SESSION=<id>` to $CLAUDE_ENV_FILE when the variable is set (idempotent, best effort). Without it, R-OWN-01 and R-CLAUDE-01 deny agents the owner and session commands in PreToolUse, and the Effect::Owner capability check refuses under the CLAUDECODE marker, so owner acts still need a TTY or an owner-typed prompt."
+
+[V5]
+fact = "how print/SDK sessions are identified (CLAUDE_CODE_ENTRYPOINT or SessionStart fields)"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a `claude -p` session, which builders may not start, to read the variable and the hook input fields."
+fallback = "active: user-prompt treats a session as print/SDK when CLAUDE_CODE_ENTRYPOINT (from the hook's environment) or an `entrypoint` input field starts with `sdk`, or names print, headless, github-action or mcp; such a session records no owner act and no bare /caster:orchestrate claim. A session that is not the registered orchestrator gets the orchestrator role only through the up token or an owner-typed claim."
+
+[V6]
+fact = "the wrapper text of relayed cross-session messages in the UserPromptSubmit prompt"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a message relayed into a running session to see its wrapper."
+fallback = "active: fixtures/hooks/relay_markers.toml holds a conservative list of tag openers and phrases (<teammate-message, <cross-session-message, <task-notification, <system-reminder, [message from ...); a prompt containing one, ignoring ASCII case, is never an owner act. Owner acts also require the exact short forms of caster_core::owner::match_owner_act, so a relayed sentence rarely matches one."
+
+[V11]
+fact = "the agent_type string of plugin subagents (caster:lane?), and whether SubagentStart carries the prompt or description"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "F7 recorded from the hooks reference that agent_type carries the agent name and that plugin agents take plugin-scoped names (V10); whether the scope separator is `caster:` and whether SubagentStart carries the prompt needs a live launch."
+fallback = "active: roles resolve from agent_type `caster:<name>`; any other agent is a subagent with the lane restrictions. subagent-start matches the pending launch by the prompt's first line when the input carries `prompt`, `task_prompt` or `description`, else by the only pending launch of the same agent type in the session; a lane still unmatched is completed by its own first command, `caster lane setup --id <ID>`, which pre-tool-use records against the agent ID and lane setup records against the worktree."
+
+[V12]
+fact = "whether the environment of `claude --bg` reaches hook processes (CASTER_UP_TOKEN), and whether UserPromptSubmit fires for the initial --bg prompt and for slash skills"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs `caster up` to start a background session, which builders may not do."
+fallback = "active: both routes are wired. session-start consumes <ops>/up-token.json when CASTER_UP_TOKEN matches it; user-prompt consumes it when the prompt is exactly `/caster:orchestrate <nonce>`. The token is one-time (deleted under the ops lock) and expires after ten minutes; CASTER_ROLE alone registers nothing."
+
+[V13]
+fact = "whether hooks and agent_type fire for Workflow-internal agents, and whether PreToolUse can match the Workflow tool"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a Workflow run in a live session."
+fallback = "active: pre-tool-use applies the hold and budget checks of the Agent entry to every known slice a Workflow call names, and the `workflow render` preamble (caster owner state, caster brief lint) is the backstop when the event does not fire. SendMessage to an agent recorded with kind workflow is denied (R-WF-01)."
+
+[V15]
+fact = "whether StopFailure fires for subagent usage cuts"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a usage cut in a live session."
+fallback = "active: stop-failure records `cut` with a fixed error class (never the error text) and the lanes it marks cut in lanes.json: the subagent's own lane when the input carries an agent_id, else the running lanes of the session. When it does not fire for a subagent, `recover` treats a lane without a report whose transcript went idle after the last cut as cut."
+
+[V16]
+fact = "what Claude Code does when a hook command cannot be spawned, per onFailure value"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "F7 recorded the documented onFailure values (block, continue; V3). What happens when the command cannot be spawned at all needs a live session with a missing binary."
+fallback = "active: hooks.json gives every PreToolUse entry the blocking value; the handlers always exit 0 and express decisions in JSON; a panic or internal error denies for subagents and degrades with a systemMessage for the orchestrator and interactive sessions; doctor HK001 checks that the configured command resolves."

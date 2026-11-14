@@ -1,0 +1,8 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/subagent-stop.reviewer.invalid.json
+---
+{
+  "decision": "block",
+  "reason": "REVIEW_INVALID: the final message holds no valid caster.review/1 JSON (no JSON object in the final message). End with the review as one ```json block of caster.review/1: id, sha, reviewer, lenses, verdict, confirmed, findings."
+}

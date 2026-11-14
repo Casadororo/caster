@@ -1,0 +1,16 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "caster push"
+  },
+  "tool_response": {
+    "stdout": "pushed",
+    "stderr": "",
+    "interrupted": false
+  },
+  "tool_use_id": "toolu_23"
+}

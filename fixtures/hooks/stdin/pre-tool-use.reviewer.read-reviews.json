@@ -1,0 +1,13 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{lane}",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Read",
+  "tool_input": {
+    "file_path": "{root}/docs/process/reviews/g1-s0.md"
+  },
+  "tool_use_id": "toolu_14",
+  "agent_id": "a-reviewer-0001",
+  "agent_type": "caster:reviewer"
+}

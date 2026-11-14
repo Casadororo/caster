@@ -1,0 +1,5 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/user-prompt.interactive.plain.json
+---
+(no output)

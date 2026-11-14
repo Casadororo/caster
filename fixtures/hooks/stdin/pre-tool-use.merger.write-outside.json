@@ -1,0 +1,14 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "{lane}/src/x.rs",
+    "content": "x"
+  },
+  "tool_use_id": "toolu_16",
+  "agent_id": "a-merger-0001",
+  "agent_type": "caster:merger"
+}

@@ -1,0 +1,5 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/post-commit.orchestrator.push.json
+---
+(no output)

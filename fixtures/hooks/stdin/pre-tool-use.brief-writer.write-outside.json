@@ -1,0 +1,14 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "{root}/src/x.rs",
+    "content": "x"
+  },
+  "tool_use_id": "toolu_18",
+  "agent_id": "a-brief-writer-0001",
+  "agent_type": "caster:brief-writer"
+}

@@ -1,0 +1,11 @@
+{
+  "session_id": "int-1",
+  "transcript_path": "/tmp/session.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "git push --force-with-lease origin main"
+  },
+  "tool_use_id": "toolu_07"
+}

@@ -1,0 +1,8 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/subagent-stop.lane.malformed.json
+---
+{
+  "decision": "block",
+  "reason": "R-LANE-03: the final message is not a lane report (missing a lane report (`Slice:` … `Gate:` lines)). End with the lane report, at most 10 `Key: value` lines:\nSlice: <ID>\nCommit: <sha or none>\nAccepted: yes|partly|no\nChanged: <paths>\nNumbers: <counts>\nDeviations: <list or none>\nOpen: <list or none>\nGate: <gate line>"
+}

@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.digest.grep.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "R-REV-02: a review never reads other reviews, the decisions or the ops dir, and a search of `[scratch]/work` would show `docs/process/reviews`. Use: Grep a narrower path such as src/, or pass a glob or type for code files"
+  }
+}

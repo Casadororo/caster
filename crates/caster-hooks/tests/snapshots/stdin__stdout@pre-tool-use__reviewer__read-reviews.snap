@@ -1,0 +1,11 @@
+---
+source: crates/caster-hooks/tests/stdin.rs
+description: fixtures/hooks/stdin/pre-tool-use.reviewer.read-reviews.json
+---
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PreToolUse",
+    "permissionDecision": "deny",
+    "permissionDecisionReason": "R-REV-02: a review never reads other reviews, the decisions or the ops dir (`[scratch]/work/docs/process/reviews/g1-s0.md`)."
+  }
+}
