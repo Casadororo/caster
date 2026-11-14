@@ -1,9 +1,10 @@
-//! Plain-text rendering of a snapshot (`waggle --print`), and the wording helpers the UI shares (times, the
-//! orchestrator's status, how a quota window is going).
+//! Plain-text rendering of a snapshot (`caster cockpit --print`), and the wording helpers the UI shares (times, the
+//! orchestrator's status, how a quota window is going; the pace arithmetic is caster-core's).
 
-use crate::limits;
+use crate::config::Config;
 use crate::model::{Feed, FeedItem, Orchestrator, QuotaPoint, Snapshot, Usage, Window};
-use crate::sources::one_line;
+use caster_core::economy::pace as limits;
+use caster_io::text::one_line;
 use chrono::{DateTime, Duration, Local, Utc};
 use std::fmt::Write;
 
@@ -106,21 +107,23 @@ pub fn pace(source: &str, w: &Window, h: &[QuotaPoint], now: DateTime<Utc>) -> O
 }
 
 /// The weekly percentage the current 5 h window used, with a sentence for it ("this 5 h window used 3% of the
-/// week (budget 17%)"), when both windows and a reading near the window's start exist.
-pub fn window_budget(source: &str, u: &Usage, h: &[QuotaPoint], budget: f64) -> Option<(f64, String)> {
+/// week (budget 17%)"; the budget only once calibrated), when both windows and a reading near the window's start
+/// exist.
+pub fn window_budget(source: &str, u: &Usage, h: &[QuotaPoint], budget: Option<f64>) -> Option<(f64, String)> {
     let five = u.windows.iter().find(|w| w.label == "5h")?;
     let week = u.windows.iter().find(|w| w.label == "week")?;
     let (used, since) = limits::week_used_this_window(h, source, five, week)?;
     let since = since
         .map(|t| format!(" since {}", clock_short(Some(t))))
         .unwrap_or_default();
+    let budget = budget.map(|b| format!(" (budget {b:.0}%)")).unwrap_or_default();
     Some((
         used,
-        format!("this 5 h window used {used:.0}% of the week{since} (budget {budget:.0}%)"),
+        format!("this 5 h window used {used:.0}% of the week{since}{budget}"),
     ))
 }
 
-fn usage_lines(name: &str, u: &Option<Usage>, h: &[QuotaPoint], budget: f64, o: &mut String) {
+fn usage_lines(name: &str, u: &Option<Usage>, h: &[QuotaPoint], budget: Option<f64>, o: &mut String) {
     let Some(u) = u else {
         let _ = writeln!(o, "  {name}: no reading yet");
         return;
@@ -159,6 +162,7 @@ pub fn feed_tag(kind: Feed) -> &'static str {
         Feed::Notice => "  ◆ ",
         Feed::TurnEnd => "  ─ ",
         Feed::Error => "  ! ",
+        _ => "    ",
     }
 }
 
@@ -180,9 +184,10 @@ pub fn feed_line(f: &FeedItem, width: usize) -> String {
     )
 }
 
-pub fn render(s: &Snapshot, project: &str, budget: f64) -> String {
+pub fn render(s: &Snapshot, cfg: &Config) -> String {
+    let budget = cfg.window_budget;
     let mut o = String::new();
-    let _ = writeln!(o, "waggle · {project} · {}", clock(s.taken));
+    let _ = writeln!(o, "caster cockpit · {} · {}", cfg.project, clock(s.taken));
     match &s.orchestrator {
         Some(orc) => {
             let j = &orc.job;
@@ -222,12 +227,14 @@ pub fn render(s: &Snapshot, project: &str, budget: f64) -> String {
             }
         }
         None => {
-            let _ = writeln!(o, "\norchestrator: no background job found");
+            let _ = writeln!(o, "\norchestrator: no session found");
         }
     }
     let _ = writeln!(o, "\nlimits");
     usage_lines("claude", &s.claude, &s.history, budget, &mut o);
-    usage_lines("kimi", &s.kimi, &s.history, budget, &mut o);
+    if let Some(u) = &s.exec {
+        usage_lines(&u.provider, &s.exec, &s.history, budget, &mut o);
+    }
     if let Some(i) = &s.integration {
         let _ = writeln!(
             o,
@@ -241,7 +248,7 @@ pub fn render(s: &Snapshot, project: &str, budget: f64) -> String {
         );
     }
     // The asks as the cockpit ranks them: what each unblocks, and since when.
-    let cock = crate::derive::Cockpit::build(s, &[]);
+    let cock = crate::derive::Cockpit::build(s, cfg);
     let _ = writeln!(o, "\nneeds you: {}", cock.need_count());
     for a in &cock.asks {
         let since = if a.since.is_some() {
@@ -255,37 +262,64 @@ pub fn render(s: &Snapshot, project: &str, budget: f64) -> String {
         let _ = writeln!(o, "  the orchestrator waits: {}", orc.job.needs);
     }
     for q in s.questions.iter().filter(|q| q.open > 0) {
-        let _ = writeln!(o, "  Q{} {} ({} open)", q.number, one_line(&q.title, 80), q.open);
+        let _ = writeln!(
+            o,
+            "  Q{} {} ({} of {} open)",
+            q.number,
+            one_line(&q.title, 80),
+            q.open,
+            q.total
+        );
     }
     let _ = writeln!(o, "\npipeline ({} slices)", s.slices.len());
     for sl in &s.slices {
         let _ = writeln!(
             o,
-            "  {:<9} {:<8} {:<6} {:<7} {:>6}  {}",
+            "  {:<9} {:<8} {:<6} {:<7} {:>6}  {}{}",
             sl.id,
             sl.stage.label(),
             sl.who,
             sl.active.as_deref().unwrap_or(""),
             ago(sl.updated),
-            one_line(sl.subject(), 70)
+            one_line(sl.subject(), 70),
+            flags(&sl.flags)
         );
     }
-    let _ = writeln!(o, "\nkimi runs ({})", s.kimi_runs.len());
-    for k in &s.kimi_runs {
+    let _ = writeln!(o, "\nexecutor runs ({})", s.runs.len());
+    for k in &s.runs {
         let _ = writeln!(
             o,
-            "  {:<9} {} exit={:?} wall={} accepted={}",
+            "  {:<9} {:<8} {} exit={:?} wall={} accepted={}  {}",
             k.slice,
+            k.executor,
             if k.running { "RUNNING" } else { "done   " },
             k.exit_code,
             k.wall_s.map(|w| span(w as i64)).unwrap_or_else(|| "-".into()),
-            k.accepted.as_deref().unwrap_or("-")
+            k.accepted.as_deref().unwrap_or("-"),
+            one_line(&k.last, 60)
         );
     }
     for e in &s.errors {
         let _ = writeln!(o, "! {e}");
     }
     o
+}
+
+/// The flags of a slice as a suffix: " [stalled, stale_review]", or "".
+fn flags(f: &[caster_contracts::state::Flag]) -> String {
+    if f.is_empty() {
+        return String::new();
+    }
+    let words: Vec<String> = f
+        .iter()
+        .map(|x| {
+            serde_json::to_value(x)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default()
+        })
+        .collect();
+    format!("  [{}]", words.join(", "))
 }
 
 #[cfg(test)]

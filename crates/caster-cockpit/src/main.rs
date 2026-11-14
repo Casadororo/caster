@@ -1,79 +1,219 @@
-//! waggle: a terminal view of an agent-run project, centred on its orchestrator session (what it says, what it needs),
-//! with the slice pipeline, both vendors' limits and the owner's open questions; the orchestrator opens embedded.
-//! Read-only toward every source.
+//! caster-cockpit: the owner's terminal view of a caster project, centred on its orchestrator session (what it
+//! says, what it needs), with the slice pipeline, the quota windows and the owner's open questions; the
+//! orchestrator opens embedded. Launched as `caster cockpit [args]`. Read-only toward every source: the project
+//! state comes from caster-state, the sessions from caster-claude, the configuration from caster's own files. The
+//! only things it writes are the owner's own: a hold from the `H` key (provenance `cockpit_key`), and the user
+//! config when `--migrate-config` converts the old cockpit config.
 
 mod collect;
 mod config;
 mod derive;
-mod limits;
+mod legacy;
 mod model;
+mod owner;
 mod report;
-mod sources;
 mod ui;
 
-use config::Config;
+use config::{Config, Target};
+use std::path::PathBuf;
 
-const HELP: &str = "waggle - see the hive
+const HELP: &str = "caster-cockpit - the owner's view of a caster project
 
 usage:
-  waggle                 open the dashboard
-  waggle --print         print one snapshot as text and exit (quotas fetched once)
-  waggle --json          print one snapshot as JSON and exit (no tokens in it, only what the views show)
-  waggle --frame [W H]   draw the main states once at W x H (default 160 x 45) as plain text
-  waggle --init-config   write the config template to %APPDATA%\\waggle\\config.toml
-  waggle --help";
+  caster cockpit [options]            open the cockpit
+  caster cockpit --print              print one snapshot as text and exit (quotas read when their cache is old)
+  caster cockpit --json               print one caster.status/1 snapshot as JSON and exit
+  caster cockpit --frame [W H]        draw the main states once at W x H (default 160 x 45) as plain text
+  caster cockpit --config             print where the settings come from, and the keys the cockpit reads
+  caster cockpit --migrate-config [FILE] [--dry-run]
+                                      convert the old cockpit config (default <config_dir>/cockpit/config.toml):
+                                      its machine facts go to the user config, and the project keys to add to
+                                      caster.toml are printed; --dry-run writes nothing
+  caster cockpit --help
+
+options:
+  -C <dir>                            run as if started in <dir>
+  --project <id>                      the project the user config lists under [projects.<id>]
+  --user-config <file>                the user config file (else CASTER_CONFIG, else the default location)
+
+Outside a project, the cockpit opens the one project the user config lists. While no user config exists, the old
+cockpit config is read as a fallback.";
+
+/// What to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mode {
+    Run,
+    Help,
+    Print,
+    Json,
+    Config,
+    Frame(u16, u16),
+    Migrate(legacy::MigrateOpts),
+}
+
+/// Reads the arguments: the mode and the project target.
+fn parse(args: &[String]) -> anyhow::Result<(Mode, Target)> {
+    let mut mode = Mode::Run;
+    let mut target = Target::default();
+    let mut dry_run = false;
+    let mut it = args.iter().peekable();
+    let set = |mode: &mut Mode, m: Mode| -> anyhow::Result<()> {
+        if *mode != Mode::Run {
+            anyhow::bail!("one mode at a time\n\n{HELP}");
+        }
+        *mode = m;
+        Ok(())
+    };
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--help" | "-h" => set(&mut mode, Mode::Help)?,
+            "--print" => set(&mut mode, Mode::Print)?,
+            "--json" => set(&mut mode, Mode::Json)?,
+            "--config" => set(&mut mode, Mode::Config)?,
+            "--frame" => {
+                let mut size = |default: u16| match it.peek().and_then(|s| s.parse::<u16>().ok()) {
+                    Some(n) => {
+                        it.next();
+                        n
+                    }
+                    None => default,
+                };
+                let w = size(160);
+                let h = size(45);
+                set(&mut mode, Mode::Frame(w, h))?;
+            }
+            "--migrate-config" => {
+                let mut o = legacy::MigrateOpts::default();
+                if let Some(f) = it.next_if(|f| !f.starts_with('-')) {
+                    o.file = Some(PathBuf::from(f));
+                }
+                set(&mut mode, Mode::Migrate(o))?;
+            }
+            "--dry-run" => dry_run = true,
+            "-C" | "--project-dir" => {
+                let dir = it.next().ok_or_else(|| anyhow::anyhow!("{a} needs a directory"))?;
+                target.dir = Some(PathBuf::from(dir));
+            }
+            "--project" => {
+                let id = it
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--project needs a project ID"))?;
+                target.project = Some(id.clone());
+            }
+            "--user-config" => {
+                let f = it.next().ok_or_else(|| anyhow::anyhow!("--user-config needs a file"))?;
+                target.user_config = Some(PathBuf::from(f));
+            }
+            other => anyhow::bail!("unknown argument {other}\n\n{HELP}"),
+        }
+    }
+    match &mut mode {
+        Mode::Migrate(o) => {
+            o.dry_run = dry_run;
+            o.project = target.project.clone();
+        }
+        _ if dry_run => anyhow::bail!("--dry-run goes with --migrate-config\n\n{HELP}"),
+        _ => {}
+    }
+    Ok((mode, target))
+}
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("--help" | "-h") => {
+    let (mode, target) = parse(&args)?;
+    match &mode {
+        Mode::Help => {
             println!("{HELP}");
+            return Ok(());
+        }
+        Mode::Migrate(o) => {
+            // A migration needs no project: it may run before the repository has a caster.toml.
+            let mut opts = caster_op::GlobalOpts::default();
+            opts.project = target.dir.clone();
+            opts.config = target.user_config.clone();
+            let ctx = caster::context(&opts).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            print!("{}", legacy::migrate(&ctx, o)?);
+            return Ok(());
+        }
+        _ => {}
+    }
+    let ctx = config::context(&target)?;
+    let mut cfg = Config::from_ctx(&ctx);
+    cfg.notice = config::legacy_notice(&ctx);
+    match mode {
+        Mode::Config => {
+            print!("{}", config::describe(&ctx));
             Ok(())
         }
-        Some("--init-config") => {
-            let p = Config::path().ok_or_else(|| anyhow::anyhow!("no config dir"))?;
-            if p.exists() {
-                anyhow::bail!("{} exists; edit it instead", p.display());
+        Mode::Print => {
+            let snap = collect::snapshot_once(&ctx, &cfg);
+            if let Some(n) = &cfg.notice {
+                println!("{n}");
             }
-            std::fs::create_dir_all(p.parent().unwrap())?;
-            std::fs::write(&p, config::TEMPLATE)?;
-            println!("wrote {}", p.display());
+            print!("{}", report::render(&snap, &cfg));
             Ok(())
         }
-        Some("--print") => {
-            let cfg = Config::load()?;
-            print!(
-                "{}",
-                report::render(&snapshot_once(&cfg), &cfg.project, cfg.window_budget)
-            );
-            Ok(())
-        }
-        Some("--json") => {
-            let cfg = Config::load()?;
-            println!("{}", serde_json::to_string_pretty(&snapshot_once(&cfg))?);
-            Ok(())
-        }
-        Some("--frame") => {
-            let cfg = Config::load()?;
-            let w = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(160);
-            let h = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(45);
-            let snap = snapshot_once(&cfg);
+        Mode::Json => match collect::status_json(&ctx) {
+            Ok(text) => {
+                println!("{text}");
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("caster cockpit: {:?}: {}", e.code, e.message);
+                std::process::exit(i32::from(e.code.exit_code()));
+            }
+        },
+        Mode::Frame(w, h) => {
+            let snap = collect::snapshot_once(&ctx, &cfg);
             print!("{}", ui::frames(cfg, snap, w, h)?);
             Ok(())
         }
-        Some(other) => anyhow::bail!("unknown argument {other}\n\n{HELP}"),
-        None => ui::run(Config::load()?),
+        Mode::Run | Mode::Help | Mode::Migrate(_) => ui::run(config::factory(target, ctx), cfg),
     }
 }
 
-/// One snapshot with fresh quotas (blocking), for the non-interactive modes.
-fn snapshot_once(cfg: &Config) -> model::Snapshot {
-    let quotas = std::sync::Mutex::new(collect::Quotas::default());
-    collect::Collector::fetch_quotas(cfg, &quotas);
-    let mut snap = collect::Collector::new(cfg.clone()).snapshot();
-    if let Ok(q) = quotas.lock() {
-        snap.claude = q.claude.clone();
-        snap.kimi = q.kimi.clone();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(s: &[&str]) -> Vec<String> {
+        s.iter().map(|a| (*a).to_string()).collect()
     }
-    snap
+
+    #[test]
+    fn cockpit_arguments_parse() {
+        assert_eq!(parse(&args(&[])).unwrap().0, Mode::Run);
+        assert_eq!(parse(&args(&["--frame"])).unwrap().0, Mode::Frame(160, 45));
+        assert_eq!(parse(&args(&["--frame", "120", "36"])).unwrap().0, Mode::Frame(120, 36));
+        let (m, t) = parse(&args(&["--print", "-C", "repo", "--project", "acme"])).unwrap();
+        assert_eq!(m, Mode::Print);
+        assert_eq!(t.dir, Some(PathBuf::from("repo")));
+        assert_eq!(t.project.as_deref(), Some("acme"));
+        assert!(parse(&args(&["--print", "--json"])).is_err(), "one mode at a time");
+        assert!(parse(&args(&["--nope"])).is_err());
+        assert!(parse(&args(&["-C"])).is_err());
+        let (m, _) = parse(&args(&[
+            "--migrate-config",
+            "old.toml",
+            "--dry-run",
+            "--project",
+            "acme",
+        ]))
+        .unwrap();
+        let o = legacy::MigrateOpts {
+            file: Some(PathBuf::from("old.toml")),
+            dry_run: true,
+            project: Some("acme".into()),
+        };
+        assert_eq!(m, Mode::Migrate(o));
+        let (m, _) = parse(&args(&["--migrate-config", "--dry-run"])).unwrap();
+        assert!(
+            matches!(&m, Mode::Migrate(o) if o.file.is_none() && o.dry_run),
+            "the default old file: {m:?}"
+        );
+        assert!(
+            parse(&args(&["--dry-run"])).is_err(),
+            "--dry-run only with --migrate-config"
+        );
+    }
 }

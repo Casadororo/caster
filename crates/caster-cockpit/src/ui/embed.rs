@@ -325,18 +325,18 @@ mod tests {
         let mut e = Embed::spawn(
             "t".into(),
             "cmd",
-            &["/c", "echo", "waggle-pty-ok"],
+            &["/c", "echo", "cockpit-pty-ok"],
             &std::env::temp_dir(),
             10,
             60,
         )
         .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !e.screen_text().contains("waggle-pty-ok") && std::time::Instant::now() < deadline {
+        while !e.screen_text().contains("cockpit-pty-ok") && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(
-            e.screen_text().contains("waggle-pty-ok"),
+            e.screen_text().contains("cockpit-pty-ok"),
             "screen: {:?}",
             e.screen_text()
         );

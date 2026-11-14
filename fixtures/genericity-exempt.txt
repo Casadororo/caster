@@ -1,5 +1,3 @@
 # Paths the full-tree genericity scan skips (xtask genericity; never applied with --staged).
-# Temporary: the cockpit still carries origin-project values until slices I1a and I1b scrub them.
-# The pre-commit hook's --staged scan ignores this list, so a commit that stages a cockpit file needs that file
-# scrubbed first. Slice I1b empties this file.
-crates/caster-cockpit/**
+# One glob per line. Slice I1b scrubbed the cockpit, so the list is empty: every tracked file is scanned.
+# Add a path here only as a temporary measure, with the slice that will scrub it named in a comment.

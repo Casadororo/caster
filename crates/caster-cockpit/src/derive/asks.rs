@@ -1,11 +1,12 @@
-//! What the orchestrator asks of the owner, read from its job and its words:
+//! What the orchestrator asks of the owner, read from its job and its words (feature `legacy-prose`; the default
+//! build reads typed state instead):
 //! - the job's `needs` split into parts ("reply go to resume; answer questions 21, 22, 23; provide W2 palette and
 //!   durable folder"): go, questions, and sign-offs;
 //! - the "on go" list: the newest message that says what happens "when you say go", and its numbered items;
 //! - for each open question: when the conversation first named it, its newest "- 22: ..." line, the "until you answer
 //!   question 21" sentence, and from those a one-line "unblocks" phrase.
 
-use super::Said;
+use super::{Queue, Said};
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use std::collections::HashMap;
@@ -18,7 +19,7 @@ pub enum Need {
     Go,
     /// "answer questions 21, 22, 23".
     Questions(Vec<u32>),
-    /// "push the foundation".
+    /// "push the integration branch".
     Push,
     /// Something to provide or sign off ("W2 palette", "durable folder").
     SignOff(String),
@@ -71,16 +72,6 @@ fn expand_numbers(s: &str) -> Vec<u32> {
         }
     }
     out
-}
-
-/// The "on go" list.
-#[derive(Debug, Clone, Default)]
-pub struct Queue {
-    pub items: Vec<(u32, String)>,
-    /// The file it is kept in ("queue_10-28.md"), if the message names one.
-    pub file: Option<String>,
-    /// The message that lists it.
-    pub said: Option<Said>,
 }
 
 static QFILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"in (\S+\.md)").unwrap());
@@ -342,7 +333,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            split_needs("answer questions 21-23; push the foundation; sign off the W3 plan, the kit and the palette"),
+            split_needs(
+                "answer questions 21-23; push the integration branch; sign off the W3 plan, the kit and the palette"
+            ),
             [
                 Need::Questions(vec![21, 22, 23]),
                 Need::Push,
@@ -361,7 +354,7 @@ mod tests {
             said(
                 11,
                 0,
-                "The foundation is dirty.\n\nThe queue for when you say go is in queue_10-28.md:\n1. finish the E6B, E3C and K2 merges;\n2. merge S2;\n3. write the W5 brief.\n\nStill waiting on you:\n1. not this",
+                "The integration tree is dirty.\n\nThe queue for when you say go is in queue_10-28.md:\n1. finish the E6B, E3C and K2 merges;\n2. merge S2;\n3. write the W5 brief.\n\nStill waiting on you:\n1. not this",
             ),
         ];
         let q = queue(&s);
@@ -470,7 +463,7 @@ mod tests {
                 10,
                 "Kimi quota after the run: 23.5% of the 5 h window and 19.1% of the month. Then more.",
             ),
-            said(16, 0, "The foundation holds the E6B merge halfway: staged."),
+            said(16, 0, "The integration tree holds the E6B merge halfway: staged."),
         ];
         let k = kimi_said(&s).unwrap();
         assert_eq!((k.five.as_str(), k.month.as_str()), ("23.5", "19.1"));

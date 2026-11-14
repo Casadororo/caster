@@ -198,10 +198,10 @@ pub fn pulse(app: &App, period_ms: f64) -> f64 {
 
 // ───────────────────────────── shared widgets
 
-/// A pane heading: spaced capitals (honey when focused), extra segments, something on the right if it fits.
+/// A pane heading: spaced capitals (amber when focused), extra segments, something on the right if it fits.
 #[allow(clippy::too_many_arguments)] // drawing primitives: a place, a size, and what to draw
 pub fn heading(c: &mut Canvas, x: i32, y: i32, w: i32, label: &str, f: bool, extra: &[Seg], right: &[Seg]) {
-    let mut cx = c.text(x, y, &spaced(label), st(if f { HONEY } else { DIM }).b());
+    let mut cx = c.text(x, y, &spaced(label), st(if f { AMBER } else { DIM }).b());
     if !extra.is_empty() {
         cx = c.segs(cx + 3, y, extra, (x + w - cx - 3).max(0) as usize);
     }
@@ -218,7 +218,7 @@ pub fn rail_heading(c: &mut Canvas, x: i32, y: i32, w: i32, label: &str, f: bool
         x,
         y,
         &spaced(label),
-        st(if f { HONEY } else { DIM }).b(),
+        st(if f { AMBER } else { DIM }).b(),
         w.max(0) as usize,
     );
     if !extra.is_empty() {
@@ -237,9 +237,9 @@ pub fn rail_heading(c: &mut Canvas, x: i32, y: i32, w: i32, label: &str, f: bool
     }
 }
 
-/// A rounded card on a raised background (honey border when its part has focus); returns the inside, 2 columns in.
+/// A rounded card on a raised background (amber border when its part has focus); returns the inside, 2 columns in.
 pub fn card(c: &mut Canvas, r: R, title: &[Seg], right: &[Seg], f: bool) -> R {
-    let bc = st(if f { HONEY } else { GHOST });
+    let bc = st(if f { AMBER } else { GHOST });
     c.fill(r.x, r.y, r.w, r.h, RAISE);
     frame(c, r, bc);
     let mut cx = r.x + 2;
@@ -267,13 +267,13 @@ pub fn card(c: &mut Canvas, r: R, title: &[Seg], right: &[Seg], f: bool) -> R {
 /// A rounded box with a title; returns the inside, 1 column in.
 pub fn boxed(c: &mut Canvas, r: R, title: &str, right: &str, f: bool, bg: ratatui::style::Color) -> R {
     c.fill(r.x, r.y, r.w, r.h, bg);
-    frame(c, r, st(if f { HONEY } else { GHOST }));
+    frame(c, r, st(if f { AMBER } else { GHOST }));
     if !title.is_empty() {
         c.text_max(
             r.x + 2,
             r.y,
             &format!(" {title} "),
-            st(if f { HONEY } else { DIM }).b(),
+            st(if f { AMBER } else { DIM }).b(),
             (r.w - 4).max(0) as usize,
         );
     }
@@ -330,7 +330,7 @@ pub fn key_hints(keys: &[(&str, &str, &str)], w: usize) -> Vec<Seg> {
         let mut s = Vec::new();
         for (i, (k, l, sh)) in keys.iter().enumerate() {
             let label = if short && !sh.is_empty() { sh } else { l };
-            s.push(seg(*k, st(HONEY).b()));
+            s.push(seg(*k, st(AMBER).b()));
             s.push(seg(
                 format!(" {label}{}", if i + 1 < keys.len() { gap } else { "" }),
                 st(DIM),
@@ -368,13 +368,13 @@ pub fn orch_status(app: &App) -> Status {
     let Some(o) = app.snap.orchestrator.as_ref() else {
         return mk("○", "not found".into(), DIM, String::new(), false);
     };
-    let n = o.working.len() + app.snap.kimi_runs.iter().filter(|k| k.running).count();
+    let n = o.working.len() + app.snap.runs.iter().filter(|k| k.running).count();
     if o.job.busy {
         let t = o
             .turn_since
             .map(|t| format!("turn {}", clk(since(app, Some(t)))))
             .unwrap_or_default();
-        mk(spin(app, 0), "working".into(), HONEY, t, false)
+        mk(spin(app, 0), "working".into(), AMBER, t, false)
     } else if o.job.needs_input() {
         mk("●", "waiting for you".into(), YOU, dur(since(app, o.job.updated)), true)
     } else if n > 0 {
@@ -458,8 +458,8 @@ pub fn draw(f: &mut Frame, app: &mut App) -> (u16, u16) {
 
 fn header(c: &mut Canvas, app: &App, lay: &Lay) {
     let w = lay.w;
-    let mut x = c.text(2, 0, "◆", st(HONEY).b());
-    x = c.text(x + 1, 0, "waggle", st(BRIGHT).b());
+    let mut x = c.text(2, 0, "◆", st(AMBER).b());
+    x = c.text(x + 1, 0, "cockpit", st(BRIGHT).b());
     x = c.text(x + 3, 0, &app.cfg.project, st(TEXT));
     if !app.cfg.milestone.is_empty() {
         x = c.text(x, 0, &format!(" → {}", app.cfg.milestone), st(DIM));
@@ -517,9 +517,9 @@ fn command_line(c: &mut Canvas, app: &App, lay: &Lay) {
             let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
             let tail = [
                 seg("» into Claude's input? ", st(TEXT)),
-                seg("y", st(HONEY).b()),
+                seg("y", st(AMBER).b()),
                 seg(" / ", st(FAINT)),
-                seg("n", st(HONEY).b()),
+                seg("n", st(AMBER).b()),
                 seg("   nothing is sent: Enter inside Claude sends it", st(FAINT)),
             ];
             let room = w.saturating_sub(segs_width(&tail) + 8).max(8);
@@ -530,10 +530,24 @@ fn command_line(c: &mut Canvas, app: &App, lay: &Lay) {
             .concat();
             c.segs(2, y, &line, w);
         }
+        Mode::ConfirmHold { reason } => {
+            let what = match reason {
+                Some(r) => format!("write a hold ({}) to the ledger? ", fit(r, w.saturating_sub(60).max(8))),
+                None => "write a hold to the ledger? ".to_string(),
+            };
+            let line = [
+                seg(what, st(TEXT)),
+                seg("y", st(AMBER).b()),
+                seg(" / ", st(FAINT)),
+                seg("n", st(AMBER).b()),
+                seg("   an owner act from this key; go lifts it", st(FAINT)),
+            ];
+            c.segs(2, y, &line, w);
+        }
         Mode::Typing { buf, answer, picks } => {
             let mut line = match answer {
                 Some(n) => vec![seg(format!("answer Q{n} › "), st(YOU).b())],
-                None => vec![seg(": ", st(HONEY).b())],
+                None => vec![seg(": ", st(AMBER).b())],
             };
             if let Some(q) = answer.and_then(|n| app.cock.question(n)) {
                 for p in picks {
@@ -549,7 +563,7 @@ fn command_line(c: &mut Canvas, app: &App, lay: &Lay) {
                 }
             }
             line.push(seg(buf.clone(), st(BRIGHT)));
-            line.push(seg("█", st(HONEY)));
+            line.push(seg("█", st(AMBER)));
             let used = c.segs(2, y, &line, w);
             if let Some(q) = answer.and_then(|n| app.cock.question(n))
                 && picks.is_empty()
@@ -594,11 +608,18 @@ fn part_keys(app: &App) -> Vec<(&'static str, &'static str, &'static str)> {
         }
         Some(Zoom::Reader) => {
             let mut k = vec![("↑↓", "scroll", ""), ("←→", "the next ask", "next")];
-            if let Some(AskKind::Question(n)) = app.cur_ask().map(|a| a.kind) {
-                k.push(("a", "answer", ""));
-                if app.cock.question(n).is_some_and(|q| q.has_defaults()) {
-                    k.push(("d", "defaults", ""));
+            match app.cur_ask().map(|a| a.kind) {
+                Some(AskKind::Question(n)) => {
+                    k.push(("a", "answer", ""));
+                    if app.cock.question(n).is_some_and(|q| q.has_defaults()) {
+                        k.push(("d", "defaults", ""));
+                    }
                 }
+                Some(AskKind::SignOff) if app.cur_ask().is_some_and(|a| a.gate.is_some()) => {
+                    k.push(("s", "sign off", ""));
+                }
+                Some(AskKind::Go) => k.push(("g", "go", "")),
+                _ => {}
             }
             k.push(("Esc", "back", ""));
             return k;
@@ -615,7 +636,10 @@ fn part_keys(app: &App) -> Vec<(&'static str, &'static str, &'static str)> {
         Pane::Needs => {
             let mut k = vec![("↑↓", "move", "")];
             match app.cur_ask().map(|a| a.kind) {
-                Some(AskKind::Go) => k.extend([("g", "reply go", "go"), ("z", "all of it", "")]),
+                Some(AskKind::Go) => k.extend([("g", "go", ""), ("z", "all of it", "")]),
+                Some(AskKind::SignOff) if app.cur_ask().is_some_and(|a| a.gate.is_some()) => {
+                    k.extend([("s", "sign off", ""), ("z", "read it", "read")])
+                }
                 Some(AskKind::Question(n)) => {
                     k.push(("a", "answer", ""));
                     if app.cock.question(n).is_some_and(|q| q.has_defaults()) {
@@ -641,6 +665,7 @@ fn key_bar(c: &mut Canvas, app: &App, lay: &Lay) {
     }
     let keys: Vec<(&str, &str, &str)> = match &app.mode {
         Mode::Confirm { .. } => vec![("y", "paste it into Claude", "paste"), ("n", "no", "")],
+        Mode::ConfirmHold { .. } => vec![("y", "write the hold", "hold"), ("n", "no", "")],
         Mode::Typing { answer, .. } => {
             let mut k = vec![("Enter", "confirm", ""), ("Esc", "cancel", "")];
             if answer.is_some() {
@@ -677,7 +702,7 @@ fn key_bar(c: &mut Canvas, app: &App, lay: &Lay) {
         if x + need > room + 2 {
             break;
         }
-        x = c.text(x, y, k, st(HONEY).b());
+        x = c.text(x, y, k, st(AMBER).b());
         x = c.text(x + 1, y, l, st(DIM)) + 4;
     }
     if lay.w >= 40 {
@@ -701,7 +726,7 @@ fn popup(c: &mut Canvas, lay: &Lay, w: i32, h: i32, title: &str) -> R {
 
 fn help(c: &mut Canvas, lay: &Lay) {
     let inn = popup(c, lay, 96, 32, "keys");
-    let rows: [(&str, &str); 22] = [
+    let rows: [(&str, &str); 21] = [
         ("move around", ""),
         ("Tab  Shift-Tab", "the next part: orchestrator, needs you, work, budget"),
         ("1 2 3 4", "jump to the orchestrator, needs you, work, budget"),
@@ -713,26 +738,31 @@ fn help(c: &mut Canvas, lay: &Lay) {
         ("Home End", "the top; End follows the newest again"),
         ("m  z on work", "the work map: every slice as a tile, by area"),
         ("talk to the orchestrator: always yours, always asked", ""),
-        ("g  S", "reply go, reply stop: each asks y or n first"),
+        ("g  S", "the go word, stop: each asks y or n first"),
         (
             "a  d",
-            "answer the focused question (number keys pick); take its defaults",
+            "answer the focused question, Q<n>: … (number keys pick); take its defaults",
         ),
-        (":", ":reply <text>   :go   :stop   :answer <n> <text>"),
+        ("s", "sign off the focused owner gate: signoff <gate>"),
+        (
+            ":",
+            ":reply <text>  :go  :stop  :answer <n> <text>  :signoff <gate>  :hold [why]",
+        ),
         (
             "o  Enter",
             "open the session here (claude attach); Ctrl+] or F12 leaves",
         ),
         ("", "on y the text is pasted into Claude's input; Enter there sends it"),
+        (
+            "H",
+            "put the work on hold: y writes the act itself (provenance cockpit key)",
+        ),
         ("n", "a new claude in the repository"),
         ("look", ""),
         ("t", "the conversation: every tool call, or folded"),
         ("r  u", "read everything now; read the quotas now"),
         ("?  i", "these keys; the design notes"),
         ("q", "quit"),
-        ("", ""),
-        ("", ""),
-        ("", ""),
     ];
     let mut y = inn.y + 1;
     let x = inn.x + 3;
@@ -745,7 +775,7 @@ fn help(c: &mut Canvas, lay: &Lay) {
         }
         if v.is_empty() {
             y += 1;
-            c.text_max(x, y, k, st(HONEY).b(), (inn.w - 4).max(0) as usize);
+            c.text_max(x, y, k, st(AMBER).b(), (inn.w - 4).max(0) as usize);
             y += 2;
             continue;
         }
@@ -754,7 +784,7 @@ fn help(c: &mut Canvas, lay: &Lay) {
         y += 1;
     }
     let legend = [
-        seg("honey", st(HONEY).b()),
+        seg("amber", st(AMBER).b()),
         seg(" is focus and what moves   ", st(DIM)),
         seg("cyan", st(YOU).b()),
         seg(" is you   ", st(DIM)),
@@ -774,15 +804,15 @@ const NOTES: &[(&str, &str)] = &[
     ),
     (
         "the rail",
-        "NEEDS YOU ranks the asks by what each unblocks: go first, then the questions the conversation named (the older ones wait as \"later\" with their defaults), the sign-offs the job names, a push owed. The focused ask unrolls into a card that trims itself when tall. WORK: stage counts, the open slices, the map in miniature. BUDGET: thin gauges with a pace tick, the 17 % rule under the 5 h gauge, Kimi's last reported quota when its token has expired.",
+        "NEEDS YOU ranks the asks by what each unblocks, from the project's typed state: the hold first, then the questions that block slices, a budget hold, the rejected slices awaiting a diagnosis decision, a push owed, the owner gates waiting for a sign-off; the questions that block nothing wait as \"later\" with their defaults. The focused ask unrolls into a card that trims itself when tall. WORK: stage counts, the open slices, the map in miniature. BUDGET: thin gauges with a pace tick, the window budget under the 5 h gauge, an executor's quota.",
     ),
     (
         "talking",
-        "Nothing reaches the orchestrator without you. g, S, a, d and the : line each ask y or n, then open the session here and paste the text into Claude's input without pressing Enter: you send it there. No timer sends anything; there is no autopilot.",
+        "Nothing reaches the orchestrator without you. g (the go word), a (Q<n>: your answer), d, s (signoff <gate>), S and the : line each ask y or n, then open the session here and paste the text into Claude's input without pressing Enter: you send it there, and the hook records the owner act. H writes a hold itself, after a y. No timer sends anything; there is no autopilot. In a terminal that carries agent markers the owner keys are off.",
     ),
     (
         "where it reads",
-        "The job, the transcript, the questions file, git (the slices, and the study commits that plan the rest of the work), the review files, both vendors' quotas. Every derived field is a plain rule over these: see src/derive.",
+        "The project state of caster status (stages, flags, the hold, owner gates, the budget, next, runs, questions, quota readings), the ledger (when each question was added), the session and its transcript, the questions file, git (commit subjects, and the study commits that plan the rest of the work). Every derived field is a plain rule over these: see src/derive.",
     ),
     ("", "part 2"),
     (
@@ -800,7 +830,7 @@ fn notes(c: &mut Canvas, app: &App, lay: &Lay) {
             if !lines.is_empty() {
                 lines.push(vec![]);
             }
-            lines.push(vec![seg(*v, st(HONEY).b())]);
+            lines.push(vec![seg(*v, st(AMBER).b())]);
             lines.push(vec![]);
             continue;
         }

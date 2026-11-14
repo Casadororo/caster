@@ -1,13 +1,14 @@
 //! The rail: NEEDS YOU (the focused ask unrolled into a card, the others one line each), WORK (stage counts, the open
-//! slices, the map in miniature) and BUDGET (thin gauges with a pace tick, the 17 % rule, Kimi's last word).
+//! slices, the map in miniature) and BUDGET (thin gauges with a pace tick, the window budget, an executor's quota;
+//! with feature `legacy-prose`, its last reported word when the reading is missing).
 
 use super::canvas::*;
 use super::draw::{R, Rail, RailMode, card, dur, key_hints, pulse, rail_heading, since, spin, when};
 use super::theme::*;
 use super::{App, Pane};
 use crate::derive::{Ask, AskKind, work};
-use crate::limits;
 use crate::model::{Stage, Usage, Window};
+use caster_core::economy::pace as limits;
 use chrono::{Duration, Local};
 
 pub fn draw(c: &mut Canvas, app: &App, rl: Rail) {
@@ -106,9 +107,9 @@ fn card_model(app: &App, a: &Ask, w: i32, roomy: i32) -> CardModel {
         AskKind::Go | AskKind::Reply => {
             let go = app.cock.go.clone().unwrap_or_default();
             let title = if a.kind == AskKind::Go {
-                "Reply go to resume the queue"
+                format!("Reply {} to resume the work", app.cfg.go_word)
             } else {
-                "It waits for your reply"
+                "It waits for your reply".to_string()
             };
             rows.push(None);
             if let Some(p) = &go.paused {
@@ -121,7 +122,7 @@ fn card_model(app: &App, a: &Ask, w: i32, roomy: i32) -> CardModel {
             }
             if a.kind == AskKind::Go && !app.cock.queue.items.is_empty() {
                 for (i, (n, t)) in app.cock.queue.items.iter().enumerate() {
-                    let mut segs = vec![seg(format!("{n}  "), st(HONEY_DIM).b())];
+                    let mut segs = vec![seg(format!("{n}  "), st(AMBER_DIM).b())];
                     segs.extend(ids_bright(app, t, st(TEXT)));
                     rows.push(Some(Row {
                         label: Some(if i == 0 { "on go".into() } else { String::new() }),
@@ -137,7 +138,7 @@ fn card_model(app: &App, a: &Ask, w: i32, roomy: i32) -> CardModel {
             if go.dirty > 0 {
                 rows.push(None);
                 let kept = match &go.half {
-                    Some(h) => format!("the half-done {} merge, {} files", work::short(h), go.dirty),
+                    Some(h) => format!("the half-done {} merge, {} files", app.cock.short(h), go.dirty),
                     None => format!("{} changed files in the integration worktree", go.dirty),
                 };
                 let mut r = kvr("kept", vec![seg(kept, st(DIM))]);
@@ -148,7 +149,7 @@ fn card_model(app: &App, a: &Ask, w: i32, roomy: i32) -> CardModel {
             }
             let keys = if a.kind == AskKind::Go {
                 vec![
-                    ("g", "reply go", ""),
+                    ("g", "the go word", "go"),
                     ("Enter", "the session", "session"),
                     ("z", "all of it", ""),
                 ]
@@ -211,14 +212,14 @@ fn card_model(app: &App, a: &Ask, w: i32, roomy: i32) -> CardModel {
                     .iter()
                     .enumerate()
                     .map(|(i, it)| {
-                        let mut segs = vec![seg(format!("{}  ", it.k), st(HONEY_DIM).b()), seg(&it.text, st(TEXT))];
+                        let mut segs = vec![seg(format!("{}  ", it.k), st(AMBER_DIM).b()), seg(&it.text, st(TEXT))];
                         if let Some(d) = it.default_word() {
                             let tag = if it.default.is_some() && !it.is_default {
                                 format!("default: {d}")
                             } else {
                                 d
                             };
-                            segs.push(seg(format!("  {tag}"), st(HONEY)));
+                            segs.push(seg(format!("  {tag}"), st(AMBER)));
                         }
                         Some(Row {
                             label: Some(if i == 0 { "answers".into() } else { String::new() }),
@@ -246,8 +247,8 @@ fn card_model(app: &App, a: &Ask, w: i32, roomy: i32) -> CardModel {
                         .collect();
                     for it in items.iter().filter(|i| i.default_word().is_some()) {
                         let gap = if segs.is_empty() { "" } else { "   " };
-                        segs.push(seg(format!("{gap}{} ", it.k), st(HONEY_DIM).b()));
-                        segs.push(seg(it.default_word().unwrap_or_default(), st(HONEY)));
+                        segs.push(seg(format!("{gap}{} ", it.k), st(AMBER_DIM).b()));
+                        segs.push(seg(it.default_word().unwrap_or_default(), st(AMBER)));
                     }
                     if !missing.is_empty() {
                         let gap = if segs.is_empty() { "" } else { "   " };
@@ -256,6 +257,12 @@ fn card_model(app: &App, a: &Ask, w: i32, roomy: i32) -> CardModel {
                     }
                     rows.push(kvr("answers", segs));
                 }
+            }
+            if items.is_empty()
+                && let Some(d) = q.typed_default()
+            {
+                rows.push(None);
+                rows.push(kvr("default", vec![seg(d, st(AMBER))]));
             }
             let mut keys = vec![("a", "answer", "")];
             if q.has_defaults() {
@@ -290,15 +297,76 @@ fn card_model(app: &App, a: &Ask, w: i32, roomy: i32) -> CardModel {
                 rows.push(kvr("touches", links));
             }
             let what = if a.key == "your OK" { "Your OK" } else { "Sign-off" };
+            let (right, keys) = if a.gate.is_some() {
+                (
+                    "waits for you".to_string(),
+                    vec![
+                        ("s", "sign off", ""),
+                        ("Enter", "the session", "session"),
+                        ("z", "read it", "read"),
+                    ],
+                )
+            } else {
+                (
+                    format!("open {}", dur(since(app, a.since))),
+                    vec![
+                        (":", "reply", ""),
+                        ("Enter", "the session", "session"),
+                        ("z", "read it", "read"),
+                    ],
+                )
+            };
             CardModel {
                 title: vec![seg(what, st(BRIGHT).b())],
-                right: vec![seg(format!("open {}", dur(since(app, a.since))), st(DIM))],
+                right: vec![seg(right, st(DIM))],
+                rows,
+                keys,
+            }
+        }
+        AskKind::Rejected => {
+            rows.push(None);
+            for id in &a.links {
+                let name = app.cock.tile(id).map(|t| t.name.clone()).unwrap_or_default();
+                rows.push(plain(vec![
+                    seg(app.cock.short(id), st(BRIGHT)),
+                    seg(format!(" {name}"), st(DIM)),
+                ]));
+            }
+            rows.push(None);
+            rows.push(kvr("report", vec![seg("accepted: no", st(TEXT))]));
+            rows.push(kvr(
+                "yours",
+                vec![seg("a diagnosis slice, another lane, or let it go", st(TEXT))],
+            ));
+            CardModel {
+                title: vec![seg("Rejected", st(BRIGHT).b())],
+                right: vec![seg(format!("since {}", dur(since(app, a.since))), st(DIM))],
                 rows,
                 keys: vec![
                     (":", "reply", ""),
                     ("Enter", "the session", "session"),
                     ("z", "read it", "read"),
                 ],
+            }
+        }
+        AskKind::Budget => {
+            rows.push(None);
+            let b = &app.snap.status.card.budget;
+            if let Some(p) = b.window_used_pct {
+                rows.push(kvr("5 h window", vec![seg(format!("{p} % used"), st(TEXT))]));
+            }
+            if !b.pace.trim().is_empty() {
+                rows.push(kvr("pace", vec![seg(b.pace.trim(), st(TEXT))]));
+            }
+            if let Some(m) = b.resets_in_min {
+                rows.push(kvr("resets in", vec![seg(dur(i64::from(m) * 60), st(TEXT))]));
+            }
+            let verdict = a.line.split(':').next().unwrap_or("").to_string();
+            CardModel {
+                title: vec![seg("The budget", st(BRIGHT).b())],
+                right: vec![seg(format!("says {verdict}"), st(DIM))],
+                rows,
+                keys: vec![("u", "read the quotas", "quotas"), ("z", "read it", "read")],
             }
         }
         AskKind::Push => {
@@ -630,7 +698,7 @@ fn open_word(s: Stage) -> &'static str {
 fn open_slice(c: &mut Canvas, app: &App, t: &work::Tile, x: i32, y: i32, w: i32, sel: bool) {
     let active = t.active.is_some();
     let bg = if active {
-        Some(mix(BG, HONEY_BG, 0.4 + 0.6 * pulse(app, 1100.0)))
+        Some(mix(BG, AMBER_BG, 0.4 + 0.6 * pulse(app, 1100.0)))
     } else if sel {
         Some(SEL)
     } else {
@@ -647,17 +715,17 @@ fn open_slice(c: &mut Canvas, app: &App, t: &work::Tile, x: i32, y: i32, w: i32,
     };
     let g = if active {
         spin(app, t.id.len() as u64)
-    } else if t.who == "kimi" {
+    } else if t.on_executor() {
         "◇"
     } else {
         "◆"
     };
-    c.text(x, y, g, on(st(if active { HONEY } else { FAINT })));
+    c.text(x, y, g, on(st(if active { AMBER } else { FAINT })));
     c.text(x + 2, y, t.short(), on(st(BRIGHT).b()));
     let (tag, col) = if active {
-        (t.word().to_string(), HONEY)
+        (t.word().to_string(), AMBER)
     } else if t.half {
-        ("half merged".into(), HONEY)
+        ("half merged".into(), AMBER)
     } else if t.hold.is_some() {
         ("on hold".into(), DIM)
     } else if let Some(n) = t.on_go {
@@ -683,7 +751,7 @@ pub fn area_bar(c: &mut Canvas, x: i32, y: i32, w: i32, counts: (usize, usize, u
         let col = if m < a {
             DONE_BAR
         } else if m < b {
-            HONEY
+            AMBER
         } else {
             LINE
         };
@@ -694,9 +762,9 @@ pub fn area_bar(c: &mut Canvas, x: i32, y: i32, w: i32, counts: (usize, usize, u
 fn work_section(c: &mut Canvas, app: &App, r: R, head_y: i32, big: bool) {
     let f = app.focus == Pane::Work;
     let right = [
-        seg("m", st(HONEY).b()),
+        seg("m", st(AMBER).b()),
         seg(" ", st(FAINT)),
-        seg("z", st(HONEY).b()),
+        seg("z", st(AMBER).b()),
         seg(" the map", st(FAINT)),
     ];
     rail_heading(c, r.x, head_y, r.w, "work", f, &[], &right);
@@ -828,7 +896,7 @@ fn gauge_bar(c: &mut Canvas, x: i32, y: i32, bw: i32, used: f64, gone: Option<f6
     let col = if hot {
         RED
     } else if used > 80.0 {
-        HONEY
+        AMBER
     } else {
         GREEN
     };
@@ -890,22 +958,32 @@ fn gauge(
     y + 1
 }
 
-fn kimi_note(app: &App) -> String {
+fn exec_note(app: &App) -> String {
     let note = app
         .snap
-        .kimi
+        .exec
         .as_ref()
         .and_then(|k| k.note.clone())
         .unwrap_or_else(|| "no reading".into());
     note.split(" (").next().unwrap_or("").to_string()
 }
 
-fn kimi_building(app: &App) -> Option<String> {
+fn exec_building(app: &App) -> Option<String> {
     app.snap
-        .kimi_runs
+        .runs
         .iter()
         .find(|k| k.running)
-        .map(|k| format!("{} building", work::short(&k.slice)))
+        .map(|k| format!("{} building", app.cock.short(&k.slice)))
+}
+
+/// The executor the budget shows: the one with a quota reading, else the one with runs; `None` without any.
+fn exec_name(app: &App) -> Option<String> {
+    app.snap
+        .exec
+        .as_ref()
+        .map(|u| u.provider.clone())
+        .or_else(|| app.snap.runs.first().map(|r| r.executor.clone()))
+        .filter(|n| !n.is_empty())
 }
 
 fn budget(c: &mut Canvas, app: &App, r: R, head_y: i32, big: bool) {
@@ -932,10 +1010,11 @@ fn budget(c: &mut Canvas, app: &App, r: R, head_y: i32, big: bool) {
     let five = window(&app.snap.claude, "5h");
     let week = window(&app.snap.claude, "week");
     let p5 = five.and_then(|w| pace5(app, w));
-    let kimi5 = window(&app.snap.kimi, "5h");
-    let kimi_ok = app
+    let exec = exec_name(app);
+    let exec5 = window(&app.snap.exec, "5h");
+    let exec_ok = app
         .snap
-        .kimi
+        .exec
         .as_ref()
         .is_some_and(|k| k.note.is_none() && !k.windows.is_empty());
     let (x, w) = (r.x, r.w);
@@ -977,17 +1056,18 @@ fn budget(c: &mut Canvas, app: &App, r: R, head_y: i32, big: bool) {
             .unwrap_or_default();
         let hotw = week.is_some_and(|w| limits::elapsed(w, app.now).is_some_and(|g| w.used > g * 100.0 + 8.0));
         line(c, "claude week", week, hotw, afterw);
-        if kimi_ok {
-            let after = window(&app.snap.kimi, "month")
+        let Some(name) = exec else { return };
+        if exec_ok {
+            let after = window(&app.snap.exec, "month")
                 .map(|m| format!(" mo {:.0} %", m.used))
                 .unwrap_or_default();
-            line(c, "kimi 5h", kimi5, false, after);
+            line(c, &format!("{name} 5h"), exec5, false, after);
         } else if y < end {
-            c.text(x, y, "kimi", st(TEXT));
+            c.text_max(x, y, &name, st(TEXT), 11);
             c.text(x + 12, y, &"┄".repeat(bw.max(0) as usize), st(GHOST));
-            match kimi_building(app) {
-                Some(b) => c.text(x + 14, y, &format!(" {b} "), st(HONEY).on(BG)),
-                None => c.text(x + 14, y, &format!(" {} ", kimi_note(app)), st(RED).on(BG)),
+            match exec_building(app) {
+                Some(b) => c.text(x + 14, y, &format!(" {b} "), st(AMBER).on(BG)),
+                None => c.text(x + 14, y, &format!(" {} ", exec_note(app)), st(RED).on(BG)),
             };
             c.text(x + 12 + bw + 4, y, "?", st(RED).b());
         }
@@ -1015,14 +1095,15 @@ fn budget(c: &mut Canvas, app: &App, r: R, head_y: i32, big: bool) {
             (Some(u), Some(wk)) => {
                 limits::week_used_this_window(&app.snap.history, "claude", fw, wk).map(|(used, _)| {
                     let _ = u;
-                    vec![
+                    let over = budget.is_some_and(|b| used > b);
+                    let mut v = vec![
                         seg("this window ", st(FAINT)),
-                        seg(
-                            format!("{} of the week", pct(used)),
-                            st(if used > budget { RED } else { DIM }),
-                        ),
-                        seg(format!(" · budget {}", pct(budget)), st(FAINT)),
-                    ]
+                        seg(format!("{} of the week", pct(used)), st(if over { RED } else { DIM })),
+                    ];
+                    if let Some(b) = budget {
+                        v.push(seg(format!(" · budget {}", pct(b)), st(FAINT)));
+                    }
+                    v
                 })
             }
             _ => None,
@@ -1067,16 +1148,17 @@ fn budget(c: &mut Canvas, app: &App, r: R, head_y: i32, big: bool) {
         return;
     }
     let bw = (w - 13 - 6).max(0);
-    if kimi_ok {
-        let k5 = kimi5.map_or(0.0, |w| w.used);
+    let Some(name) = exec else { return };
+    if exec_ok {
+        let k5 = exec5.map_or(0.0, |w| w.used);
         let mut sub = Vec::new();
-        if let Some(t) = kimi5.and_then(|w| w.resets) {
+        if let Some(t) = exec5.and_then(|w| w.resets) {
             sub.push(vec![seg(
                 format!("resets {}", t.with_timezone(&Local).format("%H:%M")),
                 st(DIM),
             )]);
         }
-        if let Some(m) = window(&app.snap.kimi, "month") {
+        if let Some(m) = window(&app.snap.exec, "month") {
             sub.push(vec![seg(format!("month {}", pct(m.used)), st(FAINT))]);
         }
         gauge(
@@ -1084,26 +1166,27 @@ fn budget(c: &mut Canvas, app: &App, r: R, head_y: i32, big: bool) {
             x,
             y,
             w,
-            "kimi 5h",
+            &format!("{name} 5h"),
             k5,
-            kimi5.and_then(|w| limits::elapsed(w, app.now)),
+            exec5.and_then(|w| limits::elapsed(w, app.now)),
             false,
             &sub,
             None,
         );
         return;
     }
-    c.text(x, y, "kimi", st(TEXT));
+    c.text_max(x, y, &name, st(TEXT), 12);
     c.text(x + 13, y, &"┄".repeat(bw as usize), st(GHOST));
-    match kimi_building(app) {
-        Some(b) => c.text(x + 15, y, &format!(" {b} "), st(HONEY).on(BG)),
-        None => c.text(x + 15, y, &format!(" {} ", kimi_note(app)), st(RED).on(BG)),
+    match exec_building(app) {
+        Some(b) => c.text(x + 15, y, &format!(" {b} "), st(AMBER).on(BG)),
+        None => c.text(x + 15, y, &format!(" {} ", exec_note(app)), st(RED).on(BG)),
     };
     c.rtext(x + w, y, "?", st(RED).b());
-    y += 1;
+    #[cfg(feature = "legacy-prose")]
     if let Some(k) = &app.cock.kimi
-        && y < end
+        && y + 1 < end
     {
+        let y = y + 1;
         let a = [seg("last said ", st(FAINT)), seg(format!("5h {} %", k.five), st(DIM))];
         let b = [seg(format!("month {} %", k.month), st(DIM))];
         let room = (w - 13).max(0) as usize;

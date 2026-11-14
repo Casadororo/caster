@@ -19,7 +19,6 @@ caster.workspace = true
 caster-claude.workspace = true
 caster-contracts.workspace = true
 caster-core.workspace = true
-caster-exec.workspace = true
 caster-formats.workspace = true
 caster-io.workspace = true
 caster-op.workspace = true
@@ -29,13 +28,9 @@ dirs.workspace = true
 portable-pty.workspace = true
 ratatui.workspace = true
 regex.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-sysinfo.workspace = true
-thiserror.workspace = true
 toml.workspace = true
 unicode-width.workspace = true
-ureq.workspace = true
 vt100.workspace = true
 
 [dev-dependencies]

@@ -42,8 +42,8 @@ fn draw_pane(c: &mut Canvas, app: &App, r: R, zoomed: bool, tw: usize) -> Option
     let Some(o) = app.snap.orchestrator.as_ref() else {
         heading(c, r.x, r.y, r.w, "orchestrator", f, &[], &[]);
         let msg = format!(
-            "No background job named {:?}. Start the orchestrator as a background session (claude --bg), or set orchestrator = \"<name or short id>\" in %APPDATA%\\waggle\\config.toml (waggle --init-config).",
-            app.cfg.orchestrator
+            "{}. Start the orchestrator in the repository (caster up, or claude --bg), or set orchestrator = \"<name or short id>\" under [projects.<id>] in the user config (caster cockpit --config shows where).",
+            super::no_session(&app.cfg.orchestrator)
         );
         for (i, l) in wrap(&msg, r.w.max(4) as usize).iter().enumerate() {
             c.text(r.x, r.y + 2 + i as i32, l, st(DIM));
@@ -145,10 +145,10 @@ fn draw_pane(c: &mut Canvas, app: &App, r: R, zoomed: bool, tw: usize) -> Option
             )
         })
         .collect();
-    for k in app.snap.kimi_runs.iter().filter(|k| k.running) {
+    for k in app.snap.runs.iter().filter(|k| k.running) {
         waits.push((
-            format!("Kimi builds {}", crate::derive::work::short(&k.slice)),
-            "kimi".into(),
+            format!("{} builds {}", k.executor, app.cock.short(&k.slice)),
+            k.executor.clone(),
             None,
         ));
     }
@@ -163,7 +163,7 @@ fn draw_pane(c: &mut Canvas, app: &App, r: R, zoomed: bool, tw: usize) -> Option
         if i == 0 {
             c.rtext(x + LW - 2, y, "waits on", st(FAINT));
         }
-        let c2 = c.text(x + LW, y, &format!("{} ", spin(app, i as u64 * 3)), st(HONEY));
+        let c2 = c.text(x + LW, y, &format!("{} ", spin(app, i as u64 * 3)), st(AMBER));
         let room = (w - LW - 4 - width(&right) as i32).max(0) as usize;
         c.text(c2, y, &fit(desc, room), st(TEXT));
         c.rtext(x + w, y, &right, st(FAINT));
@@ -201,7 +201,7 @@ fn draw_pane(c: &mut Canvas, app: &App, r: R, zoomed: bool, tw: usize) -> Option
             Kind::Item(k) => {
                 let tc = match k {
                     Feed::You => YOU_DIM,
-                    Feed::Said if l.latest => HONEY_DIM,
+                    Feed::Said if l.latest => AMBER_DIM,
                     _ => FAINT,
                 };
                 if !l.time.is_empty() {
@@ -212,7 +212,7 @@ fn draw_pane(c: &mut Canvas, app: &App, r: R, zoomed: bool, tw: usize) -> Option
                     timed = true;
                 }
                 if l.latest && k != Feed::You {
-                    c.put(x + G - 1, yy, "│", st(HONEY_FAINT));
+                    c.put(x + G - 1, yy, "│", st(AMBER_FAINT));
                 }
                 c.segs(x + G, yy, &l.segs, tw);
             }

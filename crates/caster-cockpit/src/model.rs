@@ -1,57 +1,52 @@
 //! The snapshot the collector builds and the UI draws. Plain data, no I/O.
+//!
+//! The project state (stages, flags, runs, questions, quota readings) comes from caster-state's
+//! `caster.status/1`; the session, its feed and its subagents from caster-claude; commit subjects from
+//! caster-io's git reader. This module only shapes them for the views.
 
+use caster_contracts::state::{Flag, StatusSnapshot};
 use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Default, serde::Serialize)]
+pub use caster_claude::orchestrator::{FeedItem, FeedKind as Feed};
+pub use caster_claude::sessions::Job;
+pub use caster_claude::subagents::{Agent, AgentStatus};
+pub use caster_contracts::economy::{QuotaPoint, Usage, Window};
+pub use caster_state::studies::StudyCommit;
+
+#[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub taken: Option<DateTime<Utc>>,
+    /// The primary provider's quota reading.
     pub claude: Option<Usage>,
-    pub kimi: Option<Usage>,
-    /// Quota readings over the last days, oldest first (waggle's own history file).
+    /// The first executor's quota reading (its provider is the executor's name).
+    pub exec: Option<Usage>,
+    /// Quota readings over the last days, oldest first (the shared quota history).
     pub history: Vec<QuotaPoint>,
     pub integration: Option<Integration>,
-    /// The orchestrator session, when a background job with its name exists.
+    /// The orchestrator session, when one is found.
     pub orchestrator: Option<Orchestrator>,
     /// The orchestrator's subagents (lanes, reviews, merges, briefs); the pipeline reads them, no view lists them.
     pub agents: Vec<Agent>,
-    pub kimi_runs: Vec<KimiRun>,
+    /// Executor runs, the running ones first.
+    pub runs: Vec<ExecRun>,
     pub slices: Vec<Slice>,
     pub questions: Vec<Question>,
-    /// Commits on the integration branch that plan slices (studies: "slices W3-W11", "8 slices (E1 ..."), with
-    /// their bodies, over a longer horizon than the slice list.
+    /// Commits on the integration branch that plan slices (legacy studies: "slices W3-W11"), with their bodies.
     pub studies: Vec<StudyCommit>,
-    /// Every slice ID the integration branch named over that horizon (so a planned slice is never one already done).
+    /// Every slice ID that reached a stage, over any horizon (so a planned slice is never one already done).
     pub known_ids: Vec<String>,
+    /// Slices the state knows that have not started: (ID, title from the plan).
+    pub planned: Vec<(String, String)>,
+    /// When each question was added (the ledger's `ask.added` lines), by number.
+    pub asked: BTreeMap<u32, DateTime<Utc>>,
     /// One line per source that failed this round ("git: ...").
     pub errors: Vec<String>,
+    /// The `caster.status/1` snapshot this one was built from.
+    pub status: StatusSnapshot,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct Window {
-    pub label: String,
-    /// 0-100.
-    pub used: f64,
-    pub resets: Option<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct Usage {
-    pub windows: Vec<Window>,
-    /// When this reading was taken (it may be an older cached one).
-    pub read_at: DateTime<Utc>,
-    /// Why the reading is stale or missing ("token expired", "http 429").
-    pub note: Option<String>,
-}
-
-/// One past reading of one vendor: (window label, percent used) pairs.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct QuotaPoint {
-    pub source: String,
-    pub at: DateTime<Utc>,
-    pub windows: Vec<(String, f64)>,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Commit {
     pub sha: String,
     pub when: Option<DateTime<Utc>>,
@@ -59,12 +54,12 @@ pub struct Commit {
     pub pushed: bool,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Integration {
     pub branch: String,
     pub head: String,
     pub subject: String,
-    /// Commits on the branch that origin lacks, and the reverse.
+    /// Commits on the branch that the remote lacks, and the reverse.
     pub ahead: u32,
     pub behind: u32,
     /// Changed files in the integration worktree (a merge in progress shows here).
@@ -72,35 +67,8 @@ pub struct Integration {
     pub recent: Vec<Commit>,
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize)]
-pub struct Job {
-    pub short: String,
-    pub name: String,
-    pub state: String,
-    pub detail: String,
-    /// What the session says it needs from the owner (Claude Code fills it when the job is blocked).
-    pub needs: String,
-    pub cwd: String,
-    pub session_id: String,
-    pub updated: Option<DateTime<Utc>>,
-    pub tokens: u64,
-    /// Background tasks (agents, shells) the session has running.
-    pub tasks: u64,
-    /// A live process holds the session.
-    pub live: bool,
-    /// The live process reports busy (vs idle).
-    pub busy: bool,
-}
-
-impl Job {
-    pub fn needs_input(&self) -> bool {
-        let s = self.state.to_lowercase();
-        s.contains("need") || s.contains("input") || s.contains("blocked") || s.contains("approval")
-    }
-}
-
-/// The orchestrator: its job, and what its own transcript says.
-#[derive(Debug, Clone, Default, serde::Serialize)]
+/// The orchestrator: its session, and what its own transcript says.
+#[derive(Debug, Clone, Default)]
 pub struct Orchestrator {
     pub job: Job,
     /// The conversation, oldest first: the owner's prompts, its answers and tool calls, agents reporting back.
@@ -122,86 +90,29 @@ pub struct Orchestrator {
     pub working: Vec<Agent>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub enum Feed {
-    /// The owner wrote.
-    You,
-    /// The orchestrator answered.
-    Said,
-    /// The orchestrator called a tool.
-    Tool,
-    /// A background agent or task reported (finished, stopped, failed).
-    Notice,
-    /// A turn ended (the text is its duration).
-    TurnEnd,
-    /// An API error (a usage limit, an overload).
-    Error,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct FeedItem {
-    pub when: Option<DateTime<Utc>>,
-    pub kind: Feed,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
-pub enum AgentStatus {
-    Running,
-    Cut,
-    Stalled,
-    Done,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct Agent {
-    /// The subagent's id (`agent-<id>.jsonl`); task notifications name it as their task id.
-    pub id: String,
-    pub job: String,
-    pub description: String,
-    pub model: String,
-    pub status: AgentStatus,
-    pub cwd: String,
-    pub branch: String,
-    pub started: Option<DateTime<Utc>>,
-    pub last: Option<DateTime<Utc>>,
-    /// Context size of the last turn (input + cache read + cache write).
-    pub context: u64,
-    pub turns: u64,
-    /// What it did last: its last text, or its last tool call.
-    pub activity: String,
-}
-
-impl Agent {
-    /// "Lane", "Review", "Merge", "Brief" or "Task", from the description the orchestrator gave it.
-    pub fn role(&self) -> &'static str {
-        let d = self.description.to_lowercase();
-        if d.starts_with("lane") {
-            "lane"
-        } else if d.starts_with("merge") {
-            "merge"
-        } else if d.contains("brief") {
-            "brief"
-        } else if d.contains("review") {
-            "review"
-        } else {
-            "task"
-        }
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct KimiRun {
+/// One executor run (`caster run`), from its lock and summary files.
+#[derive(Debug, Clone, Default)]
+pub struct ExecRun {
+    /// The executor's name (`[[executors]] name`).
+    pub executor: String,
     pub slice: String,
     pub running: bool,
     pub exit_code: Option<i64>,
     pub wall_s: Option<f64>,
     pub finished: Option<DateTime<Utc>>,
+    /// The hand-off's `accepted` word ("yes", "no", "partly"), lower case.
     pub accepted: Option<String>,
     pub last: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+impl ExecRun {
+    /// The hand-off says the run's acceptance passed.
+    pub fn accepted(&self) -> bool {
+        matches!(self.accepted.as_deref(), Some("yes" | "true"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
     Briefed,
     Building,
@@ -220,6 +131,21 @@ impl Stage {
         Stage::Merged,
         Stage::Pushed,
     ];
+
+    /// The stage a slice of `caster.status/1` is drawn at; a planned slice has none (it is a planned tile).
+    pub fn from_state(s: caster_contracts::state::Stage) -> Option<Stage> {
+        use caster_contracts::state::Stage as S;
+        match s {
+            S::Briefed => Some(Stage::Briefed),
+            S::Building => Some(Stage::Building),
+            S::Built => Some(Stage::Built),
+            S::Reviewed => Some(Stage::Reviewed),
+            S::Merged => Some(Stage::Merged),
+            S::Pushed | S::SignedOff => Some(Stage::Pushed),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Stage::Briefed => "briefed",
@@ -230,6 +156,7 @@ impl Stage {
             Stage::Pushed => "pushed",
         }
     }
+
     #[allow(dead_code)] // the flow zoom (part 2) labels its columns with it
     pub fn letter(self) -> char {
         match self {
@@ -244,25 +171,27 @@ impl Stage {
 }
 
 /// A commit seen at one step of a slice: sha, subject, when.
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Step {
     pub sha: String,
     pub subject: String,
     pub when: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone)]
 pub struct Slice {
     pub id: String,
     pub stage: Stage,
-    /// "claude", "kimi" or "" when no lane is known yet.
+    /// The flags `caster.status/1` sets (stalled, cut, stale review ...).
+    pub flags: Vec<Flag>,
+    /// `claude`, an executor's name, or "" when no lane is known yet.
     pub who: String,
     pub brief: Option<Step>,
     pub lane: Option<Step>,
-    /// The review file (`<key>_review.md`) and when it was written.
+    /// The review record and when it was written.
     pub review: Option<(String, Option<DateTime<Utc>>)>,
     pub merge: Option<Step>,
-    /// What is working on it right now ("lane", "review", "merge", "kimi").
+    /// What is working on it right now ("lane", "review", "merge", or an executor's name).
     pub active: Option<String>,
     pub updated: Option<DateTime<Utc>>,
 }
@@ -279,20 +208,12 @@ impl Slice {
     }
 }
 
-/// A commit that plans slices: a study's lane or merge commit, with its body.
-#[derive(Debug, Clone, Default, serde::Serialize)]
-pub struct StudyCommit {
-    pub sha: String,
-    pub when: Option<DateTime<Utc>>,
-    pub subject: String,
-    pub body: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
+/// One question of the owner's questions file, with its raw body for the card and the reader.
+#[derive(Debug, Clone, Default)]
 pub struct Question {
     pub number: String,
     pub title: String,
-    /// Unanswered "Resposta:" lines.
+    /// Answer slots still empty.
     pub open: usize,
     pub total: usize,
     pub body: String,

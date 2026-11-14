@@ -42,8 +42,6 @@ deny = [
   { crate = "ureq", wrappers = [
     "caster-claude",
     "caster-exec",
-    # Temporary: removed by I1a, which ports the cockpit onto caster-claude and caster-exec.
-    "caster-cockpit",
   ], reason = "network access is confined to the provider crates" },
   # Sync I/O only: no async runtime anywhere.
   { crate = "tokio", reason = "caster is sync I/O only" },

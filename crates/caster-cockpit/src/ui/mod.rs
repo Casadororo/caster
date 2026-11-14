@@ -1,7 +1,9 @@
 //! The cockpit: the orchestrator on the left at full height (its state, what it needs, its conversation), and a rail
 //! on the right with what needs you, the work, and the budget. Zooms read one part whole: a question, the
 //! conversation, the work map. Nothing reaches the orchestrator without the owner: every action asks y/n, then pastes
-//! its text into Claude's input in the embedded pane and leaves Enter to the owner. No timer sends anything.
+//! its text into Claude's input in the embedded pane and leaves Enter to the owner. No timer sends anything. The owner
+//! keys (architecture §14): `g` pastes the go word, `a` an answer `Q<n>: …`, `s` a sign-off `signoff <gate>`; `H`
+//! writes a hold itself, with provenance `cockpit_key`. Under agent markers every owner key is refused.
 
 mod canvas;
 mod convo;
@@ -69,6 +71,18 @@ pub enum Mode {
     Confirm {
         text: String,
     },
+    /// y or n before a hold is written to the ledger (`H`, `:hold`).
+    ConfirmHold {
+        reason: Option<String>,
+    },
+}
+
+/// Where a confirmed paste goes: Claude's input in the embedded pane, or, in tests, a record of the bytes the pane
+/// would get (so no test starts a Claude process).
+enum Sink {
+    Pane,
+    #[cfg(test)]
+    Record(Vec<String>),
 }
 
 /// Text waiting for the Claude pane to draw before it is pasted.
@@ -103,6 +117,7 @@ pub struct App {
     pub status: String,
     pub embed: Option<Embed>,
     pending: Option<Pending>,
+    sink: Sink,
     /// The wrapped conversation and what it was wrapped for.
     pub convo: Option<(ConvoKey, Vec<convo::CLine>)>,
     /// The time the frame is drawn for (now, or the snapshot's time in `--frame`).
@@ -127,6 +142,7 @@ const PART2: &str = "coming in part 2";
 
 impl App {
     pub fn new(cfg: Config) -> Self {
+        let status = cfg.notice.clone().unwrap_or_else(|| "reading…".into());
         Self {
             cfg,
             snap: Snapshot::default(),
@@ -145,9 +161,10 @@ impl App {
             notes_scroll: 0,
             tools: false,
             mode: Mode::Normal,
-            status: "reading…".into(),
+            status,
             embed: None,
             pending: None,
+            sink: Sink::Pane,
             convo: None,
             now: Utc::now(),
             tick: 0,
@@ -156,7 +173,7 @@ impl App {
     }
 
     fn on_snapshot(&mut self, s: Snapshot) {
-        self.cock = Cockpit::build(&s, &self.cfg.areas);
+        self.cock = Cockpit::build(&s, &self.cfg);
         self.known = self
             .cock
             .tiles
@@ -200,14 +217,14 @@ impl App {
         self.cur_ask().map(|a| a.links.iter().cloned().collect())
     }
 
-    /// Something moves on screen: a spinner (the orchestrator busy, an agent or a Kimi run at work) or the pulse of
-    /// an orchestrator waiting for you.
+    /// Something moves on screen: a spinner (the orchestrator busy, an agent or an executor run at work) or the
+    /// pulse of an orchestrator waiting for you.
     /// How often the screen moves on its own: spinners turn at about 10 frames a second while something works; the
     /// "waiting for you" pulse alone needs only about 2; nothing animating, no motion frames at all.
     pub fn frame_every(&self) -> Option<Duration> {
         let o = self.snap.orchestrator.as_ref();
         let spinning = o.is_some_and(|o| o.job.busy || !o.working.is_empty())
-            || self.snap.kimi_runs.iter().any(|k| k.running)
+            || self.snap.runs.iter().any(|k| k.running)
             || self.snap.slices.iter().any(|s| s.active.is_some())
             || self.pending.is_some();
         if spinning {
@@ -223,12 +240,23 @@ impl App {
         self.status = s.into();
     }
 
+    /// Whether the owner keys work here; when they do not, the status line says why.
+    fn owner_keys(&mut self) -> bool {
+        match self.cfg.owner_refusal() {
+            Some(r) => {
+                self.say(r);
+                false
+            }
+            None => true,
+        }
+    }
+
     fn open_orchestrator(&mut self, rows: u16, cols: u16) {
-        if self.embed.is_some() {
+        if self.embed.is_some() || !self.owner_keys() {
             return;
         }
         let Some(job) = self.snap.orchestrator.as_ref().map(|o| o.job.clone()) else {
-            self.say(format!("no background job named {:?}", self.cfg.orchestrator));
+            self.say(no_session(&self.cfg.orchestrator));
             return;
         };
         let title = format!("claude attach {}", job.short);
@@ -245,6 +273,9 @@ impl App {
     }
 
     fn open_new(&mut self, rows: u16, cols: u16) {
+        if !self.owner_keys() {
+            return;
+        }
         let cwd = self.cfg.repo();
         let title = format!("claude (new) in {}", cwd.display());
         match Embed::spawn(title, "claude", &[], &cwd, rows, cols) {
@@ -255,6 +286,18 @@ impl App {
 
     /// After a y: open the session and paste `text` into its input once the pane has drawn. Enter stays the owner's.
     fn paste(&mut self, text: String, pane: (u16, u16)) {
+        if !self.owner_keys() {
+            return;
+        }
+        match &mut self.sink {
+            Sink::Pane => {}
+            #[cfg(test)]
+            Sink::Record(sent) => {
+                sent.push(embed::paste_bytes(&text, true));
+                self.say("pasted into Claude's input, not sent");
+                return;
+            }
+        }
         self.open_orchestrator(pane.0, pane.1);
         if self.embed.is_some() {
             self.pending = Some(Pending {
@@ -283,15 +326,60 @@ impl App {
     }
 
     fn ask_confirm(&mut self, text: String) {
-        self.mode = Mode::Confirm { text };
+        if self.owner_keys() {
+            self.mode = Mode::Confirm { text };
+        }
     }
 
-    /// The text that takes a question's defaults: "Question 22: I take the defaults: 1 sim, 2 só arte."
+    /// `H` and `:hold`: asks y/n before the hold is written; an active hold is said, not written again.
+    fn confirm_hold(&mut self, reason: Option<String>) {
+        if !self.owner_keys() {
+            return;
+        }
+        let hold = &self.snap.status.card.hold;
+        if hold.active {
+            let since = hold
+                .since
+                .map(|t| format!(" for {}", draw::dur((self.now - t).num_seconds())))
+                .unwrap_or_default();
+            let word = self.cfg.go_word.clone();
+            self.say(format!(
+                "the work is on hold already{since}; g pastes {word:?} to lift it"
+            ));
+            return;
+        }
+        self.mode = Mode::ConfirmHold { reason };
+    }
+
+    /// After a y: the hold goes into the ledger with provenance `cockpit_key`, and the state is read again.
+    fn write_hold(&mut self, reason: Option<String>, cmd: &std::sync::mpsc::Sender<Command>) {
+        match crate::owner::write_hold(&self.cfg, Utc::now(), reason.as_deref()) {
+            Ok(_) => {
+                let _ = cmd.send(Command::Refresh);
+                self.say("hold written (cockpit key); g pastes the go word that lifts it");
+            }
+            Err(e) => self.say(e),
+        }
+    }
+
+    /// `s` on the focused ask: `signoff <gate>` for an owner gate waiting.
+    fn signoff(&mut self) {
+        let gate = self
+            .cur_ask()
+            .filter(|a| a.kind == AskKind::SignOff)
+            .and_then(|a| a.gate.clone());
+        match gate.as_deref().and_then(crate::owner::signoff_text) {
+            Some(t) => self.ask_confirm(t),
+            None => self.say("s signs off an owner gate: focus one in needs you"),
+        }
+    }
+
+    /// The text that takes a question's defaults: "Q22: b", or "Q22: I take the defaults: 1 sim, 2 só arte."
     fn defaults_text(&self, n: u32) -> Option<String> {
-        self.cock.question(n)?.parsed.defaults_reply(n)
+        self.cock.question(n)?.defaults_reply()
     }
 
-    /// A typed answer, picked options spelled out: "Question 21: 1 (Ponto fraco tem prioridade dentro do mesmo golpe)".
+    /// A typed answer, picked options spelled out: "Q21: 1 (Ponto fraco tem prioridade dentro do mesmo golpe)".
     fn answer_text(&self, n: u32, picks: &[String], free: &str) -> Option<String> {
         let q = self.cock.question(n);
         let mut parts: Vec<String> = picks
@@ -304,17 +392,23 @@ impl App {
         if !free.trim().is_empty() {
             parts.push(free.trim().to_string());
         }
-        (!parts.is_empty()).then(|| format!("Question {n}: {}", parts.join("; ")))
+        crate::owner::answer_text(n, &parts.join("; "))
     }
 
-    /// `:reply <text>`, `:go`, `:stop`, `:answer N <text>`; plain text is a reply.
+    /// `:reply <text>`, `:go`, `:stop`, `:answer N <text>`, `:signoff <gate>`, `:hold [reason]`; plain text is a
+    /// reply.
     fn command(&mut self, line: &str) {
         let line = line.trim().trim_start_matches(':').trim();
         let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
         let rest = rest.trim();
         match cmd {
             "" => {}
-            "go" if rest.is_empty() => self.ask_confirm("go".into()),
+            "go" if rest.is_empty() => self.ask_confirm(crate::owner::go_text(&self.cfg)),
+            "signoff" => match crate::owner::signoff_text(rest) {
+                Some(t) => self.ask_confirm(t),
+                None => self.say(":signoff <gate>"),
+            },
+            "hold" => self.confirm_hold(Some(rest.to_string()).filter(|r| !r.is_empty())),
             "stop" if rest.is_empty() => self.ask_confirm("stop".into()),
             "reply" if !rest.is_empty() => self.ask_confirm(rest.into()),
             "reply" => self.say(":reply <text>"),
@@ -407,7 +501,7 @@ impl App {
         }
     }
 
-    fn on_key(&mut self, k: KeyEvent, cmd: &std::sync::mpsc::Sender<Command>, pane: (u16, u16)) {
+    pub(crate) fn on_key(&mut self, k: KeyEvent, cmd: &std::sync::mpsc::Sender<Command>, pane: (u16, u16)) {
         if let Some(e) = self.embed.as_mut() {
             if embed::is_detach(&k) {
                 e.close();
@@ -428,6 +522,13 @@ impl App {
                 match k.code {
                     KeyCode::Char('y') | KeyCode::Char('Y') => self.paste(text, pane),
                     _ => self.say("not sent"),
+                }
+                return;
+            }
+            Mode::ConfirmHold { reason } => {
+                match k.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => self.write_hold(reason, cmd),
+                    _ => self.say("no hold written"),
                 }
                 return;
             }
@@ -513,8 +614,10 @@ impl App {
             KeyCode::Char('t') => self.tools = !self.tools,
             KeyCode::Char('n') => self.open_new(pane.0, pane.1),
             KeyCode::Char('o') => self.open_orchestrator(pane.0, pane.1),
-            KeyCode::Char('g') => self.ask_confirm("go".into()),
+            KeyCode::Char('g') => self.ask_confirm(crate::owner::go_text(&self.cfg)),
             KeyCode::Char('S') => self.ask_confirm("stop".into()),
+            KeyCode::Char('H') => self.confirm_hold(None),
+            KeyCode::Char('s') if self.focus == Pane::Needs || self.zoom == Some(Zoom::Reader) => self.signoff(),
             KeyCode::Char(':') => {
                 self.mode = Mode::Typing {
                     buf: String::new(),
@@ -622,8 +725,8 @@ impl App {
     }
 }
 
-/// The main states drawn once as plain text (`waggle --frame`): the cockpit, a question focused, the work map, the
-/// question reader and the conversation zoom.
+/// The main states drawn once as plain text (`caster cockpit --frame`): the cockpit, a question focused, the work
+/// map, the question reader and the conversation zoom.
 pub fn frames(cfg: Config, snap: Snapshot, w: u16, h: u16) -> anyhow::Result<String> {
     use ratatui::{Terminal, backend::TestBackend};
     let mut term = Terminal::new(TestBackend::new(w, h))?;
@@ -670,8 +773,18 @@ pub fn frames(cfg: Config, snap: Snapshot, w: u16, h: u16) -> anyhow::Result<Str
     Ok(out)
 }
 
-pub fn run(cfg: Config) -> anyhow::Result<()> {
-    let (snaps, cmd) = collect::spawn(cfg.clone());
+/// What the status line says when no orchestrator session is found.
+pub fn no_session(orchestrator: &str) -> String {
+    let name = orchestrator.trim();
+    if name.is_empty() || name == "auto" {
+        "no session found working in the repository".into()
+    } else {
+        format!("no session named {name:?}")
+    }
+}
+
+pub fn run(factory: caster_state::CtxFactory, cfg: Config) -> anyhow::Result<()> {
+    let (snaps, cmd) = collect::spawn(factory, cfg.clone());
     let mut app = App::new(cfg);
     let mut terminal = ratatui::init();
     let started = Instant::now();
@@ -747,160 +860,175 @@ pub fn run(cfg: Config) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::model::*;
+    use caster_contracts::config::OwnerGate;
+    use caster_contracts::owner::Question as OwnerQuestion;
+    use caster_contracts::state::{ActionKind, NextAction};
     use chrono::{Duration as D, Utc};
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn item(kind: Feed, text: &str) -> FeedItem {
-        FeedItem {
-            when: Some(Utc::now()),
-            kind,
-            text: text.into(),
-        }
+    fn window(label: &str, used: f64, resets: chrono::DateTime<Utc>) -> Window {
+        let mut w = Window::default();
+        w.label = label.into();
+        w.used = used;
+        w.resets = Some(resets);
+        w
     }
 
-    fn sample() -> Snapshot {
-        let now = Some(Utc::now());
+    fn typed_question(n: u32, title: &str, blocks: &[&str], default: Option<&str>) -> OwnerQuestion {
+        let mut q = OwnerQuestion::default();
+        q.n = n;
+        q.title = title.into();
+        q.question = format!("{title}?");
+        q.blocks = blocks.iter().map(|b| (*b).to_string()).collect();
+        q.default = default.map(String::from);
+        q
+    }
+
+    /// The sample snapshot, every time relative to `at`: the orchestrator blocked with its conversation (the legacy
+    /// prose reading) and the typed state that says the same (a hold, three questions, an owner gate waiting, the
+    /// next actions, a push owed).
+    fn sample_at(at: chrono::DateTime<Utc>) -> Snapshot {
+        let now = Some(at);
+        let ago = |m: i64| Some(at - D::minutes(m));
+        let item = |m: i64, kind: Feed, text: &str| FeedItem::new(ago(m), kind, text);
         let lane = Agent {
             id: "a1".into(),
-            job: "4bac125b".into(),
+            job: "0f3c9a1d".into(),
             description: "Merge G21-S2 with review fixes and a very long description that must be cut".into(),
             model: "claude-opus-5-5".into(),
             status: AgentStatus::Running,
             cwd: "C:/wt".into(),
-            branch: "worktree-agent-a1".into(),
-            started: now,
-            last: now,
+            branch: "lane/G21-S2".into(),
+            started: ago(40),
+            last: ago(1),
             context: 457_000,
             turns: 120,
             activity: "→ Bash: Run the drills".into(),
+            ..Agent::default()
         };
         let step = |sha: &str, subject: &str| Step {
             sha: sha.into(),
             subject: subject.into(),
-            when: now,
+            when: ago(30),
         };
-        Snapshot {
+        let mut claude = Usage::default();
+        claude.provider = "claude".into();
+        claude.windows = vec![
+            window("5h", 72.0, at + D::hours(2)),
+            window("week", 18.0, at + D::days(5)),
+        ];
+        claude.read_at = at;
+        let mut exec = Usage::default();
+        exec.provider = "exec".into();
+        exec.read_at = at;
+        exec.note = Some("token expired".into());
+        let mut s = Snapshot {
             taken: now,
-            claude: Some(Usage {
-                windows: vec![
-                    Window {
-                        label: "5h".into(),
-                        used: 72.0,
-                        resets: Some(Utc::now() + D::hours(2)),
-                    },
-                    Window {
-                        label: "week".into(),
-                        used: 18.0,
-                        resets: Some(Utc::now() + D::days(5)),
-                    },
-                ],
-                read_at: Utc::now(),
-                note: None,
-            }),
-            kimi: Some(Usage {
-                windows: vec![],
-                read_at: Utc::now(),
-                note: Some("token expired".into()),
-            }),
+            claude: Some(claude),
+            exec: Some(exec),
             history: (0..12)
-                .map(|i| QuotaPoint {
-                    source: "claude".into(),
-                    at: Utc::now() - D::minutes(5 * (12 - i)),
-                    windows: vec![("5h".into(), 60.0 + i as f64), ("week".into(), 15.0 + i as f64 / 4.0)],
+                .map(|i| {
+                    let mut p = QuotaPoint::default();
+                    p.source = "claude".into();
+                    p.at = at - D::minutes(5 * (12 - i));
+                    p.windows = vec![("5h".into(), 60.0 + i as f64), ("week".into(), 15.0 + i as f64 / 4.0)];
+                    p
                 })
                 .collect(),
             integration: Some(Integration {
-                branch: "worktree-foundation".into(),
+                branch: "main".into(),
                 head: "74a8868".into(),
-                subject: "G30-W3 merged: the Sump".into(),
+                subject: "G30-W3 merged: the pump room".into(),
                 ahead: 1,
                 behind: 0,
                 dirty: 2,
                 recent: vec![Commit {
                     sha: "74a8868".into(),
-                    when: now,
-                    subject: "G30-W3 merged: the Sump".into(),
+                    when: ago(25),
+                    subject: "G30-W3 merged: the pump room".into(),
                     pushed: false,
                 }],
             }),
             orchestrator: Some(Orchestrator {
                 job: Job {
-                    short: "4bac125b".into(),
-                    name: "cinderhive".into(),
+                    short: "0f3c9a1d".into(),
+                    name: "acme".into(),
                     state: "blocked".into(),
                     detail: "agents stopped; awaiting go".into(),
                     needs: "reply go to resume; answer questions 21, 22, 23; provide W2 palette".into(),
                     cwd: "C:/x".into(),
                     session_id: "s".into(),
-                    updated: now,
+                    updated: ago(20),
                     tokens: 6_958_157,
                     tasks: 1,
                     live: true,
                     busy: false,
+                    ..Job::default()
                 },
                 feed: vec![
                     item(
+                        60,
                         Feed::Said,
                         "Waiting on you: questions 21 and 22.\n- 22: the plan. The W5 lane waits for this.",
                     ),
-                    item(Feed::You, "hoje não é para puxar trabalho"),
+                    item(50, Feed::You, "hoje não é para puxar trabalho"),
                     item(
+                        45,
                         Feed::Said,
-                        "Understood: nothing today.\n\nI'm stopping the two agents I just started, then checking that the foundation tree is clean, with a line long enough to wrap twice at eighty columns.\n\nThe queue for when you say go is in queue.md:\n1. finish the S2 merge;\n2. write the W5 brief.",
+                        "Understood: nothing today.\n\nI'm stopping the two agents I just started, then checking that the integration tree is clean, with a line long enough to wrap twice at eighty columns.\n\nThe queue for when you say go is in queue.md:\n1. finish the S2 merge;\n2. write the W5 brief.",
                     ),
-                    item(Feed::Tool, "→ TaskStop"),
-                    item(Feed::Notice, "Agent \"Merge E6B, E3C, K2\" was stopped by Claude"),
-                    item(Feed::Said, "Your palette sign-off for W2 is still open, as before."),
-                    item(Feed::TurnEnd, "5m"),
-                    item(Feed::Error, "You've hit your 5-hour limit"),
+                    item(44, Feed::Tool, "→ TaskStop"),
+                    item(43, Feed::Notice, "Agent \"Merge E6B, E3C, K2\" was stopped by Claude"),
+                    item(30, Feed::Said, "Your palette sign-off for W2 is still open, as before."),
+                    item(29, Feed::TurnEnd, "5m"),
+                    item(20, Feed::Error, "You've hit your 5-hour limit"),
                 ],
                 recap: "O objetivo é entregar o alpha 0.1.".into(),
-                recap_at: now,
+                recap_at: ago(15),
                 model: "claude-opus-5-5".into(),
                 context: 294_000,
-                last: now,
+                last: ago(1),
                 turn_since: None,
                 working: vec![lane.clone()],
                 ..Orchestrator::default()
             }),
             agents: vec![lane],
-            kimi_runs: vec![KimiRun {
+            runs: vec![ExecRun {
+                executor: "exec".into(),
                 slice: "G29-K2".into(),
                 running: true,
-                exit_code: None,
-                wall_s: None,
-                finished: None,
-                accepted: None,
-                last: String::new(),
+                ..ExecRun::default()
             }],
             slices: vec![
                 Slice {
                     id: "G21-S2".into(),
                     stage: Stage::Reviewed,
+                    flags: vec![],
                     who: "claude".into(),
                     brief: Some(step("b1", "Agents: G21-S2 (bodies) brief")),
-                    lane: Some(step("7638a06", "G21-S2: MPFB2")),
-                    review: Some(("s2_review.md".into(), now)),
+                    lane: Some(step("7638a06", "G21-S2: mesh importer")),
+                    review: Some(("g21-s2.json".into(), ago(10))),
                     merge: None,
                     active: Some("merge".into()),
-                    updated: now,
+                    updated: ago(10),
                 },
                 Slice {
                     id: "G30-W1".into(),
                     stage: Stage::Pushed,
+                    flags: vec![],
                     who: "claude".into(),
                     brief: None,
-                    lane: Some(step("479ba1e", "G30-W1: maps study, option B slices W3-W6")),
+                    lane: Some(step("479ba1e", "G30-W1: levels study, option B slices W3-W6")),
                     review: None,
                     merge: Some(step("110e738", "G30-W1 merged: the study")),
                     active: None,
-                    updated: now,
+                    updated: ago(30),
                 },
             ],
             questions: vec![
                 Question {
                     number: "21".into(),
-                    title: "Golpe (Foreman) — 10-31".into(),
+                    title: "Golpe (Bastion) — 10-31".into(),
                     open: 1,
                     total: 1,
                     body: "Contexto.\n\n1. (recomendo) Ponto fraco primeiro\n2. Só um flag\n\nResposta:\n".into(),
@@ -920,14 +1048,76 @@ mod tests {
                     body: "**Resposta:**\n".into(),
                 },
             ],
-            studies: vec![],
-            known_ids: vec![],
             errors: vec!["git: test".into()],
+            ..Snapshot::default()
+        };
+        let card = &mut s.status.card;
+        card.hold.active = true;
+        card.hold.since = ago(50);
+        card.hold.reason = Some("hoje não".into());
+        card.owner.gates_waiting = vec!["w2-palette".into()];
+        let mut merge = NextAction::default();
+        merge.kind = ActionKind::Merge;
+        merge.id = Some("G21-S2".into());
+        merge.why = "reviewed, 3/3 decided".into();
+        let mut brief = NextAction::default();
+        brief.kind = ActionKind::Brief;
+        brief.id = Some("G30-W5".into());
+        brief.why = "planned".into();
+        card.next = vec![merge, brief];
+        s.status.questions = vec![
+            typed_question(21, "Golpe (Bastion) — 10-31", &["G21-S2"], None),
+            typed_question(22, "Planta (W3) — OK antes do W5", &["G30-W5"], Some("sim")),
+            typed_question(9, "Munição", &[], Some("b")),
+        ];
+        s.asked.insert(21, at - D::minutes(60));
+        s
+    }
+
+    fn sample() -> Snapshot {
+        sample_at(Utc::now())
+    }
+
+    /// The test settings: the legacy question markers of the sample, and its owner gate.
+    fn cfg() -> Config {
+        let mut gate = OwnerGate::default();
+        gate.name = "w2-palette".into();
+        gate.covers = vec!["G30-W2".into(), "G30-W1".into()];
+        Config {
+            locale: caster_core::locale::preset("legacy"),
+            owner_gates: vec![gate],
+            ..Config::default()
         }
     }
 
     fn key(c: KeyCode) -> KeyEvent {
         KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    /// An app whose confirmed pastes are recorded, not sent to a Claude pane.
+    fn recording(cfg: Config) -> App {
+        let mut app = App::new(cfg);
+        app.sink = Sink::Record(Vec::new());
+        app
+    }
+
+    fn sent(app: &App) -> Vec<String> {
+        match &app.sink {
+            Sink::Record(v) => v.clone(),
+            Sink::Pane => Vec::new(),
+        }
+    }
+
+    fn select(app: &mut App, pred: impl Fn(&crate::derive::Ask) -> bool) -> bool {
+        match app.cock.asks.iter().position(pred) {
+            Some(i) => {
+                app.focus = Pane::Needs;
+                app.zoom = None;
+                app.need_sel = i;
+                true
+            }
+            None => false,
+        }
     }
 
     #[test]
@@ -946,7 +1136,7 @@ mod tests {
         for (w, h) in sizes {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             for snap in [Snapshot::default(), sample()] {
-                let mut app = App::new(Config::default());
+                let mut app = App::new(cfg());
                 app.on_snapshot(snap);
                 for focus in Pane::ALL {
                     for zoom in [None, Some(Zoom::Convo), Some(Zoom::Reader), Some(Zoom::Map)] {
@@ -974,6 +1164,9 @@ mod tests {
                 app.overlay = None;
                 for mode in [
                     Mode::Confirm { text: "go".into() },
+                    Mode::ConfirmHold {
+                        reason: Some("a long reason for the hold".into()),
+                    },
                     Mode::Typing {
                         buf: "hello".into(),
                         answer: Some(21),
@@ -993,7 +1186,7 @@ mod tests {
     #[test]
     fn actions_ask_first_and_never_send() {
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut app = App::new(Config::default());
+        let mut app = App::new(cfg());
         app.on_snapshot(sample());
         app.on_key(key(KeyCode::Char('g')), &tx, (20, 80));
         assert_eq!(app.mode, Mode::Confirm { text: "go".into() });
@@ -1010,22 +1203,20 @@ mod tests {
     #[test]
     fn answering_picks_options_and_defaults() {
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut app = App::new(Config::default());
+        let mut app = App::new(cfg());
         app.on_snapshot(sample());
-        let q21 = app
-            .cock
-            .asks
-            .iter()
-            .position(|a| a.kind == AskKind::Question(21))
-            .unwrap();
-        app.need_sel = q21;
+        assert!(
+            select(&mut app, |a| a.kind == AskKind::Question(21)),
+            "{:?}",
+            app.cock.asks
+        );
         app.on_key(key(KeyCode::Char('a')), &tx, (20, 80));
         app.on_key(key(KeyCode::Char('1')), &tx, (20, 80));
         app.on_key(key(KeyCode::Enter), &tx, (20, 80));
         assert_eq!(
             app.mode,
             Mode::Confirm {
-                text: "Question 21: 1 (Ponto fraco primeiro)".into()
+                text: "Q21: 1 (Ponto fraco primeiro)".into()
             }
         );
         app.mode = Mode::Normal;
@@ -1033,7 +1224,7 @@ mod tests {
         assert_eq!(
             app.mode,
             Mode::Confirm {
-                text: "Question 21: I take the defaults: 1 (Ponto fraco primeiro, recommended).".into()
+                text: "Q21: I take the defaults: 1 (Ponto fraco primeiro, recommended).".into()
             }
         );
         app.mode = Mode::Normal;
@@ -1041,7 +1232,7 @@ mod tests {
         assert_eq!(
             app.mode,
             Mode::Confirm {
-                text: "Question 22: 0 sim, 1 sim".into()
+                text: "Q22: 0 sim, 1 sim".into()
             }
         );
         app.mode = Mode::Normal;
@@ -1055,18 +1246,209 @@ mod tests {
         app.mode = Mode::Normal;
         app.command(":go");
         assert_eq!(app.mode, Mode::Confirm { text: "go".into() });
+        app.mode = Mode::Normal;
+        app.command(":signoff w2-palette");
+        assert_eq!(
+            app.mode,
+            Mode::Confirm {
+                text: "signoff w2-palette".into()
+            }
+        );
+    }
+
+    /// R-SEND-01: whatever an owner key pastes reaches Claude's input as one bracketed line with no carriage return
+    /// or line feed, so nothing is sent before the owner presses Enter there.
+    #[test]
+    fn cockpit_paste_has_no_cr() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = recording(cfg());
+        app.on_snapshot(sample());
+        let y = |app: &mut App| app.on_key(key(KeyCode::Char('y')), &tx, (20, 80));
+        // g: the go word.
+        app.on_key(key(KeyCode::Char('g')), &tx, (20, 80));
+        y(&mut app);
+        // a: an answer with a picked option and typed text.
+        assert!(select(&mut app, |a| a.kind == AskKind::Question(21)));
+        app.on_key(key(KeyCode::Char('a')), &tx, (20, 80));
+        app.on_key(key(KeyCode::Char('1')), &tx, (20, 80));
+        for c in "and the rest".chars() {
+            app.on_key(key(KeyCode::Char(c)), &tx, (20, 80));
+        }
+        app.on_key(key(KeyCode::Enter), &tx, (20, 80));
+        y(&mut app);
+        // d: the defaults.
+        assert!(select(&mut app, |a| a.kind == AskKind::Question(21)));
+        app.on_key(key(KeyCode::Char('d')), &tx, (20, 80));
+        y(&mut app);
+        // s: a sign-off, where the asks carry an owner gate (typed state).
+        let gated = select(&mut app, |a| a.gate.is_some());
+        if gated {
+            app.on_key(key(KeyCode::Char('s')), &tx, (20, 80));
+            y(&mut app);
+        }
+        // The : line, with text that tries to end the paste and press Enter.
+        app.command(":reply one\rtwo\n\x1b[201~three\r\n");
+        y(&mut app);
+        let pasted = sent(&app);
+        let mut expected = vec![
+            "go".to_string(),
+            "Q21: 1 (Ponto fraco primeiro); and the rest".to_string(),
+            "Q21: I take the defaults: 1 (Ponto fraco primeiro, recommended).".to_string(),
+        ];
+        if gated {
+            expected.push("signoff w2-palette".into());
+        }
+        expected.push("one two [201~three".into());
+        let inner: Vec<String> = pasted
+            .iter()
+            .map(|p| {
+                p.strip_prefix("\x1b[200~")
+                    .and_then(|p| p.strip_suffix("\x1b[201~"))
+                    .unwrap_or_else(|| panic!("one bracketed paste: {p:?}"))
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(inner, expected);
+        for p in &pasted {
+            assert!(!p.contains(['\r', '\n']), "no CR or LF: {p:?}");
+            assert_eq!(
+                p.matches('\x1b').count(),
+                2,
+                "only the paste's own brackets carry ESC: {p:?}"
+            );
+        }
+        assert!(
+            app.embed.is_none() && app.pending.is_none(),
+            "nothing was sent anywhere else"
+        );
+
+        // Any text at all: the paste bytes never carry CR or LF, bracketed or not.
+        use proptest::prelude::*;
+        let mut runner = proptest::test_runner::TestRunner::default();
+        runner
+            .run(
+                &(proptest::collection::vec(any::<char>(), 0..80), any::<bool>()),
+                |(chars, bracketed)| {
+                    let text: String = chars.into_iter().collect();
+                    let out = embed::paste_bytes(&text, bracketed);
+                    prop_assert!(!out.contains(['\r', '\n']), "{out:?}");
+                    let body = if bracketed {
+                        out.strip_prefix("\x1b[200~")
+                            .and_then(|o| o.strip_suffix("\x1b[201~"))
+                            .unwrap_or("\x1b")
+                            .to_string()
+                    } else {
+                        out.clone()
+                    };
+                    prop_assert!(!body.chars().any(|c| c.is_control() && c != '\t'), "{out:?}");
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn cockpit_owner_keys_refused_under_agent_markers() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut c = cfg();
+        c.agent_markers = vec!["CLAUDECODE".into()];
+        let tmp = tempfile::tempdir().unwrap();
+        c.ops_dir = tmp.path().join("ops");
+        let mut app = recording(c);
+        app.on_snapshot(sample());
+        for k in ['g', 'S', 'H', 'o', 'n'] {
+            app.on_key(key(KeyCode::Char(k)), &tx, (20, 80));
+            assert_eq!(app.mode, Mode::Normal, "{k} is refused");
+            assert!(app.status.contains("agent markers (CLAUDECODE)"), "{k}: {}", app.status);
+            app.status.clear();
+        }
+        assert!(select(&mut app, |a| a.kind == AskKind::Question(21)));
+        app.on_key(key(KeyCode::Char('d')), &tx, (20, 80));
+        assert_eq!(app.mode, Mode::Normal, "d is refused");
+        app.command(":hold now");
+        assert_eq!(app.mode, Mode::Normal, ":hold is refused");
+        assert!(
+            sent(&app).is_empty() && app.embed.is_none(),
+            "nothing pasted, no session opened"
+        );
+        assert!(!tmp.path().join("ops").exists(), "no hold written");
+    }
+
+    #[test]
+    fn cockpit_hold_key_writes_after_y() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path().join("ops");
+        let mut c = cfg();
+        c.ops_dir = ops.clone();
+        let mut app = recording(c);
+        let mut s = sample();
+        app.on_snapshot(s.clone());
+        app.on_key(key(KeyCode::Char('H')), &tx, (20, 80));
+        assert_eq!(app.mode, Mode::Normal, "a hold is already active");
+        assert!(app.status.contains("on hold already"), "{}", app.status);
+        s.status.card.hold = Default::default();
+        app.on_snapshot(s);
+        app.on_key(key(KeyCode::Char('H')), &tx, (20, 80));
+        assert_eq!(app.mode, Mode::ConfirmHold { reason: None });
+        app.on_key(key(KeyCode::Char('n')), &tx, (20, 80));
+        assert!(!ops.join("ledger.jsonl").exists(), "n writes nothing");
+        app.command(":hold waiting for the review");
+        assert_eq!(
+            app.mode,
+            Mode::ConfirmHold {
+                reason: Some("waiting for the review".into())
+            }
+        );
+        app.on_key(key(KeyCode::Char('y')), &tx, (20, 80));
+        assert!(app.status.contains("hold written"), "{}", app.status);
+        assert_eq!(rx.try_recv().ok(), Some(Command::Refresh), "the state is read again");
+        let lines = caster_io::ledger::Ledger::open(&ops)
+            .unwrap()
+            .read(&Default::default())
+            .unwrap();
+        let hold = caster_core::owner::hold_state(&lines);
+        assert!(hold.active);
+        assert_eq!(hold.reason.as_deref(), Some("waiting for the review"));
+        assert!(sent(&app).is_empty(), "a hold is written, never pasted");
+    }
+
+    #[cfg(not(feature = "legacy-prose"))]
+    #[test]
+    fn cockpit_signoff_key_names_the_gate() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = recording(cfg());
+        app.on_snapshot(sample());
+        assert!(select(&mut app, |a| a.kind == AskKind::SignOff));
+        assert_eq!(
+            app.cur_ask().unwrap().links,
+            ["G30-W1"],
+            "the gate's covered slices light up"
+        );
+        app.on_key(key(KeyCode::Char('s')), &tx, (20, 80));
+        assert_eq!(
+            app.mode,
+            Mode::Confirm {
+                text: "signoff w2-palette".into()
+            }
+        );
+        app.mode = Mode::Normal;
+        assert!(select(&mut app, |a| a.kind == AskKind::Push));
+        app.on_key(key(KeyCode::Char('s')), &tx, (20, 80));
+        assert_eq!(app.mode, Mode::Normal, "s works on a sign-off only");
+        assert!(app.status.contains("owner gate"), "{}", app.status);
     }
 
     #[test]
     fn only_spinners_run_at_ten_frames() {
-        let mut app = App::new(Config::default());
+        let mut app = App::new(cfg());
         let mut s = sample();
         app.on_snapshot(s.clone());
         assert_eq!(app.frame_every(), Some(Duration::from_millis(100)), "a lane works");
         let o = s.orchestrator.as_mut().unwrap();
         o.working.clear();
         o.job.busy = false;
-        s.kimi_runs.iter_mut().for_each(|k| k.running = false);
+        s.runs.iter_mut().for_each(|k| k.running = false);
         s.slices.iter_mut().for_each(|x| x.active = None);
         app.on_snapshot(s.clone());
         assert_eq!(
@@ -1082,7 +1464,7 @@ mod tests {
     #[test]
     fn focus_scroll_and_zoom_keys() {
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut app = App::new(Config::default());
+        let mut app = App::new(cfg());
         app.on_snapshot(sample());
         app.on_key(key(KeyCode::Char('1')), &tx, (20, 80));
         assert_eq!(app.focus, Pane::Orch);
@@ -1113,5 +1495,36 @@ mod tests {
         );
         app.on_key(key(KeyCode::Right), &tx, (20, 80));
         assert_ne!(app.map_sel.as_deref(), Some("G21-S2"), "arrows move on the map");
+    }
+
+    /// The frames as text with the wall-clock times masked: the conversation and the gauges show local times, which
+    /// depend on the machine's time zone.
+    #[cfg(not(feature = "legacy-prose"))]
+    fn masked(text: &str) -> String {
+        let clock = regex::Regex::new(r"\b\d{2}:\d{2}\b").unwrap();
+        let day = regex::Regex::new(r"\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b").unwrap();
+        let date = regex::Regex::new(r"\b\d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b").unwrap();
+        let t = clock.replace_all(text, "hh:mm");
+        let t = date.replace_all(&t, "DD Mmm");
+        day.replace_all(&t, "Ddd").into_owned()
+    }
+
+    /// The TestBackend goldens of architecture §14: the main frames at the two designed sizes.
+    #[cfg(not(feature = "legacy-prose"))]
+    #[test]
+    fn cockpit_frames_160x45() {
+        use chrono::TimeZone;
+        let at = Utc.with_ymd_and_hms(2026, 11, 14, 15, 0, 0).unwrap();
+        let text = frames(cfg(), sample_at(at), 160, 45).unwrap();
+        insta::assert_snapshot!("frames_160x45", masked(&text));
+    }
+
+    #[cfg(not(feature = "legacy-prose"))]
+    #[test]
+    fn cockpit_frames_120x36() {
+        use chrono::TimeZone;
+        let at = Utc.with_ymd_and_hms(2026, 11, 14, 15, 0, 0).unwrap();
+        let text = frames(cfg(), sample_at(at), 120, 36).unwrap();
+        insta::assert_snapshot!("frames_120x36", masked(&text));
     }
 }

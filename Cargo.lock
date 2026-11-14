@@ -439,7 +439,6 @@ dependencies = [
  "caster-claude",
  "caster-contracts",
  "caster-core",
- "caster-exec",
  "caster-formats",
  "caster-io",
  "caster-op",
@@ -453,14 +452,10 @@ dependencies = [
  "proptest",
  "ratatui",
  "regex",
- "serde",
  "serde_json",
- "sysinfo",
  "tempfile",
- "thiserror 2.0.21",
  "toml",
  "unicode-width",
- "ureq",
  "vt100",
 ]
 

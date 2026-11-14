@@ -1,4 +1,4 @@
-//! The palette: warm neutrals, one accent (honey) for focus and motion, cyan for the owner, red for alarms only.
+//! The palette: warm neutrals, one accent (amber) for focus and motion, cyan for the owner, red for alarms only.
 //! Truecolor, as Windows Terminal draws it.
 
 use ratatui::style::Color;
@@ -17,10 +17,10 @@ pub const DIM: Color = rgb(0x8e877b);
 pub const OLDER: Color = rgb(0xa69f93);
 pub const TEXT: Color = rgb(0xddd6c8);
 pub const BRIGHT: Color = rgb(0xf6f0e4);
-pub const HONEY: Color = rgb(0xf0b54a);
-pub const HONEY_DIM: Color = rgb(0xa57c35);
-pub const HONEY_FAINT: Color = rgb(0x5a4524);
-pub const HONEY_BG: Color = rgb(0x2a2216);
+pub const AMBER: Color = rgb(0xf0b54a);
+pub const AMBER_DIM: Color = rgb(0xa57c35);
+pub const AMBER_FAINT: Color = rgb(0x5a4524);
+pub const AMBER_BG: Color = rgb(0x2a2216);
 pub const YOU: Color = rgb(0x7fd3e0);
 pub const YOU_DIM: Color = rgb(0x4a8b95);
 pub const YOU_BG: Color = rgb(0x15292c);

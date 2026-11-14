@@ -388,11 +388,11 @@ mod tests {
 
     #[test]
     fn segments_wrap_at_spaces() {
-        let s = [seg("one two ", st(TEXT)), seg("three", st(HONEY))];
+        let s = [seg("one two ", st(TEXT)), seg("three", st(AMBER))];
         let w = wrap_segs(&s, 8, 6);
         assert_eq!(w.len(), 2);
         assert_eq!(w[0], [seg("one two", st(TEXT))]);
-        assert_eq!(w[1], [seg("three", st(HONEY))]);
+        assert_eq!(w[1], [seg("three", st(AMBER))]);
     }
 
     #[test]

@@ -9,36 +9,64 @@ use super::theme::*;
 use super::{App, Pane};
 use crate::derive::{AskKind, work};
 use crate::model::Stage;
+use caster_contracts::locale::Locale;
 use regex::Regex;
-use std::sync::LazyLock;
 
 // ───────────────────────────── the reader
 
-static Q_HI: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?P<ans>\**Resposta:\**)",
-        r"|(?P<def>\((?:padrão|recomendo)[^)]*\))",
-        r"|(?P<win>C:\\\S+)",
-        r"|(?P<path>\b(?:[\w-]+/)+[\w-]+\.\w+\b|\b[\w-]+\.(?:md|png|gd|json)\b)",
-        r"|(?P<bold>\*\*[^*]+\*\*)"
-    ))
-    .unwrap()
-});
+/// The highlighter of a question's text under the project's locale: its answer marker ("Answer:", "Resposta:") on a
+/// cyan band, its default and recommendation marks amber, paths dim, **bold** bright.
+struct QHi {
+    re: Option<Regex>,
+    answer: String,
+}
 
-/// A line of a question's text: "Resposta:" on a cyan band, defaults honey, paths dim, **bold** bright.
-fn q_line(text: &str) -> Vec<Seg> {
+impl QHi {
+    fn new(loc: &Locale) -> Self {
+        let answer = if loc.answer.trim().is_empty() {
+            "Answer".to_string()
+        } else {
+            loc.answer.trim().to_string()
+        };
+        let marks: Vec<String> = std::iter::once(&loc.default)
+            .chain(&loc.recommend)
+            .map(|w| w.trim())
+            .filter(|w| !w.is_empty())
+            .map(regex::escape)
+            .collect();
+        let def = if marks.is_empty() {
+            String::new()
+        } else {
+            format!(r"|(?P<def>\((?:{})[^)]*\))", marks.join("|"))
+        };
+        let pattern = format!(
+            r"(?i)(?P<ans>\**{}:\**){def}|(?P<win>\b[A-Z]:\\\S+)|(?P<path>\b(?:[\w-]+/)+[\w-]+\.\w+\b|\b[\w-]+\.(?:md|png|json|toml|rs)\b)|(?P<bold>\*\*[^*]+\*\*)",
+            regex::escape(&answer)
+        );
+        Self {
+            re: Regex::new(&pattern).ok(),
+            answer,
+        }
+    }
+}
+
+/// A line of a question's text: the answer marker on a cyan band, defaults amber, paths dim, **bold** bright.
+fn q_line(hi: &QHi, text: &str) -> Vec<Seg> {
     let mut out = Vec::new();
     let mut last = 0;
-    for c in Q_HI.captures_iter(text) {
+    let Some(re) = &hi.re else {
+        return vec![seg(text, st(TEXT))];
+    };
+    for c in re.captures_iter(text) {
         let m = c.get(0).unwrap();
         if m.start() > last {
             out.push(seg(&text[last..m.start()], st(TEXT)));
         }
         let s = m.as_str();
         out.push(if c.name("ans").is_some() {
-            seg("Resposta:", st(YOU_INK).on(YOU_BG).b())
+            seg(format!("{}:", hi.answer), st(YOU_INK).on(YOU_BG).b())
         } else if c.name("def").is_some() {
-            seg(s, st(HONEY))
+            seg(s, st(AMBER))
         } else if c.name("win").is_some() {
             seg(s, st(FAINT))
         } else if c.name("path").is_some() {
@@ -143,7 +171,8 @@ fn question_lines(app: &App, n: u32, w: usize, out: &mut Vec<Vec<Seg>>) {
         label_rows(out, "unblocks", vec![seg(&q.why, st(YOU))], w);
     }
     out.push(vec![]);
-    block(out, &reflow(q.body.trim_matches('\n')), w, q_line);
+    let hi = QHi::new(&app.cfg.locale);
+    block(out, &reflow(q.body.trim_matches('\n')), w, |t| q_line(&hi, t));
     if !q.parsed.items.is_empty() {
         out.push(vec![]);
         let mut segs = Vec::new();
@@ -151,9 +180,9 @@ fn question_lines(app: &App, n: u32, w: usize, out: &mut Vec<Vec<Seg>>) {
             let word = it.default_word().unwrap_or_else(|| "no default".into());
             segs.push(seg(
                 format!("{}{} ", if segs.is_empty() { "" } else { "   " }, it.k),
-                st(HONEY_DIM).b(),
+                st(AMBER_DIM).b(),
             ));
-            segs.push(seg(word, st(if it.default_word().is_some() { HONEY } else { DIM })));
+            segs.push(seg(word, st(if it.default_word().is_some() { AMBER } else { DIM })));
         }
         label_rows(out, "defaults", segs, w);
     }
@@ -169,10 +198,12 @@ pub fn reader(c: &mut Canvas, app: &App, r: R) {
     let pos = format!("{} of {total} · ←→ the next", app.need_sel.min(total - 1) + 1);
     let label = match a.kind {
         AskKind::Question(_) => "question",
-        AskKind::Go => "reply go",
+        AskKind::Go => "go",
         AskKind::Reply => "your reply",
         AskKind::SignOff => "sign-off",
         AskKind::Push => "push",
+        AskKind::Rejected => "rejected",
+        AskKind::Budget => "budget",
         AskKind::Later => "later",
     };
     heading(
@@ -201,9 +232,9 @@ pub fn reader(c: &mut Canvas, app: &App, r: R) {
             let go = app.cock.go.clone().unwrap_or_default();
             out.push(vec![seg(
                 if a.kind == AskKind::Go {
-                    "Reply go to resume the queue"
+                    format!("Reply {} to resume the work", app.cfg.go_word)
                 } else {
-                    "It waits for your reply"
+                    "It waits for your reply".to_string()
                 },
                 st(BRIGHT).b(),
             )]);
@@ -226,10 +257,18 @@ pub fn reader(c: &mut Canvas, app: &App, r: R) {
             }
             if go.dirty > 0 {
                 let kept = match &go.half {
-                    Some(h) => format!("the half-done {} merge, {} files", work::short(h), go.dirty),
+                    Some(h) => format!("the half-done {} merge, {} files", app.cock.short(h), go.dirty),
                     None => format!("{} changed files in the integration worktree", go.dirty),
                 };
                 label_rows(&mut out, "kept", vec![seg(kept, st(DIM))], w);
+            }
+            if app.cock.queue.said.is_none() && !app.cock.queue.items.is_empty() {
+                out.push(vec![]);
+                out.push(vec![seg("on go, what the state says comes next", st(FAINT))]);
+                out.push(vec![]);
+                for (n, t) in &app.cock.queue.items {
+                    label_rows(&mut out, &n.to_string(), vec![seg(t, st(TEXT))], w);
+                }
             }
             if let Some(s) = &app.cock.queue.said {
                 out.push(vec![]);
@@ -278,6 +317,41 @@ pub fn reader(c: &mut Canvas, app: &App, r: R) {
                         super::convo::inline(p, st(TEXT), true, &app.known)
                     });
                 }
+            }
+        }
+        AskKind::Rejected => {
+            for id in &a.links {
+                let name = app.cock.tile(id).map(|t| t.name.clone()).unwrap_or_default();
+                out.push(vec![seg(format!("{id} was rejected"), st(BRIGHT).b())]);
+                if !name.is_empty() {
+                    out.push(vec![seg(name, st(DIM))]);
+                }
+            }
+            out.push(vec![seg(format!("since {}", dur(since(app, a.since))), st(FAINT))]);
+            out.push(vec![]);
+            label_rows(&mut out, "report", vec![seg("accepted: no", st(TEXT))], w);
+            label_rows(
+                &mut out,
+                "yours",
+                vec![seg(
+                    "whether a diagnosis slice is planned, another lane tries it, or it is let go",
+                    st(TEXT),
+                )],
+                w,
+            );
+        }
+        AskKind::Budget => {
+            out.push(vec![seg(format!("The budget says {}", a.line), st(BRIGHT).b())]);
+            out.push(vec![]);
+            let b = &app.snap.status.card.budget;
+            if let Some(p) = b.window_used_pct {
+                label_rows(&mut out, "5 h window", vec![seg(format!("{p} % used"), st(TEXT))], w);
+            }
+            if !b.pace.trim().is_empty() {
+                label_rows(&mut out, "pace", vec![seg(b.pace.trim(), st(TEXT))], w);
+            }
+            if let Some(m) = b.resets_in_min {
+                label_rows(&mut out, "resets in", vec![seg(dur(i64::from(m) * 60), st(TEXT))], w);
             }
         }
         AskKind::Push => {
@@ -348,10 +422,10 @@ fn tile(c: &mut Canvas, app: &App, t: &work::Tile, x: i32, y: i32, cw: i32, sel:
             EMPTY
         };
         if !planned && !done && t.active.is_some() && cell == k - 1 {
-            bg = mix(FLY, HONEY, pulse(app, 1100.0));
+            bg = mix(FLY, AMBER, pulse(app, 1100.0));
         }
         if sel {
-            bg = mix(bg, HONEY, 0.28);
+            bg = mix(bg, AMBER, 0.28);
         }
         let ci = i - 1;
         let ch = if ci >= 0 && (ci as usize) < id.len() {
@@ -400,7 +474,7 @@ fn detail(c: &mut Canvas, app: &App, t: &work::Tile, x: i32, y: i32, w: i32, h: 
         .find(|a| a.tiles.iter().any(|&i| app.cock.tiles[i].id == t.id))
         .map(|a| a.name.clone())
         .unwrap_or_default();
-    let cx = c.text(x, y, &t.id, st(HONEY).b());
+    let cx = c.text(x, y, &t.id, st(AMBER).b());
     c.text(cx + 2, y, t.word(), st(if t.is_planned() { FAINT } else { DIM }));
     if width(&area) as i32 + cx + 16 < x + w {
         c.rtext(x + w, y, &area, st(FAINT));
@@ -421,20 +495,16 @@ fn detail(c: &mut Canvas, app: &App, t: &work::Tile, x: i32, y: i32, w: i32, h: 
     y += 1;
     const LW: i32 = 9;
     if let Some(p) = &t.planned {
-        y = kv(
-            c,
-            x,
-            y,
-            LW,
-            w,
-            "from",
-            &[
-                seg(format!("the {} study, ", work::short(&p.src)), st(TEXT)),
+        let from = if p.in_plan() {
+            vec![seg("the plan", st(TEXT))]
+        } else {
+            vec![
+                seg(format!("the {} study, ", app.cock.short(&p.src)), st(TEXT)),
                 seg(&p.src_text, st(DIM)),
                 seg(format!(" {}", p.src_sha), st(FAINT)),
-            ],
-            end,
-        );
+            ]
+        };
+        y = kv(c, x, y, LW, w, "from", &from, end);
     } else if let Some(s) = t.slice.and_then(|i| app.snap.slices.get(i)) {
         if let Some(b) = &s.brief {
             y = kv(
@@ -449,13 +519,17 @@ fn detail(c: &mut Canvas, app: &App, t: &work::Tile, x: i32, y: i32, w: i32, h: 
             );
         }
         if let Some(l) = &s.lane {
-            let kimi = app.snap.kimi_runs.iter().find(|k| k.slice == s.id && !k.running);
+            let run = app.snap.runs.iter().find(|k| k.slice == s.id && !k.running);
             let mut v = vec![seg(when(app, l.when), st(TEXT)), seg(format!("  {}", l.sha), st(FAINT))];
-            if let Some(k) = kimi {
-                let acc = k.accepted.as_deref() == Some("true");
+            if let Some(k) = run {
+                let acc = k.accepted();
                 let wall = k.wall_s.map(|s| dur(s as i64)).unwrap_or_default();
                 v.push(seg(
-                    format!("  on Kimi, {wall}, {}", if acc { "accepted" } else { "not accepted" }),
+                    format!(
+                        "  on {}, {wall}, {}",
+                        k.executor,
+                        if acc { "accepted" } else { "not accepted" }
+                    ),
                     st(if acc { DIM } else { RED }),
                 ));
             }
@@ -505,7 +579,7 @@ fn detail(c: &mut Canvas, app: &App, t: &work::Tile, x: i32, y: i32, w: i32, h: 
                 LW,
                 w,
                 "kept",
-                &[seg("half merged in the integration worktree", st(HONEY))],
+                &[seg("half merged in the integration worktree", st(AMBER))],
                 end,
             );
         }
@@ -517,7 +591,7 @@ fn detail(c: &mut Canvas, app: &App, t: &work::Tile, x: i32, y: i32, w: i32, h: 
                 LW,
                 w,
                 "now",
-                &[seg(format!("a {a} works on it"), st(HONEY))],
+                &[seg(format!("a {a} works on it"), st(AMBER))],
                 end,
             );
         }
@@ -605,7 +679,7 @@ pub fn map(c: &mut Canvas, app: &App, r: R) {
     extra.extend([
         seg(format!("{d} pushed"), st(DONE_INK)),
         seg("  ·  ", st(FAINT)),
-        seg(format!("{fl} in flight"), st(HONEY)),
+        seg(format!("{fl} in flight"), st(AMBER)),
         seg("  ·  ", st(FAINT)),
         seg(format!("{p} planned"), st(PLAN_INK)),
     ]);
@@ -649,7 +723,7 @@ pub fn map(c: &mut Canvas, app: &App, r: R) {
         let cx = c.text(r.x, y, &area.name, st(BRIGHT).b());
         let mut parts = vec![seg(format!("{} pushed", cnt.0), st(DIM))];
         if cnt.1 > 0 {
-            parts.extend([seg("  ·  ", st(FAINT)), seg(format!("{} in flight", cnt.1), st(HONEY))]);
+            parts.extend([seg("  ·  ", st(FAINT)), seg(format!("{} in flight", cnt.1), st(AMBER))]);
         }
         if cnt.2 > 0 {
             parts.extend([seg("  ·  ", st(FAINT)), seg(format!("{} planned", cnt.2), st(DIM))]);
@@ -684,7 +758,7 @@ pub fn map(c: &mut Canvas, app: &App, r: R) {
                 let col = if t.is_planned() {
                     GHOST
                 } else if t.half || t.active.is_some() {
-                    HONEY
+                    AMBER
                 } else {
                     FAINT
                 };
@@ -696,8 +770,8 @@ pub fn map(c: &mut Canvas, app: &App, r: R) {
                 c.put(x + tw, yy, "•", st(YOU));
             }
             if is_sel {
-                c.put(x - 1, yy, "▐", st(HONEY));
-                c.put(x + tw, yy, "▌", st(HONEY));
+                c.put(x - 1, yy, "▐", st(AMBER));
+                c.put(x + tw, yy, "▌", st(AMBER));
             }
         }
         y += (tiles.len().div_ceil(per as usize) as i32) * row_h;

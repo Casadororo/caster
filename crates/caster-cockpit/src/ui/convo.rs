@@ -372,7 +372,7 @@ fn block_lines(
                 .enumerate()
                 .map(|(i, l)| Some((vec![seg(l, st(RED))], i == 0)))
                 .collect(),
-            Feed::Tool => vec![],
+            _ => vec![],
         },
     }
 }
@@ -485,11 +485,7 @@ mod tests {
         let mut n = 0;
         let mut it = |kind, text: &str| {
             n += 1;
-            FeedItem {
-                when: Some(t0 + Duration::minutes(n)),
-                kind,
-                text: text.into(),
-            }
+            FeedItem::new(Some(t0 + Duration::minutes(n)), kind, text)
         };
         vec![
             it(Feed::Said, "Earlier: G28-E6B merged as ba9ef19."),
@@ -498,7 +494,7 @@ mod tests {
             it(Feed::Tool, "→ ToolSearch: select:TaskStop"),
             it(Feed::Tool, "→ TaskStop"),
             it(Feed::Tool, "→ TaskStop"),
-            it(Feed::Tool, "→ Bash: Check the foundation tree after stopping"),
+            it(Feed::Tool, "→ Bash: Check the integration tree after stopping"),
             it(Feed::Tool, "→ Agent: Merge E6B, E3C, K2"),
             it(
                 Feed::Notice,
@@ -522,7 +518,7 @@ mod tests {
         let folded = lines(&feed(), 100, false, &known);
         let t: Vec<String> = folded.iter().map(text).collect();
         assert!(
-            t.contains(&"ToolSearch · TaskStop ×2 · Bash  Check the foundation tree after stopping".to_string()),
+            t.contains(&"ToolSearch · TaskStop ×2 · Bash  Check the integration tree after stopping".to_string()),
             "{t:#?}"
         );
         assert!(t.contains(&"subagent  Merge E6B, E3C, K2".to_string()));
