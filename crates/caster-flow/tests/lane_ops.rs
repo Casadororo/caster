@@ -1,0 +1,268 @@
+//! The lane ops beyond the main flow (architecture §8.2, §8.3, §16): `lane plan` with `--inline`, `--resume`,
+//! `--base` and `--pick`, the `W_OVERLAP` and `W_HOLD` warnings; `lane setup` with link and copy dirs and the hold;
+//! `gate run` inside a lane, which stages the lane's tree so `lane commit` reuses the pass; `lane clean --merged`.
+
+mod common;
+
+use caster_contracts::ErrorCode;
+use caster_contracts::input::{
+    GateInstallInput, GateRunInput, LaneCleanInput, LaneCommitInput, LaneListInput, LanePlanInput, LaneSetupInput,
+};
+use caster_contracts::ledger::{ActKind, Event, OwnerAct, Provenance, Role, Source, TtyProvenance};
+use caster_flow::{GateInstallOp, GateRunOp, LaneCleanOp, LaneCommitOp, LaneListOp, LanePlanOp, LaneSetupOp};
+use caster_io::ledger::Ledger;
+use caster_op::Op;
+use caster_testkit::{FixtureRepo, brief_text};
+use common::{ID, World, code, config, config_full, err};
+
+fn plan(w: &World, input: LanePlanInput) -> Result<caster_contracts::flow::LanePlan, caster_contracts::CasterError> {
+    LanePlanOp::run(&w.ctx(), input).map(|o| o.0)
+}
+
+fn plan_input(id: &str) -> LanePlanInput {
+    let mut i = LanePlanInput::default();
+    i.id = id.into();
+    i
+}
+
+fn setup(
+    w: &World,
+    dir: &std::path::Path,
+    id: &str,
+) -> Result<caster_contracts::flow::LaneSetupOutput, caster_contracts::CasterError> {
+    let mut i = LaneSetupInput::default();
+    i.id = Some(id.into());
+    LaneSetupOp::run(&w.ctx_at(dir), i).map(|o| o.0)
+}
+
+fn owner_act(w: &World, act: ActKind, reason: &str) {
+    let mut a = OwnerAct::default();
+    a.act = act;
+    a.reason = Some(reason.into());
+    let mut tty = TtyProvenance::default();
+    tty.user = "owner".into();
+    a.provenance = Some(Provenance::Tty(tty));
+    Ledger::open(&w.ops)
+        .expect("the ledger opens")
+        .append(Event::OwnerAct(a), Source::cli("hold", Role::Owner))
+        .expect("the act is recorded");
+}
+
+#[test]
+fn lane_plan_modes_and_warnings() {
+    // G1-S2's brief touches everything under src/, so a running G1-S2 overlaps G1-S1's src/g1-s1.txt.
+    let wide = brief_text("G1-S2").replace("touches: src/g1-s2.txt", "touches: src/**");
+    let repo = FixtureRepo::new("main")
+        .config(&config())
+        .brief(ID)
+        .brief_with("G1-S2", &wide);
+    let w = World::new(repo);
+    let head = w.repo.head();
+
+    let p = plan(&w, plan_input(ID)).expect("lane plan");
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert_eq!(p.agent, "caster:lane");
+    assert!(
+        !p.prompt.contains("# Lane contract"),
+        "the lane agent carries the contract itself"
+    );
+
+    // --inline: general-purpose, with the whole contract for this slice.
+    let mut i = plan_input(ID);
+    i.inline = true;
+    let p = plan(&w, i).expect("lane plan --inline");
+    assert_eq!(p.agent, "general-purpose");
+    assert!(p.inline);
+    assert!(p.prompt.contains("# Lane contract"));
+    assert!(
+        p.prompt.contains(&format!("caster lane setup --id {ID}")),
+        "{}",
+        p.prompt
+    );
+    assert!(p.prompt.contains(&format!("caster lane commit {ID}")), "{}", p.prompt);
+
+    // --base and --pick resolve to commits; a name that is no commit is NOT_FOUND.
+    let mut i = plan_input(ID);
+    i.base = Some("HEAD~1".into());
+    i.picks = vec!["HEAD".into()];
+    let p = plan(&w, i).expect("lane plan --base --pick");
+    assert_eq!(p.base, w.repo.sha("HEAD~1"));
+    assert_eq!(p.picks, vec![head.clone()]);
+    assert!(
+        p.prompt.lines().next().unwrap().contains(&format!("Picks: {head}")),
+        "{}",
+        p.prompt
+    );
+    let mut i = plan_input(ID);
+    i.base = Some("no-such-branch".into());
+    assert_eq!(code(plan(&w, i)), ErrorCode::NotFound);
+
+    // A running lane whose touches overlap: W_OVERLAP. --resume names its surviving worktree.
+    let wt = w.worktree("G1-S2");
+    setup(&w, &wt, "G1-S2").expect("lane setup");
+    let p = plan(&w, plan_input(ID)).expect("lane plan");
+    assert!(
+        p.warnings
+            .iter()
+            .any(|x| x.starts_with("W_OVERLAP") && x.contains("G1-S2")),
+        "{:?}",
+        p.warnings
+    );
+    let mut i = plan_input("G1-S2");
+    i.resume = Some(wt.clone());
+    let p = plan(&w, i).expect("lane plan --resume");
+    let wt_slash = wt.to_string_lossy().replace('\\', "/");
+    assert_eq!(p.resume.as_deref(), Some(wt_slash.as_str()));
+    assert!(
+        p.prompt.contains("Resume:") && p.prompt.contains(&wt_slash),
+        "{}",
+        p.prompt
+    );
+    let mut i = plan_input("G1-S2");
+    i.resume = Some(w.repo.scratch().join("nowhere"));
+    assert_eq!(code(plan(&w, i)), ErrorCode::NotFound);
+
+    // A hold: lane plan warns, and lane setup --id refuses until the owner says go.
+    owner_act(&w, ActKind::Hold, "quiet window");
+    let p = plan(&w, plan_input(ID)).expect("lane plan");
+    assert!(
+        p.warnings
+            .iter()
+            .any(|x| x.starts_with("W_HOLD") && x.contains("quiet window")),
+        "{:?}",
+        p.warnings
+    );
+    let wt1 = w.worktree(ID);
+    let e = err(setup(&w, &wt1, ID));
+    assert_eq!(e.code, ErrorCode::HoldActive);
+    owner_act(&w, ActKind::Go, "go");
+    setup(&w, &wt1, ID).expect("lane setup after go");
+
+    // An unknown or uncommitted slice is BRIEF_UNCOMMITTED; a non-ID is USAGE.
+    assert_eq!(code(plan(&w, plan_input("G9-S9"))), ErrorCode::BriefUncommitted);
+    assert_eq!(code(plan(&w, plan_input("not an id"))), ErrorCode::Usage);
+}
+
+#[test]
+fn lane_setup_links_and_copies() {
+    let cfg = config_full(
+        "\"echo verify\"",
+        "",
+        "",
+        "[lane]\nsetup = [\"echo one > setup.out\", \"exit 0\"]\nlink_dirs = [\"cache/store\"]\n\
+         copy_dirs = [\"cache/build\"]\n",
+    );
+    let w = World::with_config(&cfg);
+    w.repo.write(".gitignore", "cache/\nsetup.out\n");
+    w.repo.git(&["add", ".gitignore"]);
+    w.repo.git(&["commit", "-q", "--no-verify", "-m", "ignore caches"]);
+    w.repo.write("cache/store/ab/cdef", "immutable\n");
+    w.repo.write("cache/build/out.bin", "mutable\n");
+    let wt = w.worktree(ID);
+
+    let out = setup(&w, &wt, ID).expect("lane setup");
+    assert_eq!(out.linked, vec!["cache/store".to_string()]);
+    assert_eq!(out.copied, vec!["cache/build".to_string()]);
+    assert_eq!(out.steps.len(), 2);
+    assert!(out.steps.iter().all(|s| s.ok));
+    assert_eq!(
+        std::fs::read_to_string(wt.join("cache/store/ab/cdef")).unwrap(),
+        "immutable\n"
+    );
+    assert_eq!(std::fs::read_to_string(wt.join("setup.out")).unwrap().trim(), "one");
+    // The copy is independent of the main tree; the hard link shares the file.
+    std::fs::write(wt.join("cache/build/out.bin"), "changed in the lane\n").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(w.root().join("cache/build/out.bin")).unwrap(),
+        "mutable\n"
+    );
+
+    // Recorded: lane list names the slice, and the ledger has lane.started once.
+    setup(&w, &wt, ID).expect("lane setup again");
+    let lanes = LaneListOp::run(&w.ctx(), LaneListInput::default())
+        .expect("lane list")
+        .0;
+    let mine: Vec<_> = lanes.lanes.iter().filter(|l| l.id.as_deref() == Some(ID)).collect();
+    assert_eq!(mine.len(), 1, "{:?}", lanes.lanes);
+    assert_eq!(mine[0].state, "running");
+    let ledger = std::fs::read_to_string(w.ops.join("ledger.jsonl")).unwrap();
+    assert_eq!(ledger.matches("\"lane.started\"").count(), 1, "{ledger}");
+
+    // A failing setup step fails with the step and the tail of its output.
+    let bad = config_full(
+        "\"echo verify\"",
+        "",
+        "",
+        "[lane]\nsetup = [\"echo boom >&2; exit 2\"]\n",
+    );
+    let w2 = World::with_config(&bad);
+    let wt2 = w2.worktree(ID);
+    let e = err(setup(&w2, &wt2, ID));
+    assert_eq!(e.code, ErrorCode::GateFailed);
+    assert!(
+        e.message.contains("step 1 of 1") && e.message.contains("boom"),
+        "{}",
+        e.message
+    );
+}
+
+#[test]
+fn lane_gate_run_stages_the_commit_tree_and_clean_removes_merged() {
+    let w = World::with_config(&config());
+    GateInstallOp::run(&w.ctx(), GateInstallInput::default()).expect("gate install");
+    w.repo.git(&["add", "--all"]);
+    w.repo.git(&["commit", "-q", "--no-verify", "-m", "hooks"]);
+    w.repo.git(&["config", "core.hooksPath", ".caster/hooks"]);
+    let wt = w.worktree(ID);
+    setup(&w, &wt, ID).expect("lane setup");
+
+    // gate run in the lane stages every change, so the pass is for the tree lane commit will commit.
+    std::fs::write(wt.join("work.txt"), "lane work\n").unwrap();
+    let r = GateRunOp::run(&w.ctx_at(&wt), GateRunInput::default())
+        .expect("gate run")
+        .0
+        .record
+        .expect("a record");
+    assert!(!r.dirty, "the lane's changes were staged first");
+    assert_eq!(w.gate_log().len(), 1);
+    let mut ci = LaneCommitInput::default();
+    ci.id = ID.into();
+    ci.summary = "lane work".into();
+    let c = LaneCommitOp::run(&w.ctx_at(&wt), ci).expect("lane commit").0;
+    assert_eq!(c.gate.as_ref().map(|g| g.tree.as_str()), Some(r.tree.as_str()));
+    assert_eq!(w.gate_log().len(), 1, "the commit's hook reused the pass");
+
+    // Merged as one commit naming the lane head: lane clean --merged removes the worktree and its record.
+    let head = c.sha.clone();
+    w.repo
+        .git(&["merge", "-q", "--squash", &caster_testkit::lane_branch(ID)]);
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "--no-verify",
+        "-m",
+        "G1-S1 merged (agent 0000000): lane work",
+        "-m",
+        &format!("Caster-Slice: {ID}\nCaster-Stage: merge\nCaster-Source: {head}"),
+    ]);
+    let keep = w.worktree("G1-S2");
+    let mut cl = LaneCleanInput::default();
+    cl.merged = true;
+    let mut plan_ctx = w.ctx();
+    plan_ctx.opts.plan = true;
+    let planned = LaneCleanOp::run(&plan_ctx, cl.clone()).expect("lane clean --plan").0;
+    assert_eq!(planned.removed.len(), 1);
+    assert!(wt.is_dir(), "--plan removes nothing");
+    let cleaned = LaneCleanOp::run(&w.ctx(), cl).expect("lane clean").0;
+    assert_eq!(cleaned.removed, vec![wt.to_string_lossy().replace('\\', "/")]);
+    assert!(!wt.exists());
+    assert!(keep.is_dir(), "an unmerged lane stays");
+    let lanes = LaneListOp::run(&w.ctx(), LaneListInput::default())
+        .expect("lane list")
+        .0;
+    assert!(
+        lanes.lanes.iter().all(|l| l.id.as_deref() != Some(ID)),
+        "{:?}",
+        lanes.lanes
+    );
+}

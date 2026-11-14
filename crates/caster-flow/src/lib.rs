@@ -1,12 +1,33 @@
 //! caster-flow: brief, lane, gate, accept and workflow render (architecture §7.10, §8.3).
 //!
 //! It implements `GateRunner` ([`FlowGate`]), which the `caster` lib wires so that caster-merge reaches the gate
-//! without depending on this crate. The signatures are frozen by the bootstrap; slice A3 implements the bodies
-//! (build plan §1.2).
+//! without depending on this crate. The signatures are frozen by the bootstrap (build plan §1.2).
+//!
+//! - `brief`: skeletons, lint, show (also from a transcript), and the brief commit on the integration branch.
+//! - `lane`: the launch prompt and contract (`lane plan`), the worktree setup, the gated lane commit, the report,
+//!   and the bookkeeping in `lanes.json`.
+//! - `gate`: the verify command, resumable across foreground calls of [`STEP_BUDGET`] each, or detached with
+//!   `gate wait`; a pass is recorded in `gate.log` only for a worktree that matches its index. `gate install`
+//!   writes the hooks: the generated `pre-commit` runs the same verify and writes the same `gate.log` line.
+//! - `accept`: the acceptance lines of the brief committed on the integration branch, every line checked first.
+//! - `workflow render`: Workflow scripts without commit, push or message steps ([`FORBIDDEN_STEPS`]).
 
+mod accept;
+mod brief;
+mod gate;
+mod hooks;
+mod lane;
 mod ops;
+mod site;
+mod workflow;
 
+pub use brief::{PARSE_RULE, PLACEHOLDER_RULE, SECRET_RULE};
+pub use gate::STEP_BUDGET;
+pub use hooks::LFS_HOOKS;
+pub use lane::LANES_FILE;
 pub use ops::*;
+pub use site::verify_command;
+pub use workflow::{FORBIDDEN_STEPS, forbidden_steps};
 
 use caster_contracts::CasterError;
 use caster_contracts::flow::{AcceptanceResult, GateMode, GateRecord};
@@ -16,20 +37,14 @@ use std::path::Path;
 
 /// Runs the gate in `dir` and records the result in `gate.log` when the worktree matches the index. Used by
 /// `gate run` and `lane commit`; `hook` when called from the git hook.
-pub fn gate_run(
-    _ctx: &Ctx,
-    _dir: &Path,
-    _mode: GateMode,
-    _verify: &str,
-    _hook: bool,
-) -> Result<GateRecord, CasterError> {
-    todo!("A3")
+pub fn gate_run(ctx: &Ctx, dir: &Path, mode: GateMode, verify: &str, hook: bool) -> Result<GateRecord, CasterError> {
+    gate::gate_run_impl(ctx, dir, mode, verify, hook)
 }
 
 /// Runs the acceptance lines of the brief committed at `brief_commit` on the integration branch, each one checked
 /// with BR009 and under the merger's policy before it is spawned.
-pub fn accept(_ctx: &Ctx, _id: &SliceId, _dir: &Path, _brief_commit: &str) -> Result<AcceptanceResult, CasterError> {
-    todo!("A3")
+pub fn accept(ctx: &Ctx, id: &SliceId, dir: &Path, brief_commit: &str) -> Result<AcceptanceResult, CasterError> {
+    accept::accept_impl(ctx, id, dir, brief_commit, true)
 }
 
 /// The gate and the acceptance lines, as the `GateRunner` the `caster` lib wires.

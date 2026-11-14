@@ -1,0 +1,857 @@
+//! The lane ops (architecture §8.2, §8.3, §16): `lane plan`, `lane setup`, `lane commit`, `lane report`,
+//! `lane show`, `lane list` and `lane clean`, and the lane records of `<ops>/lanes.json`.
+//!
+//! `lanes.json` is a `caster.lane.list/1` object shared with the hooks: the Agent hook records pending launches
+//! keyed by slice ID, SubagentStart records running lanes, and `lane setup --id` completes the record of its own
+//! worktree (fact V11's fallback). Every write takes the ops-dir lock and replaces the file atomically.
+
+use crate::brief;
+use crate::gate::{self, gate_cfg};
+use crate::site::{
+    Site, TAIL_LINES, git_raw, git_text, run_sh, short, slash, status_word, tail, usage, verify_command,
+};
+use caster_contracts::config::LaneKind;
+use caster_contracts::flow::{LaneCleanOutput, LaneCommitOutput, LanePlan, LaneSetupOutput, StepTiming};
+use caster_contracts::ids::SliceId;
+use caster_contracts::input::{
+    LaneCleanInput, LaneCommitInput, LaneListInput, LanePlanInput, LaneReportInput, LaneSetupInput, LaneShowInput,
+};
+use caster_contracts::ledger::{Event, LaneReported, LaneStarted};
+use caster_contracts::report::{LaneReportOutput, LaneShow};
+use caster_contracts::state::{LaneInfo, LaneList};
+use caster_contracts::{CasterError, ErrorCode};
+use caster_core::conventions::CommitKind;
+use caster_core::owner::hold_state;
+use caster_formats::{report, secrets};
+use caster_io::gatelog;
+use caster_io::ledger::Filter;
+use caster_io::opsfs::{self, OpsLock};
+use caster_io::text::one_line;
+use caster_op::{Ctx, same_path};
+use caster_templates::TemplateCtx;
+use globset::Glob;
+use serde_json::{Value, json};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// The lane records file in the ops dir.
+pub const LANES_FILE: &str = "lanes.json";
+
+/// The most a lane report input may hold.
+const MAX_REPORT: u64 = 1024 * 1024;
+
+/// The lane records, read leniently: a `caster.lane.list/1` object or a bare array; nothing when unreadable.
+pub(crate) fn read_lanes(ops: &Path) -> Vec<LaneInfo> {
+    let Some(v) = opsfs::read_json::<Value>(&ops.join(LANES_FILE)) else {
+        return Vec::new();
+    };
+    if v.is_array() {
+        serde_json::from_value(v).unwrap_or_default()
+    } else {
+        serde_json::from_value::<LaneList>(v)
+            .map(|l| l.lanes)
+            .unwrap_or_default()
+    }
+}
+
+/// Replaces the lane records; the caller holds the ops-dir lock.
+fn write_lanes(_lock: &OpsLock, ops: &Path, lanes: Vec<LaneInfo>) -> Result<(), CasterError> {
+    let mut list = LaneList::default();
+    list.lanes = lanes;
+    opsfs::write_json(&ops.join(LANES_FILE), &list)
+}
+
+/// The slice ID recorded for the lane in worktree `top`, if any.
+pub(crate) fn recorded_id(ops: &Path, top: &Path) -> Option<String> {
+    read_lanes(ops)
+        .into_iter()
+        .rev()
+        .find(|l| l.id.is_some() && l.worktree.as_deref().is_some_and(|w| same_path(Path::new(w), top)))
+        .and_then(|l| l.id)
+}
+
+/// Whether a running or pending lane is live.
+fn is_live(l: &LaneInfo) -> bool {
+    matches!(l.state.as_str(), "pending" | "running" | "stalled" | "")
+}
+
+/// The literal prefix of a path glob: everything before its first glob character.
+fn literal_prefix(glob: &str) -> &str {
+    let g = glob.trim().trim_start_matches("./");
+    match g.find(['*', '?', '[', '{']) {
+        Some(i) => &g[..i],
+        None => g,
+    }
+}
+
+/// Whether two path globs may overlap, by their literal prefixes (errs toward yes, architecture §6.6).
+pub(crate) fn globs_overlap(a: &str, b: &str) -> bool {
+    let (pa, pb) = (literal_prefix(a), literal_prefix(b));
+    pa.starts_with(pb) || pb.starts_with(pa)
+}
+
+/// The `touches` of a slice: its committed brief's, else its plan entry's.
+fn touches_of(site: &Site, id: &str) -> Vec<String> {
+    if let Ok(Some(b)) = brief::committed(site, id)
+        && !b.brief.touches.is_empty()
+    {
+        return b.brief.touches;
+    }
+    brief::plan_entry(site, id).map(|p| p.touches).unwrap_or_default()
+}
+
+/// `lane plan <ID>`: the exact Agent launch for a slice.
+pub(crate) fn plan_op(ctx: &Ctx, input: LanePlanInput) -> Result<LanePlan, CasterError> {
+    let site = Site::open(ctx)?;
+    let id = site.slice(&input.id)?;
+    let Some(b) = brief::committed(&site, &id.raw)? else {
+        return Err(CasterError::new(
+            ErrorCode::BriefUncommitted,
+            format!(
+                "the brief of {} is not committed on {}; lanes read only the committed copy",
+                id.raw,
+                site.branch()
+            ),
+        )
+        .with_run(&format!("caster brief commit {} -m \"<summary>\"", id.raw)));
+    };
+    let git = site.git_at(site.main_root())?;
+    let mut warnings: Vec<String> = Vec::new();
+    if let Some(local) = brief::working_copy(&site, &id.raw)
+        && local.replace("\r\n", "\n") != b.text.replace("\r\n", "\n")
+    {
+        warnings.push(format!(
+            "W_BRIEF_DIRTY: {} has uncommitted edits in the integration worktree; lanes read the committed copy",
+            b.path
+        ));
+    }
+    let findings = brief::lint_brief(&site, &b.brief, Some(&id.raw), None, &b.text)?;
+    if !findings.is_empty() {
+        warnings.push(format!(
+            "W_BRIEF_LINT: the committed brief has {} lint finding(s); the launch check refuses it: caster brief lint {}",
+            findings.len(),
+            id.raw
+        ));
+    }
+    let hold = hold_state(&site.owner_acts()?);
+    if hold.active {
+        warnings.push(format!(
+            "W_HOLD: a hold is active{}; the launch check refuses lanes until the owner says go",
+            hold.reason.map(|r| format!(" ({r})")).unwrap_or_default()
+        ));
+    }
+    let base = match input.base.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => resolve(&git, s)?,
+        None => git.rev_parse(&site.branch_ref())?,
+    };
+    let mut picks = Vec::new();
+    for p in input.picks.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        picks.push(resolve(&git, p)?);
+    }
+    let mut resume: Option<(PathBuf, Option<String>, String)> = None;
+    if let Some(dir) = &input.resume {
+        let wanted = if dir.is_absolute() {
+            dir.clone()
+        } else {
+            ctx.cwd.join(dir)
+        };
+        let wt = git
+            .worktrees()?
+            .into_iter()
+            .find(|w| !w.bare && same_path(&w.path, &wanted))
+            .ok_or_else(|| {
+                CasterError::new(
+                    ErrorCode::NotFound,
+                    format!("{} is not a worktree of this repository", slash(&wanted)),
+                )
+                .with_run("git worktree list")
+            })?;
+        resume = Some((wt.path.clone(), wt.branch.clone(), wt.head.clone()));
+    }
+
+    // Overlap with the live lanes' `touches`.
+    let mine = touches_of(&site, &id.raw);
+    if !mine.is_empty() {
+        let mut seen: Vec<String> = Vec::new();
+        for l in read_lanes(site.ops_dir()).iter().filter(|l| is_live(l)) {
+            let Some(other) = l.id.as_deref().filter(|o| *o != id.raw) else {
+                continue;
+            };
+            if seen.iter().any(|s| s == other) {
+                continue;
+            }
+            seen.push(other.to_string());
+            let theirs = touches_of(&site, other);
+            let hits: Vec<String> = mine
+                .iter()
+                .flat_map(|a| {
+                    theirs
+                        .iter()
+                        .filter(|b| globs_overlap(a, b))
+                        .map(move |b| format!("{a} ~ {b}"))
+                })
+                .collect();
+            if !hits.is_empty() {
+                warnings.push(format!(
+                    "W_OVERLAP: the touches of {} overlap the running lane {other}: {}",
+                    id.raw,
+                    hits.join(", ")
+                ));
+            }
+        }
+    }
+
+    let inline_text = contract(&id, &b.path, &b.commit, &base, &picks, "inline")?;
+    let header = inline_text.lines().next().unwrap_or_default().to_string();
+    let mut prompt = if input.inline {
+        inline_text
+    } else {
+        format!("{header}\n\nYou are the lane for this slice. Follow your lane contract exactly.\n")
+    };
+    if let Some((path, branch, head)) = &resume {
+        prompt.push_str(&format!(
+            "\nResume: your earlier work survives in the worktree {} (branch {}, head {}). Work there: `cd` into it, \
+             run `caster lane setup --id {}`, read `git log` and continue from its last commit; do not start over.\n",
+            slash(path),
+            branch.as_deref().unwrap_or("detached"),
+            short(head, 7),
+            id.raw
+        ));
+    }
+    let mut out = LanePlan::default();
+    out.id = id.raw.clone();
+    out.agent = if input.inline {
+        "general-purpose".into()
+    } else {
+        "caster:lane".into()
+    };
+    out.prompt = prompt;
+    out.base = base;
+    out.picks = picks;
+    out.brief_path = b.path;
+    out.brief_commit = b.commit;
+    out.inline = input.inline;
+    out.resume = resume.map(|(p, _, _)| slash(&p));
+    out.warnings = warnings;
+    Ok(out)
+}
+
+/// A revision as a full commit SHA; `NOT_FOUND` when it names none.
+fn resolve(git: &caster_io::gitx::Git, rev: &str) -> Result<String, CasterError> {
+    git.rev_parse(rev).map_err(|_| {
+        CasterError::new(
+            ErrorCode::NotFound,
+            format!("{} does not name a commit", one_line(rev, 60)),
+        )
+    })
+}
+
+/// The lane contract rendered for one slice (`inline` or `workflow` mode), from the single template.
+pub(crate) fn contract(
+    id: &SliceId,
+    brief_path: &str,
+    brief_sha: &str,
+    base: &str,
+    picks: &[String],
+    mode: &str,
+) -> Result<String, CasterError> {
+    let ctx = TemplateCtx::new()
+        .with("mode", json!(mode))
+        .with("id", json!(id.raw))
+        .with("brief_path", json!(brief_path))
+        .with("brief_sha", json!(brief_sha))
+        .with("base", json!(base))
+        .with("picks", json!(picks));
+    caster_templates::render("lane/contract.md.j2", &ctx)
+}
+
+/// `lane setup [DIR] --id ID`: records the lane's slice ID, links and copies the cache dirs from the main root,
+/// and runs `lane.setup`, timing each step.
+pub(crate) fn setup_op(ctx: &Ctx, input: LaneSetupInput) -> Result<LaneSetupOutput, CasterError> {
+    let site = Site::open(ctx)?;
+    let dir = match &input.dir {
+        Some(d) if d.is_absolute() => d.clone(),
+        Some(d) => ctx.cwd.join(d),
+        None => ctx.cwd.clone(),
+    };
+    let git = site.git_at(&dir)?;
+    let top = git.toplevel().to_path_buf();
+    if same_path(&top, site.main_root()) {
+        return Err(usage(format!(
+            "{} is the main checkout; lane setup prepares a lane worktree",
+            slash(&top)
+        )));
+    }
+    let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(site.slice(raw)?),
+        None => None,
+    };
+    let cfg = site.cfg.clone();
+    if id.is_some() && cfg.owner.hold_blocks.iter().any(|r| r == "lane") {
+        let hold = hold_state(&site.owner_acts()?);
+        if hold.active {
+            return Err(CasterError::new(
+                ErrorCode::HoldActive,
+                format!(
+                    "a hold is active{}; lanes wait until the owner says go",
+                    hold.reason.map(|r| format!(" ({r})")).unwrap_or_default()
+                ),
+            )
+            .with_run("caster owner state"));
+        }
+    }
+    let mut out = LaneSetupOutput::default();
+    out.dir = slash(&top);
+    out.id = id.as_ref().map(|i| i.raw.clone());
+    if ctx.plan_only() {
+        out.linked = cfg.lane.link_dirs.clone();
+        out.copied = cfg.lane.copy_dirs.clone();
+        out.steps = cfg
+            .lane
+            .setup
+            .iter()
+            .map(|s| {
+                let mut t = StepTiming::default();
+                t.name = s.clone();
+                t
+            })
+            .collect();
+        return Ok(out);
+    }
+    if let Some(id) = &id {
+        record_setup(&site, &git, &top, id)?;
+    }
+    let main = site.main_root().to_path_buf();
+    for d in cfg.lane.link_dirs.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
+        let (src, dst) = (main.join(d), top.join(d));
+        if !src.is_dir() {
+            out.warnings.push(format!(
+                "lane.link_dirs: {d} does not exist in the main checkout; skipped"
+            ));
+            continue;
+        }
+        let stats = copy_tree(&src, &dst, true).map_err(|e| io_err(&src, &e))?;
+        if stats.copied > 0 {
+            out.warnings.push(format!(
+                "lane.link_dirs: {} file(s) of {d} could not be hard-linked (another volume?) and were copied",
+                stats.copied
+            ));
+        }
+        out.linked.push(d.to_string());
+    }
+    for d in cfg.lane.copy_dirs.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
+        let (src, dst) = (main.join(d), top.join(d));
+        if !src.is_dir() {
+            out.warnings.push(format!(
+                "lane.copy_dirs: {d} does not exist in the main checkout; skipped"
+            ));
+            continue;
+        }
+        copy_tree(&src, &dst, false).map_err(|e| io_err(&src, &e))?;
+        out.copied.push(d.to_string());
+    }
+    let timeout = gate::timeout_of(&cfg);
+    let total = cfg.lane.setup.len();
+    for (i, cmd) in cfg.lane.setup.iter().enumerate() {
+        let t0 = Instant::now();
+        let o = run_sh(ctx, &top, cmd, timeout)?;
+        let mut t = StepTiming::default();
+        t.name = cmd.clone();
+        t.seconds = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        t.ok = o.success();
+        out.steps.push(t);
+        if !o.success() {
+            let mut msg = format!(
+                "lane setup step {} of {total} failed ({}): {cmd}",
+                i + 1,
+                status_word(&o)
+            );
+            let t = tail(&o, TAIL_LINES);
+            if !t.is_empty() {
+                msg.push('\n');
+                msg.push_str(&t);
+            }
+            return Err(CasterError::new(ErrorCode::GateFailed, msg).with_run("caster lane setup"));
+        }
+    }
+    Ok(out)
+}
+
+fn io_err(p: &Path, e: &std::io::Error) -> CasterError {
+    CasterError::new(ErrorCode::Io, format!("cannot copy {}: {}", p.display(), e.kind()))
+}
+
+/// What [`copy_tree`] did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CopyStats {
+    pub linked: u64,
+    pub copied: u64,
+    pub kept: u64,
+}
+
+/// Mirrors the regular files of `src` under `dst`, file by file: hard links when `link` (a copy when the link
+/// fails, for example across volumes), else copies (`std::fs::copy` clones the file where the filesystem can).
+/// Files that already exist under `dst` are kept; symbolic links are not followed.
+pub(crate) fn copy_tree(src: &Path, dst: &Path, link: bool) -> std::io::Result<CopyStats> {
+    let mut stats = CopyStats::default();
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
+    while let Some((s, d)) = stack.pop() {
+        std::fs::create_dir_all(&d)?;
+        for entry in std::fs::read_dir(&s)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            let (sp, dp) = (entry.path(), d.join(entry.file_name()));
+            if ft.is_dir() {
+                stack.push((sp, dp));
+            } else if ft.is_file() {
+                if dp.exists() {
+                    stats.kept += 1;
+                    continue;
+                }
+                if link && std::fs::hard_link(&sp, &dp).is_ok() {
+                    stats.linked += 1;
+                    continue;
+                }
+                std::fs::copy(&sp, &dp)?;
+                stats.copied += 1;
+            }
+        }
+    }
+    Ok(stats)
+}
+
+/// Records the slice ID of the lane in `top`: completes its `lanes.json` record (or a pending launch keyed by the
+/// ID), and appends `lane.started` with the ID unless the record already named it.
+fn record_setup(site: &Site, git: &caster_io::gitx::Git, top: &Path, id: &SliceId) -> Result<(), CasterError> {
+    let branch = git.current_branch()?;
+    let head = git.head().unwrap_or_default();
+    let kind = branch
+        .as_deref()
+        .and_then(|b| site.conv.lane_kind(b))
+        .unwrap_or(LaneKind::Agent);
+    let lock = site.lock()?;
+    let ops = site.ops_dir().to_path_buf();
+    let mut lanes = read_lanes(&ops);
+    let here = lanes
+        .iter()
+        .rposition(|l| l.worktree.as_deref().is_some_and(|w| same_path(Path::new(w), top)));
+    let pending = lanes
+        .iter()
+        .rposition(|l| l.state == "pending" && l.worktree.is_none() && l.id.as_deref() == Some(id.raw.as_str()));
+    let already = here.is_some_and(|i| lanes[i].id.as_deref() == Some(id.raw.as_str()));
+    let idx = match (here, pending) {
+        (Some(h), Some(p)) => {
+            let p_entry = lanes[p].clone();
+            let entry = &mut lanes[h];
+            if entry.agent_type.is_none() {
+                entry.agent_type = p_entry.agent_type;
+            }
+            if entry.session_id.is_none() {
+                entry.session_id = p_entry.session_id;
+            }
+            lanes.remove(p);
+            if p < h { h - 1 } else { h }
+        }
+        (Some(h), None) => h,
+        (None, Some(p)) => p,
+        (None, None) => {
+            let mut l = LaneInfo::default();
+            l.kind = kind;
+            l.started = Some(site.ctx.now());
+            lanes.push(l);
+            lanes.len() - 1
+        }
+    };
+    let entry = &mut lanes[idx];
+    entry.id = Some(id.raw.clone());
+    entry.worktree = Some(slash(top));
+    if entry.branch.is_none() {
+        entry.branch = branch.clone();
+    }
+    if entry.base.is_none() && !head.is_empty() {
+        entry.base = Some(head.clone());
+    }
+    if entry.started.is_none() {
+        entry.started = Some(site.ctx.now());
+    }
+    if matches!(entry.state.as_str(), "" | "pending") {
+        entry.state = "running".into();
+    }
+    let started = entry.clone();
+    write_lanes(&lock, &ops, lanes)?;
+    if !already {
+        let mut ev = LaneStarted::default();
+        ev.id = Some(id.raw.clone());
+        ev.agent_id = started.agent_id.unwrap_or_default();
+        ev.agent_type = started.agent_type.unwrap_or_default();
+        ev.worktree = slash(top);
+        ev.branch = branch.unwrap_or_default();
+        ev.base = started.base.unwrap_or_default();
+        site.record_held(&lock, "lane.setup", Event::LaneStarted(ev))?;
+    }
+    Ok(())
+}
+
+/// Whether a branch is one of `git.protected`.
+fn is_protected(site: &Site, branch: &str) -> bool {
+    site.cfg.git.protected.iter().any(|p| {
+        Glob::new(p.trim())
+            .map(|g| g.compile_matcher().is_match(branch))
+            .unwrap_or(p.trim() == branch)
+    })
+}
+
+/// `lane commit <ID> -m SUMMARY`: stages every change of the lane worktree and commits it with the lane subject
+/// and trailers through the main root's hooks dir (absolute), then confirms a gate pass exists for the new tree.
+pub(crate) fn commit_op(ctx: &Ctx, input: LaneCommitInput) -> Result<LaneCommitOutput, CasterError> {
+    let site = Site::open(ctx)?;
+    let id = site.slice(&input.id)?;
+    let summary = input.summary.trim();
+    if summary.is_empty() {
+        return Err(usage("give the commit summary: -m \"<summary>\""));
+    }
+    secrets::guard(summary)?;
+    let git = site.here()?;
+    let top = git.toplevel().to_path_buf();
+    let Some(branch) = git.current_branch()? else {
+        return Err(usage("HEAD is detached; lane commit commits on the lane's branch"));
+    };
+    if is_protected(&site, &branch) {
+        return Err(CasterError::new(
+            ErrorCode::PolicyDenied,
+            format!("{branch} is a protected branch (git.protected); lane commit runs in a lane worktree"),
+        ));
+    }
+    let hooks = site.main_root().join(site.cfg.git.hooks_path.trim());
+    if !hooks.join("pre-commit").is_file() {
+        return Err(CasterError::new(
+            ErrorCode::GateMissing,
+            format!(
+                "no pre-commit hook in {}; the commit would skip the gate",
+                slash(&hooks)
+            ),
+        )
+        .with_run("caster gate install"));
+    }
+    let kind = CommitKind::Lane { id: id.clone() };
+    let subject = site.conv.subject_at(&kind, summary, None, ctx.now().date_naive());
+    let trailers = site.conv.trailers(&kind);
+    let mut out = LaneCommitOutput::default();
+    out.id = id.raw.clone();
+    out.subject = subject.clone();
+    if ctx.plan_only() {
+        return Ok(out);
+    }
+    git_text(ctx, &top, &["add", "--all", "--", "."])?;
+    let staged = git_raw(ctx, &top, &["diff", "--cached", "--quiet", "--no-ext-diff"])?;
+    if staged.code == Some(0) {
+        return Err(usage(format!("nothing to commit in {}", slash(&top))));
+    }
+    let common = git.common_dir()?;
+    let g = gate_cfg(&site, &top)?;
+    let digest = gatelog::verify_digest(&verify_command(&g.cfg.gate.verify));
+    let staged_tree = git.write_tree()?;
+    let sha = match git.commit(&subject, "", &trailers, &hooks) {
+        Ok(sha) => sha,
+        Err(e) => {
+            if let Some(r) = gate::last_record(&common, &staged_tree, &digest)
+                && r.result != caster_contracts::flow::GateResult::Pass
+            {
+                return Err(CasterError::new(
+                    ErrorCode::GateFailed,
+                    format!(
+                        "the gate failed for tree {}, so the commit was refused",
+                        short(&staged_tree, 7)
+                    ),
+                )
+                .with_run("caster gate run --explain"));
+            }
+            return Err(e);
+        }
+    };
+    out.sha = sha.clone();
+    let tree = git_text(ctx, &top, &["rev-parse", &format!("{sha}^{{tree}}")])?
+        .trim()
+        .to_string();
+    out.gate = gatelog::find_pass(&common, &tree, &digest).or_else(|| gate::any_pass(&common, &tree));
+    if out.gate.is_none() {
+        return Err(CasterError::new(
+            ErrorCode::GateMissing,
+            format!(
+                "committed {} ({subject}), but no gate pass is recorded for its tree; the hooks may be stale",
+                short(&sha, 7)
+            ),
+        )
+        .with_run("caster gate run"));
+    }
+    Ok(out)
+}
+
+/// Reads a report from a file or from stdin, at most [`MAX_REPORT`] bytes.
+pub(crate) fn read_input(stdin: bool, file: Option<&Path>, what: &str) -> Result<String, CasterError> {
+    let mut buf = Vec::new();
+    match (stdin, file) {
+        (_, Some(f)) => {
+            let fh = std::fs::File::open(f).map_err(|e| {
+                CasterError::new(
+                    ErrorCode::NotFound,
+                    format!("cannot read {}: {}", f.display(), e.kind()),
+                )
+            })?;
+            fh.take(MAX_REPORT + 1)
+                .read_to_end(&mut buf)
+                .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot read {}: {}", f.display(), e.kind())))?;
+        }
+        (true, None) => {
+            std::io::stdin()
+                .lock()
+                .take(MAX_REPORT + 1)
+                .read_to_end(&mut buf)
+                .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot read stdin: {}", e.kind())))?;
+        }
+        (false, None) => return Err(usage(format!("give the {what}: --stdin or --file F"))),
+    }
+    if buf.len() as u64 > MAX_REPORT {
+        return Err(usage(format!("the {what} is over {MAX_REPORT} bytes")));
+    }
+    String::from_utf8(buf).map_err(|_| usage(format!("the {what} is not UTF-8 text")))
+}
+
+/// `lane report <ID>`: parses a lane report leniently and records `lane.reported`.
+pub(crate) fn report_op(ctx: &Ctx, input: LaneReportInput) -> Result<LaneReportOutput, CasterError> {
+    let site = Site::open(ctx)?;
+    let id = site.slice(&input.id)?;
+    let text = read_input(input.stdin, input.file.as_deref(), "lane report")?;
+    secrets::guard(&text)?;
+    let max = usize::try_from(site.cfg.lane.report_max_lines).unwrap_or(usize::MAX);
+    // CR: caster_contracts::ErrorCode::REPORT_INVALID — a report that does not parse is exit 10 in §8.2; until the
+    // code exists it is USAGE (exit 2).
+    let (mut rep, problems) =
+        report::parse_lane_report_with_problems(&text, max).map_err(|e| e.into_error(ErrorCode::Usage))?;
+    if !rep.slice.trim().is_empty() && rep.slice.trim() != id.raw {
+        return Err(usage(format!(
+            "the report is for {}, not {}",
+            one_line(rep.slice.trim(), 40),
+            id.raw
+        )));
+    }
+    rep.slice = id.raw.clone();
+    let mut out = LaneReportOutput::default();
+    out.id = id.raw.clone();
+    out.problems = problems;
+    if ctx.plan_only() {
+        out.report = rep;
+        return Ok(out);
+    }
+    let lock = site.lock()?;
+    let ops = site.ops_dir().to_path_buf();
+    let mut lanes = read_lanes(&ops);
+    let agent_id = lanes
+        .iter()
+        .rev()
+        .find(|l| l.id.as_deref() == Some(id.raw.as_str()))
+        .and_then(|l| l.agent_id.clone());
+    let mut touched = false;
+    for l in lanes
+        .iter_mut()
+        .filter(|l| l.id.as_deref() == Some(id.raw.as_str()) && is_live(l))
+    {
+        l.state = "reported".into();
+        touched = true;
+    }
+    if touched {
+        write_lanes(&lock, &ops, lanes)?;
+    }
+    let mut ev = LaneReported::default();
+    ev.id = id.raw.clone();
+    ev.agent_id = agent_id;
+    ev.report = rep.clone();
+    ev.report.slice = String::new();
+    site.record_held(&lock, "lane.report", Event::LaneReported(ev))?;
+    out.report = rep;
+    out.recorded = true;
+    Ok(out)
+}
+
+/// `lane show <ID>`: the last report recorded for a slice.
+pub(crate) fn show_op(ctx: &Ctx, input: LaneShowInput) -> Result<LaneShow, CasterError> {
+    let site = Site::open(ctx)?;
+    let id = site.slice(&input.id)?;
+    let mut f = Filter::default();
+    f.kinds = vec!["lane.reported".into()];
+    f.id = Some(id.raw.clone());
+    let lines = site.events(&f)?;
+    let Some((ts, r)) = lines.iter().rev().find_map(|l| match &l.event {
+        Event::LaneReported(r) if r.id == id.raw => Some((l.ts, r.clone())),
+        _ => None,
+    }) else {
+        return Err(CasterError::new(
+            ErrorCode::NotFound,
+            format!("no lane report is recorded for {}", id.raw),
+        ));
+    };
+    let mut out = LaneShow::default();
+    out.id = id.raw.clone();
+    let mut rep = r.report;
+    rep.slice = id.raw.clone();
+    out.report = Some(rep);
+    out.recorded_at = Some(ts);
+    out.agent_id = r.agent_id;
+    Ok(out)
+}
+
+/// `lane list`: the recorded lanes, with each lane worktree that has no record yet.
+pub(crate) fn list_op(ctx: &Ctx, _input: LaneListInput) -> Result<LaneList, CasterError> {
+    let site = Site::open(ctx)?;
+    let mut lanes = read_lanes(site.ops_dir());
+    let git = site.git_at(site.main_root())?;
+    for w in git.worktrees()? {
+        if w.bare || same_path(&w.path, site.main_root()) {
+            continue;
+        }
+        let Some(branch) = w.branch.clone() else {
+            continue;
+        };
+        let Some(kind) = site.conv.lane_kind(&branch) else {
+            continue;
+        };
+        let known = lanes
+            .iter()
+            .any(|l| l.worktree.as_deref().is_some_and(|p| same_path(Path::new(p), &w.path)));
+        if known {
+            continue;
+        }
+        let mut l = LaneInfo::default();
+        l.kind = kind;
+        l.worktree = Some(slash(&w.path));
+        l.branch = Some(branch);
+        l.base = Some(w.head.clone());
+        l.state = "running".into();
+        lanes.push(l);
+    }
+    let mut out = LaneList::default();
+    out.lanes = lanes;
+    Ok(out)
+}
+
+/// The SHAs the integration branch's merge commits name as their source (`Caster-Source`).
+fn merged_sources(site: &Site) -> Result<Vec<String>, CasterError> {
+    let out = git_raw(
+        site.ctx,
+        site.main_root(),
+        &[
+            "log",
+            "-n",
+            "5000",
+            "--format=%(trailers:key=Caster-Source,valueonly)",
+            &site.branch_ref(),
+            "--",
+        ],
+    )?;
+    Ok(out
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.len() >= 7 && l.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Whether commit `sha` is a lane commit (by its trailers, else its subject).
+fn is_lane_commit(site: &Site, sha: &str) -> Result<bool, CasterError> {
+    let out = git_text(
+        site.ctx,
+        site.main_root(),
+        &[
+            "log",
+            "-1",
+            "--format=%s%x1f%(trailers:only=true,unfold=true)",
+            sha,
+            "--",
+        ],
+    )?;
+    let out = out.trim_end();
+    let (subject, trailers) = out.split_once('\u{1f}').unwrap_or((out, ""));
+    let trailers: Vec<(String, String)> = trailers
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+    Ok(matches!(
+        site.conv.classify(subject, &trailers),
+        CommitKind::Lane { .. }
+    ))
+}
+
+/// `lane clean --merged`: removes the worktrees of lanes whose work is merged (a merge commit names the head, or
+/// an ancestor of it, as its source; or the head is a lane commit on the integration branch). A lane with no
+/// commit of its own, or with changes, is kept; branches stay.
+pub(crate) fn clean_op(ctx: &Ctx, input: LaneCleanInput) -> Result<LaneCleanOutput, CasterError> {
+    if !input.merged {
+        return Err(usage("lane clean removes the worktrees of merged lanes: add --merged"));
+    }
+    let site = Site::open(ctx)?;
+    let git = site.git_at(site.main_root())?;
+    let branch = site.branch_ref();
+    let sources = merged_sources(&site)?;
+    let here = site.here().ok().map(|g| g.toplevel().to_path_buf());
+    let mut out = LaneCleanOutput::default();
+    let mut removed: Vec<PathBuf> = Vec::new();
+    for w in git.worktrees()? {
+        if w.bare || same_path(&w.path, site.main_root()) || same_path(&w.path, &site.integration) {
+            continue;
+        }
+        let Some(b) = w.branch.as_deref() else {
+            continue;
+        };
+        if site.conv.lane_kind(b).is_none() || w.head.is_empty() {
+            continue;
+        }
+        let path = slash(&w.path);
+        // A lane whose head is still an integration commit has no work of its own yet: it is new, not merged.
+        let merged = sources
+            .iter()
+            .any(|s| w.head.starts_with(s.as_str()) || s.starts_with(&w.head))
+            || sources.iter().any(|s| git.is_ancestor(&w.head, s).unwrap_or(false))
+            || (git.is_ancestor(&w.head, &branch)? && is_lane_commit(&site, &w.head)?);
+        if !merged {
+            out.kept.push(path);
+            continue;
+        }
+        if here.as_deref().is_some_and(|h| same_path(h, &w.path)) || w.locked {
+            out.kept.push(path);
+            continue;
+        }
+        if w.path.is_dir() {
+            let dirty = site.git_at(&w.path).and_then(|g| g.dirty()).unwrap_or(1);
+            if dirty > 0 {
+                out.kept.push(path);
+                continue;
+            }
+        }
+        if !ctx.plan_only() {
+            let wt = path.clone();
+            if git_text(ctx, site.main_root(), &["worktree", "remove", "--", &wt]).is_err() {
+                out.kept.push(path);
+                continue;
+            }
+        }
+        removed.push(w.path.clone());
+        out.removed.push(path);
+    }
+    if !ctx.plan_only() && !removed.is_empty() {
+        let lock = site.lock()?;
+        let ops = site.ops_dir().to_path_buf();
+        let lanes: Vec<LaneInfo> = read_lanes(&ops)
+            .into_iter()
+            .filter(|l| {
+                !l.worktree
+                    .as_deref()
+                    .is_some_and(|p| removed.iter().any(|r| slash(r) == p || same_path(Path::new(p), r)))
+            })
+            .collect();
+        write_lanes(&lock, &ops, lanes)?;
+    }
+    Ok(out)
+}

@@ -1,12 +1,13 @@
 //! The ops of this crate (architecture §8.2): brief, lane, gate, accept and workflow render.
 //!
-//! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2). The bodies are
-//! slice A3's; until then each `Output` renders as JSON text.
+//! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2); the bodies live in the
+//! modules of this crate, and each `Output` has a compact text rendering (one fact per line).
 
 use caster_contracts::CasterError;
 use caster_contracts::flow::{
-    AcceptanceResult, BriefCommitOutput, BriefLint, BriefNewOutput, BriefShow, GateInstallOutput, GateLast,
-    GateRunOutput, LaneCleanOutput, LaneCommitOutput, LanePlan, LaneSetupOutput, WorkflowRender,
+    AcceptanceResult, BriefCommitOutput, BriefLint, BriefNewOutput, BriefShow, GateInstallOutput, GateLast, GateRecord,
+    GateResult, GateRunOutput, LaneCleanOutput, LaneCommitOutput, LanePlan, LaneSetupOutput, StepTiming, WorkflowKind,
+    WorkflowRender,
 };
 use caster_contracts::input::{
     AcceptInput, BriefCommitInput, BriefLintInput, BriefNewInput, BriefShowInput, GateCheckInput, GateInstallInput,
@@ -15,7 +16,8 @@ use caster_contracts::input::{
 };
 use caster_contracts::report::{LaneReportOutput, LaneShow};
 use caster_contracts::state::LaneList;
-use caster_op::{Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText, render_json};
+use caster_op::{Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText};
+use std::fmt::Write as _;
 
 caster_op::declare_output!(
     /// An op output of this crate: it serialises as, and has the JSON Schema of, its data contract.
@@ -35,8 +37,8 @@ impl Op for BriefNewOp {
     type Input = BriefNewInput;
     type Output = Out<BriefNewOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::brief::new_op(ctx, input).map(Into::into)
     }
 }
 
@@ -54,8 +56,8 @@ impl Op for BriefLintOp {
     type Input = BriefLintInput;
     type Output = Out<BriefLint>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::brief::lint_op(ctx, input).map(Into::into)
     }
 }
 
@@ -72,8 +74,8 @@ impl Op for BriefShowOp {
     type Input = BriefShowInput;
     type Output = Out<BriefShow>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::brief::show_op(ctx, input).map(Into::into)
     }
 }
 
@@ -90,8 +92,8 @@ impl Op for BriefCommitOp {
     type Input = BriefCommitInput;
     type Output = Out<BriefCommitOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::brief::commit_op(ctx, input).map(Into::into)
     }
 }
 
@@ -109,8 +111,8 @@ impl Op for LanePlanOp {
     type Input = LanePlanInput;
     type Output = Out<LanePlan>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::lane::plan_op(ctx, input).map(Into::into)
     }
 }
 
@@ -127,8 +129,8 @@ impl Op for LaneSetupOp {
     type Input = LaneSetupInput;
     type Output = Out<LaneSetupOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::lane::setup_op(ctx, input).map(Into::into)
     }
 }
 
@@ -145,8 +147,8 @@ impl Op for LaneCommitOp {
     type Input = LaneCommitInput;
     type Output = Out<LaneCommitOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::lane::commit_op(ctx, input).map(Into::into)
     }
 }
 
@@ -163,8 +165,8 @@ impl Op for LaneReportOp {
     type Input = LaneReportInput;
     type Output = Out<LaneReportOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::lane::report_op(ctx, input).map(Into::into)
     }
 }
 
@@ -186,8 +188,8 @@ impl Op for LaneShowOp {
     type Input = LaneShowInput;
     type Output = Out<LaneShow>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::lane::show_op(ctx, input).map(Into::into)
     }
 }
 
@@ -204,8 +206,8 @@ impl Op for LaneListOp {
     type Input = LaneListInput;
     type Output = Out<LaneList>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::lane::list_op(ctx, input).map(Into::into)
     }
 }
 
@@ -222,8 +224,8 @@ impl Op for LaneCleanOp {
     type Input = LaneCleanInput;
     type Output = Out<LaneCleanOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::lane::clean_op(ctx, input).map(Into::into)
     }
 }
 
@@ -240,8 +242,8 @@ impl Op for GateRunOp {
     type Input = GateRunInput;
     type Output = Out<GateRunOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::gate::run_op(ctx, input).map(Into::into)
     }
 }
 
@@ -258,8 +260,8 @@ impl Op for GateWaitOp {
     type Input = GateWaitInput;
     type Output = Out<GateRunOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::gate::wait_op(ctx, input).map(Into::into)
     }
 }
 
@@ -277,8 +279,8 @@ impl Op for GateLastOp {
     type Input = GateLastInput;
     type Output = Out<GateLast>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::gate::last_op(ctx, input).map(Into::into)
     }
 }
 
@@ -295,8 +297,8 @@ impl Op for GateInstallOp {
     type Input = GateInstallInput;
     type Output = Out<GateInstallOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::hooks::install_op(ctx, input).map(Into::into)
     }
 }
 
@@ -313,8 +315,8 @@ impl Op for GateCheckOp {
     type Input = GateCheckInput;
     type Output = Out<GateInstallOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::hooks::check_op(ctx, input).map(Into::into)
     }
 }
 
@@ -331,8 +333,8 @@ impl Op for AcceptOp {
     type Input = AcceptInput;
     type Output = Out<AcceptanceResult>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::accept::accept_op(ctx, input).map(Into::into)
     }
 }
 
@@ -349,106 +351,327 @@ impl Op for WorkflowRenderOp {
     type Input = WorkflowRenderInput;
     type Output = Out<WorkflowRender>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A3")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::workflow::render_op(ctx, input).map(Into::into)
     }
 }
 
-// Placeholder text renderings: JSON until slice A3 writes the compact text forms.
+fn sha7(s: &str) -> &str {
+    s.get(..7).unwrap_or(s)
+}
+
+fn ensure_newline(out: &mut String) {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+fn gate_line(r: &GateRecord) -> String {
+    let result = if r.result == GateResult::Pass { "pass" } else { "fail" };
+    let mut line = format!(
+        "{result} {} tree {} in {} s ({})",
+        crate::gate::mode_word(r.mode),
+        sha7(&r.tree),
+        r.seconds,
+        r.ts.format("%Y-%m-%d %H:%M:%SZ")
+    );
+    if r.dirty {
+        line.push_str("; not recorded: the worktree differed from the index");
+    }
+    line
+}
+
+fn step_lines(out: &mut String, steps: &[StepTiming]) {
+    for s in steps {
+        let mark = if s.ok { "ok" } else { "FAIL" };
+        let _ = writeln!(out, "  {mark} {:.1} s: {}", s.seconds, s.name);
+    }
+}
 
 impl RenderText for Out<BriefNewOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let mode = serde_json::to_value(self.mode)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "wrote {} ({mode} brief of {}, executor {})",
+            self.path, self.id, self.executor
+        );
     }
 }
 
 impl RenderText for Out<BriefLint> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let mut bad = 0;
+        for b in &self.briefs {
+            if b.findings.is_empty() {
+                if !opts.quiet {
+                    let _ = writeln!(out, "{} ok ({} words)", b.id, b.words);
+                }
+                continue;
+            }
+            bad += 1;
+            let _ = writeln!(out, "{}: {} finding(s) in {}", b.id, b.findings.len(), b.path);
+            for f in &b.findings {
+                match f.line {
+                    Some(l) => {
+                        let _ = writeln!(out, "  {} line {l}: {}", f.rule, f.message);
+                    }
+                    None => {
+                        let _ = writeln!(out, "  {}: {}", f.rule, f.message);
+                    }
+                }
+            }
+        }
+        if self.briefs.is_empty() {
+            out.push_str("no briefs\n");
+        } else if bad > 0 {
+            let _ = writeln!(out, "{bad} of {} brief(s) have findings", self.briefs.len());
+        }
     }
 }
 
 impl RenderText for Out<BriefShow> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        out.push_str(&self.text);
+        ensure_newline(out);
     }
 }
 
 impl RenderText for Out<BriefCommitOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        if self.sha.is_empty() {
+            let _ = writeln!(out, "would commit: {}", self.subject);
+        } else {
+            let _ = writeln!(out, "{} {}", sha7(&self.sha), self.subject);
+        }
     }
 }
 
 impl RenderText for Out<LanePlan> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        if !opts.quiet {
+            let _ = writeln!(out, "agent: {}", self.agent);
+            let _ = writeln!(out, "brief: {} at {}", self.brief_path, sha7(&self.brief_commit));
+            let _ = writeln!(out, "base: {}", sha7(&self.base));
+            if !self.picks.is_empty() {
+                let picks: Vec<&str> = self.picks.iter().map(|p| sha7(p)).collect();
+                let _ = writeln!(out, "picks: {}", picks.join(", "));
+            }
+            if let Some(r) = &self.resume {
+                let _ = writeln!(out, "resume: {r}");
+            }
+            for w in &self.warnings {
+                let _ = writeln!(out, "warning: {w}");
+            }
+            out.push_str("prompt:\n");
+        }
+        out.push_str(&self.prompt);
+        ensure_newline(out);
     }
 }
 
 impl RenderText for Out<LaneSetupOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        match &self.id {
+            Some(id) => {
+                let _ = writeln!(out, "lane {} ({id})", self.dir);
+            }
+            None => {
+                let _ = writeln!(out, "lane {}", self.dir);
+            }
+        }
+        step_lines(out, &self.steps);
+        for d in &self.linked {
+            let _ = writeln!(out, "  linked {d}");
+        }
+        for d in &self.copied {
+            let _ = writeln!(out, "  copied {d}");
+        }
+        for w in &self.warnings {
+            let _ = writeln!(out, "warning: {w}");
+        }
     }
 }
 
 impl RenderText for Out<LaneCommitOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        if self.sha.is_empty() {
+            let _ = writeln!(out, "would commit: {}", self.subject);
+            return;
+        }
+        let _ = writeln!(out, "{} {}", sha7(&self.sha), self.subject);
+        if let Some(g) = &self.gate {
+            let _ = writeln!(out, "gate: {}", gate_line(g));
+        }
     }
 }
 
 impl RenderText for Out<LaneReportOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let verb = if self.recorded { "recorded" } else { "would record" };
+        let _ = writeln!(out, "{verb} the report of {}", self.id);
+        for p in &self.problems {
+            let _ = writeln!(out, "  problem: {p}");
+        }
     }
 }
 
 impl RenderText for Out<LaneShow> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        match &self.report {
+            Some(r) => {
+                out.push_str(&caster_formats::report::render(r));
+                ensure_newline(out);
+            }
+            None => {
+                let _ = writeln!(out, "{}: no report recorded", self.id);
+            }
+        }
+        if let Some(at) = self.recorded_at {
+            let _ = writeln!(out, "recorded {}", at.format("%Y-%m-%d %H:%M:%SZ"));
+        }
     }
 }
 
 impl RenderText for Out<LaneList> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        if self.lanes.is_empty() {
+            out.push_str("no lanes\n");
+        }
+        for l in &self.lanes {
+            let state = if l.state.is_empty() { "-" } else { l.state.as_str() };
+            let _ = writeln!(
+                out,
+                "{} {state} {} {}",
+                l.id.as_deref().unwrap_or("-"),
+                l.branch.as_deref().unwrap_or("-"),
+                l.worktree.as_deref().unwrap_or("-")
+            );
+        }
     }
 }
 
 impl RenderText for Out<LaneCleanOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        for r in &self.removed {
+            let _ = writeln!(out, "removed {r}");
+        }
+        for k in &self.kept {
+            let _ = writeln!(out, "kept {k}");
+        }
+        if self.removed.is_empty() && self.kept.is_empty() {
+            out.push_str("no lane worktrees\n");
+        }
     }
 }
 
 impl RenderText for Out<GateRunOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        match (&self.record, &self.run) {
+            (Some(r), _) => {
+                let _ = writeln!(out, "gate {}", gate_line(r));
+            }
+            (None, Some(run)) => {
+                let _ = writeln!(out, "gate running: {run}");
+            }
+            (None, None) => {}
+        }
+        if opts.quiet {
+            return;
+        }
+        if self.steps.len() > 1 {
+            step_lines(out, &self.steps);
+        }
+        for e in &self.explain {
+            let _ = writeln!(out, "  {e}");
+        }
+        if let Some(l) = &self.log {
+            let _ = writeln!(out, "log: {l}");
+        }
     }
 }
 
 impl RenderText for Out<GateLast> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        match &self.record {
+            Some(r) => {
+                let _ = writeln!(out, "{}", gate_line(r));
+            }
+            None => {
+                let _ = writeln!(out, "tree {}: no gate record for the current verify", sha7(&self.tree));
+            }
+        }
     }
 }
 
 impl RenderText for Out<GateInstallOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let _ = writeln!(out, "hooks: {}", self.hooks.join(", "));
+        if !self.chained.is_empty() {
+            let _ = writeln!(out, "chained: {}", self.chained.join(", "));
+        }
+        if self.lfs {
+            out.push_str("lfs: the hooks delegate to git lfs\n");
+        }
+        for f in &self.findings {
+            let _ = writeln!(out, "finding: {f}");
+        }
+        if self.ok {
+            out.push_str("ok\n");
+        }
     }
 }
 
 impl RenderText for Out<AcceptanceResult> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        for r in &self.runs {
+            let mark = if r.denied.is_some() {
+                "REFUSED"
+            } else if r.ok {
+                "ok"
+            } else if r.exit.is_none() && r.tail.is_empty() {
+                "checked"
+            } else {
+                "FAIL"
+            };
+            let _ = writeln!(
+                out,
+                "{mark} line {} ({:.1} s): {}",
+                r.check.line, r.seconds, r.check.text
+            );
+            if let Some(why) = &r.denied {
+                let _ = writeln!(out, "    {why}");
+            }
+            if !r.ok {
+                for l in r.tail.lines() {
+                    let _ = writeln!(out, "    {l}");
+                }
+            }
+        }
+        let verdict = if self.ok { "accepted" } else { "not accepted" };
+        let _ = writeln!(out, "{} {verdict} (brief {})", self.id, sha7(&self.brief_commit));
     }
 }
 
 impl RenderText for Out<WorkflowRender> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        match &self.out {
+            Some(path) => {
+                let kind = if self.kind == WorkflowKind::ReviewFix {
+                    "review-fix"
+                } else {
+                    "lanes"
+                };
+                let _ = writeln!(out, "wrote {path} ({kind} workflow for {})", self.ids.join(", "));
+            }
+            None => {
+                out.push_str(&self.script);
+                ensure_newline(out);
+            }
+        }
     }
 }
 

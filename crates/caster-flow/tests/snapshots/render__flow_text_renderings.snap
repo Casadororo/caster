@@ -1,0 +1,84 @@
+---
+source: crates/caster-flow/tests/render.rs
+expression: s
+---
+== brief new
+wrote docs/process/briefs/G1-S2.md (spike brief of G1-S2, executor claude)
+== brief lint
+G1-S1 ok (212 words)
+G1-S2: 2 finding(s) in docs/process/briefs/G1-S2.md
+  BR004 line 14: the acceptance block has no `run:` line
+  BR001: required section `## Effort` is missing
+1 of 2 brief(s) have findings
+== brief commit
+9c1e2d4 Brief G1-S2: parse the config
+== lane plan
+agent: caster:lane
+brief: docs/process/briefs/G1-S2.md at 9c1e2d4
+base: 9c1e2d4
+picks: 4b825dc
+warning: W_OVERLAP: the touches of G1-S2 overlap the running lane G1-S3: src/** ~ src/a.rs
+prompt:
+Slice G1-S2. Brief docs/process/briefs/G1-S2.md (sha 9c1e2d4).
+
+Follow your lane contract.
+== lane setup
+lane /w/lane-g1-s2 (G1-S2)
+  ok 3.2 s: cargo fetch
+  linked cache/store
+  copied target
+warning: lane.link_dirs: 2 file(s) of cache/store could not be hard-linked
+== lane commit
+9c1e2d4 G1-S2: parse the config
+gate: pass full tree 4b825dc in 192 s (2026-11-01 14:02:11Z)
+== lane report
+recorded the report of G1-S2
+  problem: unknown key `Mood` ignored
+== lane show
+Slice: G1-S2
+Commit: 9c1e2d4
+Accepted: partly
+Changed: src/parser.rs (+212 -18)
+Numbers: none
+Deviations: none
+Open: none
+Gate: passed full 3m12s
+recorded 2026-11-01 14:02:11Z
+== lane show (none)
+G1-S9: no report recorded
+== lane list
+G1-S2 running worktree-agent-g1-s2 /w/lane-g1-s2
+- - - -
+== lane clean
+removed /w/lane-g1-s1
+kept /w/lane-g1-s2
+== gate run
+gate pass full tree 4b825dc in 192 s (2026-11-01 14:02:11Z); not recorded: the worktree differed from the index
+  ok 41.0 s: cargo build
+  ok 151.0 s: cargo test
+  mode: full (--full)
+log: /w/.git/caster/gate/r1.log
+== gate run (running)
+gate running: 20261101T140211Z-1-0
+== gate last
+fail fast tree 4b825dc in 192 s (2026-11-01 14:02:11Z)
+== gate last (none)
+tree 4b825dc: no gate record for the current verify
+== gate install
+hooks: pre-commit, pre-push, post-checkout
+chained: .husky/_
+lfs: the hooks delegate to git lfs
+ok
+== gate check
+hooks: pre-commit
+finding: pre-commit is missing: run caster gate install
+== accept
+ok line 14 (12.5 s): cargo test -p parser
+FAIL line 15 (3.0 s): ./scripts/bench --quick
+    exit 1
+    p95 61 ms over the bar
+REFUSED line 16 (0.0 s): curl https://example.invalid
+    BR009: the line uses the network (curl)
+G1-S2 not accepted (brief 9c1e2d4)
+== workflow render
+wrote build/wf/review.js (review-fix workflow for G1-S1, G1-S2)
