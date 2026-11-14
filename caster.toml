@@ -13,7 +13,8 @@ milestone = "0.1"
 remote = "origin"
 # The origin is a private GitHub repository; `caster push` checks it with `gh repo view --json visibility`.
 require_private = "verify"
-integration_branch = "main"
+# foundation until the owner creates main for v0.1.0 (review packets resolve the integration branch).
+integration_branch = "foundation"
 protected = ["main", "release/*"]
 push_refs = ["main"]
 hooks_path = ".caster/hooks"

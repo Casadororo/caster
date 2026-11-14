@@ -1,0 +1,31 @@
+[[slice]]
+id = "R1"
+title = "Release blind review and fixes"
+depends = []
+executor = "claude"
+gate = "release-0.1"
+touches = []
+
+[[slice]]
+id = "R1-SAFETY"
+title = "Release review: safety invariants"
+depends = ["R1"]
+executor = "claude"
+gate = "release-0.1"
+touches = []
+
+[[slice]]
+id = "R1-CONTRACTS"
+title = "Release review: contracts, CLI and MCP"
+depends = ["R1"]
+executor = "claude"
+gate = "release-0.1"
+touches = []
+
+[[slice]]
+id = "R1-DOCS"
+title = "Release review: docs truth"
+depends = ["R1"]
+executor = "claude"
+gate = "release-0.1"
+touches = []
