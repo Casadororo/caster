@@ -1,0 +1,90 @@
+---
+source: crates/caster-adopt/tests/init.rs
+expression: golden
+---
+preset: python
+
+plan:
+  create caster.toml
+  create AGENTS.md
+  create CLAUDE.md
+  create .gitignore
+  create .gitattributes
+  create .claude/settings.json
+  create docs/process/methodology.md
+  create docs/process/STATUS.md
+  create docs/process/DECISIONS.md
+  create docs/process/plan.toml
+  create docs/process/pipeline_log.md
+  create docs/process/briefs/_TEMPLATE.md
+  create docs/process/reviews/README.md
+  create .caster/hooks/pre-commit
+  create .caster/hooks/pre-push
+  git_config .git/config core.hooksPath
+
+files:
+  .caster/hooks/pre-commit
+  .caster/hooks/pre-push
+  .claude/settings.json
+  .gitattributes
+  .gitignore
+  AGENTS.md
+  CLAUDE.md
+  caster.toml
+  docs/process/DECISIONS.md
+  docs/process/STATUS.md
+  docs/process/briefs/_TEMPLATE.md
+  docs/process/methodology.md
+  docs/process/pipeline_log.md
+  docs/process/plan.toml
+  docs/process/reviews/README.md
+
+core.hooksPath = .caster/hooks
+
+caster.toml:
+# caster.toml: this project's process facts (architecture §4.1). The owner decides them; lanes, fixers and
+# executors never change this file. `caster config explain <key>` documents every key and its default.
+# Written by `caster init` (caster [version], preset python).
+schema = 1
+
+[project]
+id = "work"
+name = "work"
+owner_language = "en"
+milestone = ""
+
+[git]
+# The only push target, and the branch every slice merges into.
+remote = "origin"
+integration_branch = "main"
+# How `caster push` knows the origin is private: "verify" (forge CLI), "attest" (owner act) or false.
+require_private = "verify"
+protected = ["main", "release/*"]
+push_refs = ["main"]
+hooks_path = ".caster/hooks"
+# Hook directories found by init; their hooks run after caster's own.
+hooks_chain = []
+
+[gate]
+# The gate: any shell command run by sh, or a list of steps. Every commit runs it through the pre-commit hook.
+verify = "python -m pytest"
+# The docs-only path, used when every staged path matches fast_paths; "" disables it.
+fast = ""
+fast_paths = ["**/*.md", "docs/**"]
+timeout_min = 30
+detach_after_min = 8
+
+[lane]
+# Commands for a fresh worktree, timed per step.
+setup = []
+# Immutable, content-addressed caches only: hard-linked file by file.
+link_dirs = []
+# Caches that are written in place: copied.
+copy_dirs = []
+
+[merge]
+# Run twice at merge; the second run must leave no diff. "" disables it.
+regen = ""
+
+# Every other section keeps its defaults until it is set here: [guard] protected_paths, [ids], [commits],
+# [paths], [brief], [review], [roles], [owner], [orchestrator], [policy] and [[areas]].

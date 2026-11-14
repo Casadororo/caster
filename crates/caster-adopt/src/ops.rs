@@ -1,12 +1,13 @@
 //! The ops of this crate (architecture §8.2): init, setup, uninstall, rollback and up.
 //!
-//! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2). The bodies are
-//! slice A5's; until then each `Output` renders as JSON text.
+//! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2); the bodies live in the
+//! modules of this crate.
 
+use crate::ui;
 use caster_contracts::CasterError;
-use caster_contracts::adopt::{InitOutput, RollbackOutput, SetupOutput, UninstallOutput, UpOutput};
+use caster_contracts::adopt::{InitOutput, RollbackOutput, SetupOutput, TxnAction, UninstallOutput, UpOutput};
 use caster_contracts::input::{InitInput, RollbackInput, SetupInput, UninstallInput, UpInput};
-use caster_op::{Ctx, Effect, Family, Op, Registry, RenderOpts, RenderText, render_json};
+use caster_op::{Ctx, Effect, Family, Op, Registry, RenderOpts, RenderText};
 
 caster_op::declare_output!(
     /// An op output of this crate: it serialises as, and has the JSON Schema of, its data contract.
@@ -26,8 +27,8 @@ impl Op for InitOp {
     type Input = InitInput;
     type Output = Out<InitOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A5")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::init::run(ctx, input).map(Out)
     }
 }
 
@@ -44,8 +45,8 @@ impl Op for SetupOp {
     type Input = SetupInput;
     type Output = Out<SetupOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A5")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::setup::run(ctx, input).map(Out)
     }
 }
 
@@ -62,8 +63,8 @@ impl Op for UninstallOp {
     type Input = UninstallInput;
     type Output = Out<UninstallOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A5")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::uninstall::run(ctx, input).map(Out)
     }
 }
 
@@ -80,8 +81,8 @@ impl Op for RollbackOp {
     type Input = RollbackInput;
     type Output = Out<RollbackOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A5")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::rollback::run(ctx, input).map(Out)
     }
 }
 
@@ -98,40 +99,121 @@ impl Op for UpOp {
     type Input = UpInput;
     type Output = Out<UpOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A5")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::up::run(ctx, input).map(Out)
     }
 }
 
-// Placeholder text renderings: JSON until slice A5 writes the compact text forms.
+// Text forms: compact by default (architecture §8.1); a plan that was not applied shows its unified diffs.
 
 impl RenderText for Out<InitOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let o = &self.0;
+        out.push_str(&format!("init: preset {}", o.preset));
+        if o.lfs {
+            out.push_str(", Git LFS delegated");
+        }
+        out.push('\n');
+        for m in &o.chained {
+            out.push_str(&format!("chained: {m}\n"));
+        }
+        ui::plan_text(&o.plan, out, o.result.is_none() && ui::show_diffs(opts));
+        ui::result_text(
+            &o.plan,
+            o.result.as_ref(),
+            out,
+            "re-run with --yes to apply, or answer y on a terminal",
+        );
+        if o.result.is_some() && cfg!(windows) {
+            // Windows records no executable bit by itself, and git elsewhere ignores a hook committed without one.
+            let hooks: Vec<&str> = o
+                .plan
+                .steps
+                .iter()
+                .filter(|s| {
+                    matches!(s.action, TxnAction::Create | TxnAction::Replace) && s.diff.contains("\n+#!/bin/sh")
+                })
+                .map(|s| s.path.as_str())
+                .collect();
+            if !hooks.is_empty() {
+                out.push_str(&format!(
+                    "commit the hooks executable: git add --chmod=+x {}\n",
+                    hooks.join(" ")
+                ));
+            }
+        }
     }
 }
 
 impl RenderText for Out<SetupOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let o = &self.0;
+        out.push_str(&format!("setup: plugin {}\n", o.plugin_mode));
+        // The materialised plugin is summarised, not diffed: it is the embedded tree, copied.
+        ui::plan_text_summarised(&o.plan, out, o.result.is_none() && ui::show_diffs(opts));
+        ui::result_text(
+            &o.plan,
+            o.result.as_ref(),
+            out,
+            "re-run with --yes to apply, or answer y on a terminal",
+        );
+        match &o.plugin {
+            Some(p) => out.push_str(&format!("plugin: {}@{} {}\n", p.name, p.marketplace, p.version)),
+            None if o.plugin_mode != "none" => out.push_str("plugin: not installed\n"),
+            None => {}
+        }
+        out.push_str(&format!("ops dir: {}\nuser config: {}\n", o.ops_dir, o.user_config));
     }
 }
 
 impl RenderText for Out<UninstallOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let o = &self.0;
+        out.push_str(&format!("uninstall: scope {}\n", o.scope));
+        ui::plan_text_summarised(&o.plan, out, o.result.is_none() && ui::show_diffs(opts));
+        ui::result_text(
+            &o.plan,
+            o.result.as_ref(),
+            out,
+            "re-run with --yes to remove, or answer y on a terminal",
+        );
     }
 }
 
 impl RenderText for Out<RollbackOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let o = &self.0;
+        match &o.result {
+            Some(r) => out.push_str(&format!(
+                "rolled back transaction {}: {} path(s) restored\n",
+                r.id,
+                r.applied.len()
+            )),
+            None => {
+                ui::txn_list_text(&o.transactions, out);
+                if o.transactions.len() == 1 {
+                    out.push_str("nothing restored: re-run with --yes, or answer y on a terminal\n");
+                }
+            }
+        }
     }
 }
 
 impl RenderText for Out<UpOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let o = &self.0;
+        if o.session.short_id.is_empty() {
+            out.push_str("up: nothing started (plan)\n");
+            return;
+        }
+        out.push_str(&format!("orchestrator started: {}", o.session.short_id));
+        if let Some(n) = &o.session.name {
+            out.push_str(&format!(" ({n})"));
+        }
+        out.push('\n');
+        if let Some(t) = o.token_expires {
+            out.push_str(&format!("its one-time token expires at {}\n", t.format("%H:%M:%S UTC")));
+        }
     }
 }
 

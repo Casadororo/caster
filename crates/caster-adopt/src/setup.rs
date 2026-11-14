@@ -1,0 +1,423 @@
+//! `caster setup`: the machine side of adoption, as one transaction plus the plugin calls (architecture §10.1,
+//! §16).
+//!
+//! The transaction (journaled in `<data_local_dir>/caster/txn/`) covers the user config's `[projects.<id>]`
+//! entry, the materialised local marketplace with absolute command paths and the tree-hash version, and with
+//! `--economy` the economy profile at project scope. Then, through `ctx.providers.plugins` only:
+//!
+//! - `--plugin local` (default): add the marketplace (once per machine: a second project's setup finds it added)
+//!   and install `caster@caster-local` at local scope in the project; when the installed version differs from
+//!   `<crate version>+<sha8>`, update, and if the installed copy still differs (fact V17), uninstall and
+//!   reinstall;
+//! - `--plugin github`: add `Casadororo/caster` and install `caster@caster-team` at project scope;
+//! - `--plugin none`: no plugin call.
+//!
+//! The record of what setup added ([`crate::record`]) is written as soon as the transaction applies and again
+//! after each plugin addition, so a plugin call that fails leaves `uninstall --scope machine` able to remove the
+//! rest. Re-running `setup` after installing a new binary is the upgrade path.
+
+use crate::init::{self, Plan, SETTINGS_FILE, applied_steps, ledger_txn};
+use crate::paths::{fwd, join_rel, machine_journal, marketplace_dir, user_config_file};
+use crate::plugin::{
+    GITHUB_MARKETPLACE, GITHUB_SOURCE, LOCAL_MARKETPLACE, PLUGIN_NAME, materialise, materialised_command, plugin_id,
+    plugin_version,
+};
+use crate::record::{self, PluginRec, RECORD_VERSION, RecStep, Record};
+use crate::ui;
+use caster_contracts::adopt::{PluginInfo, Scope, SetupOutput, TxnAction};
+use caster_contracts::input::{PluginMode, SetupInput};
+use caster_contracts::ledger::TxnOutcome;
+use caster_contracts::{CasterError, ErrorCode};
+use caster_io::fsx::{Txn, WriteMode};
+use caster_op::{Ctx, ProjectHandle};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// The economy profile's auto-compact window, in tokens: compaction starts at the size of a standard context
+/// window even on a model with a larger one, which keeps every turn's cache reads small.
+pub const ECONOMY_AUTO_COMPACT_WINDOW: u64 = 200_000;
+
+/// The running binary, the command the materialised plugin names (architecture §9).
+pub(crate) fn caster_exe() -> Result<PathBuf, CasterError> {
+    std::env::current_exe()
+        .map_err(|_| CasterError::new(ErrorCode::Internal, "cannot find the path of the running caster binary"))
+}
+
+fn mode_word(m: PluginMode) -> &'static str {
+    match m {
+        PluginMode::Local => "local",
+        PluginMode::Github => "github",
+        PluginMode::None => "none",
+        _ => "local",
+    }
+}
+
+/// The user config with this project's `[projects.<id>]` entry: `(new text, entry added, repo written)`, or
+/// `None` when it is already there with this repository.
+fn user_config_edit(text: &str, id: &str, repo: &str) -> Result<Option<(String, bool)>, CasterError> {
+    use toml_edit::{DocumentMut, Item, Table, value};
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
+        CasterError::new(ErrorCode::ConfigInvalid, format!("the user config: {}", e.message()))
+    })?;
+    let invalid = |what: &str| CasterError::new(ErrorCode::ConfigInvalid, format!("the user config: {what}"));
+    if !doc.contains_key("schema") {
+        doc.insert("schema", value(1));
+    }
+    let projects = doc
+        .entry("projects")
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        })
+        .as_table_mut()
+        .ok_or_else(|| invalid("[projects] is not a table"))?;
+    let added = match projects.get_mut(id) {
+        Some(item) => {
+            let entry = item
+                .as_table_like_mut()
+                .ok_or_else(|| invalid(&format!("[projects.{id}] is not a table")))?;
+            if entry.get("repo").and_then(|v| v.as_str()) == Some(repo) {
+                return Ok(None);
+            }
+            entry.insert("repo", value(repo));
+            false
+        }
+        None => {
+            let mut t = Table::new();
+            t.insert("repo", value(repo));
+            t.insert("orchestrator", value("auto"));
+            projects.insert(id, Item::Table(t));
+            true
+        }
+    };
+    Ok(Some((doc.to_string(), added)))
+}
+
+/// The installations of `caster` from a marketplace, as the provider lists them.
+fn installations(ctx: &Ctx, marketplace: &str) -> Result<Vec<PluginInfo>, CasterError> {
+    Ok(ctx
+        .providers
+        .plugins
+        .installed()?
+        .into_iter()
+        .filter(|p| p.name == PLUGIN_NAME && p.marketplace == marketplace)
+        .collect())
+}
+
+/// The installation that serves this project, among `all`.
+///
+/// The provider's list does not say which project a project- or local-scope installation belongs to, so the
+/// machine's setup records decide: an installation at a scope where another project's setup installed the plugin
+/// is that project's, unless this project's own setup installed it too. A user-scope installation serves every
+/// project. Of several candidates a stale one is preferred, so that a stale copy here is refreshed.
+// CR: caster-contracts::adopt::PluginInfo::project — with the project path of each installation (`projectPath`
+// in `claude plugin list --json`), this attribution reads the list instead of the records.
+fn installed_here(all: &[PluginInfo], recs: &[(PathBuf, Record)], project: &str, version: &str) -> Option<PluginInfo> {
+    let installs = |mine: bool| -> Vec<Scope> {
+        recs.iter()
+            .filter(|(_, r)| (r.project == project) == mine)
+            .filter_map(|(_, r)| r.plugin.as_ref())
+            .filter(|pr| pr.plugin.is_some())
+            .map(|pr| pr.scope)
+            .collect()
+    };
+    let (mine, others) = (installs(true), installs(false));
+    let here: Vec<&PluginInfo> = all
+        .iter()
+        .filter(|p| p.scope == Scope::User || mine.contains(&p.scope) || !others.contains(&p.scope))
+        .collect();
+    here.iter()
+        .find(|p| p.version != version)
+        .or_else(|| here.first())
+        .map(|p| (*p).clone())
+}
+
+/// Whether another project's setup added the local marketplace and still stands (its record is not consumed by an
+/// uninstall): then it is registered, and this setup does not add it again.
+fn market_added_by_other(recs: &[(PathBuf, Record)], project: &str) -> bool {
+    recs.iter().any(|(_, r)| {
+        r.project != project
+            && r.plugin
+                .as_ref()
+                .is_some_and(|pr| pr.marketplace.as_deref() == Some(LOCAL_MARKETPLACE))
+    })
+}
+
+/// `caster setup`.
+pub(crate) fn run(ctx: &Ctx, input: SetupInput) -> Result<SetupOutput, CasterError> {
+    let p = ctx.project()?.clone();
+    let mut out = SetupOutput::default();
+    out.plugin_mode = mode_word(input.plugin).to_string();
+    out.ops_dir = p.ops_dir.to_string_lossy().into_owned();
+    let user_file = user_config_file(ctx)?;
+    out.user_config = user_file.to_string_lossy().into_owned();
+
+    let journal = machine_journal(&ctx.user);
+    let records = record::dir_of(&journal);
+    let recs = record::read_all(&records, "setup");
+    let txn = Txn::begin(&journal, "setup")?.with_git_env(crate::paths::git_env(&ctx.env));
+    let mut plan = Plan::new(txn);
+
+    // The user config entry.
+    let before = std::fs::read_to_string(&user_file).unwrap_or_default();
+    let repo = fwd(&p.main_root);
+    let mut entry_added = false;
+    if let Some((text, added)) = user_config_edit(&before, &p.id, &repo)? {
+        entry_added = added;
+        plan.file(user_file.clone(), text.into_bytes(), WriteMode::Replace, false);
+    }
+
+    // The local marketplace.
+    let market = marketplace_dir(&ctx.user);
+    let exe = caster_exe()?;
+    let moved =
+        input.plugin == PluginMode::Local && materialised_command(&market).is_some_and(|c| c != exe.to_string_lossy());
+    if input.plugin == PluginMode::Local {
+        let files = materialise(&exe)?;
+        let wanted: Vec<PathBuf> = files.iter().map(|(rel, _)| join_rel(&market, rel)).collect();
+        for (path, (_, bytes)) in wanted.iter().zip(files) {
+            plan.file(path.clone(), bytes, WriteMode::Replace, false);
+        }
+        for stale in stale_files(&market, &wanted) {
+            plan.txn.delete(&stale);
+            plan.planned.push(init::Planned {
+                path: stale,
+                action: TxnAction::Delete,
+                created: false,
+                blocks: Vec::new(),
+                key: None,
+            });
+        }
+    }
+
+    // The economy profile, at project scope.
+    if input.economy {
+        let t = init::template_ctx("generic", &p.config, false)?
+            .with("auto_compact_window", json!(ECONOMY_AUTO_COMPACT_WINDOW));
+        let fragment = init::settings_fragment(&t)?;
+        let env_only = json!({"env": fragment.get("env").cloned().unwrap_or_else(|| json!({}))});
+        plan.json(join_rel(&p.main_root, SETTINGS_FILE), &env_only, SETTINGS_FILE);
+    }
+
+    out.plan = plan.plan(None);
+    let version = plugin_version();
+    let market_name = match input.plugin {
+        PluginMode::Local => LOCAL_MARKETPLACE,
+        PluginMode::Github => GITHUB_MARKETPLACE,
+        _ => "",
+    };
+    let current = if market_name.is_empty() {
+        None
+    } else {
+        installed_here(&installations(ctx, market_name)?, &recs, &p.id, &version)
+    };
+    let plugin_needed = match input.plugin {
+        PluginMode::Local => current.as_ref().is_none_or(|c| c.version != version) || moved,
+        PluginMode::Github => true,
+        _ => false,
+    };
+    out.plugin = current.clone();
+    let has_changes = !out.plan.steps.iter().all(ui::is_refused);
+    if ctx.opts.plan || (!has_changes && !plugin_needed) {
+        return Ok(out);
+    }
+    if !ctx.opts.yes {
+        let question = if has_changes {
+            "Apply these changes and set up the plugin?"
+        } else {
+            "Set up the plugin?"
+        };
+        let mut shown = out.plan.clone();
+        if !has_changes {
+            shown.steps.clear();
+        }
+        if !(ui::interactive(ctx) && confirm_any(ctx, &shown, question)) {
+            return Ok(out);
+        }
+    }
+
+    let mut rec = Record {
+        v: RECORD_VERSION,
+        label: "setup".into(),
+        created: Some(ctx.now()),
+        project: p.id.clone(),
+        root: p.main_root.to_string_lossy().into_owned(),
+        ..Record::default()
+    };
+    let Plan { txn, planned, .. } = plan;
+    if has_changes {
+        let id = txn.id().to_string();
+        let result = txn.apply()?;
+        let mut steps: Vec<RecStep> = applied_steps(&planned, &result);
+        for s in &mut steps {
+            if Path::new(&s.path) == user_file.as_path() && entry_added {
+                s.project_entry = Some(p.id.clone());
+                s.project_repo = Some(repo.clone());
+            }
+        }
+        rec.id = id.clone();
+        rec.txn = Some(id.clone());
+        rec.steps = steps;
+        // Recorded before any plugin call, so `uninstall --scope machine` finds the files even if one fails.
+        record::write(&records, &rec)?;
+        ledger_txn(ctx, &p.ops_dir, "setup", "setup", &id, TxnOutcome::Applied);
+        out.result = Some(result);
+    } else {
+        rec.id = record::stamp_id(ctx.now());
+    }
+    std::fs::create_dir_all(&p.ops_dir).map_err(|e| {
+        CasterError::new(
+            ErrorCode::Io,
+            format!("cannot create {}: {}", p.ops_dir.display(), e.kind()),
+        )
+    })?;
+
+    if plugin_needed {
+        // Only what this setup added is recorded (a marketplace, a fresh install), as soon as each call succeeds:
+        // an update or a reinstall changes a plugin that was there before.
+        let mut added = None;
+        let done = match input.plugin {
+            PluginMode::Local => {
+                let target = LocalTarget {
+                    market: &market,
+                    version: &version,
+                    moved,
+                    add_market: !market_added_by_other(&recs, &p.id),
+                };
+                setup_local(ctx, &p, &target, current.as_ref(), &mut added)
+            }
+            PluginMode::Github => setup_github(ctx, &p, current.as_ref(), &mut added),
+            _ => Ok(()),
+        };
+        if added
+            .as_ref()
+            .is_some_and(|a| a.marketplace.is_some() || a.plugin.is_some())
+        {
+            rec.plugin = added;
+            record::write(&records, &rec)?;
+        }
+        done?;
+        let mut now_recs = recs;
+        now_recs.push((PathBuf::new(), rec));
+        out.plugin = installed_here(&installations(ctx, market_name)?, &now_recs, &p.id, &version);
+    }
+    Ok(out)
+}
+
+/// A `y` on the terminal; the plan may be empty when only plugin calls remain.
+fn confirm_any(ctx: &Ctx, plan: &caster_contracts::adopt::TxnPlan, question: &str) -> bool {
+    if !plan.steps.is_empty() {
+        return ui::confirmed(ctx, plan, question);
+    }
+    ui::yes(question)
+}
+
+/// Files under the marketplace dir that the new materialisation does not write.
+fn stale_files(market: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
+    if !market.is_dir() {
+        return Vec::new();
+    }
+    let mut out: Vec<PathBuf> = walkdir::WalkDir::new(market)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path())
+        .filter(|p| !wanted.iter().any(|w| w == p))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The record of a plugin addition, filled as each call succeeds.
+fn plugin_rec(mode: &str, scope: Scope, p: &ProjectHandle) -> PluginRec {
+    PluginRec {
+        mode: mode.into(),
+        marketplace: None,
+        plugin: None,
+        scope,
+        cwd: p.main_root.to_string_lossy().into_owned(),
+    }
+}
+
+/// Where the local plugin comes from and what to do about it.
+struct LocalTarget<'a> {
+    /// The materialised marketplace dir.
+    market: &'a Path,
+    /// `<crate version>+<sha8>`.
+    version: &'a str,
+    /// The binary moved: the materialised commands name another path.
+    moved: bool,
+    /// No other project's setup added the marketplace.
+    add_market: bool,
+}
+
+/// The local plugin: add the marketplace (unless another project's setup did) and install at local scope in the
+/// project, or update and, when the installed copy still differs, reinstall (fact V17's fallback). What it adds
+/// goes into `added`.
+fn setup_local(
+    ctx: &Ctx,
+    p: &ProjectHandle,
+    t: &LocalTarget<'_>,
+    current: Option<&PluginInfo>,
+    added: &mut Option<PluginRec>,
+) -> Result<(), CasterError> {
+    let plugins = &ctx.providers.plugins;
+    let id = plugin_id(LOCAL_MARKETPLACE);
+    match current {
+        None => {
+            let rec = added.insert(plugin_rec("local", Scope::Local, p));
+            if t.add_market {
+                plugins.marketplace_add(&t.market.to_string_lossy(), Scope::User)?;
+                rec.marketplace = Some(LOCAL_MARKETPLACE.into());
+            }
+            plugins.install(&id, Scope::Local, &p.main_root)?;
+            rec.plugin = Some(id);
+            Ok(())
+        }
+        Some(c) => {
+            if t.moved || c.version != t.version {
+                if !t.moved {
+                    plugins.update(&id)?;
+                }
+                let now = installations(ctx, LOCAL_MARKETPLACE)?;
+                let still = now.iter().find(|n| n.scope == c.scope);
+                if t.moved || still.is_none_or(|n| n.version != t.version) {
+                    plugins.uninstall(&id, c.scope, &p.main_root)?;
+                    plugins.install(&id, c.scope, &p.main_root)?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The GitHub plugin at project scope: add the marketplace and install, or update an installed copy. What it adds
+/// goes into `added`.
+fn setup_github(
+    ctx: &Ctx,
+    p: &ProjectHandle,
+    current: Option<&PluginInfo>,
+    added: &mut Option<PluginRec>,
+) -> Result<(), CasterError> {
+    let plugins = &ctx.providers.plugins;
+    let id = plugin_id(GITHUB_MARKETPLACE);
+    match current {
+        None => {
+            let rec = added.insert(plugin_rec("github", Scope::Project, p));
+            plugins.marketplace_add(GITHUB_SOURCE, Scope::Project)?;
+            rec.marketplace = Some(GITHUB_MARKETPLACE.into());
+            plugins.install(&id, Scope::Project, &p.main_root)?;
+            rec.plugin = Some(id);
+            Ok(())
+        }
+        Some(_) => plugins.update(&id),
+    }
+}
+
+/// The JSON value of a materialised manifest field, for the tests and doctor-style checks.
+pub fn materialised_version(market: &Path) -> Option<String> {
+    let bytes = std::fs::read(market.join(".claude-plugin").join("marketplace.json")).ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    v.pointer("/plugins/0/version")?.as_str().map(str::to_string)
+}

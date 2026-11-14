@@ -1,0 +1,48 @@
+# Claude Code facts checked by slice A5 (architecture §20, build plan §1.7). Integration (I2a) merges this file
+# into fixtures/claude-code-facts.toml. Checked on 2026-11-14 against Claude Code 2.1.325 with read-only
+# commands (`claude --version`, `claude plugin … --help`); no session was started and no plugin was installed.
+
+[V1]
+fact = "exec-form hooks and MCP servers resolve `caster` on PATH on Windows"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a running session that spawns a hook and the MCP server from a GUI-launched Claude Code."
+fallback = "active: `caster setup --plugin local` materialises the plugin with the absolute path of the running caster binary as the command of .mcp.json and of every hooks.json entry, so neither depends on PATH; doctor MCP001 and HK001 check that the command resolves."
+
+[V17]
+fact = "a changed plugin version string alone refreshes the installed plugin from a local marketplace"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "`claude plugin update --help`: \"Update a plugin to the latest version (restart required to apply)\". `claude plugin marketplace --help` also lists `update [name]` (\"Update marketplace(s) from their source\"), which the PluginSource provider does not expose yet. Whether `plugin update` re-reads a directory marketplace without a `marketplace update` first needs a live install."
+fallback = "active: setup compares the installed version with <crate version>+<sha8 of the embedded plugin tree>; on a difference it calls update, reads the installed version again and, when it still differs, uninstalls and reinstalls. A moved binary (same version, another command path in the materialised plugin) goes straight to the reinstall."
+
+[MarketplaceAddPath]
+fact = "claude plugin marketplace add takes a local directory and a scope"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "`claude plugin marketplace add --help`: \"Add a marketplace from a URL, path, or GitHub repo\"; `--scope <scope>`: user (default), project or local."
+value = "setup adds <data_local_dir>/caster/marketplace at user scope (a machine path, never committed), then installs caster@caster-local at local scope in the project"
+
+[InstallScopes]
+fact = "claude plugin install and uninstall take user, project or local scope"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "`claude plugin install --help` and `claude plugin uninstall --help`: `-s, --scope <scope>`: user, project or local (default user)."
+value = "--plugin local installs at local scope; --plugin github adds Casadororo/caster and installs caster@caster-team at project scope"
+
+[PluginListProject]
+fact = "claude plugin list --json names the project of a project- or local-scope installation"
+method = "cli-readonly"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "`claude plugin list --json` (field names only were read): enabled, errorDetails, errors, id, installPath, installedAt, lastUpdated, noteDetails, notes, projectEnabled, scope, version; the machine had only user, managed and synced installations, so a project path field could not be seen."
+fallback = "active: setup attributes a project- or local-scope installation through the machine's setup records (an installation at a scope where another project's setup installed the plugin is that project's), so a second project gets its own installation; the marketplace is added once per machine and removed by the last project's uninstall."
