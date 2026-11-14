@@ -118,7 +118,8 @@ pub fn parse_md(text: &str) -> Result<Review, FormatError> {
             r.id = c[1].to_string();
             let sha = c[2].trim();
             r.sha = if sha == "-" { String::new() } else { sha.to_string() };
-            r.reviewer = c.get(3).map_or(String::new(), |m| m.as_str().trim().to_string());
+            r.r#ref = c.get(3).map_or(String::new(), |m| m.as_str().trim().to_string());
+            r.reviewer = c.get(4).map_or(String::new(), |m| m.as_str().trim().to_string());
             title = true;
             continue;
         }
@@ -462,7 +463,7 @@ fn bare_objects(message: &str) -> Vec<Value> {
 // Markdown.
 
 static TITLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^#\s+(\S+)\s+blind review\s+\(([^,)]+)(?:,[^)]*)?\)(?:,\s*(.+))?\s*$").expect("title")
+    Regex::new(r"^#\s+(\S+)\s+blind review\s+\(([^,)]+)(?:,\s*([^)]*))?\)(?:,\s*(.+))?\s*$").expect("title")
 });
 static META: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^<!--\s*caster\.review/1\s+sha=(\S+)\s*-->\s*$").expect("meta"));
@@ -476,13 +477,17 @@ static DECISION: LazyLock<Regex> =
 fn render_plain(r: &Review, cfg: &ReviewSection) -> String {
     let mut out = String::new();
     let sha7: String = r.sha.chars().take(7).collect();
-    // CR: Review.ref — A§6.6's title is `(<sha7>, <ref>)`; the contract has no ref yet, so the title carries the
-    // SHA alone until the field lands ([`parse_md`] already reads both forms).
+    // A§6.6's title is `(<sha7>, <ref>)`; without a ref it is `(<sha7>)`.
     out.push_str(&format!(
-        "# {} blind review ({})",
+        "# {} blind review ({}",
         r.id,
         if sha7.is_empty() { "-" } else { &sha7 }
     ));
+    if !r.r#ref.trim().is_empty() {
+        out.push_str(", ");
+        out.push_str(&one_line(&r.r#ref));
+    }
+    out.push(')');
     if !r.reviewer.is_empty() {
         out.push_str(", ");
         out.push_str(&one_line(&r.reviewer));

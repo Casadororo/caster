@@ -747,6 +747,17 @@ fn review_minimal_round_trip() {
     assert_eq!(review::parse_md(&md).unwrap(), r);
     let with_ref = "# G3-S1 blind review (abc1234, worktree-agent-1), model\nScores: (0/0). Verdict: merge.\n";
     let parsed = review::parse_md(with_ref).unwrap();
-    assert_eq!((parsed.sha.as_str(), parsed.reviewer.as_str()), ("abc1234", "model"));
+    assert_eq!(
+        (parsed.sha.as_str(), parsed.r#ref.as_str(), parsed.reviewer.as_str()),
+        ("abc1234", "worktree-agent-1", "model")
+    );
+    let again = review::render_md(&parsed, &ReviewSection::default());
+    assert!(
+        again.starts_with(
+            "# G3-S1 blind review (abc1234, worktree-agent-1), model
+"
+        ),
+        "{again}"
+    );
     assert_eq!(parsed.verdict, Verdict::Merge);
 }

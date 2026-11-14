@@ -313,6 +313,12 @@
             "secret_paths": []
           }
         },
+        "measure": {
+          "$ref": "#/$defs/MeasureSection",
+          "default": {
+            "categories": {}
+          }
+        },
         "executors": {
           "description": "Executors this project allows, by name. None by default.",
           "type": "object",
@@ -1019,6 +1025,20 @@
         "reason": {
           "type": "string",
           "default": ""
+        }
+      }
+    },
+    "MeasureSection": {
+      "description": "`[measure]`: how `measure timeline` names the waits.",
+      "type": "object",
+      "properties": {
+        "categories": {
+          "description": "Regular expression over a wait's detail -> category name, tried in sorted order of pattern. Empty by default:\nthe provider's built-in categories apply.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
         }
       }
     },

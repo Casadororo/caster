@@ -96,6 +96,8 @@ pub struct Roots {
     pub reviews: Option<PathBuf>,
     /// `paths.decisions`, absolute.
     pub decisions: Option<PathBuf>,
+    /// `paths.status`, absolute: the orchestrator's merge ledger, which lanes never write.
+    pub status: Option<PathBuf>,
     /// The git common dir; its `caster/` subdirectory is never writable by agents.
     pub git_common: Option<PathBuf>,
     /// The project's ops dir.
@@ -185,6 +187,9 @@ pub struct PolicySpec {
     pub denied_commands: Vec<CommandMatch>,
     /// Owner commands as argv prefixes, for example `["caster", "go"]` (R-OWN-01).
     pub owner_commands: Vec<Vec<String>>,
+    /// Argv prefixes of the registry's Read-effect ops, for the reviewer's allowlist (R-REV-01), for example
+    /// `["caster", "status"]`. Empty: no `caster` op is on the allowlist.
+    pub read_commands: Vec<Vec<String>>,
     /// `gate.verify`, `gate.fast` and `review.test_commands`: the reviewer allowlist's commands.
     pub test_commands: Vec<String>,
     /// `[policy] deny_bash` (R-PROJ-*).

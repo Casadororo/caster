@@ -33,6 +33,11 @@ const CREDENTIALS_FILE: &str = ".credentials.json";
 const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 
 /// Where the usage request goes.
+/// The marker of the local test endpoint, carried in the messages of its constructor so that it exists only in
+/// builds with `canary-endpoint`: `xtask guard-scan` (GS002) proves it absent from release builds.
+#[cfg(feature = "canary-endpoint")]
+const CANARY_ENDPOINT: &str = "caster-canary-endpoint";
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum Endpoint {
     /// [`USAGE_URL`], over https.
@@ -73,15 +78,18 @@ impl ClaudeQuota {
     /// non-default feature `canary-endpoint`, which release builds never enable.
     #[cfg(feature = "canary-endpoint")]
     pub fn with_local_endpoint(home: ClaudeHome, url: &str) -> Result<Self, CasterError> {
-        let uri: ureq::http::Uri = url
-            .parse()
-            .map_err(|_| CasterError::new(ErrorCode::Usage, "the local endpoint is not a URL"))?;
+        let uri: ureq::http::Uri = url.parse().map_err(|_| {
+            CasterError::new(
+                ErrorCode::Usage,
+                format!("{CANARY_ENDPOINT}: the local endpoint is not a URL"),
+            )
+        })?;
         let loopback = matches!(uri.host(), Some("127.0.0.1" | "localhost" | "[::1]" | "::1"));
         let plain = uri.scheme_str() == Some("http") && !uri.authority().is_some_and(|a| a.as_str().contains('@'));
         if !(loopback && plain) {
             return Err(CasterError::new(
                 ErrorCode::PolicyDenied,
-                "the local endpoint must be http on a loopback address",
+                format!("{CANARY_ENDPOINT}: the local endpoint must be http on a loopback address"),
             ));
         }
         let mut q = Self::new(home);

@@ -176,7 +176,15 @@ impl Op for MeasureTimelineOp {
             .next()
             .ok_or_else(|| CasterError::new(ErrorCode::NotFound, "no transcript matches the target"))?;
         let top = input.top.map_or(DEFAULT_TOP, |n| n as usize);
-        Ok(timeline::longest_waits(&path, top, &timeline::default_categories()).into())
+        let categories = ctx
+            .project
+            .as_ref()
+            .map(|p| &p.config.measure.categories)
+            .filter(|m| !m.is_empty());
+        let categories: Vec<(String, String)> = categories.map_or_else(timeline::default_categories, |m| {
+            m.iter().map(|(p, c)| (p.clone(), c.clone())).collect()
+        });
+        Ok(timeline::longest_waits(&path, top, &categories).into())
     }
 }
 

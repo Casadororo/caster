@@ -14,6 +14,9 @@ pub const REVIEW_CONTRACT: &str = "caster.review/1";
 pub struct Review {
     pub id: String,
     pub sha: String,
+    /// The branch or worktree ref the review was taken at; the title reads `(<sha7>, <ref>)`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub r#ref: String,
     /// The reviewer's model.
     pub reviewer: String,
     pub lenses: Vec<LensScore>,

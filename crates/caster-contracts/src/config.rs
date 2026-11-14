@@ -37,6 +37,7 @@ pub struct ProjectConfig {
     pub owner_gates: Vec<OwnerGate>,
     pub orchestrator: OrchestratorSection,
     pub policy: PolicySection,
+    pub measure: MeasureSection,
     /// Executors this project allows, by name. None by default.
     pub executors: BTreeMap<String, ProjectExecutor>,
     /// The cockpit's work map. Default: one area, "All".
@@ -66,6 +67,7 @@ impl Default for ProjectConfig {
             owner_gates: Vec::new(),
             orchestrator: OrchestratorSection::default(),
             policy: PolicySection::default(),
+            measure: MeasureSection::default(),
             executors: BTreeMap::new(),
             areas: vec![Area {
                 name: "All".into(),
@@ -653,6 +655,16 @@ pub struct PolicySection {
     pub deny_bash: Vec<DenyBashRule>,
     /// Extra globs never readable by agents.
     pub secret_paths: Vec<String>,
+}
+
+/// `[measure]`: how `measure timeline` names the waits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MeasureSection {
+    /// Regular expression over a wait's detail -> category name, tried in sorted order of pattern. Empty by default:
+    /// the provider's built-in categories apply.
+    pub categories: BTreeMap<String, String>,
 }
 
 /// `[executors.<name>]`: an executor this project allows (a process fact).

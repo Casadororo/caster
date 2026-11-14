@@ -276,8 +276,6 @@ pub(crate) fn apply_env(cmd: &mut Command, env: &EnvPolicy) {
 
 /// The value this process passes on for `name`, for [`EnvPolicy::Clear`]'s `keep` list: a filtered form of
 /// inheriting, which passes the value through unread. No decision is taken on it.
-// CR: xtask::capabilities — the one environment read of this crate; allow-list it, or drop `keep` once every
-// caller resolves kept values through `EnvFacts` into `set`.
 fn inherited(name: &str) -> Option<OsString> {
     std::env::var_os(name)
 }

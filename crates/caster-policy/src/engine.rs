@@ -303,13 +303,6 @@ fn under_roots(path: Option<&String>, anchors: &[&String], roots: &[String]) -> 
     out
 }
 
-/// `CR: PolicySpec::read_commands` — argv prefixes of the registry's Read-effect ops, for the R-REV-01
-/// allowlist. Until the field exists, no `caster` op is on the reviewer's allowlist.
-#[cfg(feature = "primary")]
-fn read_commands(_p: &PolicySpec) -> &'static [Vec<String>] {
-    &[]
-}
-
 impl<'a> View<'a> {
     pub(crate) fn from_policy(p: &'a PolicySpec) -> View<'a> {
         let home = p.roots.home.clone().filter(|h| !h.as_os_str().is_empty());
@@ -330,6 +323,10 @@ impl<'a> View<'a> {
             for pat in &p.protected_paths {
                 protected.add_under(root, pat);
             }
+        }
+        // `paths.status` is also named by `protected_paths`; the root keeps it covered when that list is edited.
+        for path in under_roots(opt_key(&p.roots.status).as_ref(), &anchors, &roots) {
+            protected.add(&globset::escape(&path));
         }
         let secret = secret_set(&p.secret_paths, home.as_deref(), &roots);
         View {
@@ -364,7 +361,7 @@ impl<'a> View<'a> {
             #[cfg(feature = "primary")]
             ctx_guard: p.orchestrator_guard,
             #[cfg(feature = "primary")]
-            read_commands: read_commands(p),
+            read_commands: &p.read_commands,
         }
     }
 
@@ -571,7 +568,10 @@ impl<'a> View<'a> {
         }
         #[cfg(feature = "primary")]
         if self.kind != Kind::Interactive
-            && let Some(cmd) = self.owner.iter().find(|pat| matches_prefix(&argv, pat))
+            && let Some(cmd) = self
+                .owner
+                .iter()
+                .find(|pat| matches_prefix(&argv, pat) && !owner_exception(&argv, pat))
         {
             return Out::Deny(hit(Rule::Own01, What::Owner(cmd.join(" "))));
         }
@@ -2123,6 +2123,20 @@ fn git_env_denied(name: &str, value: &str) -> bool {
     }
 }
 
+/// The one owner command with a non-owner form: `caster decision add --from-question N` records an answer the
+/// owner already gave (`ask answer`), while `decision add <text>` is the owner's own act (R-OWN-01).
+#[cfg(feature = "primary")]
+fn owner_exception(argv: &[String], pattern: &[String]) -> bool {
+    let is_decision_add = pattern.len() == 3 && pattern[1] == "decision" && pattern[2] == "add";
+    if !is_decision_add {
+        return false;
+    }
+    let end = argv.iter().position(|t| t == "--").unwrap_or(argv.len());
+    argv[..end]
+        .iter()
+        .any(|t| t == "--from-question" || t.starts_with("--from-question="))
+}
+
 /// Whether `argv` matches `pattern`: the command name, then the pattern's words as the first positional
 /// arguments (options may sit between them, with or without a value), and its options anywhere before `--`.
 pub(crate) fn matches_prefix(argv: &[String], pattern: &[String]) -> bool {
@@ -2474,7 +2488,7 @@ mod tests {
         );
     }
 
-    /// The R-REV-01 path for `caster` ops with effect Read, ready for `CR: PolicySpec::read_commands`: a listed
+    /// The R-REV-01 path for `caster` ops with effect Read, through `PolicySpec::read_commands`: a listed
     /// prefix passes for the reviewer, anything else still meets the allowlist.
     #[cfg(feature = "primary")]
     #[test]
@@ -2506,6 +2520,43 @@ mod tests {
             view.command("caster status --json", Shell::Sh, false, &at),
             Out::Deny(Hit { rule: Rule::Rev01, .. })
         ));
+    }
+
+    /// `decision add --from-question` is no owner act; the free-text form is (R-OWN-01).
+    #[cfg(feature = "primary")]
+    #[test]
+    fn decision_add_from_question_is_not_an_owner_command() {
+        let p = PolicySpec {
+            actor: crate::Actor::Lane,
+            owner_commands: vec![v(&["caster", "decision", "add"]), v(&["caster", "go"])],
+            ..Default::default()
+        };
+        let view = View::from_policy(&p);
+        let canon = |_: &Path| None;
+        let at = At {
+            cwd: view.default_cwd(),
+            branch: None,
+            canon: &canon,
+        };
+        for cmd in [
+            "caster decision add --from-question 3",
+            "caster decision add --from-question=3",
+        ] {
+            assert_eq!(view.command(cmd, Shell::Sh, false, &at), Out::Allow, "{cmd}");
+        }
+        for cmd in [
+            "caster decision add \"ship it\"",
+            "caster go",
+            "caster decision add -- --from-question",
+        ] {
+            assert!(
+                matches!(
+                    view.command(cmd, Shell::Sh, false, &at),
+                    Out::Deny(Hit { rule: Rule::Own01, .. })
+                ),
+                "{cmd}"
+            );
+        }
     }
 
     #[test]

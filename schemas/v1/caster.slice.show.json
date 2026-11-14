@@ -327,6 +327,10 @@
           "type": "string",
           "default": ""
         },
+        "ref": {
+          "description": "The branch or worktree ref the review was taken at; the title reads `(<sha7>, <ref>)`.",
+          "type": "string"
+        },
         "reviewer": {
           "description": "The reviewer's model.",
           "type": "string",
