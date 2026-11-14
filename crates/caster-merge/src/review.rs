@@ -1,0 +1,602 @@
+//! The review ops (architecture §6.6, §8.2): packets, records, decisions, checks and digests.
+//!
+//! Reviews live in the ops dir, outside every repository:
+//!
+//! - `<ops>/reviews/<key>.json` holds the `caster.review/1` record of a slice (`key` is `ids.review_key`);
+//! - `<ops>/reviews/<key>.packet.json` holds the slice's last review packet (`caster.review.packet/1`). Its
+//!   `prompt_sha256` is the SHA-256 (lowercase hex) of the exact `prompt` bytes, which the Agent hook compares with
+//!   a reviewer's prompt (R-REV-03).
+//!
+//! A packet carries claims only: the brief's acceptance lines and the lane's report, never an opinion. A review
+//! goes stale when the lane's head moves past the commit it covers (§3.3); `review check` reports that, and the
+//! merge refuses it (`REVIEW_STALE`).
+
+use crate::lane::Lanes;
+use crate::repo::{Repo, usage};
+use caster_contracts::flow::{AcceptanceKind, ReviewPacket};
+use caster_contracts::input::{
+    ReviewCheckInput, ReviewDecideInput, ReviewPacketInput, ReviewRecordInput, ReviewShowInput,
+};
+use caster_contracts::ledger::{Event, FindingDecided, ReviewRecorded};
+use caster_contracts::review::{
+    Decision, DecisionValue, Finding, Review, ReviewCheck, ReviewCheckRow, ReviewDecideOutput, ReviewRecordOutput,
+    ReviewShow,
+};
+use caster_contracts::{CasterError, ErrorCode};
+use caster_formats::{brief, review, secrets};
+use caster_io::fsx::sha256_hex;
+use caster_io::opsfs;
+use caster_io::text::one_line;
+use caster_op::Ctx;
+use serde_json::Value;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// The most a review input may hold (a reviewer's final message).
+const MAX_INPUT: u64 = 4 * 1024 * 1024;
+
+/// `<ops>/reviews`.
+pub fn reviews_dir(ops_dir: &Path) -> PathBuf {
+    ops_dir.join("reviews")
+}
+
+/// `<ops>/reviews/<key>.json`.
+pub fn review_path(ops_dir: &Path, key: &str) -> PathBuf {
+    reviews_dir(ops_dir).join(format!("{key}.json"))
+}
+
+/// `<ops>/reviews/<key>.packet.json`.
+pub fn packet_path(ops_dir: &Path, key: &str) -> PathBuf {
+    reviews_dir(ops_dir).join(format!("{key}.packet.json"))
+}
+
+/// A recorded review; `None` when there is none, `REVIEW_INVALID` when the file does not read as one.
+pub fn load(path: &Path) -> Result<Option<Review>, CasterError> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(CasterError::new(
+                ErrorCode::Io,
+                format!("cannot read {}: {}", path.display(), e.kind()),
+            ));
+        }
+    };
+    let invalid = |why: String| {
+        CasterError::new(
+            ErrorCode::ReviewInvalid,
+            format!("{} is not a review record: {why}", path.display()),
+        )
+    };
+    let v: Value = serde_json::from_slice(&bytes).map_err(|_| invalid("not JSON".into()))?;
+    review::from_json(&v).map(Some).map_err(|e| invalid(e.to_string()))
+}
+
+/// The recorded review of `id`, or `missing` when there is none.
+pub(crate) fn load_for(repo: &Repo, key: &str, id: &str, missing: ErrorCode) -> Result<Review, CasterError> {
+    load(&review_path(repo.ops_dir(), key))?.ok_or_else(|| {
+        CasterError::new(missing, format!("no review recorded for {id}"))
+            .with_run(&format!("caster review packet {id}"))
+    })
+}
+
+/// The review score `total/max` over the review's lenses, on `scale`; `None` without lenses.
+pub fn score(r: &Review, scale: u32) -> Option<String> {
+    if r.lenses.is_empty() {
+        return None;
+    }
+    let total: u32 = r.lenses.iter().map(|l| l.score).sum();
+    let max = u32::try_from(r.lenses.len()).unwrap_or(u32::MAX).saturating_mul(scale);
+    Some(format!("{total}/{max}"))
+}
+
+/// How many findings are decided `fix` and `later`.
+pub fn decision_counts(r: &Review) -> (u32, u32) {
+    let mut fixed = 0;
+    let mut later = 0;
+    for f in &r.findings {
+        match f.decision.as_ref().map(|d| d.value) {
+            Some(DecisionValue::Fix) => fixed += 1,
+            Some(DecisionValue::Later) => later += 1,
+            _ => {}
+        }
+    }
+    (fixed, later)
+}
+
+/// The findings decided `fix`.
+pub fn fix_list(r: &Review) -> Vec<Finding> {
+    r.findings
+        .iter()
+        .filter(|f| matches!(f.decision.as_ref().map(|d| d.value), Some(DecisionValue::Fix)))
+        .cloned()
+        .collect()
+}
+
+fn severity(f: &Finding) -> &'static str {
+    use caster_contracts::review::Severity;
+    match f.severity {
+        Severity::Must => "MUST",
+        Severity::Should => "SHOULD",
+        Severity::Nice => "NICE",
+        _ => "NOTE",
+    }
+}
+
+fn decision_word(d: Option<&Decision>) -> &'static str {
+    match d.map(|d| d.value) {
+        None => "undecided",
+        Some(DecisionValue::Fix) => "fix",
+        Some(DecisionValue::NoChange) => "no-change",
+        Some(DecisionValue::Later) => "later",
+        Some(_) => "decided",
+    }
+}
+
+fn verdict_word(r: &Review) -> String {
+    serde_json::to_value(r.verdict)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// A finding on one line: `N. MUST path:line — summary`.
+pub fn finding_line(f: &Finding) -> String {
+    let at = match (f.file.trim(), f.line) {
+        ("", _) => String::new(),
+        (file, Some(l)) => format!(" {file}:{l}"),
+        (file, None) => format!(" {file}"),
+    };
+    format!("{}. {}{at} — {}", f.n, severity(f), one_line(&f.summary, 160))
+}
+
+/// The digest of a review: one line with the score and verdict, then one line per finding with its decision.
+pub fn digest(r: &Review, scale: u32) -> String {
+    let sha7: String = r.sha.chars().take(7).collect();
+    let mut out = format!("{} at {}", r.id, if sha7.is_empty() { "-" } else { &sha7 });
+    if !r.reviewer.trim().is_empty() {
+        out.push_str(&format!(" by {}", one_line(&r.reviewer, 40)));
+    }
+    out.push_str(": ");
+    if let Some(s) = score(r, scale) {
+        out.push_str(&format!("{s}, "));
+    }
+    out.push_str(&format!("verdict {}", verdict_word(r)));
+    let undecided = review::undecided(r).len();
+    out.push_str(&format!(
+        "; {} finding{}, {undecided} undecided\n",
+        r.findings.len(),
+        if r.findings.len() == 1 { "" } else { "s" }
+    ));
+    for f in &r.findings {
+        out.push_str(&format!(
+            "{} [{}]\n",
+            finding_line(f),
+            decision_word(f.decision.as_ref())
+        ));
+    }
+    out
+}
+
+/// The claims a brief makes: its acceptance lines.
+fn brief_claims(text: &str) -> Vec<String> {
+    let Ok(b) = brief::parse(text) else {
+        return Vec::new();
+    };
+    brief::acceptance(&b)
+        .iter()
+        .filter(|c| !c.text.trim().is_empty())
+        .map(|c| match c.kind {
+            AcceptanceKind::Run => format!("The acceptance command passes: `{}`.", c.text.trim()),
+            AcceptanceKind::Entry => format!("This test goes through the real entry point: {}.", c.text.trim()),
+            AcceptanceKind::Bar => format!("The bar holds: {}.", c.text.trim()),
+            _ => c.text.trim().to_string(),
+        })
+        .collect()
+}
+
+/// `review packet <ID> [--sha SHA]`.
+pub fn packet(ctx: &Ctx, input: ReviewPacketInput) -> Result<ReviewPacket, CasterError> {
+    let repo = Repo::open(ctx)?;
+    let id = repo.slice(&input.id)?;
+    let head = repo.integration_head()?;
+    let report = repo.last_report(&id)?;
+    let sha = match input.sha.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => repo.git.rev_parse(s).map_err(|_| {
+            CasterError::new(
+                ErrorCode::NotFound,
+                format!("{} is not a commit of this repository", one_line(s, 60)),
+            )
+        })?,
+        None => {
+            let mut hints = Vec::new();
+            if let Some(r) = &report {
+                hints.push(r.sha.clone());
+            }
+            Lanes::scan(&repo, &head)?
+                .source(&repo, &id, &hints)?
+                .map(|l| l.head)
+                .ok_or_else(|| {
+                    CasterError::new(
+                        ErrorCode::NotFound,
+                        format!(
+                            "no lane commit of {} found beyond {}; pass --sha",
+                            id.raw,
+                            repo.branch()
+                        ),
+                    )
+                })?
+        }
+    };
+    let base = repo.merge_base(&head, &sha)?.unwrap_or_else(|| head.clone());
+    let brief_path = repo.brief_path(&id);
+    let brief_commit = repo.last_commit_touching(&head, &brief_path)?.ok_or_else(|| {
+        CasterError::new(
+            ErrorCode::BriefUncommitted,
+            format!("the brief {brief_path} is not committed on {}", repo.branch()),
+        )
+        .with_run(&format!("caster brief commit {} -m \"brief\"", id.raw))
+    })?;
+    let brief_text = repo.git.show_file(&brief_commit, &brief_path)?.unwrap_or_default();
+
+    let mut p = ReviewPacket::default();
+    p.id = id.raw.clone();
+    p.sha = sha;
+    p.base = base;
+    p.brief_path = brief_path;
+    p.brief_commit = brief_commit;
+    p.lenses = repo.cfg.review.lenses.clone();
+    p.claims = brief_claims(&brief_text);
+    p.report = report;
+    p.prompt = review::packet_prompt(&p);
+    secrets::guard(&p.prompt)?;
+    p.prompt_sha256 = sha256_hex(p.prompt.as_bytes());
+    if !ctx.plan_only() {
+        let key = repo.review_key(&id);
+        let _lock = opsfs::lock(repo.ops_dir())?;
+        opsfs::write_json(&packet_path(repo.ops_dir(), &key), &p)?;
+    }
+    Ok(p)
+}
+
+/// The text of a review input: `--file F` (relative to the working directory) or `--stdin`.
+fn read_input(ctx: &Ctx, input: &ReviewRecordInput) -> Result<String, CasterError> {
+    let mut bytes = Vec::new();
+    if let Some(file) = &input.file {
+        let path = if file.is_absolute() {
+            file.clone()
+        } else {
+            ctx.cwd.join(file)
+        };
+        let f = std::fs::File::open(&path).map_err(|e| {
+            let code = if e.kind() == std::io::ErrorKind::NotFound {
+                ErrorCode::NotFound
+            } else {
+                ErrorCode::Io
+            };
+            CasterError::new(code, format!("cannot read {}: {}", path.display(), e.kind()))
+        })?;
+        f.take(MAX_INPUT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot read {}: {}", path.display(), e.kind())))?;
+    } else if input.stdin {
+        std::io::stdin()
+            .lock()
+            .take(MAX_INPUT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot read stdin: {}", e.kind())))?;
+    } else {
+        return Err(usage("give the review with --stdin or --file F"));
+    }
+    if bytes.len() as u64 > MAX_INPUT {
+        return Err(CasterError::new(
+            ErrorCode::ReviewInvalid,
+            "the review input is over 4 MiB",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| CasterError::new(ErrorCode::ReviewInvalid, "the review input is not UTF-8"))
+}
+
+/// `review record <ID> --stdin|--file F`: reads a reviewer's `caster.review/1` JSON (fenced or bare, inside a
+/// final message or alone), checks it against `[review]`, and records it.
+pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput, CasterError> {
+    let repo = Repo::open(ctx)?;
+    let id = repo.slice(&input.id)?;
+    let text = read_input(ctx, &input)?;
+    let value = review::extract_json(&text)
+        .ok_or_else(|| CasterError::new(ErrorCode::ReviewInvalid, "no caster.review/1 JSON object in the input"))?;
+    let mut r = review::from_json(&value).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
+    let claimed = r.id.trim().to_string();
+    if claimed.is_empty() {
+        r.id = id.raw.clone();
+    } else if claimed != id.raw {
+        return Err(CasterError::new(
+            ErrorCode::ReviewInvalid,
+            format!("the review is for {}, not {}", one_line(&claimed, 40), id.raw),
+        ));
+    }
+    let problems = review::validate(&r, &repo.cfg.review);
+    if !problems.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::ReviewInvalid,
+            format!("the review does not follow [review]: {}", problems.join("; ")),
+        ));
+    }
+    r.sha = repo.git.rev_parse(r.sha.trim()).map_err(|_| {
+        CasterError::new(
+            ErrorCode::ReviewInvalid,
+            format!(
+                "the review's sha {} is not a commit of this repository",
+                one_line(&r.sha, 60)
+            ),
+        )
+    })?;
+    // Every free text of the record passes the secret lint before it reaches the ops dir.
+    review::render_md_checked(&r, &repo.cfg.review).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
+    let json = serde_json::to_string(&r)
+        .map_err(|_| CasterError::new(ErrorCode::Internal, "the review does not serialise"))?;
+    secrets::guard(&json)?;
+
+    let key = repo.review_key(&id);
+    let path = review_path(repo.ops_dir(), &key);
+    let mut out = ReviewRecordOutput::default();
+    out.id = id.raw.clone();
+    out.sha = r.sha.clone();
+    out.key = key.clone();
+    out.path = path.display().to_string();
+    out.findings = u32::try_from(r.findings.len()).unwrap_or(u32::MAX);
+    out.undecided = review::undecided(&r);
+    if ctx.plan_only() {
+        return Ok(out);
+    }
+    let lock = opsfs::lock(repo.ops_dir())?;
+    opsfs::write_json(&path, &r)?;
+    let mut ev = ReviewRecorded::default();
+    ev.id = id.raw.clone();
+    ev.key = key;
+    ev.sha = r.sha.clone();
+    ev.reviewer = r.reviewer.clone();
+    ev.findings = out.findings;
+    repo.record_held(&lock, "review.record", Event::ReviewRecorded(ev))?;
+    Ok(out)
+}
+
+/// `review decide <ID> <N> fix|no-change|later [--reason T]`.
+pub fn decide(ctx: &Ctx, input: ReviewDecideInput) -> Result<ReviewDecideOutput, CasterError> {
+    let repo = Repo::open(ctx)?;
+    let id = repo.slice(&input.id)?;
+    if input.n == 0 {
+        return Err(usage("give the finding number (1 or more)"));
+    }
+    let key = repo.review_key(&id);
+    let path = review_path(repo.ops_dir(), &key);
+    let decision = Decision::new(input.decision, input.reason.unwrap_or_default().trim());
+    let lock = if ctx.plan_only() {
+        None
+    } else {
+        Some(opsfs::lock(repo.ops_dir())?)
+    };
+    let mut r = load_for(&repo, &key, &id.raw, ErrorCode::NotFound)?;
+    review::decide(&mut r, input.n, decision.clone()).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
+    if let Some(lock) = &lock {
+        opsfs::write_json(&path, &r)?;
+        let mut ev = FindingDecided::default();
+        ev.id = id.raw.clone();
+        ev.n = input.n;
+        ev.decision = decision.clone();
+        repo.record_held(lock, "review.decide", Event::FindingDecided(ev))?;
+    }
+    let mut out = ReviewDecideOutput::default();
+    out.id = id.raw;
+    out.n = input.n;
+    out.decision = decision;
+    out.undecided = review::undecided(&r);
+    Ok(out)
+}
+
+/// Whether a review is stale: the slice's lane head moved past the review's commit.
+pub(crate) fn is_stale(repo: &Repo, lanes: &Lanes, r: &Review) -> Result<bool, CasterError> {
+    let Some(id) = repo.grammar().parse(r.id.trim()) else {
+        return Ok(false);
+    };
+    let hints = [r.sha.clone()];
+    Ok(lanes
+        .source(repo, &id, &hints)?
+        .is_some_and(|l| !l.head.eq_ignore_ascii_case(r.sha.trim())))
+}
+
+fn check_row(repo: &Repo, lanes: &Lanes, r: &Review) -> Result<ReviewCheckRow, CasterError> {
+    let mut row = ReviewCheckRow::default();
+    row.id = r.id.clone();
+    row.sha = r.sha.clone();
+    row.undecided = review::undecided(r);
+    row.stale = is_stale(repo, lanes, r)?;
+    row.ok = row.undecided.is_empty() && !row.stale;
+    Ok(row)
+}
+
+/// `review check [<ID>|--all]`: every finding decided, and the review not stale. Exit 10 when a row is not ok.
+pub fn check(ctx: &Ctx, input: ReviewCheckInput) -> Result<ReviewCheck, CasterError> {
+    let repo = Repo::open(ctx)?;
+    let head = repo.integration_head()?;
+    let lanes = Lanes::scan(&repo, &head)?;
+    let mut rows = Vec::new();
+    match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) if !input.all => {
+            let id = repo.slice(raw)?;
+            let r = load_for(&repo, &repo.review_key(&id), &id.raw, ErrorCode::ReviewMissing)?;
+            rows.push(check_row(&repo, &lanes, &r)?);
+        }
+        _ if input.all => {
+            let mut reviews = Vec::new();
+            let dir = reviews_dir(repo.ops_dir());
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if !name.ends_with(".json") || name.ends_with(".packet.json") {
+                        continue;
+                    }
+                    if let Some(r) = load(&e.path())? {
+                        reviews.push(r);
+                    }
+                }
+            }
+            let g = repo.grammar();
+            reviews.sort_by(|a, b| match (g.parse(&a.id), g.parse(&b.id)) {
+                (Some(x), Some(y)) => g.sort_key(&x).cmp(&g.sort_key(&y)),
+                _ => a.id.cmp(&b.id),
+            });
+            for r in &reviews {
+                rows.push(check_row(&repo, &lanes, r)?);
+            }
+        }
+        _ => return Err(usage("give a slice ID or --all")),
+    }
+    let mut out = ReviewCheck::default();
+    out.ok = rows.iter().all(|r| r.ok);
+    out.rows = rows;
+    Ok(out)
+}
+
+/// `review show <ID> [--digest]`.
+pub fn show(ctx: &Ctx, input: ReviewShowInput) -> Result<ReviewShow, CasterError> {
+    let repo = Repo::open(ctx)?;
+    let id = repo.slice(&input.id)?;
+    let r = load_for(&repo, &repo.review_key(&id), &id.raw, ErrorCode::NotFound)?;
+    let mut out = ReviewShow::default();
+    out.digest = input.digest.then(|| digest(&r, repo.cfg.review.scale));
+    out.review = r;
+    Ok(out)
+}
+
+/// The whole review as text, without needing the project's scale: the lens scores and their total, the verdict,
+/// what was confirmed, and each finding with its details and decision.
+pub fn detail_text(r: &Review) -> String {
+    let sha7: String = r.sha.chars().take(7).collect();
+    let mut out = format!("{} blind review ({})", r.id, if sha7.is_empty() { "-" } else { &sha7 });
+    if !r.reviewer.trim().is_empty() {
+        out.push_str(&format!(", {}", one_line(&r.reviewer, 40)));
+    }
+    out.push('\n');
+    let total: u32 = r.lenses.iter().map(|l| l.score).sum();
+    let lenses: Vec<String> = r
+        .lenses
+        .iter()
+        .map(|l| format!("{} {}", one_line(&l.name, 40), l.score))
+        .collect();
+    out.push_str(&format!(
+        "Scores: {} (total {total}). Verdict: {}.\n",
+        if lenses.is_empty() {
+            "none".to_string()
+        } else {
+            lenses.join(", ")
+        },
+        verdict_word(r)
+    ));
+    if !r.confirmed.trim().is_empty() {
+        out.push_str(&format!("Confirmed: {}\n", one_line(&r.confirmed, 400)));
+    }
+    for f in &r.findings {
+        out.push_str(&finding_line(f));
+        match &f.decision {
+            Some(d) if !d.reason.trim().is_empty() => {
+                out.push_str(&format!(
+                    " -> {}: {}\n",
+                    decision_word(Some(d)),
+                    one_line(&d.reason, 200)
+                ));
+            }
+            d => out.push_str(&format!(" -> {}\n", decision_word(d.as_ref()))),
+        }
+        for (k, v) in [
+            ("Lens", &f.lens),
+            ("Evidence", &f.evidence),
+            ("Failure", &f.failure_scenario),
+            ("Fix", &f.fix),
+        ] {
+            if !v.trim().is_empty() {
+                out.push_str(&format!("   {k}: {}\n", one_line(v, 400)));
+            }
+        }
+    }
+    for a in &r.also {
+        out.push_str(&format!("Also: {}\n", one_line(a, 400)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caster_contracts::review::{LensScore, Severity};
+
+    fn finding(n: u32, d: Option<DecisionValue>) -> Finding {
+        let mut f = Finding::default();
+        f.n = n;
+        f.severity = Severity::Should;
+        f.file = "src/x.rs".into();
+        f.line = Some(n * 10);
+        f.summary = format!("finding {n}");
+        f.decision = d.map(|v| Decision::new(v, "because"));
+        f
+    }
+
+    fn sample() -> Review {
+        let mut r = Review::default();
+        r.id = "G1-S2".into();
+        r.sha = "9c1e2d4aa".into();
+        r.reviewer = "sonnet".into();
+        r.lenses = vec![LensScore::new("correctness", 8), LensScore::new("tests", 7)];
+        r.findings = vec![
+            finding(1, Some(DecisionValue::Fix)),
+            finding(2, Some(DecisionValue::Later)),
+            finding(3, None),
+            finding(4, Some(DecisionValue::NoChange)),
+        ];
+        r
+    }
+
+    #[test]
+    fn merge_review_score_counts_and_fix_list() {
+        let r = sample();
+        assert_eq!(score(&r, 10).as_deref(), Some("15/20"));
+        assert_eq!(decision_counts(&r), (1, 1));
+        assert_eq!(fix_list(&r).iter().map(|f| f.n).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(score(&Review::default(), 10), None);
+    }
+
+    #[test]
+    fn merge_review_digest_lists_each_finding() {
+        let d = digest(&sample(), 10);
+        let lines: Vec<&str> = d.lines().collect();
+        assert_eq!(
+            lines[0],
+            "G1-S2 at 9c1e2d4 by sonnet: 15/20, verdict rework; 4 findings, 1 undecided"
+        );
+        assert_eq!(lines[1], "1. SHOULD src/x.rs:10 — finding 1 [fix]");
+        assert_eq!(lines[3], "3. SHOULD src/x.rs:30 — finding 3 [undecided]");
+        assert_eq!(lines[4], "4. SHOULD src/x.rs:40 — finding 4 [no-change]");
+    }
+
+    #[test]
+    fn merge_review_brief_claims_are_the_acceptance_lines() {
+        let text = caster_testkit_free_brief();
+        let claims = brief_claims(&text);
+        assert_eq!(
+            claims,
+            vec![
+                "The acceptance command passes: `cargo test -p parser`.".to_string(),
+                "This test goes through the real entry point: tests/cli.rs::parses_through_main.".to_string(),
+                "The bar holds: p95_ms <= 50.".to_string(),
+            ]
+        );
+        assert!(brief_claims("not a brief").is_empty());
+    }
+
+    fn caster_testkit_free_brief() -> String {
+        "# G1-S2: Parse the config file\n<!-- caster mode=FULL executor=claude effort=high -->\n## Goal\nParse.\n\
+         ## Acceptance\n```acceptance\nrun: cargo test -p parser\nentry: tests/cli.rs::parses_through_main\n\
+         bar: p95_ms <= 50\n```\n"
+            .to_string()
+    }
+}

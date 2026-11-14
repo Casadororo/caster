@@ -1,0 +1,303 @@
+//! Shared test support: a fixture repository with a bare origin, an ops dir beside it, a context whose git
+//! calls run under the fixture's hermetic environment (build plan §1.6), and a recording `FakeGate`.
+
+#![allow(dead_code)]
+
+use caster_contracts::flow::{GateMode, GateRecord, GateResult};
+use caster_contracts::input::{
+    MergeAbortInput, MergeFinishInput, MergePlanInput, MergeStageInput, PushInput, ReviewCheckInput, ReviewDecideInput,
+    ReviewPacketInput, ReviewRecordInput, ReviewShowInput,
+};
+use caster_contracts::ledger::{ActKind, Event, LedgerLine, OwnerAct, Provenance, Role, Source, TtyProvenance};
+use caster_contracts::review::DecisionValue;
+use caster_contracts::{CasterError, ErrorCode};
+use caster_core::config::Project;
+use caster_io::gatelog;
+use caster_io::ledger::{Filter, Ledger};
+use caster_merge::{
+    MergeAbortOp, MergeFinishOp, MergePlanOp, MergeStageOp, PushOp, ReviewCheckOp, ReviewDecideOp, ReviewPacketOp,
+    ReviewRecordOp, ReviewShowOp,
+};
+use caster_op::fakes::{self, FakeGate};
+use caster_op::{Capabilities, ConfigSource, Ctx, EnvFacts, Op, ProjectHandle};
+use caster_testkit::FixtureRepo;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The verify command of every fixture config.
+pub const VERIFY: &str = "echo verify";
+
+/// A complete `caster.toml` with `extra` appended to `[git]` and any later sections.
+pub fn config(git_extra: &str, rest: &str) -> String {
+    format!(
+        "schema = 1\n\n[project]\nid = \"fixture\"\n\n[git]\n{git_extra}\n\n[gate]\nverify = \"{VERIFY}\"\n\n{rest}\n"
+    )
+}
+
+/// The config of most tests: no private-origin check.
+pub fn public_config() -> String {
+    config("require_private = false", "")
+}
+
+/// A fixture repository and what the ops need around it.
+pub struct World {
+    pub repo: FixtureRepo,
+    pub ops: PathBuf,
+    pub gate: Arc<FakeGate>,
+}
+
+impl World {
+    pub fn new(repo: FixtureRepo) -> Self {
+        let ops = repo.scratch().join("ops");
+        Self {
+            repo,
+            ops,
+            gate: Arc::new(FakeGate::new()),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        self.repo.root()
+    }
+
+    /// The fixture's hermetic git variables plus `extra`.
+    pub fn env(&self, extra: &[(&str, &str)]) -> EnvFacts {
+        let mut vars: BTreeMap<String, String> = self
+            .repo
+            .git_env()
+            .vars()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_string_lossy().into_owned()))
+            .collect();
+        for (k, v) in extra {
+            vars.insert((*k).to_string(), (*v).to_string());
+        }
+        EnvFacts::from_vars(vars, false, false)
+    }
+
+    /// A context at the main root, with the committed config, every capability and the recording gate.
+    pub fn ctx(&self) -> Ctx {
+        self.ctx_with(&[])
+    }
+
+    pub fn ctx_with(&self, extra: &[(&str, &str)]) -> Ctx {
+        let mut ctx = fakes::ctx(self.root());
+        ctx.env = self.env(extra);
+        ctx.caps = Capabilities::all();
+        let p = Project::load(&self.root().join("caster.toml")).expect("the fixture caster.toml loads");
+        ctx.project = Some(ProjectHandle::new(
+            p.cfg,
+            ConfigSource::MainRoot,
+            p.root,
+            p.main_root,
+            self.ops.clone(),
+        ));
+        ctx.providers.gate = self.gate.clone();
+        ctx
+    }
+
+    pub fn ledger(&self) -> Vec<LedgerLine> {
+        Ledger::open(&self.ops).unwrap().read(&Filter::default()).unwrap()
+    }
+
+    pub fn kinds(&self) -> Vec<&'static str> {
+        self.ledger().iter().map(|l| l.event.kind()).collect()
+    }
+
+    /// An owner act with a TTY provenance.
+    pub fn owner_act(&self, act: OwnerAct) {
+        Ledger::open(&self.ops)
+            .unwrap()
+            .append_at(fakes::epoch(), Event::OwnerAct(act), Source::cli("owner", Role::Owner))
+            .unwrap();
+    }
+
+    pub fn allow_protected(&self, id: &str, paths: &[&str]) {
+        let mut act = OwnerAct::default();
+        act.act = ActKind::AllowProtected;
+        act.id = Some(id.to_string());
+        act.paths = paths.iter().map(|p| (*p).to_string()).collect();
+        act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+        self.owner_act(act);
+    }
+
+    pub fn attest_private(&self, url: &str) {
+        let mut act = OwnerAct::default();
+        act.act = ActKind::AttestPrivate;
+        act.remote_url = Some(url.to_string());
+        act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+        self.owner_act(act);
+    }
+
+    /// A gate pass for the integration HEAD's tree with the fixture's verify, as the gate provider records it.
+    pub fn seed_gate_pass(&self) {
+        let tree = self.repo.git(&["rev-parse", "HEAD^{tree}"]);
+        let mut r = GateRecord::default();
+        r.result = GateResult::Pass;
+        r.tree = tree;
+        r.mode = GateMode::Full;
+        r.seconds = 1;
+        r.ts = fakes::epoch();
+        r.verify_sha8 = gatelog::verify_digest(VERIFY);
+        gatelog::append(&self.root().join(".git"), &r).unwrap();
+    }
+
+    /// The push URL of the origin.
+    pub fn origin_url(&self) -> String {
+        self.repo.git(&["remote", "get-url", "--push", "origin"])
+    }
+
+    /// Writes a reviewer's final message for `id` at `sha` with `findings` findings, and returns its path.
+    pub fn review_file(&self, id: &str, sha: &str, findings: u32) -> PathBuf {
+        let list: Vec<Value> = (1..=findings)
+            .map(|n| {
+                json!({"n": n, "severity": if n == 1 { "MUST" } else { "SHOULD" }, "lens": "correctness",
+                       "file": format!("src/{n}.rs"), "line": n * 10, "summary": format!("finding {n}"),
+                       "evidence": "seen in the diff", "failure_scenario": "a wrong result", "fix": "fix it",
+                       "decision": null})
+            })
+            .collect();
+        let review = json!({"id": id, "sha": sha, "reviewer": "sonnet",
+            "lenses": [{"name": "correctness", "score": 8}, {"name": "tests", "score": 7}],
+            "verdict": "merge_with_fixes", "confirmed": "the change matches the brief",
+            "findings": list, "also": []});
+        let text = format!(
+            "Review done.\n\n```json\n{}\n```\n",
+            serde_json::to_string_pretty(&review).unwrap()
+        );
+        let path = self
+            .repo
+            .scratch()
+            .join(format!("review-{}-{}.md", id, &sha[..7.min(sha.len())]));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    // The ops, called with the context of this world.
+
+    pub fn packet(&self, id: &str) -> Result<caster_contracts::flow::ReviewPacket, CasterError> {
+        let mut i = ReviewPacketInput::default();
+        i.id = id.into();
+        ReviewPacketOp::run(&self.ctx(), i).map(|o| o.0)
+    }
+
+    pub fn record(&self, id: &str, file: &Path) -> Result<caster_contracts::review::ReviewRecordOutput, CasterError> {
+        let mut i = ReviewRecordInput::default();
+        i.id = id.into();
+        i.file = Some(file.to_path_buf());
+        ReviewRecordOp::run(&self.ctx(), i).map(|o| o.0)
+    }
+
+    /// Records a review of `id` at its lane head with `findings` findings.
+    pub fn review_at_head(&self, id: &str, findings: u32) {
+        let sha = self.repo.lane_head(id).expect("a lane").to_string();
+        let file = self.review_file(id, &sha, findings);
+        self.record(id, &file).expect("the review records");
+    }
+
+    pub fn decide(
+        &self,
+        id: &str,
+        n: u32,
+        d: DecisionValue,
+    ) -> Result<caster_contracts::review::ReviewDecideOutput, CasterError> {
+        let mut i = ReviewDecideInput::default();
+        i.id = id.into();
+        i.n = n;
+        i.decision = d;
+        i.reason = Some(format!("decision {n}"));
+        ReviewDecideOp::run(&self.ctx(), i).map(|o| o.0)
+    }
+
+    /// Decides every finding of a review `fix`.
+    pub fn decide_all(&self, id: &str, findings: u32) {
+        for n in 1..=findings {
+            self.decide(id, n, DecisionValue::Fix).unwrap();
+        }
+    }
+
+    pub fn check(&self, id: Option<&str>) -> Result<caster_contracts::review::ReviewCheck, CasterError> {
+        let mut i = ReviewCheckInput::default();
+        i.id = id.map(Into::into);
+        i.all = id.is_none();
+        ReviewCheckOp::run(&self.ctx(), i).map(|o| o.0)
+    }
+
+    pub fn show(&self, id: &str, digest: bool) -> Result<caster_contracts::review::ReviewShow, CasterError> {
+        let mut i = ReviewShowInput::default();
+        i.id = id.into();
+        i.digest = digest;
+        ReviewShowOp::run(&self.ctx(), i).map(|o| o.0)
+    }
+
+    pub fn plan(&self, ids: &[&str]) -> Result<caster_contracts::flow::MergePlan, CasterError> {
+        let mut i = MergePlanInput::default();
+        i.ids = ids.iter().map(|s| (*s).to_string()).collect();
+        MergePlanOp::run(&self.ctx(), i).map(|o| o.0)
+    }
+
+    pub fn stage(&self, id: &str) -> Result<caster_contracts::flow::MergeStage, CasterError> {
+        let mut i = MergeStageInput::default();
+        i.id = id.into();
+        MergeStageOp::run(&self.ctx(), i).map(|o| o.0)
+    }
+
+    pub fn finish(&self, id: &str) -> Result<caster_contracts::flow::MergeResult, CasterError> {
+        let mut i = MergeFinishInput::default();
+        i.id = id.into();
+        i.summary = Some(format!("Merge {id} work"));
+        MergeFinishOp::run(&self.ctx(), i).map(|o| o.0)
+    }
+
+    pub fn abort(&self, id: &str) -> Result<caster_contracts::flow::MergeAbort, CasterError> {
+        let mut i = MergeAbortInput::default();
+        i.id = id.into();
+        MergeAbortOp::run(&self.ctx(), i).map(|o| o.0)
+    }
+
+    pub fn push_with(&self, ctx: &Ctx) -> Result<caster_contracts::flow::PushResult, CasterError> {
+        PushOp::run(ctx, PushInput::default()).map(|o| o.0)
+    }
+
+    pub fn push(&self) -> Result<caster_contracts::flow::PushResult, CasterError> {
+        self.push_with(&self.ctx())
+    }
+
+    /// Reviews, decides, stages and finishes `id` (one finding, decided `fix`).
+    pub fn merge(&self, id: &str) -> caster_contracts::flow::MergeResult {
+        self.review_at_head(id, 1);
+        self.decide_all(id, 1);
+        self.stage(id).expect("the stage passes");
+        self.finish(id).expect("the finish passes")
+    }
+
+    pub fn status(&self) -> String {
+        std::fs::read_to_string(self.root().join("docs/process/STATUS.md")).unwrap_or_default()
+    }
+
+    pub fn dirty(&self) -> String {
+        self.repo.git(&["status", "--porcelain"])
+    }
+}
+
+/// The error code of a failed op.
+pub fn code<T: std::fmt::Debug>(r: Result<T, CasterError>) -> ErrorCode {
+    r.expect_err("the op is refused").code
+}
+
+/// A repository with a committed config and brief for each slice, pushed, then one lane per slice writing
+/// `src/<id>.txt`.
+pub fn world_with_lanes(cfg: &str, ids: &[&str]) -> World {
+    let mut repo = FixtureRepo::new("main").config(cfg);
+    for id in ids {
+        repo = repo.brief(id);
+    }
+    repo = repo.push();
+    for id in ids {
+        let path = format!("src/{}.txt", id.to_lowercase());
+        repo = repo.lane(id, &[(path.as_str(), "lane work\n")]);
+    }
+    World::new(repo)
+}

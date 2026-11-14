@@ -1,0 +1,652 @@
+//! Review, merge and push on a fixture repository with a bare origin, with `FakeGate` (build plan §3 A6).
+
+mod common;
+
+use caster_contracts::ErrorCode;
+use caster_contracts::flow::GateMode;
+use caster_contracts::ledger::Event;
+use caster_contracts::review::DecisionValue;
+use caster_io::fsx::sha256_hex;
+use caster_merge::merge::{lock_path, read_lock};
+use caster_merge::review::{packet_path, review_path};
+use caster_op::fakes::GateCall;
+use common::*;
+
+#[test]
+fn merge_review_record_decide_stage_finish_push_on_a_fixture_repo() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    let lane = w.repo.lane_head("G1-S2").unwrap().to_string();
+    let origin_before = w
+        .repo
+        .git(&["--git-dir", w.repo.origin().to_str().unwrap(), "rev-parse", "main"]);
+
+    // The packet: claims only, at the lane head, with its prompt hash recorded.
+    let p = w.packet("G1-S2").unwrap();
+    assert_eq!(p.sha, lane);
+    assert_eq!(p.base, w.repo.head());
+    assert_eq!(p.brief_path, "docs/process/briefs/G1-S2.md");
+    assert_eq!(p.brief_commit, w.repo.sha("HEAD"));
+    assert_eq!(p.prompt_sha256, sha256_hex(p.prompt.as_bytes()));
+    assert!(
+        p.claims.iter().any(|c| c.contains("`git status --short`")),
+        "{:?}",
+        p.claims
+    );
+    assert!(p.prompt.contains(&format!("Blind review of G1-S2 at {lane}")));
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(packet_path(&w.ops, "g1-s2")).unwrap()).unwrap();
+    assert_eq!(stored["prompt_sha256"], p.prompt_sha256);
+
+    // The record: an abbreviated SHA in a fenced block inside a final message.
+    let file = w.review_file("G1-S2", &lane[..7], 2);
+    let rec = w.record("G1-S2", &file).unwrap();
+    assert_eq!(
+        (rec.sha.as_str(), rec.key.as_str(), rec.findings),
+        (lane.as_str(), "g1-s2", 2)
+    );
+    assert_eq!(rec.undecided, vec![1, 2]);
+    assert!(review_path(&w.ops, "g1-s2").is_file());
+    // An undecided review is a row that is not ok (exit 10), not an error.
+    let check = w.check(Some("G1-S2")).unwrap();
+    assert!(!check.ok && check.rows[0].undecided == vec![1, 2]);
+
+    // Decisions.
+    assert_eq!(w.decide("G1-S2", 1, DecisionValue::Fix).unwrap().undecided, vec![2]);
+    assert!(w.decide("G1-S2", 2, DecisionValue::Later).unwrap().undecided.is_empty());
+    let check = w.check(Some("G1-S2")).unwrap();
+    assert!(check.ok && check.rows[0].ok && !check.rows[0].stale);
+    let digest = w.show("G1-S2", true).unwrap().digest.unwrap();
+    assert!(
+        digest.starts_with(&format!("G1-S2 at {} by sonnet: 15/20", &lane[..7])),
+        "{digest}"
+    );
+
+    // The plan, then the stage.
+    let plan = w.plan(&["G1-S2"]).unwrap();
+    assert!(plan.rows[0].ready, "{:?}", plan.rows[0].blockers);
+    assert_eq!(plan.rows[0].commits, vec![lane.clone()]);
+    let staged = w.stage("G1-S2").unwrap();
+    assert_eq!(staged.picked, vec![lane.clone()]);
+    assert!(staged.regen_clean);
+    assert_eq!(staged.fix_list.iter().map(|f| f.n).collect::<Vec<_>>(), vec![1]);
+    assert!(read_lock(&w.ops).unwrap().unwrap().complete);
+    // Staging again reports the same stage.
+    assert_eq!(w.stage("G1-S2").unwrap().picked, vec![lane.clone()]);
+
+    // The finish: acceptance and gate through the provider, then the merge commit.
+    let done = w.finish("G1-S2").unwrap();
+    let head = w.repo.head();
+    assert_eq!(done.sha, head);
+    assert_eq!(
+        done.subject,
+        format!("G1-S2 merged (claude {}): Merge G1-S2 work", &lane[..7])
+    );
+    assert_eq!(w.repo.subject("HEAD"), done.subject);
+    let trailers = w.repo.trailers("HEAD");
+    for (k, v) in [
+        ("Caster-Slice", "G1-S2"),
+        ("Caster-Stage", "merge"),
+        ("Caster-Source", lane.as_str()),
+        ("Caster-Executor", "claude"),
+    ] {
+        assert!(trailers.contains(&(k.to_string(), v.to_string())), "{trailers:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(w.root().join("src/g1-s2.txt")).unwrap(),
+        "lane work\n"
+    );
+    let status = w.status();
+    assert_eq!(
+        status.trim_end(),
+        format!(
+            "- {} G1-S2 merged (claude {}): Merge G1-S2 work. Review 15/20; 1 fixed, 1 later.",
+            caster_op::fakes::epoch().format("%Y-%m-%d"),
+            &lane[..7]
+        )
+    );
+    assert_eq!(done.status_line, status.trim_end());
+    let rendered = std::fs::read_to_string(w.root().join("docs/process/reviews/g1-s2.md")).unwrap();
+    assert!(rendered.starts_with(&format!(
+        "# G1-S2 blind review ({}, worktree-agent-g1-s2), sonnet",
+        &lane[..7]
+    )));
+    assert_eq!(done.rendered_review.as_deref(), Some("docs/process/reviews/g1-s2.md"));
+    let calls = w.gate.calls();
+    assert!(
+        matches!(&calls[0], GateCall::Accept { id, brief_commit, .. }
+        if id == "G1-S2" && *brief_commit == w.repo.sha("HEAD~1")),
+        "{calls:?}"
+    );
+    assert!(matches!(&calls[1], GateCall::Run { mode: GateMode::Full, verify, .. } if verify == VERIFY));
+    assert!(done.acceptance.as_ref().unwrap().ok && done.gate.is_some());
+    assert!(!lock_path(&w.ops).exists());
+    assert_eq!(w.dirty(), "");
+    let merged = w
+        .ledger()
+        .into_iter()
+        .find_map(|l| match l.event {
+            Event::Merged(m) => Some(m),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!((merged.id.as_str(), merged.sha.as_str()), ("G1-S2", head.as_str()));
+    assert_eq!(merged.source.as_deref(), Some(lane.as_str()));
+
+    // The push, once the gate has passed HEAD's tree.
+    assert_eq!(code(w.push()), ErrorCode::GateMissing);
+    w.seed_gate_pass();
+    let pushed = w.push().unwrap();
+    assert!(pushed.pushed && pushed.fast_forward);
+    assert_eq!(
+        (pushed.from.as_str(), pushed.to.as_str()),
+        (origin_before.as_str(), head.as_str())
+    );
+    assert_eq!(
+        (pushed.private.mode.as_str(), pushed.private.via.as_str()),
+        ("off", "off")
+    );
+    let origin_after = w
+        .repo
+        .git(&["--git-dir", w.repo.origin().to_str().unwrap(), "rev-parse", "main"]);
+    assert_eq!(origin_after, head);
+    assert_eq!(
+        w.kinds(),
+        vec![
+            "review.recorded",
+            "finding.decided",
+            "finding.decided",
+            "merged",
+            "pushed"
+        ]
+    );
+    // Nothing left to push.
+    let again = w.push().unwrap();
+    assert!(!again.pushed && again.from == again.to);
+}
+
+#[test]
+fn merge_finish_refuses_review_undecided() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    w.review_at_head("G1-S2", 2);
+    w.decide("G1-S2", 1, DecisionValue::NoChange).unwrap();
+    w.stage("G1-S2").unwrap();
+    assert_eq!(code(w.finish("G1-S2")), ErrorCode::ReviewUndecided);
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    w.decide("G1-S2", 2, DecisionValue::Later).unwrap();
+    w.finish("G1-S2").unwrap();
+}
+
+#[test]
+fn merge_stage_refuses_review_stale() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    // The lane moves after the review.
+    let repo = w.repo.lane("G1-S2", &[("src/more.txt", "more\n")]);
+    let w = World { repo, ..w };
+    let check = w.check(None).unwrap();
+    assert!(!check.ok && check.rows[0].stale, "{check:?}");
+    let e = w.stage("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::ReviewStale);
+    assert!(e.remediation.unwrap().command.unwrap().contains("review packet G1-S2"));
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "");
+    let plan = w.plan(&["G1-S2"]).unwrap();
+    assert!(plan.rows[0].blockers.iter().any(|b| b.starts_with("review stale")));
+}
+
+#[test]
+fn merge_stage_refuses_protected() {
+    let cfg = public_config();
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&cfg)
+        .brief("G1-S2")
+        .push()
+        .lane(
+            "G1-S2",
+            &[
+                ("src/ok.txt", "fine\n"),
+                (".caster/hooks/pre-commit", "#!/bin/sh\nexit 0\n"),
+            ],
+        );
+    let w = World::new(repo);
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    let e = w.stage("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched);
+    assert_eq!(e.code.exit_code(), 6);
+    assert!(e.message.contains(".caster/hooks/pre-commit"), "{}", e.message);
+    assert_eq!(
+        e.remediation.unwrap().command.as_deref(),
+        Some("caster allow-protected G1-S2 --path .caster/hooks/pre-commit")
+    );
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "", "nothing was picked");
+    let plan = w.plan(&["G1-S2"]).unwrap();
+    assert_eq!(plan.rows[0].protected, vec![".caster/hooks/pre-commit".to_string()]);
+    assert!(!plan.rows[0].ready);
+
+    // An act for another path or another slice does not lift it; one for this slice and path does.
+    w.allow_protected("G1-S2", &["caster.toml"]);
+    w.allow_protected("G1-S3", &[".caster/**"]);
+    assert_eq!(code(w.stage("G1-S2")), ErrorCode::ProtectedPathTouched);
+    w.allow_protected("G1-S2", &[".caster/hooks/*"]);
+    let staged = w.stage("G1-S2").unwrap();
+    assert_eq!(staged.picked.len(), 1);
+    assert!(w.plan(&["G1-S2"]).unwrap().rows[0].blockers[0].starts_with("staged"));
+}
+
+#[test]
+fn merge_finish_reads_verify_from_integration() {
+    let cfg = public_config();
+    let weakened = cfg.replace(VERIFY, "true");
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&cfg)
+        .brief("G1-S2")
+        .push()
+        .lane("G1-S2", &[("caster.toml", weakened.as_str()), ("src/x.txt", "x\n")]);
+    let w = World::new(repo);
+    w.allow_protected("G1-S2", &["caster.toml"]);
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    w.stage("G1-S2").unwrap();
+    // The staged tree carries the weakened verify.
+    let staged = std::fs::read_to_string(w.root().join("caster.toml")).unwrap();
+    assert!(staged.contains("verify = \"true\""));
+    w.finish("G1-S2").unwrap();
+    let verifies: Vec<String> = w
+        .gate
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            GateCall::Run { verify, .. } => Some(verify),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(verifies, vec![VERIFY.to_string()]);
+}
+
+#[test]
+fn merge_finish_refuses_a_moved_integration_branch() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    w.stage("G1-S2").unwrap();
+    // Someone commits on main between stage and finish; the staged index stays as it was.
+    let base = w.repo.head();
+    let tree = w.repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let moved = w
+        .repo
+        .git(&["commit-tree", &tree, "-p", &base, "-m", "Owner 2026-01-01: elsewhere"]);
+    w.repo.git(&["update-ref", "refs/heads/main", &moved]);
+    let e = w.finish("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::DirtyTree);
+    assert!(e.message.contains("moved from"), "{}", e.message);
+    assert_eq!(
+        e.remediation.unwrap().command.as_deref(),
+        Some("caster merge abort G1-S2")
+    );
+    assert_eq!(code(w.stage("G1-S2")), ErrorCode::DirtyTree, "a re-stage says so too");
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    assert_eq!(w.repo.head(), moved);
+    assert!(w.kinds().iter().all(|k| *k != "merged"));
+    // Abort, stage again on the new base, and finish.
+    assert!(w.abort("G1-S2").unwrap().restored);
+    w.stage("G1-S2").unwrap();
+    let done = w.finish("G1-S2").unwrap();
+    assert_eq!(w.repo.sha(&format!("{}^", done.sha)), moved);
+}
+
+#[test]
+fn merge_finish_refuses_protected_paths_added_at_resolution() {
+    let cfg = public_config();
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&cfg)
+        .brief("G1-S2")
+        .lane("G1-S2", &[("src/shared.txt", "from the lane\n")]);
+    repo.write("src/shared.txt", "from main\n");
+    repo.git(&["add", "--", "src/shared.txt"]);
+    let repo = repo
+        .commit("Owner 2026-01-01: shared", &[("Caster-Stage", "owner")])
+        .push();
+    let w = World::new(repo);
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    assert_eq!(code(w.stage("G1-S2")), ErrorCode::MergeConflict);
+    // The resolution also stages one protected file and leaves another untracked.
+    w.repo.write("src/shared.txt", "resolved\n");
+    w.repo.write("AGENTS.md", "# agents\n");
+    w.repo.git(&["add", "--", "src/shared.txt", "AGENTS.md"]);
+    w.repo.write(".github/workflows/ci.yml", "on: push\n");
+    w.stage("G1-S2").unwrap();
+    let head = w.repo.head();
+    let e = w.finish("G1-S2").unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::ProtectedPathTouched, 6));
+    assert!(
+        e.message.contains("AGENTS.md") && e.message.contains(".github/workflows/ci.yml"),
+        "{}",
+        e.message
+    );
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    assert_eq!(w.repo.head(), head);
+    assert!(w.status().is_empty(), "no STATUS line was written");
+    // An act for one of the two paths is not enough; with the other file gone, it is.
+    w.allow_protected("G1-S2", &["AGENTS.md"]);
+    assert_eq!(code(w.finish("G1-S2")), ErrorCode::ProtectedPathTouched);
+    std::fs::remove_file(w.root().join(".github/workflows/ci.yml")).unwrap();
+    let done = w.finish("G1-S2").unwrap();
+    let files = w.repo.git(&["show", "--name-only", "--format=", &done.sha]);
+    assert!(files.lines().any(|l| l == "AGENTS.md"), "{files}");
+    assert!(!files.lines().any(|l| l.starts_with(".github/")), "{files}");
+}
+
+#[test]
+fn merge_finish_refuses_protected_paths_written_by_regen() {
+    let cfg = config(
+        "require_private = false",
+        "[merge]\nregen = \"mkdir -p .github/workflows && echo ci > .github/workflows/regen.yml\"\n",
+    );
+    let w = world_with_lanes(&cfg, &["G1-S2"]);
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    assert!(w.stage("G1-S2").unwrap().regen_clean);
+    let e = w.finish("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched);
+    assert!(e.message.contains(".github/workflows/regen.yml"), "{}", e.message);
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    assert!(w.abort("G1-S2").unwrap().restored);
+}
+
+#[test]
+fn merge_stage_lock_refuses_a_second_slice() {
+    let w = world_with_lanes(&public_config(), &["G1-S2", "G1-S3"]);
+    for id in ["G1-S2", "G1-S3"] {
+        w.review_at_head(id, 1);
+        w.decide_all(id, 1);
+    }
+    w.stage("G1-S2").unwrap();
+    let e = w.stage("G1-S3").unwrap_err();
+    assert_eq!(e.code, ErrorCode::DirtyTree);
+    assert!(e.message.contains("the merge of G1-S2 is staged"), "{}", e.message);
+    assert_eq!(code(w.finish("G1-S3")), ErrorCode::NotFound);
+    assert_eq!(code(w.abort("G1-S3")), ErrorCode::Usage);
+    let plan = w.plan(&["G1-S3"]).unwrap();
+    assert!(
+        plan.rows[0]
+            .blockers
+            .contains(&"the merge of G1-S2 is staged".to_string())
+    );
+
+    // Abort releases the lock and restores the worktree; the other slice then stages.
+    let aborted = w.abort("G1-S2").unwrap();
+    assert!(aborted.restored);
+    assert_eq!(w.dirty(), "");
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert!(!w.abort("G1-S2").unwrap().restored, "nothing staged any more");
+    w.stage("G1-S3").unwrap();
+    w.finish("G1-S3").unwrap();
+    assert!(w.repo.subject("HEAD").starts_with("G1-S3 merged"));
+}
+
+#[test]
+fn merge_stage_refuses_a_dirty_tree_and_a_missing_review() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    assert_eq!(code(w.stage("G1-S2")), ErrorCode::ReviewMissing);
+    w.review_at_head("G1-S2", 1);
+    w.repo.write("notes.txt", "stray\n");
+    assert_eq!(code(w.stage("G1-S2")), ErrorCode::DirtyTree);
+    std::fs::remove_file(w.root().join("notes.txt")).unwrap();
+    assert_eq!(code(w.stage("not-an-id")), ErrorCode::Usage);
+    assert_eq!(code(w.finish("G1-S2")), ErrorCode::NotFound);
+}
+
+#[test]
+fn merge_stage_refuses_regen_dirty() {
+    let cfg = config(
+        "require_private = false",
+        "[merge]\nregen = \"echo again >> regen.txt\"\n",
+    );
+    let w = world_with_lanes(&cfg, &["G1-S2"]);
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    let e = w.stage("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::RegenDirty);
+    let lock = read_lock(&w.ops).unwrap().unwrap();
+    assert_eq!((lock.complete, lock.regen_clean), (false, Some(false)));
+    assert_eq!(code(w.finish("G1-S2")), ErrorCode::RegenDirty);
+    assert!(w.abort("G1-S2").unwrap().restored);
+}
+
+#[test]
+fn merge_stage_commits_a_repeatable_regen() {
+    let cfg = config(
+        "require_private = false",
+        "[merge]\nregen = \"echo fixed > regen.txt\"\n",
+    );
+    let w = world_with_lanes(&cfg, &["G1-S2"]);
+    let done = w.merge("G1-S2");
+    let files = w.repo.git(&["show", "--name-only", "--format=", &done.sha]);
+    assert!(files.lines().any(|l| l == "regen.txt"), "{files}");
+}
+
+#[test]
+fn merge_stage_conflict_resumes_after_resolution() {
+    let cfg = public_config();
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&cfg)
+        .brief("G1-S2")
+        .lane("G1-S2", &[("src/shared.txt", "from the lane\n")]);
+    // The integration branch changes the same file after the lane branched.
+    repo.write("src/shared.txt", "from main\n");
+    repo.git(&["add", "--", "src/shared.txt"]);
+    let repo = repo
+        .commit("Owner 2026-01-01: shared", &[("Caster-Stage", "owner")])
+        .push();
+    let w = World::new(repo);
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    let plan = w.plan(&["G1-S2"]).unwrap();
+    assert!(
+        plan.rows[0]
+            .blockers
+            .iter()
+            .any(|b| b.contains("conflicts with main in src/shared.txt"))
+    );
+    let e = w.stage("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::MergeConflict);
+    assert_eq!(code(w.finish("G1-S2")), ErrorCode::MergeConflict);
+    assert_eq!(code(w.stage("G1-S2")), ErrorCode::MergeConflict, "still conflicted");
+    // The merger resolves it, then stages again.
+    w.repo.write("src/shared.txt", "resolved\n");
+    w.repo.git(&["add", "--", "src/shared.txt"]);
+    let staged = w.stage("G1-S2").unwrap();
+    assert_eq!(staged.picked.len(), 1);
+    let done = w.finish("G1-S2").unwrap();
+    assert_eq!(
+        w.repo.git(&["show", &format!("{}:src/shared.txt", done.sha)]),
+        "resolved"
+    );
+}
+
+#[test]
+fn merge_plan_reports_order_conflicts_and_readiness() {
+    let cfg = public_config();
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&cfg)
+        .brief("G1-S2")
+        .brief("G1-S3")
+        .lane("G1-S2", &[("src/same.txt", "two\n")])
+        .lane("G1-S3", &[("src/same.txt", "three\n")])
+        .lane("G1-S4", &[("src/four.txt", "four\n")]);
+    let w = World::new(repo);
+    for id in ["G1-S2", "G1-S3"] {
+        w.review_at_head(id, 1);
+        w.decide_all(id, 1);
+    }
+    let plan = w.plan(&["G1-S2", "G1-S3", "G1-S4", "G1-S2", "nope"]).unwrap();
+    let ids: Vec<&str> = plan.rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, vec!["G1-S2", "G1-S3", "G1-S4", "nope"]);
+    assert!(plan.rows[0].ready, "{:?}", plan.rows[0].blockers);
+    assert!(
+        plan.rows[1]
+            .blockers
+            .iter()
+            .any(|b| b.starts_with("conflicts with G1-S2 (merged first)"))
+    );
+    assert!(plan.rows[2].blockers.contains(&"no review recorded".to_string()));
+    assert!(
+        plan.rows[2]
+            .blockers
+            .contains(&"brief not committed on main".to_string())
+    );
+    assert!(plan.rows[3].blockers[0].starts_with("not a slice ID"));
+    assert_eq!(code(w.plan(&[])), ErrorCode::Usage);
+}
+
+#[test]
+fn review_record_refuses_invalid_reviews() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    let lane = w.repo.lane_head("G1-S2").unwrap().to_string();
+    // Another slice's review.
+    let other = w.review_file("G1-S3", &lane, 1);
+    assert_eq!(code(w.record("G1-S2", &other)), ErrorCode::ReviewInvalid);
+    // A SHA that is not a commit here.
+    let bad = w.review_file("G1-S2", "0123456789abcdef0123456789abcdef01234567", 1);
+    assert_eq!(code(w.record("G1-S2", &bad)), ErrorCode::ReviewInvalid);
+    // More findings than [review] max_findings.
+    let many = w.review_file("G1-S2", &lane, 13);
+    let e = w.record("G1-S2", &many).unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::ReviewInvalid, 10));
+    // No JSON at all.
+    let none = w.repo.scratch().join("none.md");
+    std::fs::write(&none, "LGTM, ship it.\n").unwrap();
+    assert_eq!(code(w.record("G1-S2", &none)), ErrorCode::ReviewInvalid);
+    // A secret in the evidence never reaches the ops dir.
+    let secret = w.review_file("G1-S2", &lane, 1);
+    // Built at run time so the repository never holds a key-shaped literal (AGENTS.md).
+    let kind = ["PRIVATE", "KEY"].join(" ");
+    let fake_key = format!("-----BEGIN RSA {kind}-----MIIEow-----END RSA {kind}-----");
+    let text = std::fs::read_to_string(&secret)
+        .unwrap()
+        .replace("seen in the diff", &fake_key);
+    std::fs::write(&secret, text).unwrap();
+    let e = w.record("G1-S2", &secret).unwrap_err();
+    assert_eq!(e.code, ErrorCode::SecretDetected);
+    assert!(!e.message.contains("MIIEow"));
+    assert!(!review_path(&w.ops, "g1-s2").exists());
+    assert!(w.ledger().is_empty());
+    // No input given.
+    let mut i = caster_contracts::input::ReviewRecordInput::default();
+    i.id = "G1-S2".into();
+    assert_eq!(
+        code(<caster_merge::ReviewRecordOp as caster_op::Op>::run(&w.ctx(), i)),
+        ErrorCode::Usage
+    );
+}
+
+#[test]
+fn review_decide_show_and_packet_refusals() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    assert_eq!(code(w.decide("G1-S2", 1, DecisionValue::Fix)), ErrorCode::NotFound);
+    assert_eq!(code(w.show("G1-S2", false)), ErrorCode::NotFound);
+    assert_eq!(code(w.check(Some("G1-S2"))), ErrorCode::ReviewMissing);
+    assert!(w.check(None).unwrap().rows.is_empty());
+    w.review_at_head("G1-S2", 1);
+    assert_eq!(code(w.decide("G1-S2", 2, DecisionValue::Fix)), ErrorCode::NotFound);
+    assert_eq!(code(w.decide("G1-S2", 0, DecisionValue::Fix)), ErrorCode::Usage);
+    let shown = w.show("G1-S2", false).unwrap();
+    assert!(shown.digest.is_none() && shown.review.findings.len() == 1);
+    // A slice without a lane commit, and one without a committed brief.
+    assert_eq!(code(w.packet("G1-S9")), ErrorCode::NotFound);
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&public_config())
+        .lane("G2-S1", &[("src/a.txt", "a\n")]);
+    let w2 = World::new(repo);
+    assert_eq!(code(w2.packet("G2-S1")), ErrorCode::BriefUncommitted);
+}
+
+#[test]
+fn merge_stage_picks_an_executor_ref() {
+    let w = world_with_lanes(&public_config(), &["G2-S1"]);
+    let lane = w.repo.lane_head("G2-S1").unwrap().to_string();
+    // The work arrives as a fetched executor ref; the lane branch is gone.
+    w.repo.git(&["update-ref", "refs/caster/kimi/G2-S1", &lane]);
+    w.repo.git(&["branch", "-D", "worktree-agent-g2-s1"]);
+    w.review_at_head("G2-S1", 1);
+    w.decide_all("G2-S1", 1);
+    assert_eq!(read_lock(&w.ops).unwrap(), None);
+    w.stage("G2-S1").unwrap();
+    let lock = read_lock(&w.ops).unwrap().unwrap();
+    assert_eq!(
+        (lock.reference.as_str(), lock.executor.as_deref()),
+        ("refs/caster/kimi/G2-S1", Some("kimi"))
+    );
+    let done = w.finish("G2-S1").unwrap();
+    assert_eq!(
+        done.subject,
+        format!("G2-S1 merged (kimi {}): Merge G2-S1 work", &lane[..7])
+    );
+    assert!(w.status().contains(&format!("G2-S1 merged (kimi {})", &lane[..7])));
+    assert!(
+        w.repo
+            .trailers("HEAD")
+            .contains(&("Caster-Executor".to_string(), "kimi".to_string()))
+    );
+}
+
+#[test]
+fn merge_review_packet_carries_the_lane_report() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    let lane = w.repo.lane_head("G1-S2").unwrap().to_string();
+    let mut reported = caster_contracts::ledger::LaneReported::default();
+    reported.id = "G1-S2".into();
+    reported.report.sha = lane[..7].to_string();
+    reported.report.accepted = caster_contracts::report::Accepted::Yes;
+    reported.report.numbers = vec!["p95 41 ms (bar 50)".into()];
+    caster_io::ledger::Ledger::open(&w.ops)
+        .unwrap()
+        .append_at(
+            caster_op::fakes::epoch(),
+            Event::LaneReported(reported),
+            caster_contracts::ledger::Source::hook("SubagentStop", "s1", Some("a1")),
+        )
+        .unwrap();
+    let p = w.packet("G1-S2").unwrap();
+    assert_eq!(p.sha, lane);
+    assert_eq!(
+        p.report.as_ref().unwrap().numbers,
+        vec!["p95 41 ms (bar 50)".to_string()]
+    );
+    assert!(p.prompt.contains("p95 41 ms (bar 50)"), "{}", p.prompt);
+}
+
+#[test]
+fn merge_ops_write_nothing_under_plan() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    let mut reg = caster_op::Registry::new();
+    caster_merge::register(&mut reg);
+    let mut ctx = w.ctx();
+    ctx.opts.plan = true;
+    let lane = w.repo.lane_head("G1-S2").unwrap().to_string();
+    let file = w.review_file("G1-S2", &lane, 1);
+    let planned = reg
+        .run_json(&ctx, "review.record", serde_json::json!({"id": "G1-S2", "file": file}))
+        .unwrap();
+    assert_eq!(planned.json["findings"], 1);
+    assert!(!review_path(&w.ops, "g1-s2").exists());
+    let packet = reg
+        .run_json(&ctx, "review.packet", serde_json::json!({"id": "G1-S2"}))
+        .unwrap();
+    assert!(packet.json["prompt_sha256"].as_str().unwrap().len() == 64);
+    assert!(!packet_path(&w.ops, "g1-s2").exists());
+
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    let staged = reg
+        .run_json(&ctx, "merge.stage", serde_json::json!({"id": "G1-S2"}))
+        .unwrap();
+    assert_eq!(staged.json["picked"], serde_json::json!([lane]));
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "");
+    assert!(w.kinds().iter().all(|k| *k != "merged"));
+}

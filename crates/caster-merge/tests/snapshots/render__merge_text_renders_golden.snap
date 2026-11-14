@@ -1,0 +1,64 @@
+---
+source: crates/caster-merge/tests/render.rs
+expression: s
+---
+== review packet
+Blind review of G1-S2 at 9c1e2d4.
+== review record
+recorded the review of G1-S2 at 9c1e2d4: 3 findings, 3 undecided
+== review decide
+G1-S2 finding 2: no-change; undecided: 3
+G1-S2 finding 2: no-change; every finding decided
+== review check
+G1-S1 4be1c07 ok
+G1-S2 9c1e2d4 undecided 2; stale: the lane moved after the review
+no reviews recorded
+== review show
+G1-S2 blind review (9c1e2d4), sonnet
+Scores: correctness 8, tests 6 (total 14). Verdict: merge_with_fixes.
+Confirmed: Parsing goes through main.
+1. MUST src/f1.rs:10 — Finding number 1 -> fix: reason 1
+   Lens: correctness
+   Evidence: the diff shows it
+   Fix: Handle case 1.
+2. SHOULD src/f2.rs:20 — Finding number 2 -> undecided
+   Lens: correctness
+   Evidence: the diff shows it
+   Fix: Handle case 2.
+3. NICE src/f3.rs:30 — Finding number 3 -> later: reason 3
+   Lens: correctness
+   Evidence: the diff shows it
+   Fix: Handle case 3.
+Also: Docs could mention the limit.
+== review show --digest
+G1-S2 at 9c1e2d4 by sonnet: 14/20, verdict merge_with_fixes; 3 findings, 1 undecided
+1. MUST src/f1.rs:10 — Finding number 1 [fix]
+2. SHOULD src/f2.rs:20 — Finding number 2 [undecided]
+3. NICE src/f3.rs:30 — Finding number 3 [later]
+== merge plan
+G1-S2 ready: 1 commit
+G1-S3 blocked: no review recorded; brief not committed on main
+== merge stage
+staged G1-S2: 2 commits picked; regen clean
+FIX:
+  1. MUST src/f1.rs:10 — Finding number 1
+     fix: Handle case 1.
+staged G1-S2: 2 commits picked; regen not clean
+FIX: none
+== merge finish --plan
+would merge G1-S2: G1-S2 merged (claude 9c1e2d4): Parse the config file
+- 2026-11-01 G1-S2 merged (claude 9c1e2d4): Parse the config file. Review 14/20; 1 fixed, 1 later.
+== merge finish
+merged G1-S2 as 4be1c07: G1-S2 merged (claude 9c1e2d4): Parse the config file
+- 2026-11-01 G1-S2 merged (claude 9c1e2d4): Parse the config file. Review 14/20; 1 fixed, 1 later.
+== merge abort
+no staged merge of G1-S2 was restored
+aborted the merge of G1-S2; the integration worktree is clean
+== push --plan
+would push main to origin: 4be1c07..9c1e2d4 (private: verify via cache)
+== push
+pushed main to origin: 4be1c07..9c1e2d4 (private: verify via cache)
+== push, up to date
+main is up to date on origin at 9c1e2d4 (private: verify via cache)
+== push --plan, new branch
+would push main to origin: (new)..9c1e2d4 (private: verify via cache)

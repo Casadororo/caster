@@ -1,7 +1,8 @@
 //! The ops of this crate (architecture §8.2): review, merge and push.
 //!
-//! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2). The bodies are
-//! slice A6's; until then each `Output` renders as JSON text.
+//! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2). The bodies live in
+//! [`crate::review`], [`crate::merge`] and [`crate::push`]; this file holds the declarations and the compact text
+//! forms.
 
 use caster_contracts::CasterError;
 use caster_contracts::flow::{MergeAbort, MergePlan, MergeResult, MergeStage, PushResult, ReviewPacket};
@@ -10,7 +11,8 @@ use caster_contracts::input::{
     ReviewPacketInput, ReviewRecordInput, ReviewShowInput,
 };
 use caster_contracts::review::{ReviewCheck, ReviewDecideOutput, ReviewRecordOutput, ReviewShow};
-use caster_op::{Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText, render_json};
+use caster_op::{Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText};
+use std::fmt::Write as _;
 
 caster_op::declare_output!(
     /// An op output of this crate: it serialises as, and has the JSON Schema of, its data contract.
@@ -35,8 +37,8 @@ impl Op for ReviewPacketOp {
     type Input = ReviewPacketInput;
     type Output = Out<ReviewPacket>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::review::packet(ctx, input).map(Out)
     }
 }
 
@@ -53,8 +55,8 @@ impl Op for ReviewRecordOp {
     type Input = ReviewRecordInput;
     type Output = Out<ReviewRecordOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::review::record(ctx, input).map(Out)
     }
 }
 
@@ -72,8 +74,8 @@ impl Op for ReviewDecideOp {
     type Input = ReviewDecideInput;
     type Output = Out<ReviewDecideOutput>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::review::decide(ctx, input).map(Out)
     }
 }
 
@@ -90,8 +92,8 @@ impl Op for ReviewCheckOp {
     type Input = ReviewCheckInput;
     type Output = Out<ReviewCheck>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::review::check(ctx, input).map(Out)
     }
 }
 
@@ -113,8 +115,8 @@ impl Op for ReviewShowOp {
     type Input = ReviewShowInput;
     type Output = Out<ReviewShow>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::review::show(ctx, input).map(Out)
     }
 }
 
@@ -136,8 +138,8 @@ impl Op for MergePlanOp {
     type Input = MergePlanInput;
     type Output = Out<MergePlan>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::merge::plan(ctx, input).map(Out)
     }
 }
 
@@ -154,8 +156,8 @@ impl Op for MergeStageOp {
     type Input = MergeStageInput;
     type Output = Out<MergeStage>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::merge::stage(ctx, input).map(Out)
     }
 }
 
@@ -172,8 +174,8 @@ impl Op for MergeFinishOp {
     type Input = MergeFinishInput;
     type Output = Out<MergeResult>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::merge::finish(ctx, input).map(Out)
     }
 }
 
@@ -190,8 +192,8 @@ impl Op for MergeAbortOp {
     type Input = MergeAbortInput;
     type Output = Out<MergeAbort>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::merge::abort(ctx, input).map(Out)
     }
 }
 
@@ -208,70 +210,176 @@ impl Op for PushOp {
     type Input = PushInput;
     type Output = Out<PushResult>;
 
-    fn run(_ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
-        todo!("A6")
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::push::push(ctx, input).map(Out)
     }
 }
 
-// Placeholder text renderings: JSON until slice A6 writes the compact text forms.
+// Text renderings: compact, facts only (architecture §8.1). Agents use `--json`.
+
+fn short(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
 
 impl RenderText for Out<ReviewPacket> {
+    /// The packet's prompt, verbatim: the exact text a reviewer is launched with.
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        out.push_str(&self.0.prompt);
+        if !self.0.prompt.ends_with('\n') {
+            out.push('\n');
+        }
     }
 }
 
 impl RenderText for Out<ReviewRecordOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let r = &self.0;
+        let _ = writeln!(
+            out,
+            "recorded the review of {} at {}: {}, {} undecided",
+            r.id,
+            short(&r.sha),
+            plural(r.findings as usize, "finding", "findings"),
+            r.undecided.len()
+        );
     }
 }
 
 impl RenderText for Out<ReviewDecideOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let r = &self.0;
+        let value = serde_json::to_value(r.decision.value)
+            .ok()
+            .and_then(|v| v.as_str().map(|s| s.replace('_', "-")))
+            .unwrap_or_default();
+        let _ = write!(out, "{} finding {}: {value}", r.id, r.n);
+        if r.undecided.is_empty() {
+            out.push_str("; every finding decided\n");
+        } else {
+            let n: Vec<String> = r.undecided.iter().map(u32::to_string).collect();
+            let _ = writeln!(out, "; undecided: {}", n.join(", "));
+        }
     }
 }
 
 impl RenderText for Out<ReviewCheck> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        if self.0.rows.is_empty() {
+            out.push_str("no reviews recorded\n");
+            return;
+        }
+        for row in &self.0.rows {
+            let _ = write!(out, "{} {}", row.id, short(&row.sha));
+            if row.ok {
+                out.push_str(" ok\n");
+                continue;
+            }
+            let mut why = Vec::new();
+            if !row.undecided.is_empty() {
+                let n: Vec<String> = row.undecided.iter().map(u32::to_string).collect();
+                why.push(format!("undecided {}", n.join(", ")));
+            }
+            if row.stale {
+                why.push("stale: the lane moved after the review".to_string());
+            }
+            let _ = writeln!(out, " {}", why.join("; "));
+        }
     }
 }
 
 impl RenderText for Out<ReviewShow> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        match &self.0.digest {
+            Some(d) => out.push_str(d),
+            None => out.push_str(&crate::review::detail_text(&self.0.review)),
+        }
     }
 }
 
 impl RenderText for Out<MergePlan> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        for row in &self.0.rows {
+            if row.ready {
+                let _ = writeln!(
+                    out,
+                    "{} ready: {}",
+                    row.id,
+                    plural(row.commits.len(), "commit", "commits")
+                );
+            } else {
+                let _ = writeln!(out, "{} blocked: {}", row.id, row.blockers.join("; "));
+            }
+        }
     }
 }
 
 impl RenderText for Out<MergeStage> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let s = &self.0;
+        let _ = writeln!(
+            out,
+            "staged {}: {} picked; regen {}",
+            s.id,
+            plural(s.picked.len(), "commit", "commits"),
+            if s.regen_clean { "clean" } else { "not clean" }
+        );
+        if s.fix_list.is_empty() {
+            out.push_str("FIX: none\n");
+            return;
+        }
+        out.push_str("FIX:\n");
+        for f in &s.fix_list {
+            let _ = writeln!(out, "  {}", crate::review::finding_line(f));
+            if !f.fix.trim().is_empty() {
+                let _ = writeln!(out, "     fix: {}", f.fix.trim());
+            }
+        }
     }
 }
 
 impl RenderText for Out<MergeResult> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let m = &self.0;
+        if m.sha.is_empty() {
+            let _ = writeln!(out, "would merge {}: {}", m.id, m.subject);
+        } else {
+            let _ = writeln!(out, "merged {} as {}: {}", m.id, short(&m.sha), m.subject);
+        }
+        if !m.status_line.is_empty() {
+            let _ = writeln!(out, "{}", m.status_line);
+        }
     }
 }
 
 impl RenderText for Out<MergeAbort> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        if self.0.restored {
+            let _ = writeln!(
+                out,
+                "aborted the merge of {}; the integration worktree is clean",
+                self.0.id
+            );
+        } else {
+            let _ = writeln!(out, "no staged merge of {} was restored", self.0.id);
+        }
     }
 }
 
 impl RenderText for Out<PushResult> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        render_json(&self.0, out);
+        let p = &self.0;
+        let from = if p.from.is_empty() { "(new)" } else { short(&p.from) };
+        if !p.pushed && p.from == p.to {
+            let _ = write!(out, "{} is up to date on {} at {}", p.branch, p.remote, short(&p.to));
+        } else {
+            let verb = if p.pushed { "pushed" } else { "would push" };
+            let _ = write!(out, "{verb} {} to {}: {from}..{}", p.branch, p.remote, short(&p.to));
+        }
+        let _ = writeln!(out, " (private: {} via {})", p.private.mode, p.private.via);
     }
 }
 

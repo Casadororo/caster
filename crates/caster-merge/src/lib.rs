@@ -1,9 +1,23 @@
 //! caster-merge: review, merge and push (architecture §7.11, §8.3).
 //!
+//! - [`review`]: review packets (claims only, with the prompt hash the Agent hook checks), records, decisions,
+//!   checks and digests, kept in `<ops>/reviews/`.
+//! - [`merge`]: `merge plan`, `stage`, `finish` and `abort`, one slice at a time under the merge lock
+//!   `<ops>/merge.lock.json`.
+//! - [`push`]: the only route to the remote, with every check of §8.3 and the private-origin cache
+//!   `<ops>/private-origin.json`.
+//!
 //! It reaches the gate and the acceptance lines only through `ctx.providers.gate`, so it never depends on
-//! caster-flow; its tests use `caster_op::fakes::FakeGate`. The ops' signatures are frozen by the bootstrap;
-//! slice A6 implements the bodies (build plan §1.2).
+//! caster-flow; its tests use `caster_op::fakes::FakeGate`. Enforcement reads the config committed on the
+//! integration branch, never a lane's copy (§4.3). The ops' signatures are frozen by the bootstrap (build plan
+//! §1.2).
 
+mod lane;
+pub mod merge;
 mod ops;
+pub mod push;
+mod repo;
+pub mod review;
 
 pub use ops::*;
+pub use repo::{GIT_REDIRECTS, verify_command};
