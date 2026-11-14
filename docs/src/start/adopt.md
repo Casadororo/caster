@@ -1,0 +1,59 @@
+# Adopt in ten minutes
+
+This page adopts caster in an existing repository and plans a first slice. It assumes the binaries are [installed](install.md) and the machine is set up. Every step that writes shows its plan first.
+
+## 1. Initialise the project
+
+```sh
+cd your-repository
+caster init --plan          # the whole change, as diffs
+caster init --yes           # apply it as one transaction
+```
+
+`init` detects a preset (`rust`, `node`, `python`, `go`, `dotnet`, or `generic`) and writes:
+
+| File | What it is |
+|---|---|
+| `caster.toml` | the project's process facts: gate commands, ID grammar, paths, roles, protected paths |
+| `AGENTS.md`, `CLAUDE.md` | a managed block with the rules for agents, generated from `methodology/rules.toml` |
+| `docs/process/` | the project's methodology notes, STATUS, DECISIONS, the plan and the brief template |
+| `.caster/hooks/pre-commit`, `pre-push` | POSIX sh hooks with the gate command baked in |
+| `.gitattributes`, `.gitignore`, `.claude/settings.json` | small additions, merged without touching existing content |
+
+It sets `core.hooksPath` to `.caster/hooks`. Hook managers already in the repository (husky, lefthook, the pre-commit framework) and Git LFS are chained, not replaced. `caster rollback --list` shows the transaction, and `caster rollback <TXN>` undoes it byte for byte.
+
+## 2. Set the gate
+
+Open `caster.toml` and check `[gate]`:
+
+```toml
+[gate]
+verify = "cargo test --workspace"   # any shell command your project already trusts
+fast = "cargo fmt --check"          # for commits that touch only fast_paths; "" disables
+fast_paths = ["**/*.md", "docs/**"]
+```
+
+The presets fill these in; with the `generic` preset you set `verify` yourself. Every commit now runs the gate through the pre-commit hook, and every merge runs it again.
+
+## 3. Check the result
+
+```sh
+caster config validate
+caster doctor
+caster doctor --rules       # the rules that are live here, with their strength
+```
+
+Each doctor finding names its fix. Commit the adoption the way the project commits anything else; the pre-commit hook runs the gate for that commit too.
+
+## 4. Plan a first slice
+
+```sh
+caster slice new T1 --title "Parse the config file"
+caster brief new T1 --mode full
+caster status --card
+caster next
+```
+
+`slice new` adds the slice to `docs/process/plan.toml`; `brief new` writes the skeleton of `docs/process/briefs/T1.md`. A brief is 400 words of prose or fewer, with an executable acceptance block; `caster brief lint T1` says what is missing. The orchestrator normally has `caster:brief-writer` write it.
+
+From here, [your first slice](../guides/first-slice.md) takes T1 through a lane, a review, a merge and a push, and [the orchestrator as a background job](../guides/orchestrator-as-background-job.md) hands the loop to Claude Code.

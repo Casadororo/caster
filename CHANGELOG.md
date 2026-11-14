@@ -1,0 +1,54 @@
+# Changelog
+
+All notable changes to caster are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow semantic versioning. Release notes for each tag are generated from the commit history with git-cliff; this file keeps the decisions, omissions and known gaps that commit subjects cannot carry.
+
+## [Unreleased]
+
+The first release, 0.1.0.
+
+### Added
+
+- **The methodology**: chapters 00 to 17, a case study of the project it was extracted from, and `methodology/rules.toml`, one row per rule with its strength, roles, audience, enforcement and tests.
+- **`caster`**, one binary generated from one operation registry:
+  - the CLI, with `--json` on every command, a typed error envelope and documented exit codes;
+  - the MCP server (`caster mcp serve`): pull-only, compact schemas, tool families, no owner or write-to-remote tools;
+  - the Claude Code hook handlers (`caster hook <event>`): role resolution, the policy engine, owner provenance, launch checks, report and review capture, cut recording.
+- **Project adoption**: `init` and `setup` as journaled transactions with plans shown as diffs, managed blocks, key-by-key JSON settings merge, chaining of existing hook managers and Git LFS, `rollback` and `uninstall`.
+- **The slice lifecycle**: plan, briefs with lint rules BR001 to BR009, lanes in worktrees, gates with detached runs, blind reviews from recorded packets, decisions, serialized merges that re-run acceptance and the gate under the integration branch's config, and `push` as the only route to the remote.
+- **Owner surfaces**: hold, go, sign-off, answers and protected-path allowances as owner acts with provenance; questions with defaults in the owner's language; an append-only DECISIONS file.
+- **Economy and recovery**: quota readers, pace, a cost model learned from the ledger, budget calibration, `next` with ready payloads, `recover` after a cut, and the `measure` family.
+- **Secondary executors**: `kimi`, `codex` and `generic` adapters in a separate sparse clone with an isolated home, a scrubbed environment, the `caster-guard` binary and a leak lint.
+- **`caster-cockpit`**, the owner's terminal cockpit, launched as `caster cockpit`, rebuilt on the shared crates from the origin project's dashboard.
+- **The Claude Code plugin**, embedded in the binary and installed from a local marketplace: skills, seven subagents, hooks and the MCP registration.
+- **JSON Schemas** for every data contract under `schemas/v1/`, the mdBook documentation with generated reference pages, CI, supply-chain checks and install scripts that verify release checksums.
+
+### Decisions
+
+- **MSRV 1.95**, not the 1.88 of the design: the cockpit's pinned `sysinfo` 0.40.1 declares `rust-version = "1.95"`. Every other dependency builds on 1.88.
+- **Toolchain pinned to 1.99.1**, the stable release current at bootstrap (2026-11-01), so a new stable with new lints cannot break `-D warnings`.
+- **`gray_matter` 0.3.2** parses the YAML frontmatter of skill and agent files.
+- **`caster.toml` at the repository root** holds the project's process facts; `.caster/` holds only git hooks.
+- **No licence is declared**; the repository is private (owner question Q1).
+- **Rendered reviews are committed** to projects by default (`review.commit_rendered = true`, owner question Q2).
+- **The plugin installs from a local marketplace** embedded in the binary by default (owner question Q3).
+
+### Not in 0.1
+
+These are deliberate omissions:
+
+- a Codex plugin manifest;
+- translated docs;
+- a public docs site;
+- signed releases beyond provenance attestations (which are themselves conditional on the repository plan);
+- release-please automation (git-cliff only);
+- skill evals run in CI (they run locally through `claude plugin eval`, because CI has no Claude credentials);
+- real-provider CI lanes;
+- a caster HTTP or daemon mode;
+- a `caster update` command (re-running `setup` upgrades);
+- scrubbing the primary's files from an executor clone's history (the sparse checkout hides them from the tree only).
+
+### Known gaps
+
+- The executor clone's history still contains the files its sparse checkout hides ([security model](docs/src/security.md)).
+- Claude Code facts that need a live session ship with their fallback active and are reported by doctor `FCT001` until confirmed locally.
+- Hooks are soft: a tool path the hooks do not observe is caught only by the git hooks, the merge gate and the remote.

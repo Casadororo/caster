@@ -12,8 +12,8 @@
 [[rule]]
 id = "R-SEND-01"
 tags = ["send", "tools"]
-text = ""
-why = ""
+text = "Tools never initiate contact: no messages, notifications, keypresses or Enter. MCP is pull-only, and hooks answer only their own session's events."
+why = "An unrequested message can start work nobody decided on, or pass for an owner act. When tools only answer, every action traces back to whoever asked."
 strength = "hard"
 applies_to = ["all"]
 audience = "claude"
@@ -23,8 +23,8 @@ tests = ["arch_no_outbound", "cockpit_paste_has_no_cr", "hooks_json_has_no_async
 [[rule]]
 id = "R-CRED-01"
 tags = ["credentials", "secrets"]
-text = ""
-why = ""
+text = "Credentials go only to their vendor's pinned https host. They are never logged, printed, cached or stored, and redirects are never followed."
+why = "A token that reaches a log, a cache, a redirect target or an agent's context can be replayed by anyone who reads it. Numbers-only caches and pinned hosts leave nothing to replay."
 strength = "hard"
 applies_to = ["all"]
 audience = "claude"
@@ -41,8 +41,8 @@ tests = [
 [[rule]]
 id = "R-SECRET-01"
 tags = ["secrets"]
-text = ""
-why = ""
+text = "Never write a secret into a committed file or the ops dir. Every free-text write passes the secret lint first and is refused on a hit."
+why = "Git history keeps a secret forever, and the ops dir is read by many tools. A leaked secret must be rotated, so the write is refused before it happens."
 strength = "hard"
 applies_to = ["all"]
 audience = "all"
@@ -60,8 +60,8 @@ tests = ["secret_lint_*"]
 [[rule]]
 id = "R-EXEC-01"
 tags = ["exec", "sandbox"]
-text = ""
-why = ""
+text = "A secondary executor never reaches or learns of the primary: a separate sparse clone, an isolated home, a scrubbed environment, a neutral guard and leak-linted files."
+why = "An unattended executor acts on whatever it can see. Isolation built into the structure holds even when the executor misbehaves or its instructions drift."
 strength = "hard"
 applies_to = ["executor"]
 audience = "claude"
@@ -86,8 +86,8 @@ tests = [
 [[rule]]
 id = "R-LOC-01"
 tags = ["locality", "adopt"]
-text = ""
-why = ""
+text = "Tools that read Claude Code data are global binaries outside project repositories. A project receives only plain files and POSIX git hooks."
+why = "Code vendored into a repository runs in every clone, including an executor's. Keeping it global confines Claude Code access to the owner's machine."
 strength = "hard"
 applies_to = ["all"]
 audience = "claude"
@@ -97,8 +97,8 @@ tests = ["init_writes_no_executables", "settings_json_merge_roundtrip"]
 [[rule]]
 id = "R-CFG-01"
 tags = ["config", "trust"]
-text = ""
-why = ""
+text = "Enforcement reads only the trusted config: the main root's caster.toml, or the integration branch's for merges. A known project with a missing or invalid config runs the universal rules."
+why = "A lane can edit the caster.toml in its own worktree. If enforcement read that copy, a lane could switch off its own guards, and a typo would disable them all."
 strength = "soft"
 applies_to = ["all"]
 audience = "claude"
@@ -108,8 +108,8 @@ tests = ["discover_trusted_ignores_worktree_copy", "hook_uses_trusted_config", "
 [[rule]]
 id = "R-GIT-01"
 tags = ["git", "push"]
-text = ""
-why = ""
+text = "Never run a raw git push. Only `caster push` reaches the remote: the private origin, the integration branch, a fast-forward, a gate pass, never forced."
+why = "A push publishes work that cannot be taken back. One checked route keeps unreviewed, ungated and forced history off the remote."
 strength = "hard"
 applies_to = [
   "orchestrator",
@@ -131,8 +131,8 @@ tests = ["policy_table_r_git_01", "git_push_uses_explicit_refspec", "push_refuse
 [[rule]]
 id = "R-GIT-02"
 tags = ["git", "hooks"]
-text = ""
-why = ""
+text = "Never skip git hooks or swap the hooks dir: no --no-verify or -n, no core.hooksPath override, no variables that disable hooks."
+why = "The pre-commit hook is the verify step. A commit that skips it hands untested work downstream, where the merge pays to find out."
 strength = "soft"
 applies_to = ["all"]
 audience = "all"
@@ -142,8 +142,8 @@ tests = ["policy_table_r_git_02", "git_option_abbrev_and_bundles"]
 [[rule]]
 id = "R-GIT-03"
 tags = ["git", "history"]
-text = ""
-why = ""
+text = "Never rewrite history on a protected branch: no hard reset, rebase, amend or filter there, and no forced delete or move of one."
+why = "Rewritten history invalidates reviews, gate records and every worktree based on it, and it can silently drop merged work."
 strength = "soft"
 applies_to = ["all"]
 audience = "all"
@@ -153,8 +153,8 @@ tests = ["policy_table_r_git_03"]
 [[rule]]
 id = "R-GIT-04"
 tags = ["git", "subagents"]
-text = ""
-why = ""
+text = "Subagents stay on their own branch and leave git config alone: no checkout of a protected branch, no worktree add or remove, no git config writes."
+why = "A subagent that switches branches or edits config changes the ground under the orchestrator and every other lane at once."
 strength = "soft"
 applies_to = ["lane", "reviewer", "fixer", "brief_writer", "merger", "scribe", "digest", "subagent"]
 audience = "claude"
@@ -164,8 +164,8 @@ tests = ["policy_table_r_git_04"]
 [[rule]]
 id = "R-GATE-01"
 tags = ["gate"]
-text = ""
-why = ""
+text = "Every commit runs the verify gate through the pre-commit hook. The merge re-runs gate and acceptance with the integration branch's config, and that run is the authority."
+why = "A gate passed in a worker's own tree can be weakened by that worker. Re-running it at merge under the trusted config is what makes a green result mean green."
 strength = "hard"
 applies_to = ["all"]
 audience = "all"
@@ -181,8 +181,8 @@ tests = [
 [[rule]]
 id = "R-ACC-01"
 tags = ["acceptance", "briefs"]
-text = ""
-why = ""
+text = "Acceptance commands come from the brief committed on the integration branch, pass lint rule BR009, and pass the merger's policy check before they run."
+why = "A run: line is executable input. Read from an editable copy or run unchecked, it could fetch from the network, push, or read credentials."
 strength = "hard"
 applies_to = ["orchestrator", "merger"]
 audience = "claude"
@@ -192,8 +192,8 @@ tests = ["brief_lint_br009", "accept_run_line_policy_checked", "accept_reads_bri
 [[rule]]
 id = "R-OWN-01"
 tags = ["owner"]
-text = ""
-why = ""
+text = "Agents never run owner commands: hold, go, signoff, up, ask answer, allow-protected, attest-private, decision add with free text, or the cockpit."
+why = "Owner commands record decisions only the owner may take. An agent that runs one turns its own guess into an owner decision."
 strength = "soft"
 applies_to = [
   "orchestrator",
@@ -223,8 +223,8 @@ tests = ["policy_table_r_own_01", "owner_ops_refuse_agent_env", "mcp_has_no_owne
 [[rule]]
 id = "R-OWN-02"
 tags = ["owner", "provenance"]
-text = ""
-why = ""
+text = "An owner act exists only with provenance: the owner's typed prompt, a TTY, or a cockpit key. A session becomes the orchestrator only with the up token or an owner-typed prompt."
+why = "If a model's output could count as a go or a sign-off, the owner's gates would be only as strong as the most confused agent in the team."
 strength = "hard"
 applies_to = [
   "orchestrator",
@@ -250,8 +250,8 @@ tests = [
 [[rule]]
 id = "R-CLAUDE-01"
 tags = ["claude", "sessions"]
-text = ""
-why = ""
+text = "Agents never start, attach to or resume Claude Code sessions: no print, background, attach, resume, continue or respawn modes."
+why = "A session started by an agent escapes the team's hooks, budget and owner, and spends quota nobody planned."
 strength = "soft"
 applies_to = [
   "orchestrator",
@@ -271,8 +271,8 @@ tests = ["policy_table_r_claude_01"]
 [[rule]]
 id = "R-CTX-01"
 tags = ["context", "orchestrator"]
-text = ""
-why = ""
+text = "The orchestrator's context stays small: it reads the status card and next, never diffs, logs or long files, and sends reading to the digest agent."
+why = "The orchestrator is the most expensive session in the team, and every line it reads is paid again on each later turn."
 strength = "soft"
 applies_to = ["orchestrator"]
 audience = "claude"
@@ -282,8 +282,8 @@ tests = ["card_under_1500_chars", "policy_table_r_ctx_01"]
 [[rule]]
 id = "R-LANE-01"
 tags = ["lane", "background"]
-text = ""
-why = ""
+text = "Subagents never run background commands. Every command runs in the foreground with a timeout of 600000 ms or less."
+why = "A background process outlives the subagent that started it. Its result never reaches a report, and nobody is left to stop it."
 strength = "soft"
 applies_to = ["lane", "reviewer", "fixer", "brief_writer", "merger", "scribe", "digest", "subagent"]
 audience = "claude"
@@ -293,8 +293,8 @@ tests = ["policy_table_r_lane_01"]
 [[rule]]
 id = "R-LANE-02"
 tags = ["lane", "status"]
-text = ""
-why = ""
+text = "Lanes never edit STATUS or DECISIONS. The merge writes STATUS, and only owner decisions reach DECISIONS."
+why = "STATUS and DECISIONS are the project's record. A lane that edits them writes history from its own point of view and conflicts with every other lane."
 strength = "soft"
 applies_to = ["lane", "fixer", "subagent"]
 audience = "claude"
@@ -304,8 +304,8 @@ tests = ["hook_lane_status_edit_denied"]
 [[rule]]
 id = "R-LANE-03"
 tags = ["lane", "report"]
-text = ""
-why = ""
+text = "Every lane ends with a parseable report of at most report_max_lines Key: value lines (Slice, Commit, Accepted, Changed, Numbers, Deviations, Open, Gate)."
+why = "A missing or free-form report is a lost result: the orchestrator has to reread the work, and stage derivation cannot see it."
 strength = "soft"
 applies_to = ["lane"]
 audience = "claude"
@@ -315,8 +315,8 @@ tests = ["subagent_stop_blocks_malformed_report_once"]
 [[rule]]
 id = "R-LANE-04"
 tags = ["lane", "protected"]
-text = ""
-why = ""
+text = "Lanes, fixers and executors never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths."
+why = "Protected paths hold the process itself: config, hooks, workflows, briefs, plan and records. A worker that edits them can rewrite its own rules."
 strength = "hard"
 applies_to = ["lane", "fixer", "subagent", "executor"]
 audience = "all"
@@ -326,8 +326,8 @@ tests = ["policy_table_r_lane_04", "protected_path_write_denied", "merge_stage_r
 [[rule]]
 id = "R-PATH-01"
 tags = ["paths", "credentials"]
-text = ""
-why = ""
+text = "Nobody reads credential paths or executor homes, and nobody writes the ops dir or the git-common caster dir except through caster itself."
+why = "Credentials leak through reads, and hand-written ops or gate records forge the evidence that stages and merges rely on."
 strength = "soft"
 applies_to = ["all"]
 audience = "claude"
@@ -337,10 +337,10 @@ tests = ["policy_table_r_path_01"]
 [[rule]]
 id = "R-PATH-02"
 tags = ["paths", "lane"]
-text = ""
-why = ""
+text = "Lanes and fixers write only inside their own worktree, and the brief writer only under the briefs dir."
+why = "A write outside those roots lands in the main checkout or in another lane's tree, where no review and no merge will see it."
 strength = "soft"
-applies_to = ["lane", "fixer"]
+applies_to = ["lane", "fixer", "brief_writer"]
 audience = "claude"
 enforced_by = ["hook:pre-tool-use"]
 tests = ["policy_table_r_path_02"]
@@ -348,8 +348,8 @@ tests = ["policy_table_r_path_02"]
 [[rule]]
 id = "R-PATH-03"
 tags = ["paths", "merge"]
-text = ""
-why = ""
+text = "The merger writes only inside the integration worktree."
+why = "Merges are serialized through one tree so that every change to the integration branch is gated. A write anywhere else bypasses that."
 strength = "soft"
 applies_to = ["merger"]
 audience = "claude"
@@ -359,8 +359,8 @@ tests = ["policy_table_r_path_03"]
 [[rule]]
 id = "R-REV-01"
 tags = ["review", "readonly"]
-text = ""
-why = ""
+text = "Reviewers and digests only read: git read verbs, read-only utilities, read-only caster ops and the configured test commands, with redirections only into build/<ID>/."
+why = "A reviewer that can edit can fix what it should report, and a digest that writes is no longer a cheap and safe pair of eyes."
 strength = "soft"
 applies_to = ["reviewer", "digest"]
 audience = "claude"
@@ -370,8 +370,8 @@ tests = ["policy_table_r_rev_01"]
 [[rule]]
 id = "R-REV-02"
 tags = ["review", "blind"]
-text = ""
-why = ""
+text = "A review never sees other reviews or decisions: the reviews dir, DECISIONS and the ops dir are unreadable to reviewers and digests."
+why = "Blind review works only while the reviewer forms its own view. Earlier findings or decisions anchor it to someone else's."
 strength = "soft"
 applies_to = ["reviewer", "digest"]
 audience = "claude"
@@ -381,8 +381,8 @@ tests = ["reviewer_reads_of_reviews_denied"]
 [[rule]]
 id = "R-REV-03"
 tags = ["review", "packet"]
-text = ""
-why = ""
+text = "A reviewer's prompt is exactly a review packet recorded by caster review packet: claims only, no opinions."
+why = "An orchestrator that adds its own reading to the prompt turns a blind review into a confirmation of its opinion."
 strength = "soft"
 applies_to = ["orchestrator"]
 audience = "claude"
@@ -392,8 +392,8 @@ tests = ["reviewer_prompt_must_match_packet"]
 [[rule]]
 id = "R-WF-01"
 tags = ["workflow", "sendmessage"]
-text = ""
-why = ""
+text = "SendMessage goes only to recorded Agent lanes and known sessions. Workflow lanes resume with resumeFromRunId; lost lanes are relaunched."
+why = "A message to a workflow agent forks a second live copy that writes the same worktree, and an unknown target is never a safe resume."
 strength = "soft"
 applies_to = [
   "orchestrator",
@@ -414,8 +414,8 @@ tests = ["sendmessage_to_workflow_denied", "sendmessage_unknown_target_denied"]
 [[rule]]
 id = "R-WF-02"
 tags = ["workflow"]
-text = ""
-why = ""
+text = "Workflows never commit, push or send messages. Commits happen between workflow parts, under the orchestrator."
+why = "Workflow-internal agents may escape the hooks, so the steps that publish or record work must stay outside them."
 strength = "hard"
 applies_to = ["orchestrator"]
 audience = "claude"
@@ -425,8 +425,8 @@ tests = ["workflow_template_has_no_commit"]
 [[rule]]
 id = "R-SCOPE-01"
 tags = ["config"]
-text = ""
-why = ""
+text = "Project process facts live in caster.toml and machine facts in the user config. A key in the wrong file fails with CONFIG_SCOPE."
+why = "A machine path committed to the project breaks every other clone, and a project rule kept in one user's file makes machines disagree."
 strength = "hard"
 applies_to = ["all"]
 audience = "claude"
@@ -436,8 +436,8 @@ tests = ["config_scope_*"]
 [[rule]]
 id = "R-PROJ-*"
 tags = ["project", "policy"]
-text = ""
-why = ""
+text = "Project rules from [policy] deny_bash deny the commands the project names, unless the rule's unless pattern matches."
+why = "Every project has commands that are safe only at certain times. Declared as data, they are enforced by the hooks without new code."
 strength = "soft"
 applies_to = ["all"]
 audience = "claude"
