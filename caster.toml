@@ -1,0 +1,81 @@
+# caster.toml: caster's own process facts (architecture §4.1). caster is built with caster: this file is the
+# dogfood configuration, read by the hooks, the gate and the merge. `caster config explain <key>` documents every
+# key and its default; keys left out keep their defaults.
+schema = 1
+
+[project]
+id = "caster"
+name = "caster"
+owner_language = "en"
+milestone = "0.1"
+
+[git]
+remote = "origin"
+# The origin is a private GitHub repository; `caster push` checks it with `gh repo view --json visibility`.
+require_private = "verify"
+integration_branch = "main"
+protected = ["main", "release/*"]
+push_refs = ["main"]
+hooks_path = ".caster/hooks"
+hooks_chain = []
+
+[guard]
+# The defaults, plus the files the build plan freezes: the genericity gate and its hashed term list.
+protected_paths = [
+  "caster.toml",
+  ".caster/**",
+  ".claude/settings*.json",
+  ".claude-plugin/**",
+  ".github/workflows/**",
+  ".gitattributes",
+  ".gitmodules",
+  "AGENTS.md",
+  "CLAUDE.md",
+  "{paths.briefs}/**",
+  "{paths.plan}",
+  "{paths.status}",
+  "{paths.decisions}",
+  "{paths.reviews}/**",
+  "xtask/src/genericity.rs",
+  "fixtures/genericity.sha256",
+]
+
+[ids]
+# caster's own slices are a letter, a number and an optional split letter: B0a, F1, A3, I2a, R1.
+track = "[A-Z][0-9]+[a-z]?"
+step = "[A-Z][A-Z0-9]*"
+separator = "-"
+step_required = false
+
+[gate]
+# The wave exit check of the build plan, as resumable steps (architecture §8.3).
+verify = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --workspace --all-targets --locked -- -D warnings",
+  "cargo test --workspace --locked --features caster-claude/canary-endpoint,caster-exec/canary-endpoint",
+  "cargo run -q -p xtask --locked -- check",
+]
+# Docs-only changes: the genericity gate alone.
+fast = "cargo run -q -p xtask --locked -- genericity --staged"
+fast_paths = ["**/*.md", "docs/**", "methodology/**"]
+timeout_min = 45
+detach_after_min = 8
+
+[lane]
+setup = []
+link_dirs = []
+copy_dirs = []
+max_parallel = 4
+
+[merge]
+# The committed JSON Schemas are generated from the contract types; the second run must leave no diff.
+regen = "cargo run -q -p xtask --locked -- schemas"
+rerun_acceptance = true
+
+[[owner_gates]]
+name = "release-0.1"
+covers = ["I*", "R*"]
+
+[[policy.deny_bash]]
+pattern = '^cargo\s+(xtask|run\b.*-p\s+xtask\b.*--)\s+real\b'
+reason = "Real-provider runs spend quota; they run only with the owner's go, from the owner's terminal."

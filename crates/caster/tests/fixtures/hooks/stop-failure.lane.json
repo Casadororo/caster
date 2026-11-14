@@ -1,0 +1,12 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "{scratch}/agent/orch-1.jsonl",
+  "cwd": "{lane}",
+  "hook_event_name": "StopFailure",
+  "error": {
+    "type": "rate_limit_error",
+    "message": "usage limit reached"
+  },
+  "agent_id": "{agent}",
+  "agent_type": "caster:lane"
+}

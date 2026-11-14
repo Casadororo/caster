@@ -1,0 +1,18 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "{scratch}/agent/orch-1.jsonl",
+  "cwd": "{lane}",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "caster lane commit {id} -m \"add the greeting\""
+  },
+  "tool_response": {
+    "stdout": "",
+    "stderr": "",
+    "interrupted": false
+  },
+  "tool_use_id": "toolu_lane_commit",
+  "agent_id": "{agent}",
+  "agent_type": "caster:lane"
+}

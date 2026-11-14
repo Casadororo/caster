@@ -1,0 +1,90 @@
+---
+source: crates/caster/tests/scenario.rs
+expression: "golden(&w, &serde_json::to_string_pretty(&card).unwrap())"
+---
+{
+  "project": "demo",
+  "at": "[ts]",
+  "integration": {
+    "branch": "main",
+    "head": "[sha]",
+    "ahead": 0,
+    "behind": 0,
+    "dirty": 0
+  },
+  "hold": {
+    "active": false,
+    "since": null,
+    "reason": null
+  },
+  "running": [
+    {
+      "id": "G1-S2",
+      "kind": "agent",
+      "agent_id": "[cut-agent]",
+      "age_min": 0,
+      "state": "cut",
+      "stalled": false
+    }
+  ],
+  "ready": {
+    "brief": [],
+    "launch": [],
+    "review": [
+      "G1-S3"
+    ],
+    "decide": [],
+    "merge": [],
+    "push": 0
+  },
+  "owner": {
+    "open_questions": 0,
+    "gates_waiting": [],
+    "needs_owner": false
+  },
+  "budget": {
+    "window_used_pct": null,
+    "pace": "",
+    "verdict": "go",
+    "resets_in_min": null
+  },
+  "executors": [
+    {
+      "name": "kimi",
+      "running": null,
+      "window_used_pct": null
+    }
+  ],
+  "next": [
+    {
+      "rank": 1,
+      "kind": "review",
+      "id": "G1-S3",
+      "why": "built at [sha], not reviewed",
+      "do": {
+        "agent": "caster:reviewer",
+        "tool": "review_packet",
+        "args": {
+          "id": "G1-S3"
+        }
+      }
+    },
+    {
+      "rank": 2,
+      "kind": "relaunch",
+      "id": "G1-S2",
+      "why": "lane cut; session lost; worktree [scratch]/lanes/agent-[cut-agent] survives",
+      "do": {
+        "agent": "caster:lane",
+        "tool": "lane_plan",
+        "args": {
+          "id": "G1-S2",
+          "resume": "[scratch]/lanes/agent-[cut-agent]"
+        }
+      }
+    }
+  ],
+  "warnings": [
+    "1 merged worktree not cleaned"
+  ]
+}

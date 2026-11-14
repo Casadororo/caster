@@ -1,0 +1,8 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "{scratch}/agent/orch-1.jsonl",
+  "cwd": "{lane}",
+  "hook_event_name": "SubagentStart",
+  "agent_id": "{agent}",
+  "agent_type": "caster:lane"
+}

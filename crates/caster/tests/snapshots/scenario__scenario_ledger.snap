@@ -1,0 +1,22 @@
+---
+source: crates/caster/tests/scenario.rs
+expression: "ledger.join(\"\\n\")"
+---
+{"v":1,"ts":"[ts]","src":{"cli":"init","role":"interactive"},"kind":"txn","txn":"[txn]","label":"init","outcome":"applied"}
+{"v":1,"ts":"[ts]","src":{"hook":"UserPromptSubmit","session_id":"orch-1"},"kind":"session.role","session_id":"orch-1","role":"orchestrator","via":"user_prompt"}
+{"v":1,"ts":"[ts]","src":{"hook":"UserPromptSubmit","session_id":"orch-1"},"kind":"owner.act","act":"claim_orchestrator","session_id":"orch-1","provenance":{"user_prompt":{"session_id":"orch-1","prompt_sha":"[sha256]"}}}
+{"v":1,"ts":"[ts]","src":{"hook":"SubagentStart","session_id":"orch-1","agent_id":"[lane-agent]"},"kind":"lane.started","id":"G1-S1","agent_id":"[lane-agent]","agent_type":"caster:lane","worktree":"[scratch]/lanes/agent-[lane-agent]","branch":"worktree-agent-[lane-agent]","base":"[sha]"}
+{"v":1,"ts":"[ts]","src":{"hook":"PostToolUse","session_id":"orch-1","agent_id":"[lane-agent]"},"kind":"commit","id":"G1-S1","sha":"[sha]","tree":"[sha]","branch":"worktree-agent-[lane-agent]","gate":{"result":"pass","tree":"[sha]","mode":"full","seconds":0,"ts":"[ts]","verify_sha8":"[sha]","dirty":false}}
+{"v":1,"ts":"[ts]","src":{"hook":"SubagentStop","session_id":"orch-1","agent_id":"[lane-agent]"},"kind":"lane.reported","id":"G1-S1","agent_id":"[lane-agent]","report":{"slice":"G1-S1","sha":"[sha]","accepted":"yes","changed":["src/greeting.txt"],"numbers":["1 check"],"deviations":[],"open":[],"gate":"passed full 0m01s"}}
+{"v":1,"ts":"[ts]","src":{"hook":"SubagentStop","session_id":"orch-1","agent_id":"[lane-agent]"},"kind":"cost","id":"G1-S1","role":"lane","agent_id":"[lane-agent]","agent_type":"caster:lane","model":"claude-opus-5-5","usage":{"input":30,"cache_write":1200,"cache_read":20000,"output":450},"cost_eq":5780.0}
+{"v":1,"ts":"[ts]","src":{"cli":"review.record","role":"interactive"},"kind":"review.recorded","id":"G1-S1","key":"g1-s1","sha":"[sha]","reviewer":"sonnet","findings":1}
+{"v":1,"ts":"[ts]","src":{"cli":"review.decide","role":"interactive"},"kind":"finding.decided","id":"G1-S1","n":1,"decision":{"value":"later","reason":"a test lands with G1-S2"}}
+{"v":1,"ts":"[ts]","src":{"cli":"accept","role":"interactive"},"kind":"acceptance.run","id":"G1-S1","brief_commit":"[sha]","ok":true,"failed":[]}
+{"v":1,"ts":"[ts]","src":{"cli":"gate.run","role":"interactive"},"kind":"gate.passed","id":null,"dir":"[scratch]/work","record":{"result":"pass","tree":"[sha]","mode":"full","seconds":0,"ts":"[ts]","verify_sha8":"[sha]","dirty":false}}
+{"v":1,"ts":"[ts]","src":{"cli":"merge.finish","role":"interactive"},"kind":"merged","id":"G1-S1","sha":"[sha]","source":"[sha]","executor":"claude"}
+{"v":1,"ts":"[ts]","src":{"cli":"push","role":"interactive"},"kind":"pushed","remote":"origin","branch":"main","from":"[sha]","to":"[sha]"}
+{"v":1,"ts":"[ts]","src":{"hook":"UserPromptSubmit","session_id":"owner-1"},"kind":"owner.act","act":"signoff","gate":"milestone-1","session_id":"owner-1","provenance":{"user_prompt":{"session_id":"owner-1","prompt_sha":"[sha256]"}}}
+{"v":1,"ts":"[ts]","src":{"hook":"SubagentStart","session_id":"orch-1","agent_id":"[cut-agent]"},"kind":"lane.started","id":"G1-S2","agent_id":"[cut-agent]","agent_type":"caster:lane","worktree":"[scratch]/lanes/agent-[cut-agent]","branch":"worktree-agent-[cut-agent]","base":"[sha]"}
+{"v":1,"ts":"[ts]","src":{"hook":"StopFailure","session_id":"orch-1","agent_id":"[cut-agent]"},"kind":"cut","error":"rate_limit","session_id":"orch-1","lanes":["G1-S2"]}
+{"v":1,"ts":"[ts]","src":{"cli":"push","role":"interactive"},"kind":"pushed","remote":"origin","branch":"main","from":"[sha]","to":"[sha]"}
+{"v":1,"ts":"[ts]","src":{"cli":"run","role":"interactive"},"kind":"executor.run","executor":"kimi","id":"G1-S3","exit":0,"timed_out":false,"summary":"[scratch]/opsroot/demo/runs/kimi/G1-S3.summary.json"}

@@ -1,0 +1,286 @@
+# The Claude Code facts of architecture §20, merged by integration (build plan §3 I2a) from the per-slice
+# files under fixtures/claude-code-facts/ (F5, F7, A3, A4, A5). Each table keeps its slice's record verbatim and
+# names that slice in `slice`. Doctor check FCT001 reads this file; `cargo xtask real` updates the `live` facts
+# with the owner's go. The per-slice files stay as the record of who checked what; the test
+# `facts_merged_file_holds_every_slice_record` keeps the two in step.
+#
+# Methods: `docs` from the current documentation, `cli-readonly` from read-only commands, `live` only from a
+# running session (unverified until `cargo xtask real`; the fallback is active).
+
+[V1]
+slice = "A5"
+fact = "exec-form hooks and MCP servers resolve `caster` on PATH on Windows"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a running session that spawns a hook and the MCP server from a GUI-launched Claude Code."
+fallback = "active: `caster setup --plugin local` materialises the plugin with the absolute path of the running caster binary as the command of .mcp.json and of every hooks.json entry, so neither depends on PATH; doctor MCP001 and HK001 check that the command resolves."
+
+[V2]
+slice = "F7"
+fact = "skills: in plugin agents takes bare names (or needs the caster: prefix)"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "The sub-agents page shows bare names only and says nothing of plugin-scoped names in `skills`. It also says a skill that sets disable-model-invocation cannot be preloaded, and that a listed skill that is missing is skipped with a warning in the debug log only. A live session is needed."
+fallback = "active: the lane, reviewer, merger and brief-writer agents carry their contract inline, generated from templates/lane/contract.md.j2 and templates/contracts/*.md.j2, with no skills: field. The contract skills (lane-contract, review-contract, merge-contract, brief) stay model-invocable, so they can be preloaded once V2 is verified."
+
+[V3]
+slice = "F7"
+fact = "the onFailure values for blocking and non-blocking"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference, command hook fields: onFailure is \"continue\" or \"block\" and decides whether the triggering action goes ahead when the hook fails; it requires Claude Code v2.1.295 or later. Unset, the action goes ahead on most events."
+value = { blocking = "block", non_blocking = "continue" }
+
+[V4]
+slice = "A4"
+fact = "CLAUDE_ENV_FILE is available to plugin SessionStart hooks"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a plugin SessionStart hook in a running session, and a Bash command afterwards that shows the variables."
+fallback = "active: session-start writes `export CASTER_AGENT_SHELL=1` and `export CASTER_SESSION=<id>` to $CLAUDE_ENV_FILE when the variable is set (idempotent, best effort). Without it, R-OWN-01 and R-CLAUDE-01 deny agents the owner and session commands in PreToolUse, and the Effect::Owner capability check refuses under the CLAUDECODE marker, so owner acts still need a TTY or an owner-typed prompt."
+
+[V5]
+slice = "A4"
+fact = "how print/SDK sessions are identified (CLAUDE_CODE_ENTRYPOINT or SessionStart fields)"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a `claude -p` session, which builders may not start, to read the variable and the hook input fields."
+fallback = "active: user-prompt treats a session as print/SDK when CLAUDE_CODE_ENTRYPOINT (from the hook's environment) or an `entrypoint` input field starts with `sdk`, or names print, headless, github-action or mcp; such a session records no owner act and no bare /caster:orchestrate claim. A session that is not the registered orchestrator gets the orchestrator role only through the up token or an owner-typed claim."
+
+[V6]
+slice = "A4"
+fact = "the wrapper text of relayed cross-session messages in the UserPromptSubmit prompt"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a message relayed into a running session to see its wrapper."
+fallback = "active: fixtures/hooks/relay_markers.toml holds a conservative list of tag openers and phrases (<teammate-message, <cross-session-message, <task-notification, <system-reminder, [message from ...); a prompt containing one, ignoring ASCII case, is never an owner act. Owner acts also require the exact short forms of caster_core::owner::match_owner_act, so a relayed sentence rarely matches one."
+
+[V7]
+slice = "F5"
+fact = "`claude agents --json` fields, and whether `claude --bg` accepts a name flag"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-07"
+claude_version = "2.1.319"
+evidence = "`claude agents --help`: `--json` prints active sessions (interactive and background) as a JSON array, `--all` with `--json` adds completed background sessions. The array's fields (keys only were read): id (the short ID), sessionId, name, cwd, kind (background | interactive), state (working | blocked | done ...), startedAt (epoch ms), and pid and status (busy) for a running one. `claude --help`: `-n, --name <name>` sets a display name for a session, beside `--bg, --background`, which prints the ID that `claude attach`, `logs`, `stop` and `rm` take."
+fallback = "the jobs/*/state.json fallback; no name"
+unverified = "the exact wording `claude --bg` prints around the short ID (live): the parser takes the first eight-hex-digit token, else a lone word, else fails with PROVIDER_UNAVAILABLE"
+
+[V8]
+slice = "F5"
+fact = "Claude OAuth credential location per OS (file vs macOS Keychain), from the docs only"
+method = "docs"
+status = "verified"
+checked = "2026-11-07"
+source = "https://code.claude.com/docs/en/iam (Credential management)"
+evidence = "macOS: the encrypted macOS Keychain; when the Keychain rejects the write, `~/.claude/.credentials.json` (mode 0600). Linux: `~/.claude/.credentials.json` (mode 0600). Windows: `%USERPROFILE%\\.claude\\.credentials.json`. With `CLAUDE_CONFIG_DIR` set, the file lives under that directory and the macOS Keychain entry is keyed to that directory."
+fallback = "quota shows unknown"
+behaviour = "ClaudeQuota reads `<claude home>/.credentials.json` first; on macOS, for the default home only, it then reads the Keychain with `security find-generic-password -s <service> -w`, output piped. A custom CLAUDE_CONFIG_DIR's Keychain key is not documented, so it is not guessed: the quota reads unknown."
+unverified = "the Keychain service name (`Claude Code-credentials`) is not in the documentation; when it is wrong the read finds nothing and the quota shows unknown (the fallback)"
+
+[V9]
+slice = "F7"
+fact = "effort and isolation are accepted in plugin agent frontmatter"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Sub-agents page, supported frontmatter fields: effort (low, medium, high, xhigh, max) and isolation (worktree). Plugin subagents ignore hooks, mcpServers, permissionMode and initialPrompt only. color accepts red, blue, green, yellow, purple, orange, pink or cyan."
+
+[V10]
+slice = "F7"
+fact = "SubagentStart/Stop matcher semantics"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference: the SubagentStart and SubagentStop matchers filter on the agent type (general-purpose, Explore, Plan, custom names, or plugin-scoped names such as ^my-plugin:reviewer$, which take the regular-expression path because of the colon). The agent_type input field carries the agent name."
+value = "hooks.json gives both events no matcher (every agent type); the handlers filter by agent_type"
+
+[V11]
+slice = "A4"
+fact = "the agent_type string of plugin subagents (caster:lane?), and whether SubagentStart carries the prompt or description"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "F7 recorded from the hooks reference that agent_type carries the agent name and that plugin agents take plugin-scoped names (V10); whether the scope separator is `caster:` and whether SubagentStart carries the prompt needs a live launch."
+fallback = "active: roles resolve from agent_type `caster:<name>`; any other agent is a subagent with the lane restrictions. subagent-start matches the pending launch by the prompt's first line when the input carries `prompt`, `task_prompt` or `description`, else by the only pending launch of the same agent type in the session; a lane still unmatched is completed by its own first command, `caster lane setup --id <ID>`, which pre-tool-use records against the agent ID and lane setup records against the worktree."
+
+[V12]
+slice = "A4"
+fact = "whether the environment of `claude --bg` reaches hook processes (CASTER_UP_TOKEN), and whether UserPromptSubmit fires for the initial --bg prompt and for slash skills"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs `caster up` to start a background session, which builders may not do."
+fallback = "active: both routes are wired. session-start consumes <ops>/up-token.json when CASTER_UP_TOKEN matches it; user-prompt consumes it when the prompt is exactly `/caster:orchestrate <nonce>`. The token is one-time (deleted under the ops lock) and expires after ten minutes; CASTER_ROLE alone registers nothing."
+
+[V13]
+slice = "A4"
+fact = "whether hooks and agent_type fire for Workflow-internal agents, and whether PreToolUse can match the Workflow tool"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a Workflow run in a live session."
+fallback = "active: pre-tool-use applies the hold and budget checks of the Agent entry to every known slice a Workflow call names, and the `workflow render` preamble (caster owner state, caster brief lint) is the backstop when the event does not fire. SendMessage to an agent recorded with kind workflow is denied (R-WF-01)."
+
+[V14]
+slice = "A3"
+fact = "a process detached by `gate run --detach` survives the end of the Bash tool call on Windows"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a running session whose Bash tool call ends while the detached gate runs. What the tests do show (crates/caster-flow/tests/gate.rs, gate_detached_wait): on Windows the runner, started through caster-io's spawn_detached with DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB, outlives the call that started it and `gate wait` collects its result. The inherited log handle is append-only, which Git for Windows' sh cannot write to, so the runner script redirects its own output to the log first."
+fallback = "active: when gate.verify is a list of steps, a foreground `gate run` runs steps for up to 540 s, records the finished steps against the tree and returns GATE_RUNNING, and the next `gate run` continues from the first unfinished step; the automatic detach (median of the recent full gates above gate.detach_after_min) applies only to a single-command verify, and `--detach` stays available on request."
+
+[V15]
+slice = "A4"
+fact = "whether StopFailure fires for subagent usage cuts"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Needs a usage cut in a live session."
+fallback = "active: stop-failure records `cut` with a fixed error class (never the error text) and the lanes it marks cut in lanes.json: the subagent's own lane when the input carries an agent_id, else the running lanes of the session. When it does not fire for a subagent, `recover` treats a lane without a report whose transcript went idle after the last cut as cut."
+
+[V16]
+slice = "A4"
+fact = "what Claude Code does when a hook command cannot be spawned, per onFailure value"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "F7 recorded the documented onFailure values (block, continue; V3). What happens when the command cannot be spawned at all needs a live session with a missing binary."
+fallback = "active: hooks.json gives every PreToolUse entry the blocking value; the handlers always exit 0 and express decisions in JSON; a panic or internal error denies for subagents and degrades with a systemMessage for the orchestrator and interactive sessions; doctor HK001 checks that the configured command resolves."
+
+[V17]
+slice = "A5"
+fact = "a changed plugin version string alone refreshes the installed plugin from a local marketplace"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "`claude plugin update --help`: \"Update a plugin to the latest version (restart required to apply)\". `claude plugin marketplace --help` also lists `update [name]` (\"Update marketplace(s) from their source\"), which the PluginSource provider does not expose yet. Whether `plugin update` re-reads a directory marketplace without a `marketplace update` first needs a live install."
+fallback = "active: setup compares the installed version with <crate version>+<sha8 of the embedded plugin tree>; on a difference it calls update, reads the installed version again and, when it still differs, uninstalls and reinstalls. A moved binary (same version, another command path in the materialised plugin) goes straight to the reinstall."
+
+[SessionStartSources]
+slice = "F7"
+fact = "SessionStart matcher sources"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference: SessionStart matches on how the session started: startup, resume, clear, compact and fork."
+value = "hooks.json matches startup|resume|clear|compact|fork, so a forked session also gets the agent-shell marker"
+
+[Matchers]
+slice = "F7"
+fact = "how hook matchers are evaluated"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference: a matcher of letters, digits, _, -, spaces, commas and | is an exact name or a list of exact names; anything else is an unanchored JavaScript regular expression. UserPromptSubmit has no matcher support. On PreToolUse, Bash also matches Monitor commands."
+value = "plain alternations everywhere; mcp__plugin_caster_team__.* is the one regular expression, a prefix match"
+
+[ExecForm]
+slice = "F7"
+fact = "exec-form hook entries"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference: with args, command is resolved as an executable and spawned directly with args as the argument vector, with no shell; on Windows the command must resolve to a real executable such as a .exe. Plugin hooks.json wraps the event map in a top-level hooks key, with an optional description beside it; a file without the wrapper fails to load."
+
+[SkillListing]
+slice = "F7"
+fact = "skill description limits and invocation flags"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Skills page: description plus when_to_use is truncated at 1,536 characters in the listing; angle brackets in a description show as &lt; and &gt;. disable-model-invocation: true keeps the description out of context and the skill out of subagent preloading; user-invocable: false hides it from the / menu but keeps the description in context."
+value = "descriptions stay at 1,000 characters or fewer with no angle brackets; the owner-act and user-invoked skills set disable-model-invocation, the preloaded contracts set user-invocable: false"
+
+[MarketplaceDescription]
+slice = "F7"
+fact = "where a marketplace's description goes"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Marketplace reference: a top-level description (or metadata.description); claude plugin validate warns when it is missing, which --strict turns into a failure."
+
+[PluginValidate]
+slice = "F7"
+fact = "claude plugin validate accepts the plugin and the marketplace"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "claude plugin validate ./plugin --strict and claude plugin validate . --strict both print Validation passed. The plugin-directory submission checks (a LICENSE, an icon) are reported separately and do not change the result; the licence waits for owner question Q1."
+
+[PluginEval]
+slice = "F7"
+fact = "the eval case format of claude plugin eval"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "claude plugin eval --help and the plugin-evals page: a case is a directory with prompt.md (frontmatter: description, tags, plugins relative to the case directory, max_turns, allowed_tools) and graders/*.md (type llm with the rubric as body; type tool_used with tool, input_match, min, max, and arm both for a must-not-fire check). A single prompt.md is a valid target. No eval was run (it starts model sessions)."
+
+[InstallWithMarketplace]
+slice = "F7"
+fact = "plugin install takes a marketplace source and adds the marketplace in the same step"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Discover-plugins page, Add a marketplace and install in one command: `/plugin install <plugin> --marketplace <owner/repo>` in a session (Claude Code 2.1.275 or later; the source cannot contain spaces) confirms the source, adds the marketplace and opens the plugin's details; `claude plugin install <plugin> --marketplace <source>` in a shell (2.1.292 or later) adds it without a prompt, in user settings even with --scope project. claude plugin install --help on 2.1.325 lists --marketplace <source>. The two-step form is `/plugin marketplace add <owner/repo>` then `/plugin install <plugin>@<marketplace name>`."
+value = "plugin/README.md gives the one-step form and, for older versions, the two-step form with caster@caster-team"
+
+[MarketplaceAddPath]
+slice = "A5"
+fact = "claude plugin marketplace add takes a local directory and a scope"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "`claude plugin marketplace add --help`: \"Add a marketplace from a URL, path, or GitHub repo\"; `--scope <scope>`: user (default), project or local."
+value = "setup adds <data_local_dir>/caster/marketplace at user scope (a machine path, never committed), then installs caster@caster-local at local scope in the project"
+
+[InstallScopes]
+slice = "A5"
+fact = "claude plugin install and uninstall take user, project or local scope"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "`claude plugin install --help` and `claude plugin uninstall --help`: `-s, --scope <scope>`: user, project or local (default user)."
+value = "--plugin local installs at local scope; --plugin github adds Casadororo/caster and installs caster@caster-team at project scope"
+
+[PluginListProject]
+slice = "A5"
+fact = "claude plugin list --json names the project of a project- or local-scope installation"
+method = "cli-readonly"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "`claude plugin list --json` (field names only were read): enabled, errorDetails, errors, id, installPath, installedAt, lastUpdated, noteDetails, notes, projectEnabled, scope, version; the machine had only user, managed and synced installations, so a project path field could not be seen."
+fallback = "active: setup attributes a project- or local-scope installation through the machine's setup records (an installation at a scope where another project's setup installed the plugin is that project's), so a second project gets its own installation; the marketplace is added once per machine and removed by the last project's uninstall."

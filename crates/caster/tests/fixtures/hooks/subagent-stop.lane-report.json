@@ -1,0 +1,11 @@
+{
+  "session_id": "orch-1",
+  "transcript_path": "{scratch}/agent/orch-1.jsonl",
+  "cwd": "{lane}",
+  "hook_event_name": "SubagentStop",
+  "stop_hook_active": false,
+  "agent_transcript_path": "{transcript}",
+  "last_assistant_message": "Done.\n\nSlice: {id}\nCommit: {sha7}\nAccepted: yes\nChanged: src/greeting.txt (+1 -0)\nNumbers: 1 check\nDeviations: none\nOpen: none\nGate: passed full 0m01s",
+  "agent_id": "{agent}",
+  "agent_type": "caster:lane"
+}

@@ -1,0 +1,7 @@
+{
+  "session_id": "owner-1",
+  "transcript_path": "{scratch}/agent/owner-1.jsonl",
+  "cwd": "{root}",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "signoff milestone-1"
+}
