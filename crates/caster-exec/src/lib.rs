@@ -3,10 +3,34 @@
 //! doctor checks.
 //!
 //! The signatures are frozen by the bootstrap; slice A1 implements the bodies (build plan §1.2).
+//!
+//! An executor lives in five layers (R-EXEC-01): a separate sparse clone, an isolated home, a scrubbed
+//! environment with an allowlisted PATH and a redirected HOME, the neutral guard, and fetch-back by the primary
+//! only. The leak lint covers everything the executor can see.
 
+mod adapters;
+mod childenv;
+mod doctor;
+mod git;
+mod install;
+mod leak;
 mod ops;
+pub mod paths;
+pub mod quota;
+mod run;
+mod sandbox;
+mod shim;
+mod smoke;
+mod stream;
 
+pub use adapters::{AdapterOpts, adapter_with, launcher_name, vendor_config};
+pub use install::{InstallOpts, install};
 pub use ops::*;
+pub use paths::{Resolved, resolve};
+pub use run::DEFAULT_TIMEOUT;
+pub use sandbox::{DISABLED_PUSH_URL, prepare_branch, sparse_patterns};
+pub use smoke::smoke;
+pub use stream::handoff_from_text;
 
 use caster_contracts::CasterError;
 use caster_contracts::adopt::CheckResult;
@@ -101,36 +125,48 @@ pub struct ChildEnv {
 }
 
 /// The adapter of a kind: `kimi`, `codex` or `generic`.
-pub fn adapter(_kind: &str) -> Option<Box<dyn Executor>> {
-    todo!("A1")
+pub fn adapter(kind: &str) -> Option<Box<dyn Executor>> {
+    adapter_with(kind, AdapterOpts::default())
 }
 
 /// Creates or refreshes the executor's clone, including the non-cone sparse checkout (§12.2).
-pub fn clone_for(_ctx: &Ctx, _env: &ExecEnv) -> Result<(), CasterError> {
-    todo!("A1")
+pub fn clone_for(ctx: &Ctx, env: &ExecEnv) -> Result<(), CasterError> {
+    sandbox::clone_for(ctx, env)
 }
 
 /// The allowlisted PATH with the shim dir, and the redirected HOME (§12.2).
-pub fn child_env(_ctx: &Ctx, _env: &ExecEnv) -> Result<ChildEnv, CasterError> {
-    todo!("A1")
+pub fn child_env(ctx: &Ctx, env: &ExecEnv) -> Result<ChildEnv, CasterError> {
+    childenv::child_env(ctx, env)
 }
 
 /// The guard's spec: the clone as the only writable root; no secret paths, no ops or vendor roots (§12.2).
-pub fn guard_spec(_ctx: &Ctx, _env: &ExecEnv) -> GuardSpec {
-    todo!("A1")
+pub fn guard_spec(ctx: &Ctx, env: &ExecEnv) -> GuardSpec {
+    sandbox::guard_spec(ctx, env)
 }
 
 /// A foreground run holding the run lock (§12.3).
-pub fn run(_ctx: &Ctx, _req: &RunRequest) -> Result<RunSummary, CasterError> {
-    todo!("A1")
+pub fn run(ctx: &Ctx, req: &RunRequest) -> Result<RunSummary, CasterError> {
+    run::run(ctx, req)
 }
 
 /// `git fetch <clone> +refs/heads/<name>/<ID>:refs/caster/<name>/<ID>`; returns the fetched SHA.
-pub fn fetch_back(_ctx: &Ctx, _env: &ExecEnv, _id: &SliceId) -> Result<String, CasterError> {
-    todo!("A1")
+pub fn fetch_back(ctx: &Ctx, env: &ExecEnv, id: &SliceId) -> Result<String, CasterError> {
+    sandbox::fetch_back(ctx, env, id)
 }
 
-/// The EXE doctor checks, aggregated by the `caster` lib. Empty until slice A1 writes them.
+/// The EXE doctor checks (`EXE001` … `EXE005`), aggregated by the `caster` lib.
 pub fn doctor_checks() -> Vec<Box<dyn DoctorCheck>> {
-    Vec::new()
+    doctor::checks()
+}
+
+/// The leak findings of the clone's visible tree (doctor `EXE003`, `executor clone`, `run`).
+pub fn tree_leaks(ctx: &Ctx, env: &ExecEnv) -> Result<Vec<caster_contracts::flow::LintFinding>, CasterError> {
+    leak::scan_tree(ctx, env)
+}
+
+/// The leak findings of one text the executor will see (§12.4): the static terms, the primary's paths (its
+/// repository, ops dir and root, agent home and user config dir) and the executor's `forbidden_terms`, with the
+/// executor's own clone and home masked. `what` names the file in each message.
+pub fn leaks(ctx: &Ctx, env: &ExecEnv, what: &str, text: &str) -> Vec<caster_contracts::flow::LintFinding> {
+    leak::scan(ctx, env, what, text)
 }
