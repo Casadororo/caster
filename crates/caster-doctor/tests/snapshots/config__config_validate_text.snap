@@ -1,0 +1,9 @@
+---
+source: crates/caster-doctor/tests/config.rs
+expression: text(&out)
+---
+error CFG002 claude: `claude` is a machine fact: it belongs in the user config (<config_dir>/caster/config.toml), not in caster.toml
+warn  CFG020 lane.stal_min: `lane.stal_min` is not a key caster knows; check the spelling with `caster config explain`
+error CFG004 ids.track: unclosed '(' at position 1
+warn  CFG020 quota.refresh_sec: user config: `quota.refresh_sec` is not a key caster knows; check the spelling with `caster config explain`
+config: findings: 2 errors, 2 warnings

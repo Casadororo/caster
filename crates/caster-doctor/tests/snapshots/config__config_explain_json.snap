@@ -1,0 +1,10 @@
+---
+source: crates/caster-doctor/tests/config.rs
+expression: "&explain(\"git.require_private\").0"
+---
+{
+  "key": "git.require_private",
+  "file": "project",
+  "default": "verify",
+  "doc": "How push knows the origin is private: \"verify\" (forge CLI, cached 24 h), \"attest\" (an owner act for the exact URL) or false."
+}

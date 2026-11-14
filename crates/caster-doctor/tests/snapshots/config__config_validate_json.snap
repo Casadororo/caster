@@ -1,0 +1,34 @@
+---
+source: crates/caster-doctor/tests/config.rs
+expression: "&out.0"
+---
+{
+  "findings": [
+    {
+      "id": "CFG002",
+      "key": "claude",
+      "level": "error",
+      "message": "`claude` is a machine fact: it belongs in the user config (<config_dir>/caster/config.toml), not in caster.toml",
+      "owner": "user"
+    },
+    {
+      "id": "CFG020",
+      "key": "lane.stal_min",
+      "level": "warn",
+      "message": "`lane.stal_min` is not a key caster knows; check the spelling with `caster config explain`"
+    },
+    {
+      "id": "CFG004",
+      "key": "ids.track",
+      "level": "error",
+      "message": "unclosed '(' at position 1"
+    },
+    {
+      "id": "CFG020",
+      "key": "quota.refresh_sec",
+      "level": "warn",
+      "message": "user config: `quota.refresh_sec` is not a key caster knows; check the spelling with `caster config explain`"
+    }
+  ],
+  "ok": false
+}

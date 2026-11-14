@@ -1,0 +1,23 @@
+---
+source: crates/caster-doctor/tests/config.rs
+expression: all
+---
+gate.verify  (in caster.toml)
+default: ""
+The verify command (run by sh), or a list of steps. Required; the preset suggests one.
+
+ids.track  (in caster.toml)
+default: "[A-Z]+[0-9]+"
+The track pattern, in the subset: literals, [...] classes with ranges, ( | ) groups and ? * + {m} {m,n}. No \d, \w, (?, anchors or backreferences.
+
+projects.acme.repo  (in the user config, <config_dir>/caster/config.toml)
+default: ""
+The repository's path, so the cockpit and doctor find it from anywhere.
+
+executors.kimi.enabled  (in caster.toml)
+default: false
+Whether the project routes slices to this executor.
+
+roles.lane.model  (in caster.toml)
+default: "opus"
+The model the role runs on.
