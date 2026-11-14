@@ -1,0 +1,36 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# G1-S2: Parse the config file
+<!-- caster mode=FULL executor=claude effort=high -->
+## Goal
+One sentence: what works after this slice that did not work before.
+
+## Inputs
+Exact pointers only: grep targets, `path:line` ranges, commits to show (`git show <sha> -- <path>`).
+
+## Behaviours
+- One line per observable behaviour, with its edge cases.
+
+## Code map
+- path/to/file:1 - what is there, and why it matters to this slice
+
+## Acceptance
+```acceptance
+run: <a command that must pass, for example the crate's tests>
+entry: <a test that goes through the real entry point>
+bar: <a numeric claim the reviewer checks, for example p95_ms <= 50>
+```
+
+## Out of scope
+What this slice must not change.
+
+## Coordination
+Files other lanes touch. To declare the paths this slice changes, add a line such as `touches: src/a/**`.
+
+## Stop rule
+When to stop and report instead of continuing: a time box, or a blocker such as a missing dependency.
+
+## Effort
+high

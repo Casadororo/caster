@@ -1,0 +1,18 @@
+# Preset `python`: pyproject.toml, setup.py, setup.cfg, requirements.txt or Pipfile. `caster init` writes these
+# values into caster.toml; they match `caster_core::config::preset`.
+
+[gate]
+verify = "python -m pytest"
+fast = ""
+fast_paths = ["**/*.md", "docs/**"]
+
+[lane]
+setup = []
+link_dirs = []
+copy_dirs = []
+
+[merge]
+regen = ""
+
+[executor]
+tools = ["git", "python"]

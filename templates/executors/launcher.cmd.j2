@@ -1,0 +1,22 @@
+{#- The launcher `caster executor install` writes beside an executor's clone (architecture §12.2).
+    Variables: `cli` (the executor CLI), `clone` (its clone), `env` (the run's environment, a map written
+    in key order). -#}
+@echo off
+rem Starts {{ cli }} in this executor's sandbox: a cleared environment with exactly the variables of an
+rem unattended run, the allowlisted PATH, and the clone as the working directory (architecture 12.2). Use it to
+rem log the CLI in, or to look around by hand; caster run starts unattended runs itself.
+rem Written by caster executor install (caster {{ version }}); re-run it instead of editing this file.
+setlocal
+for /f "delims==" %%v in ('set') do call :drop "%%v"
+{% for k, v in env|items %}
+set "{{ k }}={{ v|replace("%", "%%") }}"
+{% endfor %}
+cd /d "{{ clone|replace("%", "%%") }}" || exit /b 1
+"{{ cli|replace("%", "%%") }}" %*
+exit /b %errorlevel%
+
+rem Clears one variable, except the few cmd itself needs until the run's own values are set.
+:drop
+for %%k in (COMSPEC PATHEXT SYSTEMROOT WINDIR) do if /i "%~1"=="%%k" exit /b 0
+set "%~1="
+exit /b 0

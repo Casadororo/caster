@@ -1,0 +1,7 @@
+{#- The owner's questions file (`paths.questions`, in the ops dir), as `caster init` or the first `caster ask
+    add` creates it (architecture §6.6). Markers come from the owner's locale. Variables: `locale`. -#}
+# {{ locale.question }}s
+
+Answer on the `**{{ locale.answer }}:**` line of a question. Each question carries
+`**{{ locale.question }}:**`, `**{{ locale.context }}:**`, `**{{ locale.options }}:**`, `**{{ locale.default }}:**`,
+`**{{ locale.blocks }}:**` and `**{{ locale.source }}:**`; work goes on with the default until you answer.

@@ -1,0 +1,22 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# Preset `go`: a go.mod project. `caster init` writes these values into caster.toml; they match
+# `caster_core::config::preset`.
+
+[gate]
+verify = "go test ./..."
+fast = "go vet ./..."
+fast_paths = ["**/*.md", "docs/**"]
+
+[lane]
+setup = []
+link_dirs = []
+copy_dirs = []
+
+[merge]
+regen = ""
+
+[executor]
+tools = ["git", "go"]

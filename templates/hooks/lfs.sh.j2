@@ -1,0 +1,14 @@
+#!/bin/sh
+# caster {{ hook }} hook: delegates to Git LFS, which this repository uses (architecture §16), then runs the
+# chained hooks. Written by caster {{ version }}; re-run `caster gate install` instead of editing this file.
+
+{% include "hooks/common.part.j2" %}
+
+command -v git-lfs >/dev/null 2>&1 || {
+  printf >&2 "\n%s\n\n" "This repository is configured for Git LFS but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by deleting the '{{ hook }}' file in the hooks directory (set by 'core.hookspath'; usually '.git/hooks')."
+  exit 2
+}
+git lfs {{ hook }} "$@" || exit $?
+
+caster_chain {{ hook }} "$@"
+exit $?

@@ -1,0 +1,42 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# acme-api: working agreement for agents
+
+This repository is built in slices. A slice has one goal, a brief at `docs/process/briefs/<ID>.md` and a
+numeric acceptance. Work on your slice only, on your own branch.
+
+## Architecture
+
+Describe the main modules here: what each one does, where its entry points are, and which tests cover it.
+
+<!-- >>> caster agents -->
+## Commands
+
+| Purpose | Command |
+|---|---|
+| The gate | `cargo test --workspace` |
+| The docs-only gate | `cargo fmt --check`, when every changed path matches `**/*.md`, `docs/**` |
+| Commit | through the pre-commit hook in `.caster/hooks`, which runs the gate and refuses a red tree; never with `--no-verify` |
+| Scratch files | `build/<ID>/`, which git ignores |
+
+## Done
+
+A slice is done when:
+
+- every `run:` line of the brief's acceptance block passes;
+- the `entry:` test passes through the real entry point;
+- the gate passed on the final commit;
+- the final report states the commit, what changed, the measured numbers, any deviation and what is open.
+
+Nobody pushes from a slice branch, skips the commit hook or changes the hooks directory.
+<!-- <<< caster agents -->
+
+<!-- >>> caster rules -->
+## Rules
+
+- **R-SECRET-01** (hard): Never write a secret into a committed file.
+- **R-GIT-02** (soft): Never skip hooks or swap the hooks directory.
+- **R-LANE-01** (soft)
+<!-- <<< caster rules -->

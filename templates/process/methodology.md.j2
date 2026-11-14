@@ -1,0 +1,35 @@
+# How {{ project.name }} is built
+
+This project follows the caster method: an owner decides scope and gates, an orchestrator decides and
+delegates, lanes build one slice each in their own worktree, blind reviewers check claims, and one merger
+integrates at a time. This file records how the project adapts it; the method itself is caster's
+`methodology/` and every rule is in `caster doctor --rules`.
+
+## Slices
+
+- A slice is 3 to 4 hours of agent work with one goal and a numeric acceptance.
+- Planned slices are in `{{ paths.plan }}`; briefs in `{{ paths.briefs }}/<ID>.md`.
+- A brief counts once it is committed on `{{ git.integration_branch }}`.
+
+## Gate
+
+- Every commit runs the gate through `{{ git.hooks_path }}/pre-commit`:
+{% if gate.verify is string %}
+  `{{ gate.verify if gate.verify else "(not set yet)" }}`.
+{% else %}
+{% for step in gate.verify %}
+  step {{ loop.index }}: `{{ step }}`
+{% endfor %}
+{% endif %}
+- The merge re-runs the gate and the brief's acceptance on the merged tree; that run is the authority.
+
+## Records
+
+- `{{ paths.status }}`: one line per merge, written by `caster merge finish`.
+- `{{ paths.decisions }}`: the owner's decisions, append-only.
+- `{{ paths.reviews }}/`: the rendered blind reviews.
+- `{{ paths.pipeline_log }}`: measurements, each as finding, number, lesson.
+
+## Adaptations
+
+Write here what this project does differently from the method, and why.

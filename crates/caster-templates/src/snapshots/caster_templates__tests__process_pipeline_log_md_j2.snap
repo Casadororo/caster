@@ -1,0 +1,9 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# Pipeline log
+
+Measurements of how acme-api is built. Each entry is a finding, the number behind it and the lesson:
+
+`- <date> <finding>: <number>. Lesson: <what changes>.`

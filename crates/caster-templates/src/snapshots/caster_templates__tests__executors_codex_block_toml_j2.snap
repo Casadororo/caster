@@ -1,0 +1,13 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# Every tool call goes through the guard first, which allows only work inside this executor's clone; it exits 2
+# to refuse a call. Written by `caster executor install` (caster [version]); re-run it instead of editing
+# this block.
+[[hooks.PreToolUse]]
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = '"C:/x/exec home/caster/caster-guard.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall'
+timeout = 10

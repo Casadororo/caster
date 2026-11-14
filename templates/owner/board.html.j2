@@ -1,0 +1,63 @@
+{#- A self-contained page of the owner's questions (`caster ask board --html`), grouped, open ones first in
+    each group. Values are HTML-escaped by the template engine.
+    Variables: `locale` (the markers, and `tag` for the page language) and `questions`, each with `n`, `title`,
+    `group`, `question`, `context`, `options` (a list of `{key, text}`), `default`, `blocks` (a list of IDs),
+    `source` and `answer` (empty while open). -#}
+{% set open = questions|rejectattr("answer")|list %}
+<!DOCTYPE html>
+<html lang="{{ locale.tag|default("en") }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ locale.question }}s</title>
+<style>
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; }
+h1 { margin-bottom: .2rem; }
+.summary { color: #555; margin-top: 0; }
+.group { margin-top: 2rem; }
+.question { border: 1px solid #d0d0d5; border-radius: 8px; padding: .8rem 1rem; margin: .8rem 0; }
+.question.open { border-left: 5px solid #c4421a; }
+.question.answered { border-left: 5px solid #2e7d32; color: #444; }
+.options { margin: .2rem 0 .4rem; }
+.meta { color: #555; font-size: 13px; }
+.answer { font-weight: 600; }
+@media (prefers-color-scheme: dark) {
+  body { background: #161618; color: #e6e6e6; }
+  .question { border-color: #3a3a40; }
+  .question.answered, .summary, .meta { color: #aaa; }
+}
+</style>
+</head>
+<body>
+<h1>{{ locale.question }}s</h1>
+<p class="summary">{{ open|length }} open of {{ questions|length }}</p>
+{% for group, items in questions|groupby("group") %}
+<section class="group">
+{% if group %}
+<h2>{{ group }}</h2>
+{% endif %}
+{% for q in (items|rejectattr("answer")|list) + (items|selectattr("answer")|list) %}
+<article class="question {{ "answered" if q.answer else "open" }}" id="q{{ q.n }}">
+<h3>{{ q.n }}. {{ q.title }}</h3>
+{% if q.question %}
+<p><b>{{ locale.question }}:</b> {{ q.question }}</p>
+{% endif %}
+{% if q.context %}
+<p><b>{{ locale.context }}:</b> {{ q.context }}</p>
+{% endif %}
+{% if q.options %}
+<p><b>{{ locale.options }}:</b></p>
+<ul class="options">
+{% for o in q.options %}
+<li>({{ o.key }}) {{ o.text }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+<p class="meta">{% if q.default %}<b>{{ locale.default }}:</b> {{ q.default }} {% endif %}{% if q.blocks %}<b>{{ locale.blocks }}:</b> {{ q.blocks|join(", ") }} {% endif %}{% if q.source %}<b>{{ locale.source }}:</b> {{ q.source }}{% endif %}</p>
+<p class="answer"><b>{{ locale.answer }}:</b> {{ q.answer }}</p>
+</article>
+{% endfor %}
+</section>
+{% endfor %}
+</body>
+</html>

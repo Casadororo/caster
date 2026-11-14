@@ -1,0 +1,21 @@
+{#- The body of the managed block `caster executor install` merges into the kimi adapter's vendor config
+    (`$KIMI_CODE_HOME/config.toml`), between `# >>> caster` markers (architecture §12.2). The vendor's hook entries
+    take exactly `event`, `matcher`, `command` and `timeout` (any other field fails the config), and `command` is
+    a shell command line, so the guard's arguments go into it. The block holds arrays of tables only, so it is
+    valid TOML wherever it is appended; when the merged file does not parse, install restores the original. It
+    passes the leak lint.
+    Variables: `guard` (the guard binary's path), `policy` (the guard-policy.json path), `deny` (the tool
+    patterns to refuse outright, such as `Shell(git push*)`; a list of strings, possibly empty). -#}
+# Every tool call goes through the guard first, which allows only work inside this executor's clone; it exits 2
+# to refuse a call. Written by `caster executor install` (caster {{ version }}); re-run it instead of editing
+# this block.
+[[hooks]]
+event = "PreToolUse"
+command = {{ (guard|shell_word ~ " check --policy " ~ policy|shell_word ~ " --format toolcall")|toml }}
+timeout = 10
+{% for pattern in deny %}
+
+[[permission.rules]]
+decision = "deny"
+pattern = {{ pattern|toml }}
+{% endfor %}

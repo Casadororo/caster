@@ -1,0 +1,54 @@
+{#- A brief (architecture §6.6). `caster brief new <ID>` renders it with `id`, `title`, `mode` (FULL or SPIKE),
+    `executor` and `effort`; `caster init` renders it unfilled as `_TEMPLATE.md`. Prose stays within
+    `brief.max_words` words; fenced blocks do not count. -#}
+{% set m = mode|default("FULL")|upper %}
+# {{ id|default("<ID>") }}: {{ title|default("<title>") }}
+<!-- caster mode={{ m }} executor={{ executor|default("claude") }} effort={{ effort|default("high") }} -->
+## Goal
+{% if m == "SPIKE" %}
+The question this spike answers, and the decision the answer feeds.
+{% else %}
+One sentence: what works after this slice that did not work before.
+{% endif %}
+
+## Inputs
+Exact pointers only: grep targets, `path:line` ranges, commits to show (`git show <sha> -- <path>`).
+
+## Behaviours
+{% if m == "SPIKE" %}
+- What to try, and what to measure for each option.
+{% else %}
+- One line per observable behaviour, with its edge cases.
+{% endif %}
+
+## Code map
+- path/to/file:1 - what is there, and why it matters to this slice
+
+## Acceptance
+```acceptance
+{% if m == "SPIKE" %}
+run: <the command that produces the measurement>
+entry: <the test or script that exercises the real entry point>
+bar: <the number the answer must report, for example p95_ms>
+{% else %}
+run: <a command that must pass, for example the crate's tests>
+entry: <a test that goes through the real entry point>
+bar: <a numeric claim the reviewer checks, for example p95_ms <= 50>
+{% endif %}
+```
+
+## Out of scope
+What this slice must not change.
+
+## Coordination
+Files other lanes touch. To declare the paths this slice changes, add a line such as `touches: src/a/**`.
+
+## Stop rule
+{% if m == "SPIKE" %}
+Stop when the question is answered with numbers, or after the time box; report the answer either way.
+{% else %}
+When to stop and report instead of continuing: a time box, or a blocker such as a missing dependency.
+{% endif %}
+
+## Effort
+{{ effort|default("high") }}

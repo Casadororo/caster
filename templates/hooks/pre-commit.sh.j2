@@ -1,0 +1,93 @@
+#!/bin/sh
+# caster pre-commit hook: the project gate (architecture §8.3). Written by caster {{ version }}; after
+# changing [gate] in caster.toml, re-run `caster gate install` instead of editing this file.
+#
+# 1. If gate.log already has a pass for the staged tree and this verify command, the commit goes ahead.
+# 2. Otherwise the fast gate runs when every staged path matches gate.fast_paths, else the full gate.
+# 3. The result is appended to <git common dir>/caster/gate.log, only when the worktree matches the index.
+# 4. The chained hooks run last.
+# The hook never calls caster, so commits by people and by executors are verified the same way.
+
+caster_verify_sha8={{ gate.verify_sha8|sh_quote }}
+{% include "hooks/common.part.j2" %}
+caster_log_dir="$caster_common/caster"
+caster_log="$caster_log_dir/gate.log"
+
+caster_full() {
+{% set steps = ([gate.verify] if gate.verify is string else gate.verify)|select|list %}
+{% if steps %}
+{% for step in steps %}
+  sh -c {{ step|sh_quote }} || return $?
+{% endfor %}
+  return 0
+{% else %}
+  echo "caster: [gate] verify is not set in caster.toml; set it, then run: caster gate install" >&2
+  return 1
+{% endif %}
+}
+{% if gate.fast %}
+
+caster_fast() {
+  sh -c {{ gate.fast|sh_quote }}
+}
+{% endif %}
+
+caster_tree=$(git write-tree) || exit 1
+caster_short=$(printf '%s' "$caster_tree" | cut -c1-7)
+
+if [ -f "$caster_log" ] && grep -q "^pass $caster_tree [a-z]* [0-9]* [^ ]* $caster_verify_sha8\$" "$caster_log"; then
+  echo "caster: the gate already passed for tree $caster_short" >&2
+  caster_chain pre-commit "$@"
+  exit $?
+fi
+
+caster_mode=full
+{% if gate.fast and gate.fast_paths %}
+if git -c core.quotePath=false diff --cached --name-only --no-renames | {
+  caster_n=0
+  while IFS= read -r caster_p; do
+    caster_n=$((caster_n + 1))
+    case $caster_p in
+      {{ gate.fast_paths|case_pattern }}) ;;
+      *) exit 1 ;;
+    esac
+  done
+  [ "$caster_n" -gt 0 ]
+}; then
+  caster_mode=fast
+fi
+{% endif %}
+
+mkdir -p "$caster_log_dir" || exit 1
+echo "caster: running the $caster_mode gate for tree $caster_short" >&2
+caster_start=$(date +%s)
+if [ "$caster_mode" = fast ]; then
+{% if gate.fast %}
+  caster_fast
+{% else %}
+  caster_full
+{% endif %}
+else
+  caster_full
+fi
+caster_status=$?
+caster_end=$(date +%s)
+if [ "$caster_status" -eq 0 ]; then
+  caster_result=pass
+else
+  caster_result=fail
+fi
+
+if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+  printf '%s %s %s %s %s %s\n' "$caster_result" "$caster_tree" "$caster_mode" "$((caster_end - caster_start))" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$caster_verify_sha8" >>"$caster_log"
+else
+  echo "caster: the worktree differs from the index, so this result is not recorded" >&2
+fi
+
+if [ "$caster_status" -ne 0 ]; then
+  echo "caster: the $caster_mode gate failed (exit $caster_status); the commit is refused" >&2
+  exit 1
+fi
+caster_chain pre-commit "$@"
+exit $?

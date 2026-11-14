@@ -1,0 +1,8 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# Status
+
+One line per merge, written by `caster merge finish`:
+`- <date> <ID> merged (<executor> <sha7>): <summary>. Review <score>; <n> fixed, <n> later.`

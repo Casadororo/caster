@@ -1,0 +1,9 @@
+---
+name: review-contract
+description: The contract of a caster blind reviewer - check each claim of a review packet against the code at its sha, read-only, and return caster.review/1 JSON. Preloaded into the caster:reviewer agent. Not for the main session, fixing, merging or general code review.
+user-invocable: false
+---
+When not to use: in the main session, for fixing or merging, or for a review without a packet from `caster review packet`.
+
+<!-- Generated from templates/contracts/review.md.j2 (caster-templates); edit the template, not this file. -->
+{% include "contracts/review.md.j2" %}

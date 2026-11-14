@@ -1,0 +1,93 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+#!/bin/sh
+# caster pre-push hook (architecture §8.3): a push goes only to git.remote, only for the branches in
+# git.push_refs, never deletes a branch and is always a fast-forward. Written by caster [version]; re-run
+# `caster gate install` instead of editing this file.
+
+caster_remote='origin'
+caster_top=$(git rev-parse --show-toplevel) || exit 1
+caster_common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || exit 1
+caster_hooks=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+
+# A hooks_chain entry as a directory: absolute as is, `.git/...` under the git common dir (so it also works
+# from a linked worktree), anything else under the top of the worktree.
+caster_dir_of() {
+  case $1 in
+    /* | [A-Za-z]:[\\/]*) printf '%s\n' "$1" ;;
+    .git) printf '%s\n' "$caster_common" ;;
+    .git/*) printf '%s/%s\n' "$caster_common" "${1#.git/}" ;;
+    *) printf '%s/%s\n' "$caster_top" "$1" ;;
+  esac
+}
+
+# Runs one chained hook if it exists and is executable, with the hook's arguments and, for a hook that reads
+# stdin, the same input. A file that is this hook itself is skipped, so a chain cannot loop.
+caster_run_chained() {
+  caster_f=$1
+  shift
+  [ -f "$caster_f" ] && [ -x "$caster_f" ] || return 0
+  caster_real="$(cd "$(dirname "$caster_f")" && pwd -P)/$(basename "$caster_f")"
+  [ "$caster_real" = "$caster_hooks/$caster_hook" ] && return 0
+  if [ -n "${caster_stdin+set}" ]; then
+    printf '%s' "$caster_stdin" | "$caster_f" "$@"
+  else
+    "$caster_f" "$@"
+  fi
+}
+
+# The same-named hook of every chained directory, then every executable in <hooks dir>/<hook>.d/. The first
+# failure stops the chain and fails the hook.
+caster_chain() {
+  caster_hook=$1
+  shift
+  for caster_h in "$caster_hooks/$caster_hook.d"/*; do
+    caster_run_chained "$caster_h" "$@" || return $?
+  done
+  return 0
+}
+
+caster_refuse() {
+  echo "caster: push refused: $1" >&2
+  exit 1
+}
+
+# The ref list arrives on stdin; keep it whole, trailing newline included, for the checks and the chain.
+caster_stdin=$(
+  cat
+  echo .
+)
+caster_stdin=${caster_stdin%.}
+
+[ "$1" = "$caster_remote" ] || caster_refuse "the only push target is $caster_remote (git.remote), not $1"
+
+printf '%s' "$caster_stdin" | {
+  while read -r caster_lref caster_lsha caster_rref caster_rsha; do
+    [ -n "$caster_lref" ] || continue
+    case $caster_rref in
+      refs/heads/*) caster_branch=${caster_rref#refs/heads/} ;;
+      *) caster_refuse "$caster_rref is not a branch" ;;
+    esac
+    case $caster_branch in
+      main) ;;
+      *) caster_refuse "$caster_branch is not in git.push_refs" ;;
+    esac
+    case $caster_lsha in
+      *[!0]*) ;;
+      *) caster_refuse "deleting $caster_branch" ;;
+    esac
+    case $caster_rsha in
+      *[!0]*)
+        git cat-file -e "$caster_rsha^{commit}" 2>/dev/null ||
+          caster_refuse "$caster_branch on $caster_remote has commits this clone lacks; fetch first"
+        git merge-base --is-ancestor "$caster_rsha" "$caster_lsha" ||
+          caster_refuse "$caster_branch is not a fast-forward of $caster_remote/$caster_branch"
+        ;;
+    esac
+  done
+} || exit 1
+
+caster_chain pre-push "$@"
+exit $?

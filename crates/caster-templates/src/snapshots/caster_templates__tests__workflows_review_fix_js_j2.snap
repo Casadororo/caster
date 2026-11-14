@@ -1,0 +1,80 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+// Rendered by `caster workflow render review-fix` (caster [version]). Re-render it instead of editing it.
+export const meta = {
+  name: 'caster-review-fix',
+  description: 'Blind-review caster slices from their packets and apply decided fixes, after the hold check',
+  whenToUse: 'Reviewing or fixing several built caster slices at once',
+  phases: [
+    { title: 'Check', detail: 'the hold state and the brief lint of every slice' },
+    { title: 'Review', detail: 'one blind reviewer per slice, prompted with its packet only' },
+    { title: 'Fix', detail: 'the decided FIX items of each slice, verified before they are applied' },
+  ],
+}
+
+const IDS = ["G1-S2", "G1-S3"]
+
+const CHECK = {
+  type: 'object',
+  properties: {
+    hold: { type: 'boolean' },
+    failing: { type: 'array', items: { type: 'string' } },
+    detail: { type: 'string' },
+  },
+  required: ['hold', 'failing'],
+}
+
+phase('Check')
+const check = await agent(
+  'Run each command below in the foreground, with a timeout of 600000 ms or less, and change nothing.\n' +
+    '1. `caster owner state --json`: set hold to true when the hold in its data is active.\n' +
+    '2. For each slice ID, `caster brief lint <ID> --json`: list in failing every ID whose lint is not clean ' +
+    'or that fails to run.\n' +
+    'Put the hold reason or the lint findings, briefly, in detail.\n' +
+    'Slice IDs: ' + IDS.join(', '),
+  { label: 'hold and brief checks', phase: 'Check', effort: 'low', schema: CHECK },
+)
+if (!check) {
+  return { stopped: 'the hold and brief checks did not report; nothing was launched' }
+}
+if (check.hold) {
+  return { stopped: 'a hold is active; nothing was launched', detail: check.detail || '' }
+}
+if (check.failing.length > 0) {
+  return { stopped: 'brief lint failed; nothing was launched', failing: check.failing, detail: check.detail || '' }
+}
+
+const SLICES = [
+  {
+    id: "G1-S2",
+    packet: "Review packet for G1-S2.",
+    worktree: "/work/acme/.wt/G1-S2",
+    fixes: ["src/x.rs:42 - handle the empty input"],
+  },
+  {
+    id: "G1-S3",
+    packet: "Review packet for G1-S3.",
+    worktree: "/work/acme/.wt/G1-S3",
+    fixes: ["src/x.rs:42 - handle the empty input"],
+  },
+]
+
+function fixPrompt(s) {
+  return (
+    'Slice ' + s.id + '. Worktree ' + s.worktree + '. Apply these decided FIX items, verifying each one ' +
+    'against the code first, as your contract says:\n' +
+    s.fixes.map((f, i) => i + 1 + '. ' + f).join('\n')
+  )
+}
+
+const results = await pipeline(
+  SLICES,
+  (_, s) => (s.packet ? agent(s.packet, { label: 'review ' + s.id, phase: 'Review', agentType: 'caster:reviewer' }) : null),
+  (review, s) =>
+    s.fixes.length > 0
+      ? agent(fixPrompt(s), { label: 'fix ' + s.id, phase: 'Fix', agentType: 'caster:fixer' }).then((fix) => ({ review, fix }))
+      : { review, fix: null },
+)
+return SLICES.map((s, i) => ({ id: s.id, ...(results[i] || { review: null, fix: null }) }))

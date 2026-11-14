@@ -1,0 +1,18 @@
+# Preset `node`: a package.json project. `caster init` writes these values into caster.toml; they match
+# `caster_core::config::preset`.
+
+[gate]
+verify = "npm test"
+fast = ""
+fast_paths = ["**/*.md", "docs/**"]
+
+[lane]
+setup = ["npm ci"]
+link_dirs = []
+copy_dirs = []
+
+[merge]
+regen = ""
+
+[executor]
+tools = ["git", "node", "npm"]

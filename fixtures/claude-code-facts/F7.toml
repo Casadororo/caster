@@ -1,0 +1,107 @@
+# Claude Code facts checked by slice F7 (architecture §20, build plan §1.7). Integration (I2a) merges this file
+# into fixtures/claude-code-facts.toml. Checked on 2026-11-14 against Claude Code 2.1.325 and its documentation
+# (code.claude.com/docs: hooks, sub-agents, skills, plugins-reference, plugins/marketplace-reference,
+# plugin-evals).
+
+[V2]
+fact = "skills: in plugin agents takes bare names (or needs the caster: prefix)"
+method = "live"
+status = "unverified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "The sub-agents page shows bare names only and says nothing of plugin-scoped names in `skills`. It also says a skill that sets disable-model-invocation cannot be preloaded, and that a listed skill that is missing is skipped with a warning in the debug log only. A live session is needed."
+fallback = "active: the lane, reviewer, merger and brief-writer agents carry their contract inline, generated from templates/lane/contract.md.j2 and templates/contracts/*.md.j2, with no skills: field. The contract skills (lane-contract, review-contract, merge-contract, brief) stay model-invocable, so they can be preloaded once V2 is verified."
+
+[V3]
+fact = "the onFailure values for blocking and non-blocking"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference, command hook fields: onFailure is \"continue\" or \"block\" and decides whether the triggering action goes ahead when the hook fails; it requires Claude Code v2.1.295 or later. Unset, the action goes ahead on most events."
+value = { blocking = "block", non_blocking = "continue" }
+
+[V9]
+fact = "effort and isolation are accepted in plugin agent frontmatter"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Sub-agents page, supported frontmatter fields: effort (low, medium, high, xhigh, max) and isolation (worktree). Plugin subagents ignore hooks, mcpServers, permissionMode and initialPrompt only. color accepts red, blue, green, yellow, purple, orange, pink or cyan."
+
+[V10]
+fact = "SubagentStart/Stop matcher semantics"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference: the SubagentStart and SubagentStop matchers filter on the agent type (general-purpose, Explore, Plan, custom names, or plugin-scoped names such as ^my-plugin:reviewer$, which take the regular-expression path because of the colon). The agent_type input field carries the agent name."
+value = "hooks.json gives both events no matcher (every agent type); the handlers filter by agent_type"
+
+[SessionStartSources]
+fact = "SessionStart matcher sources"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference: SessionStart matches on how the session started: startup, resume, clear, compact and fork."
+value = "hooks.json matches startup|resume|clear|compact|fork, so a forked session also gets the agent-shell marker"
+
+[Matchers]
+fact = "how hook matchers are evaluated"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference: a matcher of letters, digits, _, -, spaces, commas and | is an exact name or a list of exact names; anything else is an unanchored JavaScript regular expression. UserPromptSubmit has no matcher support. On PreToolUse, Bash also matches Monitor commands."
+value = "plain alternations everywhere; mcp__plugin_caster_team__.* is the one regular expression, a prefix match"
+
+[ExecForm]
+fact = "exec-form hook entries"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Hooks reference: with args, command is resolved as an executable and spawned directly with args as the argument vector, with no shell; on Windows the command must resolve to a real executable such as a .exe. Plugin hooks.json wraps the event map in a top-level hooks key, with an optional description beside it; a file without the wrapper fails to load."
+
+[SkillListing]
+fact = "skill description limits and invocation flags"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Skills page: description plus when_to_use is truncated at 1,536 characters in the listing; angle brackets in a description show as &lt; and &gt;. disable-model-invocation: true keeps the description out of context and the skill out of subagent preloading; user-invocable: false hides it from the / menu but keeps the description in context."
+value = "descriptions stay at 1,000 characters or fewer with no angle brackets; the owner-act and user-invoked skills set disable-model-invocation, the preloaded contracts set user-invocable: false"
+
+[MarketplaceDescription]
+fact = "where a marketplace's description goes"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Marketplace reference: a top-level description (or metadata.description); claude plugin validate warns when it is missing, which --strict turns into a failure."
+
+[PluginValidate]
+fact = "claude plugin validate accepts the plugin and the marketplace"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "claude plugin validate ./plugin --strict and claude plugin validate . --strict both print Validation passed. The plugin-directory submission checks (a LICENSE, an icon) are reported separately and do not change the result; the licence waits for owner question Q1."
+
+[PluginEval]
+fact = "the eval case format of claude plugin eval"
+method = "cli-readonly"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "claude plugin eval --help and the plugin-evals page: a case is a directory with prompt.md (frontmatter: description, tags, plugins relative to the case directory, max_turns, allowed_tools) and graders/*.md (type llm with the rubric as body; type tool_used with tool, input_match, min, max, and arm both for a must-not-fire check). A single prompt.md is a valid target. No eval was run (it starts model sessions)."
+
+[InstallWithMarketplace]
+fact = "plugin install takes a marketplace source and adds the marketplace in the same step"
+method = "docs"
+status = "verified"
+checked = "2026-11-14"
+claude_version = "2.1.325"
+evidence = "Discover-plugins page, Add a marketplace and install in one command: `/plugin install <plugin> --marketplace <owner/repo>` in a session (Claude Code 2.1.275 or later; the source cannot contain spaces) confirms the source, adds the marketplace and opens the plugin's details; `claude plugin install <plugin> --marketplace <source>` in a shell (2.1.292 or later) adds it without a prompt, in user settings even with --scope project. claude plugin install --help on 2.1.325 lists --marketplace <source>. The two-step form is `/plugin marketplace add <owner/repo>` then `/plugin install <plugin>@<marketplace name>`."
+value = "plugin/README.md gives the one-step form and, for older versions, the two-step form with caster@caster-team"

@@ -1,0 +1,11 @@
+---
+name: lane-contract
+description: The contract a caster lane follows to build one slice in its own worktree - setup, build, test through the entry point, commit through the gate, final report. Preloaded into the caster:lane agent. Not for the main session, reviews, merges or planning.
+user-invocable: false
+---
+When not to use: in the main session, or for reviews, merges and planning. This contract is for the lane that builds one slice.
+
+<!-- Generated from templates/lane/contract.md.j2 (caster-templates); edit the template, not this file. -->
+{% with mode = "skill" %}
+{% include "lane/contract.md.j2" %}
+{% endwith %}

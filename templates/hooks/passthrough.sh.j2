@@ -1,0 +1,18 @@
+#!/bin/sh
+# caster {{ hook }} hook: caster has no check of its own here. It runs the chained hooks, so a hook manager
+# found by `caster init` keeps working after core.hooksPath moved (architecture §16). Written by caster
+# {{ version }}; re-run `caster gate install` instead of editing this file.
+
+{% include "hooks/common.part.j2" %}
+{% if hook in ["pre-receive", "post-receive", "post-rewrite", "reference-transaction"] %}
+
+# This hook reads its input on stdin; keep it whole for every chained hook.
+caster_stdin=$(
+  cat
+  echo .
+)
+caster_stdin=${caster_stdin%.}
+{% endif %}
+
+caster_chain {{ hook }} "$@"
+exit $?

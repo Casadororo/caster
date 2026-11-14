@@ -1,0 +1,37 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# Task G1-S2: Parse the config file
+
+You work alone in this repository clone, on branch `kimi/G1-S2`. Nobody answers questions during the run:
+decide by this brief, and write down what you could not decide.
+
+## Goal
+Read `app.toml` into a typed config.
+
+## Acceptance
+The tests pass.
+
+## How to work
+
+- Work only inside this clone. Keep scratch files in `build/G1-S2/`, which git ignores.
+- Commit on `kimi/G1-S2` with plain commits. The pre-commit hook runs the project gate and refuses a failing
+  tree; never skip it, and never change the git configuration or the hooks directory.
+- Never push. The work is collected from this clone after you finish.
+- Before your last commit, run the acceptance commands; each must pass:
+  - `cargo test -p parser`
+- When the task cannot be done as written, stop, and say why in the hand-off.
+
+## Hand-off
+
+Make your last commit, then write `build/G1-S2/handoff.md` with these lines:
+
+```
+Task: G1-S2
+Commit: <sha7 of your last commit>
+Accepted: yes|partly|no
+Changed: <files> (+<added> -<removed>)
+Numbers: <measured numbers>; <tests passed>
+Open: none|<what is left, with file:line>
+```

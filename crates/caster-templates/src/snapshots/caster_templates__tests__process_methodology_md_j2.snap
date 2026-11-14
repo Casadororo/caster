@@ -1,0 +1,33 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# How acme-api is built
+
+This project follows the caster method: an owner decides scope and gates, an orchestrator decides and
+delegates, lanes build one slice each in their own worktree, blind reviewers check claims, and one merger
+integrates at a time. This file records how the project adapts it; the method itself is caster's
+`methodology/` and every rule is in `caster doctor --rules`.
+
+## Slices
+
+- A slice is 3 to 4 hours of agent work with one goal and a numeric acceptance.
+- Planned slices are in `docs/process/plan.toml`; briefs in `docs/process/briefs/<ID>.md`.
+- A brief counts once it is committed on `main`.
+
+## Gate
+
+- Every commit runs the gate through `.caster/hooks/pre-commit`:
+  `cargo test --workspace`.
+- The merge re-runs the gate and the brief's acceptance on the merged tree; that run is the authority.
+
+## Records
+
+- `docs/process/STATUS.md`: one line per merge, written by `caster merge finish`.
+- `docs/process/DECISIONS.md`: the owner's decisions, append-only.
+- `docs/process/reviews/`: the rendered blind reviews.
+- `docs/process/pipeline_log.md`: measurements, each as finding, number, lesson.
+
+## Adaptations
+
+Write here what this project does differently from the method, and why.

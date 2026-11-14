@@ -1,0 +1,14 @@
+{
+  "name": "caster-team",
+  "description": "The caster plugin: run a project with a team of agents, with lanes in worktrees, blind review, serialized merges and owner gates.",
+  "owner": { "name": "Casadororo" },
+  "plugins": [
+    {
+      "name": "caster",
+      "source": "./plugin",
+      "version": "0.1.0",
+      "category": "development",
+      "description": "caster team methodology: skills, agents, hooks, MCP"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+# Preset `generic`: any other repository. The gate command is the project's own, so `verify` stays empty and
+# `caster init` asks for it; the gate hook refuses every commit until it is set.
+
+[gate]
+verify = ""
+fast = ""
+fast_paths = ["**/*.md", "docs/**"]
+
+[lane]
+setup = []
+link_dirs = []
+copy_dirs = []
+
+[merge]
+regen = ""
+
+[executor]
+tools = ["git"]

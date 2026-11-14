@@ -1,0 +1,36 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "render(\"process/briefs/_TEMPLATE.md.j2\", &spike).unwrap()"
+---
+# G1-S2: Parse the config file
+<!-- caster mode=SPIKE executor=claude effort=high -->
+## Goal
+The question this spike answers, and the decision the answer feeds.
+
+## Inputs
+Exact pointers only: grep targets, `path:line` ranges, commits to show (`git show <sha> -- <path>`).
+
+## Behaviours
+- What to try, and what to measure for each option.
+
+## Code map
+- path/to/file:1 - what is there, and why it matters to this slice
+
+## Acceptance
+```acceptance
+run: <the command that produces the measurement>
+entry: <the test or script that exercises the real entry point>
+bar: <the number the answer must report, for example p95_ms>
+```
+
+## Out of scope
+What this slice must not change.
+
+## Coordination
+Files other lanes touch. To declare the paths this slice changes, add a line such as `touches: src/a/**`.
+
+## Stop rule
+Stop when the question is answered with numbers, or after the time box; report the answer either way.
+
+## Effort
+high

@@ -1,0 +1,57 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+#!/bin/sh
+# caster post-checkout hook: delegates to Git LFS, which this repository uses (architecture §16), then runs the
+# chained hooks. Written by caster [version]; re-run `caster gate install` instead of editing this file.
+
+caster_top=$(git rev-parse --show-toplevel) || exit 1
+caster_common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || exit 1
+caster_hooks=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+
+# A hooks_chain entry as a directory: absolute as is, `.git/...` under the git common dir (so it also works
+# from a linked worktree), anything else under the top of the worktree.
+caster_dir_of() {
+  case $1 in
+    /* | [A-Za-z]:[\\/]*) printf '%s\n' "$1" ;;
+    .git) printf '%s\n' "$caster_common" ;;
+    .git/*) printf '%s/%s\n' "$caster_common" "${1#.git/}" ;;
+    *) printf '%s/%s\n' "$caster_top" "$1" ;;
+  esac
+}
+
+# Runs one chained hook if it exists and is executable, with the hook's arguments and, for a hook that reads
+# stdin, the same input. A file that is this hook itself is skipped, so a chain cannot loop.
+caster_run_chained() {
+  caster_f=$1
+  shift
+  [ -f "$caster_f" ] && [ -x "$caster_f" ] || return 0
+  caster_real="$(cd "$(dirname "$caster_f")" && pwd -P)/$(basename "$caster_f")"
+  [ "$caster_real" = "$caster_hooks/$caster_hook" ] && return 0
+  if [ -n "${caster_stdin+set}" ]; then
+    printf '%s' "$caster_stdin" | "$caster_f" "$@"
+  else
+    "$caster_f" "$@"
+  fi
+}
+
+# The same-named hook of every chained directory, then every executable in <hooks dir>/<hook>.d/. The first
+# failure stops the chain and fails the hook.
+caster_chain() {
+  caster_hook=$1
+  shift
+  for caster_h in "$caster_hooks/$caster_hook.d"/*; do
+    caster_run_chained "$caster_h" "$@" || return $?
+  done
+  return 0
+}
+
+command -v git-lfs >/dev/null 2>&1 || {
+  printf >&2 "\n%s\n\n" "This repository is configured for Git LFS but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by deleting the 'post-checkout' file in the hooks directory (set by 'core.hookspath'; usually '.git/hooks')."
+  exit 2
+}
+git lfs post-checkout "$@" || exit $?
+
+caster_chain post-checkout "$@"
+exit $?

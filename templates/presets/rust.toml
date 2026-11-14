@@ -1,0 +1,18 @@
+# Preset `rust`: a Cargo project (Cargo.toml at the root). `caster init` writes these values into caster.toml;
+# they match `caster_core::config::preset`.
+
+[gate]
+verify = "cargo test --workspace"
+fast = "cargo fmt --check"
+fast_paths = ["**/*.md", "docs/**"]
+
+[lane]
+setup = []
+link_dirs = []
+copy_dirs = []
+
+[merge]
+regen = ""
+
+[executor]
+tools = ["git", "cargo", "rustc"]

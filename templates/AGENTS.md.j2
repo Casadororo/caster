@@ -1,0 +1,46 @@
+{#- AGENTS.md: the contract every agent reads, executors included, so nothing here may name an assistant
+    vendor or the primary's tooling (the leak lint of architecture §12.4). The parts caster owns sit between
+    `>>> caster` markers; `caster init` merges only those into an existing file. -#}
+# {{ project.name }}: working agreement for agents
+
+This repository is built in slices. A slice has one goal, a brief at `{{ paths.briefs }}/<ID>.md` and a
+numeric acceptance. Work on your slice only, on your own branch.
+
+## Architecture
+
+Describe the main modules here: what each one does, where its entry points are, and which tests cover it.
+
+<!-- >>> caster agents -->
+## Commands
+
+| Purpose | Command |
+|---|---|
+| The gate | {% if gate.verify is string %}{% if gate.verify %}`{{ gate.verify }}`{% else %}not set yet: `[gate] verify` in caster.toml{% endif %}{% else %}{% for step in gate.verify %}`{{ step }}`{% if not loop.last %}, then {% endif %}{% endfor %}{% endif %} |
+{% if gate.fast %}
+| The docs-only gate | `{{ gate.fast }}`, when every changed path matches {% for p in gate.fast_paths %}`{{ p }}`{% if not loop.last %}, {% endif %}{% endfor %} |
+{% endif %}
+| Commit | through the pre-commit hook in `{{ git.hooks_path }}`, which runs the gate and refuses a red tree; never with `--no-verify` |
+| Scratch files | `build/<ID>/`, which git ignores |
+
+## Done
+
+A slice is done when:
+
+- every `run:` line of the brief's acceptance block passes;
+- the `entry:` test passes through the real entry point;
+- the gate passed on the final commit;
+- the final report states the commit, what changed, the measured numbers, any deviation and what is open.
+
+Nobody pushes from a slice branch, skips the commit hook or changes the hooks directory.
+<!-- <<< caster agents -->
+
+<!-- >>> caster rules -->
+## Rules
+
+{% for r in rules if r.audience == "all" %}
+- **{{ r.id }}** ({{ r.strength }}){% if r.text %}: {{ r.text }}{% endif %}
+
+{% else %}
+- No rule is published for every agent yet.
+{% endfor %}
+<!-- <<< caster rules -->

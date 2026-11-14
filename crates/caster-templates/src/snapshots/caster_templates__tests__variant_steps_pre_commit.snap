@@ -1,0 +1,104 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render(\"hooks/pre-commit.sh.j2\", &steps).unwrap())"
+---
+#!/bin/sh
+# caster pre-commit hook: the project gate (architecture §8.3). Written by caster [version]; after
+# changing [gate] in caster.toml, re-run `caster gate install` instead of editing this file.
+#
+# 1. If gate.log already has a pass for the staged tree and this verify command, the commit goes ahead.
+# 2. Otherwise the fast gate runs when every staged path matches gate.fast_paths, else the full gate.
+# 3. The result is appended to <git common dir>/caster/gate.log, only when the worktree matches the index.
+# 4. The chained hooks run last.
+# The hook never calls caster, so commits by people and by executors are verified the same way.
+
+caster_verify_sha8='0123abcd'
+caster_top=$(git rev-parse --show-toplevel) || exit 1
+caster_common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || exit 1
+caster_hooks=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+
+# A hooks_chain entry as a directory: absolute as is, `.git/...` under the git common dir (so it also works
+# from a linked worktree), anything else under the top of the worktree.
+caster_dir_of() {
+  case $1 in
+    /* | [A-Za-z]:[\\/]*) printf '%s\n' "$1" ;;
+    .git) printf '%s\n' "$caster_common" ;;
+    .git/*) printf '%s/%s\n' "$caster_common" "${1#.git/}" ;;
+    *) printf '%s/%s\n' "$caster_top" "$1" ;;
+  esac
+}
+
+# Runs one chained hook if it exists and is executable, with the hook's arguments and, for a hook that reads
+# stdin, the same input. A file that is this hook itself is skipped, so a chain cannot loop.
+caster_run_chained() {
+  caster_f=$1
+  shift
+  [ -f "$caster_f" ] && [ -x "$caster_f" ] || return 0
+  caster_real="$(cd "$(dirname "$caster_f")" && pwd -P)/$(basename "$caster_f")"
+  [ "$caster_real" = "$caster_hooks/$caster_hook" ] && return 0
+  if [ -n "${caster_stdin+set}" ]; then
+    printf '%s' "$caster_stdin" | "$caster_f" "$@"
+  else
+    "$caster_f" "$@"
+  fi
+}
+
+# The same-named hook of every chained directory, then every executable in <hooks dir>/<hook>.d/. The first
+# failure stops the chain and fails the hook.
+caster_chain() {
+  caster_hook=$1
+  shift
+  for caster_h in "$caster_hooks/$caster_hook.d"/*; do
+    caster_run_chained "$caster_h" "$@" || return $?
+  done
+  return 0
+}
+caster_log_dir="$caster_common/caster"
+caster_log="$caster_log_dir/gate.log"
+
+caster_full() {
+  sh -c 'cargo build --locked' || return $?
+  sh -c 'cargo test --locked' || return $?
+  return 0
+}
+
+caster_tree=$(git write-tree) || exit 1
+caster_short=$(printf '%s' "$caster_tree" | cut -c1-7)
+
+if [ -f "$caster_log" ] && grep -q "^pass $caster_tree [a-z]* [0-9]* [^ ]* $caster_verify_sha8\$" "$caster_log"; then
+  echo "caster: the gate already passed for tree $caster_short" >&2
+  caster_chain pre-commit "$@"
+  exit $?
+fi
+
+caster_mode=full
+
+mkdir -p "$caster_log_dir" || exit 1
+echo "caster: running the $caster_mode gate for tree $caster_short" >&2
+caster_start=$(date +%s)
+if [ "$caster_mode" = fast ]; then
+  caster_full
+else
+  caster_full
+fi
+caster_status=$?
+caster_end=$(date +%s)
+if [ "$caster_status" -eq 0 ]; then
+  caster_result=pass
+else
+  caster_result=fail
+fi
+
+if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+  printf '%s %s %s %s %s %s\n' "$caster_result" "$caster_tree" "$caster_mode" "$((caster_end - caster_start))" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$caster_verify_sha8" >>"$caster_log"
+else
+  echo "caster: the worktree differs from the index, so this result is not recorded" >&2
+fi
+
+if [ "$caster_status" -ne 0 ]; then
+  echo "caster: the $caster_mode gate failed (exit $caster_status); the commit is refused" >&2
+  exit 1
+fi
+caster_chain pre-commit "$@"
+exit $?

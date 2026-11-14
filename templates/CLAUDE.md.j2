@@ -1,0 +1,22 @@
+{#- CLAUDE.md: AGENTS.md plus what only Claude Code agents need. Executor clones hide this file. The parts
+    caster owns sit between `>>> caster` markers; `caster init` merges only those into an existing file. -#}
+<!-- >>> caster claude -->
+@AGENTS.md
+
+This repository is run with caster: one orchestrator session, lanes in worktrees, blind reviews, one merger.
+Read state with the MCP `status` and `next` tools or `caster status --card --json`, never by reading diffs or logs.
+Briefs live in `{{ paths.briefs }}`; the plugin's `caster` skill maps each job to its agent or command.
+Owner acts (hold, go, sign-off, answers) come only from the owner's own prompt, terminal or cockpit.
+`caster push` is the only route to the remote; agents never run `git push`.
+<!-- <<< caster claude -->
+
+<!-- >>> caster claude-rules -->
+## Rules for Claude Code agents
+
+{% for r in rules if r.audience == "claude" %}
+- **{{ r.id }}** ({{ r.strength }}){% if r.text %}: {{ r.text }}{% endif %}
+
+{% else %}
+- No Claude-specific rule is published yet.
+{% endfor %}
+<!-- <<< caster claude-rules -->

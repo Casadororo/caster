@@ -1,0 +1,62 @@
+#!/bin/sh
+# caster pre-push hook (architecture §8.3): a push goes only to git.remote, only for the branches in
+# git.push_refs, never deletes a branch and is always a fast-forward. Written by caster {{ version }}; re-run
+# `caster gate install` instead of editing this file.
+
+caster_remote={{ git.remote|sh_quote }}
+{% include "hooks/common.part.j2" %}
+
+caster_refuse() {
+  echo "caster: push refused: $1" >&2
+  exit 1
+}
+
+# The ref list arrives on stdin; keep it whole, trailing newline included, for the checks and the chain.
+caster_stdin=$(
+  cat
+  echo .
+)
+caster_stdin=${caster_stdin%.}
+
+[ "$1" = "$caster_remote" ] || caster_refuse "the only push target is $caster_remote (git.remote), not $1"
+
+printf '%s' "$caster_stdin" | {
+  while read -r caster_lref caster_lsha caster_rref caster_rsha; do
+    [ -n "$caster_lref" ] || continue
+    case $caster_rref in
+      refs/heads/*) caster_branch=${caster_rref#refs/heads/} ;;
+      *) caster_refuse "$caster_rref is not a branch" ;;
+    esac
+{% if git.push_refs %}
+    case $caster_branch in
+      {{ git.push_refs|case_pattern }}) ;;
+      *) caster_refuse "$caster_branch is not in git.push_refs" ;;
+    esac
+{% else %}
+    caster_refuse "git.push_refs is empty, so no branch may be pushed"
+{% endif %}
+    case $caster_lsha in
+      *[!0]*) ;;
+      *) caster_refuse "deleting $caster_branch" ;;
+    esac
+    case $caster_rsha in
+      *[!0]*)
+        git cat-file -e "$caster_rsha^{commit}" 2>/dev/null ||
+          caster_refuse "$caster_branch on $caster_remote has commits this clone lacks; fetch first"
+        git merge-base --is-ancestor "$caster_rsha" "$caster_lsha" ||
+          caster_refuse "$caster_branch is not a fast-forward of $caster_remote/$caster_branch"
+        ;;
+    esac
+  done
+} || exit 1
+{% if lfs %}
+
+command -v git-lfs >/dev/null 2>&1 || {
+  printf >&2 "\n%s\n\n" "This repository is configured for Git LFS but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by deleting the 'pre-push' file in the hooks directory (set by 'core.hookspath'; usually '.git/hooks')."
+  exit 2
+}
+printf '%s' "$caster_stdin" | git lfs pre-push "$@" || exit $?
+{% endif %}
+
+caster_chain pre-push "$@"
+exit $?

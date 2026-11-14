@@ -1,0 +1,57 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+// Rendered by `caster workflow render lanes` (caster [version]). Re-render it instead of editing it.
+export const meta = {
+  name: 'caster-lanes',
+  description: 'Build caster slices as parallel lanes, after the hold and brief-lint checks',
+  whenToUse: 'Launching several briefed caster slices at once',
+  phases: [
+    { title: 'Check', detail: 'the hold state and the brief lint of every slice' },
+    { title: 'Build', detail: 'one lane per slice, each in its own worktree' },
+  ],
+}
+
+const IDS = ["G1-S2", "G1-S3"]
+
+const CHECK = {
+  type: 'object',
+  properties: {
+    hold: { type: 'boolean' },
+    failing: { type: 'array', items: { type: 'string' } },
+    detail: { type: 'string' },
+  },
+  required: ['hold', 'failing'],
+}
+
+phase('Check')
+const check = await agent(
+  'Run each command below in the foreground, with a timeout of 600000 ms or less, and change nothing.\n' +
+    '1. `caster owner state --json`: set hold to true when the hold in its data is active.\n' +
+    '2. For each slice ID, `caster brief lint <ID> --json`: list in failing every ID whose lint is not clean ' +
+    'or that fails to run.\n' +
+    'Put the hold reason or the lint findings, briefly, in detail.\n' +
+    'Slice IDs: ' + IDS.join(', '),
+  { label: 'hold and brief checks', phase: 'Check', effort: 'low', schema: CHECK },
+)
+if (!check) {
+  return { stopped: 'the hold and brief checks did not report; nothing was launched' }
+}
+if (check.hold) {
+  return { stopped: 'a hold is active; nothing was launched', detail: check.detail || '' }
+}
+if (check.failing.length > 0) {
+  return { stopped: 'brief lint failed; nothing was launched', failing: check.failing, detail: check.detail || '' }
+}
+
+const SLICES = [
+  { id: "G1-S2", prompt: "Slice G1-S2. Brief docs/process/briefs/G1-S2.md (sha 3f2a91c0). Base 4be1c07. Picks: none.\n\nYou are the lane for this slice. Follow this contract exactly.\n\n# Lane contract\n\nYou build one slice in your own git worktree, commit it through the project gate and end with a report.\nThe brief is the whole task: its goal, its acceptance and its stop rule.\n\n## Steps\n\n1. Run `caster lane setup --id G1-S2`. It records the lane and prepares the worktree. Then run\n   `git status \u0026\u0026 git log -3` to see where you start.\n2. Read only the brief: `caster brief show G1-S2`, the copy committed on the integration branch. Do not\n   read other briefs, reviews, STATUS or DECISIONS.\n3. Build what the brief asks, inside your worktree. Scratch files go to `build/G1-S2/`, which git ignores.\n4. Test through the entry point: the brief\u0027s `entry:` test and every `run:` line of its acceptance block must\n   pass, and every `bar:` claim must be measured.\n5. Commit with `caster lane commit G1-S2 -m \"\u003csummary\u003e\"`. It writes the subject and trailers and runs the\n   project gate with the main checkout\u0027s hooks. When the gate is slow, run `caster gate run --detach`, then\n   `caster gate wait --timeout 540` until it returns a result, and commit once it passes.\n6. End with the report below as your final message.\n\n## Rules\n\n- Foreground commands only, each with a timeout of 600000 ms or less. Never run a command in the background.\n- Stay inside your worktree. Never edit protected paths: `caster.toml`, `.caster/`, `AGENTS.md`, `CLAUDE.md`,\n  `.github/workflows/`, the briefs, the plan, STATUS, DECISIONS or reviews. A change they need goes under Open.\n- Never push, and never change git config, the hooks directory or branches. Commit only with\n  `caster lane commit`; the hooks refuse a commit that skips the gate.\n- Never run owner commands (hold, go, signoff, ask answer, allow-protected, attest-private), and never start,\n  attach to or resume another session.\n- When the brief is wrong or its stop rule fires, stop and report `Accepted: no` or `partly`, with the reason\n  under Open. Do not widen the scope.\n- You run inside a workflow, where nobody answers questions mid-run: decide by the brief, and report.\n\n## Report\n\nYour final message is this report and nothing else: at most 10 lines of `Key: value`.\n\n```\nSlice: G1-S2\nCommit: \u003csha7\u003e\nAccepted: yes|partly|no\nChanged: \u003cfiles\u003e (+\u003cadded\u003e -\u003cremoved\u003e)\nNumbers: \u003cmeasured numbers against the bar\u003e; \u003ctests passed\u003e\nDeviations: none|\u003cwhat differs from the brief, and why\u003e\nOpen: none|\u003cwhat is left, with file:line\u003e\nGate: passed full|fast \u003cduration\u003e|failed \u003cstep\u003e\n```\n" },
+  { id: "G1-S3", prompt: "Slice G1-S3. Brief docs/process/briefs/G1-S3.md (sha 3f2a91c0). Base 4be1c07. Picks: none.\n\nYou are the lane for this slice. Follow this contract exactly.\n\n# Lane contract\n\nYou build one slice in your own git worktree, commit it through the project gate and end with a report.\nThe brief is the whole task: its goal, its acceptance and its stop rule.\n\n## Steps\n\n1. Run `caster lane setup --id G1-S3`. It records the lane and prepares the worktree. Then run\n   `git status \u0026\u0026 git log -3` to see where you start.\n2. Read only the brief: `caster brief show G1-S3`, the copy committed on the integration branch. Do not\n   read other briefs, reviews, STATUS or DECISIONS.\n3. Build what the brief asks, inside your worktree. Scratch files go to `build/G1-S3/`, which git ignores.\n4. Test through the entry point: the brief\u0027s `entry:` test and every `run:` line of its acceptance block must\n   pass, and every `bar:` claim must be measured.\n5. Commit with `caster lane commit G1-S3 -m \"\u003csummary\u003e\"`. It writes the subject and trailers and runs the\n   project gate with the main checkout\u0027s hooks. When the gate is slow, run `caster gate run --detach`, then\n   `caster gate wait --timeout 540` until it returns a result, and commit once it passes.\n6. End with the report below as your final message.\n\n## Rules\n\n- Foreground commands only, each with a timeout of 600000 ms or less. Never run a command in the background.\n- Stay inside your worktree. Never edit protected paths: `caster.toml`, `.caster/`, `AGENTS.md`, `CLAUDE.md`,\n  `.github/workflows/`, the briefs, the plan, STATUS, DECISIONS or reviews. A change they need goes under Open.\n- Never push, and never change git config, the hooks directory or branches. Commit only with\n  `caster lane commit`; the hooks refuse a commit that skips the gate.\n- Never run owner commands (hold, go, signoff, ask answer, allow-protected, attest-private), and never start,\n  attach to or resume another session.\n- When the brief is wrong or its stop rule fires, stop and report `Accepted: no` or `partly`, with the reason\n  under Open. Do not widen the scope.\n- You run inside a workflow, where nobody answers questions mid-run: decide by the brief, and report.\n\n## Report\n\nYour final message is this report and nothing else: at most 10 lines of `Key: value`.\n\n```\nSlice: G1-S3\nCommit: \u003csha7\u003e\nAccepted: yes|partly|no\nChanged: \u003cfiles\u003e (+\u003cadded\u003e -\u003cremoved\u003e)\nNumbers: \u003cmeasured numbers against the bar\u003e; \u003ctests passed\u003e\nDeviations: none|\u003cwhat differs from the brief, and why\u003e\nOpen: none|\u003cwhat is left, with file:line\u003e\nGate: passed full|fast \u003cduration\u003e|failed \u003cstep\u003e\n```\n" },
+]
+
+const LANE = { phase: 'Build', isolation: 'worktree' }
+
+phase('Build')
+const reports = await parallel(SLICES.map((s) => () => agent(s.prompt, { ...LANE, label: s.id })))
+return SLICES.map((s, i) => ({ id: s.id, report: reports[i] || null }))

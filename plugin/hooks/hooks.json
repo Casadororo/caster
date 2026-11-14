@@ -1,0 +1,100 @@
+{
+  "description": "caster hook handlers (architecture §10.4). Exec form, no `if` filters, no async entries; PreToolUse blocks the tool call when its handler cannot run.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "session-start"], "timeout": 10, "onFailure": "continue" }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "user-prompt"], "timeout": 5, "onFailure": "continue" }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "pre-tool-use"], "timeout": 10, "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "pre-tool-use"], "timeout": 10, "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "Read|Grep|Glob",
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "pre-tool-use"], "timeout": 10, "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "pre-tool-use"], "timeout": 10, "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "Workflow",
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "pre-tool-use"], "timeout": 10, "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "SendMessage",
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "pre-tool-use"], "timeout": 10, "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_caster_team__.*",
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "pre-tool-use"], "timeout": 10, "onFailure": "block" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "post-commit"], "timeout": 10, "onFailure": "continue" }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "subagent-start"], "timeout": 5, "onFailure": "continue" }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "subagent-stop"], "timeout": 15, "onFailure": "continue" }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "stop-failure"], "timeout": 5, "onFailure": "continue" }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          { "type": "command", "command": "caster", "args": ["hook", "pre-compact"], "timeout": 10, "onFailure": "continue" }
+        ]
+      }
+    ]
+  }
+}

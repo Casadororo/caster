@@ -1,0 +1,54 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Questions</title>
+<style>
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; }
+h1 { margin-bottom: .2rem; }
+.summary { color: #555; margin-top: 0; }
+.group { margin-top: 2rem; }
+.question { border: 1px solid #d0d0d5; border-radius: 8px; padding: .8rem 1rem; margin: .8rem 0; }
+.question.open { border-left: 5px solid #c4421a; }
+.question.answered { border-left: 5px solid #2e7d32; color: #444; }
+.options { margin: .2rem 0 .4rem; }
+.meta { color: #555; font-size: 13px; }
+.answer { font-weight: 600; }
+@media (prefers-color-scheme: dark) {
+  body { background: #161618; color: #e6e6e6; }
+  .question { border-color: #3a3a40; }
+  .question.answered, .summary, .meta { color: #aaa; }
+}
+</style>
+</head>
+<body>
+<h1>Questions</h1>
+<p class="summary">1 open of 2</p>
+<section class="group">
+<h2>A. Blocks the milestone</h2>
+<article class="question open" id="q3">
+<h3>3. Retry policy</h3>
+<p><b>Question:</b> How often does the client retry?</p>
+<p><b>Context:</b> Uploads fail &lt;daily&gt;.</p>
+<p><b>Options:</b></p>
+<ul class="options">
+<li>(a) never</li>
+<li>(b) three times</li>
+</ul>
+<p class="meta"><b>Default:</b> b <b>Blocks:</b> G2-S4 <b>Source:</b> docs&#x2f;design.md ~120</p>
+<p class="answer"><b>Answer:</b> </p>
+</article>
+<article class="question answered" id="q2">
+<h3>2. Log format</h3>
+<p><b>Question:</b> Text or JSON?</p>
+<p class="meta"><b>Default:</b> a </p>
+<p class="answer"><b>Answer:</b> b</p>
+</article>
+</section>
+</body>
+</html>

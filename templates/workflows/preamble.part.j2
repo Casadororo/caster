@@ -1,0 +1,33 @@
+{#- The first step of every rendered workflow (architecture §8.3): the hold and brief-lint checks that the
+    launch hooks may not see for workflow-internal agents (fact V13). Needs `slices` (each with `id`). -#}
+const IDS = {{ slices|map(attribute="id")|list|tojson }}
+
+const CHECK = {
+  type: 'object',
+  properties: {
+    hold: { type: 'boolean' },
+    failing: { type: 'array', items: { type: 'string' } },
+    detail: { type: 'string' },
+  },
+  required: ['hold', 'failing'],
+}
+
+phase('Check')
+const check = await agent(
+  'Run each command below in the foreground, with a timeout of 600000 ms or less, and change nothing.\n' +
+    '1. `caster owner state --json`: set hold to true when the hold in its data is active.\n' +
+    '2. For each slice ID, `caster brief lint <ID> --json`: list in failing every ID whose lint is not clean ' +
+    'or that fails to run.\n' +
+    'Put the hold reason or the lint findings, briefly, in detail.\n' +
+    'Slice IDs: ' + IDS.join(', '),
+  { label: 'hold and brief checks', phase: 'Check', effort: 'low', schema: CHECK },
+)
+if (!check) {
+  return { stopped: 'the hold and brief checks did not report; nothing was launched' }
+}
+if (check.hold) {
+  return { stopped: 'a hold is active; nothing was launched', detail: check.detail || '' }
+}
+if (check.failing.length > 0) {
+  return { stopped: 'brief lint failed; nothing was launched', failing: check.failing, detail: check.detail || '' }
+}

@@ -1,0 +1,30 @@
+{#- A Workflow script that builds a chain of slices as parallel lanes (`caster workflow render lanes`,
+    architecture §8.3). The script itself never commits, pushes or messages an agent; each lane commits its own
+    work through `caster lane commit`, as its contract says, and only foreground commands run.
+    Variables: `slices`, each with `id`, `brief_path`, `brief_sha`, `base` and `picks` (a list); optionally
+    `model` and `effort` for the lanes (the `[roles] lane` values). -#}
+// Rendered by `caster workflow render lanes` (caster {{ version|safe }}). Re-render it instead of editing it.
+export const meta = {
+  name: 'caster-lanes',
+  description: 'Build caster slices as parallel lanes, after the hold and brief-lint checks',
+  whenToUse: 'Launching several briefed caster slices at once',
+  phases: [
+    { title: 'Check', detail: 'the hold state and the brief lint of every slice' },
+    { title: 'Build', detail: 'one lane per slice, each in its own worktree' },
+  ],
+}
+
+{% include "workflows/preamble.part.j2" %}
+
+const SLICES = [
+{% for s in slices %}
+{% set prompt %}{% with mode = "workflow", id = s.id, brief_path = s.brief_path, brief_sha = s.brief_sha, base = s.base, picks = s.picks %}{% include "lane/contract.md.j2" %}{% endwith %}{% endset %}
+  { id: {{ s.id|tojson }}, prompt: {{ prompt|tojson }} },
+{% endfor %}
+]
+
+const LANE = { phase: 'Build', isolation: 'worktree'{% if model is defined and model %}, model: {{ model|tojson }}{% endif %}{% if effort is defined and effort %}, effort: {{ effort|tojson }}{% endif %} }
+
+phase('Build')
+const reports = await parallel(SLICES.map((s) => () => agent(s.prompt, { ...LANE, label: s.id })))
+return SLICES.map((s, i) => ({ id: s.id, report: reports[i] || null }))

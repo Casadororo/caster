@@ -1,0 +1,26 @@
+{#- The body of the managed block `caster executor install` merges into the codex adapter's vendor config
+    (`$CODEX_HOME/config.toml`), between `# >>> caster` markers (architecture §12.2, layer 4): one PreToolUse
+    hook calling the guard. Codex reads inline `[[hooks.PreToolUse]]` matcher groups from config.toml; a group
+    with no `matcher` covers every tool it hooks (shell, exec_command, apply_patch, MCP tools); `command` is a
+    shell command line, so the guard's arguments go into it; exit 2 refuses the call. The block holds arrays of
+    tables only, so it is valid TOML wherever it is appended; when the merged file does not parse, install
+    restores the original. It passes the leak lint.
+    From the Codex hooks and config docs (2026-11-14), the adapter's part, not this block's:
+    - Codex runs a hook from config.toml only once its hash is trusted, and lets the tool run when a hook errors
+      or times out, so the adapter passes `--dangerously-bypass-hook-trust` (or records the trust at install)
+      and `executor smoke` proves the guard refuses a write outside the clone;
+    - since Codex 0.134.0 `--profile` no longer reads `[profiles.<name>]` from config.toml, and a top-level key
+      cannot be appended safely, so the approval policy (`never`) and sandbox (`workspace-write`) are command-line
+      settings of the adapter;
+    - config.toml has no deny-rule key (execpolicy rules are separate files), so `deny` is not used here: the
+      guard's policy refuses those commands.
+    Variables: `guard` (the guard binary's path) and `policy` (the guard-policy.json path), as for the kimi block. -#}
+# Every tool call goes through the guard first, which allows only work inside this executor's clone; it exits 2
+# to refuse a call. Written by `caster executor install` (caster {{ version }}); re-run it instead of editing
+# this block.
+[[hooks.PreToolUse]]
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = {{ (guard|shell_word ~ " check --policy " ~ policy|shell_word ~ " --format toolcall")|toml }}
+timeout = 10

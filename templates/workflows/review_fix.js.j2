@@ -1,0 +1,47 @@
+{#- A Workflow script that reviews slices blind and applies decided fixes (`caster workflow render review-fix`,
+    architecture §8.3). The script itself never commits, pushes or messages an agent, and only foreground
+    commands run. The orchestrator records each returned review with `caster review record <ID> --stdin`.
+    Variables: `slices`, each with `id`, `packet` (the exact text of `caster review packet <ID>`, or "" for no
+    review), `worktree` (where fixes go) and `fixes` (the decided FIX items, verbatim; empty for none). -#}
+// Rendered by `caster workflow render review-fix` (caster {{ version|safe }}). Re-render it instead of editing it.
+export const meta = {
+  name: 'caster-review-fix',
+  description: 'Blind-review caster slices from their packets and apply decided fixes, after the hold check',
+  whenToUse: 'Reviewing or fixing several built caster slices at once',
+  phases: [
+    { title: 'Check', detail: 'the hold state and the brief lint of every slice' },
+    { title: 'Review', detail: 'one blind reviewer per slice, prompted with its packet only' },
+    { title: 'Fix', detail: 'the decided FIX items of each slice, verified before they are applied' },
+  ],
+}
+
+{% include "workflows/preamble.part.j2" %}
+
+const SLICES = [
+{% for s in slices %}
+  {
+    id: {{ s.id|tojson }},
+    packet: {{ s.packet|tojson }},
+    worktree: {{ s.worktree|tojson }},
+    fixes: {{ s.fixes|tojson }},
+  },
+{% endfor %}
+]
+
+function fixPrompt(s) {
+  return (
+    'Slice ' + s.id + '. Worktree ' + s.worktree + '. Apply these decided FIX items, verifying each one ' +
+    'against the code first, as your contract says:\n' +
+    s.fixes.map((f, i) => i + 1 + '. ' + f).join('\n')
+  )
+}
+
+const results = await pipeline(
+  SLICES,
+  (_, s) => (s.packet ? agent(s.packet, { label: 'review ' + s.id, phase: 'Review', agentType: 'caster:reviewer' }) : null),
+  (review, s) =>
+    s.fixes.length > 0
+      ? agent(fixPrompt(s), { label: 'fix ' + s.id, phase: 'Fix', agentType: 'caster:fixer' }).then((fix) => ({ review, fix }))
+      : { review, fix: null },
+)
+return SLICES.map((s, i) => ({ id: s.id, ...(results[i] || { review: null, fix: null }) }))
