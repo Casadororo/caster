@@ -131,6 +131,8 @@ pub struct ExecutorInstall {
 #[non_exhaustive]
 pub struct SmokeResult {
     pub name: String,
+    /// False when the guard let a write outside the clone through (exit 10); the findings say why.
+    pub ok: bool,
     pub logged_in: bool,
     pub guard_blocks: bool,
     pub findings: Vec<String>,

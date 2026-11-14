@@ -196,6 +196,14 @@
             "null"
           ],
           "default": null
+        },
+        "project": {
+          "description": "The project directory of a project- or local-scope installation (`projectPath` in `claude plugin list\n--json`), when the list names it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       }
     },

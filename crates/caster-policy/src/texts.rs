@@ -7,6 +7,12 @@ use crate::engine::{Hit, Rule, What};
 /// The reason every guard deny carries.
 pub const GUARD_REASON: &str = "not permitted in this sandbox";
 
+/// The neutral kinds a guard verdict's `rule` may hold, in no particular order: `neutral_kind` returns one of them
+/// (a test keeps the two together), and a hint is printed only for one of these.
+pub const GUARD_KINDS: &[&str] = &[
+    "path", "publish", "hooks", "history", "branch", "command", "dynamic", "input",
+];
+
 /// The neutral kind of a deny: what the guard's `explain` prints and what a guard verdict's `rule` holds.
 pub(crate) fn neutral_kind(h: &Hit) -> &'static str {
     match (h.rule, &h.what) {
@@ -180,5 +186,53 @@ fn rich(h: &Hit) -> (String, Option<String>) {
             format!("`{word}` is computed when the command runs, so it cannot be checked"),
             s("write the path literally"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_neutral_kinds_are_exactly_the_guard_kinds() {
+        let hits = [
+            Hit {
+                rule: Rule::Git01,
+                what: What::NoVerify,
+            },
+            Hit {
+                rule: Rule::Git02,
+                what: What::NoVerify,
+            },
+            Hit {
+                rule: Rule::Git03,
+                what: What::NoVerify,
+            },
+            Hit {
+                rule: Rule::Git04,
+                what: What::NoVerify,
+            },
+            Hit {
+                rule: Rule::Dynamic,
+                what: What::Dynamic,
+            },
+            Hit {
+                rule: Rule::Parse,
+                what: What::Unparsable,
+            },
+            Hit {
+                rule: Rule::Exec01,
+                what: What::DeniedCommand("x".into()),
+            },
+            Hit {
+                rule: Rule::Path01,
+                what: What::Outside("p".into(), "write"),
+            },
+        ];
+        let mut got: Vec<&str> = hits.iter().map(neutral_kind).collect();
+        got.sort_unstable();
+        let mut want = GUARD_KINDS.to_vec();
+        want.sort_unstable();
+        assert_eq!(got, want);
     }
 }

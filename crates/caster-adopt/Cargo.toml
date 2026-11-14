@@ -17,6 +17,7 @@ caster-io.workspace = true
 caster-op.workspace = true
 caster-templates.workspace = true
 chrono.workspace = true
+getrandom = "0.4.3"
 hex.workspace = true
 include_dir.workspace = true
 regex.workspace = true

@@ -130,6 +130,7 @@
         "HOLD_ACTIVE",
         "BUDGET_HOLD",
         "RUN_ACTIVE",
+        "REPORT_INVALID",
         "PROVIDER_UNAVAILABLE",
         "PROVIDER_AUTH",
         "EXECUTOR_FAILED",

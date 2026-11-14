@@ -233,7 +233,7 @@ pub(crate) fn status_word(out: &Output) -> String {
 /// The command string of `gate.verify`: the command itself, or the steps joined with ` && `. Its digest keys
 /// `gate.log` (architecture §6.6), in the generated hook and in caster-merge alike.
 pub fn verify_command(v: &GateVerify) -> String {
-    v.steps().join(" && ")
+    v.command()
 }
 
 /// The integration worktree of a config: `git.integration_worktree` (absolute, or relative to the main root), or
@@ -336,9 +336,8 @@ impl<'a> Site<'a> {
     /// commit, the config that enforcement in the integration worktree reads (§4.3). When the file is not
     /// committed yet (or the branch has no commit yet), the main root's trusted copy, with no commit.
     pub fn committed_cfg(&self) -> Result<(ProjectConfig, Option<String>), CasterError> {
-        // CR: caster_core::config::Project::load_from_git_with — a public form taking the git environment, so
-        // this git call runs under `git_env(ctx)` (the hermetic env in tests) like every other git call here.
-        match Project::load_from_git(self.main_root(), &self.branch_ref()) {
+        let env = git_env(self.ctx);
+        match Project::load_from_git_with(self.main_root(), &self.branch_ref(), &|c| env.apply(c)) {
             Ok(p) => {
                 let sha = p
                     .file

@@ -31,7 +31,7 @@ pub struct AdapterOpts {
     /// The generic adapter's JSONL field map: `kind`, `text`, `tool`, `session` and `usage`, each naming the
     /// field (a top-level key, or a JSON pointer starting with `/`) that holds it. A mapped field is tried
     /// before the defaults, which still apply.
-    // CR: caster-contracts::config::UserExecutor::fields — until it lands, only callers of `adapter_with` set it.
+    /// `run` fills it from the machine entry (`UserExecutor::fields`).
     pub fields: BTreeMap<String, String>,
 }
 

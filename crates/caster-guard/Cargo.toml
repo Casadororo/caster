@@ -17,7 +17,6 @@ path = "src/main.rs"
 # Without the `primary` feature: the guard carries only the executor rules (architecture §2).
 caster-policy = { path = "../caster-policy", default-features = false }
 chrono.workspace = true
-regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -28,5 +27,6 @@ assert_cmd.workspace = true
 caster-contracts.workspace = true
 insta.workspace = true
 predicates.workspace = true
+regex.workspace = true
 proptest.workspace = true
 tempfile.workspace = true

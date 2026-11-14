@@ -14,13 +14,13 @@
 //!   `--scope machine`; the materialised marketplace (its files and its registration) stays while another
 //!   project on this machine still uses it, and the last project out takes it along, whichever setup added it.
 //!
-//! The records it consumed move to `adopt/uninstalled/<txn>/`, with the git config keys it unset, so `caster
-//! rollback <txn>` of the uninstall brings the records back with the files and sets those keys again.
+//! The git config keys it unsets are steps of the transaction (`Txn::git_config_unset`), so `caster rollback
+//! <txn>` sets them again with the files. The records it consumed move to `adopt/uninstalled/<txn>/`, and
+//! rollback brings them back.
 //!
-//! A transaction cannot journal a key unset yet (CR `caster-io::fsx::Txn::git_config_unset`), so a project
-//! uninstall unsets its keys and moves its records after the transaction. It writes both down first, marked
-//! pending ([`record::Unsets`]): an uninstall cut in between is finished by the next `uninstall`, and `init`
-//! refuses until then, so a stale `core.hooksPath` never outlives the hooks it pointed at unnoticed.
+//! A project uninstall moves its records after the transaction. It writes the list down first, marked pending
+//! ([`record::Unsets`]): an uninstall cut in between is finished by the next `uninstall`, and `init` refuses
+//! until then, so stale records never describe files that are gone.
 
 use crate::init::{self, Plan, ledger_txn};
 use crate::paths::{self, git_env, lenient_project, machine_journal, project_journal, user_config_file};
@@ -79,22 +79,20 @@ fn is_empty_rest(f: &FileFate, bytes: &[u8]) -> bool {
 }
 
 /// Plans the removals of a set of records into `plan`. `skip` decides which recorded paths stay (the marketplace
-/// while other projects use it). Returns the git config keys to unset after the transaction, with the value each
-/// holds.
+/// while other projects use it). A git config key goes back to its earlier value, or is unset, in the transaction.
 fn plan_removals(
     ctx: &Ctx,
     recs: &[(PathBuf, Record)],
     plan: &mut Plan,
     shown_root: Option<&Path>,
     skip: &dyn Fn(&Path) -> bool,
-) -> Result<Vec<(PathBuf, String, String)>, CasterError> {
+) -> Result<(), CasterError> {
     let shown = |p: &Path| match shown_root {
         Some(r) => paths::rel(r, p),
         None => paths::fwd(p),
     };
     let mut files: BTreeMap<PathBuf, FileFate> = BTreeMap::new();
     let mut order: Vec<PathBuf> = Vec::new();
-    let mut unsets = Vec::new();
     let mut git_done: Vec<(PathBuf, String)> = Vec::new();
     for (_, rec) in recs {
         for step in rec.steps.iter().rev() {
@@ -108,6 +106,10 @@ fn plan_removals(
                 }
                 git_done.push((path.clone(), key.clone()));
                 let cur = paths::config_get(&ctx.env, &path, key)?;
+                if cur == step.old {
+                    // Already as it was before init (an uninstall cut short, or the owner did it): nothing to do.
+                    continue;
+                }
                 if cur.as_deref() != Some(new.as_str()) {
                     plan.refused.push(refused(
                         &shown(&path),
@@ -120,7 +122,7 @@ fn plan_removals(
                     Some(old) => {
                         plan.git_config(ctx, &path, key, old)?;
                     }
-                    None => unsets.push((path.clone(), key.clone(), new.clone())),
+                    None => plan.git_config_unset(&path, key),
                 }
                 continue;
             }
@@ -206,7 +208,7 @@ fn plan_removals(
             plan.file(path, bytes.clone(), WriteMode::Replace, false);
         }
     }
-    Ok(unsets)
+    Ok(())
 }
 
 /// The user config without `[projects.<id>]`, when its `repo` is still the one setup wrote.
@@ -298,22 +300,16 @@ fn project(ctx: &Ctx) -> Result<UninstallOutput, CasterError> {
     let journal = project_journal(&ops);
     let dir = record::dir_of(&journal);
     // An earlier uninstall cut short after its transaction is finished first: the owner confirmed it then.
-    let (finished, finished_result) = finish_pending(ctx, &ops, &root)?;
+    let finished_result = finish_pending(ctx, &ops)?;
     let recs = record::read_all(&dir, "init");
     let txn = Txn::begin(&journal, "uninstall")?.with_git_env(git_env(&ctx.env));
     let mut plan = Plan::new(txn);
-    let unsets = plan_removals(ctx, &recs, &mut plan, Some(&root), &|_| false)?;
-    let mut shown = plan.plan(Some(&root));
-    for (file, key, _) in &unsets {
-        shown.steps.push(unset_step(&paths::rel(&root, file), key));
-    }
+    plan_removals(ctx, &recs, &mut plan, Some(&root), &|_| false)?;
+    let shown = plan.plan(Some(&root));
     let go = !recs.is_empty() && ui::confirmed(ctx, &shown, "Remove these?");
     let mut out = UninstallOutput::default();
     out.scope = "project".into();
     out.plan = shown;
-    // Under `--plan` the cut uninstall's records are still in place, so its keys would show twice.
-    out.plan.steps.retain(|s| !finished.contains(s));
-    out.plan.steps.splice(0..0, finished);
     out.result = finished_result;
     if !go {
         return Ok(out);
@@ -329,14 +325,6 @@ fn project(ctx: &Ctx) -> Result<UninstallOutput, CasterError> {
     let stash = record::stash_dir(&dir, &id);
     let mut intent = record::Unsets {
         pending: true,
-        keys: unsets
-            .iter()
-            .map(|(file, key, value)| record::Unset {
-                file: file.to_string_lossy().into_owned(),
-                key: key.clone(),
-                value: value.clone(),
-            })
-            .collect(),
         records: recs
             .iter()
             .filter_map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -344,11 +332,10 @@ fn project(ctx: &Ctx) -> Result<UninstallOutput, CasterError> {
     };
     let result = {
         let _lock = opsfs::lock(&ops)?;
-        // CR: caster-io::fsx::Txn::git_config_unset — the keys are unset after the transaction, so what follows
-        // it is written down before it applies: an uninstall cut in between is finished by the next one.
+        // What follows the transaction (the records move) is written down before it applies: an uninstall cut in
+        // between is finished by the next one.
         record::write_unsets(&stash, &intent)?;
-        // Applied even when only unsets remain, so the uninstall has a journal that `rollback` finds.
-        let mut result = match txn.apply() {
+        let result = match txn.apply() {
             Ok(r) => r,
             Err(e) => {
                 // The transaction undid itself: there is nothing to finish.
@@ -357,11 +344,7 @@ fn project(ctx: &Ctx) -> Result<UninstallOutput, CasterError> {
                 return Err(e);
             }
         };
-        for file in complete(ctx, &dir, &stash, &mut intent).map_err(|e| cut_error(e, &id))? {
-            if !result.applied.contains(&file) {
-                result.applied.push(file);
-            }
-        }
+        complete(&dir, &stash, &mut intent).map_err(|e| cut_error(e, &id))?;
         prune_dirs(&deleted, &root);
         result
     };
@@ -400,10 +383,10 @@ fn unfinished(ops: &Path) -> Option<String> {
 }
 
 /// Before `init` plans: an uninstall of this repository cut short after its transaction (in `ops`, or in the ops
-/// dir the repository resolves to) is finished, as the owner confirmed it then. Otherwise its pending unset of
-/// `core.hooksPath` would later remove the key this `init` relies on. Under `--plan`, which writes nothing, it
+/// dir the repository resolves to) is finished, as the owner confirmed it then. Otherwise its pending records would later be
+/// stashed under the records this `init` writes. Under `--plan`, which writes nothing, it
 /// refuses instead.
-pub(crate) fn finish_before_init(ctx: &Ctx, ops: &Path, root: &Path) -> Result<(), CasterError> {
+pub(crate) fn finish_before_init(ctx: &Ctx, ops: &Path) -> Result<(), CasterError> {
     let mut dirs = vec![ops.to_path_buf()];
     if let Some((_, _, other)) = lenient_project(ctx)
         && !dirs.contains(&other)
@@ -418,29 +401,27 @@ pub(crate) fn finish_before_init(ctx: &Ctx, ops: &Path, root: &Path) -> Result<(
             return Err(CasterError::new(
                 ErrorCode::TxnConflict,
                 format!(
-                    "uninstall {txn} was cut short before it unset its git config keys; `caster uninstall` or \
+                    "uninstall {txn} was cut short before it moved its records; `caster uninstall` or \
                      `caster init` without --plan finishes it"
                 ),
             )
             .with_run("caster uninstall"));
         }
-        finish_pending(ctx, &ops, root)?;
+        finish_pending(ctx, &ops)?;
     }
     Ok(())
 }
 
 /// Finishes the uninstalls of a project that were cut short. One whose transaction applied gets the steps after
-/// it ([`complete`]); one whose transaction never applied changed nothing else, so only its note goes. Returns a
-/// plan step per git config key it unsets and, when it finished one, that uninstall's result. Under `--plan` it
-/// only shows the keys.
-fn finish_pending(ctx: &Ctx, ops: &Path, root: &Path) -> Result<(Vec<TxnStep>, Option<TxnResult>), CasterError> {
+/// it ([`complete`]); one whose transaction never applied changed nothing else, so only its note goes. Returns the
+/// result of the one it finished. Under `--plan` it changes nothing.
+fn finish_pending(ctx: &Ctx, ops: &Path) -> Result<Option<TxnResult>, CasterError> {
     let journal = project_journal(ops);
     if cut_short(&journal).is_empty() {
-        return Ok((Vec::new(), None));
+        return Ok(None);
     }
     let _lock = if ctx.opts.plan { None } else { Some(opsfs::lock(ops)?) };
     let dir = record::dir_of(&journal);
-    let mut steps = Vec::new();
     let mut result = None;
     for (txn, stash, mut intent, applied) in cut_short(&journal) {
         if !applied {
@@ -450,38 +431,21 @@ fn finish_pending(ctx: &Ctx, ops: &Path, root: &Path) -> Result<(Vec<TxnStep>, O
             }
             continue;
         }
-        for u in &intent.keys {
-            let file = Path::new(&u.file);
-            if paths::config_get(&ctx.env, file, &u.key)?.as_deref() == Some(u.value.as_str()) {
-                steps.push(unset_step(&paths::rel(root, file), &u.key));
-            }
-        }
         if ctx.opts.plan {
             continue;
         }
         let mut r = TxnResult::default();
-        r.applied = complete(ctx, &dir, &stash, &mut intent).map_err(|e| cut_error(e, &txn))?;
+        complete(&dir, &stash, &mut intent).map_err(|e| cut_error(e, &txn))?;
         r.journal = journal.join(&txn).to_string_lossy().into_owned();
         r.id = txn;
         result = Some(r);
     }
-    Ok((steps, result))
+    Ok(result)
 }
 
-/// What an uninstall does after its transaction applied: each git config key is unset while it still holds the
-/// value init set, the consumed records move into the stash, and the note is marked done. Each step can run
-/// again, so an uninstall cut short finishes by running this once more. Returns the config files it changed.
-fn complete(ctx: &Ctx, dir: &Path, stash: &Path, intent: &mut record::Unsets) -> Result<Vec<String>, CasterError> {
-    let mut changed: Vec<String> = Vec::new();
-    for u in &intent.keys {
-        let file = Path::new(&u.file);
-        if paths::config_get(&ctx.env, file, &u.key)?.as_deref() == Some(u.value.as_str()) {
-            paths::config_unset(&ctx.env, file, &u.key)?;
-            if !changed.contains(&u.file) {
-                changed.push(u.file.clone());
-            }
-        }
-    }
+/// What an uninstall does after its transaction applied: the consumed records move into the stash and the note is
+/// marked done. Each step can run again, so an uninstall cut short finishes by running this once more.
+fn complete(dir: &Path, stash: &Path, intent: &mut record::Unsets) -> Result<(), CasterError> {
     for name in &intent.records {
         // A plain file name of the records dir, nothing else.
         if Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name.as_str()) {
@@ -501,8 +465,7 @@ fn complete(ctx: &Ctx, dir: &Path, stash: &Path, intent: &mut record::Unsets) ->
         }
     }
     intent.pending = false;
-    record::write_unsets(stash, intent)?;
-    Ok(changed)
+    record::write_unsets(stash, intent)
 }
 
 /// The error of an uninstall whose transaction applied but whose later steps failed.
@@ -510,7 +473,7 @@ fn cut_error(e: CasterError, txn: &str) -> CasterError {
     CasterError::new(
         e.code,
         format!(
-            "uninstall {txn} removed its files but did not finish (git config keys or records): {}",
+            "uninstall {txn} removed its files but did not finish (its records): {}",
             e.message
         ),
     )
@@ -524,15 +487,6 @@ fn prune_stash(stash: &Path) {
     {
         let _ = std::fs::remove_dir(parent);
     }
-}
-
-/// A plan step for a git config key unset after the transaction.
-fn unset_step(shown: &str, key: &str) -> TxnStep {
-    let mut s = TxnStep::default();
-    s.path = shown.to_string();
-    s.action = TxnAction::GitConfig;
-    s.diff = format!("--- a/{shown}\n+++ b/{shown}\n@@ {key} @@\n-{key}\n");
-    s
 }
 
 fn machine(ctx: &Ctx) -> Result<UninstallOutput, CasterError> {
@@ -562,7 +516,7 @@ fn machine(ctx: &Ctx) -> Result<UninstallOutput, CasterError> {
     let mut plan = Plan::new(txn);
     // The marketplace's files are handled whole below, whoever wrote each one.
     let skip = |p: &Path| p.starts_with(&market);
-    let unsets = plan_removals(ctx, &recs, &mut plan, None, &skip)?;
+    plan_removals(ctx, &recs, &mut plan, None, &skip)?;
     // The last project out takes the whole materialised marketplace along: caster generated every file in it.
     let used_market = recs.iter().any(|(_, r)| {
         r.plugin.as_ref().is_some_and(|pr| pr.mode == "local")
@@ -614,11 +568,6 @@ fn machine(ctx: &Ctx) -> Result<UninstallOutput, CasterError> {
     } else {
         Some(txn.apply()?)
     };
-    // `setup` sets no git config key, so this is empty today; a machine uninstall cut short is finished by running
-    // it again, since its records move last (after the plugin calls).
-    for (file, key, _) in &unsets {
-        paths::config_unset(&ctx.env, file, key)?;
-    }
     prune_dirs(&deleted, &market);
     if !keep_market && market.is_dir() && std::fs::read_dir(&market).is_ok_and(|mut d| d.next().is_none()) {
         let _ = std::fs::remove_dir(&market);

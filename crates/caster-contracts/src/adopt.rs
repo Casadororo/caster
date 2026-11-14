@@ -177,6 +177,9 @@ pub struct PluginInfo {
     pub scope: Scope,
     pub enabled: bool,
     pub path: Option<String>,
+    /// The project directory of a project- or local-scope installation (`projectPath` in `claude plugin list
+    /// --json`), when the list names it.
+    pub project: Option<String>,
 }
 
 /// `init` (`caster.init/1`).
@@ -235,4 +238,14 @@ pub struct UpOutput {
     pub session: LaunchedSession,
     /// When the one-time up token expires.
     pub token_expires: Option<DateTime<Utc>>,
+}
+
+/// `<ops>/up-token.json`: the one-time token `caster up` writes and the hooks consume by deleting the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct UpToken {
+    pub nonce: String,
+    pub created: Option<DateTime<Utc>>,
+    pub expires: Option<DateTime<Utc>>,
 }

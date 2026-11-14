@@ -625,10 +625,8 @@ pub(crate) fn report_op(ctx: &Ctx, input: LaneReportInput) -> Result<LaneReportO
     let text = read_input(input.stdin, input.file.as_deref(), "lane report")?;
     secrets::guard(&text)?;
     let max = usize::try_from(site.cfg.lane.report_max_lines).unwrap_or(usize::MAX);
-    // CR: caster_contracts::ErrorCode::REPORT_INVALID — a report that does not parse is exit 10 in §8.2; until the
-    // code exists it is USAGE (exit 2).
     let (mut rep, problems) =
-        report::parse_lane_report_with_problems(&text, max).map_err(|e| e.into_error(ErrorCode::Usage))?;
+        report::parse_lane_report_with_problems(&text, max).map_err(|e| e.into_error(ErrorCode::ReportInvalid))?;
     if !rep.slice.trim().is_empty() && rep.slice.trim() != id.raw {
         return Err(usage(format!(
             "the report is for {}, not {}",

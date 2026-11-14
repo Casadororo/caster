@@ -97,7 +97,7 @@ pub(crate) fn child_env(ctx: &Ctx) -> EnvPolicy {
 /// The command string of `gate.verify`: the command itself, or the steps joined with ` && `, so the gate stops
 /// at the first failing step. Its digest keys `gate.log` (architecture §6.6).
 pub fn verify_command(v: &GateVerify) -> String {
-    v.steps().join(" && ")
+    v.command()
 }
 
 /// The role a ledger line written by this invocation names: `CASTER_ROLE`'s hint, else `interactive`.
@@ -234,7 +234,8 @@ impl<'a> Repo<'a> {
     /// The config committed at `sha` on the integration branch (`git show <sha>:caster.toml`), the config that
     /// enforcement reads (§4.3): a lane's edited copy never reaches it.
     pub fn trusted_at(&self, sha: &str) -> Result<ProjectConfig, CasterError> {
-        Ok(Project::load_from_git(self.main_root(), sha)?.cfg)
+        let env = git_env(self.ctx);
+        Ok(Project::load_from_git_with(self.main_root(), sha, &|c| env.apply(c))?.cfg)
     }
 
     /// The brief's path for a slice, repository-relative.

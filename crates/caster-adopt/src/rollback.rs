@@ -8,7 +8,7 @@
 //! again the git config keys it unset.
 
 use crate::init::ledger_txn;
-use crate::paths::{self, git_env, lenient_project, machine_journal, project_journal};
+use crate::paths::{git_env, lenient_project, machine_journal, project_journal};
 use crate::record;
 use crate::ui;
 use caster_contracts::adopt::{RollbackOutput, TxnSummary};
@@ -36,8 +36,8 @@ fn plain_id(id: &str) -> bool {
 }
 
 /// After a rollback: the records that described the transaction no longer hold. An uninstall's consumed records
-/// come back, and the git config keys it unset outside its transaction are set again while still unset.
-fn fix_records(ctx: &Ctx, journal: &Path, txn: &str) -> Result<(), CasterError> {
+/// come back (the git config keys it unset are journaled in its transaction, which the rollback restored).
+fn fix_records(journal: &Path, txn: &str) -> Result<(), CasterError> {
     let dir = record::dir_of(journal);
     if let Some((path, mut rec)) = record::find_txn(&dir, txn) {
         if rec.plugin.is_some() {
@@ -49,12 +49,6 @@ fn fix_records(ctx: &Ctx, journal: &Path, txn: &str) -> Result<(), CasterError> 
         }
     }
     let stash = record::stash_dir(&dir, txn);
-    for u in record::read_unsets(&stash).keys {
-        let file = Path::new(&u.file);
-        if paths::config_get(&ctx.env, file, &u.key)?.is_none() {
-            paths::config_set(&ctx.env, file, &u.key, &u.value)?;
-        }
-    }
     record::remove_unsets(&stash)?;
     if let Ok(rd) = std::fs::read_dir(&stash) {
         for e in rd.filter_map(Result::ok) {
@@ -104,7 +98,7 @@ pub(crate) fn run(ctx: &Ctx, input: RollbackInput) -> Result<RollbackOutput, Cas
         // A project's journal and records live in its ops dir (architecture §5).
         let _lock = ops.as_deref().map(opsfs::lock).transpose()?;
         let result = Txn::rollback_with_env(journal, id, &git_env(&ctx.env))?;
-        fix_records(ctx, journal, id)?;
+        fix_records(journal, id)?;
         result
     };
     if let Some(ops) = ops {

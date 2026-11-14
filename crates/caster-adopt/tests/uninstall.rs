@@ -16,7 +16,7 @@ fn adopt_dir(w: &World) -> PathBuf {
 }
 
 /// Puts an applied project uninstall back into the state a cut right after its transaction leaves: its records
-/// still in place, its git config keys still set, its note still pending.
+/// still in place and its note still pending (its git config keys went with the transaction).
 fn cut_after_txn(w: &World, txn: &str) {
     let adopt = adopt_dir(w);
     let stash = adopt.join("uninstalled").join(txn);
@@ -30,10 +30,6 @@ fn cut_after_txn(w: &World, txn: &str) {
     let note = stash.join("unset.json");
     let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&note).unwrap()).unwrap();
     assert!(!v["records"].as_array().unwrap().is_empty(), "{v}");
-    for k in v["keys"].as_array().unwrap() {
-        w.git(&["config", k["key"].as_str().unwrap(), k["value"].as_str().unwrap()])
-            .unwrap();
-    }
     v["pending"] = true.into();
     std::fs::write(&note, serde_json::to_string_pretty(&v).unwrap()).unwrap();
 }
@@ -49,34 +45,26 @@ fn adopt_uninstall_cut_short_is_finished_by_the_next_run() {
             .unwrap();
     assert_eq!(note["pending"], false, "a finished uninstall leaves a finished note");
     cut_after_txn(&w, &id);
-    assert_eq!(w.config("core.hooksPath").as_deref(), Some(".caster/hooks"));
+    assert_eq!(w.config("core.hooksPath"), None, "the transaction unset the key");
 
-    // `--plan` shows the key the cut uninstall still has to unset, and writes nothing.
+    // `--plan` writes nothing, and shows no step for the cut uninstall: its transaction applied.
     let mut ctx = w.ctx();
     ctx.opts.plan = true;
     let mut input = UninstallInput::default();
     input.scope = UninstallScope::Project;
     let shown = UninstallOp::run(&ctx, input).unwrap().0;
-    let lines = plan_lines(&shown.plan);
-    assert_eq!(
-        lines
-            .iter()
-            .filter(|l| *l == "git_config .git/config core.hooksPath")
-            .count(),
-        1,
-        "shown once: {lines:?}"
-    );
+    assert!(shown.plan.steps.is_empty(), "{:?}", plan_lines(&shown.plan));
     assert!(shown.result.is_none());
-    assert_eq!(w.config("core.hooksPath").as_deref(), Some(".caster/hooks"));
+    assert_eq!(w.config("core.hooksPath"), None);
 
-    // `init --plan` refuses while it is cut short: its plan would start from the stale key.
+    // `init --plan` refuses while it is cut short: its records are still in place.
     let mut input = InitInput::default();
     input.preset = PresetArg::Rust;
     let err = InitOp::run(&ctx, input).unwrap_err();
     assert_eq!(err.code, ErrorCode::TxnConflict);
     assert!(err.message.contains(&id), "{}", err.message);
 
-    // The next uninstall finishes it: the key goes, the records move, and nothing else is left to remove.
+    // The next uninstall finishes it: the records move, and nothing else is left to remove.
     let done = w.uninstall(UninstallScope::Project).unwrap();
     assert_eq!(w.config("core.hooksPath"), None);
     assert_eq!(done.result.as_ref().map(|r| r.id.as_str()), Some(id.as_str()));

@@ -315,6 +315,15 @@ impl Git {
             .to_string())
     }
 
+    /// The full SHA of the tree of a revision (`<rev>^{tree}`).
+    pub fn tree(&self, rev: &str) -> Result<String, CasterError> {
+        arg_ok("revision", rev)?;
+        Ok(self
+            .text(&["rev-parse", "--verify", &format!("{rev}^{{tree}}")])?
+            .trim()
+            .to_string())
+    }
+
     /// The paths a range changes (the protected-path check): the diff between the range's endpoints, `A..B` for
     /// the two commits and `A...B` from their merge base. Renames count as the old and the new path.
     pub fn changed_paths(&self, range: &str) -> Result<Vec<String>, CasterError> {

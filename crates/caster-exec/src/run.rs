@@ -16,7 +16,7 @@
 use crate::adapters::{AdapterOpts, adapter_with};
 use crate::childenv::child_env;
 use crate::install::resolve_cli;
-use crate::paths::{host, kind_of, runs_dir, scratch_rel};
+use crate::paths::{host, kind_of, machine_entry, runs_dir, scratch_rel};
 use crate::sandbox::prepare_branch;
 use crate::stream::{LAST_MESSAGE_MAX, cut};
 use crate::{Check, ChildEnv, ExecEnv, Executor, RunMeta, RunRequest, leak};
@@ -464,7 +464,13 @@ pub(crate) fn run(ctx: &Ctx, req: &RunRequest) -> Result<RunSummary, CasterError
     let p = ctx.project()?;
     let env = &req.env;
     let kind = kind_of(ctx, &env.name);
-    let adapter: Arc<dyn Executor> = Arc::from(adapter_with(&kind, AdapterOpts::default()).ok_or_else(|| {
+    let aopts = AdapterOpts {
+        fields: machine_entry(ctx, &env.name)
+            .map(|e| e.fields.clone())
+            .unwrap_or_default(),
+        ..AdapterOpts::default()
+    };
+    let adapter: Arc<dyn Executor> = Arc::from(adapter_with(&kind, aopts).ok_or_else(|| {
         CasterError::new(
             ErrorCode::ConfigInvalid,
             format!("executor {}: unknown kind {kind}", env.name),

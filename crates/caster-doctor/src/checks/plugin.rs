@@ -12,7 +12,6 @@ use gray_matter::Matter;
 use gray_matter::engine::YAML;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 /// The binary's version; the plugin's must equal it (architecture §6.3).
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -30,39 +29,11 @@ pub(crate) const AGENTS: &[&str] = &[
 
 const SETUP: &str = "caster setup --yes";
 
-mod embedded {
-    include!(concat!(env!("OUT_DIR"), "/plugin_files.rs"));
-}
-
-/// The binary's embedded plugin tree hash, the `+<sha8>` of the local marketplace version (architecture §10.1):
-/// sha256 over every file of `plugin/` in path order, each as `<path> NUL <length> NUL <bytes>`, cut to 8 hex
-/// digits. `None` when the build embedded no plugin file.
-// CR: caster-op::Ctx::plugin_tree — the hash is caster-adopt's `plugin_tree_hash()` (it embeds plugin/ for
-// setup), which this tier-3 crate cannot call. Until the caster lib passes it through the context, this shim
-// embeds the same tree and hashes it the same way; both crates build from one `plugin/` in one build.
-// The request is filed in A7's final report (`Open:`). Until it lands, integration owes the cross-check
-// `caster version` `plugin_tree` == `caster_adopt::plugin_tree_hash()`, and both crates pin the reference vector
-// of `doctor_tree_hash_frames_each_file`. When it lands, delete this shim, `embedded`, `tree_hash`, its two
-// tests and the `plugin_files` part of build.rs, and read the context's value here.
-pub(crate) fn binary_plugin_tree(_ctx: &Ctx) -> Option<String> {
-    static TREE: LazyLock<Option<String>> = LazyLock::new(|| tree_hash(embedded::PLUGIN_FILES));
-    TREE.clone()
-}
-
-/// The tree hash of `(path, bytes)` files given in path order.
-fn tree_hash(files: &[(&str, &[u8])]) -> Option<String> {
-    if files.is_empty() {
-        return None;
-    }
-    let mut buf: Vec<u8> = Vec::with_capacity(files.iter().map(|(p, b)| p.len() + b.len() + 24).sum());
-    for (path, bytes) in files {
-        buf.extend_from_slice(path.as_bytes());
-        buf.push(0);
-        buf.extend_from_slice(bytes.len().to_string().as_bytes());
-        buf.push(0);
-        buf.extend_from_slice(bytes);
-    }
-    Some(caster_io::fsx::sha256_hex(&buf)[..8].to_string())
+/// The binary's embedded plugin tree hash, the `+<sha8>` of the local marketplace version (architecture §10.1),
+/// as the context carries it (`Ctx::plugin_tree`, from `caster_adopt::plugin_tree_hash()`). `None` when the
+/// context carries none.
+pub(crate) fn binary_plugin_tree(ctx: &Ctx) -> Option<String> {
+    ctx.plugin_tree.clone()
 }
 
 /// The materialised plugin, if `caster setup --plugin local` wrote one.
@@ -328,46 +299,6 @@ pub(crate) fn agent_types(_ctx: &Ctx, sh: &Shared) -> CheckResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn doctor_tree_hash_frames_each_file() {
-        // The reference vector of the architecture §10.1 framing, recomputed outside Rust. caster-adopt's
-        // `tree_hash` frames files the same way, so it must give this value for the same files.
-        let files: &[(&str, &[u8])] = &[("a.md", b"one"), ("b.md", b"two")];
-        assert_eq!(tree_hash(files).as_deref(), Some("99e00b02"));
-        let moved: &[(&str, &[u8])] = &[("a.mdb", b""), (".md", b"two")];
-        assert_ne!(tree_hash(files), tree_hash(moved));
-        assert_eq!(tree_hash(&[]), None);
-    }
-
-    #[test]
-    fn doctor_embedded_plugin_is_the_whole_tree() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin");
-        let mut on_disk: Vec<(String, Vec<u8>)> = walkdir::WalkDir::new(&root)
-            .into_iter()
-            .flatten()
-            .filter(|e| e.file_type().is_file())
-            .map(|e| {
-                let rel = e
-                    .path()
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .replace('\\', "/");
-                (rel, std::fs::read(e.path()).unwrap())
-            })
-            .collect();
-        on_disk.sort_by(|a, b| a.0.cmp(&b.0));
-        let embedded: Vec<(String, Vec<u8>)> = embedded::PLUGIN_FILES
-            .iter()
-            .map(|(p, b)| ((*p).to_string(), b.to_vec()))
-            .collect();
-        assert_eq!(embedded, on_disk);
-        assert!(embedded.iter().any(|(p, _)| p == ".claude-plugin/plugin.json"));
-        let tree = binary_plugin_tree(&caster_op::fakes::ctx(Path::new("."))).expect("a plugin tree");
-        assert!(tree.len() == 8 && tree.chars().all(|c| c.is_ascii_hexdigit()), "{tree}");
-    }
 
     #[test]
     fn doctor_split_version_reads_the_tree_hash() {

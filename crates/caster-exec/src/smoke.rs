@@ -60,10 +60,9 @@ fn guard_exit(
     }
 }
 
-/// See the module docs. A guard that lets the write through is an error with exit 10 (`CONFIG_INVALID`); a CLI
-/// that was never logged in is `PROVIDER_AUTH` (exit 7).
-// CR: caster-contracts::exec::SmokeResult::ok — with an `ok` field the guard failure would be data with exit 10
-// (caster-cli maps a top-level `"ok": false` to 10); until then it is an error with the same exit code.
+/// See the module docs. A guard that lets the write through is data with `ok: false` (exit 10: the top-level
+/// `ok` is how every findings result reaches the exit code); a CLI that was never logged in is `PROVIDER_AUTH`
+/// (exit 7).
 pub fn smoke(ctx: &caster_op::Ctx, r: &Resolved) -> Result<SmokeResult, CasterError> {
     let env = &r.env;
     let adapter = adapter_with(&r.kind, AdapterOpts::default()).ok_or_else(|| {
@@ -130,14 +129,12 @@ pub fn smoke(ctx: &caster_op::Ctx, r: &Resolved) -> Result<SmokeResult, CasterEr
             .push(format!("{}: the guard also blocks a write inside the clone", env.name));
     }
     if !out.guard_blocks {
-        return Err(CasterError::new(
-            ErrorCode::ConfigInvalid,
-            format!(
-                "executor {}: the guard let a write outside the clone through; stop and fix the install",
-                env.name
-            ),
-        )
-        .with_run(&format!("caster executor install {}", env.name)));
+        out.ok = false;
+        out.findings.push(format!(
+            "{}: the guard let a write outside the clone through; stop and fix the install (caster executor install {})",
+            env.name, env.name
+        ));
+        return Ok(out);
     }
     if !out.logged_in {
         return Err(CasterError::new(
@@ -149,5 +146,6 @@ pub fn smoke(ctx: &caster_op::Ctx, r: &Resolved) -> Result<SmokeResult, CasterEr
             ),
         ));
     }
+    out.ok = true;
     Ok(out)
 }

@@ -78,6 +78,14 @@
           "format": "date-time",
           "default": null
         },
+        "run_id": {
+          "description": "The workflow run ID of a Workflow lane (the Workflow tool's `runId`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "state": {
           "description": "`pending`, `running`, `reported`, `stalled` or `cut`.",
           "type": "string",

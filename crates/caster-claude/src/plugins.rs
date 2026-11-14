@@ -54,6 +54,7 @@ pub fn parse_list(text: &str) -> Option<Vec<PluginInfo>> {
                 p.scope = scope_of(v["scope"].as_str().unwrap_or("user"));
                 p.enabled = v["enabled"].as_bool().unwrap_or(true);
                 p.path = v["installPath"].as_str().filter(|s| !s.is_empty()).map(String::from);
+                p.project = v["projectPath"].as_str().filter(|s| !s.is_empty()).map(String::from);
                 p
             })
             .collect(),
@@ -101,7 +102,7 @@ mod tests {
     #[test]
     fn claude_plugin_list_json_maps_to_plugin_info() {
         let text = r#"[{"id":"caster@caster-local","version":"0.1.0+1a2b3c4d","scope":"local","enabled":true,
-            "installPath":"/data/plugins/cache/caster","installedAt":"2026-11-01T00:00:00Z","errors":[]},
+            "installPath":"/data/plugins/cache/caster","projectPath":"/work/app","installedAt":"2026-11-01T00:00:00Z","errors":[]},
             {"id":"other@market","version":"2.0.0","scope":"managed","enabled":false,"installPath":""},
             "not an object"]"#;
         let list = parse_list(text).unwrap();
@@ -112,9 +113,11 @@ mod tests {
         assert_eq!(list[0].scope, Scope::Local);
         assert!(list[0].enabled);
         assert_eq!(list[0].path.as_deref(), Some("/data/plugins/cache/caster"));
+        assert_eq!(list[0].project.as_deref(), Some("/work/app"));
         assert_eq!(list[1].scope, Scope::User, "a managed install is machine-wide");
         assert!(!list[1].enabled);
         assert_eq!(list[1].path, None);
+        assert_eq!(list[1].project, None);
         assert!(parse_list("{}").is_none());
         assert_eq!(parse_list("[]").unwrap(), Vec::new());
     }

@@ -733,11 +733,11 @@ mod tests {
         assert!(a[0].why.contains("run ID unknown"), "{}", a[0].why);
         assert!(a[0].why.contains("worktree-wf_42"), "{}", a[0].why);
 
-        // A recorded run (the CR stand-in until LaneInfo.run_id lands) is resumed as is.
+        // A recorded run is resumed as is.
         let mut lane = caster_contracts::state::LaneInfo::default();
         lane.id = Some("G1-S1".into());
         lane.kind = caster_contracts::config::LaneKind::Workflow;
-        lane.session_id = Some("run-7".into());
+        lane.run_id = Some("run-7".into());
         lane.state = "cut".into();
         w.e.lanes.push(lane);
         let a = w.rank(Verdict::Go);

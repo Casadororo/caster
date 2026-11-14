@@ -72,6 +72,7 @@ pub enum ErrorCode {
     HoldActive,
     BudgetHold,
     RunActive,
+    ReportInvalid,
     // provider
     ProviderUnavailable,
     ProviderAuth,
@@ -124,6 +125,7 @@ impl ErrorCode {
         Self::HoldActive,
         Self::BudgetHold,
         Self::RunActive,
+        Self::ReportInvalid,
         Self::ProviderUnavailable,
         Self::ProviderAuth,
         Self::ExecutorFailed,
@@ -172,6 +174,7 @@ impl ErrorCode {
             Self::HoldActive => "HOLD_ACTIVE",
             Self::BudgetHold => "BUDGET_HOLD",
             Self::RunActive => "RUN_ACTIVE",
+            Self::ReportInvalid => "REPORT_INVALID",
             Self::ProviderUnavailable => "PROVIDER_UNAVAILABLE",
             Self::ProviderAuth => "PROVIDER_AUTH",
             Self::ExecutorFailed => "EXECUTOR_FAILED",
@@ -201,7 +204,7 @@ impl ErrorCode {
             GateFailed | GateMissing | GateRunning | RegenDirty => Category::Gate,
             ReviewMissing | ReviewUndecided | ReviewInvalid | ReviewStale => Category::Review,
             NotFound | BriefLint | BriefLeak | BriefUncommitted | AcceptanceFailed | HoldActive | BudgetHold
-            | RunActive => Category::Flow,
+            | RunActive | ReportInvalid => Category::Flow,
             ProviderUnavailable | ProviderAuth | ExecutorFailed => Category::Provider,
             Io | TxnFailed | TxnConflict | LockTimeout => Category::Io,
             Internal | VersionSkew => Category::Internal,
@@ -221,7 +224,7 @@ impl ErrorCode {
             | HoldActive | BudgetHold | RunActive | TxnConflict | LockTimeout | VersionSkew => 5,
             OwnerOnly | OwnerAnswerRequired | ProtectedPathTouched => 6,
             ProviderUnavailable | ProviderAuth | ExecutorFailed => 7,
-            ConfigInvalid | ConfigScope | ReviewInvalid | BriefLint => 10,
+            ConfigInvalid | ConfigScope | ReviewInvalid | BriefLint | ReportInvalid => 10,
             GitFailed | Io | TxnFailed | Internal => 1,
         }
     }

@@ -23,8 +23,7 @@ use caster_io::fsx::atomic_write;
 use caster_io::text::one_line;
 use caster_op::Ctx;
 use caster_templates::TemplateCtx;
-use serde_json::{Value, json};
-use std::io::Read;
+use serde_json::json;
 use std::path::Path;
 
 /// The rule of a secret-pattern finding in `brief lint`.
@@ -36,9 +35,6 @@ pub const PARSE_RULE: &str = "PARSE";
 /// The rule of a brief that still holds a placeholder of the skeleton `brief new` writes: a `<title>`, or an
 /// acceptance line whose whole value is a `<...>` placeholder, which would otherwise lint clean and then run.
 pub const PLACEHOLDER_RULE: &str = "PLACEHOLDER";
-
-/// The most a transcript read by `brief show --from-transcript` may hold.
-const MAX_TRANSCRIPT: u64 = 256 * 1024 * 1024;
 
 /// A brief committed on the integration branch.
 #[derive(Debug, Clone)]
@@ -375,7 +371,7 @@ pub(crate) fn show_op(ctx: &Ctx, input: BriefShowInput) -> Result<BriefShow, Cas
     let id = site.slice(&input.id)?;
     let rel = site.brief_rel(&id.raw);
     let (text, commit) = if let Some(f) = &input.from_transcript {
-        (brief_from_transcript(f, &id.raw)?, None)
+        (brief_from_transcript(ctx, f, &id.raw)?, None)
     } else if let Some(c) = committed(&site, &id.raw)? {
         (c.text, Some(c.commit))
     } else if let Some(t) = working_copy(&site, &id.raw) {
@@ -410,26 +406,8 @@ pub(crate) fn show_op(ctx: &Ctx, input: BriefShowInput) -> Result<BriefShow, Cas
 
 /// The newest copy of `id`'s brief in a transcript: the last string in it that holds a `# <ID>: ...` title and
 /// parses as that slice's brief, cut at the end of an enclosing code fence.
-// CR: caster_op::TranscriptSource::texts — a provider method returning a transcript's text values, so that only
-// caster-claude reads transcript files (architecture §2). Until it lands, this reads the file the user names.
-fn brief_from_transcript(path: &Path, id: &str) -> Result<String, CasterError> {
-    let f = std::fs::File::open(path).map_err(|e| {
-        CasterError::new(
-            ErrorCode::NotFound,
-            format!("cannot read {}: {}", path.display(), e.kind()),
-        )
-    })?;
-    let mut buf = Vec::new();
-    f.take(MAX_TRANSCRIPT)
-        .read_to_end(&mut buf)
-        .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot read {}: {}", path.display(), e.kind())))?;
-    let text = String::from_utf8_lossy(&buf);
-    let mut strings: Vec<String> = Vec::new();
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        if let Ok(v) = serde_json::from_str::<Value>(line) {
-            collect_strings(&v, &mut strings);
-        }
-    }
+fn brief_from_transcript(ctx: &Ctx, path: &Path, id: &str) -> Result<String, CasterError> {
+    let strings = ctx.providers.transcripts.texts(path);
     let title = format!("# {id}:");
     strings
         .iter()
@@ -442,15 +420,6 @@ fn brief_from_transcript(path: &Path, id: &str) -> Result<String, CasterError> {
                 format!("no brief for {id} in the transcript {}", path.display()),
             )
         })
-}
-
-fn collect_strings(v: &Value, out: &mut Vec<String>) {
-    match v {
-        Value::String(s) if s.len() > 20 => out.push(s.clone()),
-        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out)),
-        Value::Object(m) => m.values().for_each(|x| collect_strings(x, out)),
-        _ => {}
-    }
 }
 
 /// The brief inside a text: from its title line to the end, or to the fence that encloses it.

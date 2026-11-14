@@ -130,6 +130,9 @@ pub struct Ctx {
     /// Why the project config could not be loaded, when discovery found one that is invalid. Ops that need a
     /// project return it; `doctor` and `config validate` report it.
     pub project_error: Option<CasterError>,
+    /// The tree hash of the plugin embedded in this binary (the `+<sha8>` of the local marketplace version), filled
+    /// by the `caster` lib from `caster_adopt::plugin_tree_hash()`; `None` when nothing set it (a test context).
+    pub plugin_tree: Option<String>,
 }
 
 impl Ctx {
@@ -150,6 +153,7 @@ impl Ctx {
             checks: Arc::new(Vec::new()),
             opts: GlobalOpts::default(),
             project_error: None,
+            plugin_tree: None,
         }
     }
 

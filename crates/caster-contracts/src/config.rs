@@ -375,6 +375,12 @@ impl GateVerify {
         .collect()
     }
 
+    /// The one canonical verify string: the steps joined with ` && `, so the gate stops at the first failing step.
+    /// Its digest keys `gate.log`; whoever runs, installs or checks the gate uses this string and no other.
+    pub fn command(&self) -> String {
+        self.steps().join(" && ")
+    }
+
     /// True when no step is configured.
     pub fn is_empty(&self) -> bool {
         self.steps().is_empty()
@@ -826,6 +832,8 @@ pub struct UserExecutor {
     pub path_extra: Vec<String>,
     /// Extra variable names passed through.
     pub env_pass: Vec<String>,
+    /// Adapter-specific settings as plain strings (a generic adapter's field map).
+    pub fields: BTreeMap<String, String>,
 }
 
 impl Default for UserExecutor {
@@ -840,6 +848,7 @@ impl Default for UserExecutor {
             quota: true,
             path_extra: Vec::new(),
             env_pass: Vec::new(),
+            fields: BTreeMap::new(),
         }
     }
 }

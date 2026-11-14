@@ -522,3 +522,17 @@ fn watched_files_move_with_the_repo() {
     fs::remove_dir_all(&r.root).unwrap();
     assert!(git.watched(&["main"]).is_empty());
 }
+
+#[test]
+fn io_git_tree_names_the_tree_of_a_revision() {
+    let r = Repo::new();
+    let git = r.open();
+    let a = r.commit("a.txt", "a\n", "A");
+    let tree = git.tree(&a).unwrap();
+    assert_eq!(tree.len(), 40);
+    assert_eq!(tree, r.git(&["rev-parse", &format!("{a}^{{tree}}")]).trim());
+    assert_eq!(git.tree("main").unwrap(), tree);
+    assert_eq!(git.tree("HEAD").unwrap(), git.write_tree().unwrap());
+    assert!(git.tree("--all").is_err());
+    assert!(git.tree("no-such-branch").is_err());
+}

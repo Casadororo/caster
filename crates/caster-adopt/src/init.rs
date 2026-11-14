@@ -140,7 +140,7 @@ fn is_slug(s: &str) -> bool {
 /// The command string of `gate.verify` whose digest keys `gate.log`: the command, or the steps joined with
 /// ` && ` (the form `merge finish` and the gate use).
 pub fn verify_command(v: &GateVerify) -> String {
-    v.steps().join(" && ")
+    v.command()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -650,6 +650,18 @@ impl Plan {
         Ok(())
     }
 
+    /// Unsets a git config key in a config file, in the transaction (rollback sets the old value again).
+    pub(crate) fn git_config_unset(&mut self, file: &Path, key: &str) {
+        self.txn.git_config_unset(file, key);
+        self.planned.push(Planned {
+            path: file.to_path_buf(),
+            action: TxnAction::GitConfig,
+            created: false,
+            blocks: Vec::new(),
+            key: None,
+        });
+    }
+
     /// The plan, with the refused steps, paths relative to `root` where they are inside it.
     pub(crate) fn plan(&self, root: Option<&Path>) -> TxnPlan {
         let mut plan = self.txn.plan();
@@ -791,8 +803,8 @@ pub(crate) fn run(ctx: &Ctx, input: InitInput) -> Result<InitOutput, CasterError
     }
 
     let ops_dir = ops_dir_of(&ctx.user, &cfg.project.id);
-    // The git config steps below start from the keys an uninstall cut short may still hold.
-    crate::uninstall::finish_before_init(ctx, &ops_dir, &root)?;
+    // An uninstall cut short after its transaction still holds records that describe files now gone.
+    crate::uninstall::finish_before_init(ctx, &ops_dir)?;
     let journal = project_journal(&ops_dir);
     let txn = Txn::begin(&journal, "init")?.with_git_env(git_env(&ctx.env));
     let mut plan = Plan::new(txn);

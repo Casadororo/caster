@@ -262,6 +262,45 @@ fn io_txn_git_config_step_round_trip() {
     assert!(bad.try_plan().is_err());
 }
 
+#[test]
+fn io_txn_git_config_unset_step_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hermetic = caster_op::fakes::git_test_env(tmp.path());
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let mut init = Command::new("git");
+    init.current_dir(&repo).args(["init", "-q"]);
+    hermetic.apply(&mut init);
+    assert!(init.status().unwrap().success());
+    let env = GitEnv::new(hermetic.vars().iter().cloned(), hermetic.removed().iter().copied());
+    let config = repo.join(".git").join("config");
+    config_set(&config, "core.hooksPath", ".caster/hooks", &env).unwrap();
+    let journal = tmp.path().join("txn");
+
+    let mut txn = Txn::begin(&journal, "unset").unwrap().with_git_env(env.clone());
+    txn.git_config_unset(&config, "core.hooksPath");
+    let plan = txn.try_plan().unwrap();
+    assert!(
+        plan.steps[0].diff.contains("-core.hooksPath = .caster/hooks"),
+        "{}",
+        plan.steps[0].diff
+    );
+    assert!(!plan.steps[0].diff.contains("\n+core"), "{}", plan.steps[0].diff);
+    let id = txn.apply().unwrap().id;
+    assert_eq!(config_get(&config, "core.hooksPath", &env).unwrap(), None);
+
+    Txn::rollback_with_env(&journal, &id, &env).unwrap();
+    assert_eq!(
+        config_get(&config, "core.hooksPath", &env).unwrap().as_deref(),
+        Some(".caster/hooks"),
+        "rollback sets the old value back"
+    );
+
+    let mut none = Txn::begin(&journal, "noop").unwrap().with_git_env(env.clone());
+    none.git_config_unset(&config, "core.neverSet");
+    assert!(none.try_plan().unwrap().steps.is_empty(), "an unset key is no step");
+}
+
 #[cfg(unix)]
 #[test]
 fn io_txn_write_exec_sets_and_restores_the_mode() {

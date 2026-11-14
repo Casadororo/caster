@@ -8,7 +8,7 @@ use caster_contracts::ErrorCode;
 use caster_contracts::flow::BriefMode;
 use caster_contracts::input::{BriefCommitInput, BriefLintInput, BriefNewInput, BriefShowInput};
 use caster_flow::{BriefCommitOp, BriefLintOp, BriefNewOp, BriefShowOp, PLACEHOLDER_RULE, SECRET_RULE};
-use caster_op::{Op, RenderOpts, RenderText};
+use caster_op::{Op, RenderOpts, RenderText, fakes};
 use caster_testkit::{FixtureRepo, brief_text};
 use common::{ID, World, code, config, config_full, err};
 
@@ -149,28 +149,24 @@ fn brief_show_sections_and_transcript() {
     // --from-transcript: the newest copy of the brief in a transcript, out of its code fence.
     let old = brief_text(ID).replace("One hour.", "Two hours.");
     let new = brief_text(ID);
-    let line = |text: &str| {
-        serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}).to_string()
-    };
     let transcript = w.repo.scratch().join("t.jsonl");
-    std::fs::write(
-        &transcript,
-        format!(
-            "{}\n{}\nnot json\n{}\n",
-            line(&format!("Draft:\n```markdown\n{old}```\n")),
-            line("unrelated text that is long enough to be read"),
-            line(&format!("Final:\n\n```markdown\n{new}```\nDone.")),
-        ),
-    )
-    .unwrap();
+    let mut ctx = w.ctx();
+    ctx.providers.transcripts = std::sync::Arc::new(fakes::FakeTranscripts::default().with_texts(
+        transcript.clone(),
+        vec![
+            format!("Draft:\n```markdown\n{old}```\n"),
+            "unrelated text that is long enough to be read".to_string(),
+            format!("Final:\n\n```markdown\n{new}```\nDone."),
+        ],
+    ));
     let mut i = BriefShowInput::default();
     i.id = ID.into();
     i.from_transcript = Some(transcript.clone());
-    let shown = BriefShowOp::run(&w.ctx(), i).expect("brief show --from-transcript").0;
+    let shown = BriefShowOp::run(&ctx, i).expect("brief show --from-transcript").0;
     assert_eq!(shown.text, new);
     assert_eq!(shown.commit, None);
     let mut i = BriefShowInput::default();
     i.id = "G1-S2".into();
     i.from_transcript = Some(transcript);
-    assert_eq!(code(BriefShowOp::run(&w.ctx(), i).map(|o| o.0)), ErrorCode::NotFound);
+    assert_eq!(code(BriefShowOp::run(&ctx, i).map(|o| o.0)), ErrorCode::NotFound);
 }

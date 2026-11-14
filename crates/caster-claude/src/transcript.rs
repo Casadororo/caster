@@ -164,10 +164,59 @@ pub fn idle_minutes(path: &Path, now: DateTime<Utc>) -> Option<f64> {
     Some(((now - last).num_milliseconds() as f64 / 60_000.0).max(0.0))
 }
 
+/// How much of a transcript [`texts`] reads at most.
+const TEXTS_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The text values in the transcript at `path`: every JSON string of more than 20 characters on its lines, in file
+/// order. An unreadable file has none.
+pub fn texts(path: &Path) -> Vec<String> {
+    use std::io::Read;
+    let Ok(f) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut buf = Vec::new();
+    if f.take(TEXTS_MAX_BYTES).read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        if let Ok(v) = serde_json::from_str::<Value>(line) {
+            collect_strings(&v, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_strings(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) if s.len() > 20 => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| collect_strings(x, out)),
+        Value::Object(m) => m.values().for_each(|x| collect_strings(x, out)),
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::util::parse_time;
+
+    #[test]
+    fn texts_lists_long_strings_in_order_and_skips_bad_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("t.jsonl");
+        std::fs::write(
+            &f,
+            "{\"a\":\"first string that is long enough\",\"b\":[\"short\",\"second string that is long enough\"]}\nnot json\n",
+        )
+        .unwrap();
+        assert_eq!(
+            texts(&f),
+            ["first string that is long enough", "second string that is long enough"]
+        );
+        assert!(texts(&tmp.path().join("missing.jsonl")).is_empty());
+    }
 
     #[test]
     fn reads_on_from_where_it_stopped() {

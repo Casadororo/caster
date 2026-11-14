@@ -17,9 +17,7 @@
 mod output;
 mod tree;
 
-pub use output::{
-    COMPLETIONS_CONTRACT, CompletionsOutput, HELP_CONTRACT, HelpOutput, VERSION_CONTRACT, adapter_schemas,
-};
+pub use output::{COMPLETIONS_CONTRACT, CompletionsOutput, HELP_CONTRACT, HelpOutput, VERSION_CONTRACT};
 
 use caster_contracts::meta::VersionOutput;
 use caster_contracts::{CasterError, ENVELOPE, Envelope, ErrorCode, Meta};
@@ -178,10 +176,9 @@ fn adapter_command(
         match mode {
             Mode::Text => output::write_text(out, &script),
             _ => {
-                let data = CompletionsOutput {
-                    shell: shell.to_string(),
-                    script,
-                };
+                let mut data = CompletionsOutput::default();
+                data.shell = shell.to_string();
+                data.script = script;
                 output::write_envelope(
                     out,
                     mode,
@@ -225,10 +222,9 @@ fn clap_error(
             0
         }
         (ErrorKind::DisplayHelp, mode) => {
-            let data = HelpOutput {
-                command: pre.command(),
-                text: rendered,
-            };
+            let mut data = HelpOutput::default();
+            data.command = pre.command();
+            data.text = rendered;
             output::write_envelope(out, mode, success(&pre.op_name(reg), HELP_CONTRACT, &data, meta));
             0
         }

@@ -101,40 +101,6 @@ pub(crate) fn config_get(env: &EnvFacts, file: &Path, key: &str) -> Result<Optio
     }
 }
 
-/// Unsets a git config key in a config file; an unset key is no error.
-// CR: caster-io::fsx::Txn::git_config_unset — until a transaction can journal an unset, `uninstall` unsets the
-// keys `init` added after its own transaction applied.
-pub(crate) fn config_unset(env: &EnvFacts, file: &Path, key: &str) -> Result<(), CasterError> {
-    let dir = file.parent().unwrap_or(Path::new("."));
-    let path = file.to_string_lossy();
-    let out = git(env, dir, &["config", "--file", &path, "--unset", key])?;
-    if out.success() || out.code == Some(5) {
-        Ok(())
-    } else {
-        Err(CasterError::new(
-            ErrorCode::GitFailed,
-            format!("git config --unset {key} failed: {}", first_line(&out.stderr)),
-        ))
-    }
-}
-
-/// Sets a git config key in a config file.
-// CR: caster-io::fsx::Txn::git_config_unset — the other half of the shim above: `rollback` of an `uninstall`
-// sets again the keys that uninstall unset outside its transaction.
-pub(crate) fn config_set(env: &EnvFacts, file: &Path, key: &str, value: &str) -> Result<(), CasterError> {
-    let dir = file.parent().unwrap_or(Path::new("."));
-    let path = file.to_string_lossy();
-    let out = git(env, dir, &["config", "--file", &path, key, value])?;
-    if out.success() {
-        Ok(())
-    } else {
-        Err(CasterError::new(
-            ErrorCode::GitFailed,
-            format!("git config {key} failed: {}", first_line(&out.stderr)),
-        ))
-    }
-}
-
 /// The effective value of a path-valued git config key in a repository (every scope, `~/` expanded as git
 /// expands it); `None` when unset.
 pub(crate) fn config_effective_path(env: &EnvFacts, dir: &Path, key: &str) -> Result<Option<String>, CasterError> {

@@ -8,6 +8,11 @@
       "type": "string",
       "default": ""
     },
+    "ok": {
+      "description": "False when the guard let a write outside the clone through (exit 10); the findings say why.",
+      "type": "boolean",
+      "default": false
+    },
     "logged_in": {
       "type": "boolean",
       "default": false

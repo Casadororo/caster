@@ -125,6 +125,12 @@ impl Project {
         load_from_git_with(main_root, rev, &|_| {})
     }
 
+    /// [`Project::load_from_git`] with every git call run under `env`: the caller's git environment, so a test
+    /// reads the committed config under the hermetic environment of architecture §17.
+    pub fn load_from_git_with(main_root: &Path, rev: &str, env: &dyn Fn(&mut Command)) -> Result<Self, CasterError> {
+        load_from_git_with(main_root, rev, env)
+    }
+
     /// The handle ops receive (architecture §7.3): this project with the ops dir `<ops.root>/<project.id>/`. The
     /// config source is `IntegrationRef` for a config read from git, `MainRoot` when the root is the main root,
     /// and `Worktree` otherwise.

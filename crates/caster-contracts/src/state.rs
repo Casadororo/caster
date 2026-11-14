@@ -337,6 +337,8 @@ pub struct LaneInfo {
     pub branch: Option<String>,
     pub base: Option<String>,
     pub started: Option<DateTime<Utc>>,
+    /// The workflow run ID of a Workflow lane (the Workflow tool's `runId`).
+    pub run_id: Option<String>,
     /// `pending`, `running`, `reported`, `stalled` or `cut`.
     pub state: String,
 }

@@ -245,14 +245,7 @@ pub(crate) fn lane(id: Option<&str>, kind: LaneKind, state: &str, at: DateTime<U
 }
 
 /// The one-time up token (architecture §8.3 `up`), read leniently: `{nonce, created, expires}`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct UpToken {
-    pub nonce: String,
-    pub created: Option<DateTime<Utc>>,
-    pub expires: Option<DateTime<Utc>>,
-}
+pub use caster_contracts::adopt::UpToken;
 
 /// Consumes the up token when `nonce` matches it and it has not expired: the file is deleted under the held
 /// lock, so the token works once. A token without an expiry lasts ten minutes from its creation.
@@ -422,11 +415,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ops = tmp.path();
         let write = |expires: DateTime<Utc>| {
-            let tok = UpToken {
-                nonce: "n0nce".into(),
-                created: Some(t(0)),
-                expires: Some(expires),
-            };
+            let mut tok = UpToken::default();
+            tok.nonce = "n0nce".into();
+            tok.created = Some(t(0));
+            tok.expires = Some(expires);
             opsfs::write_json(&ops.join(UP_TOKEN_FILE), &tok).unwrap();
         };
         write(t(10));

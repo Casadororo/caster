@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HelpOutput",
+  "description": "`--help` under `--json` (`caster.help/1`): an adapter-level output, not a registry op.",
+  "type": "object",
+  "properties": {
+    "command": {
+      "description": "The command, as typed: `caster slice list`.",
+      "type": "string",
+      "default": ""
+    },
+    "text": {
+      "description": "The help text clap renders.",
+      "type": "string",
+      "default": ""
+    }
+  }
+}

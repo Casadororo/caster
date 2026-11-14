@@ -126,11 +126,7 @@ pub fn spawn_detached(program: &str, args: &[&str], o: &RunOpts, log: &Path) -> 
     if let Some(parent) = log.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| err::io("cannot create", parent, &e))?;
     }
-    let out = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .map_err(|e| err::io("cannot open", log, &e))?;
+    let out = open_log(log).map_err(|e| err::io("cannot open", log, &e))?;
     let errs = out.try_clone().map_err(|e| err::io("cannot open", log, &e))?;
     let (stdin, stdin_path) = match &o.stdin {
         None => (Stdio::null(), None),
@@ -161,6 +157,22 @@ pub fn spawn_detached(program: &str, args: &[&str], o: &RunOpts, log: &Path) -> 
         }
     });
     Ok(pid)
+}
+
+/// Opens a detached child's log for appending. Unix: `O_APPEND`. Windows: std's append mode grants
+/// `FILE_APPEND_DATA` without `FILE_WRITE_DATA`, and Git's `sh` (an MSYS process) cannot write through such a
+/// handle, so the file is opened for writing and positioned at its end instead.
+fn open_log(log: &Path) -> std::io::Result<File> {
+    #[cfg(windows)]
+    {
+        let mut f = OpenOptions::new().create(true).write(true).truncate(false).open(log)?;
+        f.seek(SeekFrom::End(0))?;
+        Ok(f)
+    }
+    #[cfg(not(windows))]
+    {
+        OpenOptions::new().create(true).append(true).open(log)
+    }
 }
 
 /// Writes a detached child's stdin to a new file next to its log (`<log>.<pid>-<n>.stdin`, never one a running

@@ -29,6 +29,9 @@ pub fn quiet_config() -> String {
 }
 
 /// A fixture repository and the machine around it.
+/// The plugin tree hash the fixture contexts carry, as the `caster` lib would fill it.
+pub const PLUGIN_TREE: &str = "5a1ad0c4";
+
 pub struct World {
     pub repo: FixtureRepo,
     pub ops: PathBuf,
@@ -81,6 +84,7 @@ impl World {
 
     pub fn ctx_with(&self, extra: &[(&str, &str)]) -> Ctx {
         let mut ctx = fakes::ctx(self.root());
+        ctx.plugin_tree = Some(PLUGIN_TREE.to_string());
         ctx.env = self.env(extra);
         ctx.caps = Capabilities::all();
         ctx.user_file = Some(self.repo.scratch().join("user-config.toml"));
@@ -128,7 +132,7 @@ impl World {
     pub fn install_hooks(&self, verify: &str) {
         let mut c = caster_templates::init_ctx("generic", "fixture").unwrap();
         c.set("gate.verify", json!(verify));
-        let sha8 = caster_io::gatelog::verify_digest(&GateVerify::Command(verify.into()).steps().join(" && "));
+        let sha8 = caster_io::gatelog::verify_digest(&GateVerify::Command(verify.into()).command());
         c.set("gate.verify_sha8", json!(sha8));
         for hook in ["pre-commit", "pre-push"] {
             let text = caster_templates::render(&format!("hooks/{hook}.sh.j2"), &c).unwrap();

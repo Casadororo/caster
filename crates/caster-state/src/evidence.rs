@@ -11,7 +11,7 @@ use caster_contracts::flow::GateRecord;
 use caster_contracts::review::Review;
 use caster_contracts::state::{Integration, LaneInfo, LaneList};
 use caster_core::ids::IdGrammar;
-use caster_io::gitx::{Git, MergeTreeOutcome, RefInfo, Stamp};
+use caster_io::gitx::{Git, RefInfo, Stamp};
 use caster_io::ledger::{Filter, Ledger};
 use caster_op::Ctx;
 use chrono::{DateTime, Utc};
@@ -234,7 +234,7 @@ fn read_git(
     for r in &refs {
         if r.name.starts_with("refs/heads/")
             && e.lane_commits.get(&r.name).is_some_and(|c| !c.is_empty())
-            && let Some(t) = tree_of(git, &r.sha)
+            && let Ok(t) = git.tree(&r.sha)
         {
             e.trees.insert(r.sha.clone(), t);
         }
@@ -281,17 +281,6 @@ fn read_git(
             .collect::<Vec<GateRecord>>();
     }
     e.verify_digests = verify_digests(cfg);
-}
-
-/// The tree of a commit.
-///
-/// CR: caster-io::gitx::Git::tree — a three-way merge of a commit with itself is that commit's tree; this shim
-/// goes once `Git` can name a commit's tree directly.
-fn tree_of(git: &Git, sha: &str) -> Option<String> {
-    match git.merge_tree(sha, sha, sha) {
-        Ok(MergeTreeOutcome::Clean { tree }) => Some(tree),
-        _ => None,
-    }
 }
 
 /// The digests of the verify command strings a gate pass may be keyed by: the single command, each step, the

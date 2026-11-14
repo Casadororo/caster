@@ -166,13 +166,16 @@ fn families_register_in_the_architecture_order() {
 fn every_catalog_contract_is_served_by_an_op() {
     let served: BTreeSet<&str> = entries().iter().map(|e| e.data_contract).collect();
     // Contracts that are not an op's output: the envelope, the error, the ledger line, the review record,
-    // and the card form of `status` (its `--card` output).
+    // the card form of `status` (its `--card` output), and the two adapter-level outputs (`--help` and
+    // `completions` under `--json`).
     let not_ops = [
         "caster/1",
         "caster.error/1",
         "caster.ledger/1",
         "caster.review/1",
         "caster.status.card/1",
+        "caster.help/1",
+        "caster.completions/1",
     ];
     for name in schema::contract_names() {
         assert!(

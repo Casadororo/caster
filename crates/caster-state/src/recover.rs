@@ -62,13 +62,12 @@ fn worktree_of(e: &Evidence, s: &SliceState) -> Option<String> {
 /// The recorded workflow run of a Workflow lane, if any. Nothing is guessed: the lane branch name is not a run ID,
 /// and a wrong ID in a ready `do` payload resumes the wrong run or fails.
 ///
-/// CR: caster-contracts::state::LaneInfo.run_id — the workflow run ID is not recorded yet; until it is, the session
-/// recorded for the lane in `lanes.json` stands in for it.
+/// The ID is the `run_id` of the lane's entry in `lanes.json`.
 fn workflow_run(e: &Evidence, s: &SliceState) -> Option<String> {
     e.lanes
         .iter()
         .find(|l| l.id.as_deref() == Some(s.id.raw.as_str()))
-        .and_then(|l| l.session_id.as_deref())
+        .and_then(|l| l.run_id.as_deref())
         .map(str::trim)
         .filter(|r| !r.is_empty())
         .map(str::to_string)

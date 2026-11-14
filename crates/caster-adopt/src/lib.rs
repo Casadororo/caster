@@ -26,6 +26,7 @@ mod ui;
 mod uninstall;
 mod up;
 
+pub use caster_contracts::adopt::UpToken;
 pub use init::{preset_name, slug, verify_command};
 pub use ops::*;
 pub use paths::{machine_dir, machine_journal, marketplace_dir, project_journal};
@@ -34,4 +35,4 @@ pub use plugin::{
     plugin_id, plugin_tree_hash, plugin_version,
 };
 pub use setup::{ECONOMY_AUTO_COMPACT_WINDOW, materialised_version};
-pub use up::{ORCHESTRATE_PROMPT, UP_TOKEN_FILE, UP_TOKEN_TTL_MIN, UpToken, new_nonce};
+pub use up::{ORCHESTRATE_PROMPT, UP_TOKEN_FILE, UP_TOKEN_TTL_MIN, new_nonce, try_nonce};

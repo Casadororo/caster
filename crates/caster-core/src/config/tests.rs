@@ -256,7 +256,7 @@ fn load_from_git_reads_the_committed_config() {
     // The working copy differs from the commit: the commit wins.
     fs::write(fx.main.join(PROJECT_FILE), MAIN_CFG.replace("echo main", "echo dirty")).unwrap();
     let sha = git(&fx.env, &fx.main, &["rev-parse", "HEAD"]);
-    let p = load_from_git_with(&fx.main, "main", &env).unwrap();
+    let p = Project::load_from_git_with(&fx.main, "main", &env).unwrap();
     assert_eq!(verify_of(&p), "echo main");
     assert_eq!(p.file, PathBuf::from(format!("{sha}:{PROJECT_FILE}")));
     assert_eq!(

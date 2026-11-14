@@ -191,8 +191,8 @@ fn bench(w: &World) -> (Vec<Duration>, Vec<Duration>) {
 /// The hook's own share of a PreToolUse call (role resolution, the trusted spec, the ops-dir reads, the answer)
 /// stays under the 10 ms in-process budget of architecture §10.4. The handler times its own policy engine checks,
 /// so the hook's share of each call is that call's total minus the engine time inside it, and the assertion is on
-/// the 95th percentile of those per-call shares. The totals are dominated by the engine, which compiles its glob
-/// sets on every check; the ignored test below replaces this one once the engine keeps them.
+/// the 95th percentile of those per-call shares. The engine keeps its compiled glob sets, so the test below holds
+/// the whole call to the same budget.
 #[test]
 fn hook_pre_tool_use_overhead_p95_under_10_ms() {
     let w = World::new();
@@ -208,11 +208,9 @@ fn hook_pre_tool_use_overhead_p95_under_10_ms() {
     );
 }
 
-/// The whole PreToolUse call under 10 ms at p95 (architecture §10.4, build plan A4). Blocked by the policy
-/// engine, which compiles about 90 glob matchers on every check (13 ms per check in release, 35 ms in debug);
-/// reported as `CR caster-policy` in the A4 report, and run again by I2b once the engine keeps its compiled sets.
+/// The whole PreToolUse call under 10 ms at p95 (architecture §10.4, build plan A4): the policy engine compiles
+/// the protected and secret pattern sets once per spec and process.
 #[test]
-#[ignore = "I2b"]
 fn hook_pre_tool_use_in_process_p95_under_10_ms() {
     let w = World::new();
     w.record_lanes();

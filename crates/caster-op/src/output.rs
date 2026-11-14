@@ -1,7 +1,7 @@
 //! Op outputs: the text rendering trait, the rendered pair, and [`declare_output!`].
 
 use crate::ctx::{Format, GlobalOpts};
-use caster_contracts::{CasterError, ErrorCode};
+use caster_contracts::{CasterError, ErrorCode, Warning};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -38,6 +38,9 @@ pub trait RenderText {
 pub struct Rendered {
     pub json: Value,
     pub text: String,
+    /// The envelope's `warnings`. [`render`] fills them from the coded entries of the output's top-level
+    /// `warnings` list (see [`data_warnings`]); a caller that builds a `Rendered` itself sets them directly.
+    pub warnings: Vec<Warning>,
 }
 
 /// Serialises an output and renders its text.
@@ -46,7 +49,51 @@ pub fn render<T: Serialize + RenderText + ?Sized>(out: &T, opts: &RenderOpts) ->
         .map_err(|_| CasterError::new(ErrorCode::Internal, "the op output does not serialise to JSON"))?;
     let mut text = String::new();
     out.render_text(&mut text, opts);
-    Ok(Rendered { json, text })
+    let warnings = data_warnings(&json);
+    Ok(Rendered { json, text, warnings })
+}
+
+/// The envelope warnings carried by an op's data: each entry of its top-level `warnings` list that is a
+/// `{code, message}` object, or a string that starts with a `W_` code (`"W_OVERLAP: G2-S3 touches src/**"`).
+/// Entries without a code stay in the data only.
+pub fn data_warnings(data: &Value) -> Vec<Warning> {
+    let Some(Value::Array(items)) = data.get("warnings") else {
+        return Vec::new();
+    };
+    items.iter().filter_map(coded_warning).collect()
+}
+
+fn coded_warning(item: &Value) -> Option<Warning> {
+    match item {
+        Value::Object(m) => {
+            let code = m.get("code")?.as_str()?;
+            let message = m.get("message").and_then(Value::as_str).unwrap_or_default();
+            is_warning_code(code).then(|| Warning::new(code, message))
+        }
+        Value::String(s) => {
+            let end = s
+                .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+                .unwrap_or(s.len());
+            let (code, rest) = s.split_at(end);
+            if !is_warning_code(code) || !(rest.is_empty() || rest.starts_with([':', ' '])) {
+                return None;
+            }
+            let message = rest.trim_start_matches(':').trim();
+            Some(Warning::new(code, message))
+        }
+        _ => None,
+    }
+}
+
+/// `W_` followed by upper-case words: `W_STALE_WORKTREE`.
+fn is_warning_code(code: &str) -> bool {
+    code.strip_prefix("W_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.starts_with(|c: char| c.is_ascii_uppercase())
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    })
 }
 
 /// Pretty JSON as text, followed by a newline: the placeholder rendering of an output that has no text form yet.
@@ -127,4 +174,38 @@ macro_rules! declare_output {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn coded_warnings_are_lifted_from_the_data() {
+        let data = json!({"warnings": [
+            "W_OVERLAP: G2-S3 touches src/parser/**",
+            "W_STALE_WORKTREE 2 merged worktrees",
+            "W_UNDECIDED",
+            {"code": "W_MISSING", "message": "no brief"},
+            "3 slices ready",
+            "W_lower: not a code",
+            "W_OVERLAPPING-x",
+            {"code": "OVERLAP", "message": "no W_ prefix"},
+            7
+        ]});
+        let w: Vec<(String, String)> = data_warnings(&data).into_iter().map(|w| (w.code, w.message)).collect();
+        let pairs: Vec<(&str, &str)> = w.iter().map(|(c, m)| (c.as_str(), m.as_str())).collect();
+        assert_eq!(
+            pairs,
+            [
+                ("W_OVERLAP", "G2-S3 touches src/parser/**"),
+                ("W_STALE_WORKTREE", "2 merged worktrees"),
+                ("W_UNDECIDED", ""),
+                ("W_MISSING", "no brief"),
+            ]
+        );
+        assert!(data_warnings(&json!({"rows": []})).is_empty());
+        assert!(data_warnings(&json!([1, 2])).is_empty());
+    }
 }

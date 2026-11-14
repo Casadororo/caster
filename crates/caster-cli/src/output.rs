@@ -2,9 +2,8 @@
 //! keeps `--json` working when clap refuses the command line.
 
 use crate::tree;
-use caster_contracts::{CasterError, Envelope, ErrorCode, Meta, Recovery, Warning};
-use caster_op::{Format, OpEntry, Registry, Rendered, schemars};
-use serde::Serialize;
+use caster_contracts::{CasterError, Envelope, ErrorCode, Meta, Recovery};
+use caster_op::{Format, OpEntry, Registry, Rendered};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io::Write;
@@ -16,34 +15,7 @@ pub const COMPLETIONS_CONTRACT: &str = "caster.completions/1";
 /// The data contract of `--version` under `--json`: the `version` op's contract.
 pub const VERSION_CONTRACT: &str = "caster.version/1";
 
-/// `--help` under `--json` (`caster.help/1`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-#[schemars(crate = "caster_op::schemars")]
-#[non_exhaustive]
-pub struct HelpOutput {
-    /// The command, as typed: `caster slice list`.
-    pub command: String,
-    /// The help text clap renders.
-    pub text: String,
-}
-
-/// `completions <shell>` under `--json` (`caster.completions/1`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-#[schemars(crate = "caster_op::schemars")]
-#[non_exhaustive]
-pub struct CompletionsOutput {
-    pub shell: String,
-    pub script: String,
-}
-
-/// The schemas of the adapter-level outputs, by data contract.
-// CR: caster-contracts::schema::CATALOG — these two belong in the contract catalog with every other output.
-pub fn adapter_schemas() -> Vec<(&'static str, schemars::Schema)> {
-    vec![
-        (HELP_CONTRACT, schemars::schema_for!(HelpOutput)),
-        (COMPLETIONS_CONTRACT, schemars::schema_for!(CompletionsOutput)),
-    ]
-}
+pub use caster_contracts::meta::{CompletionsOutput, HelpOutput};
 
 /// How results reach stdout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,56 +38,9 @@ impl Mode {
 /// The envelope of an op's result: `data` on success, `error` on failure (architecture §6.1).
 pub(crate) fn envelope_of(op: &OpEntry, r: Result<Rendered, CasterError>, meta: Meta) -> Envelope {
     match r {
-        Ok(rendered) => {
-            let warnings = data_warnings(&rendered.json);
-            Envelope::success(op.name, op.data_contract, rendered.json, warnings, meta)
-        }
+        Ok(rendered) => Envelope::success(op.name, op.data_contract, rendered.json, rendered.warnings, meta),
         Err(e) => Envelope::failure(op.name, op.data_contract, e, meta),
     }
-}
-
-/// The envelope warnings carried by an op's data: each entry of its top-level `warnings` list that is a
-/// `{code, message}` object, or a string that starts with a `W_` code (`"W_OVERLAP: G2-S3 touches src/**"`).
-/// Entries without a code stay in the data only.
-// CR: caster-op::Rendered::warnings — ops have no channel to the envelope's warnings; remove once they do.
-pub(crate) fn data_warnings(data: &Value) -> Vec<Warning> {
-    let Some(Value::Array(items)) = data.get("warnings") else {
-        return Vec::new();
-    };
-    items.iter().filter_map(coded_warning).collect()
-}
-
-fn coded_warning(item: &Value) -> Option<Warning> {
-    match item {
-        Value::Object(m) => {
-            let code = m.get("code")?.as_str()?;
-            let message = m.get("message").and_then(Value::as_str).unwrap_or_default();
-            is_warning_code(code).then(|| Warning::new(code, message))
-        }
-        Value::String(s) => {
-            let end = s
-                .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
-                .unwrap_or(s.len());
-            let (code, rest) = s.split_at(end);
-            if !is_warning_code(code) || !(rest.is_empty() || rest.starts_with([':', ' '])) {
-                return None;
-            }
-            let message = rest.trim_start_matches(':').trim();
-            Some(Warning::new(code, message))
-        }
-        _ => None,
-    }
-}
-
-/// `W_` followed by upper-case words: `W_STALE_WORKTREE`.
-fn is_warning_code(code: &str) -> bool {
-    code.strip_prefix("W_").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest.starts_with(|c: char| c.is_ascii_uppercase())
-            && rest
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-    })
 }
 
 /// The exit code of a result: the error's code, or 10 when the data reports findings (`"ok": false` at the top
@@ -349,34 +274,6 @@ mod tests {
         let unexpected = "error: unexpected argument '--bogus' found\n\n  tip: to pass '--bogus' as a value, use '-- --bogus'\n\nUsage: caster slice list [OPTIONS]\n";
         assert_eq!(first_paragraph(unexpected), "unexpected argument '--bogus' found");
         assert_eq!(first_paragraph("\n\n"), "invalid command line");
-    }
-
-    #[test]
-    fn coded_warnings_are_lifted_from_the_data() {
-        let data = json!({"warnings": [
-            "W_OVERLAP: G2-S3 touches src/parser/**",
-            "W_STALE_WORKTREE 2 merged worktrees",
-            "W_UNDECIDED",
-            {"code": "W_MISSING", "message": "no brief"},
-            "3 slices ready",
-            "W_lower: not a code",
-            "W_OVERLAPPING-x",
-            {"code": "OVERLAP", "message": "no W_ prefix"},
-            7
-        ]});
-        let w: Vec<(String, String)> = data_warnings(&data).into_iter().map(|w| (w.code, w.message)).collect();
-        let pairs: Vec<(&str, &str)> = w.iter().map(|(c, m)| (c.as_str(), m.as_str())).collect();
-        assert_eq!(
-            pairs,
-            [
-                ("W_OVERLAP", "G2-S3 touches src/parser/**"),
-                ("W_STALE_WORKTREE", "2 merged worktrees"),
-                ("W_UNDECIDED", ""),
-                ("W_MISSING", "no brief"),
-            ]
-        );
-        assert!(data_warnings(&json!({"rows": []})).is_empty());
-        assert!(data_warnings(&json!([1, 2])).is_empty());
     }
 
     #[test]

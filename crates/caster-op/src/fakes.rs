@@ -163,9 +163,15 @@ impl QuotaSource for FakeQuota {
 pub struct FakeTranscripts {
     pub costs: BTreeMap<PathBuf, AgentCost>,
     pub idle: BTreeMap<PathBuf, f64>,
+    pub texts: BTreeMap<PathBuf, Vec<String>>,
 }
 
 impl FakeTranscripts {
+    pub fn with_texts(mut self, path: impl Into<PathBuf>, texts: Vec<String>) -> Self {
+        self.texts.insert(path.into(), texts);
+        self
+    }
+
     pub fn with_cost(mut self, path: impl Into<PathBuf>, cost: AgentCost) -> Self {
         self.costs.insert(path.into(), cost);
         self
@@ -188,6 +194,10 @@ impl TranscriptSource for FakeTranscripts {
 
     fn idle_minutes(&self, path: &Path) -> Option<f64> {
         self.idle.get(path).copied()
+    }
+
+    fn texts(&self, path: &Path) -> Vec<String> {
+        self.texts.get(path).cloned().unwrap_or_default()
     }
 }
 

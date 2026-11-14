@@ -117,6 +117,7 @@ fn build(opts: &GlobalOpts, env: EnvFacts, cwd: PathBuf, discovery: Discovery) -
     ctx.claude_home = Some(home.root);
     ctx.project = project;
     ctx.project_error = project_error;
+    ctx.plugin_tree = Some(caster_adopt::plugin_tree_hash());
     ctx.opts = opts.clone();
     let mut checks = caster_doctor::doctor_checks();
     checks.extend(caster_exec::doctor_checks());

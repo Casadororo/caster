@@ -77,33 +77,19 @@ pub(crate) struct PluginRec {
     pub cwd: String,
 }
 
-/// A git config key `uninstall` unsets after its transaction: the config file, the key and the value it holds.
-// CR: caster-io::fsx::Txn::git_config_unset — kept beside the consumed records so that `rollback` of the
-// uninstall sets the key again; a journaled unset makes this file unnecessary.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct Unset {
-    pub file: String,
-    pub key: String,
-    pub value: String,
-}
-
-/// What an uninstall does after its transaction applies: the git config keys it unsets and the records it
-/// consumes. Written with `pending` before the transaction applies, and again without it once both are done, so
-/// an uninstall cut in between is finished by the next `uninstall` or `init` (see [`crate::uninstall`]).
-// CR: caster-io::fsx::Txn::git_config_unset — with the unsets journaled in the transaction, only the records
-// would be left to move after it.
+/// What an uninstall does after its transaction applies: the records it consumes. Written with
+/// `pending` before the transaction applies, and again without it once they are moved, so an uninstall cut in
+/// between is finished by the next `uninstall` or `init` (see [`crate::uninstall`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Unsets {
     /// The transaction may have applied without the steps after it.
     pub pending: bool,
-    pub keys: Vec<Unset>,
     /// The file names, in the records directory, of the records the uninstall consumes.
     pub records: Vec<String>,
 }
 
-/// The file of an uninstall's unset keys, in its stash directory.
+/// The file of an uninstall's note, in its stash directory.
 const UNSETS_FILE: &str = "unset.json";
 
 /// Where an uninstall keeps the records it consumed: `adopt/uninstalled/<txn>/`.
@@ -111,18 +97,19 @@ pub(crate) fn stash_dir(dir: &Path, txn: &str) -> PathBuf {
     dir.join("uninstalled").join(txn)
 }
 
-/// Writes an uninstall's unset keys into its stash directory. A finished uninstall without keys leaves no file.
+/// Writes an uninstall's note into its stash directory. A finished uninstall that consumed no record leaves no
+/// file.
 pub(crate) fn write_unsets(stash: &Path, unsets: &Unsets) -> Result<(), CasterError> {
-    if !unsets.pending && unsets.keys.is_empty() {
+    if !unsets.pending && unsets.records.is_empty() {
         return remove_unsets(stash);
     }
     let mut bytes = serde_json::to_vec_pretty(unsets)
-        .map_err(|_| CasterError::new(ErrorCode::Internal, "the unset keys do not serialise"))?;
+        .map_err(|_| CasterError::new(ErrorCode::Internal, "the uninstall note does not serialise"))?;
     bytes.push(b'\n');
     atomic_write(&stash.join(UNSETS_FILE), &bytes)
 }
 
-/// An uninstall's unset keys, from its stash directory.
+/// An uninstall's note, from its stash directory.
 pub(crate) fn read_unsets(stash: &Path) -> Unsets {
     std::fs::read(stash.join(UNSETS_FILE))
         .ok()
@@ -149,7 +136,7 @@ pub(crate) fn pending(dir: &Path) -> Vec<(String, PathBuf, Unsets)> {
     out
 }
 
-/// Removes the unset keys' file from a stash directory; a missing one is no error.
+/// Removes the note file from a stash directory; a missing one is no error.
 pub(crate) fn remove_unsets(stash: &Path) -> Result<(), CasterError> {
     remove(&stash.join(UNSETS_FILE))
 }
@@ -254,20 +241,14 @@ mod tests {
     }
 
     #[test]
-    fn adopt_unset_keys_round_trip_in_the_stash() {
+    fn adopt_uninstall_note_round_trips_in_the_stash() {
         let tmp = tempfile::tempdir().unwrap();
         let stash = stash_dir(tmp.path(), "t1");
         assert_eq!(stash, tmp.path().join("uninstalled").join("t1"));
         write_unsets(&stash, &Unsets::default()).unwrap();
-        assert!(!stash.exists(), "a finished uninstall without keys leaves no file");
-        let u = Unset {
-            file: "/r/.git/config".into(),
-            key: "core.hooksPath".into(),
-            value: ".caster/hooks".into(),
-        };
+        assert!(!stash.exists(), "a finished uninstall without records leaves no file");
         let mut unsets = Unsets {
             pending: true,
-            keys: vec![u],
             records: vec!["init-t0.json".into()],
         };
         write_unsets(&stash, &unsets).unwrap();
@@ -278,7 +259,7 @@ mod tests {
         unsets.pending = false;
         write_unsets(&stash, &unsets).unwrap();
         assert!(pending(tmp.path()).is_empty(), "a finished uninstall is not pending");
-        assert_eq!(read_unsets(&stash), unsets, "its keys stay for rollback");
+        assert_eq!(read_unsets(&stash), unsets, "its note stays for rollback");
         remove_unsets(&stash).unwrap();
         remove_unsets(&stash).unwrap();
         assert_eq!(read_unsets(&stash), Unsets::default());

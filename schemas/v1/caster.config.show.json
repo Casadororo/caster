@@ -1323,6 +1323,14 @@
             "type": "string"
           },
           "default": []
+        },
+        "fields": {
+          "description": "Adapter-specific settings as plain strings (a generic adapter's field map).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
         }
       }
     },

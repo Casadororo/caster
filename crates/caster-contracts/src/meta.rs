@@ -113,3 +113,23 @@ pub struct VersionOutput {
     /// The plugin's embedded tree hash.
     pub plugin_tree: Option<String>,
 }
+
+/// `--help` under `--json` (`caster.help/1`): an adapter-level output, not a registry op.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct HelpOutput {
+    /// The command, as typed: `caster slice list`.
+    pub command: String,
+    /// The help text clap renders.
+    pub text: String,
+}
+
+/// `completions <shell>` under `--json` (`caster.completions/1`): an adapter-level output, not a registry op.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CompletionsOutput {
+    pub shell: String,
+    pub script: String,
+}

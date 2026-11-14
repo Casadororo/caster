@@ -373,6 +373,7 @@ dependencies = [
  "caster-templates",
  "caster-testkit",
  "chrono",
+ "getrandom 0.4.3",
  "hex",
  "include_dir",
  "insta",

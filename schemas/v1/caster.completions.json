@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CompletionsOutput",
+  "description": "`completions <shell>` under `--json` (`caster.completions/1`): an adapter-level output, not a registry op.",
+  "type": "object",
+  "properties": {
+    "shell": {
+      "type": "string",
+      "default": ""
+    },
+    "script": {
+      "type": "string",
+      "default": ""
+    }
+  }
+}

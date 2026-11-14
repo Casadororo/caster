@@ -30,7 +30,7 @@ mod texts;
 
 pub use engine::{RULE_DYNAMIC, RULE_UNPARSABLE};
 pub use guard::guard_check_with;
-pub use texts::GUARD_REASON;
+pub use texts::{GUARD_KINDS, GUARD_REASON};
 
 /// Who is acting. With the `primary` feature off, only [`Actor::Executor`] exists.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

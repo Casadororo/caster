@@ -2,15 +2,13 @@
 //! envelope on every path with the exit code of each error class, the output formats, `--plan`, `--timings`,
 //! `--contract`, completions, and parity with the JSON path the MCP server runs.
 
-use caster_cli::{
-    COMPLETIONS_CONTRACT, HELP_CONTRACT, VERSION, adapter_schemas, command, completions, envelope, run_with,
-};
+use caster_cli::{COMPLETIONS_CONTRACT, HELP_CONTRACT, VERSION, command, completions, envelope, run_with};
 use caster_contracts::config::ProjectConfig;
 use caster_contracts::input::{
     BriefLintInput, GateRunInput, HoldInput, MeasureCostInput, PushInput, QueueNoteInput, QuotaInput, SliceListInput,
     SliceShowInput, StatusInput,
 };
-use caster_contracts::{CasterError, Envelope, ErrorCode, Meta, Recovery};
+use caster_contracts::{CasterError, Envelope, ErrorCode, Meta, Recovery, Warning};
 use caster_op::{
     ConfigSource, Ctx, Effect, Family, Format, GlobalOpts, McpFamily, McpMeta, Op, ProjectHandle, Registry, RenderOpts,
     RenderText, Rendered, fakes,
@@ -441,13 +439,9 @@ fn cli_help_under_json_is_an_envelope() {
             .contains("Usage: caster slice list")
     );
     assert_envelope_snapshot!("envelope_help", env);
-    let schemas = adapter_schemas();
-    let (_, help_schema) = schemas
-        .iter()
-        .find(|(c, _)| *c == HELP_CONTRACT)
-        .expect("the help schema");
+    let help_schema = caster_contracts::schema::schema(HELP_CONTRACT).expect("the help schema");
     assert!(jsonschema::is_valid(help_schema.as_value(), &env["data"]));
-    assert!(schemas.iter().any(|(c, _)| *c == COMPLETIONS_CONTRACT));
+    assert!(caster_contracts::schema::schema(COMPLETIONS_CONTRACT).is_some());
 
     let env = run(&["--json", "--help"]).envelope();
     assert_eq!(env["op"], "");
@@ -784,6 +778,7 @@ fn cli_envelope_carries_data_or_error() {
         Ok(Rendered {
             json: json!({"rows": [], "warnings": ["W_OVERLAP touches src/**"]}),
             text: String::new(),
+            warnings: vec![Warning::new("W_OVERLAP", "touches src/**")],
         }),
         Meta::new("9.9.9", Some("p".into()), 5),
     );

@@ -42,6 +42,11 @@ pub trait QuotaSource: Send + Sync {
 pub trait TranscriptSource: Send + Sync {
     fn cost(&self, path: &Path) -> Result<AgentCost, CasterError>;
     fn idle_minutes(&self, path: &Path) -> Option<f64>;
+    /// The text values in a transcript (every JSON string of more than 20 characters, in file order), so that
+    /// only the provider reads transcript files. A transcript that cannot be read has none.
+    fn texts(&self, _path: &Path) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Every `claude plugin …` call goes through this.

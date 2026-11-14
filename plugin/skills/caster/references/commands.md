@@ -52,3 +52,4 @@ R read, O ops dir, P repository, M machine, Rm remote, W owner only. MCP names a
 | `GATE_RUNNING` | a detached gate is running | `caster gate wait --timeout 540` |
 | `NOT_PRIVATE`, `PUSH_REMOTE`, `NOT_FAST_FORWARD` | the push checks failed | report; never work around them |
 | `RUN_ACTIVE` | an executor run already holds the slice's lock | wait for its completion notice |
+| `REPORT_INVALID` | a lane report does not parse | fix the report to the lane report format and send it again |

@@ -123,7 +123,7 @@ pub(crate) fn expected(site: &Site) -> Result<Expected, CasterError> {
         )
         .with_run("caster config explain gate.verify"));
     }
-    let digest = gatelog::verify_digest(&steps.join(" && "));
+    let digest = gatelog::verify_digest(&cfg.gate.verify.command());
     let to_value = |v: Result<Value, serde_json::Error>| {
         v.map_err(|_| CasterError::new(ErrorCode::Internal, "the config does not serialise to JSON"))
     };

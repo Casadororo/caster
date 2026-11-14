@@ -564,7 +564,7 @@ On failure, `ok` is `false`, `data` is absent, and `error` is present:
 | git | `GIT_FAILED`, `DIRTY_TREE`, `MERGE_CONFLICT`, `NOT_FAST_FORWARD`, `PUSH_REMOTE`, `NOT_PRIVATE` |
 | gate | `GATE_FAILED`, `GATE_MISSING`, `GATE_RUNNING`, `REGEN_DIRTY` |
 | review | `REVIEW_MISSING`, `REVIEW_UNDECIDED`, `REVIEW_INVALID`, `REVIEW_STALE` |
-| flow | `NOT_FOUND`, `BRIEF_LINT`, `BRIEF_LEAK`, `BRIEF_UNCOMMITTED`, `ACCEPTANCE_FAILED`, `HOLD_ACTIVE`, `BUDGET_HOLD`, `RUN_ACTIVE` |
+| flow | `NOT_FOUND`, `BRIEF_LINT`, `BRIEF_LEAK`, `BRIEF_UNCOMMITTED`, `ACCEPTANCE_FAILED`, `HOLD_ACTIVE`, `BUDGET_HOLD`, `RUN_ACTIVE`, `REPORT_INVALID` |
 | provider | `PROVIDER_UNAVAILABLE`, `PROVIDER_AUTH`, `EXECUTOR_FAILED` |
 | io | `IO`, `TXN_FAILED`, `TXN_CONFLICT`, `LOCK_TIMEOUT` |
 | internal | `INTERNAL`, `VERSION_SKEW` |
@@ -1385,7 +1385,7 @@ When all hold, it runs `Git::push` (§7.4): an explicit full refspec, `push.defa
 
 Each tool's input schema is the op's `Input` and its output schema is the op's `Output`. The registry refuses to register an MCP op whose effect is anything but R or O. **Nothing that commits, merges, pushes, starts a run, or acts for the owner is ever an MCP tool.**
 
-**Role gating.** The MCP server cannot see which agent is calling it, so the PreToolUse hook on `mcp__plugin_caster_hive__.*` gates by `agent_type` (§10.4). Plugin subagents that list `tools` explicitly only get the MCP tools they name, so each agent file lists exactly its row below by full name (`mcp__plugin_caster_hive__status`, …); the hook is the second layer.
+**Role gating.** The MCP server cannot see which agent is calling it, so the PreToolUse hook on `mcp__plugin_caster_team__.*` gates by `agent_type` (§10.4). Plugin subagents that list `tools` explicitly only get the MCP tools they name, so each agent file lists exactly its row below by full name (`mcp__plugin_caster_team__status`, …); the hook is the second layer.
 
 | Role | May call |
 |---|---|
@@ -1425,7 +1425,7 @@ There are no component keys. The default layout (`skills/`, `agents/`, `hooks/ho
 {"mcpServers":{"team":{"command":"caster","args":["mcp","serve"]}}}
 ```
 
-The tools then appear to Claude Code as `mcp__plugin_caster_hive__<tool>`.
+The tools then appear to Claude Code as `mcp__plugin_caster_team__<tool>`.
 
 **Distribution: the local mode is the default.**
 
@@ -1477,7 +1477,7 @@ Plugin agents ignore `permissionMode`, `hooks` and `mcpServers`. Their restricti
 ---
 name: lane
 description: Builds one caster slice from its brief in an isolated worktree and commits through the project gate. Use only when the orchestrator launches a slice with the prompt from `caster lane plan`. Not for reviews, merges or questions.
-tools: Bash, Read, Edit, Write, Grep, Glob, WebFetch, WebSearch, mcp__plugin_caster_hive__status, mcp__plugin_caster_hive__slice, mcp__plugin_caster_hive__slices, mcp__plugin_caster_hive__brief_lint, mcp__plugin_caster_hive__gate_last
+tools: Bash, Read, Edit, Write, Grep, Glob, WebFetch, WebSearch, mcp__plugin_caster_team__status, mcp__plugin_caster_team__slice, mcp__plugin_caster_team__slices, mcp__plugin_caster_team__brief_lint, mcp__plugin_caster_team__gate_last
 model: opus
 effort: high
 isolation: worktree
@@ -1494,7 +1494,7 @@ Slice contract: follow lane-contract. Start: `caster lane setup --id <ID>`, `git
 | `fixer` | opus / medium | Bash, Read, Edit, Write, Grep, Glob | verifies each finding first; reports rejected claims with evidence |
 | `brief-writer` | sonnet | Read, Grep, Glob, Bash, Write | `skills: [brief]`; writes are confined to `paths.briefs`; ends with a clean lint |
 | `merger` | sonnet | Bash, Read, Edit, Write, Grep, Glob | `skills: [merge-contract]`; confined to the integration worktree |
-| `scribe` | haiku | Bash, Read, Write, the lane MCP tools, `mcp__plugin_caster_hive__queue_note` | queue notes, STATUS wording, owner summaries in the owner's language |
+| `scribe` | haiku | Bash, Read, Write, the lane MCP tools, `mcp__plugin_caster_team__queue_note` | queue notes, STATUS wording, owner summaries in the owner's language |
 | `digest` | haiku | Read, Grep, Glob, Bash | the orchestrator's eyes: reads one log, doc or diff and returns 10 lines or fewer with `file:line`; read-only allowlist like the reviewer |
 
 **Fallback when plugin agents fail to load** (incident 2.1.309): `caster lane plan --inline` emits a prompt for `general-purpose` that carries the whole contract. `doctor` check `AGT002` verifies that the agent types load.
@@ -1536,7 +1536,7 @@ Slice contract: follow lane-contract. Start: `caster lane setup --id <ID>`, `git
 | PreToolUse | `Agent\|Task` | `pre-tool-use` | **Lanes** (`caster:lane`, or a prompt whose first line is `Slice <ID>.`): the brief exists, is committed on the integration branch, and lints clean; no hold for roles in `hold_blocks`; the budget verdict is not `hold` (`slow` → `ask`), read from `snapshot.json`, which is recomputed through the injected `card` function when older than `snapshot_max_age_min` (failure → `ask`); a missing `Base` → deny with the exact prompt from `lane plan`. Registers the pending launch, keyed by the ID on the first line, in `lanes.json`. **Reviewer** (`caster:reviewer`): the SHA-256 of the prompt must equal a packet hash recorded by `review packet` in `<ops>/reviews/*.packet.json`; otherwise deny, with the packet text when it fits under 9,000 characters (R-REV-03). Off-role model → `additionalContext` note |
 | PreToolUse | `Workflow` | `pre-tool-use` | The hold and budget checks of the Agent entry, for every slice the workflow names. Whether this event fires is V13; the preamble of `workflow render` (§8.3) is the backstop |
 | PreToolUse | `SendMessage` | `pre-tool-use` | Allowed only when `to` is a lane recorded in `lanes.json` with `kind = "agent"`, or a session in `sessions.json`. Everything else is denied for the orchestrator and subagents: a workflow agent with "forks a second live copy; use resumeFromRunId", any other target with "not a recorded caster agent; use the relaunch action of `recover`". Interactive sessions get `ask` for unknown targets |
-| PreToolUse | `mcp__plugin_caster_hive__.*` | `pre-tool-use` | Role gating (§9) |
+| PreToolUse | `mcp__plugin_caster_team__.*` | `pre-tool-use` | Role gating (§9) |
 | PostToolUse | `Bash` | `post-commit` | Returns at once unless a lexed segment is a `git … commit` (any `-C`/`-c` form) or `caster lane commit`. Then: read the new HEAD tree; with no gate pass for it, return `decision: block`, reason "commit <sha7> skipped the gate (R-GIT-02); run `caster gate run` now; the merge re-runs it". Record `commit` with its gate evidence |
 | SubagentStart | (all) | `subagent-start` | Record `lane.started` (agent_id, agent_type, worktree root from cwd, branch, base = HEAD), reading branch and HEAD through the worktree's gitdir file with no git spawn, in the ledger and `lanes.json`. The pending launch is matched by the prompt's first line when the input carries it (V11); otherwise the lane's own first command, `caster lane setup --id <ID>`, completes the record. For lane and merger: `additionalContext` stating the setup command and the scratch dir |
 | SubagentStop | (all) | `subagent-stop` | Lane-type: parse `last_assistant_message` as a LaneReport → `lane.reported`; malformed and `!stop_hook_active` → `decision: block` once, with the format. Reviewer: `extract_json` → validate `caster.review/1` → `<ops>/reviews/<key>.json` + `review.recorded`; invalid → block once with the schema error. All: `cost` from `agent_transcript_path` (injected caster-claude parser) → ledger |

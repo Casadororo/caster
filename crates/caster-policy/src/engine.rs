@@ -17,7 +17,9 @@ use crate::paths::{self, PatternSet, Reach, inside, key, key_str};
 use crate::{Access, Actor, CommandMatch, FailMode, GuardSpec, PolicySpec, Shell};
 #[cfg(feature = "primary")]
 use crate::{BashRule, GuardMode};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A rule a check can report. The primary-only rules exist only with the `primary` feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,8 +263,8 @@ pub(crate) struct View<'a> {
     git_caster: Option<String>,
     exec_homes: Vec<String>,
     read_also: Vec<String>,
-    secret: PatternSet,
-    protected: PatternSet,
+    secret: Arc<PatternSet>,
+    protected: Arc<PatternSet>,
     denied: &'a [CommandMatch],
     fail: FailMode,
     /// Outside a lane worktree, the checkout is taken to be on the integration branch (the primary side).
@@ -318,17 +320,9 @@ impl<'a> View<'a> {
         }
         let anchors: Vec<String> = [&repo, &integ].into_iter().flatten().cloned().collect();
         let anchors: Vec<&String> = anchors.iter().collect();
-        let mut protected = PatternSet::default();
-        for root in &roots {
-            for pat in &p.protected_paths {
-                protected.add_under(root, pat);
-            }
-        }
         // `paths.status` is also named by `protected_paths`; the root keeps it covered when that list is edited.
-        for path in under_roots(opt_key(&p.roots.status).as_ref(), &anchors, &roots) {
-            protected.add(&globset::escape(&path));
-        }
-        let secret = secret_set(&p.secret_paths, home.as_deref(), &roots);
+        let status = under_roots(opt_key(&p.roots.status).as_ref(), &anchors, &roots);
+        let (protected, secret) = compiled_sets(p, home.as_deref(), &roots, &status);
         View {
             kind: Kind::of(p.actor),
             integration: p.integration.clone(),
@@ -389,8 +383,8 @@ impl<'a> View<'a> {
             git_caster: None,
             exec_homes: Vec::new(),
             read_also: g.read_also.iter().map(|p| key(p)).collect(),
-            secret: PatternSet::default(),
-            protected: PatternSet::default(),
+            secret: Arc::default(),
+            protected: Arc::default(),
             denied: &g.denied_commands,
             fail: g.fail,
             assume_integration: false,
@@ -1532,6 +1526,58 @@ pub(crate) fn quote_sh(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// The protected and secret pattern sets of a spec, compiled once per spec and process: building them compiles
+/// a glob matcher per pattern and root, which would otherwise cost every `check_bash_with` and `check_path`
+/// call far more than the check itself (the in-process budget of architecture §10.4). Each set is keyed by
+/// everything it is built from, so an edited spec compiles its own.
+fn compiled_sets(
+    p: &PolicySpec,
+    home: Option<&Path>,
+    roots: &[String],
+    status: &[String],
+) -> (Arc<PatternSet>, Arc<PatternSet>) {
+    static PROTECTED: OnceLock<Mutex<HashMap<String, Arc<PatternSet>>>> = OnceLock::new();
+    static SECRET: OnceLock<Mutex<HashMap<String, Arc<PatternSet>>>> = OnceLock::new();
+    let protected = cached(&PROTECTED, format!("{:?}", (roots, &p.protected_paths, status)), || {
+        let mut set = PatternSet::default();
+        for root in roots {
+            for pat in &p.protected_paths {
+                set.add_under(root, pat);
+            }
+        }
+        for path in status {
+            set.add(&globset::escape(path));
+        }
+        set
+    });
+    let secret = cached(&SECRET, format!("{:?}", (roots, &p.secret_paths, home)), || {
+        secret_set(&p.secret_paths, home, roots)
+    });
+    (protected, secret)
+}
+
+/// The set under `key`, built by `build` on a miss. A process meets a handful of specs at most; past 64 the
+/// cache starts over.
+fn cached(
+    cache: &OnceLock<Mutex<HashMap<String, Arc<PatternSet>>>>,
+    key: String,
+    build: impl FnOnce() -> PatternSet,
+) -> Arc<PatternSet> {
+    const MAX_SPECS: usize = 64;
+    let cache = cache.get_or_init(Default::default);
+    let lock = || cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(set) = lock().get(&key) {
+        return set.clone();
+    }
+    let set = Arc::new(build());
+    let mut map = lock();
+    if map.len() >= MAX_SPECS {
+        map.clear();
+    }
+    map.insert(key, set.clone());
+    set
+}
+
 fn secret_set(patterns: &[String], home: Option<&Path>, roots: &[String]) -> PatternSet {
     let mut set = PatternSet::default();
     for pat in patterns {
@@ -2566,5 +2612,31 @@ mod tests {
         assert_eq!(expand_home_vars("${HOME}", Some(home)), "/h");
         assert_eq!(expand_home_vars("$env:USERPROFILE\\x", Some(home)), "/h\\x");
         assert_eq!(expand_home_vars("$HOMEDIR/x", Some(home)), "$HOMEDIR/x");
+    }
+
+    #[test]
+    fn policy_pattern_sets_are_compiled_once_per_spec() {
+        let mut spec = PolicySpec::default();
+        spec.roots.repo = PathBuf::from("/policy-cache-test/repo");
+        spec.protected_paths = vec!["caster.toml".into(), "docs/process/**".into()];
+        spec.secret_paths = vec![".env".into()];
+        let same = spec.clone();
+        let mut edited = spec.clone();
+        edited.protected_paths.push("extra/**".into());
+        let a = View::from_policy(&spec);
+        let b = View::from_policy(&same);
+        assert!(
+            Arc::ptr_eq(&a.protected, &b.protected),
+            "an equal spec reuses the compiled protected set"
+        );
+        assert!(Arc::ptr_eq(&a.secret, &b.secret), "and the secret set");
+        let c = View::from_policy(&edited);
+        assert!(
+            !Arc::ptr_eq(&a.protected, &c.protected),
+            "an edited spec compiles its own"
+        );
+        assert!(Arc::ptr_eq(&a.secret, &c.secret), "the secret set did not change");
+        assert!(c.protected.hits("/policy-cache-test/repo/extra/x", Reach::File, false));
+        assert!(!a.protected.hits("/policy-cache-test/repo/extra/x", Reach::File, false));
     }
 }

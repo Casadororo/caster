@@ -241,6 +241,10 @@ impl TranscriptSource for ClaudeTranscripts {
     fn idle_minutes(&self, path: &Path) -> Option<f64> {
         transcript::idle_minutes(path, chrono::Utc::now())
     }
+
+    fn texts(&self, path: &Path) -> Vec<String> {
+        transcript::texts(path)
+    }
 }
 
 /// Every `claude plugin …` call: list, marketplace add and remove, install, update, uninstall, validate.

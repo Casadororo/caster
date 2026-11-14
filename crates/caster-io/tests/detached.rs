@@ -154,3 +154,33 @@ fn names(dir: &std::path::Path) -> Vec<String> {
     v.sort();
     v
 }
+
+/// The log handle a detached child gets is writable, not append-only: Git's `sh` on Windows writes through it
+/// (also through a dup of it), and what was in the log before stays.
+#[test]
+fn io_detached_log_handle_is_writable_by_sh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("run.log");
+    fs::write(&log, "old line\n").unwrap();
+    let script = "echo out-line; echo err-line >&2; exec 3>&1; echo dup-line >&3; echo done-line";
+    spawn_detached("sh", &["-c", script], &RunOpts::default(), &log).unwrap();
+    let started = Instant::now();
+    loop {
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("done-line") {
+            for line in ["old line", "out-line", "err-line", "dup-line"] {
+                assert!(text.contains(line), "`{line}` missing from the log:\n{text}");
+            }
+            assert!(
+                text.starts_with("old line\n"),
+                "the old content was overwritten:\n{text}"
+            );
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "sh never finished writing; its log:\n{text}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

@@ -107,13 +107,18 @@ fn installations(ctx: &Ctx, marketplace: &str) -> Result<Vec<PluginInfo>, Caster
 
 /// The installation that serves this project, among `all`.
 ///
-/// The provider's list does not say which project a project- or local-scope installation belongs to, so the
-/// machine's setup records decide: an installation at a scope where another project's setup installed the plugin
-/// is that project's, unless this project's own setup installed it too. A user-scope installation serves every
-/// project. Of several candidates a stale one is preferred, so that a stale copy here is refreshed.
-// CR: caster-contracts::adopt::PluginInfo::project — with the project path of each installation (`projectPath`
-// in `claude plugin list --json`), this attribution reads the list instead of the records.
-fn installed_here(all: &[PluginInfo], recs: &[(PathBuf, Record)], project: &str, version: &str) -> Option<PluginInfo> {
+/// A project- or local-scope installation that names its project (`PluginInfo::project`) serves this project when
+/// that is its root. One that names none (the list does not always say, fact A5 `PluginListProject`) is
+/// attributed by the machine's setup records: an installation at a scope where another project's setup installed
+/// the plugin is that project's, unless this project's own setup installed it too. A user-scope installation
+/// serves every project. Of several candidates a stale one is preferred, so that a stale copy here is refreshed.
+fn installed_here(
+    all: &[PluginInfo],
+    recs: &[(PathBuf, Record)],
+    project: &str,
+    root: &Path,
+    version: &str,
+) -> Option<PluginInfo> {
     let installs = |mine: bool| -> Vec<Scope> {
         recs.iter()
             .filter(|(_, r)| (r.project == project) == mine)
@@ -125,7 +130,13 @@ fn installed_here(all: &[PluginInfo], recs: &[(PathBuf, Record)], project: &str,
     let (mine, others) = (installs(true), installs(false));
     let here: Vec<&PluginInfo> = all
         .iter()
-        .filter(|p| p.scope == Scope::User || mine.contains(&p.scope) || !others.contains(&p.scope))
+        .filter(|p| {
+            p.scope == Scope::User
+                || match &p.project {
+                    Some(dir) => caster_op::same_path(Path::new(dir), root),
+                    None => mine.contains(&p.scope) || !others.contains(&p.scope),
+                }
+        })
         .collect();
     here.iter()
         .find(|p| p.version != version)
@@ -210,7 +221,7 @@ pub(crate) fn run(ctx: &Ctx, input: SetupInput) -> Result<SetupOutput, CasterErr
     let current = if market_name.is_empty() {
         None
     } else {
-        installed_here(&installations(ctx, market_name)?, &recs, &p.id, &version)
+        installed_here(&installations(ctx, market_name)?, &recs, &p.id, &p.main_root, &version)
     };
     let plugin_needed = match input.plugin {
         PluginMode::Local => current.as_ref().is_none_or(|c| c.version != version) || moved,
@@ -300,7 +311,13 @@ pub(crate) fn run(ctx: &Ctx, input: SetupInput) -> Result<SetupOutput, CasterErr
         done?;
         let mut now_recs = recs;
         now_recs.push((PathBuf::new(), rec));
-        out.plugin = installed_here(&installations(ctx, market_name)?, &now_recs, &p.id, &version);
+        out.plugin = installed_here(
+            &installations(ctx, market_name)?,
+            &now_recs,
+            &p.id,
+            &p.main_root,
+            &version,
+        );
     }
     Ok(out)
 }
@@ -420,4 +437,41 @@ pub fn materialised_version(market: &Path) -> Option<String> {
     let bytes = std::fs::read(market.join(".claude-plugin").join("marketplace.json")).ok()?;
     let v: Value = serde_json::from_slice(&bytes).ok()?;
     v.pointer("/plugins/0/version")?.as_str().map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn install(scope: Scope, project: Option<&str>, version: &str) -> PluginInfo {
+        let mut p = PluginInfo::default();
+        p.name = "caster".into();
+        p.marketplace = "caster-local".into();
+        p.version = version.into();
+        p.scope = scope;
+        p.project = project.map(String::from);
+        p
+    }
+
+    #[test]
+    fn adopt_installed_here_reads_the_project_the_list_names() {
+        let root = std::env::temp_dir().join("caster-here");
+        let other = std::env::temp_dir().join("caster-elsewhere");
+        let all = [
+            install(Scope::Project, Some(&other.to_string_lossy()), "1"),
+            install(Scope::Project, Some(&root.to_string_lossy()), "2"),
+        ];
+        let here = installed_here(&all, &[], "p", &root, "2").unwrap();
+        assert_eq!(
+            here.version, "2",
+            "the installation of this project's root, not the other's"
+        );
+        assert!(
+            installed_here(&all[..1], &[], "p", &root, "1").is_none(),
+            "another project's installation"
+        );
+        // One that names no project falls back to the records: with none, it is this project's.
+        let unnamed = [install(Scope::Local, None, "3")];
+        assert!(installed_here(&unnamed, &[], "p", &root, "3").is_some());
+    }
 }

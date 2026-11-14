@@ -63,7 +63,8 @@ enum Pending {
     GitConfig {
         file: PathBuf,
         key: String,
-        value: String,
+        /// `None` unsets the key.
+        value: Option<String>,
     },
 }
 
@@ -83,7 +84,8 @@ enum Prepared {
         file: PathBuf,
         key: String,
         old: Option<String>,
-        new: String,
+        /// `None` unsets the key.
+        new: Option<String>,
     },
 }
 
@@ -204,7 +206,18 @@ impl Txn {
         self.pending.push(Pending::GitConfig {
             file: config_file.to_path_buf(),
             key: key.to_string(),
-            value: value.to_string(),
+            value: Some(value.to_string()),
+        });
+        self
+    }
+
+    /// Unsets a git config key in a config file (a key that is not set is no step). Rollback sets the previous
+    /// value back.
+    pub fn git_config_unset(&mut self, config_file: &Path, key: &str) -> &mut Self {
+        self.pending.push(Pending::GitConfig {
+            file: config_file.to_path_buf(),
+            key: key.to_string(),
+            value: None,
         });
         self
     }
@@ -333,7 +346,7 @@ impl Txn {
             Pending::GitConfig { file, key, value } => {
                 check_key(key)?;
                 let old = config_get(file, key, &self.git_env)?;
-                if old.as_deref() == Some(value.as_str()) {
+                if old == *value {
                     return Ok(None);
                 }
                 Ok(Some(Prepared::Git {
@@ -454,8 +467,11 @@ impl Txn {
                     ));
                 }
                 entry.applied = true;
-                config_set(file, key, new, &self.git_env)?;
-                if config_get(file, key, &self.git_env)?.as_deref() != Some(new.as_str()) {
+                match new {
+                    Some(v) => config_set(file, key, v, &self.git_env)?,
+                    None => config_unset(file, key, &self.git_env)?,
+                }
+                if config_get(file, key, &self.git_env)? != *new {
                     return Err(CasterError::new(
                         ErrorCode::TxnFailed,
                         format!("git config {key} did not read back as written"),
@@ -593,7 +609,12 @@ fn step_of(p: &Prepared) -> TxnStep {
             if let Some(o) = old {
                 d.push_str(&format!("-{key} = {o}\n"));
             }
-            d.push_str(&format!("+{key} = {new}\n"));
+            if let Some(n) = new {
+                d.push_str(&format!(
+                    "+{key} = {n}
+"
+                ));
+            }
             s.diff = d;
         }
     }
@@ -658,7 +679,7 @@ fn entry_of(n: usize, p: &Prepared, dir: &Path) -> Result<Entry, CasterError> {
             e.path = abs.to_string_lossy().into_owned();
             e.key = Some(key.clone());
             e.old = old.clone();
-            e.new = Some(new.clone());
+            e.new = new.clone();
         }
     }
     Ok(e)
@@ -667,11 +688,11 @@ fn entry_of(n: usize, p: &Prepared, dir: &Path) -> Result<Entry, CasterError> {
 /// Whether a journaled step can be undone now (rollback's pre-check).
 fn can_undo(e: &Entry, env: &GitEnv) -> bool {
     if e.action == TxnAction::GitConfig {
-        let (Some(key), Some(new)) = (&e.key, &e.new) else {
+        let Some(key) = &e.key else {
             return false;
         };
         return match config_get(Path::new(&e.path), key, env) {
-            Ok(cur) => cur == e.old || cur.as_deref() == Some(new.as_str()),
+            Ok(cur) => cur == e.old || cur == e.new,
             Err(_) => false,
         };
     }
@@ -693,7 +714,7 @@ fn can_undo(e: &Entry, env: &GitEnv) -> bool {
 /// anyway (the step that failed its readback).
 fn undo(dir: &Path, e: &Entry, force: bool, env: &GitEnv) -> Result<(), CasterError> {
     if e.action == TxnAction::GitConfig {
-        let (Some(key), Some(new)) = (&e.key, &e.new) else {
+        let Some(key) = &e.key else {
             return Ok(());
         };
         let file = Path::new(&e.path);
@@ -701,7 +722,7 @@ fn undo(dir: &Path, e: &Entry, force: bool, env: &GitEnv) -> Result<(), CasterEr
         if cur == e.old {
             return Ok(());
         }
-        if !force && cur.as_deref() != Some(new.as_str()) {
+        if !force && cur != e.new {
             return Err(CasterError::new(
                 ErrorCode::TxnConflict,
                 format!("git config {key} changed since the transaction"),

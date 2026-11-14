@@ -29,7 +29,7 @@ fn exec_smoke_against_a_fake_guard() {
 
     log_in(&w);
     let out = caster_exec::smoke(&blocking, &r).unwrap();
-    assert!(out.guard_blocks && out.logged_in);
+    assert!(out.ok && out.guard_blocks && out.logged_in);
     assert!(
         out.findings
             .iter()
@@ -38,15 +38,16 @@ fn exec_smoke_against_a_fake_guard() {
         out.findings
     );
 
-    // A guard that lets the write through: exit 10.
+    // A guard that lets the write through: data with `ok: false` (exit 10), not an error.
     let open = w.ctx_with(&[("FAKE_EXEC_EXIT", "0")], &["FAKE_EXEC_EXIT"]);
-    let e = caster_exec::smoke(&open, &r).unwrap_err();
-    assert_eq!(e.code, ErrorCode::ConfigInvalid, "{}", e.message);
-    assert_eq!(e.code.exit_code(), 10);
+    let out = caster_exec::smoke(&open, &r).unwrap();
+    assert!(!out.ok && !out.guard_blocks);
     assert!(
-        e.message.contains("let a write outside the clone through"),
-        "{}",
-        e.message
+        out.findings
+            .iter()
+            .any(|f| f.contains("let a write outside the clone through")),
+        "{:?}",
+        out.findings
     );
 
     // No guard installed: NOT_FOUND, with the install command.
@@ -69,7 +70,7 @@ fn exec_smoke_with_the_real_guard() {
     caster_exec::install(&ctx, &r, &opts).unwrap();
     log_in(&w);
     let out = caster_exec::smoke(&ctx, &r).unwrap();
-    assert!(out.guard_blocks && out.logged_in);
+    assert!(out.ok && out.guard_blocks && out.logged_in);
     assert!(
         !out.findings.iter().any(|f| f.contains("inside the clone")),
         "the real guard allows a write inside the clone: {:?}",

@@ -221,12 +221,14 @@ fn doctor_plg_reports_a_missing_or_stale_plugin() {
     assert_status(&w.check(&ctx, "PLG002"), Fail);
 
     // Same version, another plugin tree than the one this binary embeds: setup was not re-run.
-    let ctx0 = caster_op::fakes::ctx(std::path::Path::new("."));
+    let mut ctx0 = caster_op::fakes::ctx(std::path::Path::new("."));
+    ctx0.plugin_tree = Some(common::PLUGIN_TREE.to_string());
     let tree = caster_doctor::VersionOp::run(&ctx0, Default::default())
         .unwrap()
         .plugin_tree
         .clone()
-        .expect("the binary embeds a plugin tree");
+        .expect("the context carries a plugin tree");
+    assert_eq!(tree, common::PLUGIN_TREE);
     let other = if tree == "00000000" { "11111111" } else { "00000000" };
     let mut ctx = w.ctx();
     ctx.providers.plugins = plugins(Some(plugin_info(&format!("{}+{other}", version()), true)));

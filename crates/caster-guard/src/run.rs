@@ -9,7 +9,7 @@
 use crate::call;
 use crate::cli::{self, Cmd, Format, Opts};
 use crate::spec::{self, Sandbox};
-use caster_policy::{GUARD_REASON, GuardCall, GuardInput, Verdict, guard_check_with, paths};
+use caster_policy::{GUARD_KINDS, GUARD_REASON, GuardCall, GuardInput, Verdict, guard_check_with, paths};
 use serde_json::json;
 use std::ffi::OsString;
 use std::fmt;
@@ -20,12 +20,6 @@ use std::process::ExitCode;
 
 /// The largest call the guard reads from stdin.
 const STDIN_LIMIT: u64 = 64 << 20;
-
-/// The neutral kinds a guard verdict may carry; a hint is printed only for one of these.
-// CR: caster_policy::GUARD_KINDS (the policy crate keeps its list private; this copy goes once it is public).
-const KINDS: &[&str] = &[
-    "path", "publish", "hooks", "history", "branch", "command", "dynamic", "input",
-];
 
 /// How the guard exits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,18 +111,18 @@ impl fmt::Display for Failure {
 fn blocked_kind(v: &Verdict) -> Option<Option<&'static str>> {
     match v {
         Verdict::Allow => None,
-        Verdict::Deny { rule, .. } => Some(KINDS.iter().copied().find(|k| k == rule)),
+        Verdict::Deny { rule, .. } => Some(GUARD_KINDS.iter().copied().find(|k| k == rule)),
         // The guard never asks; anything but a plain allow blocks.
         _ => Some(None),
     }
 }
 
-/// The neutral hint of a deny, when its kind is one of [`KINDS`], without a closing full stop.
+/// The neutral hint of a deny, when its kind is one of [`GUARD_KINDS`], without a closing full stop.
 fn hint(v: &Verdict) -> Option<&str> {
     match v {
         Verdict::Deny {
             rule, hint: Some(h), ..
-        } if KINDS.contains(rule) => Some(h.trim().trim_end_matches('.')).filter(|h| !h.is_empty()),
+        } if GUARD_KINDS.contains(rule) => Some(h.trim().trim_end_matches('.')).filter(|h| !h.is_empty()),
         _ => None,
     }
 }
@@ -332,10 +326,8 @@ mod tests {
         w.policy.to_string_lossy().into_owned()
     }
 
-    /// [`KINDS`] is a private copy (`// CR: caster_policy::GUARD_KINDS`), so drift fails here instead of
-    /// silently dropping a hint: it must equal the kinds the policy crate's `neutral_kind` returns, and it must
-    /// hold every kind a deny case of `fixtures/policy/guard.toml` expects. Once `GUARD_KINDS` is public, this
-    /// test and the copy go.
+    /// Every deny case of `fixtures/policy/guard.toml` expects a kind the policy crate publishes as
+    /// `GUARD_KINDS`, so no hint is silently dropped.
     #[test]
     fn guard_bin_kinds_match_the_policy() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -344,26 +336,6 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{rel}: {e}"))
                 .replace("\r\n", "\n")
         };
-        let texts = read("crates/caster-policy/src/texts.rs");
-        let body = texts
-            .split_once("fn neutral_kind(")
-            .and_then(|(_, rest)| rest.split_once("\n}\n"))
-            .map(|(body, _)| body)
-            .expect("caster-policy texts.rs no longer has `fn neutral_kind`: replace KINDS with GUARD_KINDS");
-        let arm = regex::Regex::new(r#"=>\s*"([a-z]+)""#).expect("regex");
-        let mut policy: Vec<&str> = arm
-            .captures_iter(body)
-            .filter_map(|c| c.get(1))
-            .map(|m| m.as_str())
-            .collect();
-        policy.sort_unstable();
-        policy.dedup();
-        let mut ours = KINDS.to_vec();
-        ours.sort_unstable();
-        assert_eq!(
-            policy, ours,
-            "the policy crate's neutral kinds changed: update KINDS (CR caster_policy::GUARD_KINDS)"
-        );
         let fixture: toml::Table = toml::from_str(&read("fixtures/policy/guard.toml")).expect("guard.toml");
         let cases = fixture["case"].as_array().expect("[[case]]");
         let deny_kinds: Vec<&str> = cases
@@ -374,8 +346,8 @@ mod tests {
         assert!(deny_kinds.len() >= 10, "guard.toml has deny cases with a kind");
         for kind in deny_kinds {
             assert!(
-                KINDS.contains(&kind),
-                "guard.toml expects kind `{kind}`, which KINDS lacks"
+                GUARD_KINDS.contains(&kind),
+                "guard.toml expects kind `{kind}`, which GUARD_KINDS lacks"
             );
         }
     }

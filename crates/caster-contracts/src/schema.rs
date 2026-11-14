@@ -41,6 +41,8 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster.schema.dump/1", s::<meta::SchemaDump>),
     ("caster.report/1", s::<meta::ReportOutput>),
     ("caster.version/1", s::<meta::VersionOutput>),
+    ("caster.help/1", s::<meta::HelpOutput>),
+    ("caster.completions/1", s::<meta::CompletionsOutput>),
     // state
     ("caster.status/1", s::<state::StatusSnapshot>),
     ("caster.status.card/1", s::<state::StatusCard>),
