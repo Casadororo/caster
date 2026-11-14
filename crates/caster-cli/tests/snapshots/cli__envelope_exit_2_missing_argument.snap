@@ -1,0 +1,27 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "slice.show",
+  "data_contract": "caster.slice.show/1",
+  "ok": false,
+  "error": {
+    "code": "USAGE",
+    "category": "usage",
+    "message": "the following required arguments were not provided: <ID>",
+    "retryable": false,
+    "remediation": {
+      "action": "run",
+      "command": "caster slice show --help"
+    },
+    "recovery": null
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": null,
+    "elapsed_ms": "[elapsed]"
+  }
+}

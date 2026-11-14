@@ -1,0 +1,27 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "gate.run",
+  "data_contract": "caster.gate.run/1",
+  "ok": false,
+  "error": {
+    "code": "GATE_FAILED",
+    "category": "gate",
+    "message": "verify failed at step 2 (exit 101)",
+    "retryable": false,
+    "remediation": {
+      "action": "run",
+      "command": "caster gate run --explain"
+    },
+    "recovery": null
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": "acme-api",
+    "elapsed_ms": "[elapsed]"
+  }
+}

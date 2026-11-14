@@ -1,0 +1,24 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "measure.cost",
+  "data_contract": "caster.measure.cost/1",
+  "ok": false,
+  "error": {
+    "code": "USAGE",
+    "category": "usage",
+    "message": "measure cost: no transcript matches the targets",
+    "retryable": false,
+    "remediation": null,
+    "recovery": null
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": "acme-api",
+    "elapsed_ms": "[elapsed]"
+  }
+}

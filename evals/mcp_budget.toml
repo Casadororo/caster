@@ -1,0 +1,122 @@
+# MCP token budgets (architecture §9), checked by `cargo xtask budgets` against the built `caster mcp serve`
+# and by caster-mcp's `mcp_listing_fits_the_token_budget` against a registry that mirrors every MCP tool.
+#
+# Units: estimated tokens, the compact JSON's bytes divided by 4, rounded up (`caster_mcp::estimate_tokens`).
+#
+# - `listing_max`: the whole `tools/list` result for the default families (core, review, owner, economy,
+#   recovery) in the default compact schema profile. Architecture §9 caps it at 1,800.
+# - `[tool.<name>]` `listing`: that tool's entry in the listing, about 20 % over its size at 0.1.
+# - `[tool.<name>]` `call` and `args`: one representative call and its whole result. A result carries its data
+#   twice, as `structuredContent` and as the text block, so a list or detail tool's budget is twice the
+#   2,000-token result cap plus framing (4,400); the status card's is twice its 1,500 tokens (3,200).
+#   xtask makes the calls in a throw-away project with an empty home, so they reach no real provider.
+#
+# Every tool of the default families needs a budget here, and admin tools (doctor, runs, merge_plan) must not
+# have one: xtask measures the default families only.
+
+listing_max = 1800
+
+# core
+
+[tool.status]
+listing = 90
+call = 3200
+args = { card = true }
+
+[tool.next]
+listing = 90
+call = 2400
+args = { limit = 5 }
+
+[tool.slices]
+listing = 180
+call = 4400
+args = { limit = 20 }
+
+[tool.slice]
+listing = 140
+call = 4400
+args = { id = "G1-S1", include = ["evidence"] }
+
+[tool.brief_lint]
+listing = 90
+call = 2400
+args = { all = true }
+
+[tool.lane_plan]
+listing = 150
+call = 2400
+args = { id = "G1-S1" }
+
+[tool.lane_report]
+listing = 90
+call = 2400
+args = { id = "G1-S1" }
+
+[tool.gate_last]
+listing = 80
+call = 800
+args = {}
+
+[tool.queue_note]
+listing = 80
+call = 800
+args = { text = "budget check" }
+
+# review
+
+[tool.review_packet]
+listing = 130
+call = 4400
+args = { id = "G1-S1" }
+
+[tool.review_digest]
+listing = 90
+call = 4400
+args = { id = "G1-S1", digest = true }
+
+[tool.decide]
+listing = 130
+call = 800
+args = { id = "G1-S1", n = 1, decision = "later", reason = "budget check" }
+
+# owner
+
+[tool.questions]
+listing = 100
+call = 4400
+args = { open = true, limit = 20 }
+
+[tool.ask_add]
+listing = 140
+call = 800
+args = { title = "Budget check", question = "Is this a representative question?" }
+
+[tool.owner_state]
+listing = 80
+call = 2400
+args = {}
+
+# economy
+
+[tool.budget]
+listing = 110
+call = 1600
+args = {}
+
+[tool.quota]
+listing = 90
+call = 2400
+args = {}
+
+[tool.cost]
+listing = 130
+call = 2400
+args = { targets = ["G1-S1"] }
+
+# recovery
+
+[tool.recover]
+listing = 80
+call = 2400
+args = {}

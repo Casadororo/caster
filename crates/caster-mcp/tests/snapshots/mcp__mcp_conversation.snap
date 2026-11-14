@@ -1,0 +1,339 @@
+---
+source: crates/caster-mcp/tests/mcp.rs
+expression: responses
+---
+[
+  {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "protocolVersion": "2025-06-18",
+      "capabilities": {
+        "tools": {}
+      },
+      "serverInfo": {
+        "name": "caster",
+        "version": "[version]"
+      },
+      "instructions": "caster tools for project acme-api: read the project state and record ops notes (families: core, review, owner, economy, recovery). No tool commits, merges, pushes, starts a run or acts for the owner; those are caster CLI commands. Results are JSON in structuredContent; list tools take cursor and limit and return next_cursor."
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "tools": [
+        {
+          "name": "status",
+          "description": "The status tool",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "card": {
+                "type": "boolean"
+              },
+              "full": {
+                "type": "boolean"
+              }
+            }
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "project": {},
+              "card": {},
+              "ready": {},
+              "warnings": {}
+            },
+            "required": [
+              "project",
+              "card",
+              "ready",
+              "warnings"
+            ]
+          },
+          "annotations": {
+            "readOnlyHint": true
+          }
+        },
+        {
+          "name": "slices",
+          "description": "The slice.list tool",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "stage": {
+                "type": "string",
+                "enum": [
+                  "planned",
+                  "briefed",
+                  "building",
+                  "built",
+                  "reviewed",
+                  "merged",
+                  "pushed",
+                  "signed_off"
+                ]
+              },
+              "track": {
+                "type": "string"
+              },
+              "since": {
+                "type": "string"
+              },
+              "flag": {
+                "type": "string",
+                "enum": [
+                  "held",
+                  "rejected",
+                  "diagnose",
+                  "stalled",
+                  "cut",
+                  "undecided",
+                  "stale_review",
+                  "gate_missing",
+                  "run_dead"
+                ]
+              },
+              "cursor": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "rows": {},
+              "next_cursor": {}
+            },
+            "required": [
+              "rows"
+            ]
+          },
+          "annotations": {
+            "readOnlyHint": true
+          }
+        },
+        {
+          "name": "slice",
+          "description": "The slice.show tool",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "include": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "evidence",
+                    "review",
+                    "brief"
+                  ]
+                }
+              }
+            }
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {},
+              "stage": {},
+              "brief_path": {},
+              "pct": {}
+            },
+            "required": [
+              "id",
+              "stage",
+              "pct"
+            ]
+          },
+          "annotations": {
+            "readOnlyHint": true
+          }
+        },
+        {
+          "name": "queue_note",
+          "description": "The queue.note tool",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "date": {},
+              "line": {}
+            },
+            "required": [
+              "date",
+              "line"
+            ]
+          },
+          "annotations": {
+            "readOnlyHint": false
+          }
+        },
+        {
+          "name": "quota",
+          "description": "The quota tool",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "history": {
+                "type": "string"
+              }
+            }
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "date": {},
+              "line": {}
+            },
+            "required": [
+              "date",
+              "line"
+            ]
+          },
+          "annotations": {
+            "readOnlyHint": true
+          }
+        }
+      ]
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"project\":\"acme-api\",\"card\":true,\"ready\":3,\"warnings\":[\"W_STALE_WORKTREE: 2 merged worktrees\"]}"
+        }
+      ],
+      "structuredContent": {
+        "project": "acme-api",
+        "card": true,
+        "ready": 3,
+        "warnings": [
+          "W_STALE_WORKTREE: 2 merged worktrees"
+        ]
+      },
+      "isError": false
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"error\":{\"code\":\"NOT_FOUND\",\"category\":\"flow\",\"message\":\"no slice G9-S9\",\"retryable\":false,\"remediation\":{\"action\":\"run\",\"command\":\"caster slice list\"},\"recovery\":null}}"
+        }
+      ],
+      "isError": true
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "error": {
+      "code": -32602,
+      "message": "slice.show: invalid input: invalid type: integer `3`, expected a string",
+      "data": {
+        "code": "USAGE",
+        "category": "usage",
+        "message": "slice.show: invalid input: invalid type: integer `3`, expected a string",
+        "retryable": false,
+        "remediation": null,
+        "recovery": null
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 6,
+    "error": {
+      "code": -32602,
+      "message": "tool `slice` takes no argument `idd`; it takes: id, include"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "error": {
+      "code": -32602,
+      "message": "unknown tool `merge`"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 8,
+    "error": {
+      "code": -32602,
+      "message": "unknown tool `runs`"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 9,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"date\":\"2026-11-01\",\"line\":\"remember the gate\"}"
+        }
+      ],
+      "structuredContent": {
+        "date": "2026-11-01",
+        "line": "remember the gate"
+      },
+      "isError": false
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "p",
+    "result": {}
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 10,
+    "error": {
+      "code": -32601,
+      "message": "method not found: resources/list"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": null,
+    "error": {
+      "code": -32700,
+      "message": "parse error: invalid JSON"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": 11,
+    "error": {
+      "code": -32602,
+      "message": "tools/call needs a tool name"
+    }
+  }
+]

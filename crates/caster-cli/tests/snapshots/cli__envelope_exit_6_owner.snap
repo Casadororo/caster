@@ -1,0 +1,24 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "hold",
+  "data_contract": "caster.hold/1",
+  "ok": false,
+  "error": {
+    "code": "OWNER_ONLY",
+    "category": "owner",
+    "message": "`caster hold` is an owner act: the owner runs it in their own terminal, with no agent marker in the environment",
+    "retryable": false,
+    "remediation": null,
+    "recovery": null
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": "acme-api",
+    "elapsed_ms": "[elapsed]"
+  }
+}

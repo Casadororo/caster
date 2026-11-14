@@ -1,0 +1,22 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "brief.lint",
+  "data_contract": "caster.brief.lint/1",
+  "ok": true,
+  "data": {
+    "ok": false,
+    "findings": [
+      "G1-S1 BR003 no acceptance block"
+    ]
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": "acme-api",
+    "elapsed_ms": "[elapsed]"
+  }
+}

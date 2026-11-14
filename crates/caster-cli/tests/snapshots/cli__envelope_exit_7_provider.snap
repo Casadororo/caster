@@ -1,0 +1,27 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "quota",
+  "data_contract": "caster.quota/1",
+  "ok": false,
+  "error": {
+    "code": "PROVIDER_UNAVAILABLE",
+    "category": "provider",
+    "message": "request failed: timeout",
+    "retryable": true,
+    "remediation": null,
+    "recovery": {
+      "kind": "retry_after",
+      "seconds": 60
+    }
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": "acme-api",
+    "elapsed_ms": "[elapsed]"
+  }
+}

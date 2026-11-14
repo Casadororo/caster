@@ -1,0 +1,24 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "measure.cost",
+  "data_contract": "caster.measure.cost/1",
+  "ok": false,
+  "error": {
+    "code": "INTERNAL",
+    "category": "internal",
+    "message": "`caster measure cost` stopped on an internal error; the details are on stderr",
+    "retryable": false,
+    "remediation": null,
+    "recovery": null
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": "acme-api",
+    "elapsed_ms": "[elapsed]"
+  }
+}

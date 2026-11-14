@@ -1,0 +1,27 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "slice.list",
+  "data_contract": "caster.slice.list/1",
+  "ok": false,
+  "error": {
+    "code": "USAGE",
+    "category": "usage",
+    "message": "unexpected argument '--bogus' found",
+    "retryable": false,
+    "remediation": {
+      "action": "run",
+      "command": "caster slice list --help"
+    },
+    "recovery": null
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": null,
+    "elapsed_ms": "[elapsed]"
+  }
+}

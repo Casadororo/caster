@@ -1,0 +1,20 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "slice.list",
+  "data_contract": "caster.help/1",
+  "ok": true,
+  "data": {
+    "command": "caster slice list",
+    "text": "List slices with their stage\n\nUsage: caster slice list [OPTIONS]\n\nOptions:\n      --stage <S>\n          [possible values: planned, briefed, building, built, reviewed, merged, pushed, signed-off]\n\n      --track <T>\n          \n\n      --since <D>\n          Only slices updated since this date (`yyyy-mm-dd`)\n\n      --flag <F>\n          Possible values:\n          - held:         A hold is active and the slice has not started\n          - rejected:     Report `accepted: no`\n          - diagnose:     Rejected, with a diagnosis slice planned\n          - stalled:      Building, with a transcript idle longer than `lane.stall_min`\n          - cut:          Ledger `cut` with no report since\n          - undecided:    The review has findings without a decision\n          - stale-review: The lane HEAD moved after the review's sha\n          - gate-missing: A lane commit without a gate record\n          - run-dead:     An executor run lock whose process is gone, with no summary\n\n      --cursor <CURSOR>\n          The `next_cursor` of the previous page\n\n      --limit <N>\n          \n\n  -h, --help\n          Print help (see a summary with '-h')\n\nGlobal options:\n      --json\n          Print exactly one JSON envelope on stdout\n\n      --format <FORMAT>\n          Output format: text, json, jsonl (one envelope per item) or md\n\n  -C, --project <DIR>\n          Run as if started in DIR\n\n      --config <FILE>\n          Read the user config from FILE\n\n      --yes\n          Answer yes to every confirmation\n\n      --quiet\n          Print the shortest useful text\n\n      --no-color\n          Never colour the text output\n\n      --timings\n          Print timings to stderr\n\n      --contract <N>\n          Serve major N of the data contract\n"
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": null,
+    "elapsed_ms": "[elapsed]"
+  }
+}

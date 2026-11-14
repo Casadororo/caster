@@ -1,0 +1,66 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: r.out
+---
+List slices with their stage
+
+Usage: caster slice list [OPTIONS]
+
+Options:
+      --stage <S>
+          [possible values: planned, briefed, building, built, reviewed, merged, pushed, signed-off]
+
+      --track <T>
+          
+
+      --since <D>
+          Only slices updated since this date (`yyyy-mm-dd`)
+
+      --flag <F>
+          Possible values:
+          - held:         A hold is active and the slice has not started
+          - rejected:     Report `accepted: no`
+          - diagnose:     Rejected, with a diagnosis slice planned
+          - stalled:      Building, with a transcript idle longer than `lane.stall_min`
+          - cut:          Ledger `cut` with no report since
+          - undecided:    The review has findings without a decision
+          - stale-review: The lane HEAD moved after the review's sha
+          - gate-missing: A lane commit without a gate record
+          - run-dead:     An executor run lock whose process is gone, with no summary
+
+      --cursor <CURSOR>
+          The `next_cursor` of the previous page
+
+      --limit <N>
+          
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+      --json
+          Print exactly one JSON envelope on stdout
+
+      --format <FORMAT>
+          Output format: text, json, jsonl (one envelope per item) or md
+
+  -C, --project <DIR>
+          Run as if started in DIR
+
+      --config <FILE>
+          Read the user config from FILE
+
+      --yes
+          Answer yes to every confirmation
+
+      --quiet
+          Print the shortest useful text
+
+      --no-color
+          Never colour the text output
+
+      --timings
+          Print timings to stderr
+
+      --contract <N>
+          Serve major N of the data contract

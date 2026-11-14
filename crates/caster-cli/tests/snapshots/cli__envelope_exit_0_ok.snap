@@ -1,0 +1,29 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "status",
+  "data_contract": "caster.status/1",
+  "ok": true,
+  "data": {
+    "project": "acme-api",
+    "card": true,
+    "warnings": [
+      "W_STALE_WORKTREE: 2 merged worktrees",
+      "3 slices ready"
+    ]
+  },
+  "warnings": [
+    {
+      "code": "W_STALE_WORKTREE",
+      "message": "2 merged worktrees"
+    }
+  ],
+  "meta": {
+    "version": "[version]",
+    "project": "acme-api",
+    "elapsed_ms": "[elapsed]"
+  }
+}

@@ -1,0 +1,27 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "slice",
+  "data_contract": "",
+  "ok": false,
+  "error": {
+    "code": "USAGE",
+    "category": "usage",
+    "message": "'caster slice' requires a subcommand but one was not provided [subcommands: list, show, help]",
+    "retryable": false,
+    "remediation": {
+      "action": "run",
+      "command": "caster slice --help"
+    },
+    "recovery": null
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": null,
+    "elapsed_ms": "[elapsed]"
+  }
+}

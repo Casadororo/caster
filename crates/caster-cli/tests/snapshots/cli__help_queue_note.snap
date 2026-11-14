@@ -1,0 +1,25 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: r.out
+---
+Add a note to today's queue
+
+Usage: caster queue note [OPTIONS] <TEXT>
+
+Arguments:
+  <TEXT>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --plan             Print the plan and change nothing [alias: --dry-run]
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract

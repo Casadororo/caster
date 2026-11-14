@@ -1,0 +1,27 @@
+---
+source: crates/caster-cli/tests/cli.rs
+expression: env
+---
+{
+  "contract": "caster/1",
+  "op": "slice.show",
+  "data_contract": "caster.slice.show/1",
+  "ok": false,
+  "error": {
+    "code": "NOT_FOUND",
+    "category": "flow",
+    "message": "no slice G9-S9",
+    "retryable": false,
+    "remediation": {
+      "action": "run",
+      "command": "caster slice list"
+    },
+    "recovery": null
+  },
+  "warnings": [],
+  "meta": {
+    "version": "[version]",
+    "project": "acme-api",
+    "elapsed_ms": "[elapsed]"
+  }
+}
