@@ -4,7 +4,7 @@
 
 > **Hosted CI and distribution (owner, 2026-11-15), overrides anything below.** GitHub Actions is not available to this repository. Every check runs locally: the pre-commit gate on each commit and `cargo xtask ci` before a push or a release; release binaries come from `cargo xtask dist`. The repository is private and caster is distributed from source; it is never published.
 
-This plan builds `docs/design/architecture.md` (cited as **A§n**) with parallel AI builders. It was revised on 2026-11-01 after the design review. It has 24 slices in five waves:
+This plan builds `docs/design/architecture.md` (cited as **A§n**) with parallel AI builders. It was revised on 2026-11-01 after the design review. It has 24 slices in five waves, plus a sixth wave added on 2026-11-15 for the desktop app (wave 5, defined in `docs/design/app.md` §7):
 
 | Wave | Slices | Mode |
 |---|---|---|
@@ -13,8 +13,9 @@ This plan builds `docs/design/architecture.md` (cited as **A§n**) with parallel
 | 2 | A1 to A8 | parallel |
 | 3 | integration: I1a, I1b (sequential) alongside I2a; then I2b alone | partly parallel |
 | 4 | release review: R1 | sequential |
+| 5 | the owner's desktop app: D1a, D1b, D2, D3, D4, D5a, D5b, D6 (and D7 only if the owner allows it) | mixed: the app slices are sequential, D3 and D4 run beside them |
 
-Each slice is 2 to 4 hours of agent work, and none is over 4 hours.
+Each slice is 2 to 4 hours of agent work, and none is over 4 hours. Wave 5 keeps the cap by splitting D1 and D5 with letter suffixes.
 
 The guidance asked for 10 to 16 slices. This plan has 24: 2 bootstrap, 17 build, 4 integration and 1 release review. The review found that the bootstrap, flow, adopt, policy-plus-guard and cockpit slices could not fit 4 hours, so each was split along a crate boundary (rule 1.3 forbids two slices in one crate within a wave). Fewer slices would mean slices over the cap.
 
@@ -742,6 +743,24 @@ Every acceptance list also includes, for each crate the slice owns, `cargo fmt -
   - the I2b acceptance list is green again
   - `cargo run -p xtask --locked -- check`
 - **Model:** sonnet (reviewers) and opus, medium (fixer). **Estimate:** 3 h.
+
+### Wave 5: the desktop app (owner, 2026-11-15)
+
+The owner's desktop app is designed in `docs/design/app.md`. Its slices, D1a to D6 and the conditional D7, are written in this section's format in **app.md §7**, which is their single source: owner paths, dependencies, sections, work, acceptance, model and estimate live there only, and app.md §7 adds three rules to §1 here (the app crate's own `Cargo.toml` and `Cargo.lock`, Node for the app slices, and who regenerates the app's generated types after a contract change).
+
+| Slice | Title |
+|---|---|
+| D1a | App crate and the Projects screen: read-only status of every project |
+| D1b | Live updates, smoke, CI and the app's rules |
+| D2 | Read screens: Needs you, Work map, Budget, Decisions and queue; app screenshots |
+| D3 | Owner surface in the core crates |
+| D4 | Text hand-off helpers and the conversation feed in caster-claude |
+| D5a | Owner acts from the app |
+| D5b | The Session screen |
+| D6 | Tray, notifications, packaging and the guide |
+| D7 | Send with Enter after the confirm (only if the owner answers app.md Q-A2 yes) |
+
+D1a and D3 start together; the app slices run one at a time in their crate. Dependencies, estimates and the critical path are in app.md §7.
 
 ## 4. Where cockpit's 77 tests go
 

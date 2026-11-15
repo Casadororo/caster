@@ -2073,3 +2073,7 @@ Builders record each answer in `fixtures/claude-code-facts/<slice>.toml`; integr
 | Q2 | Should rendered reviews be committed to project repos? | yes (`review.commit_rendered = true`) |
 | Q3 | Default plugin distribution | local embedded marketplace |
 | Q4 | MSRV | 1.95 (design default 1.88, raised for `sysinfo` 0.40.1; see §2) |
+
+## 21. The desktop app
+
+The desktop app: see `docs/design/app.md`. It is the owner's surface in a window (Tauri 2, a Svelte + Vite + TypeScript frontend, a Rust backend `caster-app` that links these crates and reads the same contracts as the cockpit, launched as `caster app`); the cockpit stays (§14). Its slices are D1a to D6, plus D7 only if the owner allows the app to press Enter (app.md §7 and Q-A2, build plan wave 5). They amend this document where it touches the app, each in its own slice: §2 (the app crate lives in its own cargo workspace, because Tauri needs tokio), §5 and §8.1 (the app's files), §6.5 and §10.5 (provenance `app`, ledger kind `merge.refused`), §8.2 (`app [args]`) and §15 (R-OWN-01, R-OWN-02; R-SEND-01 and D8 of §1 only if the owner answers app.md Q-A1 or Q-A2 yes). Until those edits land, app.md is the reference for the app.

@@ -32,3 +32,67 @@ executor = "claude"
 gate = "release-0.1"
 touches = []
 lenses = ["docs/scope"]
+
+[[slice]]
+id = "D1a"
+title = "App crate and the Projects screen: read-only status of every project"
+depends = []
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D3"
+title = "Owner surface in the core crates"
+depends = []
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D1b"
+title = "App live updates, smoke, CI and the app's rules"
+depends = ["D1a", "D3"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D2"
+title = "App read screens and app screenshots"
+depends = ["D1b"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D4"
+title = "Text hand-off helpers and the conversation feed in caster-claude"
+depends = ["D3"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D5a"
+title = "Owner acts from the app"
+depends = ["D2", "D3", "D4"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D5b"
+title = "The app's Session screen"
+depends = ["D5a"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D6"
+title = "App tray, notifications, packaging and the guide"
+depends = ["D5b"]
+executor = "claude"
+gate = ""
+touches = []
