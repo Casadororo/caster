@@ -1,6 +1,8 @@
 //! `xtask install`: installs `caster` and `caster-cockpit` from this checkout, then `caster-guard` in its own
 //! invocation (cargo unifies features within one invocation, and the guard needs caster-policy without its
-//! `primary` feature; architecture §2). `--plan` prints the commands without running them.
+//! `primary` feature; architecture §2). The guard is built with the path remapping of `xtask guard-scan`, so no
+//! home, cargo home or checkout path of this machine ends up in its panic strings. `--plan` prints the commands
+//! without running them.
 
 use crate::util::{cargo, root_or_default};
 use std::path::{Path, PathBuf};
@@ -48,16 +50,40 @@ pub fn commands(root: &Path, args: &InstallArgs) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The variables a package's `cargo install` sets: for the guard, its rustc flags with the paths remapped
+/// (`CARGO_ENCODED_RUSTFLAGS`, which takes the place of `RUSTFLAGS`); nothing for the others.
+pub fn env_for(root: &Path, package: &str) -> Vec<(String, String)> {
+    if package == "caster-guard" {
+        vec![(
+            "CARGO_ENCODED_RUSTFLAGS".to_string(),
+            crate::guard_scan::guard_rustflags(root).join("\u{1f}"),
+        )]
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn run(args: &InstallArgs) -> ExitCode {
     let root = root_or_default(args.root.as_deref());
-    for a in commands(&root, args) {
-        println!("cargo {}", a.join(" "));
+    for (a, pkg) in commands(&root, args).iter().zip(PACKAGES) {
+        let env = env_for(&root, pkg);
+        let shown: String = env
+            .iter()
+            .map(|(k, v)| format!("{k}=\"{}\" ", v.replace('\u{1f}', " ")))
+            .collect();
+        println!("{shown}cargo {}", a.join(" "));
         if args.plan {
             continue;
         }
         let mut cmd: Command = cargo();
-        let status = cmd.current_dir(&root).args(&a).status();
-        match status {
+        cmd.current_dir(&root).args(a);
+        if !env.is_empty() {
+            cmd.env_remove("RUSTFLAGS");
+        }
+        for (k, v) in &env {
+            cmd.env(k, v);
+        }
+        match cmd.status() {
             Ok(s) if s.success() => {}
             Ok(s) => {
                 eprintln!("install: cargo install failed ({s})");
@@ -96,5 +122,19 @@ mod tests {
             );
         }
         assert_eq!(PACKAGES[2], "caster-guard");
+    }
+
+    #[test]
+    fn install_remaps_paths_for_the_guard_only() {
+        let root = Path::new("/w/caster");
+        for pkg in &PACKAGES[..2] {
+            assert!(env_for(root, pkg).is_empty(), "{pkg}");
+        }
+        let env = env_for(root, "caster-guard");
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].0, "CARGO_ENCODED_RUSTFLAGS");
+        let flags: Vec<&str> = env[0].1.split('\u{1f}').collect();
+        let source = format!("--remap-path-prefix={}=/src", root.display());
+        assert_eq!(flags.last().copied(), Some(source.as_str()));
     }
 }

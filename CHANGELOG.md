@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to caster are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow semantic versioning. Release notes for each tag are generated from the commit history with git-cliff; this file keeps the decisions, omissions and known gaps that commit subjects cannot carry.
+All notable changes to caster are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow semantic versioning. This file is the release record: it keeps the changes, decisions, omissions and known gaps of each version, which commit subjects cannot carry.
 
 ## [Unreleased]
 
@@ -20,7 +20,10 @@ The first release, 0.1.0.
 - **Secondary executors**: `kimi`, `codex` and `generic` adapters in a separate sparse clone with an isolated home, a scrubbed environment, the `caster-guard` binary and a leak lint.
 - **`caster-cockpit`**, the owner's terminal cockpit, launched as `caster cockpit`, rebuilt on the shared crates from the origin project's dashboard.
 - **The Claude Code plugin**, embedded in the binary and installed from a local marketplace: skills, seven subagents, hooks and the MCP registration.
-- **JSON Schemas** for every data contract under `schemas/v1/`, the mdBook documentation with generated reference pages, CI, supply-chain checks and install scripts that verify release checksums.
+- **JSON Schemas** for every data contract under `schemas/v1/`, and the mdBook documentation with generated reference pages.
+- **No hosted CI; a local one.** GitHub Actions is not available to the repository, so it has no workflows. The pre-commit gate runs on each commit, and `cargo xtask ci` runs every other check before a push or a release: fmt, clippy (also for the guard's build), the tests with the canary features, the guard's tests, doctests, `xtask check`, the guard scan, the reference pages, the README quickstart, and, when their tools are installed, the MSRV build and tests, the book and its links, `claude plugin validate`, cargo-deny, cargo-audit and cargo-machete, with a summary table and a `skipped: <tool> not installed` line for each missing tool. `--nightly` adds mutation testing and the release hook-latency trend. CONTRIBUTING.md maps every former workflow check to its step.
+- **`cargo xtask dist`** builds the release binaries on the machine it runs on (the guard alone, with its paths remapped), scans them, writes them with `sha256sums.txt` to `build/dist/` and runs the README quickstart with them. It uploads nothing.
+- **Private source distribution.** caster is never published. `scripts/install.sh` and `scripts/install.ps1` install from a clone (`cargo install --path`), from the binaries of `xtask dist` (checked against their sums), or from the private remote with the git credentials the user already has; there are no release downloads, crates.io packages or site. The installed guard is built with the same path remapping as the scanned one.
 
 ### Decisions
 
@@ -28,7 +31,7 @@ The first release, 0.1.0.
 - **Toolchain pinned to 1.99.1**, the stable release current at bootstrap (2026-11-01), so a new stable with new lints cannot break `-D warnings`.
 - **`gray_matter` 0.3.2** parses the YAML frontmatter of skill and agent files.
 - **`caster.toml` at the repository root** holds the project's process facts; `.caster/` holds only git hooks.
-- **No licence is declared**; the repository is private (owner question Q1).
+- **The repository is private, all rights reserved**, and caster is distributed from source only (owner, 2026-11-15; owner question Q1): `publish = false`, no licence file, no hosted CI.
 - **Rendered reviews are committed** to projects by default (`review.commit_rendered = true`, owner question Q2).
 - **The plugin installs from a local marketplace** embedded in the binary by default (owner question Q3).
 
@@ -38,11 +41,12 @@ These are deliberate omissions:
 
 - a Codex plugin manifest;
 - translated docs;
-- a public docs site;
-- signed releases beyond provenance attestations (which are themselves conditional on the repository plan);
-- release-please automation (git-cliff only);
-- skill evals run in CI (they run locally through `claude plugin eval`, because CI has no Claude credentials);
-- real-provider CI lanes;
+- a public docs site, or any published package or release download;
+- signed or attested release binaries (`xtask dist` writes SHA-256 sums only);
+- generated release notes (this file is the release record);
+- hosted CI of any kind, and a test matrix of operating systems: an OS is tested where someone runs `cargo xtask ci` on it;
+- skill evals in `xtask ci` (they run locally through `claude plugin eval`, by hand, because they need Claude credentials);
+- real-provider runs in `xtask ci` (`xtask real` runs only with the owner's go);
 - a caster HTTP or daemon mode;
 - a `caster update` command (re-running `setup` upgrades);
 - scrubbing the primary's files from an executor clone's history (the sparse checkout hides them from the tree only).
@@ -50,6 +54,7 @@ These are deliberate omissions:
 ### Known gaps
 
 - R-EXEC-01 and R-OWN-02 are soft in 0.1 (release review R1): the executor runs under the owner's OS account with no process sandbox, so the guard sees command lines, not what a script or build step reads; and a terminal owner act is a heuristic (terminals, no marker, no agent host among the ancestors) that a detached process with a new console passes. An OS boundary for executors (a separate account or a container) is left for a later release ([security model](docs/src/security.md#known-limits)).
+- Without hosted CI, the checks outside the commit gate (the guard scan, the MSRV build, cargo-deny, cargo-audit, cargo-machete, the book's links, mutation testing and the release hook latency) hold only as far as someone runs `cargo xtask ci` or `cargo xtask dist`, and a step whose tool is missing is skipped. Linux and macOS are tested only where someone runs `xtask ci` on them.
 - R-GIT-01 is soft on the client: the pre-push hook checks the push's shape, `--no-verify` skips it and the forge API bypasses git (the policy refuses `gh api` writes to refs, contents, merges and branches and GraphQL mutations, but any other client of the API is outside it). Remote branch protection, which the owner configures, is the hard backstop.
 - The secret lint and the CAP008 capability scan are pattern matching: a secret in an unknown shape, or a send hidden behind an indirection the scan does not name, passes them.
 - The executor clone's history still contains the files its sparse checkout hides ([security model](docs/src/security.md)).

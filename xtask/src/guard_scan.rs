@@ -182,9 +182,10 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Builds the release guard alone and returns its path.
-fn build_guard(root: &Path) -> Result<PathBuf> {
-    let target = target_dir(root).join("guard-scan");
+/// The rustc flags of every guard build: `RUSTFLAGS`, then the [`remap_flags`] of this machine. They go to cargo
+/// as `CARGO_ENCODED_RUSTFLAGS` (joined with `\u{1f}`), whose encoded form keeps paths with spaces whole; `xtask
+/// install` and `xtask dist` build the guard with the same flags.
+pub fn guard_rustflags(root: &Path) -> Vec<String> {
     let cargo_home = std::env::var_os("CARGO_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -194,18 +195,29 @@ fn build_guard(root: &Path) -> Result<PathBuf> {
         .map(|f| f.split_whitespace().map(str::to_string).collect())
         .unwrap_or_default();
     rustflags.extend(remap_flags(home_dir().as_deref(), cargo_home.as_deref(), root));
+    rustflags
+}
+
+/// The guard binary [`build_guard`] writes.
+pub fn built_guard(root: &Path) -> PathBuf {
+    target_dir(root)
+        .join("guard-scan")
+        .join("release")
+        .join(format!("caster-guard{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Builds the release guard alone, in `<target>/guard-scan`, with [`guard_rustflags`], and returns its path.
+pub fn build_guard(root: &Path) -> Result<PathBuf> {
+    let target = target_dir(root).join("guard-scan");
     let mut cmd = cargo();
     cmd.current_dir(root)
         .args(["build", "-p", "caster-guard", "--release", "--locked", "--target-dir"])
         .arg(&target)
-        // The encoded form keeps paths with spaces whole.
-        .env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\u{1f}"))
+        .env("CARGO_ENCODED_RUSTFLAGS", guard_rustflags(root).join("\u{1f}"))
         .env_remove("RUSTFLAGS");
     println!("guard-scan: building caster-guard alone (release)");
     output(&mut cmd, "cargo build -p caster-guard --release")?;
-    Ok(target
-        .join("release")
-        .join(format!("caster-guard{}", std::env::consts::EXE_SUFFIX)))
+    Ok(built_guard(root))
 }
 
 /// Builds the release caster (default features only) and returns its path.
@@ -251,12 +263,11 @@ pub fn caster_findings(path: &Path, bytes: &[u8]) -> Vec<Finding> {
         .collect()
 }
 
-fn run_at(root: &Path, args: &GuardScanArgs) -> Result<(Vec<Finding>, String)> {
+/// The scan of [`run`]: its findings and its summary.
+pub fn run_at(root: &Path, args: &GuardScanArgs) -> Result<(Vec<Finding>, String)> {
     let guard = match &args.guard {
         Some(p) => p.clone(),
-        None if args.no_build => target_dir(root)
-            .join("guard-scan/release")
-            .join(format!("caster-guard{}", std::env::consts::EXE_SUFFIX)),
+        None if args.no_build => built_guard(root),
         None => build_guard(root)?,
     };
     let bytes = std::fs::read(&guard).with_context(|| format!("cannot read {}", guard.display()))?;

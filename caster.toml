@@ -16,7 +16,8 @@ require_private = "verify"
 # foundation until the owner creates main for v0.1.0 (review packets resolve the integration branch).
 integration_branch = "foundation"
 protected = ["main", "release/*"]
-push_refs = ["main"]
+# foundation is the integration branch until the owner creates main; the pre-push hook allows these two only.
+push_refs = ["main", "foundation"]
 hooks_path = ".caster/hooks"
 hooks_chain = []
 

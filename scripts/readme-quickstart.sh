@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs the README quickstart against a fresh fixture repository (architecture §18, docs.yml).
+# Runs the README quickstart against a fresh fixture repository (architecture §18). `cargo xtask ci` runs it
+# with the debug binaries and `cargo xtask dist` with the release binaries it writes.
 #
 # The quickstart is the first ```sh block after the line `<!-- caster quickstart -->` in the README. It runs
 # with `set -eu` in a new git repository with one empty commit, with the given dir first on PATH (the built
@@ -8,10 +9,15 @@
 # the quota readers off, and an empty git config. It reads and writes nothing outside the fixture.
 #
 # Usage: sh scripts/readme-quickstart.sh README.md <dir holding the caster binary>
+# The dir may be a Windows path (C:\...); under Git Bash it is converted with cygpath before it goes on PATH.
 set -eu
 
 readme="${1:?usage: readme-quickstart.sh README.md BIN_DIR}"
 bin_dir="${2:?usage: readme-quickstart.sh README.md BIN_DIR}"
+if command -v cygpath >/dev/null 2>&1; then
+  bin_dir="$(cygpath -u "$bin_dir")"
+fi
+bin_dir="$(cd "$bin_dir" && pwd)" || { echo "quickstart: no directory $2" >&2; exit 1; }
 marker="<!-- caster quickstart -->"
 
 grep -qF "$marker" "$readme" || { echo "quickstart: $readme has no $marker line" >&2; exit 1; }

@@ -55,6 +55,7 @@ working summary. Names stay generic: no bee, hive or origin-project metaphors an
 | Genericity of the tree | `cargo run -p xtask --locked -- genericity` (`--untracked` adds new files) |
 | Genericity of the index | `cargo run -p xtask --locked -- genericity --staged` |
 | Other xtask checks | `cargo run -p xtask --locked -- <schemas\|manifests\|rules\|capabilities\|...>` |
+| Local CI, before a push (orchestrator) | `cargo run -p xtask --locked -- ci` (there is no hosted CI) |
 | Wave exit (orchestrator) | `cargo build --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `CI=true cargo test --workspace --locked --features caster-claude/canary-endpoint,caster-exec/canary-endpoint` |
 
 The toolchain is pinned in `rust-toolchain.toml`; the workspace lints forbid `unsafe` and deny `dbg!`.

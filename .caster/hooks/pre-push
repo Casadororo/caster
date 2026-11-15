@@ -71,7 +71,7 @@ printf '%s' "$caster_stdin" | {
       *) caster_refuse "$caster_rref is not a branch" ;;
     esac
     case $caster_branch in
-      main) ;;
+      main|foundation) ;;
       *) caster_refuse "$caster_branch is not in git.push_refs" ;;
     esac
     case $caster_lsha in

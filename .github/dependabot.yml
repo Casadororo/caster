@@ -1,3 +1,4 @@
+# Cargo dependency updates only: the repository has no workflows (no hosted CI), so no actions to update.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -9,11 +10,3 @@ updates:
     groups:
       cargo-minor:
         update-types: [minor, patch]
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
-      day: monday
-    groups:
-      actions:
-        patterns: ["*"]

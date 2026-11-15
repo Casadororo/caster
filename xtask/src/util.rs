@@ -265,8 +265,75 @@ pub fn output(cmd: &mut Command, what: &str) -> Result<String> {
 
 /// `cargo`, as the running cargo names it (`CARGO`), else from PATH.
 pub fn cargo() -> Command {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    Command::new(cargo)
+    Command::new(cargo_program())
+}
+
+/// The cargo program [`cargo`] runs: `CARGO`, else `cargo` from PATH.
+pub fn cargo_program() -> PathBuf {
+    std::env::var_os("CARGO")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("cargo"), PathBuf::from)
+}
+
+/// The first file named `name` (with the platform's executable suffix) in a `PATH` dir, without running it.
+pub fn find_on_path(name: &str) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
+}
+
+/// The POSIX shell for the repository's scripts: `sh` on PATH, else the `sh.exe` that Git for Windows installs
+/// next to git (Git Bash). `None` when there is neither.
+pub fn sh_program() -> Option<PathBuf> {
+    if let Some(sh) = find_on_path("sh") {
+        return Some(sh);
+    }
+    let out = Command::new("git").arg("--exec-path").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    // `<root>/mingw64/libexec/git-core` on Git for Windows.
+    let exec = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let root = exec.ancestors().nth(3)?.to_path_buf();
+    ["usr/bin/sh.exe", "bin/sh.exe"]
+        .iter()
+        .map(|rel| rel.split('/').fold(root.clone(), |p, s| p.join(s)))
+        .find(|p| p.is_file())
+}
+
+/// Whether `path` is `dir` or lies below it. Both are compared canonically: the longest part of each that
+/// exists is canonicalized and the rest kept as written.
+pub fn is_within(path: &Path, dir: &Path) -> bool {
+    canonical_prefix(path).starts_with(canonical_prefix(dir))
+}
+
+fn canonical_prefix(p: &Path) -> PathBuf {
+    let mut existing = p;
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(existing) {
+            return rest.iter().rev().fold(c, |acc: PathBuf, name| acc.join(name));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                existing = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// A duration as `12s` or `3m 05s`.
+pub fn human_duration(d: std::time::Duration) -> String {
+    let s = d.as_secs();
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m {:02}s", s / 60, s % 60)
+    }
 }
 
 /// The target dir a cargo build for this workspace writes to: `CARGO_TARGET_DIR` (relative to `root` when
@@ -386,6 +453,28 @@ mod tests {
             "a\n<!-- b -->\nnew\n<!-- e -->\nz\n"
         );
         assert!(replace_block(doc, "<!-- x -->", "<!-- e -->", "").is_none());
+    }
+
+    #[test]
+    fn util_human_duration_forms() {
+        use std::time::Duration;
+        assert_eq!(human_duration(Duration::from_millis(900)), "0s");
+        assert_eq!(human_duration(Duration::from_secs(59)), "59s");
+        assert_eq!(human_duration(Duration::from_secs(65)), "1m 05s");
+        assert_eq!(human_duration(Duration::from_secs(3600)), "60m 00s");
+    }
+
+    #[test]
+    fn util_is_within_compares_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("target").join("debug");
+        std::fs::create_dir_all(&inner).unwrap();
+        assert!(is_within(&inner, &dir.path().join("target")));
+        assert!(is_within(&dir.path().join("target"), &dir.path().join("target")));
+        assert!(!is_within(&dir.path().join("targets"), &dir.path().join("target")));
+        assert!(!is_within(dir.path(), &inner));
+        // A path that does not exist yet compares by its existing parent.
+        assert!(is_within(&inner.join("xtask.exe"), &dir.path().join("target")));
     }
 
     #[test]

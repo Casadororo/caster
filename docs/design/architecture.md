@@ -2,6 +2,8 @@
 
 > **Naming (owner, 2026-11-01), overrides anything below.** The toolkit is **caster** (private repo Casadororo/caster). The owner's TUI is the **cockpit**: package `caster-cockpit` in `crates/caster-cockpit`, binary `caster-cockpit`, launched as `caster cockpit [args]` (the `caster` binary execs `caster-cockpit` found next to its own executable, then on PATH; `xtask install` installs both). Where this document says `cockpit` as a crate, package or binary name, read `caster-cockpit`. Names stay generic: no bee, hive or origin-project metaphors anywhere; the adopting project's process folder is `docs/process/`.
 
+> **Hosted CI and distribution (owner, 2026-11-15), overrides anything below.** GitHub Actions is not available to this repository. Every check runs locally: the pre-commit gate on each commit and `cargo xtask ci` before a push or a release; release binaries come from `cargo xtask dist`. The repository is private and caster is distributed from source; it is never published.
+
 Status: the design for v0.1, dated 2026-11-01, revised the same day after the design review. It replaces the two proposals and the four reader reports. `docs/design/build-plan.md` cites this document by section number, so section numbers must not change; new material is added as new subsections or paragraphs, never by renumbering. Where a section says **verify**, the fact must be confirmed against the current Claude Code before it is relied on; §20 lists each one with its method and its fallback.
 
 ## 1. Positioning
@@ -22,7 +24,7 @@ caster has two parts: a **methodology** for running a software project with a te
   - `caster`: the CLI, the MCP server (`caster mcp serve`) and the hook handler (`caster hook <event>`);
   - `caster-guard`: the policy guard copied into each executor home;
   - `cockpit`: the owner's cockpit TUI.
-- A Claude Code plugin (skills, subagents, hooks, MCP registration). It is embedded in the `caster` binary and also published through a marketplace manifest.
+- A Claude Code plugin (skills, subagents, hooks, MCP registration). It is embedded in the `caster` binary and also offered through a marketplace manifest in the private repository.
 - Templates for `caster init`.
 - JSON Schemas for every machine output.
 
@@ -64,7 +66,7 @@ It goes past rea wherever rea relies on prose:
 - owner acts carry provenance;
 - setup is a journaled transaction with `rollback`;
 - one registry generates the CLI, the MCP surface, the schemas and the docs;
-- the orchestrator's context and spend are product metrics with CI budgets;
+- the orchestrator's context and spend are product metrics with budgets checked on every commit;
 - recovery after a usage cut is designed in;
 - executor isolation is built into the structure: a guard binary with no Claude code, a scrubbed environment, and a leak lint.
 
@@ -72,7 +74,7 @@ It goes past rea wherever rea relies on prose:
 
 ```
 caster/
-  Cargo.toml  Cargo.lock  rust-toolchain.toml  deny.toml  .config/nextest.toml  .gitattributes
+  Cargo.toml  Cargo.lock  rust-toolchain.toml  deny.toml  .gitattributes
   README.md  AGENTS.md  CLAUDE.md  SECURITY.md  CONTRIBUTING.md  CHANGELOG.md  caster.toml
   methodology/            the method: 00..17 chapters, case-study.md, rules.toml
   crates/
@@ -106,8 +108,9 @@ caster/
   evals/                  skill trigger evals, MCP token budgets
   fixtures/               policy cases, hook stdin samples, transcripts, legacy configs, cockpit-tests.txt,
                           genericity.sha256 (hashed denylist, §18)
-  scripts/                install.ps1, install.sh (gh release download + sha256 verify)
-  .github/                workflows, issue forms, PR template, CODEOWNERS, dependabot
+  scripts/                install.ps1, install.sh (from a clone, from build/dist with sha256 verify, or from the
+                          private remote), readme-quickstart.sh
+  .github/                issue forms, PR template, CODEOWNERS, dependabot (no workflows: there is no hosted CI)
 ```
 
 **Crate tiers.** Dependencies only point down.
@@ -122,12 +125,12 @@ caster/
 
 Tier-3 crates never depend on each other. Where one needs another's behaviour, the dependency is a trait in `caster-op` that the `caster` lib wires at startup (`GateRunner`, `PolicySource`, `DoctorCheck`, the card and cost functions of the hooks). This is what lets every tier-3 crate be built in parallel.
 
-**Feature unification.** Cargo unifies a crate's features across every package built in the same invocation. The guard needs `caster-policy` without its `primary` feature, so the guard is always built in its own invocation (`cargo build -p caster-guard --release`, and a separate `cargo install … caster-guard`); `release.yml`, `xtask guard-scan` and the install scripts do so.
+**Feature unification.** Cargo unifies a crate's features across every package built in the same invocation. The guard needs `caster-policy` without its `primary` feature, so the guard is always built in its own invocation (`cargo build -p caster-guard --release`, and a separate `cargo install … caster-guard`); `xtask dist`, `xtask guard-scan`, `xtask install` and the install scripts do so.
 
 **Capability rules**, checked by `cargo xtask check` and cargo-deny:
 
 - `ureq` (network) is a dependency only of `caster-claude` and `caster-exec`, enforced with a cargo-deny `wrappers` rule. Until the cockpit port (build plan I1a) removes cockpit's own network code, `cockpit` is listed as a temporary wrapper; I1a deletes that line.
-- **HTTP clients** in both crates are https-only, follow no redirects (`max_redirects = 0`), and never forward an auth header. Each provider pins its hosts in code: Claude to `api.anthropic.com`, each executor adapter to the hosts its vendor documents. Config may choose among the pinned hosts by key, never supply a host. A local test endpoint exists only behind the non-default cargo feature `canary-endpoint`, which release builds never enable; CI checks that the release `caster` binary lacks the feature's marker string.
+- **HTTP clients** in both crates are https-only, follow no redirects (`max_redirects = 0`), and never forward an auth header. Each provider pins its hosts in code: Claude to `api.anthropic.com`, each executor adapter to the hosts its vendor documents. Config may choose among the pinned hosts by key, never supply a host. A local test endpoint exists only behind the non-default cargo feature `canary-endpoint`, which release builds never enable; `cargo xtask guard-scan` checks that the release `caster` binary lacks the feature's marker string (run by `cargo xtask ci`, and by `cargo xtask dist` on the binary it ships).
 - Only `caster-claude` **reads** Claude Code data (files under the Claude home, credentials, transcripts, the output of the `claude` CLI) or **spawns** `claude` (including `claude plugin …` and `claude --bg`). Other crates reach Claude Code only through the provider traits of §7.2: `SessionSource`, `TranscriptSource`, `QuotaSource`, `PluginSource` and `SessionLauncher`. xtask greps every other crate for reads of the Claude home and for spawns of `claude`.
   - Other crates may **name** Claude paths and commands only in order to deny them. Today that is the PolicySpec builders in caster-hooks.
   - The Claude home path reaches them as a fact: `Ctx.claude_home`, resolved by the `caster` lib through caster-claude.
@@ -135,17 +138,18 @@ Tier-3 crates never depend on each other. Where one needs another's behaviour, t
 - `caster-claude` depends on contracts and op only. It does not depend on io: it has its own small process helper (no console window) and its own pinned HTTP client.
 - **Environment reads.** Edition 2024 makes `std::env::set_var` unsafe, and the workspace forbids `unsafe_code`, so tests cannot set the process environment. Every environment read therefore goes through `EnvFacts` (§7.2), which the `caster` lib captures once; tests construct `EnvFacts` directly. xtask fails on `std::env::var` or `std::env::vars` outside `caster`, `caster-op` (`EnvFacts::detect`), `caster-guard`'s `main`, `xtask` and `caster-testkit`.
 - `caster-policy` has no built-in Claude literals. Every list of paths and commands to deny is `PolicySpec` data. The crate has a default feature `primary` that compiles the non-executor actors and the rule texts; `caster-guard` depends on it with `default-features = false`, so the guard carries only the executor rules and neutral messages.
-- `caster-guard`'s release binary must not contain, case-insensitively, any of `claude`, `anthropic`, `opus`, `sonnet`, `haiku`, `orchestrat`, `caster-ops`, `projects/` or `credentials`. CI checks this with `cargo xtask guard-scan`, which shares its term list with the leak lint (§12.4). The guard is built with `--remap-path-prefix` so that dependency source paths in panic strings cannot trip the scan.
+- `caster-guard`'s release binary must not contain, case-insensitively, any of `claude`, `anthropic`, `opus`, `sonnet`, `haiku`, `orchestrat`, `caster-ops`, `projects/` or `credentials`. `cargo xtask guard-scan` checks this (run by `cargo xtask ci`, and by `cargo xtask dist` on the guard it ships), and shares its term list with the leak lint (§12.4). The guard is built with `--remap-path-prefix` so that dependency source paths in panic strings cannot trip the scan.
 - `ratatui`, `portable-pty` and `vt100` are used only by cockpit.
 - There is no async runtime anywhere: no tokio, sync I/O only, so every invocation starts in milliseconds.
 - Crates that embed files with `include_dir` (`caster-templates`, `caster-adopt`) have a `build.rs` that prints `cargo:rerun-if-changed` for the embedded directory, so a change under `plugin/` or `templates/` always rebuilds them.
 
-**Install.** Either of these:
+**Install.** caster is distributed from source only (owner note above). Any of these:
 
-- `cargo install --git https://github.com/Casadororo/caster --locked caster cockpit`, then the same command for `caster-guard` on its own (feature unification, above). The repository is private, so this needs `CARGO_NET_GIT_FETCH_WITH_CLI=true`.
-- `scripts/install.{ps1,sh}`, which runs `gh release download` and verifies sha256.
+- `scripts/install.{ps1,sh}` from a clone: `cargo install --path crates/<package> --locked` for `caster` and `caster-cockpit`, then `caster-guard` on its own (feature unification, above), built with the guard-scan path remapping. `cargo xtask install` does the same.
+- `scripts/install.{ps1,sh}` with `--dist build/dist` (`-Dist`): the binaries `cargo xtask dist` wrote, checked against its `sha256sums.txt`.
+- `scripts/install.{ps1,sh}` with `--git <URL>` (`-Git`), or `cargo install --git <URL> --locked caster caster-cockpit` and then `caster-guard` on its own. The repository is private, so this sets `CARGO_NET_GIT_FETCH_WITH_CLI=true` and git fetches with the user's own credentials.
 
-MSRV is `rust-version = "1.88"` (edition 2024 with let-chains). If a dependency needs a newer compiler, the bootstrap raises it once and records why in CHANGELOG. `rust-toolchain.toml` pins an exact stable release (the bootstrap records the current one), so a new stable with new lints cannot break `-D warnings`; a separate CI job builds and tests on the MSRV. Raising the pinned toolchain is an ordinary reviewed change.
+MSRV is `rust-version = "1.95"` (edition 2024 with let-chains). The design minimum was 1.88; it was raised to 1.95 because the cockpit's pinned `sysinfo` 0.40.1 declares `rust-version = "1.95"` (every other dependency builds on 1.88), and CHANGELOG records why. If a dependency needs a newer compiler again, it is raised the same way. `rust-toolchain.toml` pins an exact stable release (the bootstrap records the current one), so a new stable with new lints cannot break `-D warnings`; `cargo xtask ci` builds and tests on the MSRV in its own target dir when that toolchain is installed, and says it skipped them otherwise. Raising the pinned toolchain is an ordinary reviewed change.
 
 **Line endings.** `.gitattributes` holds `* text=auto eol=lf`, `*.sh text eol=lf`, `*.snap text eol=lf`, `.caster/hooks/* text eol=lf`, and `binary` for image and archive types. Hook scripts, insta snapshots, `include_dir` templates and fixture SHAs are therefore identical on every OS.
 
@@ -1184,7 +1188,7 @@ pub fn tool_list(reg: &Registry, opts: &ServeOpts) -> Value;                    
   - `--no-color`
   - `--timings` (written to stderr)
   - `--contract <n>`
-- **`--json` works on every command**, with no exceptions. CI enforces this by running each registry op's `--help` and its error path with `--json`.
+- **`--json` works on every command**, with no exceptions. The `json_*_is_one_envelope_*` tests of `crates/caster/tests/json_everywhere.rs` enforce this by running each registry op's `--help` and its error path with `--json`; they are workspace tests, so the commit gate runs them.
 - **Text output** is compact by default. `--full` expands it where offered. Agents should use `--json`.
 - **Writes** go through `Txn` or the ledger lock. Nothing writes outside the repo, the ops dir, the user config dir, `<data_local_dir>/caster/`, or a configured executor clone or home.
 
@@ -1378,7 +1382,7 @@ When all hold, it runs `Git::push` (§7.4): an explicit full refspec, `push.defa
 - **Schema profile.** `--schema compact` is the default. Input schemas keep their types and lose annotations (descriptions, titles, examples); each input schema's `required` lists the arguments the op's command line requires. Output schemas keep only their top-level property names, each named once (under `required` when every result carries it, under `properties` otherwise), which every valid result matches; a tool call without a required argument is refused with -32602; the types are in `--schema full`, which serves the complete schemars schemas (several times larger).
 - **Families.** `--families` defaults to `core,review,owner,economy,recovery`; `admin` is opt-in.
 - **Result size.** List tools take `cursor` and `limit` and return `next_cursor`; a list call without a `limit` is halved until its page fits about 2k tokens. Other results are not truncated (a result over 2k tokens is logged to stderr): `doctor`, `brief_lint --all`, `cost` and `status --full` can exceed it on a real project, so the orchestrator prefers `status --card`, `brief_lint <ID>` and narrow `cost` targets.
-- **Budgets.** `evals/mcp_budget.toml` fixes the token budget per tool for the listing and for one representative call. The listing for the default families must stay under 1,800 tokens. CI runs `xtask budgets` against these.
+- **Budgets.** `evals/mcp_budget.toml` fixes the token budget per tool for the listing and for one representative call. The listing for the default families must stay under 1,800 tokens. `xtask check`, which the commit gate runs, runs `xtask budgets` against these.
 
 **Tools.** The tool names are the MCP column of §8.2:
 
@@ -1415,7 +1419,7 @@ Each tool's input schema is the op's `Input` and its output schema is the op's `
  "keywords":["agents","orchestration","worktrees","review","methodology"]}
 ```
 
-There are no component keys. The default layout (`skills/`, `agents/`, `hooks/hooks.json`, `.mcp.json`) is discovered automatically, which avoids double registration. `license` is added once the owner chooses one (§20, Q1).
+There are no component keys. The default layout (`skills/`, `agents/`, `hooks/hooks.json`, `.mcp.json`) is discovered automatically, which avoids double registration. There is no `license`: the repository is private, all rights reserved, and the plugin is never published (§20, Q1).
 
 **`.claude-plugin/marketplace.json`** (repository root):
 
@@ -1551,7 +1555,7 @@ Slice contract: follow lane-contract. Start: `caster lane setup --id <ID>`, `git
 
 **Timeouts.** PreToolUse gets 10 s, because it fails closed. UserPromptSubmit and SubagentStart get 5 s. SessionStart and PreCompact get 10 s. SubagentStop gets 15 s.
 
-**Latency budget.** p95 under 50 ms for one spawned `caster hook pre-tool-use` on a local Windows machine, and under 150 ms on Windows CI runners, both for the optimised binary (`cargo test -p caster --release --test hook_latency`, a separate step from the workspace tests; it measures up to three rounds of 200 spawns and holds the best round to the budget, because a busy machine slows one round while a slower binary slows all of them); the nightly job records the trend. The debug build that the default `cargo test` runs only guards against a gross regression (median under 500 ms), so a busy machine cannot make the commit gate fail. Every Bash call costs two spawns (PreToolUse and PostToolUse). To keep within budget:
+**Latency budget.** p95 under 50 ms for one spawned `caster hook pre-tool-use` on a local Windows machine, for the optimised binary (`cargo test -p caster --release --test hook_latency`, a separate step from the workspace tests; it measures up to three rounds of 200 spawns and holds the best round to the budget, because a busy machine slows one round while a slower binary slows all of them); `cargo xtask ci --nightly` runs it and appends the best p95 to `build/ci/hook-latency.tsv`, the local trend. The debug build that the default `cargo test` runs only guards against a gross regression (median under 500 ms), so a busy machine cannot make the commit gate fail. Every Bash call costs two spawns (PreToolUse and PostToolUse). To keep within budget:
 
 - PreToolUse never spawns git; raw pushes are denied outright (R-GIT-01), so no remote lookup is needed.
 - It parses config once per process.
@@ -1836,7 +1840,7 @@ One ID is one rule. Groups (`git`, `owner`, `lane`, `review`, `exec` …) are ta
 | R-OWN-01 | Agents cannot run owner commands | soft | PreToolUse; Effect::Owner + capabilities | `policy_table_r_own_01`, `owner_ops_refuse_agent_env`, `mcp_has_no_owner_ops` |
 | R-OWN-02 | Owner acts exist only with provenance; the orchestrator role needs the up token or an owner prompt | soft | Provenance-only ledger acts (§10.5); a terminal with no agent marker and no agent host among its ancestors; one-time up token (doctor lists acts) | `prompt_owner_act_rejects_nested`, `prompt_owner_act_rejects_relay`, `orchestrator_registration_needs_token_or_owner_prompt` |
 | R-CLAUDE-01 | Agents never start, attach to or resume Claude sessions | soft | PreToolUse | `policy_table_r_claude_01` |
-| R-CTX-01 | The orchestrator's context stays small | soft | StatusCard, `next`, digest agent, R-CTX-01 guard, compact MCP (token budgets in CI) | `card_under_1500_chars`, `policy_table_r_ctx_01` |
+| R-CTX-01 | The orchestrator's context stays small | soft | StatusCard, `next`, digest agent, R-CTX-01 guard, compact MCP (token budgets in `xtask check`, in caster's commit gate) | `card_under_1500_chars`, `policy_table_r_ctx_01` |
 | R-LANE-01 | Subagents never run background commands | soft | PreToolUse | `policy_table_r_lane_01` |
 | R-LANE-02 | Lanes never edit STATUS or DECISIONS | soft | PreToolUse path policy (merge writes STATUS itself) | `hook_lane_status_edit_denied` |
 | R-LANE-03 | Lanes end with a parseable report | soft | SubagentStop blocks once on a malformed report | `subagent_stop_blocks_malformed_report_once` |
@@ -1850,6 +1854,8 @@ One ID is one rule. Groups (`git`, `owner`, `lane`, `review`, `exec` …) are ta
 | R-WF-01 | SendMessage goes only to recorded Agent lanes and known sessions | soft | SendMessage guard (`recover` emits `resumeFromRunId` or `relaunch`) | `sendmessage_to_workflow_denied`, `sendmessage_unknown_target_denied` |
 | R-WF-02 | Workflows never commit, push or message | hard | Workflow templates without those steps; preamble hold check | `workflow_template_has_no_commit` |
 | R-SCOPE-01 | Config scope separation | hard | `CONFIG_SCOPE` at load (doctor `CFG002`) | `config_scope_*` |
+
+**Where these checks run (owner, 2026-11-15).** There is no hosted CI. Every mandated test in the table is a workspace test, so the pre-commit gate runs it on each commit (with the canary features, so the R-CRED-01 tests exist), and `cargo xtask ci` runs it again; R-CTX-01's token budgets are checked by `xtask check` in the same gate, so neither changes. Two backstops that a hosted job was to run on every push run only when someone runs `cargo xtask ci` or `cargo xtask dist`: the scan that the release guard names nothing of the primary (part of R-EXEC-01) and the check that the release `caster` carries no `canary-endpoint` marker (part of R-CRED-01). `xtask dist` refuses to write binaries that fail either, so a release built with it is covered; a binary built another way is not scanned. No strength changes: R-CRED-01 stays hard because the feature is off by default and only a test run turns it on, the scan is its evidence rather than its mechanism; R-EXEC-01 was already soft.
 
 `methodology/rules.toml` is the single source for this table. Each rule has `id`, `tags`, `text`, `why`, `strength`, `applies_to` (roles), `audience` (`all`, or `claude` for rules that only make sense to Claude Code agents, §12.4), `enforced_by` (`hook:<handler>`, `cli:<op>`, `git:<hook>`, `sandbox:<layer>`, `xtask:<check>`, or `discipline`) and `tests` (test-name globs). The policy rules of §11 that are not invariants above (R-PROJ-*) appear in it too. The bootstrap writes the whole file except `text` and `why`, so the mandated test names are a contract before anyone builds (build plan §1.10). The tooling uses it four ways:
 
@@ -1924,11 +1930,11 @@ Re-running `setup` after installing a new binary is the upgrade path (§10.1).
 - **Fixture repos.** `FixtureRepo` builds real git repos with a bare origin, a fixed author and fixed dates, so SHAs and goldens are deterministic. `Ctx` uses `FixedClock`.
 - **Hermetic git.** Every test that spawns git uses `op::fakes::git_test_env(dir)`: `GIT_CONFIG_GLOBAL` pointing at an empty file, `GIT_CONFIG_NOSYSTEM=1`, `GIT_TEMPLATE_DIR` pointing at an empty dir, `LC_ALL=C`, and `-c core.autocrlf=false -c commit.gpgsign=false -c init.defaultBranch=main`. The developer's or runner's own git config can therefore change no result.
 - **Environment.** Tests never touch the process environment (§2); they build `EnvFacts::from_vars` and pass child-process variables with `Command::env`.
-- **Goldens.** `insta` covers each op's text and JSON output, hook stdout per policy row, MCP conversations (initialize, list, call), rendered templates and review Markdown. Snapshots redact temp paths, timestamps, elapsed times and versions. CI runs with `CI=true`, so a missing snapshot fails.
-- **Policy.** The tables run under `fixtures/policy` with at least 3 deny and 3 allow cases per rule, one test function per rule file (`policy_table_<rule>`). `proptest` covers the lexer: segments round-trip, and quoting never panics. A nightly cargo-mutants run on caster-policy needs a score of 90 % or more. On Linux, a nightly differential test compares the lexer's word splitting with real `bash` over generated commands.
+- **Goldens.** `insta` covers each op's text and JSON output, hook stdout per policy row, MCP conversations (initialize, list, call), rendered templates and review Markdown. Snapshots redact temp paths, timestamps, elapsed times and versions. The commit gate's and `cargo xtask ci`'s test runs set `CI=true`, so a missing snapshot fails.
+- **Policy.** The tables run under `fixtures/policy` with at least 3 deny and 3 allow cases per rule, one test function per rule file (`policy_table_<rule>`). `proptest` covers the lexer: segments round-trip, and quoting never panics. A cargo-mutants run on caster-policy needs a score of 90 % or more; `cargo xtask ci --nightly` runs it when cargo-mutants is installed. A differential test of the lexer's word splitting against real `bash` was planned for the nightly run but was never written (the nightly job ran caster-policy's ignored tests, and there are none), so the proptests above are the lexer's only generated cases.
 - **Grammar.** A proptest checks IdGrammar against the generated ERE, with real `git log -E --grep` in a fixture repo as the oracle, including multi-character separators.
 - **Hooks.** There is one stdin fixture per event and role in `fixtures/hooks/`. The in-process handler has a fast benchmark; the spawned binary's p95 is asserted at integration (§10.4).
-- **Secrets.** `CanaryServer` plus fake credential stores feed a canary token. Every output surface is grepped for it. These tests exist only with the `canary-endpoint` feature, so CI and the wave checks run `cargo test --workspace --features caster-claude/canary-endpoint,caster-exec/canary-endpoint`.
+- **Secrets.** `CanaryServer` plus fake credential stores feed a canary token. Every output surface is grepped for it. These tests exist only with the `canary-endpoint` feature, so the commit gate, `cargo xtask ci` and the wave checks run `cargo test --workspace --features caster-claude/canary-endpoint,caster-exec/canary-endpoint`.
 - **MCP.** `structuredContent` is validated against `outputSchema` with jsonschema. CLI/MCP parity tests are generated from the registry: the same input gives the same `data`.
 - **Scenario: "a day in the project".** This end-to-end test lives in `crates/caster/tests/`. It runs against a fixture repo and a bare origin, with fake providers and `fake-exec`:
   1. `init --yes`
@@ -1948,36 +1954,26 @@ Re-running `setup` after installing a new binary is the upgrade path (§10.1).
 
   The goldens are the ledger, `status --card` and STATUS.md.
 - **Cockpit.** The 77 tests are tracked by name, plus TestBackend goldens.
-- **Real-provider runs.** `cargo xtask real` (hooks against a real `claude -p --plugin-dir`, the `live` facts of §20, and executor smoke) runs locally only, and only with the owner's go, because it spends quota. It is reported separately and never counted as a CI pass.
+- **Real-provider runs.** `cargo xtask real` (hooks against a real `claude -p --plugin-dir`, the `live` facts of §20, and executor smoke) runs locally only, and only with the owner's go, because it spends quota. It is reported separately and is never a step of `cargo xtask ci`.
 
 ## 18. CI and release
 
-**Workflow files:**
+There is no hosted CI (owner note at the top): the five workflow files the repository had cannot run there, and they were removed. Every check has a local home, and CONTRIBUTING.md maps each former workflow job to it.
 
-- **`ci.yml`:**
-  - A change-classification job.
-  - fmt, clippy with `-D warnings`, nextest and doctests. Pushes to other branches run on Ubuntu only; pull requests to `main`, runs labelled `full-matrix`, and the nightly run use the Windows/Ubuntu/macOS matrix, because Windows and macOS minutes cost a multiple in a private repository.
-  - `cargo xtask check`, which includes `genericity` and `hooks-json`.
-  - `cargo xtask guard-scan` on the release-profile `caster-guard`, and a check that the release `caster` lacks the `canary-endpoint` marker.
-  - An MSRV job (build and test on 1.88), separate from the pinned toolchain.
-  - `claude plugin validate . --strict`, when the CLI is installable in CI; otherwise xtask's frontmatter and manifest checks.
-- **`supply.yml`:** cargo-deny (licences with `[licenses.private] ignore = true` for the unpublished workspace crates, bans, ureq wrappers), cargo-machete and cargo-audit.
-- **`docs.yml`:** mdBook build, link check, and the README quickstart executed against a fixture repo.
-- **`nightly.yml`:** mutants on policy, formats and state; the lexer-versus-bash differential test; the full scenario on all three OSes; the MCP token budget; and the spawned hook latency, appended to a trend file as a build artifact.
-- **`release.yml`:** triggered by a `vX.Y.Z` tag. It runs git-cliff, then builds x86_64 and aarch64 binaries for the three OSes, always with `sha256sums.txt`. Provenance attestations are added when the repository's plan supports them for private repositories (a repository variable switches them on), so the release never fails for lack of them. It then publishes a GitHub release. Last, it runs `caster doctor` from a freshly installed binary against a fixture repo. Installing from a private release needs an authenticated `gh` (`scripts/install.*` say so and check it first).
+- **The pre-commit gate**, on every commit: `caster.toml [gate] verify` (fmt, clippy with `-D warnings`, the workspace tests with the canary features, `cargo xtask check`, which includes `genericity`, `budgets` and `hooks-json`), or the genericity check alone for a docs-only change.
+- **`cargo xtask ci`**, before a push or a release. In order: fmt; clippy for the workspace and for `caster-policy --no-default-features`; every binary built; the workspace tests with the canary features; the guard's policy tests without default features; doctests; `cargo xtask check`; `cargo xtask guard-scan` (the release `caster-guard` built alone with its paths remapped and scanned, and the release `caster` checked for the `canary-endpoint` marker); `cargo xtask reference --check`; the README quickstart against a fixture repository. Then, each only when its tool is installed and otherwise reported as `skipped: <tool> not installed`: the MSRV build and tests on the `rust-version` toolchain, `mdbook build` and an offline `lychee` link check, `claude plugin validate . --strict` with an isolated config dir, cargo-deny (licences with `[licenses.private] ignore = true` for the private workspace crates, bans, ureq wrappers), cargo-audit and cargo-machete. It ends with a summary table and exits non-zero on any failure. `--nightly` adds cargo-mutants on policy (90 % or more), formats and state, and the release-mode spawned hook latency (§10.4), appended to `build/ci/hook-latency.tsv`. It runs on the machine it is started on: no other OS is tested unless someone runs it there.
+- **`cargo xtask dist`**, for a release: `caster` and `caster-cockpit` built in release, `caster-guard` built alone with the path remapping, both scanned as guard-scan does, and the three binaries copied with `sha256sums.txt` to `build/dist/caster-<version>-<host target>/` (gitignored); then the README quickstart runs with them. It builds for the host target only and uploads nothing: there is no published release, no attestation and no generated release note (CHANGELOG.md is the release record). The install scripts install from a clone, from `build/dist/` after checking the sums, or from the private remote with the user's git credentials (§2, Install).
 
 **Genericity gate.** `cargo xtask genericity` scans every tracked file (`git ls-files`) for origin-specific terms without the denylist itself being a leak:
 
 - the repository holds only `fixtures/genericity.sha256`, the SHA-256 of each denied term, lowercased; a term is matched as whole alphanumeric tokens (multi-word terms as token sequences);
-- CI may add more terms from a file named by the `CASTER_GENERICITY_TERMS` secret;
+- a local run may add more terms from a file named by the `CASTER_GENERICITY_TERMS` variable (the removed workflow read it from a secret);
 - a hit prints the file, the line and the matched token's hash prefix, never a term list;
 - there are no exemptions: `fixtures/legacy/origin.caster.toml` is scrubbed and passes like everything else.
 
 **Policies.**
 
-- All actions are pinned by SHA.
-- Every workflow uses least-privilege `permissions` and concurrency groups.
-- PRs use a template that requires a "Verification" section (commands run and observed output) and a "Not verified" section.
+- PRs use a template that requires a "Verification" section (commands run and observed output, with the `xtask ci` summary) and a "Not verified" section (including the steps `xtask ci` skipped). Nothing runs on a pull request by itself.
 
 ## 19. Docs map
 
@@ -2073,7 +2069,7 @@ Builders record each answer in `fixtures/claude-code-facts/<slice>.toml`; integr
 
 | Q | Question | Default |
 |---|---|---|
-| Q1 | Licence | none declared; private repository |
+| Q1 | Licence | answered (owner, 2026-11-15): private, all rights reserved, never published; no licence |
 | Q2 | Should rendered reviews be committed to project repos? | yes (`review.commit_rendered = true`) |
 | Q3 | Default plugin distribution | local embedded marketplace |
-| Q4 | MSRV | 1.88 |
+| Q4 | MSRV | 1.95 (design default 1.88, raised for `sysinfo` 0.40.1; see §2) |

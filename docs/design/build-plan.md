@@ -2,6 +2,8 @@
 
 > **Naming (owner, 2026-11-01), overrides anything below.** The toolkit is **caster** (private repo Casadororo/caster). The owner's TUI is the **cockpit**: package `caster-cockpit` in `crates/caster-cockpit`, binary `caster-cockpit`, launched as `caster cockpit [args]` (the `caster` binary execs `caster-cockpit` found next to its own executable, then on PATH; `xtask install` installs both). Where this document says `cockpit` as a crate, package or binary name, read `caster-cockpit`. Names stay generic: no bee, hive or origin-project metaphors anywhere; the adopting project's process folder is `docs/process/`.
 
+> **Hosted CI and distribution (owner, 2026-11-15), overrides anything below.** GitHub Actions is not available to this repository. Every check runs locally: the pre-commit gate on each commit and `cargo xtask ci` before a push or a release; release binaries come from `cargo xtask dist`. The repository is private and caster is distributed from source; it is never published.
+
 This plan builds `docs/design/architecture.md` (cited as **A§n**) with parallel AI builders. It was revised on 2026-11-01 after the design review. It has 24 slices in five waves:
 
 | Wave | Slices | Mode |
@@ -174,7 +176,7 @@ Every acceptance list also includes, for each crate the slice owns, `cargo fmt -
 - **Sections:** A§2 (layout, tiers, capability rules as manifest structure, line endings, toolchain pin), A§6.1 to A§6.5, A§7 preamble (types built to grow), A§7.1 complete, A§15 (`rules.toml` skeleton), A§18 (genericity gate).
 - **Workspace manifest:**
   - `[workspace]` with members `crates/*` and `xtask`, and `resolver = "3"`;
-  - `[workspace.package]` with version `0.1.0`, edition 2024, `rust-version = "1.88"` (raise it only if a dependency requires it, and record why), and `publish = false`;
+  - `[workspace.package]` with version `0.1.0`, edition 2024, `rust-version = "1.88"` (raise it only if a dependency requires it, and record why; it is now 1.95, raised for the cockpit's pinned `sysinfo` 0.40.1), and `publish = false`;
   - `[workspace.lints]` with `rust.unsafe_code = "forbid"` and `clippy.dbg_macro = "deny"`;
   - `[profile.release]` with `lto = "thin"` and `strip = true`;
   - `rust-toolchain.toml` pinned to the exact current stable release, with `rustfmt` and `clippy` components.
@@ -390,16 +392,16 @@ Every acceptance list also includes, for each crate the slice owns, `cargo fmt -
   - the `fake-exec` bin, with an `env-dump` mode;
   - `built_bin`;
   - every xtask subcommand of A§7.16 except `genericity`. `rules`, `budgets`, `hooks-json` and `reference` are tested on small fixture inputs, because their real inputs land in F7, F9 and I2a. `rules` lists test names with the `canary-endpoint` features on (A§17). `guard-scan` builds the guard alone (`cargo build -p caster-guard --release`, A§2 feature unification) with `RUSTFLAGS=--remap-path-prefix=…`, and scans case-insensitively with `caster_contracts::LEAK_TERMS` plus `projects/` and `credentials`; it also checks the release `caster` binary for the `canary-endpoint` marker;
-  - workflows `ci.yml` (Ubuntu on branch pushes, the full matrix on pull requests to `main`, on the `full-matrix` label and nightly), `supply.yml`, `docs.yml`, `nightly.yml` and `release.yml` (sha256 sums always, attestations behind a repository variable), with SHA-pinned actions;
+  - workflows `ci.yml` (Ubuntu on branch pushes, the full matrix on pull requests to `main`, on the `full-matrix` label and nightly), `supply.yml`, `docs.yml`, `nightly.yml` and `release.yml` (sha256 sums always, attestations behind a repository variable), with SHA-pinned actions (removed by R2: their checks run in `cargo xtask ci` and `cargo xtask dist`, owner note above);
   - `deny.toml` with `[licenses.private] ignore = true` and the ureq wrappers (claude, exec, and cockpit marked "removed by I1a");
   - issue forms, the PR template (with "Verification" and "Not verified" sections), CODEOWNERS and dependabot;
-  - `install.ps1` and `install.sh`, which check for an authenticated `gh` first.
+  - `install.ps1` and `install.sh`, which check for an authenticated `gh` first (R2: they install from a clone, from `build/dist` or from the private remote instead; there are no release downloads).
 - **Acceptance:**
   - `CI=true cargo test -p caster-testkit -p xtask --locked`, including `arch_no_outbound` and a `capabilities` case that flags `std::env::var` in a fixture crate
   - `cargo run -p xtask --locked -- schemas`, then `git status --porcelain schemas` shows only new files; then `cargo run -p xtask --locked -- schemas --check` exits 0
   - `cargo run -p xtask --locked -- capabilities`
   - `cargo run -p xtask --locked -- manifests --check`
-  - `actionlint` on `.github/workflows`, if installed
+  - `actionlint` on `.github/workflows`, if installed (the directory no longer exists, owner note above)
   - `cargo clippy -p caster-testkit -p xtask --all-targets --locked -- -D warnings`
 - **Model:** opus, medium. **Estimate:** 4 h.
 
@@ -720,7 +722,7 @@ Every acceptance list also includes, for each crate the slice owns, `cargo fmt -
   - `cargo fmt --all -- --check`
   - `claude plugin validate . --strict`, if available
   - `cargo install --path crates/caster --locked --root build/I2b/inst`, then `build/I2b/inst/bin/caster doctor --json` in a fresh `init`-ed fixture repo returns `ok`, with only `FCT001` warnings for unverified facts
-  - the spawned `caster hook pre-tool-use` p95 is under 50 ms on this machine: `cargo test -p caster --release --locked --test hook_latency`, run with no other build on the machine (the CI assertion uses 150 ms on Windows runners)
+  - the spawned `caster hook pre-tool-use` p95 is under 50 ms on this machine: `cargo test -p caster --release --locked --test hook_latency`, run with no other build on the machine (`cargo xtask ci --nightly` runs the same test and keeps the trend)
 - **Model:** opus, xhigh. **Estimate:** 3.5 h.
 
 ### Wave 4: release review
@@ -762,10 +764,10 @@ These items are deliberate omissions, recorded in CHANGELOG "Not in 0.1":
 - a Codex plugin manifest;
 - translated docs;
 - a public docs site;
-- signed releases beyond provenance attestations (which are themselves conditional on the repository plan);
-- release-please automation (git-cliff only);
-- skill evals run in CI (they run locally through `claude plugin eval`, because CI has no Claude credentials);
-- real-provider CI lanes;
+- signed or attested releases (`cargo xtask dist` writes SHA-256 sums only; nothing is published);
+- generated release notes (CHANGELOG.md is the release record);
+- skill evals in `cargo xtask ci` (they run locally through `claude plugin eval`, by hand, because they need Claude credentials);
+- real-provider runs in `cargo xtask ci`;
 - an `caster` HTTP or daemon mode;
 - an `caster update` command (re-running `setup` upgrades);
 - scrubbing the primary's files from an executor clone's history (the sparse checkout hides them from the tree only).

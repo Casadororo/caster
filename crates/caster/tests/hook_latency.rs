@@ -1,13 +1,13 @@
 //! The spawned hook's latency budget (architecture §10.4): one `caster hook pre-tool-use` for a lane's Bash call,
-//! spawned 200 times as Claude Code spawns it, must have a p95 under 50 ms on a local machine and under 150 ms on
-//! CI runners.
+//! spawned 200 times as Claude Code spawns it, must have a p95 under 50 ms on a local machine.
 //!
 //! The 50 ms budget is the optimised binary's: `cargo test -p caster --release --locked --test hook_latency`
-//! asserts it, and that command is a separate gate step (the release-candidate check of build plan §3 I2b; the
-//! nightly CI job runs it on a Windows runner and keeps the trend). A debug build (the default `cargo test`, which
-//! the commit gate runs) only catches a gross regression: its median must stay under 500 ms. A wall-clock p95 of an
-//! unoptimised binary depends on what else the machine is doing, and a gate must not refuse a commit because the
-//! machine was busy; the measured numbers are printed either way, for the trend.
+//! asserts it, and that command is a separate step (the release-candidate check of build plan §3 I2b, and the
+//! `hook-latency` step of `cargo xtask ci --nightly`, which appends the best p95 to `build/ci/hook-latency.tsv`).
+//! A debug build (the default `cargo test`, which the commit gate runs) only catches a gross regression: its
+//! median must stay under 500 ms. A wall-clock p95 of an unoptimised binary depends on what else the machine is
+//! doing, and a gate must not refuse a commit because the machine was busy; the measured numbers are printed
+//! either way, for the trend.
 //!
 //! A round is 200 spawns. A busy machine (other builds, other test runs) adds episodes of a few seconds in which
 //! every spawn takes two or three times as long, which can put one round's p95 over the budget while its median
@@ -27,10 +27,8 @@ const ROUNDS: usize = 3;
 const WARMUP: usize = 10;
 const LANE_AGENT: &str = "a3f9c2e1b07d44a51";
 
-/// The percentile this build is held to, its limit in milliseconds, and why.
-///
-/// A CI runner is recognised by `GITHUB_ACTIONS` alone. `CI` cannot serve: every acceptance run sets `CI=true` on
-/// the builder's own machine (so insta refuses new snapshots), and that run is a local one.
+/// The percentile this build is held to, its limit in milliseconds, and why. The tests run only on local
+/// machines (the repository has no hosted CI), so an optimised build is always held to the local budget.
 fn budget() -> (f64, u64, &'static str) {
     if cfg!(debug_assertions) {
         (
@@ -38,8 +36,6 @@ fn budget() -> (f64, u64, &'static str) {
             500,
             "debug build: gross regressions only; the 50 ms p95 is asserted with --release",
         )
-    } else if std::env::var_os("GITHUB_ACTIONS").is_some_and(|v| !v.is_empty() && v != "false") {
-        (95.0, 150, "CI runner, optimised")
     } else {
         (95.0, 50, "local, optimised")
     }

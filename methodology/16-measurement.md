@@ -19,7 +19,7 @@
 - `caster budget --calibrate` regresses quota deltas against weighted cost and refuses to call a fit calibrated below `n = 5` or `r2 = 0.5` ([11](11-economy.md)).
 - `gate.log` keeps each gate's duration, which drives the decision to detach long gates ([06](06-gates.md)).
 - Review records keep a score per lens; the STATUS line keeps the total and the decision counts, as in `Review 47/60; 3 fixed, 1 later`.
-- Budgets are checked in CI: the status card under 1,500 characters, the skill listing at 1,500 tokens or fewer, the default MCP tool listing under 1,800 tokens, and the spawned PreToolUse hook under 50 ms at p95 on a local machine (`cargo run -p xtask -- budgets`, R-CTX-01). The tests that hold them are `card_under_1500_chars` (caster-state) and `hook_latency_pre_tool_use_p95_is_within_budget` (caster, asserted with `--release`).
+- caster holds its own budgets on every commit: the status card under 1,500 characters (`card_under_1500_chars`, caster-state), the skill listing at 1,500 tokens or fewer and the default MCP tool listing under 1,800 tokens (`cargo run -p xtask -- budgets`, part of `xtask check`, R-CTX-01) run in its commit gate. The spawned PreToolUse hook's p95 under 50 ms on a local machine needs an optimised build: `hook_latency_pre_tool_use_p95_is_within_budget` (caster) asserts it with `--release`, which `cargo xtask ci --nightly` runs, appending each p95 to a trend file. There is no hosted CI; these run where caster is built.
 
 ## What it costs when skipped
 

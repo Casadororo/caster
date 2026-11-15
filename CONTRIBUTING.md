@@ -25,15 +25,52 @@ These are the rules of the build plan's §1, which is the authority when the two
 | Lint a crate | `cargo clippy -p <crate> --all-targets --locked -- -D warnings` |
 | Format a crate | `cargo fmt -p <crate>`, then `cargo fmt -p <crate> -- --check` |
 | Every repository check | `cargo run -p xtask --locked -- check` |
+| The whole local CI, before a push or a release | `cargo run -p xtask --locked -- ci` (`--plan` lists the steps, `--nightly` adds mutants and the hook latency) |
+| Release binaries with SHA-256 sums, into `build/dist/` | `cargo run -p xtask --locked -- dist` |
 | Rules, chapter 14's table | `cargo run -p xtask --locked -- rules` (`--check` to verify only) |
 | Schemas | `cargo run -p xtask --locked -- schemas` (`--check` to verify only) |
 | Reference pages | `cargo run -p xtask --locked -- reference` (`--check` to verify only) |
 | Genericity | `cargo run -p xtask --locked -- genericity` (`--untracked` adds new files, `--staged` checks the index) |
-| Install from the checkout | `cargo run -p xtask --locked -- install` |
+| Install from the checkout | `cargo run -p xtask --locked -- install`, or `sh scripts/install.sh` |
 | The book | `mdbook build docs` |
 | Full workspace (between waves) | `cargo build --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `CI=true cargo test --workspace --locked --features caster-claude/canary-endpoint,caster-exec/canary-endpoint` |
 
 The credential tests exist only with the `canary-endpoint` features, so the full test run enables them. The toolchain is pinned in `rust-toolchain.toml`; the minimum supported Rust is 1.95. The workspace forbids `unsafe` and denies `dbg!`.
+
+## Local CI
+
+The repository is private and has no hosted CI: GitHub Actions is not available to it, so nothing runs on a push or a pull request unless someone ran it. Every check runs locally, in two places:
+
+- **The pre-commit gate**, on every commit: the `[gate] verify` steps of `caster.toml` (fmt, clippy, the workspace tests with the canary features, `xtask check`), or the genericity check alone for a docs-only change.
+- **`cargo run -p xtask --locked -- ci`**, before a push or a release. It runs the steps below in order, each even when an earlier one failed (`--fail-fast` stops at the first failure), and ends with a summary table of each step's result, time and command. A step whose tool is not installed prints `skipped: <tool> not installed` and does not fail the run; it exits 1 when any step failed. `--nightly` adds the nightly checks; `--plan` lists the steps without running them, and `--only <step>` runs just the named ones (for example `--nightly --only hook-latency`). Release binaries come from `cargo run -p xtask --locked -- dist`, which uploads nothing.
+
+Each check of the former workflows (`ci.yml`, `docs.yml`, `supply.yml`, `nightly.yml`, `release.yml`) and where it runs now:
+
+| Check | Where it runs now |
+|---|---|
+| `cargo fmt --all -- --check` | gate; `xtask ci` step `fmt` |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | gate; `xtask ci` step `clippy` |
+| clippy of `caster-policy --no-default-features` (the guard's build) | `xtask ci` step `clippy-guard` |
+| `cargo build --workspace --bins` | `xtask ci` step `build` |
+| the workspace tests with the canary features (nextest in the workflow) | gate (`cargo test`, doctests included); `xtask ci` steps `test` (`--tests`) and `doctest` (`--doc`) |
+| `cargo test -p caster-policy --no-default-features` | `xtask ci` step `test-guard` |
+| `xtask check` (schemas, manifests, rules, budgets, capabilities, genericity, hooks-json, stubs) | gate; `xtask ci` step `check`. The extra genericity terms that came from a secret come from a local file named by `CASTER_GENERICITY_TERMS` |
+| `xtask guard-scan` (the release guard alone, path-remapped and scanned; no canary marker in the release `caster`) | `xtask ci` step `guard-scan`; `xtask dist`, on the binaries it ships |
+| MSRV build and test on the `rust-version` toolchain | `xtask ci` steps `msrv-build` and `msrv-test`, in `<target>/msrv`, when that toolchain is installed (`rustup toolchain install 1.95 --profile minimal`) |
+| `mdbook build docs` and the offline `lychee` link check | `xtask ci` steps `book` and `links`, when mdbook and lychee are installed |
+| `xtask reference --check` | `xtask ci` step `reference` |
+| the README quickstart against a fixture repository | `xtask ci` step `quickstart` (debug binaries); `xtask dist` (the release binaries it wrote) |
+| `claude plugin validate . --strict` | `xtask ci` step `plugin-validate`, when the Claude Code CLI is installed, with its config dir under `build/ci/` |
+| cargo-deny, cargo-audit, cargo-machete | `xtask ci` steps `deny`, `audit` and `machete`, when each is installed |
+| mutants on caster-policy (score 90 % or more), caster-formats and caster-state | `xtask ci --nightly`, when cargo-mutants is installed |
+| the spawned hook latency in release, kept as a trend | `xtask ci --nightly` step `hook-latency`; the trend is `build/ci/hook-latency.tsv` |
+| the MCP and skill budgets | inside `xtask check` (gate and `xtask ci`), which builds `caster` first for the MCP part; when that build fails, `check` says so and the budgets step fails on the missing binary or measures the last one built, but in `xtask ci` the `build` step has then already failed the run |
+| the full scenario on Windows, Linux and macOS | the `test` step, on the machine that runs it: no other OS is tested unless someone runs `xtask ci` there |
+| release binaries for six targets, packaged with `sha256sums.txt` | `xtask dist`: the host target only, the three binaries and `sha256sums.txt` in `build/dist/` (gitignored) |
+| the smoke test of the installed release (`caster doctor`) | `xtask dist`'s quickstart run, and `sh scripts/install.sh --dist build/dist` |
+| dropped | the change classification and OS matrix, actionlint, the lexer-versus-bash differential job (it ran caster-policy's ignored tests, and `xtask stubs` allows none, so it had nothing to run), git-cliff release notes (CHANGELOG.md is the release record), provenance attestations and the GitHub release |
+
+Install the optional tools with `cargo install --locked mdbook lychee cargo-deny cargo-audit cargo-machete cargo-mutants` (into your own cargo home) to turn their steps on; a run names every step it skipped. On Windows a running executable cannot be replaced, so `xtask ci` first moves its own executable to `<target>/xtask-ci/` (a rename, which Windows allows), and its build steps relink `<target>/debug/xtask.exe` freely.
 
 ## Architecture rules the checks enforce
 
@@ -51,7 +88,7 @@ The credential tests exist only with the `canary-endpoint` features, so the full
 - **Chapter 14's table** is generated from `rules.toml`; edit the file, then run `xtask rules`. Audience-`all` rules end up in the `AGENTS.md` block an executor can see, so their text must name no primary tool or model.
 - **Reference pages** under `docs/src/reference/` are generated; never edit them by hand.
 - **The case study** names no project, person, machine, private path or private content, and remaps IDs.
-- **The README quickstart** (the first `sh` block after the `caster quickstart` marker) is executed in CI against a fresh repository; keep every command in it runnable there.
+- **The README quickstart** (the first `sh` block after the `caster quickstart` marker) is executed against a fresh repository by `cargo xtask ci` and `cargo xtask dist`; keep every command in it runnable there.
 
 ## Adding a rule
 
@@ -63,7 +100,7 @@ The credential tests exist only with the `canary-endpoint` features, so the full
 
 - The repository's hooks path is `.caster/hooks`, with the hooks `caster gate install` writes for this `caster.toml` (caster gates its own commits). The pre-commit hook runs the gate (the full verify steps, or the genericity check alone for a docs-only change; a pass already in `gate.log` for the staged tree counts), then the staged-content checks of `.caster/hooks/pre-commit.d/staged-content` (secrets, LF endings, 1 MiB, genericity). After changing `[gate]`, run `caster gate install` again. Never skip the hooks.
 - To run the gate by hand, prefer an installed caster (`cargo run -p xtask --locked -- install`) to `cargo run -p caster -- gate run`. On Windows a running `caster.exe` cannot be replaced, so when `gate run` finds that it runs from the target dir its steps build into, it points their `CARGO_TARGET_DIR` at `<target>/caster-gate` (one extra build the first time).
-- Fill in the PR template's **Verification** (every command run and what it printed) and **Not verified** (what the change was not tested against, or "nothing") sections.
+- Run `cargo run -p xtask --locked -- ci` before a push: no hosted CI runs it for you.
+- Fill in the PR template's **Verification** (every command run and what it printed, with the `xtask ci` summary) and **Not verified** (what the change was not tested against, the steps `xtask ci` skipped, or "nothing") sections.
 - Every change is reviewed by the repository owner (CODEOWNERS).
-- Workflows pin every action by SHA and use least-privilege permissions.
 - Add a line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased" for anything a user would notice.

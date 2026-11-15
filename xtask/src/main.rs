@@ -6,6 +6,8 @@
 mod budgets;
 mod capabilities;
 mod check;
+mod ci;
+mod dist;
 mod genericity;
 mod guard_scan;
 mod hooks_json;
@@ -53,6 +55,10 @@ enum Cmd {
     Stubs(stubs::StubsArgs),
     /// Run every check.
     Check(check::CheckArgs),
+    /// Run the whole local CI (the repository has no hosted CI): lint, build, tests, checks, scans and docs.
+    Ci(ci::CiArgs),
+    /// Build the release binaries on this machine, scan them, and write them with SHA-256 sums to build/dist.
+    Dist(dist::DistArgs),
     /// Verify the live facts against a real Claude Code (local only, with the owner's go).
     Real(real::RealArgs),
     /// The hook side of `real`: records one hook input.
@@ -76,6 +82,8 @@ fn main() -> ExitCode {
         Cmd::HooksJson(args) => hooks_json::run(args),
         Cmd::Stubs(args) => stubs::run(args),
         Cmd::Check(args) => check::run(args),
+        Cmd::Ci(args) => ci::run(args),
+        Cmd::Dist(args) => dist::run(args),
         Cmd::Real(args) => real::run(args),
         Cmd::RealProbe(args) => real::probe(args),
         Cmd::Install(args) => install::run(args),

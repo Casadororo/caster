@@ -22,7 +22,7 @@
 - The Agent launch hook reads the verdict from the cached snapshot: `hold` denies the launch and `slow` asks.
 - `caster next` never proposes a launch when `max_parallel` is reached, and ranks executor-routed launches first when the Claude verdict is not `go`.
 - `caster measure cost <TARGET> --by role` and `--by category` show where spend went; `--compare` puts two runs side by side.
-- R-CTX-01 denies the orchestrator full diffs, patches and long reads, pointing at the digest agent instead; the status card stays under 1,500 characters and the MCP tool listing under its token budget, both checked in CI.
+- R-CTX-01 denies the orchestrator full diffs, patches and long reads, pointing at the digest agent instead; the status card stays under 1,500 characters and the MCP tool listing under its token budget, both checked on every commit by caster's own gate.
 - `caster setup --economy` applies an optional economy profile, such as the auto-compact window.
 
 ## What it costs when skipped

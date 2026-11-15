@@ -5,7 +5,7 @@ the only skill with trigger evals: five requests that should load it and five th
 directory with a `prompt.md` and its `graders/`, in the format of `claude plugin eval`; `plugins` points each
 case at `plugin/`.
 
-Run them locally, never in CI (CI has no Claude credentials), one case file at a time from the repository root,
+Run them locally, by hand (they need Claude credentials, so `cargo xtask ci` does not run them), one case file at a time from the repository root,
 with the `caster` binary on `PATH`: the plugin's PreToolUse hooks block a tool call when `caster hook` cannot
 run, so without it every case loses Read, Grep and Glob:
 

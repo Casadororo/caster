@@ -17,17 +17,16 @@ What it is not: an agent runtime (Claude Code is), CI, a ticket tracker or a san
 
 ## Install
 
-The repository is private, so installs go through an authenticated GitHub CLI.
+caster is distributed from source only. Clone the private repository with the git credentials you already use, then build and install `caster`, `caster-cockpit` and `caster-guard` (Rust 1.95 or newer):
 
 ```sh
-gh auth login
-gh repo clone Casadororo/caster && cd caster
-sh scripts/install.sh                 # Linux and macOS; on Windows: ./scripts/install.ps1
+git clone https://github.com/Casadororo/caster.git && cd caster
+sh scripts/install.sh                 # cargo install --path for each package; on Windows: ./scripts/install.ps1
 caster setup --plan                   # user config, ops dir, the Claude Code plugin
 caster setup --yes
 ```
 
-The scripts verify the release against its `sha256sums.txt` before installing `caster`, `caster-cockpit` and `caster-guard`. To build from source instead: `cargo run -p xtask --locked -- install` (Rust 1.95 or newer). More in [Install](docs/src/start/install.md).
+To install prebuilt binaries instead, build them once with `cargo run -p xtask --locked -- dist` (into `build/dist/`, with SHA-256 sums) and install them with `sh scripts/install.sh --dist build/dist`, on this machine or after copying `build/dist/` to another one of the same OS and architecture. `sh scripts/install.sh --git <repository URL>` installs from the private remote without a clone. Nothing is downloaded from a release, crates.io or a website. More in [Install](docs/src/start/install.md).
 
 ## Adopt in ten minutes
 
@@ -71,4 +70,4 @@ It starts a Claude Code background session that runs one loop: read the status c
 
 ## Status
 
-Version 0.1. The repository is private and no licence is declared yet. See [CHANGELOG.md](CHANGELOG.md) for what is in this release and what is deliberately not, [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made, and [SECURITY.md](SECURITY.md) for reporting a vulnerability.
+Version 0.1. The repository is private, all rights reserved. See [CHANGELOG.md](CHANGELOG.md) for what is in this release and what is deliberately not, [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are made, and [SECURITY.md](SECURITY.md) for reporting a vulnerability.

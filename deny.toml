@@ -1,4 +1,5 @@
-# cargo-deny (architecture §2, §18): licences, bans, advisories and sources. Run by supply.yml.
+# cargo-deny (architecture §2, §18): licences, bans, advisories and sources. Run by `cargo xtask ci` (step
+# `deny`) when cargo-deny is installed; the repository has no hosted CI.
 
 [graph]
 all-features = false
@@ -28,7 +29,8 @@ allow = [
   "Zlib",
 ]
 
-# The workspace crates are unpublished and carry no licence until the owner chooses one (§20, Q1).
+# The workspace crates are private (`publish = false`), all rights reserved, and never published, so they carry
+# no licence (§20, Q1); this skips them. Their dependencies are still checked against `allow`.
 [licenses.private]
 ignore = true
 
