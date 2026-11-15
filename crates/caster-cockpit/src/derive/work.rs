@@ -328,13 +328,17 @@ impl Tile {
     pub fn on_executor(&self) -> bool {
         self.by_executor
     }
-    /// The word a tile shows under it: planned, half merged, on hold, building, or its stage.
+    /// The word a tile shows under it: planned, half merged, on hold, merging, reviewing, building, or its stage.
     pub fn word(&self) -> &'static str {
         match self.stage {
             None => "planned",
             Some(st) => {
                 if let Some(a) = &self.active {
-                    return if a == "merge" { "merging" } else { "building" };
+                    return match a.as_str() {
+                        "merge" => "merging",
+                        "review" => "reviewing",
+                        _ => "building",
+                    };
                 }
                 if self.half {
                     "half merged"
@@ -585,5 +589,16 @@ pub(crate) mod tests {
         assert_eq!(tiles[1].word(), "reviewed");
         assert_eq!(tiles[1].short(), "E3C");
         assert_eq!(tiles[3].short(), "D1");
+        // What works on a slice names the word: a merger merges, a reviewer reviews, anything else builds.
+        for (role, word) in [
+            ("merge", "merging"),
+            ("review", "reviewing"),
+            ("lane", "building"),
+            ("codex", "building"),
+        ] {
+            let mut busy = tiles[1].clone();
+            busy.active = Some(role.into());
+            assert_eq!(busy.word(), word, "{role}");
+        }
     }
 }

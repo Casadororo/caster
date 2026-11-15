@@ -66,7 +66,14 @@ $target = "$arch-pc-windows-msvc"
 if ($Dist) {
     if (-not (Test-Path -PathType Container $Dist)) { Fail "no directory ${Dist}: run cargo run -p xtask --locked -- dist first" }
     $sums = Join-Path $Dist "sha256sums.txt"
-    if (-not (Test-Path -PathType Leaf $sums)) { Fail "$Dist has no sha256sums.txt, so it is not the output of cargo xtask dist" }
+    if (-not (Test-Path -PathType Leaf $sums)) {
+        # A common slip: pointing at one build inside the dist dir (build\dist\caster-<version>-<target>).
+        $parent = Split-Path -Parent ((Resolve-Path $Dist).Path)
+        if ($parent -and (Test-Path -PathType Leaf (Join-Path $parent "sha256sums.txt"))) {
+            Fail "$Dist has no sha256sums.txt, but its parent does: try -Dist $parent (the dir cargo xtask dist wrote, not one build inside it)"
+        }
+        Fail "$Dist has no sha256sums.txt, so it is not the output of cargo xtask dist"
+    }
     $builds = @(Get-ChildItem -Path $Dist -Directory -Filter "caster-*-$target")
     if ($builds.Count -eq 0) { Fail "$Dist holds no build for $target" }
     if ($builds.Count -gt 1) { Fail "$Dist holds more than one build for $target" }

@@ -84,7 +84,13 @@ target="$arch-$os"
 install_dist() {
   [ -d "$dist" ] || fail "no directory $dist: run cargo run -p xtask --locked -- dist first"
   sums="$dist/sha256sums.txt"
-  [ -f "$sums" ] || fail "$dist has no sha256sums.txt, so it is not the output of cargo xtask dist"
+  if [ ! -f "$sums" ]; then
+    # A common slip: pointing at one build inside the dist dir (build/dist/caster-<version>-<target>).
+    parent="$(dirname "$dist")"
+    [ ! -f "$parent/sha256sums.txt" ] ||
+      fail "$dist has no sha256sums.txt, but its parent does: try --dist $parent (the dir cargo xtask dist wrote, not one build inside it)"
+    fail "$dist has no sha256sums.txt, so it is not the output of cargo xtask dist"
+  fi
   found=""
   for d in "$dist"/caster-*-"$target"; do
     [ -d "$d" ] || continue

@@ -4,6 +4,9 @@ caster is built in slices by parallel AI builders, following `docs/design/build-
 `docs/design/architecture.md` (the design, cited as A§n). The plan's §1 is the authority; this file is its
 working summary. Names stay generic: no bee, hive or origin-project metaphors anywhere.
 
+To use or drive caster (its vocabulary, loop, commands, JSON contracts, MCP tools and the real strength of each
+rule), read [README.ai.md](README.ai.md); README.md is the short page for people.
+
 ## Build rules (plan §1)
 
 1. **Ownership.** Write only your slice's owner paths (plan §3). Read anything. Never edit a `Cargo.toml` or

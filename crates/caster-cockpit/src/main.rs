@@ -5,8 +5,10 @@
 //! only things it writes are the owner's own: a hold from the `H` key (provenance `cockpit_key`), and the user
 //! config when `--migrate-config` converts the old cockpit config.
 
+mod cells;
 mod collect;
 mod config;
+mod demo;
 mod derive;
 mod legacy;
 mod model;
@@ -24,6 +26,9 @@ usage:
   caster cockpit --print              print one snapshot as text and exit (quotas read when their cache is old)
   caster cockpit --json               print one caster.status/1 snapshot as JSON and exit
   caster cockpit --frame [W H]        draw the main states once at W x H (default 160 x 45) as plain text
+  caster cockpit --demo [W H] [--cells]
+                                      the same for a built-in demo project (the README's screenshots); --cells
+                                      prints each state's styled cells as JSON instead of plain text
   caster cockpit --config             print where the settings come from, and the keys the cockpit reads
   caster cockpit --migrate-config [FILE] [--dry-run]
                                       convert the old cockpit config (default <config_dir>/cockpit/config.toml):
@@ -48,6 +53,8 @@ enum Mode {
     Json,
     Config,
     Frame(u16, u16),
+    /// The built-in demo project; `true` prints styled cells as JSON.
+    Demo(u16, u16, bool),
     Migrate(legacy::MigrateOpts),
 }
 
@@ -56,6 +63,7 @@ fn parse(args: &[String]) -> anyhow::Result<(Mode, Target)> {
     let mut mode = Mode::Run;
     let mut target = Target::default();
     let mut dry_run = false;
+    let mut cells = false;
     let mut it = args.iter().peekable();
     let set = |mode: &mut Mode, m: Mode| -> anyhow::Result<()> {
         if *mode != Mode::Run {
@@ -70,7 +78,7 @@ fn parse(args: &[String]) -> anyhow::Result<(Mode, Target)> {
             "--print" => set(&mut mode, Mode::Print)?,
             "--json" => set(&mut mode, Mode::Json)?,
             "--config" => set(&mut mode, Mode::Config)?,
-            "--frame" => {
+            "--frame" | "--demo" => {
                 let mut size = |default: u16| match it.peek().and_then(|s| s.parse::<u16>().ok()) {
                     Some(n) => {
                         it.next();
@@ -80,8 +88,14 @@ fn parse(args: &[String]) -> anyhow::Result<(Mode, Target)> {
                 };
                 let w = size(160);
                 let h = size(45);
-                set(&mut mode, Mode::Frame(w, h))?;
+                let m = if a == "--demo" {
+                    Mode::Demo(w, h, false)
+                } else {
+                    Mode::Frame(w, h)
+                };
+                set(&mut mode, m)?;
             }
+            "--cells" => cells = true,
             "--migrate-config" => {
                 let mut o = legacy::MigrateOpts::default();
                 if let Some(f) = it.next_if(|f| !f.starts_with('-')) {
@@ -112,6 +126,8 @@ fn parse(args: &[String]) -> anyhow::Result<(Mode, Target)> {
             o.dry_run = dry_run;
             o.project = target.project.clone();
         }
+        Mode::Demo(_, _, c) => *c = cells,
+        _ if cells => anyhow::bail!("--cells goes with --demo\n\n{HELP}"),
         _ if dry_run => anyhow::bail!("--dry-run goes with --migrate-config\n\n{HELP}"),
         _ => {}
     }
@@ -124,6 +140,21 @@ fn main() -> anyhow::Result<()> {
     match &mode {
         Mode::Help => {
             println!("{HELP}");
+            return Ok(());
+        }
+        Mode::Demo(w, h, cells) => {
+            // The demo needs no project: it is built in memory and drawn by the real views.
+            let cfg = demo::config();
+            let snap = demo::snapshot(&cfg);
+            if *cells {
+                let docs: Vec<serde_json::Value> = ui::states(cfg, snap, *w, *h)?
+                    .iter()
+                    .map(|(name, buf)| cells::to_json(name, buf))
+                    .collect();
+                println!("{}", serde_json::to_string(&docs)?);
+            } else {
+                print!("{}", ui::frames(cfg, snap, *w, *h)?);
+            }
             return Ok(());
         }
         Mode::Migrate(o) => {
@@ -168,7 +199,7 @@ fn main() -> anyhow::Result<()> {
             print!("{}", ui::frames(cfg, snap, w, h)?);
             Ok(())
         }
-        Mode::Run | Mode::Help | Mode::Migrate(_) => ui::run(config::factory(target, ctx), cfg),
+        Mode::Run | Mode::Help | Mode::Demo(..) | Mode::Migrate(_) => ui::run(config::factory(target, ctx), cfg),
     }
 }
 
@@ -185,6 +216,15 @@ mod tests {
         assert_eq!(parse(&args(&[])).unwrap().0, Mode::Run);
         assert_eq!(parse(&args(&["--frame"])).unwrap().0, Mode::Frame(160, 45));
         assert_eq!(parse(&args(&["--frame", "120", "36"])).unwrap().0, Mode::Frame(120, 36));
+        assert_eq!(
+            parse(&args(&["--demo", "120", "36", "--cells"])).unwrap().0,
+            Mode::Demo(120, 36, true)
+        );
+        assert_eq!(parse(&args(&["--demo"])).unwrap().0, Mode::Demo(160, 45, false));
+        assert!(
+            parse(&args(&["--frame", "--cells"])).is_err(),
+            "--cells only with --demo"
+        );
         let (m, t) = parse(&args(&["--print", "-C", "repo", "--project", "acme"])).unwrap();
         assert_eq!(m, Mode::Print);
         assert_eq!(t.dir, Some(PathBuf::from("repo")));

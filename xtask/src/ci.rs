@@ -273,6 +273,13 @@ fn run_reference(root: &Path) -> ExitCode {
     })
 }
 
+fn run_screenshots(root: &Path) -> ExitCode {
+    crate::screenshots::run(&crate::screenshots::ScreenshotsArgs {
+        check: true,
+        root: Some(root.to_path_buf()),
+    })
+}
+
 /// The steps of a run, in order, each marked skipped when its tool is missing.
 pub fn steps(root: &Path, args: &CiArgs, tools: &Tools) -> Vec<Step> {
     let target = target_dir(root);
@@ -351,6 +358,8 @@ pub fn steps(root: &Path, args: &CiArgs, tools: &Tools) -> Vec<Step> {
         xtask_step("check", "xtask check", run_check),
         xtask_step("guard-scan", "xtask guard-scan", run_guard_scan),
         xtask_step("reference", "xtask reference --check", run_reference),
+        xtask_step("screenshots", "xtask screenshots --check", run_screenshots)
+            .needs(tools.sh.is_some(), "sh (Git Bash on Windows)"),
         {
             let bins = quickstart_bins.display().to_string();
             program_step(
@@ -379,6 +388,7 @@ pub fn steps(root: &Path, args: &CiArgs, tools: &Tools) -> Vec<Step> {
                 "docs/src/**/*.md",
                 "methodology/**/*.md",
                 "README.md",
+                "README.ai.md",
             ],
         )
         .needs(tools.has("lychee"), "lychee"),
@@ -759,6 +769,7 @@ mod tests {
                 "check",
                 "guard-scan",
                 "reference",
+                "screenshots",
                 "quickstart",
                 "msrv-build",
                 "msrv-test",
@@ -810,6 +821,7 @@ mod tests {
         assert_eq!(
             skipped,
             [
+                ("screenshots", "sh (Git Bash on Windows) not installed"),
                 ("quickstart", "sh (Git Bash on Windows) not installed"),
                 ("msrv-build", "the Rust 1.95 toolchain not installed"),
                 ("msrv-test", "the Rust 1.95 toolchain not installed"),

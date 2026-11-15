@@ -728,6 +728,32 @@ impl App {
 /// The main states drawn once as plain text (`caster cockpit --frame`): the cockpit, a question focused, the work
 /// map, the question reader and the conversation zoom.
 pub fn frames(cfg: Config, snap: Snapshot, w: u16, h: u16) -> anyhow::Result<String> {
+    let mut out = String::new();
+    for (name, buf) in states(cfg, snap, w, h)? {
+        out.push_str(&format!(
+            "── {name} {}\n",
+            "─".repeat((w as usize).saturating_sub(name.len() + 4))
+        ));
+        for y in 0..h {
+            let mut row = String::new();
+            for x in 0..w {
+                row.push_str(buf[(x, y)].symbol());
+            }
+            out.push_str(row.trim_end());
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// The main states drawn once, each as its ratatui buffer: `(name, buffer)` in the order of [`frames`].
+pub fn states(
+    cfg: Config,
+    snap: Snapshot,
+    w: u16,
+    h: u16,
+) -> anyhow::Result<Vec<(&'static str, ratatui::buffer::Buffer)>> {
     use ratatui::{Terminal, backend::TestBackend};
     let mut term = Terminal::new(TestBackend::new(w, h))?;
     let mut app = App::new(cfg);
@@ -739,7 +765,6 @@ pub fn frames(cfg: Config, snap: Snapshot, w: u16, h: u16) -> anyhow::Result<Str
         .asks
         .iter()
         .position(|a| matches!(a.kind, AskKind::Question(_)));
-    let mut out = String::new();
     let states: [(&str, Pane, Option<Zoom>, Option<usize>); 5] = [
         ("main", Pane::Needs, None, Some(0)),
         ("a question focused", Pane::Needs, None, q),
@@ -747,6 +772,7 @@ pub fn frames(cfg: Config, snap: Snapshot, w: u16, h: u16) -> anyhow::Result<Str
         ("the question reader", Pane::Needs, Some(Zoom::Reader), q),
         ("the conversation", Pane::Orch, Some(Zoom::Convo), Some(0)),
     ];
+    let mut out = Vec::new();
     for (name, focus, zoom, sel) in states {
         let Some(sel) = sel else { continue };
         app.focus = focus;
@@ -755,20 +781,7 @@ pub fn frames(cfg: Config, snap: Snapshot, w: u16, h: u16) -> anyhow::Result<Str
         term.draw(|f| {
             draw::draw(f, &mut app);
         })?;
-        out.push_str(&format!(
-            "── {name} {}\n",
-            "─".repeat((w as usize).saturating_sub(name.len() + 4))
-        ));
-        let buf = term.backend().buffer();
-        for y in 0..h {
-            let mut row = String::new();
-            for x in 0..w {
-                row.push_str(buf[(x, y)].symbol());
-            }
-            out.push_str(row.trim_end());
-            out.push('\n');
-        }
-        out.push('\n');
+        out.push((name, term.backend().buffer().clone()));
     }
     Ok(out)
 }

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="72" viewBox="0 0 300 72" role="img" aria-label="caster">
+<title>caster</title>
+<g transform="translate(-8 -18) scale(1.5)"><g fill="none" stroke="#8e877b" stroke-width="4.2" stroke-linecap="round"><path d="M8.0 22.0H18.0C27.0 22.0 25.0 36.0 34.0 36.0" /><path d="M8.0 36.0H34.0" /><path d="M8.0 50.0H18.0C27.0 50.0 25.0 36.0 34.0 36.0" /></g><rect x="34.0" y="23.0" width="5.0" height="26.0" rx="2.5" fill="#f6f0e4"/><path d="M44.0 36.0H59.0" stroke="#f0b54a" stroke-width="4.2" stroke-linecap="round"/><path d="M52.0 28.0L60.0 36.0L52.0 44.0" fill="none" stroke="#f0b54a" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/></g>
+<text x="96" y="51" fill="#f6f0e4" style="font-family:'Cascadia Mono','Cascadia Code',Consolas,Menlo,'DejaVu Sans Mono',monospace;font-size:44px;font-weight:700;letter-spacing:1px">caster</text>
+</svg>

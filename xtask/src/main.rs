@@ -17,6 +17,7 @@ mod real;
 mod reference;
 mod rules;
 mod schemas;
+mod screenshots;
 mod stubs;
 mod util;
 mod workspace;
@@ -66,6 +67,8 @@ enum Cmd {
     RealProbe(real::ProbeArgs),
     /// Install `caster` and `caster-cockpit`, then `caster-guard` in its own invocation.
     Install(install::InstallArgs),
+    /// Draw the README's images in docs/assets/ from the real cockpit and CLI (`--check` for drift).
+    Screenshots(screenshots::ScreenshotsArgs),
 }
 
 fn main() -> ExitCode {
@@ -87,5 +90,6 @@ fn main() -> ExitCode {
         Cmd::Real(args) => real::run(args),
         Cmd::RealProbe(args) => real::probe(args),
         Cmd::Install(args) => install::run(args),
+        Cmd::Screenshots(args) => screenshots::run(args),
     }
 }

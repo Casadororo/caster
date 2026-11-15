@@ -16,6 +16,7 @@ caster cockpit
 | `caster cockpit --print` | one snapshot as text, for a quick look or a script |
 | `caster cockpit --json` | the `caster.status/1` contract, the same as `caster status --full --json` |
 | `caster cockpit --frame` | the main screens drawn once as plain text |
+| `caster cockpit --demo [W H] [--cells]` | the same screens for a built-in demo project, read from nothing on disk; `--cells` prints every cell with its colours as JSON (`cargo xtask screenshots` draws the README's images from it) |
 | `caster cockpit --migrate-config` | converts an older cockpit config into user-config keys and prints the project keys to add to `caster.toml` |
 
 ## The screen
