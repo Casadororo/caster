@@ -16,14 +16,22 @@
       "default": null
     },
     "transactions": {
-      "description": "The journaled transactions (`--list`).",
+      "description": "The journaled transactions (`--list`), or the one named transaction.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/TxnSummary"
       },
       "default": []
+    },
+    "listed": {
+      "description": "True for `--list`, which restores nothing by design.",
+      "type": "boolean"
     }
   },
+  "required": [
+    "result",
+    "transactions"
+  ],
   "$defs": {
     "TxnResult": {
       "description": "An applied or rolled-back transaction.",
@@ -56,7 +64,14 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "id",
+        "applied",
+        "rolled_back",
+        "json_edits",
+        "journal"
+      ]
     },
     "JsonEdit": {
       "description": "One JSON settings addition: a JSON pointer and the exact value added (architecture §16).",
@@ -73,7 +88,12 @@
         "value": {
           "default": null
         }
-      }
+      },
+      "required": [
+        "file",
+        "pointer",
+        "value"
+      ]
     },
     "TxnSummary": {
       "description": "A journaled transaction, for `rollback --list`.",
@@ -105,7 +125,14 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "id",
+        "label",
+        "created",
+        "state",
+        "paths"
+      ]
     },
     "TxnState": {
       "description": "The state of a journaled transaction.",

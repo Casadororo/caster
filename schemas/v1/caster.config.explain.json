@@ -20,6 +20,12 @@
       "default": ""
     }
   },
+  "required": [
+    "key",
+    "file",
+    "default",
+    "doc"
+  ],
   "$defs": {
     "ConfigFile": {
       "description": "Which config file owns a key.",

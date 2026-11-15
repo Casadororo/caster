@@ -38,6 +38,13 @@
       "default": 0.0
     }
   },
+  "required": [
+    "by",
+    "agents",
+    "rows",
+    "total",
+    "cost_eq"
+  ],
   "$defs": {
     "AgentCost": {
       "description": "The cost of one agent, from its transcript, deduplicated by message ID.",
@@ -88,7 +95,16 @@
           "format": "double",
           "default": 0.0
         }
-      }
+      },
+      "required": [
+        "path",
+        "agent_id",
+        "agent_type",
+        "messages",
+        "usage",
+        "by_model",
+        "cost_eq"
+      ]
     },
     "TokenUsage": {
       "description": "Token counts of one message, agent or slice.",
@@ -118,7 +134,13 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "input",
+        "cache_write",
+        "cache_read",
+        "output"
+      ]
     },
     "ModelUsage": {
       "description": "Usage of one model within one transcript.",
@@ -137,7 +159,11 @@
             "output": 0
           }
         }
-      }
+      },
+      "required": [
+        "model",
+        "usage"
+      ]
     },
     "CostRow": {
       "description": "One cost row: summed usage per slice, role, category or model.",
@@ -175,7 +201,14 @@
           "format": "double",
           "default": 0.0
         }
-      }
+      },
+      "required": [
+        "key",
+        "model",
+        "agents",
+        "usage",
+        "cost_eq"
+      ]
     }
   }
 }

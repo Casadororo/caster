@@ -19,5 +19,10 @@
       "type": "string",
       "default": ""
     }
-  }
+  },
+  "required": [
+    "ids",
+    "sha",
+    "subject"
+  ]
 }

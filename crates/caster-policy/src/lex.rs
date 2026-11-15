@@ -2014,6 +2014,16 @@ impl Lx {
                 self.find_exec(seg)?;
                 Ok(Step::Done)
             }
+            "npx" | "bunx" | "pnpx" => Ok(unwrap_package_runner(seg, 1)),
+            "npm" | "pnpm" | "yarn" | "bun"
+                if seg
+                    .words
+                    .get(1)
+                    .is_some_and(|w| matches!(w.text.as_str(), "exec" | "dlx" | "x")) =>
+            {
+                Ok(unwrap_package_runner(seg, 2))
+            }
+            "cargo" if seg.words.get(1).is_some_and(|w| w.text == "run") => Ok(unwrap_cargo_run(seg)),
             "start-process" | "saps" => Ok(start_process(seg)),
             "start" if pwsh => Ok(start_process(seg)),
             "start" => Ok(start_cmd(seg)),
@@ -2207,12 +2217,17 @@ impl Lx {
             seg.dynamic = true;
             return Ok(Step::Done);
         }
+        // cmd strips the outer quotes of what follows `/c`, `/k` or `/r` (`cmd /c "git push origin"`), so a first
+        // word that came quoted starts the command line itself; it is not one program name with spaces.
+        let verbatim_first = first.is_none();
         let mut text = first.unwrap_or_default();
-        for w in words {
+        for (k, w) in words.iter().enumerate() {
             if !text.is_empty() {
                 text.push(' ');
             }
-            if w.text.contains([' ', '\t', '&', '|', '<', '>']) {
+            if k == 0 && verbatim_first {
+                text.push_str(&w.text);
+            } else if w.text.contains([' ', '\t', '&', '|', '<', '>']) {
                 text.push('"');
                 text.push_str(&w.text);
                 text.push('"');
@@ -2270,6 +2285,94 @@ impl Lx {
 
 fn join(words: &[Word]) -> String {
     words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+/// `npx [opts] <package>[@version] args`, `pnpm dlx ...`, `npm exec -- ...`: the package runs as the command, under
+/// the package's own name (`@scope/tool@1` runs as `@scope/tool`, whose command name is `tool`). `skip` is the
+/// number of words before the options.
+fn unwrap_package_runner(seg: &mut Seg, skip: usize) -> Step {
+    let mut i = skip;
+    let mut package: Option<String> = None;
+    while let Some(w) = seg.words.get(i) {
+        let t = w.text.as_str();
+        match t {
+            "--" => {
+                i += 1;
+                break;
+            }
+            "-p" | "--package" => {
+                package = seg.words.get(i + 1).map(|w| w.text.clone());
+                i += 2;
+            }
+            _ if t.starts_with("--package=") => {
+                package = Some(t["--package=".len()..].to_string());
+                i += 1;
+            }
+            _ if t.starts_with('-') && t.len() > 1 => i += 1,
+            _ => break,
+        }
+    }
+    if i >= seg.words.len() {
+        return Step::Done;
+    }
+    seg.words.drain(..i);
+    // With `-p <package>`, the first word is the package's binary; without it, the word is the package.
+    if package.is_none() {
+        let t = seg.words[0].text.clone();
+        let cut = if let Some(rest) = t.strip_prefix('@') {
+            rest.find('@').map(|k| k + 1)
+        } else {
+            t.find('@')
+        };
+        if let Some(k) = cut.filter(|k| *k > 0) {
+            seg.words[0].text = t[..k].to_string();
+        }
+    }
+    Step::Again
+}
+
+/// `cargo run [--bin B | -p P] [opts] [-- args]`: the built binary runs as `B` (or `P`) with `args`. Without a
+/// binary or package name the program is not known here, and the segment stays `cargo run`.
+fn unwrap_cargo_run(seg: &mut Seg) -> Step {
+    let mut bin: Option<String> = None;
+    let mut package: Option<String> = None;
+    let mut dashdash = None;
+    let mut i = 2;
+    while let Some(w) = seg.words.get(i) {
+        let t = w.text.as_str();
+        match t {
+            "--" => {
+                dashdash = Some(i);
+                break;
+            }
+            "--bin" => {
+                bin = seg.words.get(i + 1).map(|w| w.text.clone());
+                i += 2;
+            }
+            "-p" | "--package" => {
+                package = seg.words.get(i + 1).map(|w| w.text.clone());
+                i += 2;
+            }
+            _ if t.starts_with("--bin=") => {
+                bin = Some(t["--bin=".len()..].to_string());
+                i += 1;
+            }
+            _ if t.starts_with("--package=") => {
+                package = Some(t["--package=".len()..].to_string());
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let Some(name) = bin.or(package) else {
+        return Step::Done;
+    };
+    let rest: Vec<Word> = match dashdash {
+        Some(d) => seg.words[d + 1..].to_vec(),
+        None => Vec::new(),
+    };
+    seg.words = std::iter::once(Word::lit(name)).chain(rest).collect();
+    Step::Again
 }
 
 fn strip(seg: &mut Seg, n: usize) -> Step {
@@ -2706,6 +2809,22 @@ mod tests {
         assert_eq!(segs[0].env, vec![("GIT_DIR".to_string(), "x".to_string())]);
         assert_eq!(sh("eval 'git  push'"), vec![v(&["git", "push"])]);
         assert_eq!(sh("cmd /c git push"), vec![v(&["git", "push"])]);
+        assert_eq!(
+            sh("npx -y @scope/tool@1.2 -p hi"),
+            vec![v(&["@scope/tool", "-p", "hi"])]
+        );
+        assert_eq!(sh("pnpm dlx tool@latest go"), vec![v(&["tool", "go"])]);
+        assert_eq!(sh("cargo run -q -p app -- go now"), vec![v(&["app", "go", "now"])]);
+        assert_eq!(sh("cargo run --bin=app"), vec![v(&["app"])]);
+        assert_eq!(sh("cargo run -- go"), vec![v(&["cargo", "run", "--", "go"])]);
+        assert_eq!(
+            sh("cmd /c \"git push origin main\""),
+            vec![v(&["git", "push", "origin", "main"])]
+        );
+        assert_eq!(
+            sh("cmd.exe /s /c \"git push\" origin"),
+            vec![v(&["git", "push", "origin"])]
+        );
         assert_eq!(sh("pwsh -NoProfile -Command \"git push\""), vec![v(&["git", "push"])]);
         assert_eq!(
             sh("echo x | xargs git push"),

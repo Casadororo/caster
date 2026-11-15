@@ -36,6 +36,12 @@
       "default": null
     }
   },
+  "required": [
+    "from_schema",
+    "to_schema",
+    "plan",
+    "result"
+  ],
   "$defs": {
     "TxnPlan": {
       "description": "A transaction's plan: what would change, as unified diffs. Printed before anything is written.",
@@ -56,7 +62,12 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "id",
+        "label",
+        "steps"
+      ]
     },
     "TxnStep": {
       "description": "One planned step, with its unified diff.",
@@ -74,7 +85,12 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "path",
+        "action",
+        "diff"
+      ]
     },
     "TxnAction": {
       "description": "What a transaction step does to its path.",
@@ -135,7 +151,14 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "id",
+        "applied",
+        "rolled_back",
+        "json_edits",
+        "journal"
+      ]
     },
     "JsonEdit": {
       "description": "One JSON settings addition: a JSON pointer and the exact value added (architecture §16).",
@@ -152,7 +175,12 @@
         "value": {
           "default": null
         }
-      }
+      },
+      "required": [
+        "file",
+        "pointer",
+        "value"
+      ]
     }
   }
 }

@@ -91,6 +91,21 @@
       "default": null
     }
   },
+  "required": [
+    "executor",
+    "id",
+    "session_id",
+    "started_at",
+    "ended_at",
+    "exit",
+    "timed_out",
+    "events",
+    "tool_calls",
+    "usage",
+    "last_message",
+    "handoff",
+    "branch_head"
+  ],
   "$defs": {
     "TokenUsage": {
       "description": "Token counts of one message, agent or slice.",
@@ -120,7 +135,13 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "input",
+        "cache_write",
+        "cache_read",
+        "output"
+      ]
     },
     "Handoff": {
       "description": "The executor's handoff note (`build/<ID>/handoff.md`), parsed.",
@@ -138,7 +159,12 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "accepted",
+        "sha",
+        "text"
+      ]
     }
   }
 }

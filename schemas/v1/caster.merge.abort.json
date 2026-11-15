@@ -12,5 +12,9 @@
       "type": "boolean",
       "default": false
     }
-  }
+  },
+  "required": [
+    "id",
+    "restored"
+  ]
 }

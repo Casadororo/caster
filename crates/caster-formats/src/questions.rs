@@ -816,7 +816,17 @@ fn add_inner(text: &str, q: &NewQuestion, loc: &Locale, refuse: bool) -> Result<
         .max()
         .unwrap_or(0)
         .saturating_add(1);
+    // Every persisted field passes the lint: the group becomes a heading, the blocks reach the ledger.
     let group = one_line(&q.group);
+    let group = if refuse {
+        secrets::check(&group)?;
+        for b in &q.blocks {
+            secrets::check(b)?;
+        }
+        group
+    } else {
+        secrets::redact(&group)
+    };
 
     // Where the block goes, at what level, and whether the group heading must be written.
     let (at, level, new_group) = if group.is_empty() {
@@ -960,6 +970,46 @@ mod tests {
         l.source = "Fonte".into();
         l.recommend = vec!["recomendo".into()];
         l
+    }
+
+    #[test]
+    fn secret_lint_refuses_a_secret_in_every_question_field() {
+        let secret = format!("ghp_{}", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        let base = || {
+            let mut q = NewQuestion::default();
+            q.title = "Retry policy".into();
+            q.question = "Retry or fail fast?".into();
+            q
+        };
+        let mut cases: Vec<NewQuestion> = Vec::new();
+        for field in 0..6 {
+            let mut q = base();
+            match field {
+                0 => q.title = secret.clone(),
+                1 => q.question = secret.clone(),
+                2 => q.context = secret.clone(),
+                3 => q.group = secret.clone(),
+                4 => q.blocks = vec![secret.clone()],
+                _ => {
+                    let mut o = QuestionOption::default();
+                    o.key = "a".into();
+                    o.text = secret.clone();
+                    q.options.push(o);
+                }
+            }
+            cases.push(q);
+        }
+        for (i, q) in cases.iter().enumerate() {
+            assert!(
+                matches!(add_checked("", q, &Locale::default()), Err(FormatError::Secret { .. })),
+                "field {i} passed the lint"
+            );
+            assert!(
+                !add("", q, &Locale::default()).0.contains(&secret),
+                "field {i} written unredacted"
+            );
+        }
+        assert!(add_checked("", &base(), &Locale::default()).is_ok());
     }
 
     #[test]

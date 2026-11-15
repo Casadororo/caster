@@ -40,6 +40,13 @@
       "default": ""
     }
   },
+  "required": [
+    "id",
+    "path",
+    "commit",
+    "brief",
+    "text"
+  ],
   "$defs": {
     "Brief": {
       "description": "A parsed brief (architecture §6.6).",
@@ -95,7 +102,18 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "id",
+        "title",
+        "mode",
+        "executor",
+        "effort",
+        "sections",
+        "acceptance",
+        "touches",
+        "words"
+      ]
     },
     "BriefMode": {
       "description": "A brief's mode.",
@@ -124,7 +142,12 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "name",
+        "body",
+        "line"
+      ]
     },
     "AcceptanceCheck": {
       "description": "One line of a brief's acceptance block.",
@@ -144,7 +167,12 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "kind",
+        "text",
+        "line"
+      ]
     },
     "AcceptanceKind": {
       "description": "The kind of a line in a brief's acceptance block.",

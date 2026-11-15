@@ -27,6 +27,12 @@
       "default": null
     }
   },
+  "required": [
+    "kind",
+    "ids",
+    "script",
+    "out"
+  ],
   "$defs": {
     "WorkflowKind": {
       "description": "The workflow script to render.",

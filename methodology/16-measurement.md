@@ -19,7 +19,7 @@
 - `caster budget --calibrate` regresses quota deltas against weighted cost and refuses to call a fit calibrated below `n = 5` or `r2 = 0.5` ([11](11-economy.md)).
 - `gate.log` keeps each gate's duration, which drives the decision to detach long gates ([06](06-gates.md)).
 - Review records keep a score per lens; the STATUS line keeps the total and the decision counts, as in `Review 47/60; 3 fixed, 1 later`.
-- Budgets are checked in CI: the status card under 1,500 characters, the skill listing at 1,500 tokens or fewer, the default MCP tool listing under 1,800 tokens, and the spawned PreToolUse hook under 50 ms at p95 on a local machine (`cargo run -p xtask -- budgets`, R-CTX-01).
+- Budgets are checked in CI: the status card under 1,500 characters, the skill listing at 1,500 tokens or fewer, the default MCP tool listing under 1,800 tokens, and the spawned PreToolUse hook under 50 ms at p95 on a local machine (`cargo run -p xtask -- budgets`, R-CTX-01). The tests that hold them are `card_under_1500_chars` (caster-state) and `hook_latency_pre_tool_use_p95_is_within_budget` (caster, asserted with `--release`).
 
 ## What it costs when skipped
 

@@ -45,6 +45,8 @@ pub struct Txn {
     label: String,
     pending: Vec<Pending>,
     git_env: GitEnv,
+    /// Roots a step below which may not pass through a link ([`Txn::confine`]).
+    confine: Vec<PathBuf>,
     #[cfg(test)]
     tamper: Option<fn(&Path)>,
 }
@@ -101,6 +103,9 @@ struct Manifest {
     created: DateTime<Utc>,
     state: TxnState,
     steps: Vec<Entry>,
+    /// The roots of [`Txn::confine`], checked again by rollback.
+    #[serde(default)]
+    confine: Vec<String>,
 }
 
 /// One journaled step.
@@ -146,9 +151,19 @@ impl Txn {
             label: label.to_string(),
             pending: Vec::new(),
             git_env: GitEnv::default(),
+            confine: Vec::new(),
             #[cfg(test)]
             tamper: None,
         })
+    }
+
+    /// Confines the steps below `root` (a repository): a file there is written, deleted or restored only when no
+    /// directory between `root` and the file is a symbolic link or a junction, so a link committed to a cloned
+    /// repository (`.caster -> ../elsewhere`) cannot send a write outside it. Paths outside `root` are not
+    /// affected.
+    pub fn confine(mut self, root: &Path) -> Self {
+        self.confine.push(root.to_path_buf());
+        self
     }
 
     /// The transaction ID, for `caster rollback <id>`.
@@ -270,6 +285,9 @@ impl Txn {
 
     /// Computes a step against the disk; `None` when it would change nothing.
     fn prepare(&self, p: &Pending) -> Result<Option<Prepared>, CasterError> {
+        if let Pending::Write { path, .. } | Pending::Delete { path } = p {
+            check_confined(&self.confine, path)?;
+        }
         match p {
             Pending::Write {
                 path,
@@ -381,6 +399,7 @@ impl Txn {
             created: Utc::now(),
             state: TxnState::Planned,
             steps: Vec::new(),
+            confine: self.confine.iter().map(|r| r.to_string_lossy().into_owned()).collect(),
         };
         let journaled = (|| {
             for (n, p) in prepared.iter().enumerate() {
@@ -503,6 +522,12 @@ impl Txn {
                 ErrorCode::TxnConflict,
                 format!("transaction {id} is already rolled back"),
             ));
+        }
+        let roots: Vec<PathBuf> = manifest.confine.iter().map(PathBuf::from).collect();
+        for s in &manifest.steps {
+            if s.action != TxnAction::GitConfig {
+                check_confined(&roots, Path::new(&s.path))?;
+            }
         }
         let blocked: Vec<String> = manifest
             .steps
@@ -792,6 +817,68 @@ fn undo(dir: &Path, e: &Entry, force: bool, env: &GitEnv) -> Result<(), CasterEr
         ));
     }
     Ok(())
+}
+
+/// Refuses a path below one of `roots` when a directory between the root and the path, or the path itself, is a
+/// symbolic link or a junction (`TXN_CONFLICT`). A path spelled differently from its root (a verbatim `\\?\`
+/// prefix, another letter case, an 8.3 short name) is matched by [`below_root`], so it is checked all the same.
+fn check_confined(roots: &[PathBuf], path: &Path) -> Result<(), CasterError> {
+    for root in roots {
+        let Some((base, rel)) = below_root(root, path) else {
+            continue;
+        };
+        let mut at = base;
+        for comp in rel.components() {
+            at.push(comp);
+            if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink() || is_reparse_dir(&m)) {
+                return Err(CasterError::new(
+                    ErrorCode::TxnConflict,
+                    format!(
+                        "{} goes through the link {}; caster writes only real directories inside {}",
+                        path.display(),
+                        at.display(),
+                        root.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where `path` enters `root`: the directory of `path`'s own spelling that is the root, and the rest of `path`
+/// below it. The plain prefix is tried first; otherwise each ancestor of `path`, shallowest first, is compared
+/// with the root by its canonical form. Only the ancestor is canonicalised, never the part below it, so a link
+/// below the root still shows up in the rest; the shallowest match is the root's real place in the path.
+fn below_root(root: &Path, path: &Path) -> Option<(PathBuf, PathBuf)> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some((root.to_path_buf(), rel.to_path_buf()));
+    }
+    let real_root = fs::canonicalize(root).ok()?;
+    let abs = std::path::absolute(path).ok()?;
+    let comps: Vec<std::path::Component<'_>> = abs.components().collect();
+    let mut base = PathBuf::new();
+    for (n, comp) in comps.iter().enumerate() {
+        base.push(comp);
+        // A drive or root alone is never the root (`C:` canonicalises to that drive's current directory).
+        if matches!(comp, std::path::Component::Normal(_)) && fs::canonicalize(&base).is_ok_and(|b| b == real_root) {
+            return Some((base, comps[n + 1..].iter().collect()));
+        }
+    }
+    None
+}
+
+/// A directory that is a reparse point (a junction or a mount point) on Windows.
+#[cfg(windows)]
+fn is_reparse_dir(m: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_dir(_m: &fs::Metadata) -> bool {
+    false
 }
 
 /// Removes directories a step created, deepest first, while they are empty.

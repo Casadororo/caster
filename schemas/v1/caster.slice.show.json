@@ -97,6 +97,18 @@
       "default": []
     }
   },
+  "required": [
+    "row",
+    "planned",
+    "brief_path",
+    "brief_commit",
+    "lane_head",
+    "merge_sha",
+    "report",
+    "review",
+    "gate",
+    "evidence"
+  ],
   "$defs": {
     "SliceRow": {
       "description": "One row of `slice list`.",
@@ -146,7 +158,17 @@
           "format": "date-time",
           "default": null
         }
-      }
+      },
+      "required": [
+        "id",
+        "title",
+        "track",
+        "stage",
+        "flags",
+        "executor",
+        "lane",
+        "updated"
+      ]
     },
     "Stage": {
       "description": "A slice's stage. The highest stage with evidence wins.",
@@ -245,8 +267,23 @@
             "type": "string"
           },
           "default": []
+        },
+        "lenses": {
+          "description": "The review lenses of this slice, replacing `[review] lenses` in its packet and in the check of its review\n(a release review names one lens per reviewer). Empty: the project's lenses.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
-      }
+      },
+      "required": [
+        "id",
+        "title",
+        "depends",
+        "executor",
+        "gate",
+        "touches"
+      ]
     },
     "LaneReport": {
       "description": "A lane's final report: at most `report_max_lines` lines of `Key: value`, parsed leniently.",
@@ -296,7 +333,15 @@
           "description": "The gate line, for example `passed full 3m12s`.",
           "type": "string"
         }
-      }
+      },
+      "required": [
+        "sha",
+        "accepted",
+        "changed",
+        "numbers",
+        "deviations",
+        "open"
+      ]
     },
     "Accepted": {
       "description": "Whether the slice's acceptance passed, by the lane's own account.",
@@ -367,7 +412,17 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "id",
+        "sha",
+        "reviewer",
+        "lenses",
+        "verdict",
+        "confirmed",
+        "findings",
+        "also"
+      ]
     },
     "LensScore": {
       "description": "The score of one lens, on `review.scale`.",
@@ -383,7 +438,11 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "name",
+        "score"
+      ]
     },
     "Verdict": {
       "description": "A review's overall verdict.",
@@ -454,7 +513,19 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "n",
+        "severity",
+        "lens",
+        "file",
+        "line",
+        "summary",
+        "evidence",
+        "failure_scenario",
+        "fix",
+        "decision"
+      ]
     },
     "Severity": {
       "description": "How much a finding matters.",
@@ -477,7 +548,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "value",
+        "reason"
+      ]
     },
     "DecisionValue": {
       "description": "The orchestrator's decision on a finding.",
@@ -490,7 +565,7 @@
           ]
         },
         {
-          "description": "`no-change` on the command line, `no_change` in JSON.",
+          "description": "`no-change` on the command line, `no_change` in JSON; each accepts the other spelling.",
           "type": "string",
           "const": "no_change"
         }
@@ -534,7 +609,16 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "result",
+        "tree",
+        "mode",
+        "seconds",
+        "ts",
+        "verify_sha8",
+        "dirty"
+      ]
     },
     "GateResult": {
       "description": "The result of a gate run.",
@@ -574,7 +658,13 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "stage",
+        "source",
+        "detail",
+        "matched"
+      ]
     }
   }
 }

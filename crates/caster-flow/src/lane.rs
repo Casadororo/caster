@@ -16,7 +16,7 @@ use caster_contracts::ids::SliceId;
 use caster_contracts::input::{
     LaneCleanInput, LaneCommitInput, LaneListInput, LanePlanInput, LaneReportInput, LaneSetupInput, LaneShowInput,
 };
-use caster_contracts::ledger::{Event, LaneReported, LaneStarted};
+use caster_contracts::ledger::{Event, LaneReported, LaneStarted, LedgerLine, Role, Source};
 use caster_contracts::report::{LaneReportOutput, LaneShow};
 use caster_contracts::state::{LaneInfo, LaneList};
 use caster_contracts::{CasterError, ErrorCode};
@@ -638,18 +638,32 @@ pub(crate) fn report_op(ctx: &Ctx, input: LaneReportInput) -> Result<LaneReportO
     let mut out = LaneReportOutput::default();
     out.id = id.raw.clone();
     out.problems = problems;
+    let ops = site.ops_dir().to_path_buf();
+    let agent_of = |lanes: &[LaneInfo]| {
+        lanes
+            .iter()
+            .rev()
+            .find(|l| l.id.as_deref() == Some(id.raw.as_str()))
+            .and_then(|l| l.agent_id.clone())
+    };
+    let event = |agent_id: Option<String>| {
+        let mut ev = LaneReported::default();
+        ev.id = id.raw.clone();
+        ev.agent_id = agent_id;
+        ev.report = rep.clone();
+        ev.report.slice = String::new();
+        Event::LaneReported(ev)
+    };
+    // The report is stored as one ledger line; one over the ledger's line limit is an invalid report, under
+    // `--plan` too, not an I/O failure after the fact.
+    check_ledger_size(&site, event(agent_of(&read_lanes(&ops))))?;
     if ctx.plan_only() {
         out.report = rep;
         return Ok(out);
     }
     let lock = site.lock()?;
-    let ops = site.ops_dir().to_path_buf();
     let mut lanes = read_lanes(&ops);
-    let agent_id = lanes
-        .iter()
-        .rev()
-        .find(|l| l.id.as_deref() == Some(id.raw.as_str()))
-        .and_then(|l| l.agent_id.clone());
+    let agent_id = agent_of(&lanes);
     let mut touched = false;
     for l in lanes
         .iter_mut()
@@ -661,15 +675,29 @@ pub(crate) fn report_op(ctx: &Ctx, input: LaneReportInput) -> Result<LaneReportO
     if touched {
         write_lanes(&lock, &ops, lanes)?;
     }
-    let mut ev = LaneReported::default();
-    ev.id = id.raw.clone();
-    ev.agent_id = agent_id;
-    ev.report = rep.clone();
-    ev.report.slice = String::new();
-    site.record_held(&lock, "lane.report", Event::LaneReported(ev))?;
+    let ev = event(agent_id);
+    check_ledger_size(&site, ev.clone())?;
+    site.record_held(&lock, "lane.report", ev)?;
     out.report = rep;
     out.recorded = true;
     Ok(out)
+}
+
+/// `REPORT_INVALID` when the `lane.reported` line of `event` would be over the ledger's line limit.
+fn check_ledger_size(site: &Site, event: Event) -> Result<(), CasterError> {
+    let line = LedgerLine::new(site.ctx.now(), Source::cli("lane.report", Role::Orchestrator), event);
+    let bytes = serde_json::to_string(&line).map_or(0, |t| t.len() + 1);
+    if bytes > caster_io::ledger::MAX_LINE_BYTES {
+        return Err(CasterError::new(
+            ErrorCode::ReportInvalid,
+            format!(
+                "the report takes {bytes} bytes as a ledger line, over the {}-byte limit; shorten its lines \
+                 (a report of about 3 KB fits)",
+                caster_io::ledger::MAX_LINE_BYTES
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// `lane show <ID>`: the last report recorded for a slice.

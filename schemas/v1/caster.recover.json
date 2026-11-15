@@ -21,6 +21,10 @@
       "default": []
     }
   },
+  "required": [
+    "cut_at",
+    "actions"
+  ],
   "$defs": {
     "NextAction": {
       "description": "One ranked action of `next`, `recover` or the StatusCard.",
@@ -57,7 +61,13 @@
           ],
           "format": "double"
         }
-      }
+      },
+      "required": [
+        "rank",
+        "kind",
+        "why",
+        "do"
+      ]
     },
     "ActionKind": {
       "description": "The kind of a `next` action (architecture §6.4).",

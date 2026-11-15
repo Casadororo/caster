@@ -150,6 +150,16 @@ fn samples() -> Vec<(&'static str, String, String)> {
             format!("api_key = \"{}\"", "Zx81Qp0Lm2Rt7Vb4Nc6Kd9Wf3"),
         ),
         mk(
+            secrets::AUTH_HEADER,
+            format!("tok{}", &alnum[..24]),
+            format!("Authorization: tok{}", &alnum[..24]),
+        ),
+        mk(
+            secrets::PASSWORD,
+            "hunter22x".to_string(),
+            format!("db_pass{} = {}", "word", "hunter22x"),
+        ),
+        mk(
             secrets::HIGH_ENTROPY,
             "q7W2e9R4t1Y6u3I8o5P0a7S2".to_string(),
             format!("the deploy token q7W2e9R4t1Y6u3I8o5P0a7S2 expires {}", "soon"),

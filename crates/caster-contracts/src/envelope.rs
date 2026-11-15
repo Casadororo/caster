@@ -76,7 +76,33 @@ impl Meta {
     }
 }
 
-/// A non-fatal finding, for example `W_STALE_WORKTREE`.
+/// Every warning code an op emits, with what it means: the table of `docs/src/reference/errors.md`. A test
+/// keeps it equal to the codes the shipped sources write.
+pub const WARNING_CODES: &[(&str, &str)] = &[
+    (
+        "W_BRIEF_AFTER",
+        "review packet: the brief was committed after the reviewed commit",
+    ),
+    (
+        "W_BRIEF_DIRTY",
+        "lane plan: the brief has uncommitted edits; lanes read the committed copy",
+    ),
+    (
+        "W_BRIEF_LINT",
+        "lane plan: the committed brief has lint findings; the launch check refuses it",
+    ),
+    (
+        "W_HOLD",
+        "lane plan: a hold is active; the launch check refuses lanes until the owner says go",
+    ),
+    (
+        "W_ID_CASE_COLLISION",
+        "status: two slice IDs share a review key on a case-insensitive file system",
+    ),
+    ("W_OVERLAP", "lane plan: the slice's touches overlap a running lane's"),
+];
+
+/// A non-fatal finding, for example `W_OVERLAP`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]

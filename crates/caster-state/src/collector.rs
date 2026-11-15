@@ -46,7 +46,7 @@ pub(crate) fn round(factory: &CtxFactory, st: &mut State) -> StatusSnapshot {
         && at.elapsed() < FULL_EVERY
     {
         let mut s = snap.clone();
-        s.card.at = ctx.now();
+        s.card.at = chrono::SubsecRound::trunc_subsecs(ctx.now(), 0);
         return s;
     }
     match compute(&ctx, &mut st.readers, QuotaMode::CacheOnly) {
@@ -57,7 +57,7 @@ pub(crate) fn round(factory: &CtxFactory, st: &mut State) -> StatusSnapshot {
         }
         Err(e) => {
             let mut s = st.last.as_ref().map(|(_, _, s)| s.clone()).unwrap_or_default();
-            s.card.at = ctx.now();
+            s.card.at = chrono::SubsecRound::trunc_subsecs(ctx.now(), 0);
             s.errors.push(format!("state: {}", e.message));
             s
         }

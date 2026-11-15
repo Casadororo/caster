@@ -16,6 +16,10 @@
       "default": false
     }
   },
+  "required": [
+    "findings",
+    "ok"
+  ],
   "$defs": {
     "ConfigFinding": {
       "description": "One finding of config validation or scope checking (`CFG` IDs).",
@@ -50,7 +54,13 @@
             }
           ]
         }
-      }
+      },
+      "required": [
+        "id",
+        "key",
+        "level",
+        "message"
+      ]
     },
     "FindingLevel": {
       "description": "The severity of a config finding.",

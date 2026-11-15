@@ -74,6 +74,13 @@
       "default": null
     }
   },
+  "required": [
+    "project",
+    "user",
+    "effective",
+    "project_file",
+    "user_file"
+  ],
   "$defs": {
     "ProjectConfig": {
       "description": "The committed `caster.toml`.",
@@ -351,7 +358,29 @@
             }
           ]
         }
-      }
+      },
+      "required": [
+        "schema",
+        "project",
+        "git",
+        "guard",
+        "ids",
+        "commits",
+        "paths",
+        "gate",
+        "lane",
+        "brief",
+        "review",
+        "merge",
+        "roles",
+        "owner",
+        "owner_gates",
+        "orchestrator",
+        "policy",
+        "measure",
+        "executors",
+        "areas"
+      ]
     },
     "ProjectSection": {
       "description": "`[project]`.",
@@ -375,7 +404,13 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "id",
+        "name",
+        "owner_language",
+        "milestone"
+      ]
     },
     "GitSection": {
       "description": "`[git]`.",
@@ -451,7 +486,19 @@
             }
           ]
         }
-      }
+      },
+      "required": [
+        "remote",
+        "remote_url",
+        "require_private",
+        "integration_branch",
+        "integration_worktree",
+        "protected",
+        "push_refs",
+        "hooks_path",
+        "hooks_chain",
+        "lane_branch_globs"
+      ]
     },
     "RequirePrivate": {
       "description": "How push knows the origin is private: \"verify\", \"attest\" or false.",
@@ -480,7 +527,11 @@
           "$ref": "#/$defs/LaneKind",
           "default": "agent"
         }
-      }
+      },
+      "required": [
+        "glob",
+        "kind"
+      ]
     },
     "LaneKind": {
       "description": "The kind of a lane branch (architecture §3.4).",
@@ -523,7 +574,10 @@
             "{paths.reviews}/**"
           ]
         }
-      }
+      },
+      "required": [
+        "protected_paths"
+      ]
     },
     "IdsSection": {
       "description": "`[ids]`: the structural ID grammar (architecture §3.2).",
@@ -556,7 +610,15 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "track",
+        "step",
+        "separator",
+        "step_required",
+        "review_key",
+        "legacy_studies"
+      ]
     },
     "CommitsSection": {
       "description": "`[commits]`: subject templates (architecture §3.4).",
@@ -587,7 +649,15 @@
           "type": "boolean",
           "default": true
         }
-      }
+      },
+      "required": [
+        "brief",
+        "lane",
+        "merge",
+        "plan",
+        "owner",
+        "legacy_direct"
+      ]
     },
     "PathsSection": {
       "description": "`[paths]`. An `@ops/` prefix means the durable ops dir (architecture §5).",
@@ -629,7 +699,18 @@
           "type": "string",
           "default": "build/{id}"
         }
-      }
+      },
+      "required": [
+        "briefs",
+        "plan",
+        "status",
+        "decisions",
+        "reviews",
+        "methodology",
+        "pipeline_log",
+        "questions",
+        "scratch"
+      ]
     },
     "GateSection": {
       "description": "`[gate]`. `verify` and `fast` come from the preset; the minimal valid file sets `verify`.",
@@ -668,7 +749,14 @@
           "minimum": 0,
           "default": 8
         }
-      }
+      },
+      "required": [
+        "verify",
+        "fast",
+        "fast_paths",
+        "timeout_min",
+        "detach_after_min"
+      ]
     },
     "GateVerify": {
       "description": "`gate.verify`: one shell command, or a list of steps for the resumable foreground gate (architecture §8.3).",
@@ -730,7 +818,15 @@
           "minimum": 0,
           "default": 4
         }
-      }
+      },
+      "required": [
+        "setup",
+        "link_dirs",
+        "copy_dirs",
+        "report_max_lines",
+        "stall_min",
+        "max_parallel"
+      ]
     },
     "BriefSection": {
       "description": "`[brief]`.",
@@ -763,7 +859,12 @@
           "type": "boolean",
           "default": true
         }
-      }
+      },
+      "required": [
+        "max_words",
+        "sections",
+        "require_entry_point_test"
+      ]
     },
     "ReviewSection": {
       "description": "`[review]`.",
@@ -807,7 +908,14 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "lenses",
+        "scale",
+        "max_findings",
+        "commit_rendered",
+        "test_commands"
+      ]
     },
     "MergeSection": {
       "description": "`[merge]`.",
@@ -822,7 +930,11 @@
           "type": "boolean",
           "default": true
         }
-      }
+      },
+      "required": [
+        "regen",
+        "rerun_acceptance"
+      ]
     },
     "RolesSection": {
       "description": "`[roles]`.",
@@ -880,7 +992,17 @@
             "model": "haiku"
           }
         }
-      }
+      },
+      "required": [
+        "orchestrator",
+        "lane",
+        "fixer",
+        "reviewer",
+        "brief_writer",
+        "merger",
+        "scribe",
+        "digest"
+      ]
     },
     "RoleModel": {
       "description": "The model of one role.",
@@ -903,7 +1025,10 @@
             "null"
           ]
         }
-      }
+      },
+      "required": [
+        "model"
+      ]
     },
     "OwnerSection": {
       "description": "`[owner]`: words added to the locale's, and the roles a hold blocks.",
@@ -934,7 +1059,12 @@
             "executor"
           ]
         }
-      }
+      },
+      "required": [
+        "go_words",
+        "hold_words",
+        "hold_blocks"
+      ]
     },
     "OwnerGate": {
       "description": "`[[owner_gates]]`: a gate the owner signs off, covering slice ID globs.",
@@ -951,7 +1081,11 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "name",
+        "covers"
+      ]
     },
     "OrchestratorSection": {
       "description": "`[orchestrator]`.",
@@ -974,7 +1108,12 @@
           "minimum": 0,
           "default": 10
         }
-      }
+      },
+      "required": [
+        "context_guard",
+        "max_read_lines",
+        "snapshot_max_age_min"
+      ]
     },
     "ContextGuard": {
       "description": "The orchestrator context guard mode.",
@@ -1004,7 +1143,11 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "deny_bash",
+        "secret_paths"
+      ]
     },
     "DenyBashRule": {
       "description": "A project-specific Bash rule (`R-PROJ-*`).",
@@ -1026,7 +1169,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "pattern",
+        "reason"
+      ]
     },
     "MeasureSection": {
       "description": "`[measure]`: how `measure timeline` names the waits.",
@@ -1040,7 +1187,10 @@
           },
           "default": {}
         }
-      }
+      },
+      "required": [
+        "categories"
+      ]
     },
     "ProjectExecutor": {
       "description": "`[executors.<name>]`: an executor this project allows (a process fact).",
@@ -1080,7 +1230,14 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "enabled",
+        "brief_max_words",
+        "forbidden_terms",
+        "tools",
+        "hide"
+      ]
     },
     "Area": {
       "description": "`[[areas]]`: the cockpit work map.",
@@ -1097,7 +1254,11 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "name",
+        "groups"
+      ]
     },
     "QuestionsSection": {
       "description": "`[questions]`: custom question markers, for `owner_language = \"custom\"`. Unset keys keep the `en` marker.",
@@ -1229,7 +1390,18 @@
             "plan_days": 30
           }
         }
-      }
+      },
+      "required": [
+        "schema",
+        "claude",
+        "ops",
+        "projects",
+        "executors",
+        "budget",
+        "cost_weights",
+        "quota",
+        "cockpit"
+      ]
     },
     "ClaudeSection": {
       "description": "`[claude]` in the user config.",
@@ -1244,7 +1416,11 @@
           "type": "string",
           "default": "claude"
         }
-      }
+      },
+      "required": [
+        "home",
+        "cli"
+      ]
     },
     "OpsSection": {
       "description": "`[ops]` in the user config.",
@@ -1255,7 +1431,10 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "root"
+      ]
     },
     "UserProject": {
       "description": "`[projects.<id>]` in the user config (machine facts only).",
@@ -1271,7 +1450,11 @@
           "type": "string",
           "default": "auto"
         }
-      }
+      },
+      "required": [
+        "repo",
+        "orchestrator"
+      ]
     },
     "UserExecutor": {
       "description": "`[[executors]]` in the user config: where an executor lives on this machine.",
@@ -1332,7 +1515,19 @@
           },
           "default": {}
         }
-      }
+      },
+      "required": [
+        "name",
+        "kind",
+        "project",
+        "clone",
+        "home",
+        "cli",
+        "quota",
+        "path_extra",
+        "env_pass",
+        "fields"
+      ]
     },
     "BudgetCfg": {
       "description": "Budget settings of one provider (user config `[budget.<provider>]`).",
@@ -1353,7 +1548,12 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "window",
+        "window_share_of_week",
+        "measured"
+      ]
     },
     "CostWeights": {
       "description": "`cost_eq` weights relative to input tokens, per model family (user config `[cost_weights.<family>]`).\nThe defaults are the list-price ratios at release time.",
@@ -1379,7 +1579,13 @@
           "format": "double",
           "default": 5.0
         }
-      }
+      },
+      "required": [
+        "input",
+        "cache_write",
+        "cache_read",
+        "output"
+      ]
     },
     "QuotaSection": {
       "description": "`[quota]` in the user config.",
@@ -1395,7 +1601,11 @@
           "minimum": 0,
           "default": 300
         }
-      }
+      },
+      "required": [
+        "claude",
+        "refresh_secs"
+      ]
     },
     "CockpitSection": {
       "description": "`[cockpit]` in the user config.",
@@ -1419,7 +1629,12 @@
           "minimum": 0,
           "default": 30
         }
-      }
+      },
+      "required": [
+        "refresh_secs",
+        "recent_days",
+        "plan_days"
+      ]
     }
   }
 }

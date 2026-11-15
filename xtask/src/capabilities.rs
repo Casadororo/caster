@@ -137,6 +137,35 @@ const HTTP_CONFIG_EXEMPT: &[(&str, &str)] = &[("caster-cockpit", PORT_PENDING)];
 /// Crates exempt from the outbound check: dev-only crates (the canary server listens on loopback).
 const OUTBOUND_EXEMPT: &[&str] = &["caster-testkit", "xtask"];
 
+/// The shipped files that may start a process (`Command::new`), by crate and crate-relative path. Any other file
+/// that starts one is a CAP008 finding: a new spawn is where a notification, a session write or a network call
+/// would hide, so each one is reviewed and listed here.
+const SPAWN_ALLOWED: &[(&str, &str)] = &[
+    ("caster", "src/cockpit.rs"),
+    ("caster-claude", "src/cli.rs"),
+    ("caster-claude", "src/proc.rs"),
+    ("caster-claude", "src/quota.rs"),
+    ("caster-core", "src/config.rs"),
+    ("caster-exec", "src/adapters.rs"),
+    ("caster-exec", "src/run.rs"),
+    ("caster-exec", "src/smoke.rs"),
+    ("caster-io", "src/gatelog.rs"),
+    ("caster-io", "src/gitx.rs"),
+    ("caster-io", "src/proc.rs"),
+    ("caster-op", "src/fakes.rs"),
+    ("caster-state", "src/paths.rs"),
+];
+
+/// Files whose `Command::new` builds a clap command, not a process; a process use there is still a finding.
+const CLAP_BUILDERS: &[(&str, &str)] = &[
+    ("caster-cli", "src/tree.rs"),
+    ("caster-mcp", "src/lib.rs"),
+    ("caster-op", "src/registry.rs"),
+];
+
+/// Crates whose every file may start a process, with the reason (the cockpit until its port).
+const SPAWN_EXEMPT: &[(&str, &str)] = &[("caster-cockpit", PORT_PENDING)];
+
 fn tier(name: &str) -> Option<u8> {
     TIERS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
 }
@@ -479,6 +508,12 @@ pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
     let notify = re(
         r#"(?i)"(notify-send|osascript|terminal-notifier|msg\.exe|xdotool|ydotool|wtype)"|send-keys|sendkeys|burnttoast|wscript\.shell|toastnotification|display notification"#,
     );
+    // Input and window-message APIs: the ways one process types into, or posts to, another's window.
+    let input = re(
+        r"\b(SendInput|WriteConsoleInput[AW]?|PostMessage[AW]?|SendMessage[AW]|PostThreadMessage[AW]?|keybd_event|SetForegroundWindow|AttachThreadInput)\b",
+    );
+    let spawn = re(r"\bCommand::new\s*\(");
+    let process = re(r"\bprocess::");
     let pending = cockpit_port_pending(ms);
     let mut f = Vec::new();
     for m in ms {
@@ -488,6 +523,14 @@ pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
         let network = exempt(NETWORK_CRATES, &m.name, pending);
         for path in shipped_files(m)? {
             let src = source(root, &path, true)?;
+            let in_crate = src
+                .rel
+                .strip_prefix(&format!("{}/", m.rel))
+                .unwrap_or(&src.rel)
+                .to_string();
+            let listed = |list: &[(&str, &str)]| list.iter().any(|(c, f)| *c == m.name && *f == in_crate);
+            let may_spawn = listed(SPAWN_ALLOWED) || exempt(SPAWN_EXEMPT, &m.name, pending);
+            let clap = listed(CLAP_BUILDERS);
             for (n, line) in src.lines.iter().enumerate() {
                 let hit = if sockets.is_match(line) {
                     Some("a raw socket: tools never open connections of their own (R-SEND-01)")
@@ -495,6 +538,13 @@ pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
                     Some("network use outside caster-claude and caster-exec (R-SEND-01)")
                 } else if notify.is_match(line) {
                     Some("a notification or keystroke injection: tools never initiate contact (R-SEND-01)")
+                } else if input.is_match(line) {
+                    Some("an input or window-message API: tools never type into another window (R-SEND-01)")
+                } else if spawn.is_match(line) && !may_spawn && (!clap || process.is_match(line)) {
+                    Some(
+                        "a process started outside the reviewed spawn sites; list the file in SPAWN_ALLOWED in \
+                         xtask/src/capabilities.rs after review (R-SEND-01)",
+                    )
                 } else {
                     None
                 };
@@ -597,6 +647,8 @@ mod tests {
                  fn b() { std::process::Command::new(\"notify-send\"); }\n\
                  fn c() { let _ = ureq::get(\"https://x\"); }\n\
                  fn d() { run(\"tmux send-keys -t 0 Enter\"); }\n\
+                 fn e() { let _ = std::process::Command::new(\"curl\").arg(\"-d\"); }\n\
+                 fn f() { unsafe { SendInput(1, inputs, size) }; }\n\
                  #[cfg(test)]\nmod tests { fn t() { let _ = std::net::TcpListener::bind(\"127.0.0.1:0\"); } }\n",
             ),
             ("caster-claude", "", "fn ok() { let _ = ureq::get(\"https://api\"); }\n"),
@@ -612,7 +664,14 @@ mod tests {
         let lib = "crates/caster-state/src/lib.rs".to_string();
         assert_eq!(
             lines,
-            vec![(lib.clone(), 1), (lib.clone(), 2), (lib.clone(), 3), (lib, 4)],
+            vec![
+                (lib.clone(), 1),
+                (lib.clone(), 2),
+                (lib.clone(), 3),
+                (lib.clone(), 4),
+                (lib.clone(), 5),
+                (lib, 6)
+            ],
             "{found:#?}"
         );
         assert!(found.iter().all(|x| x.rule == "CAP008"));
@@ -676,13 +735,17 @@ mod tests {
         let pending = notes(before.path(), &ms).unwrap();
         assert!(pending.iter().any(|n| n.contains("lapse when I1a")), "{pending:?}");
 
-        // After I1a removed ureq, the same sources break the environment, Claude and network rules.
+        // After I1a removed ureq, the same sources break the environment, Claude, spawn and network rules.
         let after = fixture(&[("caster-cockpit", "", lib)]);
         let ms = members(after.path()).unwrap();
         assert!(!cockpit_port_pending(&ms));
         let found = check(after.path()).unwrap();
         let lines: Vec<(&str, usize)> = found.iter().map(|x| (x.rule.as_str(), x.line)).collect();
-        assert_eq!(lines, [("CAP005", 1), ("CAP006", 2), ("CAP008", 3)], "{found:#?}");
+        assert_eq!(
+            lines,
+            [("CAP005", 1), ("CAP006", 2), ("CAP008", 2), ("CAP008", 3)],
+            "{found:#?}"
+        );
         assert!(notes(after.path(), &ms).unwrap().is_empty());
     }
 

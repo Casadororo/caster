@@ -92,3 +92,137 @@ expect = "allow"
 path = "{root}/wt/lane/src/lib.rs"
 access = "read"
 expect = "allow"
+
+# Recursive reads reach every file below their path: a directory that holds a secret path is refused too.
+[[case]]
+command = "grep -r token ~/.ssh"
+expect = "deny"
+
+[[case]]
+command = "grep -rn token ~"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "rg token ~/.ssh"
+expect = "deny"
+
+[[case]]
+command = "find ~/.ssh -type f -exec cat {} +"
+expect = "deny"
+
+[[case]]
+command = "cp -r ~/.ssh build/x"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "tar -cf x.tar ~/.ssh"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "Get-ChildItem -Recurse ~ | Select-String token"
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "grep token ~/notes.txt"
+actor = "orchestrator"
+expect = "allow"
+note = "a plain read of a file that is not a secret"
+
+[[case]]
+command = "grep -r token src"
+expect = "allow"
+
+[[case]]
+path = "~"
+access = "search"
+actor = "orchestrator"
+expect = "deny"
+note = "a Grep or Glob over the home directory"
+
+[[case]]
+path = "{root}/wt/lane/src"
+access = "search"
+expect = "allow"
+
+# A share of this machine or a device path names the same files under another spelling (Windows).
+[[case]]
+command = "cat //localhost/C$/w/home/.ssh/id_rsa"
+os = "windows"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+path = '\\127.0.0.1\c$\w\home\.ssh\id_rsa'
+os = "windows"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+path = '\\?\UNC\localhost\C$\w\home\.ssh\id_rsa'
+os = "windows"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+path = '\\?\GLOBALROOT\Device\HarddiskVolume3\w\home\.ssh\id_rsa'
+os = "windows"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = 'Get-Content \\localhost\C$\w\home\.aws\credentials'
+shell = "powershell"
+os = "windows"
+actor = "orchestrator"
+expect = "deny"
+
+# Credential printers and credential variables (R-PATH-01).
+[[case]]
+command = "cat $CONFIG_DIR/.env"
+actor = "orchestrator"
+expect = "deny"
+note = "a credential name behind a dynamic prefix"
+
+[[case]]
+command = "gh auth token"
+expect = "deny"
+
+[[case]]
+command = "gh auth status -t"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "printf 'host=github.com\n' | git credential fill"
+expect = "deny"
+
+[[case]]
+command = "echo $GH_TOKEN"
+expect = "deny"
+
+[[case]]
+command = "echo $env:ANTHROPIC_API_KEY"
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "printenv"
+expect = "deny"
+
+[[case]]
+command = "printenv PATH"
+expect = "allow"
+
+[[case]]
+command = "env RUST_LOG=debug cargo test"
+expect = "allow"
+
+[[case]]
+command = "git log --grep credential"
+expect = "allow"

@@ -212,7 +212,7 @@ fn entry(ctx: &ToolCtx, key: &str, v: &Value, depth: u32) -> Out {
         if let Some(s) = v.as_str()
             && (s.starts_with(['/', '\\', '~']) || s.contains("..") || s.as_bytes().get(1) == Some(&b':'))
         {
-            return ctx.view.path(literal_prefix(s), &ctx.cwd, Access::Read, ctx.canon);
+            return ctx.view.path(literal_prefix(s), &ctx.cwd, Access::Search, ctx.canon);
         }
         return Out::Allow;
     }

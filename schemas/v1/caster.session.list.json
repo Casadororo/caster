@@ -12,6 +12,9 @@
       "default": []
     }
   },
+  "required": [
+    "sessions"
+  ],
   "$defs": {
     "SessionInfo": {
       "description": "One agent session (`claude agents --json`, or a job state file).",
@@ -75,7 +78,20 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "session_id",
+        "short_id",
+        "name",
+        "cwd",
+        "state",
+        "needs",
+        "background",
+        "live",
+        "started",
+        "updated",
+        "transcript"
+      ]
     }
   }
 }

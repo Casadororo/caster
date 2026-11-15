@@ -272,6 +272,8 @@ pub enum Shell {
 pub enum Access {
     Read,
     Write,
+    /// A recursive read of a directory (the Grep and Glob tools): it reaches every file below the path.
+    Search,
 }
 
 /// One tool call as the guard sees it.

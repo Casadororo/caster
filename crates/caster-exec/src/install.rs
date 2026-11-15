@@ -110,6 +110,12 @@ pub fn install(ctx: &Ctx, r: &Resolved, opts: &InstallOpts) -> Result<ExecutorIn
         guard_bin: opts.guard_bin.clone(),
         ..AdapterOpts::default()
     };
+    // The guard binary is executor-visible too: a build whose paths name a leak term (a checkout under a
+    // directory named after the primary, an unremapped debug build of the primary's repository) is refused.
+    let guard_text = crate::adapters::guard_source(&aopts)
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
     let adapter = adapter_with(&r.kind, aopts).ok_or_else(|| {
         CasterError::new(
             ErrorCode::ConfigInvalid,
@@ -136,6 +142,9 @@ pub fn install(ctx: &Ctx, r: &Resolved, opts: &InstallOpts) -> Result<ExecutorIn
     ];
     if let Some((_, body)) = &block {
         texts.push(("the vendor block".into(), body.clone()));
+    }
+    if let Some(text) = guard_text {
+        texts.push(("the guard binary".into(), text));
     }
     let leaks: Vec<String> = texts
         .iter()

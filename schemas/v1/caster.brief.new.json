@@ -21,6 +21,12 @@
       "default": ""
     }
   },
+  "required": [
+    "id",
+    "path",
+    "mode",
+    "executor"
+  ],
   "$defs": {
     "BriefMode": {
       "description": "A brief's mode.",

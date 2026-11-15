@@ -537,3 +537,23 @@ fn exec_clone_hooks_and_config_never_run_in_the_primary() {
     );
     std::fs::remove_file(&commondir).unwrap();
 }
+
+#[test]
+fn exec_install_refuses_a_guard_binary_that_names_the_primary() {
+    let w = World::new();
+    let ctx = w.ctx();
+    let r = w.resolved(&ctx);
+    // A guard built inside the primary's repository, without the path remapping, carries the repository's path.
+    let guard = w.repo.scratch().join("leaky-guard.bin");
+    let mut bytes = std::fs::read(&w.fake_exec).unwrap();
+    bytes.extend_from_slice(b"\0panicked at ");
+    bytes.extend_from_slice(ctx.project.as_ref().unwrap().main_root.to_string_lossy().as_bytes());
+    bytes.extend_from_slice(b"/crates/x/src/lib.rs\0");
+    std::fs::write(&guard, bytes).unwrap();
+    let mut opts = w.install_opts();
+    opts.guard_bin = Some(guard);
+    let e = caster_exec::install(&ctx, &r, &opts).unwrap_err();
+    assert_eq!(e.code, ErrorCode::BriefLeak, "{}", e.message);
+    assert!(e.message.contains("the guard binary"), "{}", e.message);
+    assert!(!caster_exec::paths::policy_path(&w.home).exists());
+}

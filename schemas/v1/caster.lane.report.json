@@ -32,6 +32,12 @@
       "default": []
     }
   },
+  "required": [
+    "id",
+    "report",
+    "recorded",
+    "problems"
+  ],
   "$defs": {
     "LaneReport": {
       "description": "A lane's final report: at most `report_max_lines` lines of `Key: value`, parsed leniently.",
@@ -81,7 +87,15 @@
           "description": "The gate line, for example `passed full 3m12s`.",
           "type": "string"
         }
-      }
+      },
+      "required": [
+        "sha",
+        "accepted",
+        "changed",
+        "numbers",
+        "deviations",
+        "open"
+      ]
     },
     "Accepted": {
       "description": "Whether the slice's acceptance passed, by the lane's own account.",

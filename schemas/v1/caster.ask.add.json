@@ -18,5 +18,10 @@
       "type": "string",
       "default": ""
     }
-  }
+  },
+  "required": [
+    "n",
+    "group",
+    "path"
+  ]
 }

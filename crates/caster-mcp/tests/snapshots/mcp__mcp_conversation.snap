@@ -39,12 +39,6 @@ expression: responses
           },
           "outputSchema": {
             "type": "object",
-            "properties": {
-              "project": {},
-              "card": {},
-              "ready": {},
-              "warnings": {}
-            },
             "required": [
               "project",
               "card",
@@ -106,12 +100,9 @@ expression: responses
           },
           "outputSchema": {
             "type": "object",
-            "properties": {
-              "rows": {},
-              "next_cursor": {}
-            },
             "required": [
-              "rows"
+              "rows",
+              "next_cursor"
             ]
           },
           "annotations": {
@@ -138,19 +129,17 @@ expression: responses
                   ]
                 }
               }
-            }
+            },
+            "required": [
+              "id"
+            ]
           },
           "outputSchema": {
             "type": "object",
-            "properties": {
-              "id": {},
-              "stage": {},
-              "brief_path": {},
-              "pct": {}
-            },
             "required": [
               "id",
               "stage",
+              "brief_path",
               "pct"
             ]
           },
@@ -167,14 +156,13 @@ expression: responses
               "text": {
                 "type": "string"
               }
-            }
+            },
+            "required": [
+              "text"
+            ]
           },
           "outputSchema": {
             "type": "object",
-            "properties": {
-              "date": {},
-              "line": {}
-            },
             "required": [
               "date",
               "line"
@@ -200,10 +188,6 @@ expression: responses
           },
           "outputSchema": {
             "type": "object",
-            "properties": {
-              "date": {},
-              "line": {}
-            },
             "required": [
               "date",
               "line"

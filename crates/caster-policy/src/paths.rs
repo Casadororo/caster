@@ -39,20 +39,64 @@ pub(crate) fn expand_home(raw: &str, home: Option<&Path>) -> String {
     raw.to_string()
 }
 
-/// Drops the Windows verbatim prefix: `\\?\C:\x` → `C:\x`, `\\?\UNC\host\share` → `\\host\share`.
+/// Drops the Windows verbatim and device prefixes and maps an administrative share to its drive: `\\?\C:\x` and
+/// `\\.\C:\x` → `C:\x`, `\\?\UNC\host\C$\x` and `\\host\C$\x` → `C:\x`, `\\?\UNC\host\share` → `\\host\share`.
+/// A device path without a drive (`\\?\GLOBALROOT\...`, `\\?\Volume{...}\...`) stays as it is; see [`opaque_key`].
 pub(crate) fn strip_verbatim(raw: &str) -> String {
     if !cfg!(windows) {
         return raw.to_string();
     }
-    for prefix in ["\\\\?\\", "//?/", "\\??\\"] {
+    for prefix in ["\\\\?\\", "//?/", "\\??\\", "\\\\.\\", "//./"] {
         if let Some(rest) = raw.strip_prefix(prefix) {
-            if let Some(unc) = rest.strip_prefix("UNC\\").or_else(|| rest.strip_prefix("UNC/")) {
-                return format!("\\\\{unc}");
+            let unc = ["UNC\\", "UNC/", "unc\\", "unc/"]
+                .iter()
+                .find_map(|u| rest.strip_prefix(u));
+            if let Some(unc) = unc {
+                return admin_share(&format!("\\\\{unc}"));
             }
-            return rest.to_string();
+            let b = rest.as_bytes();
+            if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                return rest.to_string();
+            }
+            return raw.to_string();
         }
     }
-    raw.to_string()
+    admin_share(raw)
+}
+
+/// `\\host\X$\rest` (any host, either slash) becomes `X:\rest`: an administrative share is the drive itself.
+fn admin_share(raw: &str) -> String {
+    let t = raw.replace('/', "\\");
+    let Some(rest) = t.strip_prefix("\\\\") else {
+        return raw.to_string();
+    };
+    let mut parts = rest.splitn(3, '\\');
+    let (Some(host), Some(share)) = (parts.next(), parts.next()) else {
+        return raw.to_string();
+    };
+    let sb = share.as_bytes();
+    if host.is_empty() || sb.len() != 2 || !sb[0].is_ascii_alphabetic() || sb[1] != b'$' {
+        return raw.to_string();
+    }
+    let drive = char::from(sb[0]).to_ascii_uppercase();
+    format!("{drive}:\\{}", parts.next().unwrap_or(""))
+}
+
+/// Whether a key names a Windows path the rules cannot place: a device path without a drive
+/// (`//?/globalroot/...`, `//?/volume{...}/...`) or a share served by this machine (`//localhost/...`,
+/// `//127.0.0.1/...`, `//[::1]/...`), which can expose any local directory under another name.
+pub(crate) fn opaque_key(k: &str) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    if k.starts_with("//?/") || k.starts_with("//./") || k.starts_with("//??/") {
+        return true;
+    }
+    let Some(rest) = k.strip_prefix("//") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    host == "localhost" || host.starts_with("127.") || matches!(host, "::1" | "[::1]" | "0:0:0:0:0:0:0:1")
 }
 
 /// On Windows, the Git Bash and WSL drive forms `/c/x`, `/cygdrive/c/x` and `/mnt/c/x` become `C:\x`.
@@ -219,6 +263,20 @@ pub(crate) struct PatternSet {
 }
 
 impl PatternSet {
+    /// Whether a pattern that names a file wherever it is (`**/.env`, `**/.credentials.json`) names `base`, a
+    /// path's last component.
+    pub(crate) fn basename_hits(&self, base: &str) -> bool {
+        let probe = key_str(&format!("x/{base}"));
+        self.entries
+            .iter()
+            .any(|(m, literal, _)| literal.is_empty() && m.is_match(&probe))
+    }
+
+    /// Whether the set names nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Adds an absolute pattern in key form. A pattern also covers everything below what it names.
     pub(crate) fn add(&mut self, pattern: &str) {
         let pattern = key_str(pattern);

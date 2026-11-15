@@ -136,7 +136,16 @@ pub(crate) fn merged_lane_worktrees(ctx: &Ctx, _: &Shared) -> CheckResult {
     let integration = site.cfg.git.integration_branch.trim().to_string();
     let int_ref = format!("refs/heads/{integration}");
     if integration.is_empty() || git_text(ctx, &main, &["rev-parse", "--verify", "--quiet", &int_ref]).is_none() {
-        return skip(format!("no integration branch `{integration}` yet"));
+        // A repository with commits but without the integration branch cannot build a review packet, merge or
+        // push; one with no commit yet simply has nothing to check.
+        if git_text(ctx, &main, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_none() {
+            return skip(format!("no integration branch `{integration}` yet (no commit)"));
+        }
+        return warn(
+            format!("the integration branch `{integration}` does not exist: review packets, merges and pushes need it"),
+            Vec::new(),
+            format!("git branch {integration}   (or set git.integration_branch in caster.toml)"),
+        );
     }
     let Some(list) = worktrees(ctx, &main) else {
         return skip("git worktree list failed");

@@ -372,6 +372,15 @@ const KEPT_VARS: &[&str] = &[
 
 /// Runs `caster mcp serve` in a throw-away project and returns its listing and the representative calls.
 pub fn measure(caster: &Path, budget: &McpBudget) -> Result<(Value, BTreeMap<String, Value>)> {
+    measure_with(caster, budget, &[])
+}
+
+/// [`measure`] with extra `mcp serve` arguments (`--families admin`).
+pub fn measure_with(
+    caster: &Path,
+    budget: &McpBudget,
+    serve_args: &[&str],
+) -> Result<(Value, BTreeMap<String, Value>)> {
     let scratch = crate::util::ScratchDir::new("xtask-budgets")?;
     let home = scratch.path().join("home");
     let project = scratch.path().join("project");
@@ -387,7 +396,10 @@ pub fn measure(caster: &Path, budget: &McpBudget) -> Result<(Value, BTreeMap<Str
     crate::util::output(&mut git, "git init")?;
 
     let mut cmd = Command::new(caster);
-    cmd.current_dir(&project).args(["mcp", "serve"]).env_clear();
+    cmd.current_dir(&project)
+        .args(["mcp", "serve"])
+        .args(serve_args)
+        .env_clear();
     for k in KEPT_VARS {
         if let Some(v) = std::env::var_os(k) {
             cmd.env(k, v);

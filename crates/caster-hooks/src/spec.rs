@@ -31,7 +31,14 @@ pub const SESSION_FLAGS: &[&str] = &[
     "-c",
     "rm",
     "stop",
+    "--remote",
+    "--teleport",
+    "remote-control",
 ];
+
+/// The names a Claude Code session starts under besides `claude`: the npm package's (`npx
+/// @anthropic-ai/claude-code`, which the policy unwraps to the package's name).
+const SESSION_NAMES: &[&str] = &["claude", "claude-code"];
 
 /// The owner commands as argv prefixes (R-OWN-01). `decision add --from-question N` is the policy engine's one
 /// exception: it records an answer the owner already gave.
@@ -52,8 +59,9 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
 const CLAUDE_DIR: &str = ".claude";
 
 /// The built-in credential paths (R-PATH-01): the Claude Code credential file (under `claude_home`, or the
-/// default home dir when it is not known), SSH and cloud keys, the git, forge and registry credential stores, and
-/// `.env` files anywhere. `[policy] secret_paths` adds to them.
+/// default home dir when it is not known, and by its name anywhere), the Claude Code user file, other agent CLIs'
+/// logins, SSH and cloud keys, the git, forge and registry credential stores, and `.env` files anywhere.
+/// `[policy] secret_paths` adds to them.
 pub fn builtin_secret_paths(claude_home: Option<&Path>) -> Vec<String> {
     let claude_credentials = match claude_home {
         Some(h) => util::display(&h.join(".credentials.json")),
@@ -78,11 +86,24 @@ pub fn builtin_secret_paths(claude_home: Option<&Path>) -> Vec<String> {
             "~/.pypirc",
             "~/.cargo/credentials",
             "~/.cargo/credentials.toml",
+            "~/.config/git/credentials",
+            "~/.codex/**",
+            "~/.kimi/**",
+            "**/.credentials.json",
             "**/.env",
+            "**/.env.local",
+            "**/.env.*.local",
+            "**/.env.production",
+            "**/.envrc",
+            "**/id_rsa",
+            "**/id_ed25519",
+            "**/id_ecdsa",
         ]
         .iter()
         .map(|s| (*s).to_string()),
     );
+    // The Claude Code user file, which holds the account's OAuth state.
+    out.push(format!("~/{CLAUDE_DIR}.json"));
     out
 }
 
@@ -321,11 +342,13 @@ fn session_commands(actor: Actor) -> Vec<CommandMatch> {
     if actor == Actor::Interactive {
         return Vec::new();
     }
-    SESSION_FLAGS
+    SESSION_NAMES
         .iter()
-        .map(|flag| CommandMatch::Name {
-            name: "claude".into(),
-            args: vec![(*flag).to_string()],
+        .flat_map(|name| {
+            SESSION_FLAGS.iter().map(move |flag| CommandMatch::Name {
+                name: (*name).into(),
+                args: vec![(*flag).to_string()],
+            })
         })
         .collect()
 }
@@ -351,7 +374,7 @@ mod tests {
     fn session_commands_spare_the_interactive_session() {
         assert!(session_commands(Actor::Interactive).is_empty());
         let lane = session_commands(Actor::Lane);
-        assert_eq!(lane.len(), SESSION_FLAGS.len());
+        assert_eq!(lane.len(), SESSION_FLAGS.len() * SESSION_NAMES.len());
         assert!(lane.contains(&CommandMatch::Name {
             name: "claude".into(),
             args: vec!["--bg".into()],

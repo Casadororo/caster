@@ -205,6 +205,21 @@ fn json_run_is_one_envelope_for_every_op() {
             env["meta"]["version"].is_string() && env["meta"]["elapsed_ms"].is_u64(),
             "caster {shown}: {env:#}"
         );
+        // The payload matches the committed schema of its contract (the error, its error schema).
+        let (schema_name, payload) = if env["ok"] == true {
+            (contract.to_string(), &env["data"])
+        } else {
+            ("caster.error/1".to_string(), &env["error"])
+        };
+        let schema =
+            caster_contracts::schema::schema(&schema_name).unwrap_or_else(|| panic!("no schema {schema_name}"));
+        let validator = jsonschema::validator_for(schema.as_value()).expect("the schema compiles");
+        let errors: Vec<String> = validator.iter_errors(payload).map(|x| x.to_string()).collect();
+        if !errors.is_empty() {
+            problems.push(format!(
+                "caster {shown}: the payload does not match {schema_name}: {errors:?}"
+            ));
+        }
         if env["ok"] == false {
             let code = env["error"]["code"].as_str().unwrap_or_default();
             match code {
@@ -252,5 +267,23 @@ fn json_help_is_one_envelope_for_binary_dispatched_commands() {
             (0, "caster.help/1".into()),
             "{env:#}"
         );
+    }
+}
+
+#[test]
+fn error_messages_never_echo_a_secret_argument() {
+    let w = world();
+    // Assembled at run time: a token typed where a slice ID belongs.
+    let token = format!("ghp_{}", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+    for args in [
+        vec!["slice", "new", token.as_str(), "--json"],
+        vec!["review", "show", token.as_str(), "--json"],
+    ] {
+        let run = w.run_in(w.root(), &args, &[]);
+        let env = run.json();
+        assert_eq!(env["ok"], false, "{env}");
+        let message = env["error"]["message"].as_str().unwrap_or_default();
+        assert!(!message.contains(&token), "{message}");
+        assert!(message.contains("[redacted: github token]"), "{message}");
     }
 }

@@ -7,7 +7,22 @@ use crate::{
 };
 use schemars::{JsonSchema, Schema};
 
+/// The schema of an output contract: generated for serialisation, so every field caster always writes is
+/// `required` (a field with `skip_serializing_if` is not), and a payload that drops one fails validation.
+pub fn output_schema<T: JsonSchema>() -> Schema {
+    schemars::generate::SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<T>()
+}
+
 fn s<T: JsonSchema>() -> Schema {
+    output_schema::<T>()
+}
+
+/// The schema of a contract caster reads from others (a reviewer's record): generated for deserialisation, so a
+/// field caster fills with its default is not required.
+fn input<T: JsonSchema>() -> Schema {
     schemars::schema_for!(T)
 }
 
@@ -21,7 +36,7 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster/1", s::<envelope::Envelope>),
     ("caster.error/1", s::<error::CasterError>),
     ("caster.ledger/1", s::<ledger::LedgerLine>),
-    ("caster.review/1", s::<review::Review>),
+    ("caster.review/1", input::<review::Review>),
     // adopt
     ("caster.init/1", s::<adopt::InitOutput>),
     ("caster.setup/1", s::<adopt::SetupOutput>),

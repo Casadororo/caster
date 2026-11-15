@@ -94,7 +94,9 @@ pub struct Finding {
 pub enum DecisionValue {
     #[default]
     Fix,
-    /// `no-change` on the command line, `no_change` in JSON.
+    /// `no-change` on the command line, `no_change` in JSON; each accepts the other spelling.
+    #[serde(alias = "no-change")]
+    #[value(alias = "no_change")]
     NoChange,
     Later,
 }

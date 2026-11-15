@@ -13,6 +13,7 @@ depends = ["R1"]
 executor = "claude"
 gate = "release-0.1"
 touches = []
+lenses = ["SAFETY"]
 
 [[slice]]
 id = "R1-CONTRACTS"
@@ -21,6 +22,7 @@ depends = ["R1"]
 executor = "claude"
 gate = "release-0.1"
 touches = []
+lenses = ["CONTRACTS"]
 
 [[slice]]
 id = "R1-DOCS"
@@ -29,3 +31,4 @@ depends = ["R1"]
 executor = "claude"
 gate = "release-0.1"
 touches = []
+lenses = ["docs/scope"]

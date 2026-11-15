@@ -32,5 +32,12 @@
       ],
       "default": null
     }
-  }
+  },
+  "required": [
+    "version",
+    "contract",
+    "target",
+    "commit",
+    "plugin_tree"
+  ]
 }

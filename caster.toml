@@ -68,6 +68,12 @@ link_dirs = []
 copy_dirs = []
 max_parallel = 4
 
+[review]
+# The release review (R1) runs one reviewer per lens over the whole tree, each lens named in the plan
+# (`[[slice]] lenses`). Its packets were built before a packet stated the finding limit, and two of its reviews
+# hold 15 findings; the limit admits them whole.
+max_findings = 16
+
 [merge]
 # The committed JSON Schemas are generated from the contract types; the second run must leave no diff.
 regen = "cargo run -q -p xtask --locked -- schemas"
@@ -78,5 +84,6 @@ name = "release-0.1"
 covers = ["I*", "R*"]
 
 [[policy.deny_bash]]
-pattern = '^cargo\s+(xtask|run\b.*-p\s+xtask\b.*--)\s+real\b'
+# The policy unwraps `cargo run -p xtask -- real` to `xtask real`, so both spellings are listed.
+pattern = '^(cargo\s+xtask|xtask)\s+real\b'
 reason = "Real-provider runs spend quota; they run only with the owner's go, from the owner's terminal."

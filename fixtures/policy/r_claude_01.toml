@@ -78,3 +78,20 @@ expect = "allow"
 command = "claude-review --print"
 expect = "allow"
 note = "another command"
+
+[[case]]
+command = '''cmd /c "claude -p hi"'''
+shell = "powershell"
+expect = "deny"
+note = "cmd strips the outer quotes"
+
+[[case]]
+command = "npx -y @anthropic-ai/claude-code -p hi"
+expect = "deny"
+note = "the npm package runs under its own name"
+spec = { denied_commands = [{ kind = "name", name = "claude-code", args = ["-p"] }] }
+
+[[case]]
+command = "claude --remote hi"
+expect = "deny"
+spec = { denied_commands = [{ kind = "name", name = "claude", args = ["--remote"] }] }

@@ -67,6 +67,7 @@ pub(crate) fn run(ctx: &Ctx, input: RollbackInput) -> Result<RollbackOutput, Cas
         let mut all: Vec<TxnSummary> = roots.iter().flat_map(|(j, _)| Txn::list(j)).collect();
         all.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id)));
         out.transactions = all;
+        out.listed = true;
         return Ok(out);
     }
     let id = input.txn.as_deref().map(str::trim).unwrap_or("");

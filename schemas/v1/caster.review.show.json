@@ -26,6 +26,10 @@
       "default": null
     }
   },
+  "required": [
+    "review",
+    "digest"
+  ],
   "$defs": {
     "Review": {
       "description": "One blind review of one slice at one commit.",
@@ -79,7 +83,17 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "id",
+        "sha",
+        "reviewer",
+        "lenses",
+        "verdict",
+        "confirmed",
+        "findings",
+        "also"
+      ]
     },
     "LensScore": {
       "description": "The score of one lens, on `review.scale`.",
@@ -95,7 +109,11 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "name",
+        "score"
+      ]
     },
     "Verdict": {
       "description": "A review's overall verdict.",
@@ -166,7 +184,19 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "n",
+        "severity",
+        "lens",
+        "file",
+        "line",
+        "summary",
+        "evidence",
+        "failure_scenario",
+        "fix",
+        "decision"
+      ]
     },
     "Severity": {
       "description": "How much a finding matters.",
@@ -189,7 +219,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "value",
+        "reason"
+      ]
     },
     "DecisionValue": {
       "description": "The orchestrator's decision on a finding.",
@@ -202,7 +236,7 @@
           ]
         },
         {
-          "description": "`no-change` on the command line, `no_change` in JSON.",
+          "description": "`no-change` on the command line, `no_change` in JSON; each accepts the other spelling.",
           "type": "string",
           "const": "no_change"
         }

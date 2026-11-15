@@ -248,6 +248,52 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// The program names of agent hosts: a process below one of them runs for an agent, whatever its environment
+/// says. `node` and `bun` count only when their command line names the agent's npm package.
+const AGENT_HOSTS: &[&str] = &["claude", "claude-code", "codex", "kimi"];
+const AGENT_PACKAGE_MARKS: &[&str] = &["claude-code", "@anthropic-ai", "@openai/codex"];
+
+/// The first agent host among this process's ancestors (architecture §7.2), by program name; `None` when the
+/// chain holds none or the process table cannot be read. A heuristic, not a boundary: a process whose parent
+/// already exited has no visible chain, so owner acts stay a soft guarantee (R-OWN-02).
+pub fn agent_ancestor() -> Option<String> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut sys = System::new().ok()?;
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let mut pid = Pid::from_u32(std::process::id());
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..64 {
+        let parent = sys.process(pid)?.parent()?;
+        if !seen.insert(parent) {
+            return None;
+        }
+        let name = sys.process(parent)?.name().to_string_lossy().to_lowercase();
+        let stem = name.strip_suffix(".exe").unwrap_or(&name).to_string();
+        if AGENT_HOSTS.contains(&stem.as_str()) {
+            return Some(stem);
+        }
+        if matches!(stem.as_str(), "node" | "bun") {
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[parent]),
+                false,
+                ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+            );
+            let cmd = sys.process(parent).map(|p| {
+                p.cmd()
+                    .iter()
+                    .map(|a| a.to_string_lossy().to_lowercase())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+            if cmd.is_some_and(|c| AGENT_PACKAGE_MARKS.iter().any(|m| c.contains(m))) {
+                return Some(stem);
+            }
+        }
+        pid = parent;
+    }
+    None
+}
+
 /// Keeps a child from opening a console window on Windows; a no-op elsewhere.
 pub fn hide_window(cmd: &mut std::process::Command) {
     #[cfg(windows)]

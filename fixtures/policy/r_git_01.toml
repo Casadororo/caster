@@ -89,3 +89,58 @@ expect = "allow"
 command = "Write-Output 'git push'"
 shell = "powershell"
 expect = "allow"
+
+[[case]]
+command = '''cmd /c "git push origin main"'''
+expect = "deny"
+note = "cmd strips the outer quotes: the quoted word is the command line"
+
+[[case]]
+command = '''cmd.exe //c "git push origin main"'''
+expect = "deny"
+
+[[case]]
+command = '''cmd /s /c "git push origin main"'''
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = '''cmd /c "git status"'''
+expect = "allow"
+
+[[case]]
+command = "gh api -X PUT repos/o/r/contents/x -f message=m -f content=Zm9v"
+expect = "deny"
+note = "the forge API writes a commit to the branch without git"
+
+[[case]]
+command = "gh api repos/o/r/git/refs -f ref=refs/heads/main -f sha=abc"
+actor = "orchestrator"
+expect = "deny"
+note = "a field makes gh send a POST"
+
+[[case]]
+command = "gh api repos/o/r/contents/README.md"
+expect = "allow"
+note = "a read"
+
+[[case]]
+command = '''gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: "PR_1"}) { clientMutationId } }' '''
+expect = "deny"
+note = "a GraphQL mutation merges without git; GraphQL is always a POST, so the query text decides"
+
+[[case]]
+command = '''gh api graphql --raw-field=query='mutation{updateRef(input:{refId:"R",oid:"abc"}){clientMutationId}}' '''
+actor = "orchestrator"
+expect = "deny"
+note = "updateRef through the inline field spelling"
+
+[[case]]
+command = "gh api graphql -F query=@merge.graphql"
+expect = "deny"
+note = "a query read from a file cannot be checked"
+
+[[case]]
+command = '''gh api graphql -f query='query { viewer { login } }' '''
+expect = "allow"
+note = "a GraphQL read"

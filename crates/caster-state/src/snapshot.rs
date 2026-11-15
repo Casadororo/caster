@@ -110,7 +110,8 @@ fn build_card(
     let now = ctx.now();
     let mut card = StatusCard::default();
     card.project = p.id.clone();
-    card.at = now;
+    // Whole seconds, as the card's documented shape shows them (§6.4).
+    card.at = chrono::SubsecRound::trunc_subsecs(now, 0);
     card.integration = e.integration.clone();
     card.hold = caster_core::owner::hold_state(&e.ledger);
 

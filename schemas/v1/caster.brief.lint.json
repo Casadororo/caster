@@ -16,6 +16,10 @@
       "default": false
     }
   },
+  "required": [
+    "briefs",
+    "ok"
+  ],
   "$defs": {
     "BriefLintRow": {
       "description": "The lint result of one brief.",
@@ -42,7 +46,13 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "id",
+        "path",
+        "words",
+        "findings"
+      ]
     },
     "LintFinding": {
       "description": "One lint finding (`BR001` ... `BR009`, or a leak term).",
@@ -65,7 +75,12 @@
           "minimum": 0,
           "default": null
         }
-      }
+      },
+      "required": [
+        "rule",
+        "message",
+        "line"
+      ]
     }
   }
 }

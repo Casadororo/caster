@@ -580,12 +580,12 @@ On failure, `ok` is `false`, `data` is absent, and `error` is present:
 | 4 | not found |
 | 5 | precondition not met: dirty tree, gate red or missing, hold active, undecided or stale review, uncommitted brief, run already active, acceptance failed, conflict, not fast-forward |
 | 6 | owner action required, including `PROTECTED_PATH_TOUCHED` |
-| 7 | provider unavailable (retryable) |
+| 7 | the provider did not do the work: unavailable (`PROVIDER_UNAVAILABLE`, retryable), refused the credentials (`PROVIDER_AUTH`) or the executor failed (`EXECUTOR_FAILED`); read `retryable` |
 | 10 | findings reported: lint, doctor, `review check`, `config validate` |
 
-Each `ErrorCode` maps to exactly one exit code through `ErrorCode::exit_code()`.
+Each `ErrorCode` maps to exactly one exit code through `ErrorCode::exit_code()`. The exit code follows the meaning and the category the area, so they can differ: `LOCK_TIMEOUT` (io) and `VERSION_SKEW` (internal) are preconditions (5). `BUDGET_HOLD` and `VERSION_SKEW` are hook reason codes: the Agent launch hook denies with `BUDGET_HOLD` and SessionStart reports `VERSION_SKEW`, and hooks exit 0, so no command returns them as an envelope error. Warnings (`W_*`) never change the exit code; `docs/src/reference/errors.md` lists every code (`caster_contracts::WARNING_CODES`).
 
-**Error message rules.** Messages are fixed strings plus non-secret values. Provider errors are limited to `request failed: timeout|network|error`, `http <n>` and `bad json`. `SECRET_DETECTED` names the pattern class (for example `private key`, `bearer token`) and never echoes the matched value.
+**Error message rules.** Messages are fixed strings plus non-secret values. HTTP provider errors (the quota readers) are limited to `request failed: timeout|network|error`, `http <n>` and `bad json`. A CLI provider's error (`claude plugin list` failing, for example) names the command and its exit and adds the child's first output line, clipped to 200 characters. Every op error passes the secret redactor before it leaves the registry (`caster_op::set_error_redactor`), so an argument echoed into a message or a child's output line shows `[redacted: <class>]` instead of a secret. `SECRET_DETECTED` names the pattern class (for example `private key`, `bearer token`) and never echoes the matched value.
 
 ### 6.3 Versioning
 
@@ -619,6 +619,8 @@ The exact fields are the Rust types in §7.1. Fields are only ever added (§6.3)
  "next":[{"rank":1,"kind":"merge","id":"G1-S4","why":"reviewed, 3/3 decided","do":{"agent":"caster:merger","prompt":"Merge G1-S4: caster merge stage G1-S4, apply FIX items, caster merge finish G1-S4."}}],
  "warnings":["2 merged worktrees not cleaned"]}
 ```
+
+`at` is in whole seconds. `budget.pace` is `on`, `ahead` or `behind`, and empty when there is no quota reading to pace against (`caster budget` gives `null` then).
 
 **`caster.next/1`**: `{verdict, actions:[{rank, kind, id?, why, do:{agent?, prompt?, tool?, args?, cmd?, background?}, est_window_pct?}]}`.
 
@@ -1192,7 +1194,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 
 | Command | Flags | E | Data contract | MCP | Exit |
 |---|---|---|---|---|---|
-| `init` | `--preset auto\|rust\|node\|python\|go\|dotnet\|generic --lang L --id ID --executor N… --plan --yes` | P | `caster.init/1` (TxnPlan/Result) | | 5 |
+| `init` | `--preset auto\|rust\|node\|python\|go\|dotnet\|generic --lang L --id ID --executor N… --hooks chain\|refuse --plan --yes` | P | `caster.init/1` (TxnPlan/Result) | | 5 |
 | `setup` | `--plugin local\|github\|none --economy --plan --yes` | M | `caster.setup/1` | | 5,7 |
 | `uninstall` | `--scope project\|machine --plan --yes` | M | `caster.uninstall/1` | | |
 | `rollback <TXN>` | `--yes`, `--list` | M | `caster.rollback/1` | | 4 |
@@ -1205,7 +1207,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | `completions <shell>` | adapter-level command in caster-cli, not a registry op | | text | | |
 | `status` | `--card\|--full` | R | `caster.status/1`, `caster.status.card/1` | `status` (core) | |
 | `next` | `--limit N` | R | `caster.next/1` | `next` (core) | |
-| `slice list` | `--stage S --track T --since D --flag F` | R | `caster.slice.list/1` | `slices` (core) | |
+| `slice list` | `--stage S --track T --since D --flag F --cursor C --limit N` | R | `caster.slice.list/1` | `slices` (core) | |
 | `slice show <ID>` / `explain <ID>` | `--include evidence,review,brief` | R | `caster.slice.show/1` / `.explain/1` | `slice` (core) | 4 |
 | `slice new <ID>` | `--title T --depends ID… --executor N --gate G --commit` | P | `caster.slice.new/1` | | 5 |
 | `session list` | `--all` | R | `caster.session.list/1` | | 7 |
@@ -1215,7 +1217,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | `brief new <ID>` | `--mode full\|spike --executor N` | P | `caster.brief.new/1` | | 5 |
 | `brief lint [<ID>\|--all]` | `--executor N` | R | `caster.brief.lint/1` | `brief_lint` (core) | 10 |
 | `brief show <ID>` | `--section S --from-transcript F` | R | `caster.brief.show/1` | | 4 |
-| `brief commit <ID>…` | `-m SUMMARY` | P | `caster.brief.commit/1` | | 5 |
+| `brief commit <ID>…` | `-m SUMMARY` (subject `Brief <IDs>: <SUMMARY>`) | P | `caster.brief.commit/1` | | 5,10 |
 | `lane plan <ID>` | `--base SHA --pick SHA… --inline --resume DIR` | R | `caster.lane.plan/1` | `lane_plan` (core) | 5 |
 | `lane setup [DIR]` | `--id ID` (records the lane's ID itself, V11) | P | `caster.lane.setup/1` | | 5 |
 | `lane commit <ID>` | `-m SUMMARY` | P | `caster.lane.commit/1` | | 5 |
@@ -1239,7 +1241,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | `merge abort <ID>` | | P | `caster.merge.abort/1` | | |
 | `push` | `--plan` | Rm | `caster.push/1` | | 3,5 |
 | `ask add` | `--title --question --context --option K=TEXT… --default K --blocks ID… --group G` | O | `caster.ask.add/1` | `ask_add` (owner) | |
-| `ask list` | `--open` | R | `caster.ask.list/1` | `questions` (owner) | |
+| `ask list` | `--open --cursor C --limit N` | R | `caster.ask.list/1` | `questions` (owner) | |
 | `ask answer <N> <TEXT>` | | W | `caster.ask.answer/1` | | 6 |
 | `ask board` | `--html OUT` | R | `caster.ask.board/1` | | |
 | `decision add` | `--from-question N` (O) or `TEXT` (W) | O/W | `caster.decision.add/1` | | 6 |
@@ -1249,7 +1251,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | `allow-protected <ID>` | `--path GLOB…` | W | `caster.owner.act/1` | | 6 |
 | `attest-private` | `--remote R` | W | `caster.owner.act/1` | | 6 |
 | `queue note <TEXT>` / `queue show` | `--date D` | O / R | `caster.queue.*/1` | `queue_note` (core) | |
-| `executor list` / `runs [N]` | | R | `caster.executor.list/1`, `.runs/1` | `runs` (admin) | |
+| `executor list` / `runs [N]` | `--cursor C --limit N` (runs) | R | `caster.executor.list/1`, `.runs/1` | `runs` (admin) | |
 | `executor clone <N>` | `--id ID` | M | `caster.executor.clone/1` | | 5 |
 | `executor install <N>` | `--plan --yes` | M | `caster.executor.install/1` | | 5 |
 | `executor smoke <N>` | | R | `caster.executor.smoke/1` | | 7,10 |
@@ -1262,6 +1264,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | `workflow render lanes\|review-fix` | `--ids ID… --out FILE` | R | `caster.workflow.render/1` | | |
 | `hook <event>` (hidden) | | | HookOutput on stdout | | always 0 |
 | `mcp serve` | `--families F,… --schema compact\|full` | | MCP stdio | | |
+| `cockpit [args]` | adapter-level command: execs `caster-cockpit` beside the binary, then on PATH | W | TUI | | |
 
 **Brief lint rules:**
 
@@ -1276,6 +1279,9 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | BR007 | the ID does not match the file name or the grammar |
 | BR008 | executor brief leaks a forbidden term (§12.4) |
 | BR009 | a `run:` line uses the network, `git push`, `git config` or a credential path (§6.6) |
+| PLACEHOLDER | a line still holds the `brief new` skeleton's placeholder text (`<...>`, the sample acceptance line) |
+
+A leak term in any brief (the static leak terms and `forbidden_terms`) and a secret (the secret lint) are reported too, under their own rule IDs.
 
 ### 8.3 Notable behaviours
 
@@ -1369,9 +1375,9 @@ When all hold, it runs `Git::push` (§7.4): an explicit full refspec, `push.defa
 
 **Profiles.**
 
-- **Schema profile.** `--schema compact` is the default: descriptions are dropped from nested properties and there are no examples.
+- **Schema profile.** `--schema compact` is the default. Input schemas keep their types and lose annotations (descriptions, titles, examples); each input schema's `required` lists the arguments the op's command line requires. Output schemas keep only their top-level property names, each named once (under `required` when every result carries it, under `properties` otherwise), which every valid result matches; a tool call without a required argument is refused with -32602; the types are in `--schema full`, which serves the complete schemars schemas (several times larger).
 - **Families.** `--families` defaults to `core,review,owner,economy,recovery`; `admin` is opt-in.
-- **Result size.** Results are capped at about 2k tokens. List tools take `cursor` and `limit` and return `next_cursor`.
+- **Result size.** List tools take `cursor` and `limit` and return `next_cursor`; a list call without a `limit` is halved until its page fits about 2k tokens. Other results are not truncated (a result over 2k tokens is logged to stderr): `doctor`, `brief_lint --all`, `cost` and `status --full` can exceed it on a real project, so the orchestrator prefers `status --card`, `brief_lint <ID>` and narrow `cost` targets.
 - **Budgets.** `evals/mcp_budget.toml` fixes the token budget per tool for the listing and for one representative call. The listing for the default families must stay under 1,800 tokens. CI runs `xtask budgets` against these.
 
 **Tools.** The tool names are the MCP column of §8.2:
@@ -1545,7 +1551,7 @@ Slice contract: follow lane-contract. Start: `caster lane setup --id <ID>`, `git
 
 **Timeouts.** PreToolUse gets 10 s, because it fails closed. UserPromptSubmit and SubagentStart get 5 s. SessionStart and PreCompact get 10 s. SubagentStop gets 15 s.
 
-**Latency budget.** p95 under 50 ms for one spawned `caster hook pre-tool-use` on a local Windows machine, and under 150 ms on Windows CI runners. Integration asserts both on the built binary, and the nightly job records the trend. Every Bash call costs two spawns (PreToolUse and PostToolUse). To keep within budget:
+**Latency budget.** p95 under 50 ms for one spawned `caster hook pre-tool-use` on a local Windows machine, and under 150 ms on Windows CI runners, both for the optimised binary (`cargo test -p caster --release --test hook_latency`, a separate step from the workspace tests; it measures up to three rounds of 200 spawns and holds the best round to the budget, because a busy machine slows one round while a slower binary slows all of them); the nightly job records the trend. The debug build that the default `cargo test` runs only guards against a gross regression (median under 500 ms), so a busy machine cannot make the commit gate fail. Every Bash call costs two spawns (PreToolUse and PostToolUse). To keep within budget:
 
 - PreToolUse never spawns git; raw pushes are denied outright (R-GIT-01), so no remote lookup is needed.
 - It parses config once per process.
@@ -1688,7 +1694,7 @@ The project decides which executors are allowed (`[executors.<name>]`, none by d
    - branch `<name>/<ID>` at origin's integration head.
 2. **Isolated home.** The vendor CLI runs with its own home. caster records only the location and never reads credentials there, except through the adapter's quota reader, at fetch time.
 3. **Scrubbed environment** (`child_env`, §7.8).
-   - `run` uses `EnvPolicy::Clear`. It keeps `SYSTEMROOT`, `WINDIR`, `COMSPEC`, `TEMP`, `TMP`, `LANG` and `TERM`, plus the names in `env_pass` (for example `RUSTUP_HOME` and `CARGO_HOME`, which rustup's proxies need once `HOME` moves). It sets the vendor home variable, `CASTER_SANDBOX=1`, `PYTHONIOENCODING=utf-8` and `GIT_CONFIG_NOSYSTEM=1`.
+   - `run` uses `EnvPolicy::Clear`. It keeps `SYSTEMROOT`, `WINDIR`, `COMSPEC`, `PATHEXT`, `LANG` and `TERM`, plus the names in `env_pass` (for example `RUSTUP_HOME` and `CARGO_HOME`, which rustup's proxies need once `HOME` moves). It points `TEMP`, `TMP` and `TMPDIR` at `<exec home>/user/tmp`, so the executor's temporary files never land in the primary's temp dir, and sets the vendor home variable, `CASTER_SANDBOX=1`, `PYTHONIOENCODING=utf-8` and `GIT_CONFIG_NOSYSTEM=1`. The toolkit's own name is visible to the executor on purpose (`CASTER_SANDBOX`, `<home>/caster/`, `caster-guard`, the `# >>> caster` markers): it tells the executor that a tool wraps it, not which model drives it, and the leak terms (§12.4) cover the primary's names and paths, not the toolkit's.
    - **`HOME` and `USERPROFILE`** (and on Windows `APPDATA` and `LOCALAPPDATA`) point into `<exec home>/user/`, never at the real home, so nothing under the real home (including the primary's data directory) is reachable through them. That directory holds a minimal `.gitconfig`: user name and email for commits, `core.autocrlf=false`, `credential.helper=` (empty), and `safe.directory=<clone>`.
    - **`PATH` is built from an allowlist**, never by filtering the primary's: the OS system directories, then `[[executors]] path_extra`, then the shim dir `<exec home>/caster/bin/`. `executor install` fills the shim dir with links to exactly the binaries named in `[executors.<name>] tools`, resolved on the primary's PATH at install time: a hard link, or a copy when the link fails (cross-volume). The shim never contains `caster`, `cockpit` or the primary CLI; install refuses those names by hash.
    - No `CLAUDE*`, `ANTHROPIC*` or `CASTER_*` variable passes, apart from `CASTER_SANDBOX`.
@@ -1818,17 +1824,17 @@ One ID is one rule. Groups (`git`, `owner`, `lane`, `review`, `exec` …) are ta
 | R-SEND-01 | Tools never send anything to the orchestrator or owner by themselves | hard | No messaging code; MCP pull-only; hooks answer only their own event; no `async`/`asyncRewake` (cockpit pastes without CR after y/n) | `arch_no_outbound`, `cockpit_paste_has_no_cr`, `hooks_json_has_no_async` |
 | R-CRED-01 | Credentials go only to their vendor endpoint; never logged, printed or stored | hard | `Secret`; pinned https hosts, no redirects; fixed-string errors; numbers-only cache; `canary-endpoint` feature off in releases (R-PATH-01) | `claude_quota_canary_absent`, `claude_quota_host_pinned`, `http_client_refuses_redirect`, `kimi_quota_canary_absent`, `kimi_quota_host_pinned`, `report_has_no_canary` |
 | R-SECRET-01 | Committed and ops files never receive a secret | hard | `formats::secrets::guard` on every free-text write | `secret_lint_*` |
-| R-EXEC-01 | A secondary executor never reaches or learns of the primary | hard | Separate sparse clone, isolated home, allowlisted PATH, redirected HOME, `GuardSpec` with clone root, neutral guard, leak lint on every visible file (disabled push URL; `xtask guard-scan`) | `exec_env_scrub`, `exec_sparse_tree_hides_primary`, `exec_guard_spec_passes_leak_lint`, `guard_policy_cases`, `guard_reasons_are_neutral`, `leak_lint_cases` |
+| R-EXEC-01 | A secondary executor never reaches or learns of the primary | soft | Separate sparse clone, isolated home, allowlisted PATH, redirected HOME, `GuardSpec` with clone root, neutral guard, leak lint on every visible file (disabled push URL; `xtask guard-scan`) | `exec_env_scrub`, `exec_sparse_tree_hides_primary`, `exec_guard_spec_passes_leak_lint`, `guard_policy_cases`, `guard_reasons_are_neutral`, `leak_lint_cases` |
 | R-LOC-01 | Tools that read Claude Code data live outside project repos | hard | Global binaries; templates hold no code; capability rules (§2) (doctor `AGT003`) | `init_writes_no_executables` |
 | R-CFG-01 | Enforcement reads only the trusted config; a bad config never disables the guards | soft | `discover_trusted`; universal rules on a known project with a bad config (merge reads from the integration branch) | `discover_trusted_ignores_worktree_copy`, `hook_uses_trusted_config`, `invalid_config_runs_universal_rules` |
-| R-GIT-01 | Only `caster push` reaches the remote: private origin, integration branch, fast-forward, gated, never forced | hard | PreToolUse denial of raw pushes; `caster push` checks (`.caster/hooks/pre-push`; branch protection, documented) | `policy_table_r_git_01`, `git_push_uses_explicit_refspec`, `push_refuses_*` |
+| R-GIT-01 | Only `caster push` reaches the remote: private origin, integration branch, fast-forward, gated, never forced | soft | PreToolUse denial of raw pushes; `caster push` checks (`.caster/hooks/pre-push` checks the remote, the ref and the fast-forward; remote branch protection, documented, is the only hard backstop) | `policy_table_r_git_01`, `git_push_uses_explicit_refspec`, `push_refuses_*` |
 | R-GIT-02 | Never skip hooks or swap the hooks dir | soft | PreToolUse with abbreviation, bundle and env-prefix handling (merge re-runs the gate) | `policy_table_r_git_02`, `git_option_abbrev_and_bundles` |
 | R-GIT-03 | No history rewrite on protected branches | soft | PreToolUse (remote branch protection, documented) | `policy_table_r_git_03` |
 | R-GIT-04 | Subagents stay on their branch and leave git config alone | soft | PreToolUse | `policy_table_r_git_04` |
 | R-GATE-01 | The commit is the verify; the merge is the authoritative gate | hard | pre-commit hook from the main root; PostToolUse flags a missing gate; `merge finish` re-runs gate and acceptance with the integration branch's config | `gate_*`, `post_commit_flags_missing_gate`, `merge_finish_reads_verify_from_integration` |
 | R-ACC-01 | Acceptance commands are policy-checked and come from the committed brief | hard | BR009; `check_bash` under the merger's policy; brief read from the integration branch | `brief_lint_br009`, `accept_run_line_policy_checked`, `accept_reads_brief_from_integration` |
 | R-OWN-01 | Agents cannot run owner commands | soft | PreToolUse; Effect::Owner + capabilities | `policy_table_r_own_01`, `owner_ops_refuse_agent_env`, `mcp_has_no_owner_ops` |
-| R-OWN-02 | Owner acts exist only with provenance; the orchestrator role needs the up token or an owner prompt | hard | Provenance-only ledger acts (§10.5); one-time up token (doctor lists acts) | `prompt_owner_act_rejects_nested`, `prompt_owner_act_rejects_relay`, `orchestrator_registration_needs_token_or_owner_prompt` |
+| R-OWN-02 | Owner acts exist only with provenance; the orchestrator role needs the up token or an owner prompt | soft | Provenance-only ledger acts (§10.5); a terminal with no agent marker and no agent host among its ancestors; one-time up token (doctor lists acts) | `prompt_owner_act_rejects_nested`, `prompt_owner_act_rejects_relay`, `orchestrator_registration_needs_token_or_owner_prompt` |
 | R-CLAUDE-01 | Agents never start, attach to or resume Claude sessions | soft | PreToolUse | `policy_table_r_claude_01` |
 | R-CTX-01 | The orchestrator's context stays small | soft | StatusCard, `next`, digest agent, R-CTX-01 guard, compact MCP (token budgets in CI) | `card_under_1500_chars`, `policy_table_r_ctx_01` |
 | R-LANE-01 | Subagents never run background commands | soft | PreToolUse | `policy_table_r_lane_01` |

@@ -455,7 +455,7 @@ fn mcp_full_profile_keeps_what_compact_drops() {
     );
     assert_eq!(
         c["outputSchema"],
-        json!({"type": "object", "properties": {"rows": {}, "next_cursor": {}}, "required": ["rows"]})
+        json!({"type": "object", "required": ["rows", "next_cursor"]})
     );
 }
 
@@ -530,7 +530,7 @@ fn mcp_op_failures_are_results_and_bad_input_is_invalid_params() {
     // Usage errors from the input or the op are -32602, with the caster error as data.
     for (args, needle) in [
         (json!({"id": 3}), "invalid input"),
-        (json!({}), "an ID is required"),
+        (json!({}), "needs the argument `id`"),
         (
             json!({"idd": "G1-S1"}),
             "takes no argument `idd`; it takes: id, include",
@@ -585,4 +585,27 @@ fn mcp_protocol_errors_and_notifications() {
     .unwrap();
     let v: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["error"]["code"], -32700);
+}
+
+#[test]
+fn mcp_input_schemas_require_what_the_op_refuses_without() {
+    let list = tool_list(&registry(), &ServeOpts::default());
+    let required = |name: &str| -> Vec<String> {
+        let t = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("no tool {name}"));
+        t["inputSchema"]["required"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(required("slice"), vec!["id"]);
+    assert_eq!(required("queue_note"), vec!["text"]);
+    assert!(required("status").is_empty());
+    // A call without a required argument is refused, as the schema says.
+    let r = one(project_ctx(), ServeOpts::default(), call(1, "queue_note", json!({})));
+    assert_eq!(r["error"]["code"], -32602, "{r}");
 }

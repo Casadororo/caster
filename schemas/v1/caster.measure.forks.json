@@ -23,6 +23,11 @@
       "default": 0
     }
   },
+  "required": [
+    "path",
+    "leaves",
+    "forks"
+  ],
   "$defs": {
     "ForkLeaf": {
       "description": "A leaf of a transcript's uuid/parentUuid tree.",
@@ -46,7 +51,12 @@
           "format": "date-time",
           "default": null
         }
-      }
+      },
+      "required": [
+        "uuid",
+        "depth",
+        "last"
+      ]
     }
   }
 }

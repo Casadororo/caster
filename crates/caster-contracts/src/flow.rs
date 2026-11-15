@@ -158,6 +158,10 @@ pub struct PlannedSlice {
     pub executor: String,
     pub gate: String,
     pub touches: Vec<String>,
+    /// The review lenses of this slice, replacing `[review] lenses` in its packet and in the check of its review
+    /// (a release review names one lens per reviewer). Empty: the project's lenses.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lenses: Vec<String>,
 }
 
 /// `plan.toml`.
@@ -344,8 +348,19 @@ pub struct ReviewPacket {
     pub brief_path: String,
     pub brief_commit: String,
     pub lenses: Vec<String>,
+    /// The brief's Goal section, as committed.
+    pub goal: String,
+    /// The most findings the review may hold (`[review] max_findings`; 0 = no limit).
+    pub max_findings: u32,
+    /// The integration branch already contains `sha` (`base` equals it): the review covers the whole tree at
+    /// `sha`, not a diff.
+    pub whole_tree: bool,
+    /// The brief was committed after `sha` rather than before it.
+    pub brief_after_sha: bool,
     pub claims: Vec<String>,
     pub report: Option<LaneReport>,
+    /// Coded warnings (`W_BRIEF_AFTER: ...`), passed to the envelope.
+    pub warnings: Vec<String>,
     /// The exact prompt the reviewer must be launched with.
     pub prompt: String,
     /// SHA-256 of `prompt`, recorded in `<ops>/reviews/<key>.packet.json`.

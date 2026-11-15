@@ -371,3 +371,14 @@ fn adopt_init_text_lists_the_steps() {
     assert!(again.text.contains("nothing to change"), "{}", again.text);
     assert!(!again.text.contains("--chmod"), "{}", again.text);
 }
+
+#[test]
+fn rollback_list_of_one_transaction_does_not_claim_to_have_skipped_a_restore() {
+    let w = World::new();
+    let mut r = Registry::new();
+    caster_adopt::register(&mut r);
+    r.run_json(&w.ctx(), "init", json!({"preset": "go"})).unwrap();
+    let listed = r.run_json(&w.ctx(), "rollback", json!({"list": true})).unwrap();
+    assert!(!listed.text.contains("nothing restored"), "{}", listed.text);
+    assert_eq!(listed.json["listed"], json!(true), "{}", listed.json);
+}

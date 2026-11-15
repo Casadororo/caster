@@ -12,6 +12,9 @@
       "default": []
     }
   },
+  "required": [
+    "rows"
+  ],
   "$defs": {
     "MergePlanRow": {
       "description": "One slice in `merge plan`.",
@@ -47,7 +50,14 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "id",
+        "ready",
+        "blockers",
+        "commits",
+        "protected"
+      ]
     }
   }
 }

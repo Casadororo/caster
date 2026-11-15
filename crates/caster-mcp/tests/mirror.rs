@@ -129,7 +129,7 @@ mirror!(
     "brief.lint",
     ["brief", "lint"],
     Read,
-    "Lint briefs (BR001 to BR009)",
+    "Lint briefs (BR001 to BR009, PLACEHOLDER)",
     "caster.brief.lint/1",
     "brief_lint",
     Core,
@@ -517,6 +517,25 @@ fn mcp_representative_calls_name_declared_arguments() {
     }
 }
 
+/// A value `prop` accepts: its first enum constant, or a sample of its type (`$ref`s resolved in `root`).
+fn sample(root: &Value, prop: &Value) -> Value {
+    if let Some(r) = prop["$ref"].as_str().and_then(|r| r.strip_prefix("#/$defs/")) {
+        return sample(root, &root["$defs"][r]);
+    }
+    if let Some(first) = prop["enum"].as_array().and_then(|e| e.first()) {
+        return first.clone();
+    }
+    if let Some(first) = prop["oneOf"].as_array().and_then(|e| e.first()) {
+        return first.get("const").cloned().unwrap_or_else(|| sample(root, first));
+    }
+    match prop["type"].as_str() {
+        Some("array") => serde_json::json!(["G1-S1"]),
+        Some("integer" | "number") => serde_json::json!(1),
+        Some("boolean") => serde_json::json!(true),
+        _ => serde_json::json!("G1-S1"),
+    }
+}
+
 #[test]
 fn mcp_real_contract_outputs_match_their_output_schemas() {
     let mut ctx = caster_op::fakes::ctx(std::path::Path::new("."));
@@ -537,8 +556,17 @@ fn mcp_real_contract_outputs_match_their_output_schemas() {
         let listing = tool_list(&reg, &opts);
         let mut input = String::new();
         for (i, t) in tools(&listing).iter().enumerate() {
+            // Each required argument gets a sample of its type; the mirror ops return their canned output.
+            let mut args = serde_json::Map::new();
+            for r in t["inputSchema"]["required"].as_array().into_iter().flatten() {
+                let r = r.as_str().unwrap();
+                args.insert(
+                    r.to_string(),
+                    sample(&t["inputSchema"], &t["inputSchema"]["properties"][r]),
+                );
+            }
             let call = serde_json::json!({"jsonrpc": "2.0", "id": i, "method": "tools/call",
-                "params": {"name": name(t), "arguments": {}}});
+                "params": {"name": name(t), "arguments": args}});
             input.push_str(&format!("{call}\n"));
         }
         let mut out = Vec::new();

@@ -391,7 +391,12 @@
           "$ref": "#/$defs/RoleVia",
           "default": "up_token"
         }
-      }
+      },
+      "required": [
+        "session_id",
+        "role",
+        "via"
+      ]
     },
     "LaneStarted": {
       "description": "`lane.started`: a lane subagent started (the ID may come later, from `lane setup --id`).",
@@ -424,7 +429,15 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "id",
+        "agent_id",
+        "agent_type",
+        "worktree",
+        "branch",
+        "base"
+      ]
     },
     "LaneReport": {
       "description": "A lane's final report: at most `report_max_lines` lines of `Key: value`, parsed leniently.",
@@ -474,7 +487,15 @@
           "description": "The gate line, for example `passed full 3m12s`.",
           "type": "string"
         }
-      }
+      },
+      "required": [
+        "sha",
+        "accepted",
+        "changed",
+        "numbers",
+        "deviations",
+        "open"
+      ]
     },
     "Accepted": {
       "description": "Whether the slice's acceptance passed, by the lane's own account.",
@@ -518,7 +539,11 @@
             "open": []
           }
         }
-      }
+      },
+      "required": [
+        "id",
+        "report"
+      ]
     },
     "LaneStalled": {
       "description": "`lane.stalled`.",
@@ -537,7 +562,12 @@
           "format": "double",
           "default": 0.0
         }
-      }
+      },
+      "required": [
+        "id",
+        "agent_id",
+        "idle_min"
+      ]
     },
     "GateRecord": {
       "description": "One gate result; `gate.log` holds it as `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.\nA pass counts only for the same tree and the same verify digest.",
@@ -577,7 +607,16 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "result",
+        "tree",
+        "mode",
+        "seconds",
+        "ts",
+        "verify_sha8",
+        "dirty"
+      ]
     },
     "GateResult": {
       "description": "The result of a gate run.",
@@ -629,7 +668,14 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "id",
+        "sha",
+        "tree",
+        "branch",
+        "gate"
+      ]
     },
     "GateEvent": {
       "description": "`gate.passed` and `gate.failed`.",
@@ -658,7 +704,12 @@
             "dirty": false
           }
         }
-      }
+      },
+      "required": [
+        "id",
+        "dir",
+        "record"
+      ]
     },
     "ReviewRecorded": {
       "description": "`review.recorded`.",
@@ -686,7 +737,14 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "id",
+        "key",
+        "sha",
+        "reviewer",
+        "findings"
+      ]
     },
     "Decision": {
       "description": "A decision with its reason.",
@@ -700,7 +758,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "value",
+        "reason"
+      ]
     },
     "DecisionValue": {
       "description": "The orchestrator's decision on a finding.",
@@ -713,7 +775,7 @@
           ]
         },
         {
-          "description": "`no-change` on the command line, `no_change` in JSON.",
+          "description": "`no-change` on the command line, `no_change` in JSON; each accepts the other spelling.",
           "type": "string",
           "const": "no_change"
         }
@@ -740,7 +802,12 @@
             "reason": ""
           }
         }
-      }
+      },
+      "required": [
+        "id",
+        "n",
+        "decision"
+      ]
     },
     "AcceptanceRunEvent": {
       "description": "`acceptance.run`.",
@@ -766,7 +833,13 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "id",
+        "brief_commit",
+        "ok",
+        "failed"
+      ]
     },
     "MergedEvent": {
       "description": "`merged`.",
@@ -794,7 +867,13 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "id",
+        "sha",
+        "source",
+        "executor"
+      ]
     },
     "PushedEvent": {
       "description": "`pushed`.",
@@ -816,7 +895,13 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "remote",
+        "branch",
+        "from",
+        "to"
+      ]
     },
     "AskAdded": {
       "description": "`ask.added`.",
@@ -843,7 +928,13 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "n",
+        "title",
+        "group",
+        "blocks"
+      ]
     },
     "ActKind": {
       "description": "The kind of an owner act.",
@@ -914,7 +1005,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "session_id",
+        "prompt_sha"
+      ]
     },
     "TtyProvenance": {
       "description": "`{tty: {user}}`.",
@@ -924,7 +1019,10 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "user"
+      ]
     },
     "CockpitKeyProvenance": {
       "description": "`{cockpit_key: {}}`.",
@@ -1006,7 +1104,11 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "act",
+        "provenance"
+      ]
     },
     "CutEvent": {
       "description": "`cut`: a usage cut or stop failure, the recovery anchor.",
@@ -1032,7 +1134,12 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "error",
+        "session_id",
+        "lanes"
+      ]
     },
     "RecoveredEvent": {
       "description": "`recovered`.",
@@ -1050,7 +1157,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "ids",
+        "action"
+      ]
     },
     "ExecutorRunEvent": {
       "description": "`executor.run`.",
@@ -1084,7 +1195,14 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "executor",
+        "id",
+        "exit",
+        "timed_out",
+        "summary"
+      ]
     },
     "TokenUsage": {
       "description": "Token counts of one message, agent or slice.",
@@ -1114,7 +1232,13 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "input",
+        "cache_write",
+        "cache_read",
+        "output"
+      ]
     },
     "CostEvent": {
       "description": "`cost`: the usage of one agent, summed from its transcript.",
@@ -1173,7 +1297,16 @@
           "format": "double",
           "default": 0.0
         }
-      }
+      },
+      "required": [
+        "id",
+        "role",
+        "agent_id",
+        "agent_type",
+        "model",
+        "usage",
+        "cost_eq"
+      ]
     },
     "TxnOutcome": {
       "description": "What happened to a transaction.",
@@ -1199,7 +1332,12 @@
           "$ref": "#/$defs/TxnOutcome",
           "default": "applied"
         }
-      }
+      },
+      "required": [
+        "txn",
+        "label",
+        "outcome"
+      ]
     }
   }
 }

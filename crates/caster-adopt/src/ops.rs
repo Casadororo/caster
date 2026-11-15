@@ -191,7 +191,7 @@ impl RenderText for Out<RollbackOutput> {
             )),
             None => {
                 ui::txn_list_text(&o.transactions, out);
-                if o.transactions.len() == 1 {
+                if !o.listed && o.transactions.len() == 1 {
                     out.push_str("nothing restored: re-run with --yes, or answer y on a terminal\n");
                 }
             }

@@ -59,6 +59,15 @@
       "default": []
     }
   },
+  "required": [
+    "verdict",
+    "reason",
+    "window_used_pct",
+    "resets_in_min",
+    "pace",
+    "calibration",
+    "usage"
+  ],
   "$defs": {
     "Verdict": {
       "description": "The budget verdict.",
@@ -100,7 +109,13 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "window",
+        "burn_per_hour",
+        "projected_at_reset",
+        "label"
+      ]
     },
     "Calibration": {
       "description": "The cost model learned from quota deltas against `cost_eq` (least squares).",
@@ -133,7 +148,14 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "n",
+        "r2",
+        "slope",
+        "intercept",
+        "calibrated"
+      ]
     },
     "Usage": {
       "description": "One quota reading of one provider. Numbers only: never a token or a header.",
@@ -170,7 +192,14 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "provider",
+        "windows",
+        "read_at",
+        "note",
+        "stale"
+      ]
     },
     "Window": {
       "description": "One quota window of one provider (the cockpit's shape).",
@@ -195,7 +224,12 @@
           "format": "date-time",
           "default": null
         }
-      }
+      },
+      "required": [
+        "label",
+        "used",
+        "resets"
+      ]
     }
   }
 }

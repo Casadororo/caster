@@ -268,3 +268,34 @@ fn machine_and_remote_ops_are_refused_before_their_body_in_a_sandbox() {
         assert_eq!(err.code, ErrorCode::CapabilityDenied, "{name}");
     }
 }
+
+#[test]
+fn mcp_tools_require_the_arguments_their_ops_cannot_run_without() {
+    let list = caster_mcp::tool_list(&registry(), &caster_mcp::ServeOpts::default());
+    let required = |name: &str| -> Vec<String> {
+        let t = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("no tool {name}"));
+        t["inputSchema"]["required"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(required("decide"), vec!["id", "n", "decision"]);
+    assert_eq!(required("lane_plan"), vec!["id"]);
+    assert_eq!(required("queue_note"), vec!["text"]);
+    assert!(required("status").is_empty());
+    assert!(required("slices").is_empty());
+}
+
+#[test]
+fn status_refuses_card_and_full_together_from_json_as_from_the_command_line() {
+    let ctx = fakes::ctx(Path::new("."));
+    let e = registry()
+        .run_json(&ctx, "status", serde_json::json!({"card": true, "full": true}))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{}", e.message);
+}

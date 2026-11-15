@@ -12,6 +12,9 @@
       "default": []
     }
   },
+  "required": [
+    "runs"
+  ],
   "$defs": {
     "ContextRun": {
       "description": "The context of one run at turns 1, 10 and 20.",
@@ -57,7 +60,15 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "path",
+        "turn1",
+        "turn10",
+        "turn20",
+        "docs_tokens",
+        "code_tokens"
+      ]
     }
   }
 }

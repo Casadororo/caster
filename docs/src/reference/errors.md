@@ -50,3 +50,20 @@ Every error carries one code. The exit code follows from it.
 | `LOCK_TIMEOUT` | io | 5 | yes |
 | `INTERNAL` | internal | 1 | no |
 | `VERSION_SKEW` | internal | 5 | no |
+
+`BUDGET_HOLD` and `VERSION_SKEW` are hook reason codes: the Agent launch hook denies a lane with `BUDGET_HOLD`, and SessionStart reports `VERSION_SKEW` in its message. Hooks exit 0, so no command returns them as an envelope error or an exit code.
+
+Exit 7 means the provider did not do the work: `PROVIDER_UNAVAILABLE` is worth retrying, `PROVIDER_AUTH` and `EXECUTOR_FAILED` are not (read `retryable`, not the exit code alone).
+
+## Warnings
+
+A warning does not change the exit code. It appears in the envelope's `warnings` as `{code, message}`.
+
+| Code | Meaning |
+|---|---|
+| `W_BRIEF_AFTER` | review packet: the brief was committed after the reviewed commit |
+| `W_BRIEF_DIRTY` | lane plan: the brief has uncommitted edits; lanes read the committed copy |
+| `W_BRIEF_LINT` | lane plan: the committed brief has lint findings; the launch check refuses it |
+| `W_HOLD` | lane plan: a hold is active; the launch check refuses lanes until the owner says go |
+| `W_ID_CASE_COLLISION` | status: two slice IDs share a review key on a case-insensitive file system |
+| `W_OVERLAP` | lane plan: the slice's touches overlap a running lane's |

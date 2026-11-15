@@ -47,6 +47,13 @@
       "default": []
     }
   },
+  "required": [
+    "record",
+    "run",
+    "log",
+    "steps",
+    "explain"
+  ],
   "$defs": {
     "GateRecord": {
       "description": "One gate result; `gate.log` holds it as `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.\nA pass counts only for the same tree and the same verify digest.",
@@ -86,7 +93,16 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "result",
+        "tree",
+        "mode",
+        "seconds",
+        "ts",
+        "verify_sha8",
+        "dirty"
+      ]
     },
     "GateResult": {
       "description": "The result of a gate run.",
@@ -121,7 +137,12 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "name",
+        "seconds",
+        "ok"
+      ]
     }
   }
 }

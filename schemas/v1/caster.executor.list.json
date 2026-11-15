@@ -12,6 +12,9 @@
       "default": []
     }
   },
+  "required": [
+    "executors"
+  ],
   "$defs": {
     "ExecutorInfo": {
       "description": "One configured executor, project and machine facts together.",
@@ -60,7 +63,17 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "name",
+        "kind",
+        "enabled",
+        "configured",
+        "clone",
+        "home",
+        "installed",
+        "running"
+      ]
     }
   }
 }

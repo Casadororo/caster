@@ -75,3 +75,22 @@ expect = "allow"
 command = "caster go"
 actor = "interactive"
 expect = "allow"
+
+[[case]]
+command = '''cmd /c "caster go"'''
+shell = "powershell"
+expect = "deny"
+note = "cmd strips the outer quotes"
+
+[[case]]
+command = "cargo run -q -p caster -- go"
+expect = "deny"
+note = "cargo run with a package runs that package's binary"
+
+[[case]]
+command = "cargo run --bin caster -- hold"
+expect = "deny"
+
+[[case]]
+command = "cargo run -p caster -- status"
+expect = "allow"

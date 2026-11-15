@@ -88,6 +88,20 @@
       "default": []
     }
   },
+  "additionalProperties": false,
+  "required": [
+    "project",
+    "at",
+    "integration",
+    "hold",
+    "running",
+    "ready",
+    "owner",
+    "budget",
+    "executors",
+    "next",
+    "warnings"
+  ],
   "$defs": {
     "Integration": {
       "description": "The integration branch (StatusCard `integration`).",
@@ -119,7 +133,14 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "branch",
+        "head",
+        "ahead",
+        "behind",
+        "dirty"
+      ]
     },
     "HoldState": {
       "description": "The hold (StatusCard `hold`).",
@@ -144,7 +165,12 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "active",
+        "since",
+        "reason"
+      ]
     },
     "RunningItem": {
       "description": "One running item (StatusCard `running`).",
@@ -180,7 +206,15 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "id",
+        "kind",
+        "agent_id",
+        "age_min",
+        "state",
+        "stalled"
+      ]
     },
     "RunKind": {
       "description": "What runs a piece of work.",
@@ -237,7 +271,15 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "brief",
+        "launch",
+        "review",
+        "decide",
+        "merge",
+        "push"
+      ]
     },
     "OwnerSummary": {
       "description": "What the owner is needed for (StatusCard `owner`).",
@@ -260,7 +302,12 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "open_questions",
+        "gates_waiting",
+        "needs_owner"
+      ]
     },
     "BudgetSummary": {
       "description": "The budget in brief (StatusCard `budget`).",
@@ -292,7 +339,13 @@
           "minimum": 0,
           "default": null
         }
-      }
+      },
+      "required": [
+        "window_used_pct",
+        "pace",
+        "verdict",
+        "resets_in_min"
+      ]
     },
     "Verdict": {
       "description": "The budget verdict.",
@@ -327,7 +380,12 @@
           "minimum": 0,
           "default": null
         }
-      }
+      },
+      "required": [
+        "name",
+        "running",
+        "window_used_pct"
+      ]
     },
     "NextAction": {
       "description": "One ranked action of `next`, `recover` or the StatusCard.",
@@ -364,7 +422,13 @@
           ],
           "format": "double"
         }
-      }
+      },
+      "required": [
+        "rank",
+        "kind",
+        "why",
+        "do"
+      ]
     },
     "ActionKind": {
       "description": "The kind of a `next` action (architecture §6.4).",

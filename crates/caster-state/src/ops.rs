@@ -52,6 +52,13 @@ impl Op for StatusOp {
     type Output = StatusOutput;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        // The command line refuses the pair through clap; a JSON input (MCP) is refused here the same way.
+        if input.card && input.full {
+            return Err(CasterError::new(
+                caster_contracts::ErrorCode::Usage,
+                "--card and --full cannot be used together",
+            ));
+        }
         if input.full {
             Ok(StatusOutput::Full(crate::snapshot(ctx, Detail::Full)?))
         } else {

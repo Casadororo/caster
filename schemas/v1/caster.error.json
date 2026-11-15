@@ -43,6 +43,14 @@
       "default": null
     }
   },
+  "required": [
+    "code",
+    "category",
+    "message",
+    "retryable",
+    "remediation",
+    "recovery"
+  ],
   "$defs": {
     "ErrorCode": {
       "description": "Every error caster reports. Serialised as `SCREAMING_SNAKE_CASE` (`GATE_FAILED`).\n\n`Debug` prints the serialised name too, so `CasterError`'s message reads `GATE_FAILED: ...`.",
@@ -127,7 +135,11 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "action",
+        "command"
+      ]
     },
     "Recovery": {
       "description": "A machine-actionable way to recover from an error.",

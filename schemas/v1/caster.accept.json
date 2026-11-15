@@ -28,6 +28,13 @@
       "default": false
     }
   },
+  "required": [
+    "id",
+    "brief_commit",
+    "dir",
+    "runs",
+    "ok"
+  ],
   "$defs": {
     "AcceptanceRun": {
       "description": "One acceptance line as run.",
@@ -71,7 +78,15 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "check",
+        "exit",
+        "seconds",
+        "ok",
+        "denied",
+        "tail"
+      ]
     },
     "AcceptanceCheck": {
       "description": "One line of a brief's acceptance block.",
@@ -91,7 +106,12 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "kind",
+        "text",
+        "line"
+      ]
     },
     "AcceptanceKind": {
       "description": "The kind of a line in a brief's acceptance block.",

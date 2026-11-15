@@ -27,6 +27,10 @@
       "type": "string"
     }
   },
+  "required": [
+    "slice",
+    "plan_path"
+  ],
   "$defs": {
     "PlannedSlice": {
       "description": "One planned slice (`[[slice]]` in `plan.toml`).",
@@ -61,8 +65,23 @@
             "type": "string"
           },
           "default": []
+        },
+        "lenses": {
+          "description": "The review lenses of this slice, replacing `[review] lenses` in its packet and in the check of its review\n(a release review names one lens per reviewer). Empty: the project's lenses.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
-      }
+      },
+      "required": [
+        "id",
+        "title",
+        "depends",
+        "executor",
+        "gate",
+        "touches"
+      ]
     }
   }
 }

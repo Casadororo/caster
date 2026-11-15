@@ -44,7 +44,7 @@ impl OpEntry {
             run_matches: run_matches::<O>,
             run_json: run_json::<O>,
             input_schema: || schemars::schema_for!(O::Input),
-            output_schema: || schemars::schema_for!(O::Output),
+            output_schema: || caster_contracts::schema::output_schema::<O::Output>(),
         }
     }
 
@@ -177,14 +177,32 @@ pub fn check_effect(ctx: &Ctx, cli: &[&str], effect: Effect) -> Result<(), Caste
     }
 }
 
+/// The function every op error's message passes through before it leaves the registry (the secret redactor,
+/// installed by the `caster` lib): an argument echoed into a message, or a child process's output line, never
+/// carries a secret into an envelope, a transcript or a log.
+static ERROR_REDACTOR: std::sync::OnceLock<fn(&str) -> String> = std::sync::OnceLock::new();
+
+/// Installs the error redactor; the first call wins.
+pub fn set_error_redactor(f: fn(&str) -> String) {
+    let _ = ERROR_REDACTOR.set(f);
+}
+
+/// An op error with its message redacted by the installed redactor.
+pub fn redact_error(mut e: CasterError) -> CasterError {
+    if let Some(f) = ERROR_REDACTOR.get() {
+        e.message = f(&e.message);
+    }
+    e
+}
+
 fn run_matches<O: Op>(ctx: &Ctx, m: &ArgMatches) -> Result<Rendered, CasterError> {
     let input = <O::Input as FromArgMatches>::from_arg_matches(m).map_err(|e| {
         CasterError::new(
             ErrorCode::Usage,
             format!("caster {}: {}", O::CLI.join(" "), first_line(&e.to_string())),
         )
-    })?;
-    run_checked::<O>(ctx, input)
+    });
+    input.and_then(|i| run_checked::<O>(ctx, i)).map_err(redact_error)
 }
 
 fn run_json<O: Op>(ctx: &Ctx, v: Value) -> Result<Rendered, CasterError> {
@@ -193,13 +211,13 @@ fn run_json<O: Op>(ctx: &Ctx, v: Value) -> Result<Rendered, CasterError> {
     } else {
         v
     };
-    let input: O::Input = serde_json::from_value(v).map_err(|e| {
+    let input: Result<O::Input, CasterError> = serde_json::from_value(v).map_err(|e| {
         CasterError::new(
             ErrorCode::Usage,
             format!("{}: invalid input: {}", O::NAME, clip(&e.to_string())),
         )
-    })?;
-    run_checked::<O>(ctx, input)
+    });
+    input.and_then(|i| run_checked::<O>(ctx, i)).map_err(redact_error)
 }
 
 /// The wrappers, then the body: the effect checks, and under `--plan` (for an effect other than Read) a context

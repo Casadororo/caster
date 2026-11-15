@@ -39,6 +39,15 @@
       "default": false
     }
   },
+  "required": [
+    "remote",
+    "branch",
+    "from",
+    "to",
+    "fast_forward",
+    "private",
+    "pushed"
+  ],
   "$defs": {
     "PrivateCheck": {
       "description": "How the origin was found private for a push.",
@@ -66,7 +75,13 @@
           "format": "date-time",
           "default": null
         }
-      }
+      },
+      "required": [
+        "mode",
+        "private",
+        "via",
+        "checked_at"
+      ]
     }
   }
 }

@@ -29,7 +29,7 @@ pub mod secret;
 pub mod session;
 pub mod state;
 
-pub use envelope::{ENVELOPE, Envelope, Meta, Warning};
+pub use envelope::{ENVELOPE, Envelope, Meta, WARNING_CODES, Warning};
 pub use error::{CasterError, Category, ErrorCode, Recovery, Remediation};
 pub use schema::schemas;
 

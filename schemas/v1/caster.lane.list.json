@@ -12,6 +12,9 @@
       "default": []
     }
   },
+  "required": [
+    "lanes"
+  ],
   "$defs": {
     "LaneInfo": {
       "description": "A recorded lane (`lanes.json`): an Agent or Workflow lane, or a pending launch keyed by ID.",
@@ -91,7 +94,20 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "id",
+        "kind",
+        "agent_id",
+        "agent_type",
+        "session_id",
+        "worktree",
+        "branch",
+        "base",
+        "started",
+        "run_id",
+        "state"
+      ]
     },
     "LaneKind": {
       "description": "The kind of a lane branch (architecture §3.4).",

@@ -28,5 +28,12 @@
       },
       "default": []
     }
-  }
+  },
+  "required": [
+    "name",
+    "ok",
+    "logged_in",
+    "guard_blocks",
+    "findings"
+  ]
 }

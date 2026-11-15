@@ -119,13 +119,32 @@ fn md_cell(s: &str) -> String {
     s.replace('\n', " ").replace('|', "\\|")
 }
 
-/// `mcp.md` from a `tools/list` result.
-pub fn render_mcp(listing: &Value) -> String {
+/// `mcp.md` from the `tools/list` result of the default families and that of the opt-in `admin` family.
+pub fn render_mcp(listing: &Value, admin: &Value) -> String {
     let mut s = format!(
         "{BANNER}\n\n# MCP reference\n\nThe tools of `caster mcp serve` with the default families, as `tools/list` returns \
-         them. Claude Code names them `mcp__plugin_caster_<server>__<tool>`, with the server name of `plugin/.mcp.json`.\n\n\
-         | Tool | Read-only | Arguments | Description |\n|---|---|---|---|\n"
+         them. Claude Code names them `mcp__plugin_caster_<server>__<tool>`, with the server name of `plugin/.mcp.json`. \
+         Arguments in bold are required.\n\n"
     );
+    s.push_str(&mcp_table(listing));
+    s.push_str(
+        "\n## Opt-in tools\n\nThese tools are served only with `caster mcp serve --families \
+         core,review,owner,economy,recovery,admin` (the `admin` family is never on by default).\n\n",
+    );
+    s.push_str(&mcp_table(admin));
+    s.push_str(
+        "\n## Schema profiles\n\n`--schema compact` (the default) drops annotations from the input schemas and gives \
+         each output schema its top-level property names only, each named once: under `required` when every result \
+         carries it, under `properties` otherwise. `--schema full` serves the complete schemars schemas, types and \
+         `$defs` included (several times larger). Either way, a call without a required argument is refused with \
+         -32602.\n",
+    );
+    s
+}
+
+/// One table of tools.
+fn mcp_table(listing: &Value) -> String {
+    let mut s = String::from("| Tool | Read-only | Arguments | Description |\n|---|---|---|---|\n");
     let tools = listing
         .get("tools")
         .and_then(Value::as_array)
@@ -137,10 +156,25 @@ pub fn render_mcp(listing: &Value) -> String {
             .pointer("/annotations/readOnlyHint")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let required: Vec<&str> = t
+            .pointer("/inputSchema/required")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
         let args: Vec<String> = t
             .pointer("/inputSchema/properties")
             .and_then(Value::as_object)
-            .map(|p| p.keys().map(|k| format!("`{k}`")).collect())
+            .map(|p| {
+                p.keys()
+                    .map(|k| {
+                        if required.contains(&k.as_str()) {
+                            format!("**`{k}`**")
+                        } else {
+                            format!("`{k}`")
+                        }
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         let desc = t.get("description").and_then(Value::as_str).unwrap_or_default();
         s.push_str(&format!(
@@ -181,6 +215,17 @@ pub fn render_errors() -> String {
             code.exit_code(),
             if code.retryable() { "yes" } else { "no" }
         ));
+    }
+    s.push_str(
+        "\n`BUDGET_HOLD` and `VERSION_SKEW` are hook reason codes: the Agent launch hook denies a lane with \
+         `BUDGET_HOLD`, and SessionStart reports `VERSION_SKEW` in its message. Hooks exit 0, so no command returns \
+         them as an envelope error or an exit code.\n\nExit 7 means the provider did not do the work: \
+         `PROVIDER_UNAVAILABLE` is worth retrying, `PROVIDER_AUTH` and `EXECUTOR_FAILED` are not (read \
+         `retryable`, not the exit code alone).\n\n## Warnings\n\nA warning does not change the exit code. It \
+         appears in the envelope's `warnings` as `{code, message}`.\n\n| Code | Meaning |\n|---|---|\n",
+    );
+    for (code, meaning) in caster_contracts::WARNING_CODES {
+        s.push_str(&format!("| `{code}` | {meaning} |\n"));
     }
     s
 }
@@ -268,7 +313,9 @@ pub fn pages(root: &Path, caster: &Path) -> Result<BTreeMap<&'static str, String
     let walk = walk_help(&|path: &[String]| help_from(caster, path))?;
     p.insert("cli.md", render_cli(&walk));
     let (listing, _) = crate::budgets::measure(caster, &crate::budgets::McpBudget::default())?;
-    p.insert("mcp.md", render_mcp(&listing));
+    let (admin, _) =
+        crate::budgets::measure_with(caster, &crate::budgets::McpBudget::default(), &["--families", "admin"])?;
+    p.insert("mcp.md", render_mcp(&listing, &admin));
     p.insert("errors.md", render_errors());
     p.insert("contracts.md", render_contracts()?);
     let hooks = read_optional(&root.join(crate::hooks_json::HOOKS_JSON))?;
@@ -360,12 +407,49 @@ mod tests {
             {"name": "queue_note", "description": "Add a note.", "annotations": {"readOnlyHint": false},
              "inputSchema": {"type": "object"}},
         ]});
-        let page = render_mcp(&listing);
+        let admin = json!({"tools": [
+            {"name": "doctor", "description": "Run the checks.", "annotations": {"readOnlyHint": true},
+             "inputSchema": {"type": "object", "properties": {"id": {}}, "required": ["id"]}},
+        ]});
+        let page = render_mcp(&listing, &admin);
+        assert!(page.contains("## Opt-in tools"), "{page}");
+        assert!(
+            page.contains("| `doctor` | yes | **`id`** | Run the checks. |\n"),
+            "{page}"
+        );
         assert!(
             page.contains("| `status` | yes | `full` | The status \\| card. |\n"),
             "{page}"
         );
         assert!(page.contains("| `queue_note` | no | none | Add a note. |\n"));
+    }
+
+    #[test]
+    fn reference_warning_table_lists_every_code_the_sources_write() {
+        let re = regex::Regex::new(r#""(W_[A-Z_]+): "#).unwrap();
+        let root = crate::util::workspace_root();
+        let mut found = std::collections::BTreeSet::new();
+        for m in crate::workspace::members(&root).unwrap() {
+            for path in m.rust_files(&["src"]) {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for c in re.captures_iter(&text) {
+                    found.insert(c[1].to_string());
+                }
+            }
+        }
+        let listed: std::collections::BTreeSet<String> = caster_contracts::WARNING_CODES
+            .iter()
+            .map(|(c, _)| (*c).to_string())
+            .collect();
+        // Test fixtures in shipped files may write sample codes; every real code is in the table.
+        let missing: Vec<&String> = found
+            .iter()
+            .filter(|c| !listed.contains(*c) && !["W_UNDECIDED", "W_MISSING"].contains(&c.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "warning codes missing from WARNING_CODES: {missing:?}"
+        );
     }
 
     #[test]

@@ -53,5 +53,14 @@
       ],
       "default": null
     }
-  }
+  },
+  "required": [
+    "root",
+    "main_root",
+    "project_file",
+    "user_file",
+    "ops_dir",
+    "data_dir",
+    "hooks_dir"
+  ]
 }

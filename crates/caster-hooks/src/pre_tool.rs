@@ -329,8 +329,10 @@ fn read(c: &Call, tool: &str) -> Answer {
             paths.push(base);
         }
     }
+    // The Grep and Glob tools read every file below their directory: an ancestor of a secret path is refused too.
+    let access = if tool == "Read" { Access::Read } else { Access::Search };
     for p in &paths {
-        let a = from_verdict(engine(|| check_path(&spec, p, &c.cwd, Access::Read, &util::canon)));
+        let a = from_verdict(engine(|| check_path(&spec, p, &c.cwd, access, &util::canon)));
         if !a.is_pass() {
             return a;
         }

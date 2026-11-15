@@ -31,6 +31,28 @@
       },
       "default": []
     },
+    "goal": {
+      "description": "The brief's Goal section, as committed.",
+      "type": "string",
+      "default": ""
+    },
+    "max_findings": {
+      "description": "The most findings the review may hold (`[review] max_findings`; 0 = no limit).",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "whole_tree": {
+      "description": "The integration branch already contains `sha` (`base` equals it): the review covers the whole tree at\n`sha`, not a diff.",
+      "type": "boolean",
+      "default": false
+    },
+    "brief_after_sha": {
+      "description": "The brief was committed after `sha` rather than before it.",
+      "type": "boolean",
+      "default": false
+    },
     "claims": {
       "type": "array",
       "items": {
@@ -49,6 +71,14 @@
       ],
       "default": null
     },
+    "warnings": {
+      "description": "Coded warnings (`W_BRIEF_AFTER: ...`), passed to the envelope.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
     "prompt": {
       "description": "The exact prompt the reviewer must be launched with.",
       "type": "string",
@@ -60,6 +90,23 @@
       "default": ""
     }
   },
+  "required": [
+    "id",
+    "sha",
+    "base",
+    "brief_path",
+    "brief_commit",
+    "lenses",
+    "goal",
+    "max_findings",
+    "whole_tree",
+    "brief_after_sha",
+    "claims",
+    "report",
+    "warnings",
+    "prompt",
+    "prompt_sha256"
+  ],
   "$defs": {
     "LaneReport": {
       "description": "A lane's final report: at most `report_max_lines` lines of `Key: value`, parsed leniently.",
@@ -109,7 +156,15 @@
           "description": "The gate line, for example `passed full 3m12s`.",
           "type": "string"
         }
-      }
+      },
+      "required": [
+        "sha",
+        "accepted",
+        "changed",
+        "numbers",
+        "deviations",
+        "open"
+      ]
     },
     "Accepted": {
       "description": "Whether the slice's acceptance passed, by the lane's own account.",

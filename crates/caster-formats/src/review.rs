@@ -52,6 +52,12 @@ pub fn from_json(v: &Value) -> Result<Review, FormatError> {
 /// The problems of a review against `[review]`: no ID or SHA, a score above the scale, a lens the config does not
 /// name, more findings than `max_findings`, a finding without a summary. Empty when the review is usable.
 pub fn validate(r: &Review, cfg: &ReviewSection) -> Vec<String> {
+    validate_lenses(r, cfg, &cfg.lenses)
+}
+
+/// [`validate`] against `lenses` instead of `[review] lenses`: a slice that names its own lenses in the plan
+/// (`[[slice]] lenses`) is reviewed with those.
+pub fn validate_lenses(r: &Review, cfg: &ReviewSection, lenses: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     if r.id.trim().is_empty() {
         out.push("no `id`".to_string());
@@ -66,8 +72,8 @@ pub fn validate(r: &Review, cfg: &ReviewSection) -> Vec<String> {
                 l.name, l.score, cfg.scale
             ));
         }
-        if !cfg.lenses.is_empty() && !cfg.lenses.iter().any(|c| c.eq_ignore_ascii_case(&l.name)) {
-            out.push(format!("lens `{}` is not one of [review] lenses", l.name));
+        if !lenses.is_empty() && !lenses.iter().any(|c| c.eq_ignore_ascii_case(&l.name)) {
+            out.push(format!("lens `{}` is not one of the slice's lenses", l.name));
         }
     }
     if cfg.max_findings > 0 && r.findings.len() > cfg.max_findings as usize {
@@ -240,10 +246,18 @@ pub fn packet_prompt(p: &ReviewPacket) -> String {
     } else {
         p.base.as_str()
     };
-    out.push_str(&format!(
-        "- The change: `git diff {base}..{}` and `git log {base}..{}`.\n",
-        p.sha, p.sha
-    ));
+    if p.whole_tree {
+        out.push_str(&format!(
+            "- The change: the whole tree at {} (the integration branch already contains it): \
+             `git ls-tree -r --name-only {}` and `git show {}:<path>`.\n",
+            p.sha, p.sha, p.sha
+        ));
+    } else {
+        out.push_str(&format!(
+            "- The change: `git diff {base}..{}` and `git log {base}..{}`.\n",
+            p.sha, p.sha
+        ));
+    }
     if !p.brief_path.is_empty() {
         let at = if p.brief_commit.is_empty() {
             p.sha.as_str()
@@ -251,10 +265,24 @@ pub fn packet_prompt(p: &ReviewPacket) -> String {
             p.brief_commit.as_str()
         };
         out.push_str(&format!("- The brief: `git show {at}:{}`.\n", p.brief_path));
+        if p.brief_after_sha {
+            out.push_str(
+                "- The brief was committed after the reviewed commit: it states what the tree is reviewed \
+                 against, not the order in which the work was done.\n",
+            );
+        }
     }
     out.push('\n');
+    if !p.goal.trim().is_empty() {
+        out.push_str("Goal (from the brief):\n");
+        out.push_str(p.goal.trim());
+        out.push_str("\n\n");
+    }
     if !p.lenses.is_empty() {
-        out.push_str(&format!("Lenses: {}.\n\n", p.lenses.join(", ")));
+        out.push_str(&format!(
+            "Lenses: {}. Score these lenses and no others.\n\n",
+            p.lenses.join(", ")
+        ));
     }
     let mut claims: Vec<String> = p.claims.clone();
     if let Some(rep) = &p.report {
@@ -279,6 +307,12 @@ pub fn packet_prompt(p: &ReviewPacket) -> String {
     out.push_str("\"verdict\": \"merge|merge_with_fixes|rework|diagnose\", \"confirmed\", ");
     out.push_str("\"findings\": [{\"n\", \"severity\": \"MUST|SHOULD|NICE\", \"lens\", \"file\", \"line\", ");
     out.push_str("\"summary\", \"evidence\", \"failure_scenario\", \"fix\", \"decision\": null}], \"also\": []}\n");
+    if p.max_findings > 0 {
+        out.push_str(&format!(
+            "At most {} findings, most severe first; a longer record is refused.\n",
+            p.max_findings
+        ));
+    }
     out
 }
 

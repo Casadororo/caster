@@ -7,9 +7,10 @@
 //!   optional because it is not `required`; `$defs` inlined where they are not recursive; and enums written as
 //!   `oneOf` of documented constants become one `enum`. Every argument the full schema accepts, except an
 //!   explicit `null`, the compact one accepts too, and the server still reads an explicit `null` as absent.
-//! - **Compact**, for the output schema: an object with its top-level property names (and `required`, when the
-//!   schema has one), which every result that matches the full schema also matches. The full profile carries the
-//!   types; the compact listing keeps the default families under their token budget (architecture §9).
+//! - **Compact**, for the output schema: an object that names each top-level property once, under `required` when
+//!   every result carries it and under `properties` otherwise; every result that matches the full schema also
+//!   matches it. The full profile carries the types; the compact listing keeps the default families under their
+//!   token budget (architecture §9).
 
 use serde_json::{Map, Value, json};
 
@@ -57,21 +58,33 @@ pub(crate) fn full_input(full: &Value) -> Value {
     ensure_object_root(full.clone())
 }
 
-/// The compact form of an output schema: the top-level property names, or `None` when the output is not an object.
+/// The compact form of an output schema: the top-level property names, the ones every result carries under
+/// `required` and the others under `properties`; `None` when the output is not an object.
 pub(crate) fn compact_output(full: &Value) -> Option<Value> {
     let root = full.as_object()?;
     let defs = root.get("$defs");
     if types(full, defs, 0)? != ["object"] {
         return None;
     }
+    let required: Vec<&str> = root
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
     let mut out = Map::new();
     out.insert("type".into(), json!("object"));
     if let Some(Value::Object(props)) = root.get("properties") {
-        let names: Map<String, Value> = props.keys().map(|k| (k.clone(), json!({}))).collect();
-        out.insert("properties".into(), Value::Object(names));
+        let names: Map<String, Value> = props
+            .keys()
+            .filter(|k| !required.contains(&k.as_str()))
+            .map(|k| (k.clone(), json!({})))
+            .collect();
+        if !names.is_empty() {
+            out.insert("properties".into(), Value::Object(names));
+        }
     }
-    if let Some(req @ Value::Array(_)) = root.get("required") {
-        out.insert("required".into(), req.clone());
+    if !required.is_empty() {
+        out.insert("required".into(), json!(required));
     }
     Some(Value::Object(out))
 }
@@ -88,6 +101,25 @@ pub(crate) fn full_output(full: &Value) -> Option<Value> {
         m.entry("type").or_insert_with(|| json!("object"));
     }
     Some(v)
+}
+
+/// Sets an input schema's `required` to the `names` it declares as properties (none: the key is removed).
+pub(crate) fn set_required(schema: &mut Value, names: &[String]) {
+    let declared: Vec<Value> = {
+        let props = schema.get("properties").and_then(Value::as_object);
+        names
+            .iter()
+            .filter(|n| props.is_some_and(|p| p.contains_key(n.as_str())))
+            .map(|n| json!(n))
+            .collect()
+    };
+    if let Some(m) = schema.as_object_mut() {
+        if declared.is_empty() {
+            m.remove("required");
+        } else {
+            m.insert("required".into(), Value::Array(declared));
+        }
+    }
 }
 
 /// Whether an input schema takes `cursor` and `limit` (a list tool, architecture §9).
@@ -471,8 +503,12 @@ mod tests {
             c,
             json!({"type": "object", "properties": {"title": {}, "stage": {}, "mode": {}, "n": {}}})
         );
-        let required = json!({"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]});
-        assert_eq!(compact_output(&required).unwrap()["required"], json!(["a"]));
+        // A property every result carries is named once, under `required`.
+        let required = json!({"type": "object", "properties": {"a": {"type": "string"}, "b": {}}, "required": ["a"]});
+        assert_eq!(
+            compact_output(&required).unwrap(),
+            json!({"type": "object", "properties": {"b": {}}, "required": ["a"]})
+        );
         // An untagged union of objects is an object.
         let union = json!({"anyOf": [{"$ref": "#/$defs/A"}, {"type": "object"}], "$defs": {"A": {"type": "object"}}});
         assert_eq!(compact_output(&union).unwrap(), json!({"type": "object"}));

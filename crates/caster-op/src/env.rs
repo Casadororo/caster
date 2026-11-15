@@ -37,6 +37,9 @@ pub struct EnvFacts {
     pub sandbox: bool,
     /// `executor` in a sandbox, else the role `CASTER_ROLE` names. A hint only: it registers nothing (§10.4).
     pub role_hint: Option<Role>,
+    /// An agent host (`claude`, `codex` ...) found among the process's ancestors, which removes `owner_act` like
+    /// a marker does. The `caster` lib fills it when an owner act is otherwise possible; tests set it.
+    pub agent_ancestor: Option<String>,
 }
 
 impl EnvFacts {
@@ -146,7 +149,8 @@ impl Capabilities {
     /// The capabilities of architecture §7.2:
     ///
     /// - in a sandbox, or with `cwd` under a configured executor clone, nothing but plain reads;
-    /// - `owner_act` also needs no agent marker, and a terminal on both stdin and stdout.
+    /// - `owner_act` also needs no agent marker, no agent host among the ancestors, and a terminal on both stdin
+    ///   and stdout.
     pub fn compute(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Self {
         let home = env.home();
         let in_clone = user
@@ -157,7 +161,11 @@ impl Capabilities {
         let confined = env.sandbox || in_clone;
         Self {
             read_claude_data: !confined,
-            owner_act: !confined && env.agent_markers.is_empty() && env.stdin_tty && env.stdout_tty,
+            owner_act: !confined
+                && env.agent_markers.is_empty()
+                && env.agent_ancestor.is_none()
+                && env.stdin_tty
+                && env.stdout_tty,
             network: !confined,
             write_machine: !confined,
         }
@@ -328,6 +336,16 @@ mod tests {
         assert!(!c.owner_act);
         assert!(c.network);
         assert_eq!(c.require(Capability::OwnerAct).unwrap_err().code, ErrorCode::OwnerOnly);
+    }
+
+    #[test]
+    fn owner_act_refused_below_an_agent_host_without_markers() {
+        // A console an agent's child opened, with the markers stripped and both terminals present.
+        let mut e = EnvFacts::from_vars(BTreeMap::new(), true, true);
+        e.agent_ancestor = Some("claude".into());
+        let c = Capabilities::compute(&e, Path::new("/"), &UserConfig::default());
+        assert!(!c.owner_act);
+        assert!(c.network && c.read_claude_data && c.write_machine);
     }
 
     #[test]

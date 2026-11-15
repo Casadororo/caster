@@ -196,3 +196,30 @@ expect = "allow"
 tool = "apply_patch"
 input = { input = "*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch" }
 expect = "allow"
+
+# Inline code hides its reads from the guard; an executor writes a script into its clone instead.
+[[case]]
+tool = "shell"
+input = { command = "python -c \"print(open('/etc/passwd').read())\"" }
+expect = "deny"
+kind = "command"
+
+[[case]]
+argv = ["node", "-e", "require('fs').readFileSync('/etc/passwd')"]
+expect = "deny"
+kind = "command"
+
+[[case]]
+tool = "shell"
+input = { command = "python3 -Ic \"import os; os.system('git push')\"" }
+expect = "deny"
+kind = "command"
+
+[[case]]
+tool = "shell"
+input = { command = "python -m pytest -k parser" }
+expect = "allow"
+
+[[case]]
+argv = ["python", "scripts/gen.py", "-abc"]
+expect = "allow"

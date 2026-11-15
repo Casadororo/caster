@@ -51,6 +51,15 @@
       "default": null
     }
   },
+  "required": [
+    "id",
+    "sha",
+    "subject",
+    "status_line",
+    "gate",
+    "acceptance",
+    "rendered_review"
+  ],
   "$defs": {
     "GateRecord": {
       "description": "One gate result; `gate.log` holds it as `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.\nA pass counts only for the same tree and the same verify digest.",
@@ -90,7 +99,16 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "result",
+        "tree",
+        "mode",
+        "seconds",
+        "ts",
+        "verify_sha8",
+        "dirty"
+      ]
     },
     "GateResult": {
       "description": "The result of a gate run.",
@@ -135,7 +153,14 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "id",
+        "brief_commit",
+        "dir",
+        "runs",
+        "ok"
+      ]
     },
     "AcceptanceRun": {
       "description": "One acceptance line as run.",
@@ -179,7 +204,15 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "check",
+        "exit",
+        "seconds",
+        "ok",
+        "denied",
+        "tail"
+      ]
     },
     "AcceptanceCheck": {
       "description": "One line of a brief's acceptance block.",
@@ -199,7 +232,12 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "kind",
+        "text",
+        "line"
+      ]
     },
     "AcceptanceKind": {
       "description": "The kind of a line in a brief's acceptance block.",

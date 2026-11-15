@@ -253,3 +253,30 @@ fn lane_flow_from_brief_to_gated_commit() {
     assert!(wt.is_dir());
     let _ = err(brief_commit(&w, &[]));
 }
+
+#[test]
+fn lane_report_over_the_ledger_line_limit_is_an_invalid_report_under_plan_too() {
+    let w = World::with_config(&config());
+    let w = World::new(w.repo.push());
+    // Ten valid lines, about 7 KB: within the line count, over what one ledger line holds.
+    let long = "x".repeat(900);
+    let report = w.repo.scratch().join("long-report.txt");
+    std::fs::write(
+        &report,
+        format!(
+            "Slice: {ID}\nCommit: none\nAccepted: yes\nChanged: {long}\nNumbers: {long}\nDeviations: {long}\n\
+             Open: {long}\nGate: passed full 1s {long}\n"
+        ),
+    )
+    .unwrap();
+    for plan in [true, false] {
+        let mut ri = LaneReportInput::default();
+        ri.id = ID.into();
+        ri.file = Some(report.clone());
+        let mut ctx = w.ctx();
+        ctx.opts.plan = plan;
+        let e = LaneReportOp::run(&ctx, ri).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ReportInvalid, "plan {plan}: {}", e.message);
+        assert!(e.message.contains("4096-byte limit"), "{}", e.message);
+    }
+}

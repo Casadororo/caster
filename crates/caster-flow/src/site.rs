@@ -201,13 +201,36 @@ fn git_bundled_sh() -> Option<String> {
 
 /// Runs one shell command with `sh -c` in `dir`, with the context's git environment and a timeout.
 pub(crate) fn run_sh(ctx: &Ctx, dir: &Path, cmd: &str, timeout: Duration) -> Result<Output, CasterError> {
+    let mut env = child_env(ctx);
+    let exe = std::env::current_exe().ok();
+    if let (Some(target), EnvPolicy::Overlay { set, .. }) = (own_target(ctx, dir, exe.as_deref()), &mut env) {
+        set.retain(|(k, _)| !k.eq_ignore_ascii_case("CARGO_TARGET_DIR"));
+        set.push(("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned()));
+    }
     let opts = RunOpts {
         cwd: Some(dir.to_path_buf()),
         timeout: Some(timeout),
-        env: child_env(ctx),
+        env,
         stdin: Some(Vec::new()),
     };
     proc::run(sh_program(), &["-c", cmd], &opts)
+}
+
+/// The target dir a command run in `dir` must use instead of cargo's own, when `exe` (this running caster) lives
+/// in the target dir cargo would build into there: on Windows a running executable cannot be replaced, so a
+/// `cargo test` step would fail to relink it (`cargo run -p caster -- gate run`). The steps then build into
+/// `<target>/caster-gate`; `None` elsewhere and on other systems.
+pub(crate) fn own_target(ctx: &Ctx, dir: &Path, exe: Option<&Path>) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let exe = exe?;
+    let target = match ctx.env.get("CARGO_TARGET_DIR").map(str::trim).filter(|v| !v.is_empty()) {
+        Some(t) if Path::new(t).is_absolute() => PathBuf::from(t),
+        Some(t) => dir.join(t),
+        None => dir.join("target"),
+    };
+    caster_op::is_within(exe, &target).then(|| target.join("caster-gate"))
 }
 
 /// The last `n` lines of a command's output, stdout then stderr, for an error message or a result.
@@ -433,5 +456,45 @@ fn trusted_cfg(project: &ProjectHandle) -> Result<ProjectConfig, CasterError> {
             _ => Ok(project.config.clone()),
         },
         _ => Ok(project.config.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn gate_steps_build_into_their_own_target_dir_when_caster_runs_from_cargo_s() {
+        let dir = Path::new(if cfg!(windows) { "C:/w/repo" } else { "/w/repo" });
+        let mut ctx = caster_op::fakes::ctx(dir);
+        let inside = dir.join("target").join("debug").join("caster.exe");
+        let installed = Path::new(if cfg!(windows) {
+            "C:/tools/caster.exe"
+        } else {
+            "/usr/bin/caster"
+        });
+        if cfg!(windows) {
+            assert_eq!(
+                own_target(&ctx, dir, Some(&inside)),
+                Some(dir.join("target").join("caster-gate"))
+            );
+            assert_eq!(own_target(&ctx, dir, Some(installed)), None);
+            // A relative CARGO_TARGET_DIR is cargo's, relative to the directory the step runs in.
+            let vars = BTreeMap::from([("CARGO_TARGET_DIR".to_string(), "build/t".to_string())]);
+            ctx.env = caster_op::EnvFacts::from_vars(vars, false, false);
+            let exe = dir.join("build").join("t").join("debug").join("caster.exe");
+            assert_eq!(
+                own_target(&ctx, dir, Some(&exe)),
+                Some(dir.join("build/t").join("caster-gate"))
+            );
+            assert_eq!(own_target(&ctx, dir, Some(&inside)), None);
+        } else {
+            assert_eq!(
+                own_target(&ctx, dir, Some(&inside)),
+                None,
+                "only Windows locks a running binary"
+            );
+        }
     }
 }

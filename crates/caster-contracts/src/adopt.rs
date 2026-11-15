@@ -226,8 +226,11 @@ pub struct UninstallOutput {
 #[non_exhaustive]
 pub struct RollbackOutput {
     pub result: Option<TxnResult>,
-    /// The journaled transactions (`--list`).
+    /// The journaled transactions (`--list`), or the one named transaction.
     pub transactions: Vec<TxnSummary>,
+    /// True for `--list`, which restores nothing by design.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub listed: bool,
 }
 
 /// `up` (`caster.up/1`).

@@ -650,3 +650,86 @@ fn merge_ops_write_nothing_under_plan() {
     assert_eq!(w.dirty(), "");
     assert!(w.kinds().iter().all(|k| *k != "merged"));
 }
+
+#[test]
+fn review_packet_carries_the_goal_the_slice_lenses_and_the_finding_limit() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    // The plan names the slice's own lens; the integration worktree's copy is the one read.
+    std::fs::create_dir_all(w.root().join("docs/process")).unwrap();
+    std::fs::write(
+        w.root().join("docs/process/plan.toml"),
+        "[[slice]]\nid = \"G1-S2\"\ntitle = \"t\"\nlenses = [\"safety\"]\n",
+    )
+    .unwrap();
+    let p = w.packet("G1-S2").unwrap();
+    assert_eq!(p.lenses, vec!["safety".to_string()]);
+    assert_eq!(p.goal, "Add the fixture file for G1-S2.");
+    assert_eq!(p.max_findings, 12);
+    assert!(!p.whole_tree && !p.brief_after_sha && p.warnings.is_empty());
+    assert!(
+        p.prompt
+            .contains("Goal (from the brief):\nAdd the fixture file for G1-S2."),
+        "{}",
+        p.prompt
+    );
+    assert!(p.prompt.contains("Lenses: safety."), "{}", p.prompt);
+    assert!(p.prompt.contains("At most 12 findings"), "{}", p.prompt);
+
+    // A review scored on the project's default lenses does not answer this packet; one on the slice's does.
+    let lane = w.repo.lane_head("G1-S2").unwrap().to_string();
+    let file = w.review_file("G1-S2", &lane, 1);
+    let e = w.record("G1-S2", &file).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ReviewInvalid);
+    assert!(e.message.contains("not one of the slice's lenses"), "{}", e.message);
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"name\": \"correctness\"", "\"name\": \"safety\"")
+        .replace("\"name\": \"tests\"", "\"name\": \"Safety\"");
+    std::fs::write(&file, text).unwrap();
+    w.record("G1-S2", &file).unwrap();
+}
+
+#[test]
+fn review_packet_of_a_merged_commit_covers_the_whole_tree_and_flags_a_later_brief() {
+    let repo = caster_testkit::FixtureRepo::new("main").config(&public_config());
+    repo.write("src/a.txt", "a\n");
+    repo.git(&["add", "--", "src/a.txt"]);
+    let repo = repo.commit("Add a", &[]);
+    let reviewed = repo.sha("HEAD");
+    let w = World::new(repo.brief("G1-S3").push());
+    let mut i = caster_contracts::input::ReviewPacketInput::default();
+    i.id = "G1-S3".into();
+    i.sha = Some(reviewed.clone());
+    let p = <caster_merge::ReviewPacketOp as caster_op::Op>::run(&w.ctx(), i)
+        .unwrap()
+        .0;
+    assert_eq!(p.base, reviewed);
+    assert!(p.whole_tree, "the integration branch contains the commit");
+    assert!(p.brief_after_sha, "the brief came after the reviewed commit");
+    assert!(
+        p.warnings.iter().any(|x| x.starts_with("W_BRIEF_AFTER:")),
+        "{:?}",
+        p.warnings
+    );
+    assert!(
+        p.prompt.contains(&format!("the whole tree at {reviewed}")),
+        "{}",
+        p.prompt
+    );
+    assert!(p.prompt.contains("committed after the reviewed commit"), "{}", p.prompt);
+    assert!(
+        !p.prompt.contains(&format!("git diff {reviewed}..{reviewed}")),
+        "{}",
+        p.prompt
+    );
+}
+
+#[test]
+fn review_packet_names_a_missing_integration_branch() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    w.repo.git(&["branch", "-m", "main", "trunk"]);
+    let e = w.packet("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotFound, "{}", e.message);
+    assert!(e.message.contains("integration branch main"), "{}", e.message);
+    assert!(e.remediation.unwrap().command.unwrap().contains("git branch main"));
+}

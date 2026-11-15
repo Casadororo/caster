@@ -25,6 +25,11 @@
       "default": null
     }
   },
+  "required": [
+    "questions",
+    "open",
+    "next_cursor"
+  ],
   "$defs": {
     "Question": {
       "description": "One question of `questions.md`. It is open while its answer line is empty.",
@@ -88,7 +93,19 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "n",
+        "group",
+        "title",
+        "question",
+        "context",
+        "options",
+        "default",
+        "blocks",
+        "source",
+        "answer"
+      ]
     },
     "QuestionOption": {
       "description": "One option of a question, `(a) ...`.",
@@ -107,7 +124,12 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "key",
+        "text",
+        "recommended"
+      ]
     }
   }
 }

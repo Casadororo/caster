@@ -3,7 +3,9 @@
 #
 # The quickstart is the first ```sh block after the line `<!-- caster quickstart -->` in the README. It runs
 # with `set -eu` in a new git repository with one empty commit, with the given dir first on PATH (the built
-# `caster`), and with an isolated HOME and git config, so it touches nothing outside the fixture.
+# `caster`), and with every home and data location inside the fixture: HOME and USERPROFILE (Windows takes the
+# home from USERPROFILE), APPDATA and LOCALAPPDATA, the XDG dirs, CLAUDE_CONFIG_DIR, a user config that turns
+# the quota readers off, and an empty git config. It reads and writes nothing outside the fixture.
 #
 # Usage: sh scripts/readme-quickstart.sh README.md <dir holding the caster binary>
 set -eu
@@ -28,9 +30,18 @@ awk -v marker="$marker" '
 echo "quickstart: running"
 sed 's/^/  | /' "$tmp/quickstart.sh"
 
-mkdir -p "$tmp/home" "$tmp/project"
+mkdir -p "$tmp/project"
+for d in .config .local/share .cache AppData/Roaming AppData/Local .claude; do mkdir -p "$tmp/home/$d"; done
 export HOME="$tmp/home"
+export USERPROFILE="$tmp/home"
+export APPDATA="$tmp/home/AppData/Roaming"
+export LOCALAPPDATA="$tmp/home/AppData/Local"
 export XDG_CONFIG_HOME="$tmp/home/.config"
+export XDG_DATA_HOME="$tmp/home/.local/share"
+export XDG_CACHE_HOME="$tmp/home/.cache"
+export CLAUDE_CONFIG_DIR="$tmp/home/.claude"
+printf '[quota]\nclaude = false\n' > "$tmp/home/caster-user.toml"
+export CASTER_CONFIG="$tmp/home/caster-user.toml"
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME="quickstart" GIT_AUTHOR_EMAIL="quickstart@example.invalid"

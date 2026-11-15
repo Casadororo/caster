@@ -56,6 +56,10 @@ pub const BASIC_AUTH: &str = "basic auth";
 pub const URL_CREDENTIALS: &str = "url credentials";
 /// A long high-entropy value next to `token`, `key`, `secret`, `password` or `credential`.
 pub const HIGH_ENTROPY: &str = "high-entropy secret";
+/// The credential of an `Authorization` or `Proxy-Authorization` header of any scheme, or a cookie value.
+pub const AUTH_HEADER: &str = "authorization header";
+/// A short password in an assignment (`password: <value>`).
+pub const PASSWORD: &str = "password assignment";
 
 /// Every pattern class [`scan`] reports.
 pub const CLASSES: &[&str] = &[
@@ -72,6 +76,8 @@ pub const CLASSES: &[&str] = &[
     BASIC_AUTH,
     URL_CREDENTIALS,
     HIGH_ENTROPY,
+    AUTH_HEADER,
+    PASSWORD,
 ];
 
 /// One pattern: its class, the regex, the capture group holding the secret value (0 for the whole match), and
@@ -106,7 +112,8 @@ static PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
         pat(GITHUB_TOKEN, r"\bgithub_pat_[A-Za-z0-9_]{22,}", 0, None),
         pat(GITLAB_TOKEN, r"\bglpat-[A-Za-z0-9_\-]{20,}", 0, None),
         pat(AWS_ACCESS_KEY, r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", 0, None),
-        pat(SLACK_TOKEN, r"\bxox[abposr]-[A-Za-z0-9\-]{10,}", 0, None),
+        pat(SLACK_TOKEN, r"\bxox[abposre]-[A-Za-z0-9\-]{10,}", 0, None),
+        pat(SLACK_TOKEN, r"\bxapp-[0-9]+-[A-Za-z0-9\-]{10,}", 0, None),
         pat(
             WEBHOOK_URL,
             r"(?i)https://hooks\.slack\.com/services/[A-Za-z0-9/_\-]{20,}",
@@ -129,6 +136,17 @@ static PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
         pat(API_KEY, r"\bAIza[0-9A-Za-z_\-]{35}", 0, None),
         pat(API_KEY, r"\bhf_[A-Za-z0-9]{34,}\b", 0, None),
         pat(API_KEY, r"\bxai-[A-Za-z0-9]{40,}", 0, None),
+        // Google OAuth access and refresh tokens.
+        pat(API_KEY, r"\bya29\.[A-Za-z0-9_\-]{20,}", 0, None),
+        pat(API_KEY, r"\b1//0[A-Za-z0-9_\-]{30,}", 0, None),
+        pat(API_KEY, r"\bwhsec_[A-Za-z0-9+/=]{20,}", 0, None),
+        pat(API_KEY, r"\bgsk_[A-Za-z0-9]{20,}", 0, None),
+        pat(API_KEY, r"\br8_[A-Za-z0-9]{20,}", 0, None),
+        pat(API_KEY, r"\bpplx-[A-Za-z0-9]{20,}", 0, None),
+        pat(API_KEY, r"\bnvapi-[A-Za-z0-9_\-]{20,}", 0, None),
+        pat(API_KEY, r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}", 0, None),
+        pat(API_KEY, r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b", 0, None),
+        pat(REGISTRY_TOKEN, r"\bdckr_pat_[A-Za-z0-9_\-]{20,}", 0, None),
         pat(REGISTRY_TOKEN, r"\bnpm_[A-Za-z0-9]{36}\b", 0, None),
         pat(REGISTRY_TOKEN, r"\bpypi-AgE[A-Za-z0-9_\-]{50,}", 0, None),
         pat(
@@ -149,11 +167,37 @@ static PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
             1,
             Some(basic_credential),
         ),
+        // A password after a user, or after an empty one (`redis://:pw@host`).
         pat(
             URL_CREDENTIALS,
-            r#"(?i)\b[a-z][a-z0-9+.\-]*://[^/\s:@'"<>]+:([^/\s@'"<>]+)@"#,
+            r#"(?i)\b[a-z][a-z0-9+.\-]*://[^/\s:@'"<>]*:([^/\s@'"<>]+)@"#,
             1,
             Some(not_placeholder),
+        ),
+        // A token alone in the user-info part (`https://<token>@github.com/o/r.git`).
+        pat(
+            URL_CREDENTIALS,
+            r#"(?i)\b[a-z][a-z0-9+.\-]*://([A-Za-z0-9_\-.~]{20,})@"#,
+            1,
+            Some(letters_and_digits),
+        ),
+        pat(
+            AUTH_HEADER,
+            r"(?im)\b(?:proxy-)?authorization\s*:\s*(?:[A-Za-z]+\s+)?([A-Za-z0-9\-._~+/]{16,}=*)",
+            1,
+            Some(token_like),
+        ),
+        pat(
+            AUTH_HEADER,
+            r"(?im)\b(?:set-)?cookie\s*:\s*[A-Za-z0-9_\-.]+=([^;\s]{16,})",
+            1,
+            Some(token_like),
+        ),
+        pat(
+            PASSWORD,
+            r#"(?i)(?:\b|_)(?:password|passwd|pwd)["']?\s*(?:=>|:=|[:=])\s*["']?([^\s"',;]{6,})"#,
+            1,
+            Some(password_value),
         ),
         pat(
             HIGH_ENTROPY,
@@ -295,6 +339,31 @@ fn not_placeholder(v: &str) -> bool {
         || v.chars().all(|c| c == '*' || c == 'x' || c == 'X'))
 }
 
+/// A literal password rather than code or prose: no placeholder, no expression (`os.environ[...]`,
+/// `self.password`, `getpass()`), and not a type or keyword.
+fn password_value(v: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "null",
+        "none",
+        "true",
+        "false",
+        "required",
+        "optional",
+        "string",
+        "empty",
+        "redacted",
+        "hidden",
+        "secret",
+        "password",
+        "undefined",
+        "changeit",
+    ];
+    not_placeholder(v)
+        && !v.contains(['(', '[', '{', '.', '$', '<', '%', '`'])
+        && !WORDS.contains(&v.to_ascii_lowercase().as_str())
+        && !v.starts_with("[redacted")
+}
+
 /// A basic-auth value: base64 of a printable `user:password`.
 fn basic_credential(v: &str) -> bool {
     match base64_decode(v) {
@@ -385,6 +454,49 @@ mod tests {
         assert!(shannon_entropy("aaaaaaaaaaaaaaaaaaaa") < 0.1);
         assert!(shannon_entropy("Zx81Qp0Lm2Rt7Vb4Nc6Kd9") > 3.5);
         assert_eq!(shannon_entropy(""), 0.0);
+    }
+
+    #[test]
+    fn secret_lint_catches_the_shapes_the_release_review_listed() {
+        // Assembled at run time, so this file holds no value the lint would refuse.
+        let caught: Vec<String> = [
+            ("xapp-", "1-A0123456789-0123456789012-abcdef0123456789"),
+            ("ya29.", "a0AfH6SMBx3YyQkV7c2z9pQ1wErTyUiOp"),
+            ("1//0", "gAbCdEfGhIjKlMnOpQrStUvWxYz0123456789"),
+            ("whsec_", "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"),
+            ("gsk_", "abcdefghijklmnopqrstuvwxyz012345"),
+            ("r8_", "abcdefghijklmnopqrstuvwxyz012345"),
+            ("pplx-", "abcdefghijklmnopqrstuvwxyz012345"),
+            ("nvapi-", "abcdefghijklmnopqrstuvwxyz012345"),
+            ("dckr_pat_", "abcdefghijklmnopqrstuvwxyz0"),
+            ("SG.", "abcdefghijklmnopqrst.abcdefghijklmnopqrstuvwxyz012"),
+            ("shpat_", "0123456789abcdef0123456789abcdef"),
+            ("https://", "ab12cd34ef56gh78ij90kl12@github.com/o/r.git"),
+            ("redis://:", "s3cretpass@cache:6379"),
+            ("Authorization: ", "token0123456789abcdefXYZ"),
+            ("Proxy-Authorization: ", "Digest 0123456789abcdefABCDEF"),
+            ("Cookie: ", "session=0123456789abcdefABCDEF"),
+            ("pass", "word: hunter2"),
+            ("DB_PASS", "WORD=hunter22"),
+        ]
+        .iter()
+        .map(|(a, b)| format!("{a}{b}"))
+        .collect();
+        for text in &caught {
+            assert!(!scan(text).is_empty(), "missed: {text}");
+            assert!(redact(text).contains("[redacted:"), "not redacted: {text}");
+        }
+        let prose = [
+            "password: <yours>",
+            "password = os.environ[\"DB_PASSWORD\"]",
+            "password: ${DB_PASSWORD}",
+            "the password: required",
+            "Authorization: Bearer $TOKEN",
+            "see https://example.com/@user",
+        ];
+        for text in prose {
+            assert!(scan(text).is_empty(), "false hit: {text} -> {:?}", scan(text));
+        }
     }
 
     #[test]

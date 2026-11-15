@@ -2,26 +2,40 @@
 
 # MCP reference
 
-The tools of `caster mcp serve` with the default families, as `tools/list` returns them. Claude Code names them `mcp__plugin_caster_<server>__<tool>`, with the server name of `plugin/.mcp.json`.
+The tools of `caster mcp serve` with the default families, as `tools/list` returns them. Claude Code names them `mcp__plugin_caster_<server>__<tool>`, with the server name of `plugin/.mcp.json`. Arguments in bold are required.
 
 | Tool | Read-only | Arguments | Description |
 |---|---|---|---|
 | `status` | yes | `card`, `full` | The project's state: the card (--card) or the full snapshot (--full) |
 | `next` | yes | `limit` | Ranked next actions with ready-to-run payloads |
 | `slices` | yes | `stage`, `track`, `since`, `flag`, `cursor`, `limit` | List slices with their stage and flags |
-| `slice` | yes | `id`, `include` | Show one slice: its row, evidence, review and brief |
+| `slice` | yes | **`id`**, `include` | Show one slice: its row, evidence, review and brief |
 | `budget` | yes | `calibrate` | The budget verdict, the pace and the calibration |
 | `quota` | yes | `provider`, `history` | Quota windows per provider, with their history |
 | `recover` | yes | none | Recovery actions after a cut, a dead run or a stale lane |
-| `ask_add` | no | `title`, `question`, `context`, `options`, `default`, `blocks`, `group` | Add a question for the owner |
+| `ask_add` | no | **`title`**, **`question`**, `context`, `options`, `default`, `blocks`, `group` | Add a question for the owner |
 | `questions` | yes | `open`, `cursor`, `limit` | List the owner's questions |
 | `owner_state` | yes | none | The hold, the sign-offs and the open questions |
-| `queue_note` | no | `text` | Add a note to today's queue |
-| `brief_lint` | yes | `id`, `all`, `executor` | Lint briefs (BR001 to BR009) |
-| `lane_plan` | yes | `id`, `base`, `picks`, `inline`, `resume` | The exact Agent launch for a slice |
-| `lane_report` | yes | `id` | Show a slice's recorded lane report |
+| `queue_note` | no | **`text`** | Add a note to today's queue |
+| `brief_lint` | yes | `id`, `all`, `executor` | Lint briefs (BR001 to BR009, PLACEHOLDER) |
+| `lane_plan` | yes | **`id`**, `base`, `picks`, `inline`, `resume` | The exact Agent launch for a slice |
+| `lane_report` | yes | **`id`** | Show a slice's recorded lane report |
 | `gate_last` | yes | `tree` | The last gate record for a tree |
-| `review_packet` | no | `id`, `sha` | Build a review packet (claims only) and record its hash |
-| `decide` | no | `id`, `n`, `decision`, `reason` | Decide a finding: fix, no-change or later |
-| `review_digest` | yes | `id`, `digest` | Show a review, or its digest |
-| `cost` | yes | `targets`, `by`, `compare` | Token cost of transcripts, agents or slices |
+| `review_packet` | no | **`id`**, `sha` | Build a review packet (claims only) and record its hash |
+| `decide` | no | **`id`**, **`n`**, **`decision`**, `reason` | Decide a finding: fix, no-change or later |
+| `review_digest` | yes | **`id`**, `digest` | Show a review, or its digest |
+| `cost` | yes | **`targets`**, `by`, `compare` | Token cost of transcripts, agents or slices |
+
+## Opt-in tools
+
+These tools are served only with `caster mcp serve --families core,review,owner,economy,recovery,admin` (the `admin` family is never on by default).
+
+| Tool | Read-only | Arguments | Description |
+|---|---|---|---|
+| `doctor` | yes | `checks`, `rules`, `fix_plan` | Run the doctor checks, with evidence and fix commands |
+| `merge_plan` | yes | **`ids`** | Plan merges: order, conflicts and readiness |
+| `runs` | yes | `name`, `cursor`, `limit` | List executor runs |
+
+## Schema profiles
+
+`--schema compact` (the default) drops annotations from the input schemas and gives each output schema its top-level property names only, each named once: under `required` when every result carries it, under `properties` otherwise. `--schema full` serves the complete schemars schemas, types and `$defs` included (several times larger). Either way, a call without a required argument is refused with -32602.

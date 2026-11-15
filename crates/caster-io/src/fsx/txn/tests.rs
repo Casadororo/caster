@@ -325,3 +325,91 @@ fn io_txn_write_exec_sets_and_restores_the_mode() {
     Txn::rollback(&fx.journal, &id).unwrap();
     assert!(!hook.exists() && !fx.p(".caster").exists());
 }
+
+/// Links `link` to the directory `target`: a symlink on unix, a junction on Windows (no privilege needed).
+fn link_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+}
+
+#[test]
+fn txn_refuses_a_write_through_a_linked_directory_inside_its_root() {
+    let fx = Fixture::new();
+    let outside = fx._tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    assert!(link_dir(&outside, &fx.p(".caster")), "could not create the link");
+    let mut t = Txn::begin(&fx.journal, "init").unwrap().confine(&fx.root);
+    t.write(
+        &fx.p(".caster/hooks/pre-commit"),
+        b"#!/bin/sh\n".to_vec(),
+        WriteMode::Create,
+    );
+    let e = t.apply().unwrap_err();
+    assert_eq!(e.code, ErrorCode::TxnConflict, "{}", e.message);
+    assert!(
+        fs::read_dir(&outside).unwrap().next().is_none(),
+        "a file was written outside the root"
+    );
+
+    // Without the confinement, or for a path outside the root, the same link is followed as before.
+    let mut t = Txn::begin(&fx.journal, "init")
+        .unwrap()
+        .confine(&fx.root.join("elsewhere"));
+    t.write(&fx.p(".caster/x.txt"), b"x\n".to_vec(), WriteMode::Create);
+    t.apply().unwrap();
+    assert!(outside.join("x.txt").is_file());
+}
+
+#[test]
+fn txn_checks_a_path_spelled_differently_from_its_root() {
+    let fx = Fixture::new();
+    let outside = fx._tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    assert!(link_dir(&outside, &fx.p(".caster")), "could not create the link");
+    // The canonical spelling: a verbatim `\\?\` prefix on Windows, the real path (no symlinked temp dir) on unix.
+    let real = fs::canonicalize(&fx.root).unwrap();
+    let mut spellings = vec![real.join(".caster").join("hooks").join("pre-commit")];
+    #[cfg(windows)]
+    {
+        // Another letter case of the same directory.
+        let upper = PathBuf::from(fx.root.to_string_lossy().to_uppercase());
+        if upper != fx.root {
+            spellings.push(upper.join(".caster").join("hooks").join("pre-commit"));
+        }
+    }
+    for spelled in spellings {
+        #[cfg(windows)]
+        assert!(
+            spelled.strip_prefix(&fx.root).is_err(),
+            "{} is spelled as the root is",
+            spelled.display()
+        );
+        let mut t = Txn::begin(&fx.journal, "init").unwrap().confine(&fx.root);
+        t.write(
+            &spelled,
+            b"#!/bin/sh
+"
+            .to_vec(),
+            WriteMode::Create,
+        );
+        let e = t.apply().unwrap_err();
+        assert_eq!(e.code, ErrorCode::TxnConflict, "{}: {}", spelled.display(), e.message);
+    }
+    assert!(
+        fs::read_dir(&outside).unwrap().next().is_none(),
+        "a file was written outside the root"
+    );
+    // The match is by place, not by link: a sibling of the root is still outside it.
+    assert!(below_root(&fx.root, &fx._tmp.path().join("outside").join("x")).is_none());
+}

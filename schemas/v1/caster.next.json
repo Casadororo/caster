@@ -16,6 +16,11 @@
       "default": []
     }
   },
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "actions"
+  ],
   "$defs": {
     "Verdict": {
       "description": "The budget verdict.",
@@ -61,7 +66,13 @@
           ],
           "format": "double"
         }
-      }
+      },
+      "required": [
+        "rank",
+        "kind",
+        "why",
+        "do"
+      ]
     },
     "ActionKind": {
       "description": "The kind of a `next` action (architecture §6.4).",

@@ -47,6 +47,14 @@
       }
     }
   },
+  "required": [
+    "contract",
+    "op",
+    "data_contract",
+    "ok",
+    "warnings",
+    "meta"
+  ],
   "$defs": {
     "CasterError": {
       "description": "The error every op returns. Messages are fixed strings plus non-secret values (architecture §6.2).",
@@ -90,7 +98,15 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "code",
+        "category",
+        "message",
+        "retryable",
+        "remediation",
+        "recovery"
+      ]
     },
     "ErrorCode": {
       "description": "Every error caster reports. Serialised as `SCREAMING_SNAKE_CASE` (`GATE_FAILED`).\n\n`Debug` prints the serialised name too, so `CasterError`'s message reads `GATE_FAILED: ...`.",
@@ -175,7 +191,11 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "action",
+        "command"
+      ]
     },
     "Recovery": {
       "description": "A machine-actionable way to recover from an error.",
@@ -249,7 +269,7 @@
       ]
     },
     "Warning": {
-      "description": "A non-fatal finding, for example `W_STALE_WORKTREE`.",
+      "description": "A non-fatal finding, for example `W_OVERLAP`.",
       "type": "object",
       "properties": {
         "code": {
@@ -260,7 +280,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
     },
     "Meta": {
       "description": "Facts about the invocation.",
@@ -283,7 +307,12 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "version",
+        "project",
+        "elapsed_ms"
+      ]
     }
   }
 }

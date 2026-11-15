@@ -525,17 +525,26 @@ fn record_review(c: &Call, ops: &Path, agent: &str, message: &str) -> Result<Str
     let cfg = &c.project.config;
     let value = review::extract_json(message).ok_or_else(|| invalid("no JSON object in the final message".into()))?;
     let mut r = review::from_json(&value).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
-    let problems = review::validate(&r, &cfg.review);
+    let g = IdGrammar::from_cfg(&cfg.ids).unwrap_or_default();
+    let id = g
+        .parse(r.id.trim())
+        .ok_or_else(|| invalid(format!("`{}` is not a slice ID", caster_io::text::one_line(&r.id, 40))))?;
+    // A slice that names its own lenses in the plan is reviewed with those (`[[slice]] lenses`).
+    let plan_file = util::integration_dir(c.project).join(cfg.paths.plan.trim());
+    let lenses = std::fs::read_to_string(plan_file)
+        .ok()
+        .and_then(|t| caster_formats::plan::parse(&t).ok())
+        .and_then(|p| p.slice.into_iter().find(|s| s.id == id.raw))
+        .map(|s| s.lenses)
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| cfg.review.lenses.clone());
+    let problems = review::validate_lenses(&r, &cfg.review, &lenses);
     if !problems.is_empty() {
         return Err(invalid(format!(
             "the review does not follow [review]: {}",
             problems.join("; ")
         )));
     }
-    let g = IdGrammar::from_cfg(&cfg.ids).unwrap_or_default();
-    let id = g
-        .parse(r.id.trim())
-        .ok_or_else(|| invalid(format!("`{}` is not a slice ID", caster_io::text::one_line(&r.id, 40))))?;
     r.id = id.raw.clone();
     let sha = r.sha.trim().to_string();
     if sha.is_empty() || sha.starts_with('-') || sha.contains(char::is_whitespace) {

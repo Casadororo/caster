@@ -241,11 +241,27 @@ pub fn packet(ctx: &Ctx, input: ReviewPacketInput) -> Result<ReviewPacket, Caste
 
     let mut p = ReviewPacket::default();
     p.id = id.raw.clone();
+    p.whole_tree = base == sha;
+    // A brief written after the code it specifies is after-the-fact acceptance for a slice; for a release review
+    // of an existing tree it is the normal order. Either way the reviewer is told.
+    p.brief_after_sha = brief_commit != sha && !repo.git.is_ancestor(&brief_commit, &sha)?;
+    if p.brief_after_sha {
+        p.warnings.push(format!(
+            "W_BRIEF_AFTER: the brief {brief_path} was committed in {} after the reviewed commit {}",
+            &brief_commit[..brief_commit.len().min(7)],
+            &sha[..sha.len().min(7)]
+        ));
+    }
     p.sha = sha;
     p.base = base;
     p.brief_path = brief_path;
     p.brief_commit = brief_commit;
-    p.lenses = repo.cfg.review.lenses.clone();
+    p.lenses = repo.lenses(&id);
+    p.max_findings = repo.cfg.review.max_findings;
+    p.goal = brief::parse(&brief_text)
+        .ok()
+        .and_then(|b| brief::section(&b, "Goal").map(|s| s.body.trim().to_string()))
+        .unwrap_or_default();
     p.claims = brief_claims(&brief_text);
     p.report = report;
     p.prompt = review::packet_prompt(&p);
@@ -315,7 +331,7 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
             format!("the review is for {}, not {}", one_line(&claimed, 40), id.raw),
         ));
     }
-    let problems = review::validate(&r, &repo.cfg.review);
+    let problems = review::validate_lenses(&r, &repo.cfg.review, &repo.lenses(&id));
     if !problems.is_empty() {
         return Err(CasterError::new(
             ErrorCode::ReviewInvalid,

@@ -9,7 +9,7 @@ You review the change alone, against the code. Nothing below is an opinion: ever
 - The change: `git diff main..9c1e2d4` and `git log main..9c1e2d4`.
 - The brief: `git show 4be1c07:docs/process/briefs/G1-S2.md`.
 
-Lenses: correctness, tests, architecture, blast radius, security, docs/scope.
+Lenses: correctness, tests, architecture, blast radius, security, docs/scope. Score these lenses and no others.
 
 Claims:
 - The loader rejects unknown keys.

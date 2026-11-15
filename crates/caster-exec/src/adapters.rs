@@ -81,7 +81,7 @@ pub fn prompt(run: &RunRequest) -> String {
 }
 
 /// The guard binary to copy: the configured one, else `caster-guard` beside the running executable.
-fn guard_source(opts: &AdapterOpts) -> Result<PathBuf, CasterError> {
+pub(crate) fn guard_source(opts: &AdapterOpts) -> Result<PathBuf, CasterError> {
     if let Some(p) = &opts.guard_bin {
         return Ok(p.clone());
     }

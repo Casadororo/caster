@@ -42,7 +42,7 @@ impl Op for BriefNewOp {
     }
 }
 
-/// `caster brief lint` (reads): lint briefs (BR001 to BR009).
+/// `caster brief lint` (reads): lint briefs (BR001 to BR009, PLACEHOLDER).
 pub struct BriefLintOp;
 
 impl Op for BriefLintOp {
@@ -50,7 +50,7 @@ impl Op for BriefLintOp {
     const CLI: &'static [&'static str] = &["brief", "lint"];
     const FAMILY: Family = Family::Brief;
     const EFFECT: Effect = Effect::Read;
-    const ABOUT: &'static str = "Lint briefs (BR001 to BR009)";
+    const ABOUT: &'static str = "Lint briefs (BR001 to BR009, PLACEHOLDER)";
     const DATA_CONTRACT: &'static str = "caster.brief.lint/1";
     const MCP: Option<McpMeta> = Some(McpMeta::new("brief_lint", McpFamily::Core, McpMeta::LANE_ROLES));
     type Input = BriefLintInput;

@@ -441,6 +441,8 @@ pub struct BriefShowInput {
 pub struct BriefCommitInput {
     #[arg(value_name = "ID", required = true)]
     pub ids: Vec<String>,
+    /// The summary in the commit subject (by default `Brief <IDs>: <SUMMARY>`); the subject shape and the
+    /// trailers come from the project's commit conventions, and `--plan` prints the subject.
     #[arg(short = 'm', long = "message", value_name = "SUMMARY")]
     pub summary: String,
 }

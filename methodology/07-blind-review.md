@@ -15,7 +15,7 @@
 
 ## How caster enforces it
 
-- `caster review packet <ID> --sha SHA` builds the packet from claims only and records its hash. The Agent launch hook compares the SHA-256 of the reviewer's prompt with the recorded packet hashes; any other prompt is denied, with the packet text in the reason when it fits (R-REV-03).
+- `caster review packet <ID> --sha SHA` builds the packet from claims only and records its hash. It needs the integration branch and the brief committed on it (`BRIEF_UNCOMMITTED` otherwise); the slice's own lenses (`[[slice]] lenses` in the plan) replace the project's; a commit the integration branch already contains is reviewed as a whole tree; a brief committed after the reviewed commit is stated in the packet and warned (`W_BRIEF_AFTER`). The Agent launch hook compares the SHA-256 of the reviewer's prompt with the recorded packet hashes; any other prompt is denied, with the packet text in the reason when it fits (R-REV-03).
 - The reviewer's Bash calls pass an allowlist: git read verbs, read-only utilities, read-only caster ops and the configured `test_commands`, with redirections only into `build/<ID>/` (R-REV-01). `sed -i`, `cp`, `tee`, `rm` and `python -c` fail by default.
 - Reads of the reviews dir, DECISIONS and the ops dir are denied to reviewers and digests, through the Read, Grep and Glob tools and through Bash arguments (R-REV-02).
 - The reviewer returns `caster.review/1` JSON in a fenced block. SubagentStop extracts and validates it, writes the record and appends `review.recorded`; an invalid record is blocked once with the schema error. `caster review record <ID> --stdin` records one by hand.

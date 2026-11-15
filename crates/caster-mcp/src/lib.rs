@@ -12,7 +12,7 @@
 //!   A list tool (one whose input takes `cursor` and `limit`) called without `limit` gets
 //!   [`DEFAULT_LIST_LIMIT`], halved while a read-only result is over the [`RESULT_CAP_TOKENS`] cap; the caller
 //!   pages on with `next_cursor`.
-//! - Unknown tools, undeclared arguments and invalid arguments are JSON-RPC errors, code -32602, as are usage
+//! - Unknown tools, undeclared, missing required and invalid arguments are JSON-RPC errors, code -32602, as are usage
 //!   errors from the op. Logs go to stderr only.
 //!
 //! Nothing that commits, merges, pushes, starts a run or acts for the owner is ever served: the registry
@@ -160,10 +160,11 @@ fn tool(e: &OpEntry, profile: SchemaProfile) -> Value {
     let name = e.mcp.map_or(e.name, |m| m.tool);
     let input = schema_value((e.input_schema)());
     let output = schema_value((e.output_schema)());
-    let (input, output) = match profile {
+    let (mut input, output) = match profile {
         SchemaProfile::Full => (schema::full_input(&input), schema::full_output(&output)),
         _ => (schema::compact_input(&input), schema::compact_output(&output)),
     };
+    schema::set_required(&mut input, &required_args(e));
     let mut t = Map::new();
     t.insert("name".into(), json!(name));
     t.insert("description".into(), json!(clip(e.about, DESCRIPTION_MAX_CHARS)));
@@ -176,6 +177,16 @@ fn tool(e: &OpEntry, profile: SchemaProfile) -> Value {
         json!({ "readOnlyHint": e.effect == Effect::Read }),
     );
     Value::Object(t)
+}
+
+/// The arguments an op cannot run without: the ones its clap command requires (a positional `<ID>`, a
+/// `--title` that is not optional). The CLI refuses their absence with USAGE, and the tool call with -32602.
+fn required_args(e: &OpEntry) -> Vec<String> {
+    (e.augment)(caster_op::clap::Command::new("tool"))
+        .get_arguments()
+        .filter(|a| a.is_required_set())
+        .map(|a| a.get_id().as_str().to_string())
+        .collect()
 }
 
 fn schema_value(s: caster_op::schemars::Schema) -> Value {
@@ -424,6 +435,16 @@ impl Server<'_> {
                     clip(&unknown, 80),
                     if accepted.is_empty() { "none" } else { &accepted }
                 ),
+            ));
+        }
+        let declared = schema::argument_names(&input_schema);
+        if let Some(missing) = required_args(entry)
+            .into_iter()
+            .find(|r| declared.contains(r) && args.get(r.as_str()).is_none_or(Value::is_null))
+        {
+            return Err(RpcError::new(
+                rpc::INVALID_PARAMS,
+                format!("tool `{name}` needs the argument `{missing}`"),
             ));
         }
         // A list tool called without `limit` gets a page that fits the result cap: the default limit, halved

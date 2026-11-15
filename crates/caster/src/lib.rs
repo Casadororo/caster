@@ -47,7 +47,12 @@ pub fn registry() -> Registry {
 /// A missing `caster.toml` leaves `project` empty; an invalid one leaves it empty with the load error in
 /// `project_error`, so that `doctor` and `config validate` can still run and report it.
 pub fn context(opts: &GlobalOpts) -> Result<Ctx, CasterError> {
-    let env = EnvFacts::detect();
+    let mut env = EnvFacts::detect();
+    // An owner act is possible only from a terminal with no agent marker; then an agent host among the ancestors
+    // (a console opened by an agent's child, with the markers stripped) still rules it out (R-OWN-02).
+    if env.agent_markers.is_empty() && env.stdin_tty && env.stdout_tty {
+        env.agent_ancestor = caster_io::proc::agent_ancestor();
+    }
     let cwd = resolve_cwd(opts.project.as_deref())?;
     build(opts, env, cwd, Discovery::Walk)
 }
@@ -81,7 +86,13 @@ fn resolve_cwd(dir: Option<&Path>) -> Result<PathBuf, CasterError> {
     }
 }
 
+/// The secret redactor for op error messages (`caster_op::set_error_redactor`).
+fn redact_message(s: &str) -> String {
+    caster_doctor::redact_bundle(s, &[]).0
+}
+
 fn build(opts: &GlobalOpts, env: EnvFacts, cwd: PathBuf, discovery: Discovery) -> Result<Ctx, CasterError> {
+    caster_op::set_error_redactor(redact_message);
     // The flag wins over the variable (architecture §4.3).
     let explicit = opts.config.clone().or_else(|| {
         env.get("CASTER_CONFIG")

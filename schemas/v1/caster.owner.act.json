@@ -16,6 +16,10 @@
       "default": false
     }
   },
+  "required": [
+    "act",
+    "recorded"
+  ],
   "$defs": {
     "OwnerAct": {
       "description": "`owner.act`. An act without a provenance is not an owner act; readers must ignore it.",
@@ -93,7 +97,11 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "act",
+        "provenance"
+      ]
     },
     "ActKind": {
       "description": "The kind of an owner act.",
@@ -164,7 +172,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "session_id",
+        "prompt_sha"
+      ]
     },
     "TtyProvenance": {
       "description": "`{tty: {user}}`.",
@@ -174,7 +186,10 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "user"
+      ]
     },
     "CockpitKeyProvenance": {
       "description": "`{cockpit_key: {}}`.",

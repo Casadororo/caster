@@ -18,5 +18,9 @@
       },
       "default": []
     }
-  }
+  },
+  "required": [
+    "removed",
+    "kept"
+  ]
 }

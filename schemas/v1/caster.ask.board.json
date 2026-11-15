@@ -18,5 +18,9 @@
       ],
       "default": null
     }
-  }
+  },
+  "required": [
+    "open",
+    "html"
+  ]
 }

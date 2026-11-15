@@ -104,6 +104,17 @@
       "default": []
     }
   },
+  "required": [
+    "card",
+    "slices",
+    "lanes",
+    "sessions",
+    "runs",
+    "questions",
+    "usage",
+    "stamp",
+    "errors"
+  ],
   "$defs": {
     "StatusCard": {
       "description": "`status --card` (`caster.status.card/1`): 1.5k tokens or fewer.",
@@ -192,7 +203,21 @@
           },
           "default": []
         }
-      }
+      },
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "at",
+        "integration",
+        "hold",
+        "running",
+        "ready",
+        "owner",
+        "budget",
+        "executors",
+        "next",
+        "warnings"
+      ]
     },
     "Integration": {
       "description": "The integration branch (StatusCard `integration`).",
@@ -224,7 +249,14 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "branch",
+        "head",
+        "ahead",
+        "behind",
+        "dirty"
+      ]
     },
     "HoldState": {
       "description": "The hold (StatusCard `hold`).",
@@ -249,7 +281,12 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "active",
+        "since",
+        "reason"
+      ]
     },
     "RunningItem": {
       "description": "One running item (StatusCard `running`).",
@@ -285,7 +322,15 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "id",
+        "kind",
+        "agent_id",
+        "age_min",
+        "state",
+        "stalled"
+      ]
     },
     "RunKind": {
       "description": "What runs a piece of work.",
@@ -342,7 +387,15 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "brief",
+        "launch",
+        "review",
+        "decide",
+        "merge",
+        "push"
+      ]
     },
     "OwnerSummary": {
       "description": "What the owner is needed for (StatusCard `owner`).",
@@ -365,7 +418,12 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "open_questions",
+        "gates_waiting",
+        "needs_owner"
+      ]
     },
     "BudgetSummary": {
       "description": "The budget in brief (StatusCard `budget`).",
@@ -397,7 +455,13 @@
           "minimum": 0,
           "default": null
         }
-      }
+      },
+      "required": [
+        "window_used_pct",
+        "pace",
+        "verdict",
+        "resets_in_min"
+      ]
     },
     "Verdict": {
       "description": "The budget verdict.",
@@ -432,7 +496,12 @@
           "minimum": 0,
           "default": null
         }
-      }
+      },
+      "required": [
+        "name",
+        "running",
+        "window_used_pct"
+      ]
     },
     "NextAction": {
       "description": "One ranked action of `next`, `recover` or the StatusCard.",
@@ -469,7 +538,13 @@
           ],
           "format": "double"
         }
-      }
+      },
+      "required": [
+        "rank",
+        "kind",
+        "why",
+        "do"
+      ]
     },
     "ActionKind": {
       "description": "The kind of a `next` action (architecture §6.4).",
@@ -574,7 +649,17 @@
           "format": "date-time",
           "default": null
         }
-      }
+      },
+      "required": [
+        "id",
+        "title",
+        "track",
+        "stage",
+        "flags",
+        "executor",
+        "lane",
+        "updated"
+      ]
     },
     "Stage": {
       "description": "A slice's stage. The highest stage with evidence wins.",
@@ -718,7 +803,20 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "id",
+        "kind",
+        "agent_id",
+        "agent_type",
+        "session_id",
+        "worktree",
+        "branch",
+        "base",
+        "started",
+        "run_id",
+        "state"
+      ]
     },
     "LaneKind": {
       "description": "The kind of a lane branch (architecture §3.4).",
@@ -797,7 +895,20 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "session_id",
+        "short_id",
+        "name",
+        "cwd",
+        "state",
+        "needs",
+        "background",
+        "live",
+        "started",
+        "updated",
+        "transcript"
+      ]
     },
     "RunSummary": {
       "description": "The summary of one executor run (`caster.run/1`, `<ops>/runs/<N>/<ID>.summary.json`).",
@@ -889,7 +1000,22 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "executor",
+        "id",
+        "session_id",
+        "started_at",
+        "ended_at",
+        "exit",
+        "timed_out",
+        "events",
+        "tool_calls",
+        "usage",
+        "last_message",
+        "handoff",
+        "branch_head"
+      ]
     },
     "TokenUsage": {
       "description": "Token counts of one message, agent or slice.",
@@ -919,7 +1045,13 @@
           "minimum": 0,
           "default": 0
         }
-      }
+      },
+      "required": [
+        "input",
+        "cache_write",
+        "cache_read",
+        "output"
+      ]
     },
     "Handoff": {
       "description": "The executor's handoff note (`build/<ID>/handoff.md`), parsed.",
@@ -937,7 +1069,12 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "accepted",
+        "sha",
+        "text"
+      ]
     },
     "Question": {
       "description": "One question of `questions.md`. It is open while its answer line is empty.",
@@ -1001,7 +1138,19 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "n",
+        "group",
+        "title",
+        "question",
+        "context",
+        "options",
+        "default",
+        "blocks",
+        "source",
+        "answer"
+      ]
     },
     "QuestionOption": {
       "description": "One option of a question, `(a) ...`.",
@@ -1020,7 +1169,12 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "key",
+        "text",
+        "recommended"
+      ]
     },
     "Usage": {
       "description": "One quota reading of one provider. Numbers only: never a token or a header.",
@@ -1057,7 +1211,14 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "provider",
+        "windows",
+        "read_at",
+        "note",
+        "stale"
+      ]
     },
     "Window": {
       "description": "One quota window of one provider (the cockpit's shape).",
@@ -1082,7 +1243,12 @@
           "format": "date-time",
           "default": null
         }
-      }
+      },
+      "required": [
+        "label",
+        "used",
+        "resets"
+      ]
     }
   }
 }

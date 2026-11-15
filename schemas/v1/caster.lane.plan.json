@@ -55,5 +55,17 @@
       },
       "default": []
     }
-  }
+  },
+  "required": [
+    "id",
+    "agent",
+    "prompt",
+    "base",
+    "picks",
+    "brief_path",
+    "brief_commit",
+    "inline",
+    "resume",
+    "warnings"
+  ]
 }

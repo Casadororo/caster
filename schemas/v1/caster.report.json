@@ -21,5 +21,10 @@
       "minimum": 0,
       "default": 0
     }
-  }
+  },
+  "required": [
+    "path",
+    "included",
+    "redactions"
+  ]
 }

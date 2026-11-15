@@ -20,7 +20,7 @@ caster init --yes           # apply it as one transaction
 | `.caster/hooks/pre-commit`, `pre-push` | POSIX sh hooks with the gate command baked in |
 | `.gitattributes`, `.gitignore`, `.claude/settings.json` | small additions, merged without touching existing content |
 
-It sets `core.hooksPath` to `.caster/hooks`. Hook managers already in the repository (husky, lefthook, the pre-commit framework) and Git LFS are chained, not replaced. `caster rollback --list` shows the transaction, and `caster rollback <TXN>` undoes it byte for byte.
+It sets `core.hooksPath` to `.caster/hooks`. Hook managers already in the repository (husky, lefthook, the pre-commit framework) and Git LFS are chained, not replaced. `caster rollback --list` shows the transaction, and `caster rollback <TXN> --yes` undoes it byte for byte (without `--yes`, it asks on a terminal and restores nothing elsewhere).
 
 ## 2. Set the gate
 
@@ -46,6 +46,8 @@ caster doctor --rules       # the rules that are live here, with their strength
 Each doctor finding names its fix. Commit the adoption the way the project commits anything else; the pre-commit hook runs the gate for that commit too.
 
 ## 4. Plan a first slice
+
+If you ran the README quickstart, `T1` is already planned and its brief skeleton is written: commit the plan (`git add docs/process && git commit`), then go on with [your first slice](../guides/first-slice.md) at `caster brief lint T1`. Otherwise:
 
 ```sh
 caster slice new T1 --title "Parse the config file" --commit

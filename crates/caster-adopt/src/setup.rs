@@ -167,7 +167,9 @@ pub(crate) fn run(ctx: &Ctx, input: SetupInput) -> Result<SetupOutput, CasterErr
     let journal = machine_journal(&ctx.user);
     let records = record::dir_of(&journal);
     let recs = record::read_all(&records, "setup");
-    let txn = Txn::begin(&journal, "setup")?.with_git_env(crate::paths::git_env(&ctx.env));
+    let txn = Txn::begin(&journal, "setup")?
+        .with_git_env(crate::paths::git_env(&ctx.env))
+        .confine(&p.main_root);
     let mut plan = Plan::new(txn);
 
     // The user config entry.

@@ -21,6 +21,11 @@
       "default": []
     }
   },
+  "required": [
+    "path",
+    "total_minutes",
+    "waits"
+  ],
   "$defs": {
     "Wait": {
       "description": "One wait between two turns.",
@@ -55,7 +60,14 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "start",
+        "end",
+        "minutes",
+        "category",
+        "detail"
+      ]
     }
   }
 }

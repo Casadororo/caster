@@ -44,6 +44,14 @@
       "default": []
     }
   },
+  "required": [
+    "dir",
+    "id",
+    "steps",
+    "linked",
+    "copied",
+    "warnings"
+  ],
   "$defs": {
     "StepTiming": {
       "description": "The timing of one step (lane setup, gate steps).",
@@ -62,7 +70,12 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "name",
+        "seconds",
+        "ok"
+      ]
     }
   }
 }

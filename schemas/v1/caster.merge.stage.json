@@ -28,6 +28,12 @@
       "default": []
     }
   },
+  "required": [
+    "id",
+    "picked",
+    "regen_clean",
+    "fix_list"
+  ],
   "$defs": {
     "Finding": {
       "description": "One finding. `decision` is null until the orchestrator decides it.",
@@ -88,7 +94,19 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "n",
+        "severity",
+        "lens",
+        "file",
+        "line",
+        "summary",
+        "evidence",
+        "failure_scenario",
+        "fix",
+        "decision"
+      ]
     },
     "Severity": {
       "description": "How much a finding matters.",
@@ -111,7 +129,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "value",
+        "reason"
+      ]
     },
     "DecisionValue": {
       "description": "The orchestrator's decision on a finding.",
@@ -124,7 +146,7 @@
           ]
         },
         {
-          "description": "`no-change` on the command line, `no_change` in JSON.",
+          "description": "`no-change` on the command line, `no_change` in JSON; each accepts the other spelling.",
           "type": "string",
           "const": "no_change"
         }

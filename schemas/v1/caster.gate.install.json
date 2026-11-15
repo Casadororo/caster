@@ -34,5 +34,12 @@
       "type": "boolean",
       "default": false
     }
-  }
+  },
+  "required": [
+    "hooks",
+    "chained",
+    "lfs",
+    "findings",
+    "ok"
+  ]
 }

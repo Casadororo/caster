@@ -37,5 +37,13 @@
       },
       "default": []
     }
-  }
+  },
+  "required": [
+    "id",
+    "sha",
+    "key",
+    "path",
+    "findings",
+    "undecided"
+  ]
 }

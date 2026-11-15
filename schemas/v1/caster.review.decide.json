@@ -32,6 +32,12 @@
       "default": []
     }
   },
+  "required": [
+    "id",
+    "n",
+    "decision",
+    "undecided"
+  ],
   "$defs": {
     "Decision": {
       "description": "A decision with its reason.",
@@ -45,7 +51,11 @@
           "type": "string",
           "default": ""
         }
-      }
+      },
+      "required": [
+        "value",
+        "reason"
+      ]
     },
     "DecisionValue": {
       "description": "The orchestrator's decision on a finding.",
@@ -58,7 +68,7 @@
           ]
         },
         {
-          "description": "`no-change` on the command line, `no_change` in JSON.",
+          "description": "`no-change` on the command line, `no_change` in JSON; each accepts the other spelling.",
           "type": "string",
           "const": "no_change"
         }

@@ -699,3 +699,68 @@ fn slice_new_commit_refused_by_the_gate_can_run_again() {
     w.commit_in(w.root(), "Owner 2026-01-01: set the gate\n\nCaster-Stage: owner");
     plan_slice(&w, S1, "Add the greeting", &[]);
 }
+
+/// The README quickstart, read from the README itself, runs as written on a fresh repository: every line exits 0.
+/// `scripts/readme-quickstart.sh` runs the same block through `sh` in docs CI; this keeps the bar in the cargo
+/// acceptance too, so a change to the quickstart text or to a command it uses fails here first.
+#[test]
+fn readme_quickstart_runs_as_written_on_a_fresh_repository() {
+    let readme = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+        .expect("the workspace README");
+    let lines = quickstart_lines(&readme);
+    assert!(lines.len() >= 3, "the quickstart block: {lines:?}");
+    let w = World::with_readme();
+    for line in &lines {
+        let words = shell_words(line);
+        assert_eq!(
+            words.first().map(String::as_str),
+            Some("caster"),
+            "a quickstart line runs caster: {line}"
+        );
+        let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+        let run = w.run_in(w.root(), &args, &[]);
+        assert_eq!(
+            run.code, 0,
+            "`{line}` failed as written:\n{}\n{}",
+            run.stdout, run.stderr
+        );
+    }
+}
+
+/// The lines of the first `sh` block after `<!-- caster quickstart -->`, as the docs script extracts them.
+fn quickstart_lines(readme: &str) -> Vec<String> {
+    let mut it = readme
+        .lines()
+        .skip_while(|l| !l.contains("<!-- caster quickstart -->"))
+        .skip(1);
+    let _ = it
+        .by_ref()
+        .find(|l| matches!(l.trim_end(), "```sh" | "```bash" | "```shell"));
+    it.take_while(|l| l.trim_end() != "```")
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect()
+}
+
+/// Splits a quickstart line into words: whitespace separates, double quotes group.
+fn shell_words(line: &str) -> Vec<String> {
+    let (mut words, mut cur, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
+    for c in line.chars() {
+        match c {
+            '"' => (quoted, any) = (!quoted, true),
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    words.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            c => (cur.push(c), any = true).0,
+        }
+    }
+    assert!(!quoted, "unbalanced quote in quickstart line: {line}");
+    if any {
+        words.push(cur);
+    }
+    words
+}

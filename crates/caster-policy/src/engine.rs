@@ -572,6 +572,14 @@ impl<'a> View<'a> {
         if self.denied.iter().any(|cm| matches_command(cm, &argv)) {
             return Out::Deny(hit(self.denied_rule(), What::DeniedCommand(name.clone())));
         }
+        if !self.secret.is_empty() && (credential_command(&argv, &name) || seg.words.iter().any(secret_variable)) {
+            return Out::Deny(hit(Rule::Path01, What::Secret(name.clone())));
+        }
+        // Inline code hides its file reads and commands from every check here; an executor writes a script into
+        // its clone instead (the guard is soft: architecture §15, R-EXEC-01).
+        if self.kind == Kind::Executor && inline_code(&argv, &name) {
+            return Out::Deny(hit(Rule::Exec01, What::DeniedCommand(name.clone())));
+        }
         if name == "git" {
             take!(self.git(seg, segs, i, &cwd, st, at));
         } else if name == "gh" {
@@ -580,6 +588,9 @@ impl<'a> View<'a> {
                 if matches_prefix(&argv, &pat) {
                     return Out::Deny(hit(Rule::Git01, What::RawPush(what.join(" "))));
                 }
+            }
+            if gh_api_writes_refs(&argv) {
+                return Out::Deny(hit(Rule::Git01, What::RawPush("gh api".into())));
             }
         }
         #[cfg(feature = "primary")]
@@ -1082,7 +1093,7 @@ impl<'a> View<'a> {
 
     /// Whether a write to `k` (a key) is refused. `bash` is true for a Bash write target, false for a tool.
     fn write_verdict(&self, k: &str, reach: Reach, glob: bool, bash: bool, st: &St) -> Option<Hit> {
-        if self.secret.hits(k, reach, glob) {
+        if self.secret.hits(k, reach, glob) || (paths::opaque_key(k) && !self.secret.is_empty()) {
             return Some(hit(Rule::Path01, What::Secret(k.to_string())));
         }
         let covers = |root: &String| inside(k, root) || (reach == Reach::Tree && inside(root, k));
@@ -1118,8 +1129,11 @@ impl<'a> View<'a> {
         self.confinement(k, reach)
     }
 
-    fn read_verdict(&self, k: &str, glob: bool, path_like: bool) -> Option<Hit> {
-        if self.secret.hits(k, Reach::File, glob) {
+    /// Whether a read of `k` is refused. `reach` is [`Reach::Tree`] for a recursive read (`grep -r`, `cp -r`,
+    /// `tar`, a Grep or Glob over a directory): an ancestor of a secret path is then a hit too.
+    fn read_verdict(&self, k: &str, reach: Reach, glob: bool, path_like: bool) -> Option<Hit> {
+        // A device path or a share of this machine can name a secret under another spelling.
+        if self.secret.hits(k, reach, glob) || (paths::opaque_key(k) && !self.secret.is_empty()) {
             return Some(hit(Rule::Path01, What::Secret(k.to_string())));
         }
         if self.exec_homes.iter().any(|h| inside(k, h)) {
@@ -1164,7 +1178,8 @@ impl<'a> View<'a> {
         };
         let found = match access {
             Access::Write => self.write_verdict(&k, Reach::File, glob, false, &st),
-            _ => self.read_verdict(&k, glob, true),
+            Access::Search => self.read_verdict(&k, Reach::Tree, glob, true),
+            _ => self.read_verdict(&k, Reach::File, glob, true),
         };
         found.map_or(Out::Allow, Out::Deny)
     }
@@ -1196,7 +1211,7 @@ impl<'a> View<'a> {
         if write {
             self.write_verdict(&k, reach, w.glob, true, st)
         } else {
-            self.read_verdict(&k, w.glob, true)
+            self.read_verdict(&k, reach, w.glob, true)
         }
     }
 
@@ -1239,6 +1254,11 @@ impl<'a> View<'a> {
 
     fn read_paths(&self, seg: &Seg, name: &str, cwd: &Path, at: &At) -> Out {
         let skip = message_value_indexes(seg, name);
+        let reach = if recursive_read(seg, name) {
+            Reach::Tree
+        } else {
+            Reach::File
+        };
         for (idx, w) in seg.words.iter().enumerate().skip(1) {
             if skip.contains(&idx) {
                 continue;
@@ -1247,6 +1267,11 @@ impl<'a> View<'a> {
                 continue;
             };
             let Some(text) = self.literal(&candidate) else {
+                // `cat $CLAUDE_CONFIG_DIR/.credentials.json`: the prefix is unknown, the credential name is not.
+                let base = candidate.text.rsplit(['/', '\\']).next().unwrap_or("");
+                if !base.is_empty() && !base.contains('$') && self.secret.basename_hits(base) {
+                    return Out::Deny(hit(Rule::Path01, What::Secret(candidate.text.clone())));
+                }
                 if self.kind == Kind::Executor && path_like(&candidate.text) {
                     return Out::Deny(self.not_literal(&candidate.text));
                 }
@@ -1256,7 +1281,7 @@ impl<'a> View<'a> {
                 continue;
             }
             let k = key(&self.abs(&text, cwd, at));
-            if let Some(h) = self.read_verdict(&k, candidate.glob, path_like(&text)) {
+            if let Some(h) = self.read_verdict(&k, reach, candidate.glob, path_like(&text)) {
                 return Out::Deny(h);
             }
         }
@@ -2483,6 +2508,201 @@ const PWSH_READ: &[&str] = &[
     "pop-location",
     "popd",
 ];
+
+/// Whether `gh api` writes to an endpoint that moves a branch: refs, contents, merges or branch settings. A
+/// write is an explicit non-GET method or a field (`-f`, `-F`, `--input`), which makes gh send a POST.
+///
+/// The GraphQL endpoint takes every request as a POST, so its method says nothing: a GraphQL call is refused when
+/// its query text holds a `mutation` (`mergePullRequest`, `createRef`, `updateRef` ...) or when the query is not
+/// on the command line at all (`query=@file`, `--input`), where the policy cannot read it.
+fn gh_api_writes_refs(argv: &[String]) -> bool {
+    if argv.get(1).is_none_or(|w| w != "api") {
+        return false;
+    }
+    let a: Vec<String> = argv.iter().skip(2).map(|w| w.to_ascii_lowercase()).collect();
+    let mut method: Option<String> = None;
+    let mut fields = false;
+    let mut values: Vec<&str> = Vec::new();
+    let mut input = false;
+    let mut endpoint: Option<&str> = None;
+    let mut i = 0;
+    while i < a.len() {
+        let w = a[i].as_str();
+        if w == "-x" || w == "--method" {
+            method = a.get(i + 1).cloned();
+            i += 2;
+            continue;
+        }
+        if let Some(m) = w
+            .strip_prefix("--method=")
+            .or_else(|| w.strip_prefix("-x").filter(|m| !m.is_empty()))
+        {
+            method = Some(m.to_string());
+        } else if matches!(w, "-f" | "-F" | "--field" | "--raw-field" | "--input")
+            || w.starts_with("--field=")
+            || w.starts_with("--raw-field=")
+            || w.starts_with("--input=")
+        {
+            fields = true;
+            input |= w == "--input" || w.starts_with("--input=");
+            if let Some((_, v)) = w.split_once('=') {
+                values.push(v);
+            } else {
+                if let Some(v) = a.get(i + 1) {
+                    values.push(v);
+                }
+                i += 1;
+            }
+        } else if !w.starts_with('-') && endpoint.is_none() {
+            endpoint = Some(w);
+        }
+        i += 1;
+    }
+    if endpoint.is_some_and(|e| e.trim_end_matches('/').rsplit('/').next() == Some("graphql")) {
+        // A field's value is `name=value`; `name=@path` (or `@-`) reads the value from a file or standard input.
+        let hidden = input
+            || values
+                .iter()
+                .any(|v| v.split_once('=').is_some_and(|(_, x)| x.starts_with('@')));
+        return hidden || values.iter().any(|v| v.contains("mutation"));
+    }
+    let writes = match method.as_deref() {
+        Some(m) => m != "get" && m != "head",
+        None => fields,
+    };
+    writes
+        && endpoint.is_some_and(|e| {
+            ["/git/", "/contents/", "/merges", "/merge", "/branches/"]
+                .iter()
+                .any(|p| e.contains(p))
+        })
+}
+
+/// Whether a command prints a stored credential: `gh auth token`, `gh auth status -t`, `git credential fill`,
+/// `cmdkey /list`, and `env` or `printenv` with no operand (the whole environment).
+fn credential_command(argv: &[String], name: &str) -> bool {
+    let a: Vec<String> = argv.iter().skip(1).map(|w| w.to_ascii_lowercase()).collect();
+    let has = |w: &str| a.iter().any(|x| x == w);
+    match name {
+        "gh" => {
+            a.first().is_some_and(|w| w == "auth")
+                && (a.get(1).is_some_and(|w| w == "token") || has("-t") || has("--show-token"))
+        }
+        "git" => {
+            // The subcommand: the first word that is neither a global option nor the value of `-c` or `-C`.
+            let mut it = a.iter();
+            let mut sub = None;
+            while let Some(w) = it.next() {
+                if w == "-c" || w == "-C" {
+                    it.next();
+                } else if !w.starts_with('-') {
+                    sub = Some(w);
+                    break;
+                }
+            }
+            sub.is_some_and(|w| w == "credential" || w.starts_with("credential-"))
+        }
+        "git-credential-manager" | "git-credential-manager-core" | "git-credential-store" => true,
+        "cmdkey" => has("/list") || a.iter().any(|w| w.starts_with("/list:")),
+        "printenv" => a.iter().all(|w| w.starts_with('-')) || a.iter().any(|w| secret_name(w)),
+        "env" => a.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether a variable name reads like a credential's: `GH_TOKEN`, `API_KEY`, `DB_PASSWORD`.
+fn secret_name(name: &str) -> bool {
+    const PARTS: &[&str] = &[
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "API_KEY",
+        "APIKEY",
+        "ACCESS_KEY",
+        "PRIVATE_KEY",
+        "CREDENTIAL",
+    ];
+    let up = name.to_ascii_uppercase();
+    PARTS.iter().any(|p| up.contains(p))
+}
+
+/// Whether a word expands a variable named like a credential: `$GH_TOKEN`, `${API_KEY}`, `$env:NPM_TOKEN`.
+fn secret_variable(w: &Word) -> bool {
+    let t = &w.text;
+    let mut rest = t.as_str();
+    while let Some(i) = rest.find('$') {
+        rest = &rest[i + 1..];
+        let r = rest.strip_prefix('{').unwrap_or(rest);
+        let r = if r.len() > 4 && r[..4].eq_ignore_ascii_case("env:") {
+            &r[4..]
+        } else {
+            r
+        };
+        let name: String = r
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if secret_name(&name) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a command runs code given inline on its command line: `python -c`, `node -e`, `perl -e`, `ruby -e`,
+/// `php -r`, `deno eval`.
+fn inline_code(argv: &[String], name: &str) -> bool {
+    // The interpreter's own options: the words before the script, the module or the first operand.
+    let opts = || {
+        argv.iter()
+            .skip(1)
+            .map(String::as_str)
+            .take_while(|w| w.starts_with('-') && *w != "-m" && *w != "--")
+    };
+    let python = name.starts_with("python") || matches!(name, "py" | "pypy" | "pypy3");
+    if python {
+        // `-c` alone or at the end of a cluster (`-Ic`, `-uc`).
+        return opts().any(|w| w.len() > 1 && !w.starts_with("--") && w.ends_with('c'));
+    }
+    match name {
+        "node" | "nodejs" | "bun" => opts().any(|w| matches!(w, "-e" | "-p" | "--eval" | "--print" | "-pe")),
+        "deno" => argv.get(1).is_some_and(|w| w == "eval"),
+        "perl" | "ruby" => opts().any(|w| w.starts_with("-e") || w.starts_with("-E")),
+        "php" => opts().any(|w| w == "-r"),
+        _ => false,
+    }
+}
+
+/// Whether a command reads every file below its path arguments: a recursive search, copy or archive. Its read
+/// targets then reach a whole tree, so a directory that holds a secret path is refused like the secret itself.
+fn recursive_read(seg: &Seg, name: &str) -> bool {
+    let flags = || seg.words.iter().skip(1).map(|w| w.text.as_str());
+    // A short-option cluster (`-rn`, `-Ra`) that holds one of `letters`.
+    let cluster = |w: &str, letters: &[char]| {
+        w.len() > 1 && w.starts_with('-') && !w.starts_with("--") && w[1..].chars().any(|c| letters.contains(&c))
+    };
+    // A PowerShell `-Recurse`, abbreviated or not.
+    let recurse = |w: &str| {
+        let l = w.to_ascii_lowercase();
+        l.len() >= 2 && l.starts_with('-') && "-recurse".starts_with(l.as_str())
+    };
+    match name {
+        "rg" | "ag" | "ack" | "find" | "fd" | "tar" | "bsdtar" | "zip" | "7z" | "7za" | "jar" | "rsync"
+        | "robocopy" | "xcopy" | "compress-archive" => true,
+        "grep" | "egrep" | "fgrep" | "zgrep" => flags().any(|w| {
+            cluster(w, &['r', 'R'])
+                || matches!(w, "--recursive" | "--dereference-recursive" | "--directories=recurse")
+                || w.starts_with("--directories=r")
+        }),
+        "cp" | "scp" => flags().any(|w| cluster(w, &['r', 'R', 'a']) || matches!(w, "--recursive" | "--archive")),
+        "ls" => flags().any(|w| cluster(w, &['R']) || w == "--recursive" || (w.len() >= 4 && recurse(w))),
+        "get-childitem" | "gci" | "dir" | "copy-item" | "copy" | "cpi" | "select-string" | "sls" => {
+            flags().any(recurse)
+        }
+        _ => false,
+    }
+}
 
 #[cfg(test)]
 mod tests {

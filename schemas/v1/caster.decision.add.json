@@ -21,6 +21,10 @@
       "default": ""
     }
   },
+  "required": [
+    "entry",
+    "path"
+  ],
   "$defs": {
     "DecisionEntry": {
       "description": "One entry of the append-only `DECISIONS.md`.",
@@ -69,7 +73,16 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "date",
+        "question",
+        "title",
+        "choice",
+        "text",
+        "source",
+        "affects"
+      ]
     }
   }
 }

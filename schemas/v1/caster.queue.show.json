@@ -15,5 +15,9 @@
       },
       "default": []
     }
-  }
+  },
+  "required": [
+    "date",
+    "notes"
+  ]
 }

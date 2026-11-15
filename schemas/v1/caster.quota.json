@@ -19,6 +19,10 @@
       "default": []
     }
   },
+  "required": [
+    "usage",
+    "history"
+  ],
   "$defs": {
     "Usage": {
       "description": "One quota reading of one provider. Numbers only: never a token or a header.",
@@ -55,7 +59,14 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "provider",
+        "windows",
+        "read_at",
+        "note",
+        "stale"
+      ]
     },
     "Window": {
       "description": "One quota window of one provider (the cockpit's shape).",
@@ -80,7 +91,12 @@
           "format": "date-time",
           "default": null
         }
-      }
+      },
+      "required": [
+        "label",
+        "used",
+        "resets"
+      ]
     },
     "QuotaPoint": {
       "description": "One past reading: (window label, percent used) pairs (the cockpit's history line).",
@@ -113,7 +129,12 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "source",
+        "at",
+        "windows"
+      ]
     }
   }
 }

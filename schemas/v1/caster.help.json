@@ -14,5 +14,9 @@
       "type": "string",
       "default": ""
     }
-  }
+  },
+  "required": [
+    "command",
+    "text"
+  ]
 }

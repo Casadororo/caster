@@ -65,10 +65,17 @@ pub enum Flag {
     /// The review has findings without a decision.
     Undecided,
     /// The lane HEAD moved after the review's sha.
+    // `stale_review` in JSON, `stale-review` on the command line; each accepts the other spelling.
+    #[serde(alias = "stale-review")]
+    #[value(alias = "stale_review")]
     StaleReview,
     /// A lane commit without a gate record.
+    #[serde(alias = "gate-missing")]
+    #[value(alias = "gate_missing")]
     GateMissing,
     /// An executor run lock whose process is gone, with no summary.
+    #[serde(alias = "run-dead")]
+    #[value(alias = "run_dead")]
     RunDead,
 }
 
@@ -304,6 +311,7 @@ pub struct NextAction {
 /// `next` (`caster.next/1`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct NextOutput {
     pub verdict: Verdict,
@@ -313,6 +321,7 @@ pub struct NextOutput {
 /// `status --card` (`caster.status.card/1`): 1.5k tokens or fewer.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct StatusCard {
     pub project: String,

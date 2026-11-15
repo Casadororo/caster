@@ -302,7 +302,9 @@ fn project(ctx: &Ctx) -> Result<UninstallOutput, CasterError> {
     // An earlier uninstall cut short after its transaction is finished first: the owner confirmed it then.
     let finished_result = finish_pending(ctx, &ops)?;
     let recs = record::read_all(&dir, "init");
-    let txn = Txn::begin(&journal, "uninstall")?.with_git_env(git_env(&ctx.env));
+    let txn = Txn::begin(&journal, "uninstall")?
+        .with_git_env(git_env(&ctx.env))
+        .confine(&root);
     let mut plan = Plan::new(txn);
     plan_removals(ctx, &recs, &mut plan, Some(&root), &|_| false)?;
     let shown = plan.plan(Some(&root));

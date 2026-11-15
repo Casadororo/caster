@@ -1435,7 +1435,7 @@ Usage: caster brief [OPTIONS] <COMMAND>
 
 Commands:
   new     Write a brief skeleton for a slice
-  lint    Lint briefs (BR001 to BR009)
+  lint    Lint briefs (BR001 to BR009, PLACEHOLDER)
   show    Show a committed brief, or one of its sections
   commit  Commit briefs on the integration branch
   help    Print this message or the help of the given subcommand(s)
@@ -1486,7 +1486,7 @@ Global options:
 ## `caster brief lint`
 
 ```text
-Lint briefs (BR001 to BR009)
+Lint briefs (BR001 to BR009, PLACEHOLDER)
 
 Usage: caster brief lint [OPTIONS] [ID]
 
@@ -1548,7 +1548,9 @@ Arguments:
   <ID>...  
 
 Options:
-  -m, --message <SUMMARY>  
+  -m, --message <SUMMARY>  The summary in the commit subject (by default `Brief <IDs>: <SUMMARY>`);
+                           the subject shape and the trailers come from the project's commit
+                           conventions, and `--plan` prints the subject
   -h, --help               Print help
 
 Global options:
@@ -2109,7 +2111,8 @@ Arguments:
   <DECISION>
           Possible values:
           - fix
-          - no-change: `no-change` on the command line, `no_change` in JSON
+          - no-change: `no-change` on the command line, `no_change` in JSON; each accepts the other
+            spelling
           - later
 
 Options:

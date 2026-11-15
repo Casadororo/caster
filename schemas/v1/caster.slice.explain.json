@@ -27,6 +27,12 @@
       "default": []
     }
   },
+  "required": [
+    "id",
+    "stage",
+    "flags",
+    "chain"
+  ],
   "$defs": {
     "Stage": {
       "description": "A slice's stage. The highest stage with evidence wins.",
@@ -114,7 +120,13 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "stage",
+        "source",
+        "detail",
+        "matched"
+      ]
     }
   }
 }

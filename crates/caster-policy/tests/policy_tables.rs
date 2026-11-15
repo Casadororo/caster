@@ -81,6 +81,7 @@ fn run_table(file: &str) {
                 let access = match case.access.as_deref() {
                     Some("write") => Access::Write,
                     None | Some("read") => Access::Read,
+                    Some("search") => Access::Search,
                     Some(other) => panic!("{file} case {n}: unknown access {other}"),
                 };
                 let cwd = case

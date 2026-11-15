@@ -19,6 +19,10 @@
       "default": null
     }
   },
+  "required": [
+    "rows",
+    "next_cursor"
+  ],
   "$defs": {
     "SliceRow": {
       "description": "One row of `slice list`.",
@@ -68,7 +72,17 @@
           "format": "date-time",
           "default": null
         }
-      }
+      },
+      "required": [
+        "id",
+        "title",
+        "track",
+        "stage",
+        "flags",
+        "executor",
+        "lane",
+        "updated"
+      ]
     },
     "Stage": {
       "description": "A slice's stage. The highest stage with evidence wins.",

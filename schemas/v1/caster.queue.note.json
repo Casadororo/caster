@@ -17,5 +17,10 @@
       "type": "string",
       "default": ""
     }
-  }
+  },
+  "required": [
+    "date",
+    "line",
+    "path"
+  ]
 }

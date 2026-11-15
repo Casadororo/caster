@@ -14,7 +14,7 @@ The first release, 0.1.0.
   - the MCP server (`caster mcp serve`): pull-only, compact schemas, tool families, no owner or write-to-remote tools;
   - the Claude Code hook handlers (`caster hook <event>`): role resolution, the policy engine, owner provenance, launch checks, report and review capture, cut recording.
 - **Project adoption**: `init` and `setup` as journaled transactions with plans shown as diffs, managed blocks, key-by-key JSON settings merge, chaining of existing hook managers and Git LFS, `rollback` and `uninstall`.
-- **The slice lifecycle**: plan, briefs with lint rules BR001 to BR009, lanes in worktrees, gates with detached runs, blind reviews from recorded packets, decisions, serialized merges that re-run acceptance and the gate under the integration branch's config, and `push` as the only route to the remote.
+- **The slice lifecycle**: plan, briefs with lint rules BR001 to BR009 and PLACEHOLDER, lanes in worktrees, gates with detached runs, blind reviews from recorded packets, decisions, serialized merges that re-run acceptance and the gate under the integration branch's config, and `push` as the only route to the remote.
 - **Owner surfaces**: hold, go, sign-off, answers and protected-path allowances as owner acts with provenance; questions with defaults in the owner's language; an append-only DECISIONS file.
 - **Economy and recovery**: quota readers, pace, a cost model learned from the ledger, budget calibration, `next` with ready payloads, `recover` after a cut, and the `measure` family.
 - **Secondary executors**: `kimi`, `codex` and `generic` adapters in a separate sparse clone with an isolated home, a scrubbed environment, the `caster-guard` binary and a leak lint.
@@ -49,6 +49,9 @@ These are deliberate omissions:
 
 ### Known gaps
 
+- R-EXEC-01 and R-OWN-02 are soft in 0.1 (release review R1): the executor runs under the owner's OS account with no process sandbox, so the guard sees command lines, not what a script or build step reads; and a terminal owner act is a heuristic (terminals, no marker, no agent host among the ancestors) that a detached process with a new console passes. An OS boundary for executors (a separate account or a container) is left for a later release ([security model](docs/src/security.md#known-limits)).
+- R-GIT-01 is soft on the client: the pre-push hook checks the push's shape, `--no-verify` skips it and the forge API bypasses git (the policy refuses `gh api` writes to refs, contents, merges and branches and GraphQL mutations, but any other client of the API is outside it). Remote branch protection, which the owner configures, is the hard backstop.
+- The secret lint and the CAP008 capability scan are pattern matching: a secret in an unknown shape, or a send hidden behind an indirection the scan does not name, passes them.
 - The executor clone's history still contains the files its sparse checkout hides ([security model](docs/src/security.md)).
 - Claude Code facts that need a live session ship with their fallback active and are reported by doctor `FCT001` until confirmed locally.
 - Hooks are soft: a tool path the hooks do not observe is caught only by the git hooks, the merge gate and the remote.

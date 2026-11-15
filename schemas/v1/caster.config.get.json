@@ -16,5 +16,10 @@
       "type": "string",
       "default": ""
     }
-  }
+  },
+  "required": [
+    "key",
+    "value",
+    "source"
+  ]
 }

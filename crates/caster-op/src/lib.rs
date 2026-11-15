@@ -25,7 +25,7 @@ pub use providers::{
     Clock, DoctorCheck, GateRunner, PluginSource, PolicySource, Providers, QuotaSource, SessionLauncher, SessionSource,
     TranscriptSource,
 };
-pub use registry::{OpEntry, Registry, check_effect};
+pub use registry::{OpEntry, Registry, check_effect, redact_error, set_error_redactor};
 
 /// Re-exported so that family crates can derive and implement JSON Schema and clap traits without their own
 /// dependency, and so that [`declare_output!`] expands anywhere.

@@ -1,7 +1,8 @@
 # Commands
 
 Every command takes `--json` and prints one envelope; `--plan` previews any command that writes. Effects:
-R read, O ops dir, P repository, M machine, Rm remote, W owner only. MCP names are in parentheses.
+R read, O ops dir, P repository, M machine, Rm remote, W owner only. MCP names are in parentheses; `doctor`,
+`merge_plan` and `runs` are served only with `caster mcp serve --families ...,admin`.
 
 ## State (R)
 

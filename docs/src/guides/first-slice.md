@@ -4,6 +4,8 @@ This guide takes one slice, `T1`, from plan to push. Run it once end to end, wit
 
 ## 1. Plan the slice (orchestrator)
 
+A project that ran the README quickstart already has `T1` planned and its brief skeleton written; it starts at step 2 with `caster brief lint T1` (or plans its next slice under another ID). Otherwise:
+
 ```sh
 caster slice new T1 --title "Parse the config file" --commit
 caster slice show T1

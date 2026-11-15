@@ -24,7 +24,7 @@
 
 ## How caster enforces it
 
-- `caster brief new <ID> --mode full` writes the skeleton from the template; `caster brief lint <ID>` runs rules BR001 to BR009:
+- `caster brief new <ID> --mode full` writes the skeleton from the template; `caster brief lint <ID>` runs rules BR001 to BR009 and PLACEHOLDER:
 
   | ID | Finding |
   |---|---|
@@ -37,6 +37,7 @@
   | BR007 | the ID does not match the file name or the grammar |
   | BR008 | an executor brief leaks a forbidden term |
   | BR009 | a `run:` line uses the network, `git push`, `git config` or a credential path |
+  | PLACEHOLDER | a line still holds the skeleton's placeholder text |
 
 - `caster brief commit <ID> -m SUMMARY` commits it with the brief subject and trailers. `caster lane plan` and the Agent launch hook refuse a brief that is not committed there (`BRIEF_UNCOMMITTED`) or does not lint clean.
 - `caster accept <ID>` and `caster merge finish <ID>` read the brief from the integration branch, never from the lane, and pass every `run:` line through BR009 and the merger's policy before spawning it (R-ACC-01). A denied line fails with `POLICY_DENIED` and nothing runs.

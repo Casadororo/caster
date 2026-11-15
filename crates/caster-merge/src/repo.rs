@@ -208,9 +208,21 @@ impl<'a> Repo<'a> {
         self.grammar().review_key(id)
     }
 
-    /// The full SHA of the integration branch's head.
+    /// The full SHA of the integration branch's head; `NOT_FOUND`, naming the branch and the fix, when the
+    /// branch does not exist.
     pub fn integration_head(&self) -> Result<String, CasterError> {
-        self.git.rev_parse(&format!("refs/heads/{}", self.branch()))
+        self.git
+            .rev_parse(&format!("refs/heads/{}", self.branch()))
+            .map_err(|_| {
+                CasterError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "the integration branch {} does not exist (git.integration_branch in caster.toml)",
+                        self.branch()
+                    ),
+                )
+                .with_run(&format!("git branch {} <commit>", self.branch()))
+            })
     }
 
     /// Refuses unless the integration worktree has the integration branch checked out.
@@ -236,6 +248,24 @@ impl<'a> Repo<'a> {
     pub fn trusted_at(&self, sha: &str) -> Result<ProjectConfig, CasterError> {
         let env = git_env(self.ctx);
         Ok(Project::load_from_git_with(self.main_root(), sha, &|c| env.apply(c))?.cfg)
+    }
+
+    /// The plan entry of a slice (`paths.plan` in the integration worktree), when it is planned there.
+    pub fn planned(&self, id: &SliceId) -> Option<caster_contracts::flow::PlannedSlice> {
+        let text = std::fs::read_to_string(self.dir.join(self.cfg.paths.plan.trim())).ok()?;
+        caster_formats::plan::parse(&text)
+            .ok()?
+            .slice
+            .into_iter()
+            .find(|s| s.id == id.raw)
+    }
+
+    /// The lenses a slice is reviewed with: its own (`[[slice]] lenses`), else `[review] lenses`.
+    pub fn lenses(&self, id: &SliceId) -> Vec<String> {
+        self.planned(id)
+            .map(|s| s.lenses)
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| self.cfg.review.lenses.clone())
     }
 
     /// The brief's path for a slice, repository-relative.

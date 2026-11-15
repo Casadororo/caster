@@ -36,6 +36,13 @@
       "default": []
     }
   },
+  "required": [
+    "name",
+    "clone",
+    "branch",
+    "sparse",
+    "leaks"
+  ],
   "$defs": {
     "LintFinding": {
       "description": "One lint finding (`BR001` ... `BR009`, or a leak term).",
@@ -58,7 +65,12 @@
           "minimum": 0,
           "default": null
         }
-      }
+      },
+      "required": [
+        "rule",
+        "message",
+        "line"
+      ]
     }
   }
 }

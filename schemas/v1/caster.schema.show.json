@@ -11,5 +11,9 @@
     "schema": {
       "default": null
     }
-  }
+  },
+  "required": [
+    "name",
+    "schema"
+  ]
 }

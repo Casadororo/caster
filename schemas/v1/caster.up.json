@@ -21,6 +21,10 @@
       "default": null
     }
   },
+  "required": [
+    "session",
+    "token_expires"
+  ],
   "$defs": {
     "LaunchedSession": {
       "description": "A launched session.",
@@ -37,7 +41,11 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "short_id",
+        "name"
+      ]
     }
   }
 }

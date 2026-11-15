@@ -935,3 +935,32 @@ fn secrets_expose_only_on_request() {
     assert!(!s.is_empty());
     assert!(secret::Secret::default().is_empty());
 }
+
+#[test]
+fn flag_and_decision_values_accept_both_spellings_in_both_adapters() {
+    use caster_contracts::review::DecisionValue;
+    use caster_contracts::state::Flag;
+    use clap::ValueEnum;
+    for (text, want) in [
+        ("stale_review", Flag::StaleReview),
+        ("stale-review", Flag::StaleReview),
+        ("gate-missing", Flag::GateMissing),
+        ("run_dead", Flag::RunDead),
+    ] {
+        assert_eq!(
+            serde_json::from_value::<Flag>(json!(text)).unwrap(),
+            want,
+            "{text} in JSON"
+        );
+        assert_eq!(Flag::from_str(text, false).unwrap(), want, "{text} on the command line");
+    }
+    for text in ["no-change", "no_change"] {
+        assert_eq!(
+            serde_json::from_value::<DecisionValue>(json!(text)).unwrap(),
+            DecisionValue::NoChange
+        );
+        assert_eq!(DecisionValue::from_str(text, false).unwrap(), DecisionValue::NoChange);
+    }
+    // The canonical forms are unchanged: snake_case in JSON.
+    assert_eq!(serde_json::to_value(Flag::StaleReview).unwrap(), json!("stale_review"));
+}

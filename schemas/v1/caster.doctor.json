@@ -31,6 +31,12 @@
       "default": false
     }
   },
+  "required": [
+    "checks",
+    "rules",
+    "fix_plan",
+    "ok"
+  ],
   "$defs": {
     "CheckResult": {
       "description": "One doctor check: an ID, a status, evidence and a fix command.",
@@ -68,7 +74,15 @@
           ],
           "default": null
         }
-      }
+      },
+      "required": [
+        "id",
+        "family",
+        "status",
+        "message",
+        "evidence",
+        "fix"
+      ]
     },
     "CheckStatus": {
       "description": "The result of one doctor check.",
@@ -103,7 +117,13 @@
           },
           "default": []
         }
-      }
+      },
+      "required": [
+        "id",
+        "strength",
+        "live",
+        "enforced_by"
+      ]
     },
     "Strength": {
       "description": "How hard a rule's enforcement is.",

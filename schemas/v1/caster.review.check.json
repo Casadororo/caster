@@ -16,6 +16,10 @@
       "default": false
     }
   },
+  "required": [
+    "rows",
+    "ok"
+  ],
   "$defs": {
     "ReviewCheckRow": {
       "description": "One row of `review check`.",
@@ -47,7 +51,14 @@
           "type": "boolean",
           "default": false
         }
-      }
+      },
+      "required": [
+        "id",
+        "sha",
+        "undecided",
+        "stale",
+        "ok"
+      ]
     }
   }
 }

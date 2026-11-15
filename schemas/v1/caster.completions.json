@@ -12,5 +12,9 @@
       "type": "string",
       "default": ""
     }
-  }
+  },
+  "required": [
+    "shell",
+    "script"
+  ]
 }

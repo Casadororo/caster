@@ -806,7 +806,9 @@ pub(crate) fn run(ctx: &Ctx, input: InitInput) -> Result<InitOutput, CasterError
     // An uninstall cut short after its transaction still holds records that describe files now gone.
     crate::uninstall::finish_before_init(ctx, &ops_dir)?;
     let journal = project_journal(&ops_dir);
-    let txn = Txn::begin(&journal, "init")?.with_git_env(git_env(&ctx.env));
+    let txn = Txn::begin(&journal, "init")?
+        .with_git_env(git_env(&ctx.env))
+        .confine(&root);
     let mut plan = Plan::new(txn);
     let t = template_ctx(config.preset, cfg, det.lfs)?;
 
