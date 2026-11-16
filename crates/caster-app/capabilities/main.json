@@ -14,6 +14,16 @@
     "allow-project-refresh",
     "allow-settings-get",
     "allow-settings-set",
-    "allow-smoke-report"
+    "allow-smoke-report",
+    "allow-owner-state",
+    "allow-questions",
+    "allow-slice-show",
+    "allow-slice-explain",
+    "allow-review-show",
+    "allow-budget",
+    "allow-quota",
+    "allow-decisions",
+    "allow-queue-show",
+    "allow-next-actions"
   ]
 }

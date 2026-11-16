@@ -134,13 +134,50 @@ pub struct SettingsPatch {
     pub close_to_tray: Option<bool>,
 }
 
-/// The `status:changed` event: the focused project's new snapshot.
+/// The `status:changed` event: the focused project's new snapshot, and the marks of the files the snapshot does not
+/// cover.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct StatusChanged {
     pub project: String,
     pub status: StatusSnapshot,
+    pub marks: ReadMarks,
+}
+
+/// Marks of the files behind the reads no snapshot field follows (§3.8): the decisions file and the queue folder.
+/// Each is an opaque digest of sizes and modification times (empty when absent), so a screen re-reads `decisions`
+/// or `queue_show` only when its mark changed. A round whose marks moved is announced even when its snapshot did not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReadMarks {
+    pub decisions: String,
+    pub queue: String,
+}
+
+/// The history span of the `quota` command: one of three, so the argument is never free text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub enum HistorySpan {
+    #[serde(rename = "90m")]
+    Recent,
+    #[default]
+    #[serde(rename = "24h")]
+    Day,
+    #[serde(rename = "7d")]
+    Week,
+}
+
+impl HistorySpan {
+    /// The span as `caster quota --history` takes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HistorySpan::Recent => "90m",
+            HistorySpan::Day => "24h",
+            HistorySpan::Week => "7d",
+        }
+    }
 }
 
 /// How loud an `app:notice` is.

@@ -1,0 +1,17 @@
+---
+source: tests/screens.rs
+expression: "redact(v, scratch)"
+---
+{
+  "error": {
+    "code": "NOT_FOUND",
+    "category": "flow",
+    "message": "no review recorded for G1-S1",
+    "retryable": false,
+    "remediation": {
+      "action": "run",
+      "command": "caster review packet G1-S1"
+    },
+    "recovery": null
+  }
+}

@@ -1,0 +1,10 @@
+---
+source: tests/screens.rs
+expression: "redact(v, scratch)"
+---
+{
+  "date": "[date]",
+  "notes": [
+    "- 14:05 rerun the bench after G1-S2"
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "size": [
+    1280,
+    800
+  ],
+  "shots": [
+    {
+      "file": "app-needs.png",
+      "route": "#/needs?theme=dark"
+    },
+    {
+      "file": "app-projects.png",
+      "route": "#/projects?theme=dark"
+    },
+    {
+      "file": "app-work.png",
+      "route": "#/work?theme=dark&slice=W1-SIG"
+    },
+    {
+      "file": "app-budget-light.png",
+      "route": "#/budget?theme=light"
+    }
+  ],
+  "inputs": {
+    "fixture_ipc": "bc8a947f39265f84ba8dfe15970e5c2d7326dffa1bd640870c3df4730fe70306",
+    "fixture_build": "248c181eb7919dbae7af63fd505f1ce321ca8653a45615604cf00ce2b7e5d475"
+  }
+}

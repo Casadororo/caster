@@ -54,6 +54,16 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
         commands::settings_get,
         commands::settings_set,
         commands::smoke_report,
+        commands::owner_state,
+        commands::questions,
+        commands::slice_show,
+        commands::slice_explain,
+        commands::review_show,
+        commands::budget,
+        commands::quota,
+        commands::decisions,
+        commands::queue_show,
+        commands::next_actions,
     ])
 }
 

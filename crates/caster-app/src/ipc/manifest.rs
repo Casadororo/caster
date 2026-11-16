@@ -5,7 +5,11 @@
 //! The table is the single description of the IPC: a test checks that its command names are exactly
 //! [`crate::command_list::COMMANDS`], in order, and that the committed `ipc.json` is current.
 
-use crate::ipc::types::{AppInfo, Notice, ProjectsView, Settings, SettingsPatch, SmokePage, StatusChanged};
+use crate::ipc::types::{
+    AppInfo, HistorySpan, Notice, ProjectsView, Settings, SettingsPatch, SmokePage, StatusChanged,
+};
+use caster_contracts::review::ReviewShow;
+use caster_contracts::state::SliceDetail;
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
 
@@ -26,12 +30,18 @@ pub enum Shape {
 pub enum Input {
     /// A project ID that names a slot.
     ProjectId,
+    /// A slice ID: it parses with the project's ID grammar and is a known ID.
+    SliceId,
+    /// A `YYYY-MM-DD` date.
+    Date,
 }
 
 impl Input {
     fn as_str(self) -> &'static str {
         match self {
             Input::ProjectId => "project_id",
+            Input::SliceId => "slice_id",
+            Input::Date => "date",
         }
     }
 }
@@ -75,6 +85,12 @@ pub struct EventSpec {
 const PROJECT: Arg = Arg {
     name: "project",
     ty: ArgType::Str(Input::ProjectId),
+    optional: false,
+};
+
+const SLICE: Arg = Arg {
+    name: "id",
+    ty: ArgType::Str(Input::SliceId),
     optional: false,
 };
 
@@ -148,6 +164,92 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: false,
         about: "The `--smoke` self-test's report; refused outside `--smoke` mode.",
     },
+    CommandSpec {
+        name: "owner_state",
+        args: &[PROJECT],
+        returns: Shape::Contract("caster.owner.state/1"),
+        confirm: false,
+        about: "The hold, the gates, the protected requests and the owner's acts (registry op `owner.state`).",
+    },
+    CommandSpec {
+        name: "questions",
+        args: &[PROJECT],
+        returns: Shape::Contract("caster.ask.list/1"),
+        confirm: false,
+        about: "The open questions, at most 200 (registry op `ask.list`).",
+    },
+    CommandSpec {
+        name: "slice_show",
+        args: &[PROJECT, SLICE],
+        // CR: caster-contracts::review::Verdict. The data is `caster.slice.show/1`; see [`review_named`].
+        returns: Shape::App("SliceDetail"),
+        confirm: false,
+        about: "One slice with its evidence, review and brief (registry op `slice.show`).",
+    },
+    CommandSpec {
+        name: "slice_explain",
+        args: &[PROJECT, SLICE],
+        returns: Shape::Contract("caster.slice.explain/1"),
+        confirm: false,
+        about: "The evidence chain behind a slice's stage (registry op `slice.explain`).",
+    },
+    CommandSpec {
+        name: "review_show",
+        args: &[PROJECT, SLICE],
+        // CR: caster-contracts::review::Verdict. The data is `caster.review.show/1`; see [`review_named`].
+        returns: Shape::App("ReviewShow"),
+        confirm: false,
+        about: "A slice's review (registry op `review.show`).",
+    },
+    CommandSpec {
+        name: "budget",
+        args: &[PROJECT],
+        returns: Shape::Contract("caster.budget/1"),
+        confirm: false,
+        about: "The budget verdict, the pace and the calibration (registry op `budget`).",
+    },
+    CommandSpec {
+        name: "quota",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "history",
+                ty: ArgType::App("HistorySpan"),
+                optional: false,
+            },
+        ],
+        returns: Shape::Contract("caster.quota/1"),
+        confirm: false,
+        about: "The quota readings and their history over 90m, 24h or 7d (registry op `quota`).",
+    },
+    CommandSpec {
+        name: "decisions",
+        args: &[PROJECT],
+        returns: Shape::Contract("caster.decision.list/1"),
+        confirm: false,
+        about: "The decisions (registry op `decision.list`).",
+    },
+    CommandSpec {
+        name: "queue_show",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "date",
+                ty: ArgType::Str(Input::Date),
+                optional: true,
+            },
+        ],
+        returns: Shape::Contract("caster.queue.show/1"),
+        confirm: false,
+        about: "A day's queue, today when no date is given (registry op `queue.show`).",
+    },
+    CommandSpec {
+        name: "next_actions",
+        args: &[PROJECT],
+        returns: Shape::Contract("caster.next/1"),
+        confirm: false,
+        about: "The ranked next actions, at most 10; the app shows their payloads and never runs them (registry op `next`).",
+    },
 ];
 
 /// The events.
@@ -180,6 +282,40 @@ fn output<T: JsonSchema>() -> Value {
     serde_json::to_value(caster_contracts::schema::output_schema::<T>()).unwrap_or(Value::Null)
 }
 
+/// The name the review's verdict takes in the generated TypeScript.
+pub const REVIEW_VERDICT: &str = "ReviewVerdict";
+
+/// CR: caster-contracts::review::Verdict. Two contract types are named `Verdict` (the budget's and the review's), and
+/// `cargo xtask app gen` refuses two different definitions under one name, so `slice_show` and `review_show` cannot
+/// name their contracts yet. Until the review's verdict carries a schema name of its own, the manifest gives these
+/// two commands their contract's schema as an app type, with the review's `Verdict` definition renamed
+/// [`REVIEW_VERDICT`]. The JSON on the wire is the contract's, unchanged (`app_reads_match_cli_data`).
+fn review_named(mut schema: Value) -> Value {
+    let from = "#/$defs/Verdict";
+    let to = format!("#/$defs/{REVIEW_VERDICT}");
+    fn walk(v: &mut Value, from: &str, to: &str) {
+        match v {
+            Value::Object(m) => {
+                if m.get("$ref").and_then(Value::as_str) == Some(from) {
+                    m.insert("$ref".into(), Value::String(to.to_string()));
+                }
+                for x in m.values_mut() {
+                    walk(x, from, to);
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| walk(x, from, to)),
+            _ => {}
+        }
+    }
+    if let Some(defs) = schema.get_mut("$defs").and_then(Value::as_object_mut)
+        && let Some(v) = defs.remove("Verdict")
+    {
+        defs.insert(REVIEW_VERDICT.into(), v);
+    }
+    walk(&mut schema, from, &to);
+    schema
+}
+
 /// The schema of an app type the webview sends: generated for deserialisation.
 fn input<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
@@ -195,6 +331,9 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("StatusChanged", output::<StatusChanged>()),
         ("Notice", output::<Notice>()),
         ("SmokePage", input::<SmokePage>()),
+        ("HistorySpan", input::<HistorySpan>()),
+        ("SliceDetail", review_named(output::<SliceDetail>())),
+        ("ReviewShow", review_named(output::<ReviewShow>())),
     ]
 }
 

@@ -194,14 +194,17 @@ pub fn round(core: &AppCore, emit: &dyn Emit, project: &str, force: bool) {
     let Some(slot) = core.slot(project) else {
         return;
     };
-    let Some((snap, changed)) = slot.round(force) else {
+    let Some(r) = slot.round(force) else {
         return;
     };
-    publish(core, emit, project, &snap, changed, force);
+    // Moved read marks (a decision or a queue note) are announced like a forced round: the snapshot is the same,
+    // and its first error was already shown.
+    publish(core, emit, project, &r.snap, r.changed, force || r.marks_moved);
 }
 
 /// Tells the window about a round: its first error as a notice when the snapshot changed, then `projects:changed`
-/// and, for the focused project, `status:changed`, when the snapshot changed or the round was forced.
+/// and, for the focused project, `status:changed` with the slot's read marks, when the snapshot changed or the round
+/// was forced.
 pub fn publish(core: &AppCore, emit: &dyn Emit, project: &str, snap: &StatusSnapshot, changed: bool, force: bool) {
     if let Some(first) = snap.errors.first()
         && changed
@@ -216,6 +219,7 @@ pub fn publish(core: &AppCore, emit: &dyn Emit, project: &str, snap: &StatusSnap
         emit.status_changed(&StatusChanged {
             project: project.to_string(),
             status: snap.clone(),
+            marks: core.slot(project).map(|s| s.marks()).unwrap_or_default(),
         });
     }
 }

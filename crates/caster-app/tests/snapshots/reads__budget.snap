@@ -1,0 +1,19 @@
+---
+source: tests/screens.rs
+expression: "redact(v, scratch)"
+---
+{
+  "verdict": "go",
+  "reason": "no claude quota reading; the budget is unknown",
+  "window_used_pct": null,
+  "resets_in_min": null,
+  "pace": null,
+  "calibration": {
+    "n": 0,
+    "r2": 0.0,
+    "slope": 0.0,
+    "intercept": 0.0,
+    "calibrated": false
+  },
+  "usage": []
+}

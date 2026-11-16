@@ -10,6 +10,7 @@
   },
   "scripts": {
     "build": "vite build",
+    "build:fixture": "vite build --mode fixture",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run",
     "dev": "vite --host 127.0.0.1 --port 5173 --strictPort"

@@ -1,0 +1,65 @@
+---
+source: tests/screens.rs
+expression: "redact(v, scratch)"
+---
+{
+  "verdict": "go",
+  "actions": [
+    {
+      "rank": 1,
+      "kind": "push",
+      "why": "2 commits on main not on origin/main",
+      "do": {
+        "cmd": "caster push"
+      }
+    },
+    {
+      "rank": 2,
+      "kind": "launch",
+      "id": "G1-S2",
+      "why": "briefed, dependencies merged",
+      "do": {
+        "agent": "caster:lane",
+        "tool": "lane_plan",
+        "args": {
+          "id": "G1-S2"
+        }
+      }
+    },
+    {
+      "rank": 3,
+      "kind": "launch",
+      "id": "G2-S1",
+      "why": "briefed, dependencies merged",
+      "do": {
+        "agent": "caster:lane",
+        "tool": "lane_plan",
+        "args": {
+          "id": "G2-S1"
+        }
+      }
+    },
+    {
+      "rank": 4,
+      "kind": "brief",
+      "id": "G1-S3",
+      "why": "planned, no brief",
+      "do": {
+        "agent": "caster:brief-writer",
+        "prompt": "Brief G1-S3."
+      }
+    },
+    {
+      "rank": 5,
+      "kind": "ask_owner",
+      "id": "G1-S2",
+      "why": "question 1 open: Retry policy (default a)",
+      "do": {
+        "tool": "questions",
+        "args": {
+          "open": true
+        }
+      }
+    }
+  ]
+}

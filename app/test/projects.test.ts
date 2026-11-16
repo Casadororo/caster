@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import App from '../src/App.svelte';
 import { setIpc, type TestIpc } from '../src/lib/ipc';
 import { reset } from '../src/lib/stores/app';
+import { resetReads } from '../src/lib/stores/reads';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 
 let ipc: TestIpc;
@@ -19,6 +20,7 @@ async function mount(over = {}) {
 
 beforeEach(() => {
   reset();
+  resetReads();
   document.documentElement.dataset.theme = 'system';
 });
 afterEach(() => cleanup());

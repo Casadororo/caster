@@ -234,6 +234,12 @@ fn app_projects_show_missing_and_invalid_configs() {
         ErrorCode::ConfigInvalid,
         "a project whose config did not load has no status"
     );
+    // A slice ID's cheap checks come before the project's context: an empty or overlong ID is `USAGE` even there.
+    let long = "G1-S".to_string() + &"1".repeat(500);
+    for bad in ["", long.as_str()] {
+        let e = reads::slice_show(&core, "broken", bad).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+    }
     snap("projects_list_states", &json(&view), s);
 
     // `-C` on a listed repository focuses that slot rather than adding one.

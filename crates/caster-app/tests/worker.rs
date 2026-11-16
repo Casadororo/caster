@@ -4,11 +4,12 @@
 
 mod common;
 
-use caster_app::ipc::types::{Notice, StatusChanged};
+use caster_app::ipc::types::{Notice, ReadMarks, StatusChanged};
 use caster_app::reads;
 use caster_app::state::AppCore;
 use caster_app::worker::{self, Emit, Job};
 use common::*;
+use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -19,6 +20,8 @@ struct Record {
     events: Mutex<Vec<String>>,
     panic_once: AtomicBool,
     tx: Mutex<Option<mpsc::Sender<String>>>,
+    /// The read marks of every `status:changed`.
+    marks: Mutex<Vec<ReadMarks>>,
 }
 
 impl Record {
@@ -50,6 +53,7 @@ impl Emit for Record {
 
     fn status_changed(&self, ev: &StatusChanged) {
         self.push(format!("status:{}", ev.project));
+        self.marks.lock().unwrap().push(ev.marks.clone());
     }
 
     fn notice(&self, n: &Notice) {
@@ -76,6 +80,57 @@ fn app_rounds_from_commands_and_forced_rounds_are_announced() {
     // F5: a forced round is announced even when nothing changed.
     worker::round(&core, rec.as_ref(), "demo", true);
     assert_eq!(rec.take(), vec!["projects:1", "status:demo"]);
+}
+
+/// A registry write as the orchestrator's terminal makes it: `decision add` and `queue note` change no snapshot field.
+fn write_op(app: &App, op: &str, input: serde_json::Value) {
+    let vars = app
+        .world
+        .vars()
+        .into_iter()
+        .map(|(k, v)| (k, v.to_string_lossy().into_owned()))
+        .collect();
+    let mut opts = caster_op::GlobalOpts::default();
+    opts.json = true;
+    opts.project = Some(app.world.root().to_path_buf());
+    let ctx = caster::app_context(&opts, caster_op::EnvFacts::from_vars(vars, true, true)).expect("a CLI context");
+    caster::registry().run_json(&ctx, op, input).expect(op);
+}
+
+#[test]
+fn app_decisions_and_queue_notes_are_announced_by_their_marks() {
+    let app = App::new();
+    let rec = Arc::new(Record::default());
+    app.core.set_emit(rec.clone());
+    reads::project_status(&app.core, "demo").expect("a status");
+    rec.take();
+    let first = rec
+        .marks
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("the first status carries marks");
+    worker::round(&app.core, rec.as_ref(), "demo", false);
+    assert!(rec.take().is_empty(), "an unchanged round is silent");
+
+    // A queue note: the snapshot is the same, the queue's mark moved, so the round is announced.
+    write_op(&app, "queue.note", json!({"text": "rerun the bench"}));
+    worker::round(&app.core, rec.as_ref(), "demo", false);
+    assert_eq!(rec.take(), vec!["projects:1", "status:demo"]);
+    let after_note = rec.marks.lock().unwrap().last().cloned().unwrap();
+    assert_ne!(after_note.queue, first.queue, "the queue's mark moved");
+    assert_eq!(after_note.decisions, first.decisions, "the decisions' mark did not");
+
+    // A decision moves the decisions' mark alone.
+    write_op(&app, "decision.add", json!({"text": "Logs are JSON lines."}));
+    worker::round(&app.core, rec.as_ref(), "demo", false);
+    assert_eq!(rec.take(), vec!["projects:1", "status:demo"]);
+    let after_decision = rec.marks.lock().unwrap().last().cloned().unwrap();
+    assert_ne!(after_decision.decisions, after_note.decisions);
+    assert_eq!(after_decision.queue, after_note.queue);
+    worker::round(&app.core, rec.as_ref(), "demo", false);
+    assert!(rec.take().is_empty(), "nothing new: silent again");
 }
 
 #[test]

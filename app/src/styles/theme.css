@@ -25,6 +25,15 @@
   --green: #93c47d;
   --code: #c9b48a;
   --focus: #7fd3e0;
+  /* Stage tiles, as the cockpit draws them: planned, briefed, in flight, done. */
+  --st-plan: #181714;
+  --st-plan-ink: #a69f93;
+  --st-brief: #2a2722;
+  --st-brief-ink: #ddd6c8;
+  --st-fly: #b08035;
+  --st-fly-ink: #1a140a;
+  --st-done: #4a3d27;
+  --st-done-ink: #f0dfbf;
 }
 
 :root[data-theme='light'] {
@@ -46,6 +55,14 @@
   --green: #2f6b1c;
   --code: #6b4f1d;
   --focus: #00626e;
+  --st-plan: #f1ede6;
+  --st-plan-ink: #5a5348;
+  --st-brief: #e4ddd1;
+  --st-brief-ink: #2a261f;
+  --st-fly: #f3d9a8;
+  --st-fly-ink: #3d2a06;
+  --st-done: #d9cdb6;
+  --st-done-ink: #2e2414;
 }
 
 @media (prefers-color-scheme: light) {
@@ -68,6 +85,14 @@
     --green: #2f6b1c;
     --code: #6b4f1d;
     --focus: #00626e;
+    --st-plan: #f1ede6;
+    --st-plan-ink: #5a5348;
+    --st-brief: #e4ddd1;
+    --st-brief-ink: #2a261f;
+    --st-fly: #f3d9a8;
+    --st-fly-ink: #3d2a06;
+    --st-done: #d9cdb6;
+    --st-done-ink: #2e2414;
   }
 }
 

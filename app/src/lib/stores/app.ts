@@ -2,25 +2,27 @@
 // Every value comes from a command or an event; nothing here is computed from the disk.
 
 import { get, writable } from 'svelte/store';
-import type { AppInfo, CasterError, Notice, ProjectsView, StatusSnapshot, Theme } from '../gen/contracts';
+import type { AppInfo, CasterError, Notice, ProjectsView, ReadMarks, StatusSnapshot, Theme } from '../gen/contracts';
 import * as api from '../gen/ipc';
 
 export type ScreenId = 'needs' | 'projects' | 'session' | 'work' | 'budget' | 'decisions';
 
 /** The rail, in the order of Ctrl+1 … Ctrl+6. `ready` screens are built; the others arrive with later versions. */
 export const SCREENS: { id: ScreenId; label: string; ready: boolean }[] = [
-  { id: 'needs', label: 'Needs you', ready: false },
+  { id: 'needs', label: 'Needs you', ready: true },
   { id: 'projects', label: 'Projects', ready: true },
   { id: 'session', label: 'Session', ready: false },
-  { id: 'work', label: 'Work map', ready: false },
-  { id: 'budget', label: 'Budget', ready: false },
-  { id: 'decisions', label: 'Decisions', ready: false },
+  { id: 'work', label: 'Work map', ready: true },
+  { id: 'budget', label: 'Budget', ready: true },
+  { id: 'decisions', label: 'Decisions', ready: true },
 ];
 
 export const info = writable<AppInfo | null>(null);
 export const view = writable<ProjectsView | null>(null);
 /** The focused project's last snapshot. */
 export const status = writable<StatusSnapshot | null>(null);
+/** The focused project's read marks (decisions, queue) from its last `status:changed`; `null` before the first. */
+export const marks = writable<ReadMarks | null>(null);
 /** Reads that failed: `op: message`, shown in the amber strip; the last good data stays visible. */
 export const readErrors = writable<string[]>([]);
 export const notices = writable<Notice[]>([]);
@@ -28,6 +30,8 @@ export const screen = writable<ScreenId>('projects');
 export const theme = writable<Theme>('system');
 export const switcherOpen = writable(false);
 export const helpOpen = writable(false);
+/** Bumped by F5: the open screen's reads run again even when the snapshot did not change. */
+export const refreshTick = writable(0);
 
 const THEMES: Theme[] = ['system', 'dark', 'light'];
 
@@ -36,12 +40,14 @@ export function reset(): void {
   info.set(null);
   view.set(null);
   status.set(null);
+  marks.set(null);
   readErrors.set([]);
   notices.set([]);
   screen.set('projects');
   theme.set('system');
   switcherOpen.set(false);
   helpOpen.set(false);
+  refreshTick.set(0);
 }
 
 function message(e: unknown): string {
@@ -50,7 +56,7 @@ function message(e: unknown): string {
 }
 
 /** Runs a read; a failure goes to the amber strip under its op name. */
-async function read<T>(op: string, f: () => Promise<T>): Promise<T | null> {
+export async function read<T>(op: string, f: () => Promise<T>): Promise<T | null> {
   try {
     const v = await f();
     readErrors.update((xs) => xs.filter((x) => !x.startsWith(`${op}:`)));
@@ -90,7 +96,10 @@ export async function boot(): Promise<void> {
     view.set(v);
   });
   await api.onStatusChanged((ev) => {
-    if (ev.project === get(view)?.focused) status.set(ev.status);
+    if (ev.project === get(view)?.focused) {
+      marks.set(ev.marks);
+      status.set(ev.status);
+    }
   });
   await api.onAppNotice((n) => notices.update((xs) => [...xs.slice(-4), n]));
   const i = await read('app_info', () => api.appInfo());
@@ -107,7 +116,10 @@ export async function boot(): Promise<void> {
 /** Focuses a project: Rust queues its round first; its last snapshot shows at once. */
 export async function focus(id: string): Promise<void> {
   const v = await read('focus_project', () => api.focusProject(id));
-  if (v) view.set(v);
+  if (v) {
+    view.set(v);
+    marks.set(null);
+  }
   await loadStatus();
 }
 
@@ -123,6 +135,7 @@ export async function step(by: -1 | 1): Promise<void> {
 /** Refresh now (F5): a forced round for the focused project, or every project when none is focused. */
 export async function refresh(): Promise<void> {
   const id = get(view)?.focused ?? null;
+  refreshTick.update((n) => n + 1);
   await read('project_refresh', () => api.projectRefresh(id ?? undefined));
 }
 

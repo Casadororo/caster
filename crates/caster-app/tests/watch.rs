@@ -73,8 +73,27 @@ fn app_read_ops_do_not_mark_dirty() {
         reads::settings_set(&core, &json!({"theme": "dark"})).unwrap();
         let ctx = (core.slot("demo").unwrap().factory().unwrap())().unwrap();
         for op in READ_OPS {
-            reads::run_read(&core, &ctx, op, json!({})).unwrap();
+            // The slice reads need an ID; the rest take their defaults.
+            let input = if op.starts_with("slice.") || *op == "review.show" {
+                json!({"id": "G1-S1"})
+            } else {
+                json!({})
+            };
+            // `review.show` of a slice without a review is NOT_FOUND; it still reads only.
+            let _ = reads::run_read(&core, &ctx, op, input);
         }
+        // The read screens' commands (D2), each as the frontend calls it.
+        reads::owner_state(&core, "demo").unwrap();
+        reads::questions(&core, "demo").unwrap();
+        reads::slice_show(&core, "demo", "G1-S1").unwrap();
+        reads::slice_explain(&core, "demo", "G1-S1").unwrap();
+        let _ = reads::review_show(&core, "demo", "G1-S1");
+        reads::budget(&core, "demo").unwrap();
+        reads::quota(&core, "demo", caster_app::ipc::types::HistorySpan::Week).unwrap();
+        reads::decisions(&core, "demo").unwrap();
+        reads::queue_show(&core, "demo", None).unwrap();
+        reads::queue_show(&core, "demo", Some("2026-01-02")).unwrap();
+        reads::next_actions(&core, "demo").unwrap();
         core.slot("demo").unwrap().round(true).unwrap();
         reads::dump(&core);
     }

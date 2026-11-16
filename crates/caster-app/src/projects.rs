@@ -9,7 +9,7 @@
 //! Every slot's context takes one shared caching session source ([`SharedSessions`]): `claude agents --json` is a
 //! Node process and the sessions are machine-wide, so five projects would otherwise spawn it five times a round.
 
-use crate::ipc::types::{Badges, ConfigState, ProjectEntry};
+use crate::ipc::types::{Badges, ConfigState, ProjectEntry, ReadMarks};
 use crate::watch::{Dirty, Targets};
 use caster_contracts::config::UserConfig;
 use caster_contracts::economy::Verdict;
@@ -116,6 +116,9 @@ pub struct Slot {
     pub orchestrator: String,
     /// What the watcher registers for this project (§3.8); absent when its config did not load.
     pub watch: Option<Targets>,
+    /// The decisions file and the queue folder, whose marks each round takes; absent when the config did not load.
+    marked: Option<(PathBuf, PathBuf)>,
+    marks: Mutex<ReadMarks>,
     factory: Option<CtxFactory>,
     collector: Mutex<Option<Collector>>,
     last: Mutex<Option<StatusSnapshot>>,
@@ -144,6 +147,11 @@ impl Slot {
         lock(&self.last).clone()
     }
 
+    /// The marks the last round took.
+    pub fn marks(&self) -> ReadMarks {
+        lock(&self.marks).clone()
+    }
+
     /// When the last round finished.
     pub fn last_round(&self) -> Option<Instant> {
         *lock(&self.last_round)
@@ -170,10 +178,10 @@ impl Slot {
         false
     }
 
-    /// One round: `Collector::snapshot()` (which computes without storing `snapshot.json`). `force` starts from a
-    /// fresh collector, so the state is computed again even when the git stamp has not moved. Returns the snapshot
-    /// and whether it differs from the last one (`card.at` aside); `None` for a project whose config did not load.
-    pub fn round(&self, force: bool) -> Option<(StatusSnapshot, bool)> {
+    /// One round: `Collector::snapshot()` (which computes without storing `snapshot.json`), then the read marks.
+    /// `force` starts from a fresh collector, so the state is computed again even when the git stamp has not moved.
+    /// `None` for a project whose config did not load.
+    pub fn round(&self, force: bool) -> Option<Round> {
         let factory = self.factory.clone()?;
         let snap = {
             let mut c = lock(&self.collector);
@@ -183,10 +191,27 @@ impl Slot {
             c.as_mut().map(Collector::snapshot)?
         };
         *lock(&self.last_round) = Some(Instant::now());
-        let mut last = lock(&self.last);
-        let changed = last.as_ref().is_none_or(|old| !same_but_time(old, &snap));
-        *last = Some(snap.clone());
-        Some((snap, changed))
+        let changed = {
+            let mut last = lock(&self.last);
+            let changed = last.as_ref().is_none_or(|old| !same_but_time(old, &snap));
+            *last = Some(snap.clone());
+            changed
+        };
+        let marks_moved = self.marked.as_ref().is_some_and(|(decisions, queue)| {
+            let now = ReadMarks {
+                decisions: file_mark(decisions),
+                queue: folder_mark(queue),
+            };
+            let mut m = lock(&self.marks);
+            let moved = *m != now;
+            *m = now;
+            moved
+        });
+        Some(Round {
+            snap,
+            changed,
+            marks_moved,
+        })
     }
 
     /// The card entry of this slot.
@@ -207,6 +232,58 @@ impl Slot {
             milestone: self.milestone.clone(),
         }
     }
+}
+
+/// What one round found.
+#[derive(Debug, Clone)]
+pub struct Round {
+    pub snap: StatusSnapshot,
+    /// The snapshot differs from the last one (`card.at` aside).
+    pub changed: bool,
+    /// The read marks differ from the last round's: a decision or a queue note was written.
+    pub marks_moved: bool,
+}
+
+/// A digest of `parts`, as hex: marks travel in every `status:changed`, so they stay short.
+fn digest(parts: &[(String, u64, u128)]) -> String {
+    use std::hash::{Hash, Hasher};
+    if parts.is_empty() {
+        return String::new();
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    parts.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// One entry's (name, size, modification time in ns), from its metadata only: taking a mark reads no file.
+fn entry(name: String, m: &std::fs::Metadata) -> (String, u64, u128) {
+    let at = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    (name, m.len(), at)
+}
+
+/// The mark of one file: empty when it does not exist.
+pub fn file_mark(path: &Path) -> String {
+    std::fs::metadata(path).map_or_else(|_| String::new(), |m| digest(&[entry(String::new(), &m)]))
+}
+
+/// The mark of a folder's files (not recursive): empty when it does not exist or holds none.
+pub fn folder_mark(dir: &Path) -> String {
+    let mut parts: Vec<(String, u64, u128)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file()
+                .then(|| entry(e.file_name().to_string_lossy().into_owned(), &m))
+        })
+        .collect();
+    parts.sort();
+    digest(&parts)
 }
 
 /// Whether two snapshots are equal with `card.at` aside.
@@ -353,6 +430,8 @@ fn slot(
         error: None,
         orchestrator: orchestrator.to_string(),
         watch: None,
+        marked: None,
+        marks: Mutex::new(ReadMarks::default()),
         factory: None,
         collector: Mutex::new(None),
         last: Mutex::new(None),
@@ -373,6 +452,10 @@ fn slot(
                 s.milestone.clone_from(&p.config.project.milestone);
                 s.repo.clone_from(&p.main_root);
                 s.watch = Some(Targets::of(p));
+                s.marked = Some((
+                    caster_state::paths::project_path(p, &p.config.paths.decisions),
+                    p.ops_dir.join("queue"),
+                ));
                 let env = env.clone();
                 let sessions = sessions.clone();
                 s.factory = Some(Arc::new(move || {

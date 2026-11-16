@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "redact(v, scratch)"
+---
+{
+  "hold": {
+    "active": false,
+    "since": null,
+    "reason": null
+  },
+  "open_questions": [
+    1
+  ],
+  "gates": [
+    {
+      "name": "release-1",
+      "covers": [
+        "G1-*"
+      ],
+      "signed_off": false,
+      "waiting_on": [
+        "G1-S2",
+        "G1-S3"
+      ]
+    }
+  ],
+  "recent": []
+}

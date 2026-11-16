@@ -1,6 +1,6 @@
 <script lang="ts">
   // The frame of §2.1: the top bar, the amber error strip, the rail and the selected screen, with the keyboard map
-  // of §2.10. D1a ships the Projects screen; the other screens arrive with later versions.
+  // of §2.10. The Session screen arrives with a later version.
   import { onMount } from 'svelte';
   import TopBar from './components/TopBar.svelte';
   import Rail from './components/Rail.svelte';
@@ -8,6 +8,10 @@
   import Switcher from './components/Switcher.svelte';
   import Help from './components/Help.svelte';
   import Projects from './screens/Projects.svelte';
+  import NeedsYou from './screens/NeedsYou.svelte';
+  import WorkMap from './screens/WorkMap.svelte';
+  import Budget from './screens/Budget.svelte';
+  import Decisions from './screens/Decisions.svelte';
   import { action, inTextField } from './lib/keys';
   import {
     SCREENS,
@@ -90,6 +94,14 @@
     <main class="screen">
       {#if $screen === 'projects'}
         <Projects />
+      {:else if $screen === 'needs'}
+        <NeedsYou />
+      {:else if $screen === 'work'}
+        <WorkMap />
+      {:else if $screen === 'budget'}
+        <Budget />
+      {:else if $screen === 'decisions'}
+        <Decisions />
       {/if}
     </main>
   </div>
