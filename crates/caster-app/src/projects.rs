@@ -3,19 +3,85 @@
 //! The list is every `[projects.<id>]` of the user config (honouring `--user-config` and `CASTER_CONFIG` as the
 //! cockpit does), plus the `-C <dir>` project when no listed project has that repository. A slot holds the
 //! project's identity, a context factory (the CLI's context for that repository), a `caster_state::Collector`
-//! built with `Collector::new` (the app drives rounds itself, never `spawn`) and the last snapshot. The webview
-//! names projects by slot ID only.
+//! built with `Collector::new` (the app drives rounds itself, never `spawn`), the last snapshot, what it watches and
+//! its dirty mark (§3.8). The webview names projects by slot ID only.
+//!
+//! Every slot's context takes one shared caching session source ([`SharedSessions`]): `claude agents --json` is a
+//! Node process and the sessions are machine-wide, so five projects would otherwise spawn it five times a round.
 
 use crate::ipc::types::{Badges, ConfigState, ProjectEntry};
+use crate::watch::{Dirty, Targets};
 use caster_contracts::config::UserConfig;
 use caster_contracts::economy::Verdict;
+use caster_contracts::session::{SessionInfo, SubagentInfo};
 use caster_contracts::state::StatusSnapshot;
 use caster_contracts::{CasterError, ErrorCode};
-use caster_op::{EnvFacts, GlobalOpts, expand_home, same_path};
+use caster_op::{Ctx, EnvFacts, GlobalOpts, SessionSource, expand_home, same_path};
 use caster_state::{Collector, CtxFactory};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long the shared session list is reused (§3.3).
+pub const SESSIONS_TTL: Duration = Duration::from_secs(20);
+
+/// The session source every slot's context shares: the first context's own source (`ClaudeSessions`) behind a
+/// cache of [`SESSIONS_TTL`], one entry for live sessions and one for all. A failed read is not cached.
+pub struct SharedSessions {
+    ttl: Duration,
+    inner: Mutex<Option<Arc<dyn SessionSource>>>,
+    cache: Mutex<[CachedSessions; 2]>,
+}
+
+/// One cached session list and when it was read.
+type CachedSessions = Option<(Instant, Vec<SessionInfo>)>;
+
+impl SharedSessions {
+    pub fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            inner: Mutex::new(None),
+            cache: Mutex::new([None, None]),
+        }
+    }
+
+    /// Puts this source into `ctx`; the first context it adopts gives the source it wraps.
+    pub fn adopt(self: &Arc<Self>, ctx: &mut Ctx) {
+        {
+            let mut inner = lock(&self.inner);
+            if inner.is_none() {
+                *inner = Some(ctx.providers.sessions.clone());
+            }
+        }
+        ctx.providers.sessions = self.clone();
+    }
+
+    fn inner(&self) -> Result<Arc<dyn SessionSource>, CasterError> {
+        lock(&self.inner)
+            .clone()
+            .ok_or_else(|| CasterError::new(ErrorCode::Internal, "no session source yet"))
+    }
+}
+
+impl SessionSource for SharedSessions {
+    fn sessions(&self, all: bool) -> Result<Vec<SessionInfo>, CasterError> {
+        // The cache stays locked during a read, so two rounds at once still spawn one read.
+        let mut cache = lock(&self.cache);
+        let entry = &mut cache[usize::from(all)];
+        if let Some((at, v)) = entry.as_ref()
+            && at.elapsed() < self.ttl
+        {
+            return Ok(v.clone());
+        }
+        let v = self.inner()?.sessions(all)?;
+        *entry = Some((Instant::now(), v.clone()));
+        Ok(v)
+    }
+
+    fn subagents(&self, session_id: &str) -> Result<Vec<SubagentInfo>, CasterError> {
+        self.inner()?.subagents(session_id)
+    }
+}
 
 /// How the app was asked to start (the arguments of §3.12 that choose projects and files).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -48,10 +114,13 @@ pub struct Slot {
     pub error: Option<CasterError>,
     /// `[projects.<id>] orchestrator`: `auto`, a job name or a short ID.
     pub orchestrator: String,
+    /// What the watcher registers for this project (§3.8); absent when its config did not load.
+    pub watch: Option<Targets>,
     factory: Option<CtxFactory>,
     collector: Mutex<Option<Collector>>,
     last: Mutex<Option<StatusSnapshot>>,
     last_round: Mutex<Option<Instant>>,
+    dirty: Mutex<Option<Dirty>>,
 }
 
 impl std::fmt::Debug for Slot {
@@ -78,6 +147,27 @@ impl Slot {
     /// When the last round finished.
     pub fn last_round(&self) -> Option<Instant> {
         *lock(&self.last_round)
+    }
+
+    /// Marks a change seen at `now` (§3.8).
+    pub fn mark_dirty(&self, now: Instant) {
+        let mut d = lock(&self.dirty);
+        *d = Some(Dirty::touch(*d, now));
+    }
+
+    /// Whether a change waits for a round.
+    pub fn is_dirty(&self) -> bool {
+        lock(&self.dirty).is_some()
+    }
+
+    /// Clears the mark and says yes when its round is due at `now` (the debounce of §3.8).
+    pub fn take_if_due(&self, now: Instant, focused: bool) -> bool {
+        let mut d = lock(&self.dirty);
+        if d.is_some_and(|x| x.due(now, focused)) {
+            *d = None;
+            return true;
+        }
+        false
     }
 
     /// One round: `Collector::snapshot()` (which computes without storing `snapshot.json`). `force` starts from a
@@ -127,7 +217,7 @@ pub fn same_but_time(a: &StatusSnapshot, b: &StatusSnapshot) -> bool {
 }
 
 /// The badges of a card (§3.6). `needs_you` counts the hold, open questions, waiting gates, protected requests
-/// (D3 adds them to the card), sessions of this repository waiting for input, and a budget verdict other than `go`.
+/// (`owner.protected_waiting`), sessions of this repository waiting for input, and a budget verdict other than `go`.
 pub fn badges(s: &StatusSnapshot, orchestrator: Option<&str>, repo: &Path) -> Badges {
     let c = &s.card;
     let waiting_sessions = s
@@ -139,7 +229,7 @@ pub fn badges(s: &StatusSnapshot, orchestrator: Option<&str>, repo: &Path) -> Ba
     let mut b = Badges {
         questions: c.owner.open_questions,
         gates: n(c.owner.gates_waiting.len()),
-        protected: 0,
+        protected: n(c.owner.protected_waiting.len()),
         hold: c.hold.active,
         running: n(c.running.len()),
         merge: n(c.ready.merge.len()),
@@ -185,6 +275,7 @@ pub fn load(launch: &LaunchOpts, env: &EnvFacts) -> Result<ProjectList, CasterEr
     let explicit = explicit_user_config(launch, env);
     let (user, user_file) = caster_core::config::load_user(explicit.as_deref())?;
     let home = env.home();
+    let sessions = Arc::new(SharedSessions::new(SESSIONS_TTL));
     let mut slots: Vec<Arc<Slot>> = Vec::new();
     for (id, p) in &user.projects {
         let raw = p.repo.trim();
@@ -192,7 +283,7 @@ pub fn load(launch: &LaunchOpts, env: &EnvFacts) -> Result<ProjectList, CasterEr
             continue;
         }
         let repo = expand_home(raw, home.as_deref()).unwrap_or_else(|| PathBuf::from(raw));
-        slots.push(Arc::new(slot(id, &repo, &p.orchestrator, launch, env)));
+        slots.push(Arc::new(slot(id, &repo, &p.orchestrator, launch, env, &sessions)));
     }
     let mut launch_slot = None;
     if let Some(dir) = &launch.project_dir {
@@ -203,7 +294,7 @@ pub fn load(launch: &LaunchOpts, env: &EnvFacts) -> Result<ProjectList, CasterEr
                 .map_err(|_| CasterError::new(ErrorCode::Io, "cannot read the current directory"))?
                 .join(dir)
         };
-        let fresh = slot("", &dir, "auto", launch, env);
+        let fresh = slot("", &dir, "auto", launch, env, &sessions);
         let listed = slots
             .iter()
             .find(|s| same_path(&s.repo, &fresh.repo) || same_path(&s.repo, &dir))
@@ -241,7 +332,14 @@ pub fn load(launch: &LaunchOpts, env: &EnvFacts) -> Result<ProjectList, CasterEr
 }
 
 /// One slot for repository `repo`, listed under `id` (empty for the `-C` project: its config names it).
-fn slot(id: &str, repo: &Path, orchestrator: &str, launch: &LaunchOpts, env: &EnvFacts) -> Slot {
+fn slot(
+    id: &str,
+    repo: &Path,
+    orchestrator: &str,
+    launch: &LaunchOpts,
+    env: &EnvFacts,
+    sessions: &Arc<SharedSessions>,
+) -> Slot {
     let mut opts = GlobalOpts::default();
     opts.json = true;
     opts.project = Some(repo.to_path_buf());
@@ -254,10 +352,12 @@ fn slot(id: &str, repo: &Path, orchestrator: &str, launch: &LaunchOpts, env: &En
         config: ConfigState::Ok,
         error: None,
         orchestrator: orchestrator.to_string(),
+        watch: None,
         factory: None,
         collector: Mutex::new(None),
         last: Mutex::new(None),
         last_round: Mutex::new(None),
+        dirty: Mutex::new(None),
     };
     match caster::app_context(&opts, env.clone()) {
         Ok(ctx) => match (&ctx.project, &ctx.project_error) {
@@ -272,8 +372,14 @@ fn slot(id: &str, repo: &Path, orchestrator: &str, launch: &LaunchOpts, env: &En
                 };
                 s.milestone.clone_from(&p.config.project.milestone);
                 s.repo.clone_from(&p.main_root);
+                s.watch = Some(Targets::of(p));
                 let env = env.clone();
-                s.factory = Some(Arc::new(move || caster::app_context(&opts, env.clone())));
+                let sessions = sessions.clone();
+                s.factory = Some(Arc::new(move || {
+                    let mut ctx = caster::app_context(&opts, env.clone())?;
+                    sessions.adopt(&mut ctx);
+                    Ok(ctx)
+                }));
             }
             (None, Some(e)) => {
                 s.config = ConfigState::Invalid;
@@ -309,6 +415,7 @@ mod tests {
         let mut s = StatusSnapshot::default();
         s.card.owner.open_questions = 2;
         s.card.owner.gates_waiting = vec!["release-1".into()];
+        s.card.owner.protected_waiting = vec!["G1-S2".into()];
         s.card.hold.active = true;
         s.card.budget.verdict = Verdict::Slow;
         s.card.ready.merge = vec!["G1-S1".into()];
@@ -322,9 +429,59 @@ mod tests {
         s.sessions = vec![waiting, elsewhere];
         s.errors = vec!["git: x".into()];
         let b = badges(&s, Some("auto"), &repo);
-        assert_eq!(b.needs_you, 2 + 1 + 1 + 1 + 1, "{b:?}");
-        assert_eq!((b.merge, b.errors, b.hold), (1, 1, true));
+        assert_eq!(b.needs_you, 2 + 1 + 1 + 1 + 1 + 1, "{b:?}");
+        assert_eq!((b.merge, b.errors, b.hold, b.protected), (1, 1, true, 1));
         assert_eq!(b.session.as_deref(), Some("waiting"));
+    }
+
+    /// A session source that counts its reads.
+    #[derive(Default)]
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    impl Counting {
+        fn reads(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl SessionSource for Counting {
+        fn sessions(&self, _all: bool) -> Result<Vec<SessionInfo>, CasterError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![SessionInfo::default()])
+        }
+        fn subagents(&self, _: &str) -> Result<Vec<SubagentInfo>, CasterError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn app_shared_sessions_read_once_per_ttl_for_every_project() {
+        let counting = Arc::new(Counting::default());
+        let shared = Arc::new(SharedSessions::new(Duration::from_millis(200)));
+        let mut contexts: Vec<Ctx> = (0..5)
+            .map(|_| {
+                let mut providers = caster_op::fakes::providers();
+                providers.sessions = counting.clone();
+                Ctx::new(
+                    std::env::temp_dir(),
+                    EnvFacts::default(),
+                    UserConfig::default(),
+                    providers,
+                )
+            })
+            .collect();
+        for c in &mut contexts {
+            shared.adopt(c);
+        }
+        for c in &contexts {
+            assert_eq!(c.providers.sessions.sessions(false).unwrap().len(), 1);
+        }
+        assert_eq!(counting.reads(), 1, "five projects, one read");
+        contexts[0].providers.sessions.sessions(true).unwrap();
+        assert_eq!(counting.reads(), 2, "`all` is its own entry");
+        std::thread::sleep(Duration::from_millis(250));
+        contexts[3].providers.sessions.sessions(false).unwrap();
+        assert_eq!(counting.reads(), 3, "read again after the TTL");
     }
 
     #[test]

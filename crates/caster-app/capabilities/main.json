@@ -13,6 +13,7 @@
     "allow-project-status",
     "allow-project-refresh",
     "allow-settings-get",
-    "allow-settings-set"
+    "allow-settings-set",
+    "allow-smoke-report"
   ]
 }

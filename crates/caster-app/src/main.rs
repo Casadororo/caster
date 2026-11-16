@@ -3,6 +3,8 @@
 //! - no mode flag: the window, after the launch handshake (§4.1);
 //! - `--write-ipc <file>`: writes the IPC manifest (`ipc.json`, §3.7) and exits; no window;
 //! - `--dump-ipc <file>`: writes every read command's answer and exits; no window;
+//! - `--smoke <report.json>`: the window with the self-test of §6.4: no single-instance plugin, the report written
+//!   to the file, exit 0 when every screen showed its data;
 //! - `--check-launch`: runs the launch handshake and the startup checks, answers, and exits; no window. `caster app
 //!   --check-launch --data-dir <dir>` checks a launch by hand without opening the app, and the end-to-end handshake
 //!   test runs it.
@@ -28,7 +30,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 const USAGE: &str = "usage: caster-app [-C <dir>] [--project <id>] [--user-config <file>] [--data-dir <dir>] \
-                     [--hidden] [--write-ipc <file> | --dump-ipc <file> | --check-launch]";
+                     [--hidden] [--write-ipc <file> | --dump-ipc <file> | --smoke <file> | --check-launch]";
 
 /// What to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +39,7 @@ enum Mode {
     CheckLaunch,
     WriteIpc(PathBuf),
     DumpIpc(PathBuf),
+    Smoke(PathBuf),
 }
 
 /// Parses the arguments; an error is the usage message's first part.
@@ -58,12 +61,13 @@ fn parse(args: &[OsString]) -> Result<(Mode, LaunchOpts), String> {
             "--hidden" => o.hidden = true,
             "--write-ipc" => mode = Mode::WriteIpc(value("--write-ipc")?),
             "--dump-ipc" => mode = Mode::DumpIpc(value("--dump-ipc")?),
+            "--smoke" => mode = Mode::Smoke(value("--smoke")?),
             "--check-launch" => mode = Mode::CheckLaunch,
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
     if mode != Mode::Window && o.data_dir.is_none() {
-        return Err("--write-ipc, --dump-ipc and --check-launch need --data-dir".into());
+        return Err("--write-ipc, --dump-ipc, --smoke and --check-launch need --data-dir".into());
     }
     Ok((mode, o))
 }
@@ -108,7 +112,10 @@ fn main() -> ExitCode {
     let facts = OwnerFacts::gather(&env, &prepared.cwd, &prepared.user, cli, proof);
     let paths = prepared.paths.clone();
     let core = match AppCore::new(launch_opts, env, prepared.paths, &facts) {
-        Ok(c) => Arc::new(c),
+        Ok(mut c) => {
+            c.smoke = matches!(mode, Mode::Smoke(_));
+            Arc::new(c)
+        }
         Err(e) => {
             append_log(&paths, "start", &e);
             eprintln!("caster-app: {}", e.message);
@@ -121,8 +128,8 @@ fn main() -> ExitCode {
             text.push('\n');
             write(&file, text.as_bytes())
         }
-        _ => match caster_app::run(core.clone()) {
-            Ok(()) => ExitCode::SUCCESS,
+        _ => match caster_app::run(core.clone(), smoke_file(&mode)) {
+            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
             Err(e) => {
                 core.log_error(
                     "run",
@@ -131,6 +138,14 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+    }
+}
+
+/// The report file of `--smoke`.
+fn smoke_file(mode: &Mode) -> Option<PathBuf> {
+    match mode {
+        Mode::Smoke(f) => Some(f.clone()),
+        _ => None,
     }
 }
 
@@ -170,5 +185,11 @@ mod tests {
         let (m, _) = parse(&args(&["--check-launch", "--data-dir", "d"])).unwrap();
         assert_eq!(m, Mode::CheckLaunch);
         assert!(parse(&args(&["--check-launch"])).is_err(), "it needs --data-dir too");
+        let (m, _) = parse(&args(&["--smoke", "r.json", "--data-dir", "d"])).unwrap();
+        assert_eq!(m, Mode::Smoke(PathBuf::from("r.json")));
+        assert!(
+            parse(&args(&["--smoke", "r.json"])).is_err(),
+            "the smoke needs --data-dir"
+        );
     }
 }

@@ -62,6 +62,8 @@ caster-op = { path = "../caster-op" }
 caster-state = { path = "../caster-state" }
 chrono = { version = "0.4.45", features = ["serde"] }
 dirs = "7.0.0"
+# File watching (D1b): ReadDirectoryChangesW on Windows; the macOS FSEvents default is not needed.
+notify = { version = "8.2.2", default-features = false }
 schemars = { version = "1.2.3", features = ["chrono04", "preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }

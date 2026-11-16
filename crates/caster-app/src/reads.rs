@@ -4,7 +4,7 @@
 //! has only the known keys. No argument is a path, a URL, a command or a glob. Registry reads go through
 //! [`run_read`], which runs only the ops of [`READ_OPS`], each of them `Effect::Read` (checked by a test).
 
-use crate::ipc::types::{AppInfo, ProjectsView, Settings};
+use crate::ipc::types::{AppInfo, ProjectsView, Settings, SmokePage};
 use crate::state::AppCore;
 use crate::worker::Job;
 use caster_contracts::state::StatusSnapshot;
@@ -111,6 +111,31 @@ pub fn settings_set(core: &AppCore, patch: &Value) -> Result<Settings, CasterErr
     crate::settings::save(&core.paths, &next)?;
     core.set_settings(next.clone());
     Ok(next)
+}
+
+/// `smoke_report`: the page's self-test report, accepted only in `--smoke` mode (§6.4). Its texts are capped:
+/// 50 screens, 200 errors and violations, 500 characters each.
+pub fn smoke_report(core: &AppCore, mut report: SmokePage) -> Result<(), CasterError> {
+    if !core.smoke {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "smoke_report is accepted only in --smoke mode",
+        ));
+    }
+    let cap = |v: &mut Vec<String>| {
+        v.truncate(200);
+        for s in v.iter_mut() {
+            *s = s.chars().take(500).collect();
+        }
+    };
+    report.screens.truncate(50);
+    for s in &mut report.screens {
+        s.name = s.name.chars().take(40).collect();
+    }
+    cap(&mut report.errors);
+    cap(&mut report.csp_violations);
+    core.smoke_put(report);
+    Ok(())
 }
 
 /// `--dump-ipc`: every read command's answer, with one round per project first. Keys are the command names;

@@ -51,6 +51,11 @@
         {card.owner.open_questions}
         {card.owner.open_questions === 1 ? 'open question' : 'open questions'}
         {#if card.owner.gates_waiting.length > 0}· gates waiting: {card.owner.gates_waiting.join(', ')}{/if}
+        {#if (card.owner.protected_waiting ?? []).length > 0}
+          · <span data-testid="protected-waiting"
+            >protected paths wait for allow-protected: {(card.owner.protected_waiting ?? []).join(', ')}</span
+          >
+        {/if}
         {#if card.owner.needs_owner}· <strong>needs the owner</strong>{/if}
       </p>
       <h3>Budget</h3>

@@ -96,8 +96,28 @@ impl AppPaths {
     }
 }
 
+/// Every file this process wrote through [`write_atomic`] or [`note_written`], for the smoke report (§6.4).
+static WRITTEN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Records a file the app wrote.
+pub fn note_written(path: &Path) {
+    let mut w = WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !w.iter().any(|p| p == path) {
+        w.push(path.to_path_buf());
+    }
+}
+
+/// Every file the app wrote so far, in the order of the first write.
+pub fn written() -> Vec<PathBuf> {
+    WRITTEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// Writes `bytes` to `path` through a temporary file in the same dir and a rename, creating the dir.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CasterError> {
+    note_written(path);
     let io = |what: &str, e: std::io::Error| {
         CasterError::new(ErrorCode::Io, format!("cannot {what} {}: {}", path.display(), e.kind()))
     };

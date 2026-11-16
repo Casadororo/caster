@@ -102,6 +102,24 @@
         "app": "Settings"
       },
       "confirm": false
+    },
+    {
+      "name": "smoke_report",
+      "about": "The `--smoke` self-test's report; refused outside `--smoke` mode.",
+      "args": [
+        {
+          "name": "report",
+          "ts": "report",
+          "optional": false,
+          "schema": {
+            "$ref": "#/schemas/SmokePage"
+          }
+        }
+      ],
+      "returns": {
+        "nothing": true
+      },
+      "confirm": false
     }
   ],
   "events": [
@@ -124,6 +142,13 @@
       "about": "A background job failed or a refresh was skipped.",
       "payload": {
         "app": "Notice"
+      }
+    },
+    {
+      "name": "smoke:run",
+      "about": "`--smoke` only: the page runs its self-test and answers with `smoke_report`.",
+      "payload": {
+        "nothing": true
       }
     }
   ],
@@ -887,6 +912,13 @@
             "needs_owner": {
               "type": "boolean",
               "default": false
+            },
+            "protected_waiting": {
+              "description": "Slices whose merge was refused for protected paths and that wait for the owner's `allow-protected`\n(`owner state`'s `protected`). Omitted when empty.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [
@@ -1737,6 +1769,13 @@
             "needs_owner": {
               "type": "boolean",
               "default": false
+            },
+            "protected_waiting": {
+              "description": "Slices whose merge was refused for protected paths and that wait for the owner's `allow-protected`\n(`owner state`'s `protected`). Omitted when empty.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [
@@ -2600,6 +2639,77 @@
             "warn",
             "error"
           ]
+        }
+      }
+    },
+    "SmokePage": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "SmokePage",
+      "description": "The argument of `smoke_report`: what the page saw during the `--smoke` self-test (§6.4). Rust completes it\ninto the [`SmokeReport`] it writes.",
+      "type": "object",
+      "properties": {
+        "screens": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SmokeScreen"
+          },
+          "default": []
+        },
+        "errors": {
+          "description": "`window.onerror` messages and unhandled rejections.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "csp_violations": {
+          "description": "Every `securitypolicyviolation` the page saw: the directive and the blocked resource.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "SmokeScreen": {
+          "description": "One screen the `--smoke` self-test visited (§6.4).",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "The screen's name in the rail (`projects`).",
+              "type": "string",
+              "default": ""
+            },
+            "landmarks": {
+              "description": "How many `data-testid` landmarks it showed once its data arrived.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            },
+            "cards": {
+              "description": "How many project cards it showed.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            },
+            "ms": {
+              "description": "How long it took to show its data, in milliseconds.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            },
+            "ok": {
+              "description": "Whether it showed its data with no error.",
+              "type": "boolean",
+              "default": false
+            }
+          }
         }
       }
     }

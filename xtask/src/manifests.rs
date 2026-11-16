@@ -4,6 +4,9 @@
 //! - `Cargo.lock` records the workspace version for every workspace package (MAN002).
 //! - `plugin/.claude-plugin/plugin.json` and the `caster` entry of `.claude-plugin/marketplace.json` carry the
 //!   workspace version (MAN003), so the plugin version always equals the binary version (architecture §10.1).
+//! - The desktop app carries the workspace version too (docs/design/app.md §5.7): its own `[workspace.package]
+//!   version` in `crates/caster-app/Cargo.toml` (MAN004, checked only), `tauri.conf.json` and `app/package.json`
+//!   (MAN003, synced like the plugin).
 //!
 //! Without `--check` the command rewrites the plugin and marketplace versions in place (only the version
 //! string changes, so the files keep their layout). Member manifests and the lock file are only checked: cargo
@@ -22,6 +25,12 @@ pub const PLUGIN_JSON: &str = "plugin/.claude-plugin/plugin.json";
 pub const MARKETPLACE_JSON: &str = ".claude-plugin/marketplace.json";
 /// The plugin's name in the marketplace.
 pub const PLUGIN_NAME: &str = "caster";
+/// The desktop app's manifest: a workspace of its own, so its version is its own `[workspace.package] version`.
+pub const APP_CARGO_TOML: &str = "crates/caster-app/Cargo.toml";
+/// The desktop app's Tauri config.
+pub const APP_TAURI_CONF: &str = "crates/caster-app/tauri.conf.json";
+/// The desktop app's frontend package.
+pub const APP_PACKAGE_JSON: &str = "app/package.json";
 /// The package keys every member inherits from the workspace.
 const INHERITED: &[&str] = &["version", "edition", "rust-version", "publish"];
 
@@ -105,6 +114,30 @@ pub fn lock_findings(root: &Path, version: &str) -> Result<Vec<Finding>> {
     Ok(f)
 }
 
+/// MAN004: the app's own workspace version (`crates/caster-app/Cargo.toml`), when the app exists.
+pub fn app_cargo_findings(root: &Path, version: &str) -> Result<Vec<Finding>> {
+    let Some(text) = read_optional(&root.join(APP_CARGO_TOML))? else {
+        return Ok(Vec::new());
+    };
+    let t: toml::Table = toml::from_str(&text).with_context(|| format!("cannot parse {APP_CARGO_TOML}"))?;
+    let have = t
+        .get("workspace")
+        .and_then(|w| w.get("package"))
+        .and_then(|p| p.get("version"))
+        .and_then(toml::Value::as_str);
+    Ok(match have {
+        Some(v) if v == version => Vec::new(),
+        have => vec![Finding::file(
+            APP_CARGO_TOML,
+            "MAN004",
+            format!(
+                "the app's [workspace.package] version is {}, the workspace is {version}; set it by hand",
+                have.unwrap_or("missing")
+            ),
+        )],
+    })
+}
+
 /// The version of the plugin manifest's top level.
 fn plugin_version(v: &serde_json::Value) -> Option<&str> {
     v.get("version").and_then(serde_json::Value::as_str)
@@ -157,6 +190,16 @@ const JSON_MANIFESTS: &[JsonManifest] = &[
         path: MARKETPLACE_JSON,
         what: "the caster entry's version",
         get: marketplace_version,
+    },
+    JsonManifest {
+        path: APP_TAURI_CONF,
+        what: "the app's Tauri version",
+        get: plugin_version,
+    },
+    JsonManifest {
+        path: APP_PACKAGE_JSON,
+        what: "the app's frontend version",
+        get: plugin_version,
     },
 ];
 
@@ -221,6 +264,7 @@ fn run_at(root: &Path, check: bool) -> Result<ExitCode> {
     let version = workspace_version(root)?;
     let mut findings = member_findings(root)?;
     findings.extend(lock_findings(root, &version)?);
+    findings.extend(app_cargo_findings(root, &version)?);
     let st = json_state(root, &version)?;
     for path in &st.absent {
         println!("manifests: {path} is not present; skipped");
@@ -290,7 +334,58 @@ mod tests {
         assert!(member_findings(root).unwrap().is_empty());
         assert!(lock_findings(root, "0.2.0").unwrap().is_empty());
         let st = json_state(root, "0.2.0").unwrap();
-        assert!(st.findings.is_empty() && st.absent.is_empty());
+        assert!(st.findings.is_empty());
+        assert_eq!(st.absent, [APP_TAURI_CONF, APP_PACKAGE_JSON], "no app in the fixture");
+        assert!(
+            app_cargo_findings(root, "0.2.0").unwrap().is_empty(),
+            "no app, nothing to check"
+        );
+    }
+
+    #[test]
+    fn manifests_keep_the_app_version_in_sync() {
+        let dir = fixture(
+            INHERITS,
+            "{\"name\":\"caster\",\"version\":\"0.2.0\"}\n",
+            Some("{\"plugins\":[{\"name\":\"caster\",\"version\":\"0.2.0\"}]}\n"),
+        );
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("crates/caster-app")).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join(APP_CARGO_TOML),
+            "[package]\nname = \"caster-app\"\nversion.workspace = true\n[workspace.package]\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let tauri = "{\n  \"productName\": \"caster\",\n  \"version\": \"0.1.0\",\n  \"app\": {}\n}\n";
+        std::fs::write(root.join(APP_TAURI_CONF), tauri).unwrap();
+        let pkg = "{\n  \"name\": \"caster-app\",\n  \"version\": \"0.1.0\",\n  \"devDependencies\": { \"vite\": \"8.3.8\" }\n}\n";
+        std::fs::write(root.join(APP_PACKAGE_JSON), pkg).unwrap();
+        let cargo = app_cargo_findings(root, "0.2.0").unwrap();
+        assert_eq!(cargo.len(), 1);
+        assert!(
+            cargo[0].message.contains("is 0.1.0, the workspace is 0.2.0"),
+            "{cargo:?}"
+        );
+        let st = json_state(root, "0.2.0").unwrap();
+        let paths: Vec<&str> = st.findings.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, [APP_TAURI_CONF, APP_PACKAGE_JSON]);
+        // The sync rewrites the two JSON versions in place; the Cargo.toml stays a finding.
+        assert_eq!(run_at(root, false).unwrap(), ExitCode::from(crate::util::EXIT_FINDINGS));
+        assert_eq!(
+            std::fs::read_to_string(root.join(APP_TAURI_CONF)).unwrap(),
+            tauri.replace("0.1.0", "0.2.0")
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(APP_PACKAGE_JSON)).unwrap(),
+            pkg.replace("0.1.0", "0.2.0")
+        );
+        assert!(json_state(root, "0.2.0").unwrap().findings.is_empty());
+        // The repository's own app is in sync.
+        let ws = crate::util::workspace_root();
+        let v = workspace_version(&ws).unwrap();
+        assert!(app_cargo_findings(&ws, &v).unwrap().is_empty());
+        assert!(json_state(&ws, &v).unwrap().findings.is_empty());
     }
 
     #[test]
@@ -310,7 +405,7 @@ mod tests {
                 .contains("caster-a is 0.2.0")
         );
         let st = json_state(root, "0.2.0").unwrap();
-        assert_eq!(st.absent, vec![MARKETPLACE_JSON]);
+        assert_eq!(st.absent, vec![MARKETPLACE_JSON, APP_TAURI_CONF, APP_PACKAGE_JSON]);
         assert_eq!(st.findings.len(), 1);
         assert!(st.findings[0].message.contains("is 0.1.0, the workspace is 0.2.0"));
     }

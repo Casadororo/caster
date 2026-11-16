@@ -4,7 +4,7 @@
 //! without `async` runs on the main thread, and every caster call is blocking I/O (git, files). The app's own code
 //! uses no tokio API but `spawn_blocking` through `tauri::async_runtime`. Every error is a `CasterError`.
 
-use crate::ipc::types::{AppInfo, ProjectsView, Settings};
+use crate::ipc::types::{AppInfo, ProjectsView, Settings, SmokePage};
 use crate::reads;
 use crate::state::AppCore;
 use caster_contracts::state::StatusSnapshot;
@@ -72,4 +72,10 @@ pub async fn settings_set(core: State<'_, Shared>, patch: serde_json::Value) -> 
     .await?;
     core.theme_changed(s.theme);
     Ok(s)
+}
+
+#[tauri::command]
+pub async fn smoke_report(core: State<'_, Shared>, report: SmokePage) -> Result<(), CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::smoke_report(&core, report)).await
 }
