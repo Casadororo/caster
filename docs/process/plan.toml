@@ -120,3 +120,11 @@ depends = ["D3"]
 executor = "claude"
 gate = ""
 touches = []
+
+[[slice]]
+id = "Q3"
+title = "Wave 5 dogfood fixes: gate reuse by mode, lane commit and the slow gate, failed-run logs, build cache cleaning, waiting slices in next's JSON, flow colour"
+depends = []
+executor = "claude"
+gate = ""
+touches = []
