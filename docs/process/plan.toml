@@ -68,7 +68,7 @@ touches = []
 [[slice]]
 id = "D4"
 title = "Text hand-off helpers and the conversation feed in caster-claude"
-depends = ["D3"]
+depends = ["D3", "D3b"]
 executor = "claude"
 gate = ""
 touches = []
@@ -108,6 +108,14 @@ touches = []
 [[slice]]
 id = "Q2"
 title = "Polish: CLI colour, local-time queue, dependency-aware next, coloured CLI screenshots"
+depends = ["D3"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D3b"
+title = "Core follow-ups to D3: register the feed contract, bounded script reads in the hooks, card copy and doctor provenance"
 depends = ["D3"]
 executor = "claude"
 gate = ""
