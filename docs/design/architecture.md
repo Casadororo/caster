@@ -1885,7 +1885,13 @@ process/{methodology.md,STATUS.md,DECISIONS.md,plan.toml,pipeline_log.md}.j2
 process/briefs/_TEMPLATE.md.j2 (FULL and SPIKE)    process/reviews/README.md.j2
 hooks/{pre-commit,pre-push}.sh.j2   (LF, mode 0755, `git update-index --chmod=+x`; chain and LFS sections)
 hooks/lfs.sh.j2                      post-checkout, post-commit, post-merge delegates, only when LFS is in use
-gitattributes.fragment               .caster/hooks/* text eol=lf
+gitattributes.fragment               anchored `text eol=lf` rules for each file and directory init writes
+                                     (caster.toml, AGENTS.md, .gitignore, .gitattributes, the [paths] files,
+                                     the briefs and reviews dirs, the hooks dir); no `*` catch-all, and none for
+                                     a file the adopter already had that caster only adds a block to (own_eol)
+claude.gitattributes.fragment        the same for .claude/ (.gitattributes, .gitignore, settings.json), in
+                                     .claude/.gitattributes, so the root file names no Claude path; on a
+                                     core.autocrlf=true checkout a CLAUDE.md init creates is written with CRLF
 gitignore.fragment                   build/ (the root .gitignore, which executors see)
 claude.gitignore.fragment            worktrees/, in .claude/.gitignore (hidden from executors' sparse tree)
 settings.fragment.json               permissions.deny for credential paths and Bash(git push *);
