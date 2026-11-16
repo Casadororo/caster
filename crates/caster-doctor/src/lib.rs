@@ -12,7 +12,7 @@
 //! | MCP | `MCP001` | the MCP server command resolves |
 //! | HK | `HK001` | every hook command resolves |
 //! | AGT | `AGT001`–`AGT003` | the plugin validates; the agent types load; no binaries vendored in the repository (R-LOC-01) |
-//! | WT | `WT001`, `WT002` | prunable worktrees; lane worktrees with nothing left to merge |
+//! | WT | `WT001`–`WT003` | prunable worktrees; lane worktrees with nothing left to merge; the size of the slices' build caches |
 //! | WIN | `WIN001`, `WIN002` | the main root path length; `core.longpaths` |
 //! | DEC | `DEC001` | DECISIONS was only ever appended to, in history |
 //! | CTX | `CTX001`, `CTX002` | the size of the memory files every session loads; the orchestrator context guard |

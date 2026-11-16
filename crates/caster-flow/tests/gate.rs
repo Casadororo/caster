@@ -529,3 +529,96 @@ fn gate_install_sets_the_index_mode_without_staging_content() {
         "the new hook text is a worktree change, not a staged one"
     );
 }
+
+/// A full request is never answered by a fast pass (Q3's entry test): the docs-only gate records a fast pass for a
+/// tree, then `gate run --full` on the same tree runs every verify step and records a full pass.
+#[test]
+fn gate_full_request_runs_past_a_fast_pass() {
+    let repo = FixtureRepo::new("main");
+    let ran = repo.scratch().join("full.out");
+    let step1 = format!("echo one >> '{}'", sh_path(&ran));
+    let step2 = format!("echo two >> '{}'", sh_path(&ran));
+    let w = World::new(repo.config(&config_full(
+        &format!("[\"{step1}\", \"{step2}\"]"),
+        "",
+        "fast = \"echo fast\"\nfast_paths = [\"docs/**\"]\n",
+        "",
+    )));
+    w.repo.write("docs/a.md", "a\n");
+    w.repo.git(&["add", "docs/a.md"]);
+    let tree = w.repo.git(&["write-tree"]);
+    let fast = gate(&w, GateRunInput::default())
+        .expect("the fast gate")
+        .record
+        .expect("a record");
+    assert_eq!(
+        (fast.mode, fast.result, fast.tree.as_str()),
+        (GateMode::Fast, GateResult::Pass, tree.as_str())
+    );
+    assert!(!ran.exists(), "the fast gate ran no verify step");
+
+    // The same tree under --full: the fast pass is not reused; both verify steps run and a full pass is recorded.
+    let mut full = GateRunInput::default();
+    full.full = true;
+    let out = gate(&w, full.clone()).expect("the full gate");
+    let r = out.record.expect("a record");
+    assert_eq!(
+        (r.mode, r.result, r.tree.as_str()),
+        (GateMode::Full, GateResult::Pass, tree.as_str())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&ran).unwrap(),
+        "one\ntwo\n",
+        "the verify steps ran"
+    );
+    assert_eq!(out.steps.len(), 2, "{:?}", out.steps);
+    assert!(
+        out.explain.iter().any(|e| e.contains("only a fast pass exists")),
+        "{:?}",
+        out.explain
+    );
+    // Now a full pass exists: a second --full reuses it, and runs nothing.
+    let again = gate(&w, full).expect("the full gate again");
+    assert_eq!(again.record.as_ref().map(|r| r.mode), Some(GateMode::Full));
+    assert_eq!(
+        std::fs::read_to_string(&ran).unwrap(),
+        "one\ntwo\n",
+        "nothing ran twice"
+    );
+}
+
+/// Every failed run keeps its log, and the error names the step and carries the log's tail: the foreground gate
+/// (a single command is step 1 of 1) and the public gate behind `FlowGate`, which caster-merge uses.
+#[test]
+fn gate_failed_runs_keep_a_log_and_name_the_step() {
+    let w = World::with_config(&config_with("\"echo broken-one >&2; exit 3\"", ""));
+    let e = err(gate(&w, GateRunInput::default()));
+    assert_eq!(e.code, ErrorCode::GateFailed);
+    assert!(e.message.contains("at step 1 of 1 (exit 3)"), "{}", e.message);
+    assert!(e.message.contains("broken-one"), "the tail: {}", e.message);
+    let log = log_of(&e.message);
+    assert!(
+        std::fs::read_to_string(&log).unwrap().contains("broken-one"),
+        "{}",
+        log.display()
+    );
+
+    let e = FlowGate
+        .run(&w.ctx(), w.root(), GateMode::Full, "echo broken-two >&2; exit 5")
+        .expect_err("a failed gate is an error for FlowGate");
+    assert_eq!(e.code, ErrorCode::GateFailed);
+    assert!(e.message.contains("at step 1 of 1 (exit 5)"), "{}", e.message);
+    assert!(
+        std::fs::read_to_string(log_of(&e.message))
+            .unwrap()
+            .contains("broken-two")
+    );
+    assert_eq!(w.gate_records().last().map(|r| r.result), Some(GateResult::Fail));
+}
+
+/// The log path an error names (`; log <path>`).
+fn log_of(message: &str) -> std::path::PathBuf {
+    let rest = message.split("; log ").nth(1).expect("the error names a log");
+    let path = rest.lines().next().unwrap().trim();
+    std::path::PathBuf::from(path)
+}

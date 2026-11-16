@@ -251,3 +251,40 @@ fn strip(s: &str) -> String {
     }
     out
 }
+
+/// The waiting slices reach the data too (additively): `next --json`, `status --full --json` (what the cockpit
+/// reads) and the MCP `next` tool carry each with its stage and what it waits on; with nothing waiting, no key.
+#[test]
+fn next_json_and_mcp_carry_the_waiting_slices() {
+    let want = serde_json::json!([
+        {"id": PLANNED, "stage": "planned", "on": [DEP]},
+        {"id": BRIEFED, "stage": "briefed", "on": [DEP]},
+    ]);
+    let w = world(false);
+    let next: Value = w.ok(&["next"]);
+    assert_eq!(next["waiting"], want, "{next:#}");
+    let full: Value = w.ok(&["status", "--full"]);
+    assert_eq!(full["waiting"], want, "{full:#}");
+
+    let lines = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "next", "arguments": {}}}),
+    ];
+    let stdin: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let mut cmd = w.cmd(w.root());
+    cmd.args(["mcp", "serve", "--families", "core"]).write_stdin(stdin);
+    let out = cmd.output().expect("caster mcp serve spawns");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let reply: Value = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["id"] == 1)
+        .expect("the tools/call reply");
+    assert_eq!(reply["result"]["structuredContent"]["waiting"], want, "{reply:#}");
+
+    let merged = world(true);
+    let next: Value = merged.ok(&["next"]);
+    assert!(next.get("waiting").is_none(), "{next:#}");
+}

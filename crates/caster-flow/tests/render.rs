@@ -209,3 +209,100 @@ fn flow_text_renderings() {
 
     insta::assert_snapshot!("flow_text_renderings", s);
 }
+
+/// `brief lint` and `lane show` colour through the CLI palette when colour is on, and the coloured text is the
+/// plain text plus palette sequences that `terminal_safe` keeps; `lane clean` lists the build caches it removes.
+#[test]
+fn flow_brief_lint_and_lane_show_colour_through_the_palette() {
+    let paint = |o: &dyn Fn(&mut String, &RenderOpts)| {
+        let mut plain = String::new();
+        o(&mut plain, &RenderOpts::default());
+        let mut colour = RenderOpts::default();
+        colour.color = true;
+        let mut painted = String::new();
+        o(&mut painted, &colour);
+        (plain, painted)
+    };
+    let esc = char::from(0x1b);
+    let strip = |s: &str| strip_sgr(s);
+
+    let mut bad = BriefLintRow::default();
+    bad.id = "G1-S2".into();
+    bad.path = "docs/process/briefs/G1-S2.md".into();
+    bad.findings = vec![LintFinding::new("BR004", "no `run:` line", Some(14))];
+    let mut lint = BriefLint::default();
+    lint.briefs = vec![bad];
+    let (plain, painted) = paint(&|out, opts| Out(lint.clone()).render_text(out, opts));
+    assert!(!plain.contains(esc), "{plain}");
+    assert_eq!(strip(&painted), plain);
+    assert!(
+        painted.contains(&format!("{esc}[31m1 finding(s){esc}[0m")),
+        "red count: {painted:?}"
+    );
+    assert!(
+        painted.contains(&format!("{esc}[33mBR004{esc}[0m")),
+        "accent rule: {painted:?}"
+    );
+    let mut colour = RenderOpts::default();
+    colour.color = true;
+    let safe = caster_op::render(&Out(lint.clone()), &colour).unwrap().text;
+    assert_eq!(safe, painted, "terminal_safe keeps the palette's sequences");
+
+    let mut rep = LaneReport::default();
+    rep.slice = "G1-S2".into();
+    rep.sha = "9c1e2d4".into();
+    rep.accepted = Accepted::No;
+    rep.gate = "failed clippy".into();
+    let mut show = LaneShow::default();
+    show.id = "G1-S2".into();
+    show.report = Some(rep);
+    show.recorded_at = Some(ts());
+    let (plain, painted) = paint(&|out, opts| Out(show.clone()).render_text(out, opts));
+    assert!(!plain.contains(esc), "{plain}");
+    assert_eq!(strip(&painted), plain);
+    assert!(
+        painted.contains(&format!("{esc}[1mG1-S2{esc}[0m")),
+        "strong slice: {painted:?}"
+    );
+    assert!(
+        painted.contains(&format!("{esc}[31mno{esc}[0m")),
+        "red verdict: {painted:?}"
+    );
+    assert!(
+        painted.contains(&format!("{esc}[31mfailed clippy{esc}[0m")),
+        "red gate: {painted:?}"
+    );
+    let safe = caster_op::render(&Out(show.clone()), &colour).unwrap().text;
+    assert_eq!(safe, painted, "terminal_safe keeps the palette's sequences");
+
+    let mut cache = caster_contracts::flow::BuildCache::default();
+    cache.id = "G1-S1".into();
+    cache.path = "/w/build/G1-S1".into();
+    cache.bytes = 8 * 1024 * 1024 * 1024;
+    let mut clean = LaneCleanOutput::default();
+    clean.caches = vec![cache];
+    clean.cache_bytes = 8 * 1024 * 1024 * 1024;
+    let (plain, _) = paint(&|out, opts| Out(clean.clone()).render_text(out, opts));
+    assert_eq!(
+        plain,
+        "no lane worktrees\ncache /w/build/G1-S1 (G1-S1): 8.0 GB\n1 build cache(s) of merged slices, 8.0 GB\n"
+    );
+}
+
+/// `s` without its SGR sequences (`ESC [ digits m`).
+fn strip_sgr(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == char::from(0x1b) && chars.peek() == Some(&'[') {
+            for d in chars.by_ref() {
+                if d == 'm' {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}

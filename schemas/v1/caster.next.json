@@ -14,6 +14,13 @@
         "$ref": "#/$defs/NextAction"
       },
       "default": []
+    },
+    "waiting": {
+      "description": "The slices that wait on a dependency that has not merged, in plan order: shown, never acted on (`next`\nproposes no brief or launch for them). Omitted when empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WaitingSlice"
+      }
     }
   },
   "additionalProperties": false,
@@ -128,6 +135,48 @@
           ]
         }
       }
+    },
+    "WaitingSlice": {
+      "description": "A planned or briefed slice that waits on dependencies that have not merged.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "stage": {
+          "description": "`planned` or `briefed`.",
+          "$ref": "#/$defs/Stage",
+          "default": "planned"
+        },
+        "on": {
+          "description": "The dependencies (`depends` of the plan) that have not merged.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "stage",
+        "on"
+      ]
+    },
+    "Stage": {
+      "description": "A slice's stage. The highest stage with evidence wins.",
+      "type": "string",
+      "enum": [
+        "planned",
+        "briefed",
+        "building",
+        "built",
+        "reviewed",
+        "merged",
+        "pushed",
+        "signed_off"
+      ]
     }
   }
 }

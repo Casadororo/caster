@@ -537,6 +537,8 @@ fn scenario_a_day_in_the_project() {
             "session.role",
             "owner.act",
             "lane.started G1-S1",
+            // `lane commit` runs the gate before it commits, so the lane's pass is in the ledger too.
+            "gate.passed G1-S1",
             "commit G1-S1",
             "lane.reported G1-S1",
             "cost G1-S1",

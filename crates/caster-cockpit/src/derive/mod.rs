@@ -319,6 +319,7 @@ pub(crate) fn tiles(
             mentions: vec![],
             updated: sl.updated,
             wide: false,
+            waits_on: waits_on(s, &sl.id),
         })
         .collect();
     for p in planned {
@@ -340,6 +341,7 @@ pub(crate) fn tiles(
             mentions: said_ix.mentions(&sh),
             updated: None,
             short_id: sh,
+            waits_on: waits_on(s, &p.id),
             id: p.id.clone(),
             planned: Some(p),
             wide: false,
@@ -349,6 +351,16 @@ pub(crate) fn tiles(
         t.wide = ids.is_ambiguous(&t.short_id);
     }
     tiles
+}
+
+/// The dependencies a slice waits on, from the snapshot's `waiting` (`caster.status/1`, as `next` lists them).
+pub(crate) fn waits_on(s: &Snapshot, id: &str) -> Vec<String> {
+    s.status
+        .waiting
+        .iter()
+        .find(|w| w.id == id)
+        .map(|w| w.on.clone())
+        .unwrap_or_default()
 }
 
 /// A push owed to origin, when the integration branch is ahead of it.
@@ -574,6 +586,20 @@ pub(crate) mod tests {
         assert!(empty.asks.is_empty() && empty.tiles.is_empty() && empty.areas.is_empty());
         let typed = Cockpit::build(&Snapshot::default(), &Config::default());
         assert!(typed.asks.is_empty() && typed.tiles.is_empty() && typed.areas.is_empty());
+    }
+
+    #[test]
+    fn cockpit_tiles_read_the_waiting_slices_of_the_snapshot() {
+        let mut s = snapshot();
+        let mut w = caster_contracts::state::WaitingSlice::default();
+        w.id = "G21-S3E".into();
+        w.on = vec!["G28-E6B".into()];
+        s.status.waiting = vec![w];
+        let cock = Cockpit::build(&s, &cfg());
+        let t = cock.tile("G21-S3E").expect("the waiting slice's tile");
+        assert_eq!(t.waits_on, ["G28-E6B"]);
+        assert_eq!(t.word(), "waiting");
+        assert!(cock.tile("G28-E6B").expect("its dependency").waits_on.is_empty());
     }
 
     #[test]

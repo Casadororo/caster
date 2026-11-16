@@ -37,8 +37,6 @@ pub(crate) struct Computed {
     pub budget: Budget,
     pub actions: Vec<NextAction>,
     pub snapshot: StatusSnapshot,
-    /// The slices that wait on an unmerged dependency, in plan order ([`next::waiting`]).
-    pub waiting: Vec<crate::ops::Waiting>,
 }
 
 /// The grammar and conventions of a project.
@@ -89,19 +87,21 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
     snap.usage = usage;
     snap.stamp = Some(state_key(ctx, &e.stamp));
     snap.errors = e.errors.clone();
-    let waiting = next::waiting(&slices)
+    // The slices that wait on an unmerged dependency, in plan order ([`next::waiting`]).
+    snap.waiting = next::waiting(&slices)
         .into_iter()
-        .map(|(s, on)| crate::ops::Waiting {
-            id: s.id.raw.clone(),
-            stage: s.row.stage,
-            on: on.into_iter().map(str::to_string).collect(),
+        .map(|(s, on)| {
+            let mut w = crate::ops::Waiting::default();
+            w.id = s.id.raw.clone();
+            w.stage = s.row.stage;
+            w.on = on.into_iter().map(str::to_string).collect();
+            w
         })
         .collect();
     Ok(Computed {
         budget,
         actions,
         snapshot: snap,
-        waiting,
     })
 }
 

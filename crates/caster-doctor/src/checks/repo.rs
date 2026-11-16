@@ -1,5 +1,5 @@
-//! The repository checks: vendored binaries (`AGT003`, R-LOC-01), worktrees (WT), Windows paths (WIN), the
-//! DECISIONS history (`DEC001`) and the context budgets (CTX).
+//! The repository checks: vendored binaries (`AGT003`, R-LOC-01), worktrees and the slices' build caches (WT),
+//! Windows paths (WIN), the DECISIONS history (`DEC001`) and the context budgets (CTX).
 
 use super::{Shared, capped, fail, pass, skip, warn};
 use crate::site::{self, Site, git_config, git_run, git_text};
@@ -9,7 +9,7 @@ use caster_io::gitx::{Git, WorktreeInfo};
 use caster_op::{Ctx, same_path};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 // ---------------------------------------------------------------------------------------------------------------
 // AGT003: no vendored binaries.
@@ -180,6 +180,77 @@ pub(crate) fn merged_lane_worktrees(ctx: &Ctx, _: &Shared) -> CheckResult {
     warn(
         format!("{} lane worktree(s) have nothing left to merge", done.len()),
         capped(done, 10),
+        "caster lane clean --merged --plan",
+    )
+}
+
+/// The build caches' total above which `WT003` warns: about eight slices' cargo target dirs.
+pub(crate) const CACHE_WARN_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+
+/// How long `WT003` measures before it reports what it has counted as a lower bound.
+const CACHE_SCAN: Duration = Duration::from_secs(10);
+
+/// The directory that holds the slices' scratch dirs: the parent of `paths.scratch` when its last component is
+/// `{id}` (`build/` for `build/{id}`), inside the main root.
+fn scratch_base(main: &Path, template: &str) -> Option<PathBuf> {
+    let t = template.trim().replace('\\', "/");
+    if t.starts_with('/') || t.contains(':') {
+        return None;
+    }
+    let parts: Vec<&str> = t.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let (last, parent) = parts.split_last()?;
+    if *last != "{id}" || parent.is_empty() || parent.iter().any(|p| *p == ".." || p.contains(['{', '}'])) {
+        return None;
+    }
+    Some(parent.iter().fold(main.to_path_buf(), |p, c| p.join(c)))
+}
+
+/// WT003: the size of the slices' build caches in the main checkout (each slice's `paths.scratch` dir, which holds
+/// its cargo target dir), with a warning over [`CACHE_WARN_BYTES`].
+pub(crate) fn build_caches(ctx: &Ctx, _: &Shared) -> CheckResult {
+    let site = Site::of(ctx);
+    let Some(main) = site.main_root.clone() else {
+        return skip("not inside a git repository");
+    };
+    let Some(base) = scratch_base(&main, &site.cfg.paths.scratch) else {
+        return skip("paths.scratch has no parent dir with an {id} component inside the repository");
+    };
+    cache_report(&base, CACHE_WARN_BYTES, Instant::now() + CACHE_SCAN)
+}
+
+/// The `WT003` result for the dirs under `base`: the total, the largest dirs as evidence, a warning at `warn_at`.
+pub(crate) fn cache_report(base: &Path, warn_at: u64, deadline: Instant) -> CheckResult {
+    let Ok(rd) = std::fs::read_dir(base) else {
+        return pass(format!("no build caches ({} does not exist)", site::shown(base)));
+    };
+    let mut dirs: Vec<(u64, String)> = Vec::new();
+    let mut complete = true;
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if !ft.is_dir() || ft.is_symlink() {
+            continue;
+        }
+        let (bytes, all) = caster_io::fsx::dir_size(&e.path(), Some(deadline));
+        complete &= all;
+        dirs.push((bytes, e.file_name().to_string_lossy().into_owned()));
+    }
+    let total: u64 = dirs.iter().map(|d| d.0).sum();
+    let size = caster_io::fsx::human_bytes;
+    let at_least = if complete { "" } else { "at least " };
+    let summary = format!(
+        "the build caches in {} take {at_least}{} in {} dir(s)",
+        site::shown(base),
+        size(total),
+        dirs.len()
+    );
+    if total < warn_at {
+        return pass(format!("{summary} (a warning at {})", size(warn_at)));
+    }
+    dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let evidence: Vec<String> = dirs.iter().map(|(b, n)| format!("{n}: {}", size(*b))).collect();
+    warn(
+        format!("{summary}, over the {} warning threshold", size(warn_at)),
+        capped(evidence, 10),
         "caster lane clean --merged --plan",
     )
 }
@@ -446,6 +517,38 @@ mod tests {
         assert!(glob_match("lane/?1", "lane/G1"));
         assert!(!glob_match("worktree-agent-*", "main"));
         assert!(!glob_match("lane/?1", "lane/G12"));
+    }
+
+    #[test]
+    fn doctor_wt003_reports_the_build_cache_size_with_a_threshold() {
+        use caster_contracts::adopt::CheckStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("build");
+        for (name, n) in [("Q1", 3000usize), ("Q1-review", 1000), ("Q2", 500)] {
+            std::fs::create_dir_all(base.join(name).join("target")).unwrap();
+            std::fs::write(base.join(name).join("target").join("blob"), vec![0u8; n]).unwrap();
+        }
+        let later = Instant::now() + Duration::from_secs(60);
+        let r = cache_report(&base, 10_000, later);
+        assert_eq!(r.status, CheckStatus::Pass, "{r:?}");
+        assert!(r.message.contains("4.4 KB in 3 dir(s)"), "{}", r.message);
+        let r = cache_report(&base, 4000, later);
+        assert_eq!(r.status, CheckStatus::Warn, "{r:?}");
+        assert!(r.message.contains("over the 3.9 KB warning threshold"), "{}", r.message);
+        assert_eq!(r.evidence, ["Q1: 2.9 KB", "Q1-review: 1000 B", "Q2: 500 B"]);
+        assert_eq!(r.fix.as_deref(), Some("caster lane clean --merged --plan"));
+        let r = cache_report(&base, 4000, Instant::now());
+        assert!(
+            r.message.contains("at least"),
+            "a spent deadline is a lower bound: {}",
+            r.message
+        );
+        let r = cache_report(&dir.path().join("none"), 4000, later);
+        assert_eq!(r.status, CheckStatus::Pass);
+        let root = Path::new("/r");
+        assert_eq!(scratch_base(root, "build/{id}"), Some(root.join("build")));
+        assert_eq!(scratch_base(root, "{id}"), None);
+        assert_eq!(scratch_base(root, "../x/{id}"), None);
     }
 
     #[test]

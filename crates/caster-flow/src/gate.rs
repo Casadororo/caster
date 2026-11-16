@@ -64,6 +64,10 @@ const RECENT_MIN: usize = 3;
 /// How many runs' files the gate dir keeps.
 const KEEP_RUNS: usize = 20;
 
+/// How many failed runs' files the gate dir keeps besides the newest [`KEEP_RUNS`], so a failure's log outlives
+/// a stretch of passing runs.
+const KEEP_FAILED: usize = 20;
+
 /// How often `gate wait` looks for a result.
 const POLL: Duration = Duration::from_millis(200);
 
@@ -73,7 +77,7 @@ pub(crate) fn gate_dir(common: &Path) -> PathBuf {
 }
 
 /// A new run ID: the time, this process and a counter, so two runs never share files.
-fn new_run_id(now: DateTime<Utc>) -> String {
+pub(crate) fn new_run_id(now: DateTime<Utc>) -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     format!(
         "{}-{}-{}",
@@ -528,7 +532,26 @@ fn io_err(what: &str, p: &Path, e: &std::io::Error) -> CasterError {
     CasterError::new(ErrorCode::Io, format!("{what} {}: {}", p.display(), e.kind()))
 }
 
-/// Removes the files of all but the newest [`KEEP_RUNS`] runs, leaving runs that have not ended.
+/// Whether a run's files record a failure: a `.done` with a nonzero status, or a step its log says ended badly.
+fn run_failed(dir: &Path, run: &str) -> bool {
+    if let Some(d) = read_done(&dir.join(format!("{run}.done"))) {
+        return d.status != 0;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join(format!("{run}.log"))) else {
+        return false;
+    };
+    text.lines().any(|l| {
+        l.strip_prefix("caster: step ")
+            .and_then(|r| r.split_once(" ended: "))
+            .is_some_and(|(_, st)| st.trim() != "exit 0")
+    }) || text.lines().any(|l| l.starts_with(HOOK_FAIL_MARK))
+}
+
+/// The first line of the log `lane commit` keeps when a commit's own hook ran the gate and refused it.
+pub(crate) const HOOK_FAIL_MARK: &str = "caster: the pre-commit hook refused the commit";
+
+/// Removes the files of all but the newest [`KEEP_RUNS`] runs and the newest [`KEEP_FAILED`] failed ones older
+/// than those, leaving runs that have not ended.
 fn prune(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -546,9 +569,14 @@ fn prune(dir: &Path) {
         return;
     }
     logs.sort_by_key(|e| std::cmp::Reverse(e.0));
+    let mut failed_kept = 0;
     for (_, run) in logs.into_iter().skip(KEEP_RUNS) {
         let meta = dir.join(format!("{run}.json"));
         if meta.exists() && !dir.join(format!("{run}.done")).exists() {
+            continue;
+        }
+        if failed_kept < KEEP_FAILED && run_failed(dir, &run) {
+            failed_kept += 1;
             continue;
         }
         for ext in ["log", "json", "sh", "done"] {
@@ -705,13 +733,17 @@ fn finalize(ctx: &Ctx, git: &Git, meta_path: &Path, meta: &mut DetachedRun, done
     r
 }
 
-/// The error of a failed gate: the step, its status, the log and the tail of the output.
-fn gate_failed(step: usize, total: usize, cmd: &str, status: &str, log: &Path, tail_text: &str) -> CasterError {
-    let mut msg = if total > 1 {
-        format!("verify failed at step {step} of {total} ({status}): {cmd}")
-    } else {
-        format!("the gate failed ({status}): {cmd}")
-    };
+/// The error of a failed gate: the step (always named, `1 of 1` for a single command), its status, the kept log
+/// and the tail of the output.
+pub(crate) fn gate_failed(
+    step: usize,
+    total: usize,
+    cmd: &str,
+    status: &str,
+    log: &Path,
+    tail_text: &str,
+) -> CasterError {
+    let mut msg = format!("the gate failed at step {step} of {total} ({status}): {cmd}");
     let _ = write!(msg, "; log {}", slash(log));
     if !tail_text.is_empty() {
         let _ = write!(msg, "\n{tail_text}");
@@ -789,7 +821,17 @@ pub(crate) fn run_op(ctx: &Ctx, input: GateRunInput) -> Result<GateRunOutput, Ca
             STEP_BUDGET.as_secs()
         ));
     }
-    let existing = gatelog::find_pass(&common, &tree, &plan.digest);
+    // A full request takes only a full pass: the fast pass of a docs-only commit never stands in for the verify.
+    let existing = gatelog::find_pass_for(&common, &tree, &plan.digest, plan.mode);
+    if existing.is_none()
+        && plan.mode == GateMode::Full
+        && let Some(f) = gatelog::find_pass(&common, &tree, &plan.digest)
+    {
+        explain.push(format!(
+            "recorded: only a {} pass exists for this tree, which does not answer a full gate",
+            mode_word(f.mode)
+        ));
+    }
     if input.explain || ctx.plan_only() {
         if let Some(r) = &existing {
             explain.push(format!(
@@ -833,27 +875,190 @@ pub(crate) fn run_op(ctx: &Ctx, input: GateRunInput) -> Result<GateRunOutput, Ca
             next,
             total,
             log,
-        } => Err(paused(&steps, next, total, &tree, &log)),
+        } => Err(paused(&steps, next, total, &tree, &log, "caster gate run")),
     }
 }
 
-/// The `GATE_RUNNING` of a paused resumable gate.
-fn paused(steps: &[StepTiming], next: usize, total: usize, tree: &str, log: &Path) -> CasterError {
+/// The `GATE_RUNNING` of a paused resumable gate; `rerun` continues it.
+fn paused(steps: &[StepTiming], next: usize, total: usize, tree: &str, log: &Path, rerun: &str) -> CasterError {
     let secs = total_seconds(steps);
     CasterError::new(
         ErrorCode::GateRunning,
         format!(
-            "the gate passed steps 1-{} of {total} for tree {} ({secs} s so far, log {}); run it again to continue \
+            "the gate passed steps 1-{} of {total} for tree {} ({secs} s so far, log {}); run `{rerun}` to continue \
              from step {next}",
             next - 1,
             short(tree, 7),
             slash(log)
         ),
     )
-    .with_run("caster gate run")
-    .with_recovery(Recovery::Run {
-        command: "caster gate run".into(),
-    })
+    .with_run(rerun)
+    .with_recovery(Recovery::Run { command: rerun.into() })
+}
+
+/// What waiting on a detached run came to.
+enum Waited {
+    Done(Done),
+    /// Still running at the deadline.
+    Running,
+}
+
+/// Waits until the detached run `meta` ends or the deadline passes. A runner that died without a result is
+/// `GATE_FAILED`, naming its log.
+fn wait_detached(meta: &DetachedRun, done_path: &Path, deadline: Instant) -> Result<Waited, CasterError> {
+    loop {
+        if let Some(d) = read_done(done_path) {
+            return Ok(Waited::Done(d));
+        }
+        if meta.pid != 0 && !proc::pid_alive(meta.pid) {
+            // The runner may have written its result just before it ended.
+            if let Some(d) = read_done(done_path) {
+                return Ok(Waited::Done(d));
+            }
+            return Err(CasterError::new(
+                ErrorCode::GateFailed,
+                format!(
+                    "the detached gate {} ended without a result; see its log {}",
+                    meta.run, meta.log
+                ),
+            )
+            .with_run("caster gate run --detach"));
+        }
+        if Instant::now() >= deadline {
+            return Ok(Waited::Running);
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// The `GATE_FAILED` of a detached run that ended badly: its step, from `<run>.done`, and the tail of its log.
+fn detached_failed(meta: &DetachedRun, done: &Done) -> CasterError {
+    let log = PathBuf::from(&meta.log);
+    let total = meta.commands.len();
+    let step = done.step.clamp(1, total.max(1));
+    let cmd = meta.commands.get(step - 1).cloned().unwrap_or_default();
+    let tail_text = std::fs::read_to_string(&log)
+        .map(|t| {
+            let lines: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).collect();
+            lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
+        })
+        .unwrap_or_default();
+    gate_failed(step, total, &cmd, &format!("exit {}", done.status), &log, &tail_text)
+}
+
+/// The `DIRTY_TREE` of a gate that passed but left the worktree different from the index (a file a step writes
+/// that git does not ignore): the pass is not recorded, so the commit's own hook would run the gate again.
+fn changed_by_gate(ctx: &Ctx, top: &Path, tree: &str) -> CasterError {
+    let status = git_text(ctx, top, &["status", "--porcelain", "--untracked-files=all"]).unwrap_or_default();
+    let paths: Vec<&str> = status.lines().map(|l| l.get(3..).unwrap_or(l).trim()).take(5).collect();
+    let what = if paths.is_empty() {
+        "the index moved".to_string()
+    } else {
+        paths.join(", ")
+    };
+    CasterError::new(
+        ErrorCode::DirtyTree,
+        format!(
+            "the gate passed for tree {}, but it changed the worktree ({what}), so the pass is not recorded and \
+             the commit's hook would run the gate again; have the gate leave no file git does not ignore",
+            short(tree, 7)
+        ),
+    )
+    .with_run("git status --porcelain")
+}
+
+/// The gate `lane commit` passes before it commits (architecture §8.3), so the commit's hook finds the pass and
+/// git's own timeout never covers a long gate. The mode follows `gate.fast_paths`, and a recorded pass answers it
+/// only under `gate run`'s rule: a full request takes only a full pass (the hook, which accepts either, then finds
+/// it). Otherwise it waits on a detached run of this worktree for the tree, in a mode that answers the request,
+/// that has not ended, or runs the gate: a verify with steps as the resumable
+/// foreground gate, a single command in the foreground, or detached and waited on when the recent gates take
+/// longer than `gate.detach_after_min`. A call waits or runs steps for at most [`STEP_BUDGET`]; when the gate
+/// needs more, the error is `GATE_RUNNING` and names what to run next (`rerun`, or `caster gate wait` first). A
+/// failed run is `GATE_FAILED` with its step, its kept log and the log's tail.
+pub(crate) fn ensure_pass(
+    ctx: &Ctx,
+    git: &Git,
+    common: &Path,
+    g: &GateCfg,
+    tree: &str,
+    rerun: &str,
+) -> Result<GateRecord, CasterError> {
+    let top = git.toplevel().to_path_buf();
+    let mut explain = Vec::new();
+    let plan = plan_for(ctx, &top, g, false, false, &mut explain)?;
+    // A full request takes only a full pass, as under `gate run`: a fast pass recorded for this tree (a
+    // `gate run --fast`) never stands in for the full verify.
+    if let Some(r) = gatelog::find_pass_for(common, tree, &plan.digest, plan.mode) {
+        return Ok(r);
+    }
+    let deadline = Instant::now() + STEP_BUDGET;
+    let pending = newest_run(common, &top).filter(|(_, m)| {
+        m.tree == tree
+            && m.verify_sha8 == plan.digest
+            && (plan.mode == GateMode::Fast || m.mode == GateMode::Full)
+            && !gate_dir(common).join(format!("{}.done", m.run)).exists()
+            && (m.pid == 0 || proc::pid_alive(m.pid))
+    });
+    let resumable = plan.commands.len() > 1;
+    let threshold = u64::from(g.cfg.gate.detach_after_min) * 60;
+    let slow = recent_median(common, &plan.digest).is_some_and(|m| m > threshold);
+    let detached = match pending {
+        Some(p) => Some(p),
+        None if !resumable && slow => {
+            let meta = spawn_detached(ctx, git, common, &plan, tree)?;
+            Some((gate_dir(common).join(format!("{}.json", meta.run)), meta))
+        }
+        None => None,
+    };
+    if let Some((meta_path, mut meta)) = detached {
+        let done_path = gate_dir(common).join(format!("{}.done", meta.run));
+        let done = match wait_detached(&meta, &done_path, deadline)? {
+            Waited::Done(d) => d,
+            Waited::Running => {
+                let wait = format!("caster gate wait --timeout {}", STEP_BUDGET.as_secs());
+                return Err(CasterError::new(
+                    ErrorCode::GateRunning,
+                    format!(
+                        "the gate for tree {} runs detached as {} (log {}) and had not ended after {} s; run \
+                         `{wait}` until it passes, then `{rerun}`",
+                        short(tree, 7),
+                        meta.run,
+                        meta.log,
+                        STEP_BUDGET.as_secs()
+                    ),
+                )
+                .with_run(&wait)
+                .with_recovery(Recovery::Run { command: wait.clone() }));
+            }
+        };
+        let record = finalize(ctx, git, &meta_path, &mut meta, &done);
+        if record.result != GateResult::Pass {
+            return Err(detached_failed(&meta, &done));
+        }
+        if record.dirty {
+            return Err(changed_by_gate(ctx, &top, tree));
+        }
+        return Ok(record);
+    }
+    let budget = resumable.then_some(STEP_BUDGET);
+    match run_steps(ctx, git, common, &plan, tree, budget)? {
+        Outcome::Finished(f) => {
+            if let Some((step, cmd, status, tail_text)) = &f.failed {
+                return Err(gate_failed(*step, plan.commands.len(), cmd, status, &f.log, tail_text));
+            }
+            if f.record.dirty {
+                return Err(changed_by_gate(ctx, &top, tree));
+            }
+            Ok(f.record)
+        }
+        Outcome::Paused {
+            steps,
+            next,
+            total,
+            log,
+        } => Err(paused(&steps, next, total, tree, &log, rerun)),
+    }
 }
 
 pub(crate) fn mode_word(m: GateMode) -> &'static str {
@@ -883,28 +1088,11 @@ pub(crate) fn wait_op(ctx: &Ctx, input: GateWaitInput) -> Result<GateRunOutput, 
                 .with_run("caster gate run --detach"),
         );
     };
-    let dir = gate_dir(&common);
-    let done_path = dir.join(format!("{}.done", meta.run));
+    let done_path = gate_dir(&common).join(format!("{}.done", meta.run));
     let deadline = Instant::now() + Duration::from_secs(secs);
-    let done = loop {
-        if let Some(d) = read_done(&done_path) {
-            break d;
-        }
-        if meta.pid != 0 && !proc::pid_alive(meta.pid) {
-            // The runner may have written its result just before it ended.
-            if let Some(d) = read_done(&done_path) {
-                break d;
-            }
-            return Err(CasterError::new(
-                ErrorCode::GateFailed,
-                format!(
-                    "the detached gate {} ended without a result; see its log {}",
-                    meta.run, meta.log
-                ),
-            )
-            .with_run("caster gate run --detach"));
-        }
-        if Instant::now() >= deadline {
+    let done = match wait_detached(&meta, &done_path, deadline)? {
+        Waited::Done(d) => d,
+        Waited::Running => {
             let cmd = format!("caster gate wait --timeout {}", STEP_BUDGET.as_secs());
             return Err(CasterError::new(
                 ErrorCode::GateRunning,
@@ -916,28 +1104,10 @@ pub(crate) fn wait_op(ctx: &Ctx, input: GateWaitInput) -> Result<GateRunOutput, 
             .with_run(&cmd)
             .with_recovery(Recovery::Run { command: cmd.clone() }));
         }
-        std::thread::sleep(POLL);
     };
     let record = finalize(ctx, &git, &meta_path, &mut meta, &done);
-    let log = PathBuf::from(&meta.log);
     if record.result != GateResult::Pass {
-        let total = meta.commands.len();
-        let step = done.step.clamp(1, total.max(1));
-        let cmd = meta.commands.get(step - 1).cloned().unwrap_or_default();
-        let tail_text = std::fs::read_to_string(&log)
-            .map(|t| {
-                let lines: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).collect();
-                lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
-            })
-            .unwrap_or_default();
-        return Err(gate_failed(
-            step,
-            total,
-            &cmd,
-            &format!("exit {}", done.status),
-            &log,
-            &tail_text,
-        ));
+        return Err(detached_failed(&meta, &done));
     }
     let mut out = GateRunOutput::default();
     if record.dirty {
@@ -991,13 +1161,16 @@ pub(crate) fn last_op(ctx: &Ctx, input: GateLastInput) -> Result<GateLast, Caste
 
 /// The public gate of [`crate::gate_run`]: one foreground run of `verify` (or, in fast mode, of the project's
 /// `gate.fast`) in `dir`, recorded under the digest of `verify`. It always runs, except from a git hook (`hook`),
-/// where a pass already logged for the staged tree is returned as is, as the generated hook does.
+/// where a pass already logged for the staged tree is returned as is, as the generated hook does. A failed run
+/// keeps its log; `checked` makes it `GATE_FAILED`, naming the step, the log and its tail, else it is returned
+/// as the `fail` record.
 pub(crate) fn gate_run_impl(
     ctx: &Ctx,
     dir: &Path,
     mode: GateMode,
     verify: &str,
     hook: bool,
+    checked: bool,
 ) -> Result<GateRecord, CasterError> {
     let verify = verify.trim();
     if verify.is_empty() {
@@ -1027,7 +1200,12 @@ pub(crate) fn gate_run_impl(
         return Ok(r);
     }
     match run_steps(ctx, &git, &common, &plan, &tree, None)? {
-        Outcome::Finished(f) => Ok(f.record),
+        Outcome::Finished(f) => match &f.failed {
+            Some((step, cmd, status, tail_text)) if checked => {
+                Err(gate_failed(*step, 1, cmd, status, &f.log, tail_text))
+            }
+            _ => Ok(f.record),
+        },
         Outcome::Paused { .. } => Err(CasterError::new(ErrorCode::Internal, "a gate without a budget paused")),
     }
 }
@@ -1168,5 +1346,76 @@ mod tests {
         );
         let e = all_match(&["a[".to_string()], &p(&["a"])).unwrap_err();
         assert_eq!(e.code, ErrorCode::ConfigInvalid);
+    }
+
+    #[test]
+    fn gate_prune_keeps_failed_runs_past_the_newest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        // 30 runs: the 5 oldest failed (a step ended badly, a `.done` with a nonzero status, a refused commit).
+        for i in 0..30u32 {
+            let run = format!("r{i:02}");
+            let text = match i {
+                0 | 1 => "caster: step 1/1: x\ncaster: step 1 ended: exit 3\n".to_string(),
+                2 => {
+                    std::fs::write(dir.join(format!("{run}.done")), "1 1 3 2026-11-01T14:02:11Z 1\n").unwrap();
+                    std::fs::write(dir.join(format!("{run}.json")), "{}").unwrap();
+                    "caster: step 1/1: x\n".to_string()
+                }
+                3 => format!("{HOOK_FAIL_MARK} (tree abc, exit 1)\n"),
+                4 => "caster: step 1/2: x\ncaster: step 1 ended: timed out\n".to_string(),
+                _ => "caster: step 1/1: x\ncaster: step 1 ended: exit 0\n".to_string(),
+            };
+            let log = dir.join(format!("{run}.log"));
+            std::fs::write(&log, text).unwrap();
+            let t = old + Duration::from_secs(u64::from(i));
+            std::fs::File::options()
+                .write(true)
+                .open(&log)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        prune(dir);
+        let left: Vec<String> = (0..30u32)
+            .map(|i| format!("r{i:02}"))
+            .filter(|r| dir.join(format!("{r}.log")).exists())
+            .collect();
+        let mut want: Vec<String> = (0..5u32).map(|i| format!("r{i:02}")).collect();
+        want.extend((10..30u32).map(|i| format!("r{i:02}")));
+        assert_eq!(left, want, "the newest 20 and every older failed run stay");
+        assert!(
+            dir.join("r02.done").exists(),
+            "a failed detached run keeps all its files"
+        );
+    }
+
+    #[test]
+    fn gate_paused_and_failed_errors_say_what_to_run() {
+        let mut t = StepTiming::default();
+        t.seconds = 12.0;
+        t.ok = true;
+        let rerun = "caster lane commit Q3 -m 'work'";
+        let e = paused(
+            &[t],
+            2,
+            3,
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            Path::new("/g/r.log"),
+            rerun,
+        );
+        assert_eq!(e.code, ErrorCode::GateRunning);
+        assert!(
+            e.message.contains(&format!("run `{rerun}` to continue from step 2")),
+            "{}",
+            e.message
+        );
+        let e = gate_failed(2, 3, "cargo test", "exit 101", Path::new("/g/r.log"), "boom");
+        assert_eq!(e.code, ErrorCode::GateFailed);
+        assert_eq!(
+            e.message,
+            "the gate failed at step 2 of 3 (exit 101): cargo test; log /g/r.log\nboom"
+        );
     }
 }
