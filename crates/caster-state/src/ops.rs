@@ -1275,6 +1275,15 @@ impl RenderText for Out<OwnerState> {
             out.push_str(&line);
             out.push('\n');
         }
+        for r in &s.protected {
+            let _ = writeln!(
+                out,
+                "protected request {}: {} (refused {})",
+                r.id,
+                r.paths.join(", "),
+                r.at.format("%Y-%m-%d %H:%M UTC")
+            );
+        }
         for a in &s.recent {
             out.push_str(&act_line(a));
             out.push('\n');
@@ -1294,6 +1303,7 @@ fn act_line(a: &OwnerAct) -> String {
         Some(Provenance::Tty(_)) => "tty",
         Some(Provenance::UserPrompt(_)) => "owner prompt",
         Some(Provenance::CockpitKey(_)) => "cockpit key",
+        Some(Provenance::App(_)) => "app",
         _ => "none",
     };
     let _ = write!(s, " ({via})");

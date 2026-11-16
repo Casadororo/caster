@@ -94,3 +94,275 @@ expect = "deny"
 [[case]]
 command = "cargo run -p caster -- status"
 expect = "allow"
+
+[[case]]
+command = "cargo +stable run --bin caster -- hold"
+expect = "deny"
+note = "an owner command through cargo run with a toolchain"
+
+# The desktop app (app.md §4.1): agents never launch `caster app` or `caster-app` (any path, any extension),
+# directly or through a launcher, an encoded PowerShell command or a script that names it. The policy knows these
+# forms itself, so the spec's owner_commands need not list them. Every case below has a note that starts "app:".
+
+[[case]]
+command = "caster app"
+expect = "deny"
+note = "app: the launcher command"
+
+[[case]]
+command = "caster --json app -C {posix}/repo --project demo"
+expect = "deny"
+note = "app: global flags before the verb"
+
+[[case]]
+command = "caster app"
+actor = "orchestrator"
+expect = "deny"
+note = "app: the orchestrator is an agent too"
+
+[[case]]
+command = "caster-app --project demo"
+expect = "deny"
+note = "app: the binary on PATH"
+
+[[case]]
+command = "./build/D1a/target-app/release/caster-app.exe --dump-ipc build/D1a/ipc.json --data-dir build/D1a/app-data"
+expect = "deny"
+note = "app: the binary by a relative path, even in a headless mode"
+
+[[case]]
+command = '''& 'C:\Program Files\caster\caster-app.exe' -C C:\w\repo'''
+shell = "powershell"
+expect = "deny"
+note = "app: the binary by an absolute Windows path"
+
+[[case]]
+command = "cargo run -q -p caster -- app"
+expect = "deny"
+note = "app: cargo run of the CLI's app verb"
+
+[[case]]
+command = "cargo run --manifest-path crates/caster-app/Cargo.toml --features custom-protocol"
+expect = "deny"
+note = "app: cargo run of the app's own manifest"
+
+[[case]]
+command = "Start-Process caster-app"
+shell = "powershell"
+expect = "deny"
+note = "app: Start-Process"
+
+[[case]]
+command = '''Start-Process -FilePath 'C:\caster\caster-app.exe' -ArgumentList '-C','C:\w\repo' '''
+shell = "powershell"
+expect = "deny"
+note = "app: Start-Process with a path and arguments"
+
+[[case]]
+command = '''cmd /c start "" caster-app.exe'''
+expect = "deny"
+note = "app: cmd's start"
+
+[[case]]
+command = "start caster app"
+expect = "deny"
+note = "app: Git Bash's start script"
+
+[[case]]
+command = '''explorer.exe 'C:\caster\caster-app.exe' '''
+expect = "deny"
+note = "app: explorer.exe opens the binary"
+
+[[case]]
+command = '''explorer.exe shell:AppsFolder\local.caster.desktop'''
+shell = "powershell"
+expect = "deny"
+note = "app: explorer.exe opens the app by its identifier"
+
+[[case]]
+command = "rundll32 url.dll,FileProtocolHandler C:/caster/caster-app.exe"
+expect = "deny"
+note = "app: rundll32"
+
+[[case]]
+command = '''powershell -NoProfile -Command "[Diagnostics.Process]::Start('caster-app.exe')"'''
+expect = "deny"
+note = "app: a PowerShell -Command line that names it"
+
+[[case]]
+command = "powershell -EncodedCommand WwBEAGkAYQBnAG4AbwBzAHQAaQBjAHMALgBQAHIAbwBjAGUAcwBzAF0AOgA6AFMAdABhAHIAdAAoACcAYwBhAHMAdABlAHIALQBhAHAAcAAuAGUAeABlACcAKQA="
+expect = "deny"
+note = "app: -EncodedCommand is decoded first ([Diagnostics.Process]::Start('caster-app.exe'))"
+
+[[case]]
+command = "pwsh -enc UwB0AGEAcgB0AC0AUAByAG8AYwBlAHMAcwAgAGMAYQBzAHQAZQByAC0AYQBwAHAA"
+expect = "deny"
+note = "app: an abbreviated -EncodedCommand (Start-Process caster-app)"
+
+[[case]]
+command = '''ii C:\caster\caster-app.exe'''
+shell = "powershell"
+expect = "deny"
+note = "app: Invoke-Item"
+
+[[case]]
+command = '''python -c "import subprocess; subprocess.Popen(['caster', 'app'])"'''
+expect = "deny"
+note = "app: inline interpreter code that names it"
+
+[[case]]
+command = "bash scripts/open-app.sh"
+expect = "deny"
+note = "app: a script whose text names it"
+files = { "{root}/wt/lane/scripts/open-app.sh" = "#!/bin/sh\nset -e\ncaster app -C \"$PWD\" &\n" }
+
+[[case]]
+command = "powershell -NoProfile -File {root}/wt/lane/tools/launch.ps1"
+expect = "deny"
+note = "app: a PowerShell -File script whose text names it"
+files = { "{root}/wt/lane/tools/launch.ps1" = "$exe = Join-Path $env:LOCALAPPDATA 'caster/caster-app.exe'\nStart-Process $exe\n" }
+
+[[case]]
+command = "./tools/run-demo"
+expect = "deny"
+note = "app: an extensionless script with a #! line"
+files = { "{root}/wt/lane/tools/run-demo" = "#!/usr/bin/env bash\nexec caster-app --project demo\n" }
+
+[[case]]
+command = "cargo run -p xtask --locked -- app build"
+expect = "allow"
+note = "app: building it through xtask starts nothing"
+
+[[case]]
+command = "cargo test --manifest-path crates/caster-app/Cargo.toml --target-dir build/D1a/target-app --locked"
+expect = "allow"
+note = "app: testing its crate starts nothing"
+
+[[case]]
+command = "grep -rn caster-app crates/caster/src && ls build/D1a/target-app/release/caster-app.exe"
+expect = "allow"
+note = "app: reading about it starts nothing"
+
+[[case]]
+command = '''caster lane commit D1a -m "caster app: the launcher"'''
+expect = "allow"
+note = "app: the words inside a commit message"
+
+[[case]]
+command = "caster app"
+actor = "interactive"
+expect = "allow"
+note = "app: the owner at a terminal"
+
+[[case]]
+command = "bash scripts/build.sh"
+expect = "allow"
+note = "app: a script that does not name it"
+files = { "{root}/wt/lane/scripts/build.sh" = "#!/bin/sh\ncargo build --workspace --locked\n" }
+
+[[case]]
+command = "./target/release/caster status"
+expect = "allow"
+note = "app: a binary without a #! line is not read as a script"
+files = { "{root}/wt/lane/target/release/caster" = "ELF caster-app caster app" }
+
+[[case]]
+command = "caster apply-patch"
+expect = "allow"
+note = "app: another word that starts like it"
+
+[[case]]
+command = "[System.Diagnostics.Process]::Start('caster-app.exe')"
+shell = "powershell"
+expect = "deny"
+note = "app: a .NET call from the PowerShell tool itself, not only inside powershell -Command"
+
+[[case]]
+command = '''$p = 'C:\x\caster-app.exe'; $null = [Diagnostics.Process]::Start($p)'''
+shell = "powershell"
+expect = "deny"
+note = "app: the PowerShell tool's .NET call judges the whole command, so a variable does not hide the name"
+
+[[case]]
+command = "(New-Object -ComObject Shell.Application).ShellExecute('caster-app.exe')"
+shell = "powershell"
+expect = "deny"
+note = "app: a COM call (Shell.Application ShellExecute)"
+
+[[case]]
+command = "Invoke-WmiMethod -Class Win32_Process -Name Create -ArgumentList 'caster-app.exe'"
+shell = "powershell"
+expect = "deny"
+note = "app: WMI's Win32_Process Create"
+
+[[case]]
+command = "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='caster-app.exe'}"
+shell = "powershell"
+expect = "deny"
+note = "app: CIM's Win32_Process Create, the command line inside a hashtable"
+
+[[case]]
+command = "cargo +nightly run -p caster-app"
+expect = "deny"
+note = "app: cargo run with a toolchain"
+
+[[case]]
+command = "cargo r -p caster-app -- --data-dir build/x"
+expect = "deny"
+note = "app: cargo's r alias"
+
+[[case]]
+command = "cargo --locked run --bin caster -- app"
+expect = "deny"
+note = "app: a cargo global option before run"
+
+[[case]]
+command = "wt caster-app.exe"
+expect = "deny"
+note = "app: Windows Terminal runs its arguments as a command line"
+
+[[case]]
+command = "wt new-tab caster app"
+shell = "powershell"
+expect = "deny"
+note = "app: Windows Terminal with a subcommand"
+
+[[case]]
+command = '''forfiles /p C:\caster /m caster-app.exe /c "cmd /c @path"'''
+expect = "deny"
+note = "app: forfiles runs a command for the file it matches"
+
+[[case]]
+command = "cd crates/caster-app && cargo run"
+cwd = "{root}/wt/lane"
+expect = "deny"
+note = "app: cargo run inside the app's crate names no binary"
+
+[[case]]
+command = "cargo tauri dev"
+cwd = "{root}/wt/lane/crates/caster-app"
+expect = "deny"
+note = "app: Tauri's development run in the app's crate"
+
+[[case]]
+command = "cargo build -p caster-app --target-dir build/D1a/target-app"
+expect = "allow"
+note = "app: building it starts nothing"
+
+[[case]]
+command = "cd crates/caster-app && cargo test --locked"
+cwd = "{root}/wt/lane"
+expect = "allow"
+note = "app: testing in its crate starts nothing"
+
+[[case]]
+command = "cargo tauri dev"
+cwd = "{root}/wt/lane/ui"
+expect = "allow"
+note = "app: another project's Tauri app is not the desktop app (the check is by name and directory)"
+
+[[case]]
+command = "Get-Content crates/caster-app/Cargo.toml"
+shell = "powershell"
+expect = "allow"
+note = "app: a PowerShell command that only reads its files"

@@ -22,7 +22,7 @@ pub(crate) fn neutral_kind(h: &Hit) -> &'static str {
         (Rule::Git04, _) => "branch",
         (Rule::Dynamic, _) | (_, What::NotLiteral(_)) => "dynamic",
         (Rule::Parse, _) => "input",
-        (_, What::DeniedCommand(_) | What::Owner(_)) => "command",
+        (_, What::DeniedCommand(_) | What::Owner(_) | What::AppLaunch(_)) => "command",
         _ => "path",
     }
 }
@@ -115,6 +115,10 @@ fn rich(h: &Hit) -> (String, Option<String>) {
         What::Owner(cmd) => (
             format!("`{cmd}` is an owner command; agents cannot run it"),
             s("ask the owner"),
+        ),
+        What::AppLaunch(how) => (
+            format!("{how} starts the desktop app, the owner's own surface; agents cannot launch it"),
+            s("ask the owner to open it"),
         ),
         What::DeniedCommand(name) => (
             format!("`{name}` in this form starts, attaches to or resumes a session; agents may not"),

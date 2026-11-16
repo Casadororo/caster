@@ -1,8 +1,10 @@
 //! caster-policy: the pure policy engine (architecture §11, §7.6).
 //!
-//! It performs no I/O except an optional canonicalisation callback. Every list of paths and commands it denies
-//! arrives as data in a [`PolicySpec`] (the primary side, built by `caster_hooks::policy_spec`) or a
-//! [`GuardSpec`] (the executor side, built by `caster_exec::guard_spec`); the crate itself names no tool.
+//! It performs no I/O except two optional callbacks: canonicalisation, and reading a script a command runs
+//! ([`BashContext::read_script`]). Every list of paths and commands it denies arrives as data in a [`PolicySpec`]
+//! (the primary side, built by `caster_hooks::policy_spec`) or a [`GuardSpec`] (the executor side, built by
+//! `caster_exec::guard_spec`); the crate itself names no tool, except, with the `primary` feature only, the
+//! desktop app's launch forms that R-OWN-01 denies whatever the spec lists (app.md §4.1).
 //!
 //! The default feature `primary` compiles the non-executor actors and the rule texts. `caster-guard` depends on
 //! this crate without it, so the guard binary carries only the executor actor, the git rules, the path rules and
@@ -305,6 +307,10 @@ impl GuardInput {
 /// A canonicalisation callback: the canonical form of an existing path, `None` when it does not exist.
 pub type Canon<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
 
+/// A script reader for [`BashContext::read_script`]: the text of the file at an absolute path, `None` when it is
+/// not read.
+pub type ReadScript<'a> = &'a dyn Fn(&Path) -> Option<String>;
+
 /// Facts about where a command runs that [`check_bash`] cannot take: the hook passes them from its input.
 ///
 /// Construct it with `BashContext::default()` and set the fields that are known.
@@ -319,6 +325,10 @@ pub struct BashContext<'a> {
     pub branch: Option<&'a str>,
     /// Canonicalises an existing directory (the hooks pass dunce), as for [`check_path`].
     pub canon: Option<Canon<'a>>,
+    /// Reads the text of a script file a command runs, by its absolute path: `None` when it cannot or should not
+    /// (missing, not text, too large). With it, R-OWN-01 also refuses running a script whose text names the desktop
+    /// app (app.md §4.1); without it, scripts are not read and the check covers the command line only.
+    pub read_script: Option<ReadScript<'a>>,
 }
 
 impl std::fmt::Debug for BashContext<'_> {
@@ -327,6 +337,7 @@ impl std::fmt::Debug for BashContext<'_> {
             .field("cwd", &self.cwd)
             .field("branch", &self.branch)
             .field("canon", &self.canon.map(|_| "fn"))
+            .field("read_script", &self.read_script.map(|_| "fn"))
             .finish()
     }
 }
@@ -379,6 +390,7 @@ pub fn check_bash_with(p: &PolicySpec, command: &str, shell: Shell, background: 
         cwd,
         branch: ctx.branch.map(str::to_string),
         canon,
+        read: ctx.read_script,
     };
     verdict(view.command(command, shell, background, &at))
 }

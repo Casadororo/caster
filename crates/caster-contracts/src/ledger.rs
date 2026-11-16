@@ -88,8 +88,8 @@ impl Role {
     }
 }
 
-/// Who wrote a ledger line: `{hook, session_id, agent_id?}`, `{cli: op, role}`, `{cockpit: true}` or
-/// `{import: true}`. Unset fields are omitted.
+/// Who wrote a ledger line: `{hook, session_id, agent_id?}`, `{cli: op, role}`, `{cockpit: true}`,
+/// `{import: true}` or `{app: true}`. Unset fields are omitted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -108,6 +108,9 @@ pub struct Source {
     pub cockpit: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import: Option<bool>,
+    /// The desktop app (an owner act the owner clicked and confirmed there).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<bool>,
 }
 
 impl Source {
@@ -142,6 +145,14 @@ impl Source {
     pub fn import() -> Self {
         Self {
             import: Some(true),
+            ..Self::default()
+        }
+    }
+
+    /// The desktop app's line.
+    pub fn app() -> Self {
+        Self {
+            app: Some(true),
             ..Self::default()
         }
     }
@@ -237,6 +248,8 @@ pub enum Event {
     AcceptanceRun(AcceptanceRunEvent),
     #[serde(rename = "merged")]
     Merged(MergedEvent),
+    #[serde(rename = "merge.refused")]
+    MergeRefused(MergeRefused),
     #[serde(rename = "pushed")]
     Pushed(PushedEvent),
     #[serde(rename = "ask.added")]
@@ -274,6 +287,7 @@ impl Event {
             Self::FindingDecided(_) => "finding.decided",
             Self::AcceptanceRun(_) => "acceptance.run",
             Self::Merged(_) => "merged",
+            Self::MergeRefused(_) => "merge.refused",
             Self::Pushed(_) => "pushed",
             Self::AskAdded(_) => "ask.added",
             Self::OwnerAct(_) => "owner.act",
@@ -408,6 +422,20 @@ pub struct MergedEvent {
     pub executor: Option<String>,
 }
 
+/// `merge.refused`: `merge stage` refused a slice, recorded before the error returns, so the owner sees the
+/// request (for `PROTECTED_PATH_TOUCHED`, a protected request in `owner state`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MergeRefused {
+    pub id: String,
+    /// The refusal's error code, for example `PROTECTED_PATH_TOUCHED`. A string, so a reader skips no line for a
+    /// code it does not know.
+    pub code: String,
+    /// The paths the refusal names: the protected paths the slice changes.
+    pub paths: Vec<String>,
+}
+
 /// `pushed`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -456,6 +484,9 @@ pub enum Provenance {
     Tty(TtyProvenance),
     /// The cockpit's own hold key, in the owner's terminal.
     CockpitKey(CockpitKeyProvenance),
+    /// The desktop app: the owner clicked the act and confirmed it in a native dialog, with the app's owner check
+    /// passing (app.md §4.1, §4.2).
+    App(AppProvenance),
 }
 
 /// `{user_prompt: {session_id, prompt_sha}}`.
@@ -480,6 +511,12 @@ pub struct TtyProvenance {
 #[serde(default)]
 #[non_exhaustive]
 pub struct CockpitKeyProvenance {}
+
+/// `{app: {}}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AppProvenance {}
 
 /// `owner.act`. An act without a provenance is not an owner act; readers must ignore it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

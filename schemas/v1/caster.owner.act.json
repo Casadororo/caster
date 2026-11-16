@@ -157,6 +157,19 @@
             "cockpit_key"
           ],
           "additionalProperties": false
+        },
+        {
+          "description": "The desktop app: the owner clicked the act and confirmed it in a native dialog, with the app's owner check\npassing (app.md §4.1, §4.2).",
+          "type": "object",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/AppProvenance"
+            }
+          },
+          "required": [
+            "app"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -193,6 +206,10 @@
     },
     "CockpitKeyProvenance": {
       "description": "`{cockpit_key: {}}`.",
+      "type": "object"
+    },
+    "AppProvenance": {
+      "description": "`{app: {}}`.",
       "type": "object"
     }
   }

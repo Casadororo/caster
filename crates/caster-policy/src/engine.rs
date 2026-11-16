@@ -120,6 +120,8 @@ pub(crate) enum What {
     CleanOutsideScratch,
     ConfigWrite,
     Owner(String),
+    /// A launch of the desktop app, described (R-OWN-01).
+    AppLaunch(String),
     DeniedCommand(String),
     Background,
     BackgroundOp,
@@ -239,6 +241,10 @@ pub(crate) struct At<'a> {
     pub cwd: PathBuf,
     pub branch: Option<String>,
     pub canon: &'a dyn Fn(&Path) -> Option<PathBuf>,
+    /// Reads a script file a command runs (`BashContext::read_script`); `None`: scripts are not read. Only the
+    /// primary side's desktop-app check reads scripts.
+    #[cfg_attr(not(feature = "primary"), allow(dead_code))]
+    pub read: Option<crate::ReadScript<'a>>,
 }
 
 /// A spec reduced to what the rules compare against.
@@ -279,6 +285,9 @@ pub(crate) struct View<'a> {
     ctx_guard: GuardMode,
     #[cfg(feature = "primary")]
     read_commands: &'a [Vec<String>],
+    /// R-OWN-01's desktop-app check: on for a primary spec, off for the guard's.
+    #[cfg(feature = "primary")]
+    app_guard: bool,
 }
 
 fn opt_key(p: &Option<PathBuf>) -> Option<String> {
@@ -356,6 +365,8 @@ impl<'a> View<'a> {
             ctx_guard: p.orchestrator_guard,
             #[cfg(feature = "primary")]
             read_commands: &p.read_commands,
+            #[cfg(feature = "primary")]
+            app_guard: true,
         }
     }
 
@@ -398,6 +409,8 @@ impl<'a> View<'a> {
             ctx_guard: GuardMode::Off,
             #[cfg(feature = "primary")]
             read_commands: &[],
+            #[cfg(feature = "primary")]
+            app_guard: false,
         }
     }
 
@@ -534,6 +547,13 @@ impl<'a> View<'a> {
             None => st.cwd.clone(),
         };
         #[cfg(feature = "primary")]
+        if self.app_guard
+            && self.kind != Kind::Interactive
+            && let Some(how) = self.app_launch(seg, &cwd, at)
+        {
+            return Out::Deny(hit(Rule::Own01, What::AppLaunch(how)));
+        }
+        #[cfg(feature = "primary")]
         if seg.net_member && self.kind.reviewer() {
             return Out::Deny(hit(Rule::Rev01, What::NetMember));
         }
@@ -619,6 +639,49 @@ impl<'a> View<'a> {
             self.change_dir(seg, &name, st, at);
         }
         ask.map_or(Out::Allow, Out::Ask)
+    }
+
+    /// How a segment launches the desktop app (R-OWN-01, app.md §4.1), or `None`: `caster app` and `caster-app`
+    /// by any path (wrappers such as `Start-Process`, `start`, `cmd /c`, `sh -c` and `cargo run -p` are unwrapped
+    /// by the lexer first), `cargo run` of the app's manifest, a launcher or a .NET call whose arguments name the
+    /// app (`explorer.exe`, `rundll32`, `Invoke-Item` ...), a PowerShell `-Command` or `-EncodedCommand` line
+    /// that names it, inline interpreter code that names it, and a script file whose text names it when the
+    /// caller gave a reader.
+    #[cfg(feature = "primary")]
+    fn app_launch(&self, seg: &Seg, cwd: &Path, at: &At) -> Option<String> {
+        if seg.pwsh_text.as_deref().is_some_and(names_app) {
+            return Some("a PowerShell command that names the desktop app".into());
+        }
+        let first = seg.words.first()?;
+        let argv = seg.argv();
+        let name = command_name(&first.text);
+        if name == APP_BINARY {
+            return Some(format!("`{APP_BINARY}`"));
+        }
+        if matches_prefix(&argv, &APP_COMMAND.map(String::from)) {
+            return Some("`caster app`".into());
+        }
+        let args = &argv[1..];
+        if name == "cargo" && cargo_runs_app(&argv) {
+            return Some("`cargo run` of the desktop app".into());
+        }
+        if in_app_crate(cwd) && dev_run(&argv, &name) {
+            return Some(format!("`{name}` run in the desktop app's crate"));
+        }
+        if (APP_LAUNCHERS.contains(&name.as_str()) || first.text.contains("::")) && names_app(&args.join(" ")) {
+            return Some(format!("`{name}` with the desktop app"));
+        }
+        if inline_code(&argv, &name) && args.iter().any(|a| names_app(a)) {
+            return Some(format!("`{name}` code that names the desktop app"));
+        }
+        let read = at.read?;
+        let (word, needs_shebang) = script_word(seg, &name)?;
+        let path = self.abs(&self.literal(word)?, cwd, at);
+        let text = read(&path)?;
+        if needs_shebang && !text.starts_with("#!") {
+            return None;
+        }
+        names_app(&text).then(|| format!("the script `{}`, which names the desktop app", word.text))
     }
 
     fn denied_rule(&self) -> Rule {
@@ -1168,6 +1231,7 @@ impl<'a> View<'a> {
             cwd: cwd.to_path_buf(),
             branch: None,
             canon,
+            read: None,
         };
         let k = key(&self.abs(raw, cwd, &at));
         let glob = paths::has_glob_meta(raw);
@@ -2650,6 +2714,162 @@ fn secret_variable(w: &Word) -> bool {
     false
 }
 
+/// The desktop app's binary name (app.md §3.12).
+#[cfg(feature = "primary")]
+const APP_BINARY: &str = "caster-app";
+/// The CLI command that starts the desktop app.
+#[cfg(feature = "primary")]
+const APP_COMMAND: [&str; 2] = ["caster", "app"];
+/// Programs that start whatever their arguments name: a file, a shortcut, a DLL entry point or a command line.
+#[cfg(feature = "primary")]
+const APP_LAUNCHERS: &[&str] = &[
+    "explorer",
+    "rundll32",
+    "invoke-item",
+    "ii",
+    "start",
+    "start-process",
+    "saps",
+    "cmd",
+    "pwsh",
+    "powershell",
+    "iex",
+    "invoke-expression",
+    "runas",
+    "schtasks",
+    "wmic",
+    "conhost",
+    "mshta",
+    "cscript",
+    "wscript",
+    "xdg-open",
+    "open",
+    "wt",
+    "forfiles",
+    "msiexec",
+    "invoke-wmimethod",
+    "iwmi",
+    "invoke-cimmethod",
+];
+
+/// Whether a text names the desktop app: its binary (`caster-app`, `caster-app.exe`), `caster app` written as
+/// words or as a list (`"caster", "app"`), or the app's identifier.
+#[cfg(feature = "primary")]
+pub(crate) fn names_app(text: &str) -> bool {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\bcaster(?:\.exe)?[\s"'`,\-\[\]]{1,6}app\b|\blocal\.caster\.desktop\b"#)
+            .expect("the app pattern compiles")
+    })
+    .is_match(text)
+}
+
+/// `cargo run` or `cargo r` (after an optional `+toolchain` and global options) with a `--manifest-path` that
+/// names the app's crate. `-p`, `--package` and `--bin` need no check here: the lexer has already turned
+/// `cargo run -p caster-app` into `caster-app`.
+#[cfg(feature = "primary")]
+fn cargo_runs_app(argv: &[String]) -> bool {
+    let Some(at) = lex::cargo_run_at(argv) else {
+        return false;
+    };
+    let args = &argv[at + 1..];
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let args = &args[..end];
+    args.iter().enumerate().any(|(i, a)| {
+        let value = match a.strip_prefix("--manifest-path") {
+            Some("") => args.get(i + 1).map(String::as_str),
+            Some(v) => v.strip_prefix('='),
+            None => None,
+        };
+        value.is_some_and(names_app)
+    })
+}
+
+/// Whether a directory is the desktop app's crate or inside it (`crates/caster-app`): the name is the only
+/// thing a `cargo run` or `tauri dev` started there shows of the app.
+#[cfg(feature = "primary")]
+fn in_app_crate(cwd: &Path) -> bool {
+    cwd.components()
+        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(APP_BINARY))
+}
+
+/// A command that builds and starts the project of its directory: `cargo run` or `cargo r` with no
+/// `--manifest-path` (with `-p` or `--bin` the lexer has already named the binary), and Tauri's development run
+/// (`cargo tauri dev`, `npx tauri dev`, `npm run tauri dev`).
+#[cfg(feature = "primary")]
+fn dev_run(argv: &[String], name: &str) -> bool {
+    if name == "cargo" && lex::cargo_run_at(argv).is_some() && !argv.iter().any(|a| a.starts_with("--manifest-path")) {
+        return true;
+    }
+    (matches!(name, "tauri" | "cargo-tauri") && argv.get(1).is_some_and(|a| a == "dev"))
+        || argv.windows(2).any(|w| w[0] == "tauri" && w[1] == "dev")
+}
+
+/// The script file a segment runs, and whether it counts only with a `#!` line: a script run by its path (by
+/// extension, or any other path that is not a Windows executable, which then needs the `#!`), a shell or an
+/// interpreter's first operand, `source` and `.`, and PowerShell's `-File`.
+#[cfg(feature = "primary")]
+fn script_word<'s>(seg: &'s Seg, name: &str) -> Option<(&'s Word, bool)> {
+    const SCRIPT_EXTS: &[&str] = &[
+        "sh", "bash", "ps1", "psm1", "bat", "cmd", "py", "js", "mjs", "cjs", "ts", "vbs", "rb", "pl",
+    ];
+    const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "ash", "mksh"];
+    const INTERPRETERS: &[&str] = &[
+        "py", "pypy", "pypy3", "node", "nodejs", "bun", "deno", "perl", "ruby", "php", "cscript", "wscript", "tsx",
+        "ts-node",
+    ];
+    let words = &seg.words;
+    let first = words.first()?;
+    let lower = first.text.to_lowercase();
+    let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    let ext = base.rsplit_once('.').map(|(_, e)| e);
+    if ext.is_some_and(|e| SCRIPT_EXTS.contains(&e)) {
+        return Some((first, false));
+    }
+    if lower.contains(['/', '\\']) && !matches!(ext, Some("exe" | "com" | "dll" | "msi")) {
+        return Some((first, true));
+    }
+    if matches!(name, "source" | ".") {
+        return words.get(1).map(|w| (w, false));
+    }
+    if matches!(name, "pwsh" | "powershell") {
+        let flag = words.iter().position(|w| {
+            let l = w.text.to_lowercase();
+            let f = l.trim_start_matches(['-', '/']);
+            l.len() > f.len() && (f == "f" || (f.len() >= 2 && "file".starts_with(f)))
+        })?;
+        return words.get(flag + 1).map(|w| (w, false));
+    }
+    let interpreter = SHELLS.contains(&name) || name.starts_with("python") || INTERPRETERS.contains(&name);
+    if !interpreter {
+        return None;
+    }
+    let mut i = 1;
+    if name == "deno" && words.get(1).is_some_and(|w| w.text == "run") {
+        i = 2;
+    }
+    while let Some(w) = words.get(i) {
+        let t = w.text.as_str();
+        if t == "--" {
+            return words.get(i + 1).map(|w| (w, false));
+        }
+        if t == "-m" {
+            // A module, not a file.
+            return None;
+        }
+        if !t.starts_with(['-', '+']) {
+            return Some((w, false));
+        }
+        // `sh -o pipefail script`: the option's value is no operand.
+        i += if SHELLS.contains(&name) && matches!(t, "-o" | "+o") {
+            2
+        } else {
+            1
+        };
+    }
+    None
+}
+
 /// Whether a command runs code given inline on its command line: `python -c`, `node -e`, `perl -e`, `ruby -e`,
 /// `php -r`, `deno eval`.
 fn inline_code(argv: &[String], name: &str) -> bool {
@@ -2775,6 +2995,7 @@ mod tests {
             cwd: view.default_cwd(),
             branch: None,
             canon: &canon,
+            read: None,
         };
         assert_eq!(view.command("caster status --json", Shell::Sh, false, &at), Out::Allow);
         assert!(matches!(
@@ -2803,6 +3024,7 @@ mod tests {
             cwd: view.default_cwd(),
             branch: None,
             canon: &canon,
+            read: None,
         };
         for cmd in [
             "caster decision add --from-question 3",

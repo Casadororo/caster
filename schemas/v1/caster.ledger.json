@@ -171,6 +171,19 @@
       "properties": {
         "kind": {
           "type": "string",
+          "const": "merge.refused"
+        }
+      },
+      "$ref": "#/$defs/MergeRefused",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
           "const": "pushed"
         }
       },
@@ -286,7 +299,7 @@
   ],
   "$defs": {
     "Source": {
-      "description": "Who wrote a ledger line: `{hook, session_id, agent_id?}`, `{cli: op, role}`, `{cockpit: true}` or\n`{import: true}`. Unset fields are omitted.",
+      "description": "Who wrote a ledger line: `{hook, session_id, agent_id?}`, `{cli: op, role}`, `{cockpit: true}`,\n`{import: true}` or `{app: true}`. Unset fields are omitted.",
       "type": "object",
       "properties": {
         "hook": {
@@ -330,6 +343,13 @@
           ]
         },
         "import": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "app": {
+          "description": "The desktop app (an owner act the owner clicked and confirmed there).",
           "type": [
             "boolean",
             "null"
@@ -875,6 +895,34 @@
         "executor"
       ]
     },
+    "MergeRefused": {
+      "description": "`merge.refused`: `merge stage` refused a slice, recorded before the error returns, so the owner sees the\nrequest (for `PROTECTED_PATH_TOUCHED`, a protected request in `owner state`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "code": {
+          "description": "The refusal's error code, for example `PROTECTED_PATH_TOUCHED`. A string, so a reader skips no line for a\ncode it does not know.",
+          "type": "string",
+          "default": ""
+        },
+        "paths": {
+          "description": "The paths the refusal names: the protected paths the slice changes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "paths"
+      ]
+    },
     "PushedEvent": {
       "description": "`pushed`.",
       "type": "object",
@@ -990,6 +1038,19 @@
             "cockpit_key"
           ],
           "additionalProperties": false
+        },
+        {
+          "description": "The desktop app: the owner clicked the act and confirmed it in a native dialog, with the app's owner check\npassing (app.md §4.1, §4.2).",
+          "type": "object",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/AppProvenance"
+            }
+          },
+          "required": [
+            "app"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -1026,6 +1087,10 @@
     },
     "CockpitKeyProvenance": {
       "description": "`{cockpit_key: {}}`.",
+      "type": "object"
+    },
+    "AppProvenance": {
+      "description": "`{app: {}}`.",
       "type": "object"
     },
     "OwnerAct": {

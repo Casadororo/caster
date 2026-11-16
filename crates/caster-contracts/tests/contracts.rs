@@ -244,11 +244,13 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         FindingDecided,
         AcceptanceRunEvent,
         MergedEvent,
+        MergeRefused,
         PushedEvent,
         AskAdded,
         UserPromptProvenance,
         TtyProvenance,
         CockpitKeyProvenance,
+        AppProvenance,
         OwnerAct,
         CutEvent,
         RecoveredEvent,
@@ -312,6 +314,9 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         SessionList,
         LaunchRequest,
         LaunchedSession,
+        FeedSession,
+        FeedItem,
+        SessionFeed,
         // state
         SliceRow,
         SliceList,
@@ -334,6 +339,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         LaneList,
         StatusSnapshot,
         GateState,
+        ProtectedRequest,
         OwnerState,
         RecoverOutput,
     ]
@@ -429,6 +435,164 @@ fn documented_examples_round_trip() {
         }
         other => panic!("unexpected event {other:?}"),
     }
+}
+
+/// An owner act from the desktop app (app.md §3.10, §4.2): provenance `{app:{}}` and source `{app:true}` round-trip
+/// as written, and a reader that does not know the `app` variant fails on that line only (`Ledger::read_from` then
+/// skips it), while it still reads the other provenances.
+#[test]
+fn owner_act_app_provenance_roundtrip() {
+    let line = json!({"v":1,"ts":"2026-11-15T10:00:00Z","src":{"app":true},"kind":"owner.act","act":"hold",
+        "reason":"lunch","provenance":{"app":{}}});
+    let parsed: ledger::LedgerLine = serde_json::from_value(line.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&parsed).unwrap(),
+        line,
+        "the line round-trips as written"
+    );
+    assert_eq!(parsed.src, ledger::Source::app());
+    assert_eq!(parsed.src.app, Some(true));
+    match &parsed.event {
+        ledger::Event::OwnerAct(a) => {
+            assert_eq!(a.act, ledger::ActKind::Hold);
+            assert_eq!(
+                a.provenance,
+                Some(ledger::Provenance::App(ledger::AppProvenance::default()))
+            );
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+
+    // Built in code, it serialises to the documented shape.
+    let mut act = ledger::OwnerAct::default();
+    act.act = ledger::ActKind::Answer;
+    act.question = Some(3);
+    act.answer = Some("b".into());
+    act.provenance = Some(ledger::Provenance::App(ledger::AppProvenance::default()));
+    let built = ledger::LedgerLine::new(
+        "2026-11-15T10:01:00Z".parse().unwrap(),
+        ledger::Source::app(),
+        ledger::Event::OwnerAct(act),
+    );
+    let v = serde_json::to_value(&built).unwrap();
+    assert_eq!(v["provenance"], json!({"app": {}}));
+    assert_eq!(v["src"], json!({"app": true}));
+    assert_eq!(round_trip(&built), built);
+
+    // The ledger schema accepts both.
+    let lv = jsonschema::validator_for(schema::schema("caster.ledger/1").unwrap().as_value()).unwrap();
+    assert!(lv.is_valid(&line), "the ledger schema accepts an app act");
+    assert!(lv.is_valid(&v));
+
+    // A reader built before the variant knows only user_prompt, tty and cockpit_key: the app line fails for it alone.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OldProvenance {
+        UserPrompt(Value),
+        Tty(Value),
+        CockpitKey(Value),
+    }
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct OldAct {
+        provenance: Option<OldProvenance>,
+    }
+    assert!(
+        serde_json::from_value::<OldAct>(line).is_err(),
+        "an old reader cannot parse the app line"
+    );
+    assert!(
+        serde_json::from_value::<OldAct>(json!({"provenance":{"tty":{"user":"owner"}}})).is_ok(),
+        "and still reads the others"
+    );
+}
+
+/// `merge.refused` (app.md §3.10) is a ledger kind of its own, and the owner contracts carry protected requests;
+/// empty lists stay out of the JSON, so earlier readers and snapshots see the same shape.
+#[test]
+fn merge_refused_and_protected_requests_round_trip() {
+    let line = json!({"v":1,"ts":"2026-11-15T10:00:00Z","src":{"cli":"merge.stage","role":"merger"},
+        "kind":"merge.refused","id":"G1-S2","code":"PROTECTED_PATH_TOUCHED","paths":["caster.toml"]});
+    let parsed: ledger::LedgerLine = serde_json::from_value(line.clone()).unwrap();
+    assert_eq!(parsed.event.kind(), "merge.refused");
+    match &parsed.event {
+        ledger::Event::MergeRefused(r) => {
+            assert_eq!(r.id, "G1-S2");
+            assert_eq!(r.code, "PROTECTED_PATH_TOUCHED");
+            assert_eq!(r.paths, vec!["caster.toml".to_string()]);
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), line);
+    let lv = jsonschema::validator_for(schema::schema("caster.ledger/1").unwrap().as_value()).unwrap();
+    assert!(lv.is_valid(&line));
+
+    let empty = serde_json::to_value(state::OwnerState::default()).unwrap();
+    assert!(empty.get("protected").is_none(), "{empty}");
+    let summary = serde_json::to_value(state::OwnerSummary::default()).unwrap();
+    assert!(summary.get("protected_waiting").is_none(), "{summary}");
+
+    let mut req = state::ProtectedRequest::default();
+    req.id = "G1-S2".into();
+    req.paths = vec!["caster.toml".into()];
+    req.at = "2026-11-15T10:00:00Z".parse().unwrap();
+    req.code = "PROTECTED_PATH_TOUCHED".into();
+    let mut owner = state::OwnerState::default();
+    owner.protected = vec![req];
+    let v = serde_json::to_value(&owner).unwrap();
+    assert_eq!(
+        v["protected"],
+        json!([{"id":"G1-S2","paths":["caster.toml"],"at":"2026-11-15T10:00:00Z","code":"PROTECTED_PATH_TOUCHED"}])
+    );
+    assert_eq!(round_trip(&owner), owner);
+    let ov = jsonschema::validator_for(schema::schema("caster.owner.state/1").unwrap().as_value()).unwrap();
+    assert!(ov.is_valid(&v));
+
+    let mut card = state::StatusCard::default();
+    card.owner.protected_waiting = vec!["G1-S2".into()];
+    card.owner.needs_owner = true;
+    let cv = serde_json::to_value(&card).unwrap();
+    assert_eq!(cv["owner"]["protected_waiting"], json!(["G1-S2"]));
+    let sv = jsonschema::validator_for(schema::schema("caster.status.card/1").unwrap().as_value()).unwrap();
+    assert!(sv.is_valid(&cv));
+    assert_eq!(round_trip(&card), card);
+}
+
+/// The session feed contract (app.md §7 D3) reads its documented shape and validates against its own schema; D4
+/// produces it.
+#[test]
+fn session_feed_reads_its_documented_shape() {
+    let feed = json!({"session":{"short_id":"a3f9c2","name":"main","state":"running","live":true,"busy":true,
+        "needs":"","model":"opus","context":82000},
+        "items":[{"seq":1,"when":"2026-11-15T13:58:00Z","kind":"you","text":"Merge G1-S4."},
+                 {"seq":2,"when":"2026-11-15T13:59:00Z","kind":"said","text":"**3 findings**"},
+                 {"seq":3,"when":null,"kind":"tool","text":"Bash: git status"},
+                 {"seq":4,"when":null,"kind":"notice","text":"lane G2-S3 reported"},
+                 {"seq":5,"when":null,"kind":"turn_end","text":"2m14s"},
+                 {"seq":6,"when":null,"kind":"error","text":"usage limit reached"}],
+        "recap":null,"truncated":true});
+    let parsed: session::SessionFeed = serde_json::from_value(feed.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), feed);
+    let kinds: Vec<session::FeedKind> = parsed.items.iter().map(|i| i.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            session::FeedKind::You,
+            session::FeedKind::Said,
+            session::FeedKind::Tool,
+            session::FeedKind::Notice,
+            session::FeedKind::TurnEnd,
+            session::FeedKind::Error,
+        ]
+    );
+    assert_eq!(parsed.session.context, Some(82_000));
+    assert!(parsed.truncated);
+    assert_eq!(session::SESSION_FEED_CONTRACT, "caster.session.feed/1");
+    let schema = schema::output_schema::<session::SessionFeed>();
+    let v = jsonschema::validator_for(schema.as_value()).unwrap();
+    assert!(v.is_valid(&feed));
+    assert!(!v.is_valid(&json!({"items":[{"kind":"shout"}]})));
 }
 
 #[test]

@@ -648,6 +648,7 @@ One JSON object per line:
 - `{cli: op, role}`
 - `{cockpit: true}`
 - `{import: true}`
+- `{app: true}` (the desktop app's owner acts, §21)
 
 **`kind`** is one of:
 
@@ -658,6 +659,7 @@ One JSON object per line:
 - `review.recorded`, `finding.decided`
 - `acceptance.run`
 - `merged`, `pushed`
+- `merge.refused`
 - `ask.added`, `owner.act`
 - `cut`, `recovered`
 - `executor.run`
@@ -665,6 +667,10 @@ One JSON object per line:
 - `txn`
 
 **`owner.act`** carries `{act: hold|go|signoff|answer|claim_orchestrator|allow_protected|attest_private, …, provenance}`, where `provenance` is one of `{user_prompt:{session_id, prompt_sha}}`, `{tty:{user}}` or `{cockpit_key:{}}`. `allow_protected` names a slice and the protected paths it may change (§8.3 `merge stage`); `attest_private` names a remote URL (§8.3 `push`).
+
+The desktop app adds the provenance `{app:{}}`, written with `src` `{app: true}`: the owner clicked the act in the app and confirmed it in a native dialog while the app's owner check passed (app.md §4.1, §4.2). Readers accept any provenance kind, so an app act takes effect everywhere at once; a reader built before the variant cannot parse such a line and skips it.
+
+**`merge.refused`** carries `{id, code, paths}`: `merge stage` appends it under the ops lock before it returns `PROTECTED_PATH_TOUCHED`, naming the protected paths the slice changes (app.md §3.10). `owner state` lists, as `protected`, each slice's latest such refusal that no later `allow_protected` act for the slice covers and no later `merged` event ends; the StatusCard's `owner.protected_waiting` names those slices and counts them in `needs_owner`.
 
 **`session.role`** records how a session became the orchestrator: `{role, via: up_token|user_prompt}` (§10.4). It is not an owner act.
 
@@ -1581,6 +1587,7 @@ The resolved role is also published as a matrix: `methodology/rules.toml` lists,
 | `user_prompt` | the UserPromptSubmit handler, under the conditions of §10.4 |
 | `tty` | an Effect::Owner CLI op run with `caps.owner_act` |
 | `cockpit_key` | cockpit's own hold key, in the owner's terminal |
+| `app` | the desktop app: an owner click confirmed in a native dialog, while the app's owner check passes (no agent marker, no agent host among its ancestors, a launch proof; app.md §4.1) |
 
 Five layers keep an agent from producing one:
 
@@ -1589,6 +1596,8 @@ Five layers keep an agent from producing one:
 - Policy denies agent Bash launches of `claude` in print, background, attach, resume or respawn mode.
 - Policy denies owner commands (`caster hold|go|signoff|up|ask answer|allow-protected|attest-private`).
 - The prompt-side checks reject nested and relayed prompts.
+
+For the desktop app two more apply: policy denies agent launches of `caster app` and `caster-app` by any path and through the indirect forms of app.md §4.1 (R-OWN-01), and the app records an act only while `Capabilities::compute_desktop` grants `owner_act`, which needs the ancestor walk in place of a TTY (app.md §4.1).
 
 ## 11. Policy engine and guard
 
@@ -1837,8 +1846,8 @@ One ID is one rule. Groups (`git`, `owner`, `lane`, `review`, `exec` …) are ta
 | R-GIT-04 | Subagents stay on their branch and leave git config alone | soft | PreToolUse | `policy_table_r_git_04` |
 | R-GATE-01 | The commit is the verify; the merge is the authoritative gate | hard | pre-commit hook from the main root; PostToolUse flags a missing gate; `merge finish` re-runs gate and acceptance with the integration branch's config | `gate_*`, `post_commit_flags_missing_gate`, `merge_finish_reads_verify_from_integration` |
 | R-ACC-01 | Acceptance commands are policy-checked and come from the committed brief | hard | BR009; `check_bash` under the merger's policy; brief read from the integration branch | `brief_lint_br009`, `accept_run_line_policy_checked`, `accept_reads_brief_from_integration` |
-| R-OWN-01 | Agents cannot run owner commands | soft | PreToolUse; Effect::Owner + capabilities | `policy_table_r_own_01`, `owner_ops_refuse_agent_env`, `mcp_has_no_owner_ops` |
-| R-OWN-02 | Owner acts exist only with provenance; the orchestrator role needs the up token or an owner prompt | soft | Provenance-only ledger acts (§10.5); a terminal with no agent marker and no agent host among its ancestors; one-time up token (doctor lists acts) | `prompt_owner_act_rejects_nested`, `prompt_owner_act_rejects_relay`, `orchestrator_registration_needs_token_or_owner_prompt` |
+| R-OWN-01 | Agents cannot run owner commands | soft | PreToolUse; Effect::Owner + capabilities; PreToolUse also denies agent launches of the desktop app, directly or through `Start-Process`, `start`, `explorer.exe`, `rundll32` or (encoded) PowerShell, and a script naming it when the caller passes a script reader (`BashContext.read_script`; app.md §4.1) | `policy_table_r_own_01`, `owner_ops_refuse_agent_env`, `mcp_has_no_owner_ops` |
+| R-OWN-02 | Owner acts exist only with provenance; the orchestrator role needs the up token or an owner prompt | soft | Provenance-only ledger acts (§10.5); a terminal with no agent marker and no agent host among its ancestors; one-time up token (doctor lists acts); the desktop app: no agent marker, no agent host among its ancestors, a launch proof (`caster app`'s owner check or Explorer), a native confirm per act | `prompt_owner_act_rejects_nested`, `prompt_owner_act_rejects_relay`, `orchestrator_registration_needs_token_or_owner_prompt`, `desktop_owner_check_*`, `owner_act_app_provenance_roundtrip` |
 | R-CLAUDE-01 | Agents never start, attach to or resume Claude sessions | soft | PreToolUse | `policy_table_r_claude_01` |
 | R-CTX-01 | The orchestrator's context stays small | soft | StatusCard, `next`, digest agent, R-CTX-01 guard, compact MCP (token budgets in `xtask check`, in caster's commit gate) | `card_under_1500_chars`, `policy_table_r_ctx_01` |
 | R-LANE-01 | Subagents never run background commands | soft | PreToolUse | `policy_table_r_lane_01` |
