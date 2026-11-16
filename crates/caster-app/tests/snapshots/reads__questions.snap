@@ -1,0 +1,35 @@
+---
+source: tests/screens.rs
+expression: "redact(v, scratch)"
+---
+{
+  "questions": [
+    {
+      "n": 1,
+      "group": "Open",
+      "title": "Retry policy",
+      "question": "How should the client retry failed calls?",
+      "context": "The provider times out under load.",
+      "options": [
+        {
+          "key": "a",
+          "text": "Fixed delay, 3 tries",
+          "recommended": false
+        },
+        {
+          "key": "b",
+          "text": "Exponential backoff, 5 tries",
+          "recommended": false
+        }
+      ],
+      "default": "a",
+      "blocks": [
+        "G1-S2"
+      ],
+      "source": null,
+      "answer": null
+    }
+  ],
+  "open": 1,
+  "next_cursor": null
+}

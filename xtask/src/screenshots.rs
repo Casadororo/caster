@@ -4,14 +4,18 @@
 //! |---|---|
 //! | `cockpit*.svg` | `caster-cockpit --demo W H --cells`: the real views drawn into a ratatui buffer from the built-in demo project, every cell with its colours and modifiers |
 //! | `cli-*.svg` | `scripts/screenshots-demo.sh`: the real `caster` binary driven through the loop in a demo repository with an isolated home, its output captured |
+//! | `app-*.png` | the release desktop app's `--dump-ipc` on that demo repository, made stable, rendered by the app's own frontend in fixture mode (`npm run build:fixture`) and photographed by headless Edge; the list is `docs/assets/app-shots.json` |
 //!
 //! Both become one cell grid and one SVG look: a dark terminal window with a title bar, a monospace font stack,
 //! background rectangles, text runs with their fills, and box-drawing characters drawn as lines so that frames
 //! join at any font. The SVGs carry no script, no `foreignObject`, no external font and no link.
 //!
 //! The CLI output varies with the day and the run (commit SHAs, the clock, the gate's duration); those are masked
-//! with fixed values, and SHAs keep their identity (one real SHA, one stand-in). `--check` writes nothing and fails
-//! when a committed image is missing or differs from a fresh render (SHOT001), or is larger than 200 KB (SHOT002).
+//! with fixed values, and SHAs keep their identity (one real SHA, one stand-in). `--check` writes nothing in
+//! `docs/assets/` and fails when a committed image is missing or differs from a fresh render (SHOT001), or is larger
+//! than 200 KB (SHOT002). PNG bytes vary with Edge's version, so the app images are not compared: `--check` fails
+//! when the hashes `app-shots.json` records for the fixture data and page differ from a fresh fixture build
+//! (SHOT003). Without Node or Edge the app images are skipped and the rest runs.
 
 use crate::util::{
     Finding, fail, read_optional, rel, report, root_or_default, target_dir, workspace_bin, write_if_changed,
@@ -863,7 +867,478 @@ pub fn render(root: &Path) -> Result<BTreeMap<&'static str, String>> {
     Ok(out)
 }
 
+// ───────────────────────────── the app images (docs/design/app.md §6.5)
+
+/// The list of app images and the hashes of their inputs, relative to the root.
+pub const APP_SHOTS: &str = "docs/assets/app-shots.json";
+/// The fixture's data and page, relative to the root.
+const FIXTURE_IPC: &str = "build/app/fixture-ipc.json";
+const FIXTURE_DIR: &str = "build/app/fixture";
+/// The instant the fixture's own clock reads: after the demo's fixed commit dates (2026-11-10, from 15:20 UTC).
+const FIXTURE_NOW: &str = "2026-11-10T18:04:00Z";
+/// The day of [`FIXTURE_NOW`].
+const FIXTURE_DAY: &str = "2026-11-10";
+/// Where the demo directory shows in the fixture's paths.
+const FIXTURE_HOME: &str = "D:/demo";
+/// A timestamp younger than this when the dump was taken comes from this run, and reads [`FIXTURE_NOW`].
+const RUN_HOURS: i64 = 6;
+
+/// `docs/assets/app-shots.json`: the images (each a hash route of the fixture page), the window size, and the
+/// SHA-256 of the fixture data and of the fixture page they were rendered from. Later screens add an entry here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct AppShots {
+    pub size: (u32, u32),
+    pub shots: Vec<AppShot>,
+    #[serde(default)]
+    pub inputs: AppInputs,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct AppShot {
+    pub file: String,
+    /// The fixture page's hash route: the screen, the theme and the drawer's slice.
+    pub route: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct AppInputs {
+    pub fixture_ipc: String,
+    pub fixture_build: String,
+}
+
+/// Why the app images were not made: no Node, no Edge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppSkip {
+    NoNode,
+    NoEdge,
+}
+
+impl AppSkip {
+    fn reason(&self) -> &'static str {
+        match self {
+            AppSkip::NoNode => "Node.js not found",
+            AppSkip::NoEdge => "Microsoft Edge not found",
+        }
+    }
+}
+
+/// Headless Edge (the Chromium of WebView2): on PATH, else in its default install dirs.
+pub fn find_edge() -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "msedge.exe" } else { "microsoft-edge" };
+    let on_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|d| d.join(exe));
+    let defaults = ["ProgramFiles(x86)", "ProgramFiles"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(|d| PathBuf::from(d).join(r"Microsoft\Edge\Application").join(exe));
+    on_path.chain(defaults).find(|p| p.is_file())
+}
+
+/// The fixture data made stable, so the same demo gives the same bytes on any day and in any directory: every
+/// path under the demo or the repository reads [`FIXTURE_HOME`], every timestamp of this run (younger than
+/// [`RUN_HOURS`] at `taken`) reads [`FIXTURE_NOW`] and today's date [`FIXTURE_DAY`], the git stamp reads `fixture`,
+/// the running lanes' ages read 0 and a gate's duration reads 2m41s. The demo's own fixed commit dates stay.
+///
+/// The dump runs without a window, so its owner check says "a dev mode without a window"; the page shows the
+/// owner check of the app as `caster app` starts it from the owner's terminal.
+pub fn stabilize(dump: &serde_json::Value, dirs: &[String], taken: chrono::DateTime<chrono::Utc>) -> serde_json::Value {
+    let mut out = stable(dump, dirs, taken);
+    if let Some(owner) = out.pointer_mut("/app_info/owner") {
+        *owner = serde_json::json!({"acts": true, "reasons": [], "launch": "caster app"});
+    }
+    if let Some(cli) = out.pointer_mut("/app_info/caster_cli") {
+        *cli = serde_json::Value::Null;
+    }
+    out
+}
+
+fn stable(dump: &serde_json::Value, dirs: &[String], taken: chrono::DateTime<chrono::Utc>) -> serde_json::Value {
+    use serde_json::Value;
+    let today: Vec<String> = [taken, chrono::Local::now().with_timezone(&chrono::Utc)]
+        .iter()
+        .flat_map(|t| {
+            [
+                t.format("%Y-%m-%d").to_string(),
+                t.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string(),
+            ]
+        })
+        .collect();
+    let mut forms: Vec<String> = dirs
+        .iter()
+        .flat_map(|d| {
+            let plain = d.strip_prefix(r"\\?\").unwrap_or(d).to_string();
+            [
+                d.clone(),
+                plain.clone(),
+                plain.replace('\\', "/"),
+                plain.replace('/', "\\"),
+            ]
+        })
+        .filter(|d| !d.is_empty())
+        .collect();
+    // Longest first, so a path under another is replaced whole.
+    forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    forms.dedup();
+    fn walk(v: &Value, key: &str, forms: &[String], today: &[String], taken: chrono::DateTime<chrono::Utc>) -> Value {
+        match v {
+            Value::String(s) => {
+                if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
+                    let age = taken - t.with_timezone(&chrono::Utc);
+                    if age < chrono::Duration::hours(RUN_HOURS) && age > -chrono::Duration::hours(RUN_HOURS) {
+                        return Value::String(FIXTURE_NOW.into());
+                    }
+                    return v.clone();
+                }
+                if today.iter().any(|d| d == s) {
+                    return Value::String(FIXTURE_DAY.into());
+                }
+                if key == "stamp" {
+                    return Value::String("fixture".into());
+                }
+                let mut out = s.clone();
+                for f in forms {
+                    out = out.replace(f.as_str(), FIXTURE_HOME);
+                }
+                // A path under the demo reads with `/` throughout, whatever this machine's separator.
+                if out != *s && out.contains(FIXTURE_HOME) {
+                    out = out.replace('\\', "/");
+                }
+                Value::String(GATE_TIME.replace_all(&out, "${1} 2m41s").into_owned())
+            }
+            Value::Number(_) if key == "age_min" => Value::from(0),
+            Value::Number(_) if key == "seconds" => Value::from(161),
+            Value::Array(a) => Value::Array(a.iter().map(|x| walk(x, key, forms, today, taken)).collect()),
+            Value::Object(m) => Value::Object(
+                m.iter()
+                    .map(|(k, x)| (k.clone(), walk(x, k, forms, today, taken)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    walk(dump, "", &forms, &today, taken)
+}
+
+/// A gate's duration in a detail line (`full 0s`), masked as the CLI images mask it.
+static GATE_TIME: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"\b(full|fast) \d+(?:h\d+m|m\d+s|m|s)\b").expect("the gate pattern compiles")
+});
+
+/// The SHA-256 of text, as hex.
+fn sha256(text: &str) -> String {
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+/// The fixture: the release app's `--dump-ipc` on the demo project (`demo/acme-api`, with the demo's isolated homes
+/// and an emptied environment), made stable, then `npm run build:fixture`. Returns the data and the page.
+fn fixture(root: &Path, node: &crate::app::Node, exe: &Path, demo: &Path) -> Result<(String, String)> {
+    let raw = target_dir(root).join("screenshots").join("app");
+    std::fs::create_dir_all(&raw).with_context(|| format!("cannot create {}", raw.display()))?;
+    let dumped = raw.join("dump.json");
+    let home = demo.join("home");
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(demo).env_clear();
+    for k in [
+        "SystemRoot",
+        "windir",
+        "SystemDrive",
+        "ComSpec",
+        "PATHEXT",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "PATH",
+    ] {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    cmd.env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("APPDATA", home.join("AppData/Roaming"))
+        .env("LOCALAPPDATA", home.join("AppData/Local"))
+        .env("TEMP", raw.join("tmp"))
+        .env("TMP", raw.join("tmp"))
+        .env("CASTER_CONFIG", home.join("caster-user.toml"))
+        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .arg("--dump-ipc")
+        .arg(&dumped)
+        .arg("--data-dir")
+        .arg(raw.join("app-data"))
+        .arg("-C")
+        .arg(demo.join("acme-api"));
+    let o = output_within(&mut cmd, STEP_WAIT, "caster-app --dump-ipc")?;
+    let taken = chrono::Utc::now();
+    if !o.status.success() {
+        bail!(
+            "caster-app --dump-ipc failed: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    let dump: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&dumped).with_context(|| format!("no dump at {}", dumped.display()))?,
+    )
+    .context("the dump is not JSON")?;
+    let dirs: Vec<String> = [demo, root]
+        .iter()
+        .flat_map(|d| {
+            let canon = std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
+            [d.display().to_string(), canon.display().to_string()]
+        })
+        .collect();
+    let mut text = serde_json::to_string_pretty(&stabilize(&dump, &dirs, taken))?;
+    text.push('\n');
+    for d in &dirs {
+        let plain = d.strip_prefix(r"\\?\").unwrap_or(d);
+        if text.contains(plain)
+            || text.contains(&plain.replace('\\', "/"))
+            || text.contains(&plain.replace('\\', "\\\\"))
+        {
+            bail!("the fixture data names a path of this machine ({plain}); extend `stabilize`");
+        }
+    }
+    let ipc = root.join(FIXTURE_IPC);
+    write_if_changed(&ipc, &text)?;
+    let out = root.join(FIXTURE_DIR);
+    let st = output_within(
+        Command::new(&node.npm)
+            .args(["run", "build:fixture"])
+            .current_dir(root.join("app"))
+            .env("CASTER_FIXTURE_IPC", &ipc)
+            .env("CASTER_FIXTURE_OUT", &out),
+        STEP_WAIT,
+        "npm run build:fixture",
+    )?;
+    if !st.status.success() {
+        bail!(
+            "npm run build:fixture failed:\n{}{}",
+            String::from_utf8_lossy(&st.stdout),
+            String::from_utf8_lossy(&st.stderr)
+        );
+    }
+    let page = std::fs::read_to_string(out.join("index.html")).context("the fixture build wrote no index.html")?;
+    Ok((text, page))
+}
+
+/// The `file://` URL of the fixture page with a hash route. The path is percent-encoded but for unreserved
+/// characters, `/` and a drive's `:`, so a folder named `r&d #2` or `100%` stays part of the path and never becomes
+/// the route; a UNC path `\\server\share\…` becomes `file://server/share/…`.
+fn page_url(page: &Path, route: &str) -> String {
+    let p = std::fs::canonicalize(page).unwrap_or_else(|_| page.to_path_buf());
+    let s = p.display().to_string();
+    let s = match s.strip_prefix(r"\\?\UNC\") {
+        Some(unc) => format!(r"\\{unc}"),
+        None => s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
+    };
+    let s = s.replace('\\', "/");
+    let mut enc = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+            enc.push(char::from(b));
+        } else {
+            let _ = write!(enc, "%{b:02X}");
+        }
+    }
+    if enc.starts_with("//") {
+        format!("file:{enc}{route}")
+    } else if enc.starts_with('/') {
+        format!("file://{enc}{route}")
+    } else {
+        format!("file:///{enc}{route}")
+    }
+}
+
+/// How long one step of the app images may take: the dump, the fixture build, one Edge shot.
+const STEP_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Runs `cmd` to its end with its output captured, and kills it after `limit`: a hung Edge, dump or build fails with
+/// the step's name instead of hanging `cargo xtask screenshots` (and `--check`). The output is read on threads and
+/// not awaited past the limit either, since a grandchild (`node` under `npm.cmd`) may hold the pipes open.
+fn output_within(cmd: &mut Command, limit: std::time::Duration, step: &str) -> Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    fn drain(r: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        rx
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot start {step}"))?;
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().with_context(|| format!("cannot wait for {step}"))? {
+            break st;
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("{step} did not end within {} s and was stopped", limit.as_secs());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let rest = || {
+        limit
+            .saturating_sub(started.elapsed())
+            .max(std::time::Duration::from_secs(5))
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out.recv_timeout(rest()).unwrap_or_default(),
+        stderr: err.recv_timeout(rest()).unwrap_or_default(),
+    })
+}
+
+/// One image: headless Edge on the fixture page, with a profile of its own and no background network.
+fn shoot(edge: &Path, root: &Path, shots: &AppShots, shot: &AppShot) -> Result<Vec<u8>> {
+    let work = target_dir(root).join("screenshots").join("app");
+    let png = work.join(&shot.file);
+    let _ = std::fs::remove_file(&png);
+    let (w, h) = shots.size;
+    let mut cmd = Command::new(edge);
+    cmd.args([
+        "--headless=new",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--force-device-scale-factor=1",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-sync",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--no-pings",
+        "--virtual-time-budget=4000",
+    ])
+    .arg(format!("--user-data-dir={}", work.join("edge-profile").display()))
+    .arg(format!("--window-size={w},{h}"))
+    .arg(format!("--screenshot={}", png.display()))
+    .arg(page_url(&root.join(FIXTURE_DIR).join("index.html"), &shot.route));
+    let o = output_within(&mut cmd, STEP_WAIT, &format!("headless Edge for {}", shot.file))?;
+    match std::fs::read(&png) {
+        Ok(bytes) if !bytes.is_empty() => Ok(bytes),
+        _ => bail!(
+            "headless Edge wrote no {}: {}",
+            shot.file,
+            String::from_utf8_lossy(&o.stderr).trim()
+        ),
+    }
+}
+
+/// The app images: rendered and recorded, or with `check` only checked (present, 200 KB or less, inputs current).
+/// `exe` is the release app, built before the demo ran.
+fn app_images(root: &Path, check: bool, tools: &AppTools, demo: &Path) -> Result<Vec<Finding>> {
+    let list_path = root.join(APP_SHOTS);
+    let shots: AppShots =
+        serde_json::from_str(&std::fs::read_to_string(&list_path).with_context(|| format!("cannot read {APP_SHOTS}"))?)
+            .with_context(|| format!("cannot parse {APP_SHOTS}"))?;
+    let (ipc, page) = fixture(root, &tools.node, &tools.exe, demo)?;
+    let inputs = AppInputs {
+        fixture_ipc: sha256(&ipc),
+        fixture_build: sha256(&page),
+    };
+    let dir = root.join(ASSETS_DIR);
+    let mut f = Vec::new();
+    for shot in &shots.shots {
+        let path = dir.join(&shot.file);
+        let shown = rel(root, &path);
+        if check {
+            match std::fs::metadata(&path) {
+                Ok(m) if m.len() as usize > MAX_BYTES => {
+                    f.push(Finding::file(
+                        &shown,
+                        "SHOT002",
+                        format!("{} KB, more than 200 KB", m.len() / 1024),
+                    ));
+                }
+                Ok(_) => {}
+                Err(_) => f.push(Finding::file(
+                    &shown,
+                    "SHOT001",
+                    "missing; run `cargo xtask screenshots`",
+                )),
+            }
+            continue;
+        }
+        let bytes = shoot(&tools.edge, root, &shots, shot)?;
+        if bytes.len() > MAX_BYTES {
+            f.push(Finding::file(
+                &shown,
+                "SHOT002",
+                format!("{} KB, more than 200 KB", bytes.len() / 1024),
+            ));
+        }
+        if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+            std::fs::write(&path, &bytes).with_context(|| format!("cannot write {}", path.display()))?;
+            println!("screenshots: {shown} written");
+        }
+    }
+    if check {
+        if shots.inputs != inputs {
+            f.push(Finding::file(
+                APP_SHOTS,
+                "SHOT003",
+                "the app screenshots are stale; run `cargo xtask screenshots`",
+            ));
+        }
+    } else {
+        let mut next = shots.clone();
+        next.inputs = inputs;
+        let mut text = serde_json::to_string_pretty(&next)?;
+        text.push('\n');
+        if write_if_changed(&list_path, &text)? {
+            println!("screenshots: {APP_SHOTS} written");
+        }
+    }
+    Ok(f)
+}
+
+/// What the app images need: Node, Edge and the release app.
+struct AppTools {
+    node: crate::app::Node,
+    edge: PathBuf,
+    exe: PathBuf,
+}
+
+/// The app's tools, or why the app images are skipped. Builds the release app (`cargo xtask app build --release`)
+/// before the demo runs, so the demo's timestamps are minutes old, not a build's length, when the app reads them.
+fn app_tools(root: &Path) -> Result<std::result::Result<AppTools, AppSkip>> {
+    let Some(node) = crate::app::node() else {
+        return Ok(Err(AppSkip::NoNode));
+    };
+    let Some(edge) = find_edge() else {
+        return Ok(Err(AppSkip::NoEdge));
+    };
+    let exe = crate::app::build(root, &node, true)?;
+    // A copy, so a later build may replace the original while this one runs (Windows locks a running exe).
+    let bin = target_dir(root).join("screenshots-app-bin");
+    std::fs::create_dir_all(&bin).with_context(|| format!("cannot create {}", bin.display()))?;
+    let exe = copy_bin(&exe, &bin)?;
+    Ok(Ok(AppTools { node, edge, exe }))
+}
+
 fn run_at(root: &Path, args: &ScreenshotsArgs) -> Result<Vec<Finding>> {
+    let tools = app_tools(root)?;
     let images = render(root)?;
     let dir = root.join(ASSETS_DIR);
     let mut f = Vec::new();
@@ -894,6 +1369,15 @@ fn run_at(root: &Path, args: &ScreenshotsArgs) -> Result<Vec<Finding>> {
         } else if write_if_changed(&path, text)? {
             println!("screenshots: {shown} written");
         }
+    }
+    match tools {
+        Ok(t) => f.extend(app_images(
+            root,
+            args.check,
+            &t,
+            &target_dir(root).join("screenshots").join("demo"),
+        )?),
+        Err(skip) => println!("screenshots: the app images are skipped: {}", skip.reason()),
     }
     Ok(f)
 }
@@ -1004,5 +1488,157 @@ mod tests {
             "{c}"
         );
         assert_eq!(shas.len(), 2);
+    }
+
+    #[test]
+    fn screenshots_app_fixture_is_stable_and_names_no_local_path() {
+        let taken = chrono::DateTime::parse_from_rfc3339("2026-12-01T09:30:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let dump = serde_json::json!({
+            "app_info": {"owner": {"acts": false, "reasons": ["a dev mode without a window"], "launch": "other"},
+                         "caster_cli": "0.1.0", "user_config": "C:/work/demo/home/caster-user.toml"},
+            "projects_list": {"at": "2026-12-01T09:29:58Z", "projects": [{"repo": "C:/work/demo/acme-api"}]},
+            "project_status": {"acme-api": {"stamp": "abc123", "card": {"at": "2026-12-01T09:29:59+00:00",
+                "running": [{"age_min": 3}], "gate": {"seconds": 1, "detail": "gate pass for the tree of 7fb656c (full 1s)"}},
+                "slices": [{"updated": "2026-11-10T15:27:00Z"}]}},
+            "queue_show": {"acme-api": {"date": "2026-12-01", "notes": []}},
+        });
+        let dirs = vec![r"C:\work\demo".to_string()];
+        let a = stabilize(&dump, &dirs, taken);
+        let later = taken + chrono::Duration::minutes(3);
+        let mut dump_later = dump.clone();
+        dump_later["projects_list"]["at"] = serde_json::json!("2026-12-01T09:32:58Z");
+        assert_eq!(
+            a,
+            stabilize(&dump_later, &dirs, later),
+            "another run of the demo gives the same bytes"
+        );
+        let text = a.to_string();
+        assert!(!text.contains("work"), "{text}");
+        assert_eq!(a["app_info"]["user_config"], "D:/demo/home/caster-user.toml");
+        assert_eq!(a["projects_list"]["projects"][0]["repo"], "D:/demo/acme-api");
+        assert_eq!(a["projects_list"]["at"], FIXTURE_NOW);
+        assert_eq!(a["project_status"]["acme-api"]["card"]["at"], FIXTURE_NOW);
+        assert_eq!(a["project_status"]["acme-api"]["stamp"], "fixture");
+        assert_eq!(a["project_status"]["acme-api"]["card"]["running"][0]["age_min"], 0);
+        assert_eq!(a["project_status"]["acme-api"]["card"]["gate"]["seconds"], 161);
+        assert_eq!(
+            a["project_status"]["acme-api"]["card"]["gate"]["detail"],
+            "gate pass for the tree of 7fb656c (full 2m41s)"
+        );
+        assert_eq!(
+            a["project_status"]["acme-api"]["slices"][0]["updated"], "2026-11-10T15:27:00Z",
+            "the demo's fixed commit dates stay"
+        );
+        assert_eq!(a["queue_show"]["acme-api"]["date"], FIXTURE_DAY);
+        assert_eq!(
+            a["app_info"]["owner"]["acts"], true,
+            "the page shows the app as `caster app` starts it"
+        );
+        assert!(a["app_info"]["caster_cli"].is_null());
+    }
+
+    #[test]
+    fn screenshots_app_shots_list_the_d2_images() {
+        let root = crate::util::workspace_root();
+        let shots: AppShots = serde_json::from_str(&std::fs::read_to_string(root.join(APP_SHOTS)).unwrap())
+            .expect("app-shots.json parses");
+        assert_eq!(shots.size, (1280, 800));
+        let files: Vec<&str> = shots.shots.iter().map(|s| s.file.as_str()).collect();
+        for want in [
+            "app-needs.png",
+            "app-projects.png",
+            "app-work.png",
+            "app-budget-light.png",
+        ] {
+            assert!(files.contains(&want), "{want} in {files:?}");
+        }
+        for s in &shots.shots {
+            assert!(s.route.starts_with("#/"), "{}", s.route);
+            assert!(s.file.starts_with("app-") && s.file.ends_with(".png"), "{}", s.file);
+            let len = std::fs::metadata(root.join(ASSETS_DIR).join(&s.file))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            assert!(len > 0 && len as usize <= MAX_BYTES, "{}: {len} bytes", s.file);
+        }
+        assert_eq!(
+            shots.inputs.fixture_ipc.len(),
+            64,
+            "the fixture data's hash is recorded"
+        );
+        assert_eq!(
+            shots.inputs.fixture_build.len(),
+            64,
+            "the fixture page's hash is recorded"
+        );
+        assert!(
+            page_url(Path::new("C:/a b/index.html"), "#/needs?theme=dark")
+                .ends_with("a%20b/index.html#/needs?theme=dark")
+        );
+    }
+
+    #[test]
+    fn screenshots_page_url_keeps_odd_folder_names_in_the_path() {
+        assert_eq!(
+            page_url(Path::new("Z:/no such/r&d #2/100%/index.html"), "#/work"),
+            "file:///Z:/no%20such/r%26d%20%232/100%25/index.html#/work"
+        );
+        if cfg!(windows) {
+            assert_eq!(
+                page_url(Path::new(r"\\no-such-server\share\x\index.html"), "#/needs"),
+                "file://no-such-server/share/x/index.html#/needs"
+            );
+        }
+    }
+
+    #[test]
+    fn screenshots_fixture_paths_read_with_forward_slashes() {
+        let taken = chrono::Utc::now();
+        let dump = serde_json::json!({
+            "app_info": {"user_config": r"C:\work\demo\home\caster-user.toml"},
+            "lanes": ["C:/work/demo/lanes/x", r"a\b is not a path under the demo"],
+        });
+        let a = stabilize(&dump, &[r"C:\work\demo".to_string()], taken);
+        assert_eq!(a["app_info"]["user_config"], "D:/demo/home/caster-user.toml");
+        assert_eq!(a["lanes"][0], "D:/demo/lanes/x");
+        assert_eq!(a["lanes"][1], r"a\b is not a path under the demo");
+    }
+
+    #[test]
+    fn screenshots_steps_are_stopped_after_their_time() {
+        let shell = |line: &str| {
+            let mut c = if cfg!(windows) {
+                let mut c = Command::new("cmd");
+                c.arg("/C");
+                c
+            } else {
+                let mut c = Command::new("sh");
+                c.arg("-c");
+                c
+            };
+            c.arg(line);
+            c
+        };
+        let slow = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >NUL"
+        } else {
+            "sleep 30"
+        };
+        let started = std::time::Instant::now();
+        let e = output_within(&mut shell(slow), std::time::Duration::from_secs(1), "a slow step").unwrap_err();
+        assert!(e.to_string().contains("a slow step did not end within 1 s"), "{e}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        let o = output_within(
+            &mut shell("echo hi"),
+            std::time::Duration::from_secs(30),
+            "a quick step",
+        )
+        .unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("hi"));
     }
 }

@@ -59,17 +59,42 @@ export function testIpc(answers: Record<string, Answer>): TestIpc {
   };
 }
 
+/** Per project ID, one command's answer (or `{error}` when it failed). */
+export type PerProject = Record<string, unknown>;
+
 /** The JSON of `caster-app --dump-ipc`: each read command's answer. */
 export interface Dump {
   app_info: unknown;
   projects_list: unknown;
-  project_status: Record<string, unknown>;
   settings_get: unknown;
+  project_status: PerProject;
+  owner_state?: PerProject;
+  questions?: PerProject;
+  budget?: PerProject;
+  quota?: PerProject;
+  decisions?: PerProject;
+  queue_show?: PerProject;
+  next_actions?: PerProject;
+  /** Per project, per slice ID. */
+  slice_show?: Record<string, PerProject>;
+  slice_explain?: Record<string, PerProject>;
+  review_show?: Record<string, PerProject>;
+}
+
+/** A dumped answer: the value, or its `{error}` thrown as the IPC error; missing is `NOT_FOUND`. */
+function answered(v: unknown, what: string): unknown {
+  if (v === undefined) throw { code: 'NOT_FOUND', category: 'flow', message: `no ${what} in the fixture`, retryable: false };
+  if (v && typeof v === 'object' && 'error' in v) throw (v as { error: unknown }).error;
+  return v;
 }
 
 /** The fixture IPC: answers every read from a dump; `focus_project` moves the focus in its copy. */
 export function fixtureIpc(dump: Dump): TestIpc {
   const view = structuredClone(dump.projects_list) as { focused?: string | null };
+  const per = (m: PerProject | undefined, cmd: string) => (a: Record<string, unknown>) =>
+    answered(m?.[String(a.project)], cmd);
+  const bySlice = (m: Record<string, PerProject> | undefined, cmd: string) => (a: Record<string, unknown>) =>
+    answered(m?.[String(a.project)]?.[String(a.id)], `${cmd} ${String(a.id)}`);
   return testIpc({
     app_info: dump.app_info,
     projects_list: () => view,
@@ -77,14 +102,20 @@ export function fixtureIpc(dump: Dump): TestIpc {
       view.focused = String(a.project);
       return view;
     },
-    project_status: (a: Record<string, unknown>) => {
-      const s = dump.project_status[String(a.project)];
-      if (s && typeof s === 'object' && 'error' in s) throw (s as { error: unknown }).error;
-      return s;
-    },
+    project_status: per(dump.project_status, 'project_status'),
     project_refresh: null,
     settings_get: dump.settings_get,
     settings_set: (a: Record<string, unknown>) => ({ ...(dump.settings_get as object), ...(a.patch as object) }),
+    owner_state: per(dump.owner_state, 'owner_state'),
+    questions: per(dump.questions, 'questions'),
+    budget: per(dump.budget, 'budget'),
+    quota: per(dump.quota, 'quota'),
+    decisions: per(dump.decisions, 'decisions'),
+    queue_show: per(dump.queue_show, 'queue_show'),
+    next_actions: per(dump.next_actions, 'next_actions'),
+    slice_show: bySlice(dump.slice_show, 'slice_show'),
+    slice_explain: bySlice(dump.slice_explain, 'slice_explain'),
+    review_show: bySlice(dump.review_show, 'review_show'),
   });
 }
 

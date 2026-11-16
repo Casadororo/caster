@@ -1,0 +1,17 @@
+---
+source: tests/screens.rs
+expression: "redact(v, scratch)"
+---
+{
+  "entries": [
+    {
+      "date": "[date]",
+      "question": null,
+      "title": "Logs are JSON lines",
+      "choice": null,
+      "text": "Logs are JSON lines",
+      "source": "owner (owner)",
+      "affects": []
+    }
+  ]
+}

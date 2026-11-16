@@ -17,5 +17,5 @@
     "allowJs": false,
     "types": ["vite/client"]
   },
-  "include": ["src/**/*.ts", "src/**/*.svelte", "test/**/*.ts", "vite.config.ts", "svelte.config.js"]
+  "include": ["src/**/*.ts", "src/**/*.svelte", "test/**/*.ts", "fixture/**/*.ts", "vite.config.ts", "svelte.config.js"]
 }

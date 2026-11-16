@@ -1,0 +1,160 @@
+---
+source: tests/screens.rs
+expression: "redact_today(redact(v, scratch))"
+---
+{
+  "card": {
+    "project": "demo",
+    "at": "[time]",
+    "integration": {
+      "branch": "main",
+      "head": "7038bc5",
+      "ahead": 2,
+      "behind": 0,
+      "dirty": 1
+    },
+    "hold": {
+      "active": false,
+      "since": null,
+      "reason": null
+    },
+    "running": [],
+    "ready": {
+      "brief": [
+        "G1-S3"
+      ],
+      "launch": [
+        "G1-S2",
+        "G2-S1"
+      ],
+      "review": [],
+      "decide": [],
+      "merge": [],
+      "push": 2
+    },
+    "owner": {
+      "open_questions": 1,
+      "gates_waiting": [],
+      "needs_owner": true
+    },
+    "budget": {
+      "window_used_pct": null,
+      "pace": "",
+      "verdict": "go",
+      "resets_in_min": null
+    },
+    "executors": [],
+    "next": [
+      {
+        "rank": 1,
+        "kind": "push",
+        "why": "2 commits on main not on origin/main",
+        "do": {
+          "cmd": "caster push"
+        }
+      },
+      {
+        "rank": 2,
+        "kind": "launch",
+        "id": "G1-S2",
+        "why": "briefed, dependencies merged",
+        "do": {
+          "agent": "caster:lane",
+          "tool": "lane_plan",
+          "args": {
+            "id": "G1-S2"
+          }
+        }
+      },
+      {
+        "rank": 3,
+        "kind": "launch",
+        "id": "G2-S1",
+        "why": "briefed, dependencies merged",
+        "do": {
+          "agent": "caster:lane",
+          "tool": "lane_plan",
+          "args": {
+            "id": "G2-S1"
+          }
+        }
+      }
+    ],
+    "warnings": []
+  },
+  "slices": [
+    {
+      "id": "G1-S1",
+      "title": "",
+      "track": "G1",
+      "stage": "pushed",
+      "flags": [],
+      "executor": "agent",
+      "lane": "worktree-agent-g1-s1",
+      "updated": "[time]"
+    },
+    {
+      "id": "G1-S2",
+      "title": "",
+      "track": "G1",
+      "stage": "briefed",
+      "flags": [],
+      "executor": "claude",
+      "lane": null,
+      "updated": "[time]"
+    },
+    {
+      "id": "G1-S3",
+      "title": "",
+      "track": "G1",
+      "stage": "planned",
+      "flags": [],
+      "executor": "claude",
+      "lane": null,
+      "updated": "[time]"
+    },
+    {
+      "id": "G2-S1",
+      "title": "Fixture slice G2-S1",
+      "track": "G2",
+      "stage": "briefed",
+      "flags": [],
+      "executor": "claude",
+      "lane": null,
+      "updated": "[time]"
+    }
+  ],
+  "lanes": [],
+  "sessions": [],
+  "runs": [],
+  "questions": [
+    {
+      "n": 1,
+      "group": "Open",
+      "title": "Retry policy",
+      "question": "How should the client retry failed calls?",
+      "context": "The provider times out under load.",
+      "options": [
+        {
+          "key": "a",
+          "text": "Fixed delay, 3 tries",
+          "recommended": false
+        },
+        {
+          "key": "b",
+          "text": "Exponential backoff, 5 tries",
+          "recommended": false
+        }
+      ],
+      "default": "a",
+      "blocks": [
+        "G1-S2"
+      ],
+      "source": null,
+      "answer": null
+    }
+  ],
+  "usage": [],
+  "stamp": "[stamp]",
+  "errors": []
+}

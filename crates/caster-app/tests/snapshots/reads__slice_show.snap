@@ -1,0 +1,80 @@
+---
+source: tests/screens.rs
+expression: "redact(v, scratch)"
+---
+{
+  "row": {
+    "id": "G1-S1",
+    "title": "",
+    "track": "G1",
+    "stage": "pushed",
+    "flags": [],
+    "executor": "agent",
+    "lane": "worktree-agent-g1-s1",
+    "updated": "[time]"
+  },
+  "planned": null,
+  "brief_path": "docs/process/briefs/G1-S1.md",
+  "brief_commit": "7cfeaa0532181950bf47a1e57e09327fc982c680",
+  "lane_head": "9da6a82111c330413979a57d1fdaa1cab21120b8",
+  "merge_sha": "cbc514ef170c355bb297c22d7b9b761d429d4a8d",
+  "report": null,
+  "review": null,
+  "gate": null,
+  "evidence": [
+    {
+      "stage": "planned",
+      "source": "trailer",
+      "detail": "plan commit 181984b",
+      "matched": true
+    },
+    {
+      "stage": "briefed",
+      "source": "trailer",
+      "detail": "brief commit 7cfeaa0 on main",
+      "matched": true
+    },
+    {
+      "stage": "briefed",
+      "source": "brief",
+      "detail": "docs/process/briefs/G1-S1.md on main",
+      "matched": true
+    },
+    {
+      "stage": "building",
+      "source": "trailer",
+      "detail": "lane commit 9da6a82 on worktree-agent-g1-s1",
+      "matched": true
+    },
+    {
+      "stage": "built",
+      "source": "ledger",
+      "detail": "no accepted report, gated lane commit or finished executor run",
+      "matched": false
+    },
+    {
+      "stage": "reviewed",
+      "source": "review",
+      "detail": "no reviews/g1-s1.json at a lane commit",
+      "matched": false
+    },
+    {
+      "stage": "merged",
+      "source": "trailer",
+      "detail": "merge commit cbc514e on main",
+      "matched": true
+    },
+    {
+      "stage": "pushed",
+      "source": "remote",
+      "detail": "cbc514e is on origin/main",
+      "matched": true
+    },
+    {
+      "stage": "signed_off",
+      "source": "ledger",
+      "detail": "no owner signoff for a gate that covers it",
+      "matched": false
+    }
+  ]
+}

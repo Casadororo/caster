@@ -1,7 +1,7 @@
 // The `--smoke` self-test (docs/design/app.md §6.4). `watchPage` runs first in main.ts and collects, from the page's
 // start, every error, unhandled rejection and CSP violation. In `--smoke` mode Rust emits `smoke:run` until the page
-// answers; the page then visits every built screen, waits for its data, counts its `data-testid` landmarks and
-// calls `smoke_report`. Rust adds the page origin and the files the app wrote, writes the report and exits.
+// answers; the page then visits every built screen (Projects, Needs you, Work map, Budget, Decisions), waits for its
+// data, counts its `data-testid` landmarks and calls `smoke_report`. Rust adds the page origin and the files the app wrote, writes the report and exits.
 
 import { get } from 'svelte/store';
 import type { SmokePage, SmokeScreen } from './gen/contracts';
@@ -44,10 +44,14 @@ async function until(ok: () => boolean, ms: number): Promise<boolean> {
   return true;
 }
 
-/** Whether a screen shows its data: for Projects, every project's card once a round ran (or the empty state). */
+/**
+ * Whether a screen shows its data: for Projects, every project's card once a round ran (or the empty state); for
+ * the read screens, their reads answered (`data-ready` on the screen).
+ */
 function dataShown(id: ScreenId): boolean {
-  if (!document.querySelector(`[data-testid="screen-${id}"]`)) return false;
-  if (id !== 'projects') return true;
+  const el = document.querySelector(`[data-testid="screen-${id}"]`);
+  if (!el) return false;
+  if (id !== 'projects') return el.getAttribute('data-ready') === 'true';
   const v = get(view);
   if (v === null) return false;
   if (v.projects.length === 0) return document.querySelector('[data-testid="projects-empty"]') !== null;

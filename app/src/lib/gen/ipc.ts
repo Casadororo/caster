@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { AppInfo, Notice, ProjectsView, Settings, SettingsPatch, SmokePage, StatusChanged, StatusSnapshot } from './contracts';
+import type { AppInfo, AskList, Budget, DecisionList, HistorySpan, NextOutput, Notice, OwnerState, ProjectsView, QueueShow, QuotaOutput, ReviewShow, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -42,6 +42,56 @@ export function settingsSet(patch: SettingsPatch): Promise<Settings> {
 /** The `--smoke` self-test's report; refused outside `--smoke` mode. */
 export function smokeReport(report: SmokePage): Promise<void> {
   return ipc().invoke<void>('smoke_report', { report });
+}
+
+/** The hold, the gates, the protected requests and the owner's acts (registry op `owner.state`). */
+export function ownerState(project: string): Promise<OwnerState> {
+  return ipc().invoke<OwnerState>('owner_state', { project });
+}
+
+/** The open questions, at most 200 (registry op `ask.list`). */
+export function questions(project: string): Promise<AskList> {
+  return ipc().invoke<AskList>('questions', { project });
+}
+
+/** One slice with its evidence, review and brief (registry op `slice.show`). */
+export function sliceShow(project: string, id: string): Promise<SliceDetail> {
+  return ipc().invoke<SliceDetail>('slice_show', { project, id });
+}
+
+/** The evidence chain behind a slice's stage (registry op `slice.explain`). */
+export function sliceExplain(project: string, id: string): Promise<StageExplain> {
+  return ipc().invoke<StageExplain>('slice_explain', { project, id });
+}
+
+/** A slice's review (registry op `review.show`). */
+export function reviewShow(project: string, id: string): Promise<ReviewShow> {
+  return ipc().invoke<ReviewShow>('review_show', { project, id });
+}
+
+/** The budget verdict, the pace and the calibration (registry op `budget`). */
+export function budget(project: string): Promise<Budget> {
+  return ipc().invoke<Budget>('budget', { project });
+}
+
+/** The quota readings and their history over 90m, 24h or 7d (registry op `quota`). */
+export function quota(project: string, history: HistorySpan): Promise<QuotaOutput> {
+  return ipc().invoke<QuotaOutput>('quota', { project, history });
+}
+
+/** The decisions (registry op `decision.list`). */
+export function decisions(project: string): Promise<DecisionList> {
+  return ipc().invoke<DecisionList>('decisions', { project });
+}
+
+/** A day's queue, today when no date is given (registry op `queue.show`). */
+export function queueShow(project: string, date?: string): Promise<QueueShow> {
+  return ipc().invoke<QueueShow>('queue_show', { project, date });
+}
+
+/** The ranked next actions, at most 10; the app shows their payloads and never runs them (registry op `next`). */
+export function nextActions(project: string): Promise<NextOutput> {
+  return ipc().invoke<NextOutput>('next_actions', { project });
 }
 
 /** A project's card changed. */

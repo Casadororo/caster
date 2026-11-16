@@ -4,11 +4,12 @@
 //! without `async` runs on the main thread, and every caster call is blocking I/O (git, files). The app's own code
 //! uses no tokio API but `spawn_blocking` through `tauri::async_runtime`. Every error is a `CasterError`.
 
-use crate::ipc::types::{AppInfo, ProjectsView, Settings, SmokePage};
+use crate::ipc::types::{AppInfo, HistorySpan, ProjectsView, Settings, SmokePage};
 use crate::reads;
 use crate::state::AppCore;
 use caster_contracts::state::StatusSnapshot;
 use caster_contracts::{CasterError, ErrorCode};
+use serde_json::Value;
 use std::sync::Arc;
 use tauri::State;
 
@@ -78,4 +79,64 @@ pub async fn settings_set(core: State<'_, Shared>, patch: serde_json::Value) -> 
 pub async fn smoke_report(core: State<'_, Shared>, report: SmokePage) -> Result<(), CasterError> {
     let core = core.inner().clone();
     blocking(move || reads::smoke_report(&core, report)).await
+}
+
+#[tauri::command]
+pub async fn owner_state(core: State<'_, Shared>, project: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::owner_state(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn questions(core: State<'_, Shared>, project: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::questions(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn slice_show(core: State<'_, Shared>, project: String, id: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::slice_show(&core, &project, &id)).await
+}
+
+#[tauri::command]
+pub async fn slice_explain(core: State<'_, Shared>, project: String, id: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::slice_explain(&core, &project, &id)).await
+}
+
+#[tauri::command]
+pub async fn review_show(core: State<'_, Shared>, project: String, id: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::review_show(&core, &project, &id)).await
+}
+
+#[tauri::command]
+pub async fn budget(core: State<'_, Shared>, project: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::budget(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn quota(core: State<'_, Shared>, project: String, history: HistorySpan) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::quota(&core, &project, history)).await
+}
+
+#[tauri::command]
+pub async fn decisions(core: State<'_, Shared>, project: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::decisions(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn queue_show(core: State<'_, Shared>, project: String, date: Option<String>) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::queue_show(&core, &project, date.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn next_actions(core: State<'_, Shared>, project: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::next_actions(&core, &project)).await
 }

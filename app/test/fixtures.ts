@@ -18,9 +18,34 @@ export function snapshot<T = unknown>(name: string): T {
   return JSON.parse(lines.slice(second + 1).join('\n')) as T;
 }
 
-/** A test IPC answering every D1a command from the snapshots; `over` replaces some answers. */
+/** A snapshot's answer: its value, or its `error` thrown as the IPC error (`review_show` of a slice without one). */
+function answerOf(name: string): unknown {
+  const v = snapshot<Record<string, unknown>>(name);
+  if (v && typeof v === 'object' && 'error' in v) throw v.error;
+  return v;
+}
+
+/** A slice command answering for the snapshot's slice (G1-S1) only, as Rust answers an unknown ID. */
+function forSlice(name: string): Answer {
+  return (a: Record<string, unknown>) => {
+    if (a.id !== 'G1-S1') throw { code: 'USAGE', category: 'usage', message: `"${String(a.id)}" is not a known slice`, retryable: false };
+    return answerOf(name);
+  };
+}
+
+/** A test IPC answering every command from the snapshots; `over` replaces some answers. */
 export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
   return testIpc({
+    owner_state: () => answerOf('owner_state'),
+    questions: () => answerOf('questions'),
+    budget: () => answerOf('budget'),
+    quota: () => answerOf('quota'),
+    decisions: () => answerOf('decisions'),
+    queue_show: () => answerOf('queue_show'),
+    next_actions: () => answerOf('next_actions'),
+    slice_show: forSlice('slice_show'),
+    slice_explain: forSlice('slice_explain'),
+    review_show: forSlice('review_show'),
     app_info: snapshot('app_info'),
     projects_list: snapshot('projects_list'),
     focus_project: snapshot('focus_project'),

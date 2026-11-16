@@ -233,12 +233,79 @@ fn app_smoke_report_is_taken_only_in_smoke_mode() {
     assert!(core.smoke_take().is_none());
 }
 
+#[test]
+fn app_read_screen_commands_answer_through_the_ipc() {
+    let app = App::new();
+    let scratch = app.world.scratch().to_path_buf();
+    let core = Arc::new(app.core);
+    let tauri_app = caster_app::builder(core.clone(), mock_builder())
+        .build(tauri::generate_context!())
+        .expect("the mock app builds with the real context");
+    let webview = tauri::WebviewWindowBuilder::new(&tauri_app, "main", Default::default())
+        .build()
+        .expect("the main window");
+    let call = |cmd: &str, body: Value| -> Result<Value, Value> {
+        get_ipc_response(&webview, request(cmd, body)).map(|b| b.deserialize::<Value>().unwrap())
+    };
+    let same = |via_ipc: Value, direct: Value| assert_eq!(redact(&via_ipc, &scratch), redact(&direct, &scratch));
+
+    let p = json!({"project": "demo"});
+    same(
+        call("owner_state", p.clone()).expect("owner_state"),
+        reads::owner_state(&core, "demo").unwrap(),
+    );
+    same(
+        call("questions", p.clone()).expect("questions"),
+        reads::questions(&core, "demo").unwrap(),
+    );
+    same(
+        call("budget", p.clone()).expect("budget"),
+        reads::budget(&core, "demo").unwrap(),
+    );
+    same(
+        call("decisions", p.clone()).expect("decisions"),
+        reads::decisions(&core, "demo").unwrap(),
+    );
+    let next = call("next_actions", p.clone()).expect("next_actions");
+    assert!(next["actions"].is_array(), "{next}");
+    let q = call("quota", json!({"project": "demo", "history": "7d"})).expect("quota");
+    assert!(q["usage"].is_array(), "{q}");
+    let queue = call("queue_show", json!({"project": "demo"})).expect("queue_show without a date");
+    assert!(queue.is_object());
+    call("queue_show", json!({"project": "demo", "date": "2026-01-02"})).expect("queue_show on a date");
+    let slice = json!({"project": "demo", "id": "G1-S1"});
+    let shown = call("slice_show", slice.clone()).expect("slice_show");
+    assert_eq!(shown["row"]["id"], "G1-S1");
+    let explained = call("slice_explain", slice.clone()).expect("slice_explain");
+    assert_eq!(explained["id"], "G1-S1");
+    // A slice without a review answers with the registry's error, as the CLI does.
+    let review = call("review_show", slice);
+    assert_eq!(
+        review.map_err(|e| e["code"].clone()),
+        reads::review_show(&core, "demo", "G1-S1").map_err(|e| json!(e.code)),
+    );
+
+    // The arguments are checked before anything else, and the span is one of three.
+    for (cmd, body) in [
+        ("quota", json!({"project": "demo", "history": "1h"})),
+        ("quota", json!({"project": "demo"})),
+        ("queue_show", json!({"project": "demo", "date": "../x"})),
+        ("slice_show", json!({"project": "demo", "id": "../G1-S1"})),
+        ("slice_show", json!({"project": "demo"})),
+        ("owner_state", json!({"project": "nope"})),
+        ("budget", json!({"repo": "demo"})),
+    ] {
+        assert!(call(cmd, body.clone()).is_err(), "{cmd} {body}");
+    }
+}
+
 /// The Rust type a manifest argument has in its handler's signature.
 fn rust_type(a: &Arg) -> String {
     let base = match a.ty {
         ArgType::Str(_) => "String",
         ArgType::App("SettingsPatch") => "serde_json::Value",
         ArgType::App("SmokePage") => "SmokePage",
+        ArgType::App("HistorySpan") => "HistorySpan",
         ArgType::App(other) => panic!("no handler type is allowed for {other}"),
     };
     if a.optional {

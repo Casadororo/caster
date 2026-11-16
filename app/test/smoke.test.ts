@@ -7,6 +7,7 @@ import App from '../src/App.svelte';
 import { setIpc, type TestIpc } from '../src/lib/ipc';
 import { listenForSmoke, watchPage } from '../src/lib/smoke';
 import { reset } from '../src/lib/stores/app';
+import { resetReads } from '../src/lib/stores/reads';
 import type { SmokePage } from '../src/lib/gen/contracts';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 
@@ -15,6 +16,7 @@ let reports: SmokePage[];
 
 beforeEach(() => {
   reset();
+  resetReads();
   reports = [];
 });
 afterEach(() => cleanup());
@@ -51,6 +53,9 @@ describe('smoke', () => {
     expect(projects?.ok).toBe(true);
     expect(projects?.cards).toBe(1);
     expect(projects?.landmarks).toBeGreaterThan(3);
+    // Every read screen of D2 is visited and shows its data (§6.4).
+    expect(page.screens?.map((x) => x.name)).toEqual(['needs', 'projects', 'work', 'budget', 'decisions']);
+    expect(page.screens?.every((x) => x.ok && (x.landmarks ?? 0) > 0)).toBe(true);
     expect(page.errors).toEqual([]);
     expect(page.csp_violations).toEqual([]);
     // The page never sends the origin or the written files: Rust sets them.

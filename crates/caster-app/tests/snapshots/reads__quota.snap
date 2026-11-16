@@ -1,0 +1,8 @@
+---
+source: tests/screens.rs
+expression: "redact(v, scratch)"
+---
+{
+  "usage": [],
+  "history": []
+}
