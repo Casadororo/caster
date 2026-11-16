@@ -50,6 +50,132 @@ impl QHi {
     }
 }
 
+/// The field markers of the standard question layout under the project's locale (`**Question:**`, `**Context:**`,
+/// `**Options:**`, `**Default:**`, `**Blocks:**`, `**Source:**`, `**Answer:**`). `caster ask add` writes several
+/// fields to one line and the options as one `(a) …; (b) …` run; the reader gives each field its own line, the
+/// question, context and options their own paragraphs, and each option its own list item.
+struct Fields {
+    /// Any marker; group 1 is its word.
+    re: Option<Regex>,
+    /// The words that open a paragraph (question, context, options), lowercased.
+    para: Vec<String>,
+    /// The options word, lowercased.
+    options: String,
+}
+
+impl Fields {
+    fn new(loc: &Locale) -> Self {
+        let word = |w: &str, fallback: &str| {
+            let w = w.trim().trim_matches(|c: char| c == '*' || c == '_' || c == ':').trim();
+            if w.is_empty() { fallback } else { w }.to_string()
+        };
+        let question = word(&loc.question, "Question");
+        let context = word(&loc.context, "Context");
+        let options = word(&loc.options, "Options");
+        let all = [
+            question.clone(),
+            context.clone(),
+            options.clone(),
+            word(&loc.default, "Default"),
+            word(&loc.blocks, "Blocks"),
+            word(&loc.source, "Source"),
+            word(&loc.answer, "Answer"),
+        ];
+        let words: Vec<String> = all.iter().map(|w| regex::escape(w)).collect();
+        Self {
+            re: Regex::new(&format!(r"(?i)\*\*({}):\*\*", words.join("|"))).ok(),
+            para: [question, context, options.clone()]
+                .iter()
+                .map(|w| w.to_lowercase())
+                .collect(),
+            options: options.to_lowercase(),
+        }
+    }
+
+    /// The marker word a line starts with, lowercased.
+    fn starts(&self, line: &str) -> Option<String> {
+        let c = self.re.as_ref()?.captures(line.trim_start())?;
+        (c.get(0)?.start() == 0).then(|| c[1].to_lowercase())
+    }
+
+    /// The body with each field on its own line: a marker after two spaces (the gap `caster ask add` leaves between
+    /// fields) starts a new line (a new paragraph for the question, context and options), the options run becomes
+    /// one item per option, and a field after a list item gets a blank line before it. A marker quoted inside a
+    /// sentence, after one space, stays where it is. Text without markers is returned as written.
+    fn layout(&self, body: &str) -> String {
+        let Some(re) = &self.re else {
+            return body.to_string();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for line in body.split('\n') {
+            let mut cuts = vec![0];
+            cuts.extend(
+                re.find_iter(line)
+                    .map(|m| m.start())
+                    .filter(|&at| line[..at].ends_with("  ")),
+            );
+            cuts.push(line.len());
+            for (k, pair) in cuts.windows(2).enumerate() {
+                let piece = &line[pair[0]..pair[1]];
+                let piece = if pair[1] < line.len() { piece.trim_end() } else { piece };
+                let word = self.starts(piece);
+                let after_item = out.last().is_some_and(|l| item_hang(l) > 0);
+                if word.is_some() && (after_item || (k > 0 && word.as_ref().is_some_and(|w| self.para.contains(w)))) {
+                    out.push(String::new());
+                }
+                match word {
+                    Some(w) if w == self.options => out.extend(split_options(piece)),
+                    _ => out.push(piece.to_string()),
+                }
+            }
+        }
+        out.join("\n")
+    }
+}
+
+/// `**Options:** (a) one; (b) two` as the marker and one `(a) one` item per option; a field without an option
+/// run stays whole. The run has no other separator, so an option whose own text holds `; (x) ` (a word of one to
+/// three characters in brackets) splits there too; `; (e.g.) ` does not.
+fn split_options(field: &str) -> Vec<String> {
+    let Some(end) = field.find(":**").map(|i| i + 3) else {
+        return vec![field.to_string()];
+    };
+    let (marker, rest) = (&field[..end], field[end..].trim_start());
+    if item_hang(rest) == 0 || list_hang(rest) > 0 {
+        return vec![field.to_string()];
+    }
+    let Ok(sep) = Regex::new(r";\s+\(\w{1,3}\)\s") else {
+        return vec![field.to_string()];
+    };
+    let mut out = vec![marker.to_string()];
+    let mut last = 0;
+    for m in sep.find_iter(rest) {
+        out.push(rest[last..m.start()].trim_end().to_string());
+        last = m.start() + m.as_str().find('(').unwrap_or(0);
+    }
+    out.push(rest[last..].trim_end().to_string());
+    out
+}
+
+/// The hang of a list item: a `-`, `*`, `•` or numbered item ([`list_hang`]), or an option written `(a) `.
+fn item_hang(para: &str) -> usize {
+    let hang = list_hang(para);
+    if hang > 0 {
+        return hang;
+    }
+    let lead = para.len() - para.trim_start().len();
+    let rest = &para[lead..];
+    let Some(inner) = rest.strip_prefix('(') else {
+        return 0;
+    };
+    let key = inner.chars().take_while(char::is_ascii_alphanumeric).count();
+    if (1..=3).contains(&key) && inner[key..].starts_with(") ") {
+        (width(&para[..lead]) + key + 3).min(8)
+    } else {
+        0
+    }
+}
+
 /// A line of a question's text: the answer marker on a cyan band, defaults amber, paths dim, **bold** bright.
 fn q_line(hi: &QHi, text: &str) -> Vec<Seg> {
     let mut out = Vec::new();
@@ -91,7 +217,7 @@ fn block(out: &mut Vec<Vec<Seg>>, text: &str, w: usize, style: impl Fn(&str) -> 
             }
             continue;
         }
-        let hang = list_hang(para);
+        let hang = item_hang(para);
         for (i, mut l) in wrap_segs(&style(para), w, w.saturating_sub(hang))
             .into_iter()
             .enumerate()
@@ -172,7 +298,11 @@ fn question_lines(app: &App, n: u32, w: usize, out: &mut Vec<Vec<Seg>>) {
     }
     out.push(vec![]);
     let hi = QHi::new(&app.cfg.locale);
-    block(out, &reflow(q.body.trim_matches('\n')), w, |t| q_line(&hi, t));
+    let fields = Fields::new(&app.cfg.locale);
+    let body = fields.layout(q.body.trim_matches('\n'));
+    block(out, &reflow(&body, |l| fields.starts(l).is_some()), w, |t| {
+        q_line(&hi, t)
+    });
     if !q.parsed.items.is_empty() {
         out.push(vec![]);
         let mut segs = Vec::new();
@@ -383,11 +513,12 @@ pub fn reader(c: &mut Canvas, app: &App, r: R) {
     }
 }
 
-/// Lines a file wrapped by hand joined back into paragraphs (a list item or a blank line starts a new one).
-fn reflow(t: &str) -> String {
+/// Lines a file wrapped by hand joined back into paragraphs (a list item, a line that `starts_field` or a blank line
+/// starts a new one).
+fn reflow(t: &str, starts_field: impl Fn(&str) -> bool) -> String {
     let mut out: Vec<String> = Vec::new();
     for l in t.split('\n') {
-        let item = list_hang(l) > 0;
+        let item = item_hang(l) > 0 || starts_field(l);
         match out.last_mut() {
             Some(prev) if !prev.trim().is_empty() && !l.trim().is_empty() && !item => {
                 prev.push(' ');
@@ -791,5 +922,169 @@ pub fn map(c: &mut Canvas, app: &App, r: R) {
         } else if y + 1 < r.y + r.h {
             detail(c, app, t, r.x, y + 1, r.w, r.y + r.h - y - 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caster_contracts::config::ProjectConfig;
+    use caster_contracts::owner::{NewQuestion, QuestionOption};
+
+    fn locale(lang: &str) -> Locale {
+        let mut p = ProjectConfig::default();
+        p.project.owner_language = lang.into();
+        caster_core::locale::resolve(&p)
+    }
+
+    /// The body of a question as `caster ask add` writes it into the questions file.
+    fn asked(loc: &Locale, options: &[(&str, &str, bool)], default: Option<&str>) -> String {
+        let mut q = NewQuestion::default();
+        q.title = "Webhook retry schedule".into();
+        q.question = "How long should a failing webhook be retried before it goes to the dead-letter queue?".into();
+        q.context = "Customers asked for at least a day. Each retry costs one queue message.".into();
+        for (k, t, rec) in options {
+            let mut o = QuestionOption::default();
+            o.key = (*k).into();
+            o.text = (*t).into();
+            o.recommended = *rec;
+            q.options.push(o);
+        }
+        q.default = default.map(String::from);
+        q.blocks = vec!["W1-DLQ".into()];
+        q.source = Some("docs/design/queue.md".into());
+        let (text, n) = caster_formats::questions::add("", &q, loc);
+        caster_formats::questions::question_body(&text, n).expect("the question's body")
+    }
+
+    fn laid_out(loc: &Locale, body: &str) -> String {
+        let f = Fields::new(loc);
+        reflow(&f.layout(body.trim_matches('\n')), |l| f.starts(l).is_some())
+    }
+
+    fn rows(text: &str, w: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        block(&mut out, text, w, |t| vec![seg(t, st(TEXT))]);
+        out.iter()
+            .map(|l| l.iter().map(|s| s.0.as_str()).collect::<String>())
+            .collect()
+    }
+
+    #[test]
+    fn reader_gives_each_field_of_an_asked_question_its_line() {
+        let en = locale("en");
+        let body = asked(
+            &en,
+            &[
+                ("1", "Exponential backoff, 8 attempts over 24 h", true),
+                ("2", "Every 15 minutes for 6 h, then stop", false),
+            ],
+            Some("1"),
+        );
+        assert_eq!(body.trim_end().lines().count(), 3, "ask add writes three lines: {body}");
+        assert_eq!(
+            laid_out(&en, &body),
+            "**Question:** How long should a failing webhook be retried before it goes to the dead-letter queue?\n\
+             \n\
+             **Context:** Customers asked for at least a day. Each retry costs one queue message.\n\
+             \n\
+             **Options:**\n\
+             (1) Exponential backoff, 8 attempts over 24 h (recommended)\n\
+             (2) Every 15 minutes for 6 h, then stop\n\
+             \n\
+             **Default:** 1\n\
+             **Blocks:** W1-DLQ\n\
+             **Source:** docs/design/queue.md\n\
+             **Answer:**"
+        );
+
+        // The project's locale names the markers.
+        let pt = locale("pt-BR");
+        let body = asked(&pt, &[("a", "Sim", false), ("b", "Não", false)], None);
+        let laid = laid_out(&pt, &body);
+        assert!(
+            laid.contains(&format!("\n\n**{}:**\n(a) Sim\n(b) Não\n", pt.options)),
+            "{laid}"
+        );
+        assert!(laid.ends_with(&format!("\n**{}:**", pt.answer)), "{laid}");
+    }
+
+    #[test]
+    fn reader_wraps_an_asked_question_into_paragraphs_and_hanging_items() {
+        let en = locale("en");
+        let body = asked(
+            &en,
+            &[
+                ("1", "Exponential backoff, 8 attempts over 24 h", true),
+                ("2", "Stop", false),
+            ],
+            None,
+        );
+        let got = rows(&laid_out(&en, &body), 40);
+        let at = |prefix: &str| {
+            got.iter()
+                .position(|r| r.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix}: {got:#?}"))
+        };
+        // The question wraps over lines of its own, then a blank row before the context.
+        let ctx = at("**Context:**");
+        assert!(ctx >= 3 && got[ctx - 1].is_empty(), "{got:#?}");
+        assert!(got[..ctx - 1].iter().all(|r| r.chars().count() <= 40), "{got:#?}");
+        // Each option is an item; a wrapped option hangs under its text.
+        let first = at("(1) Exponential");
+        assert!(
+            got[first + 1].starts_with("    ") && !got[first + 1].trim().is_empty(),
+            "{got:#?}"
+        );
+        let second = at("(2) Stop");
+        assert!(second > first + 1, "{got:#?}");
+        assert!(
+            got[second + 1].is_empty() && got[second + 2].starts_with("**Blocks:**"),
+            "{got:#?}"
+        );
+        assert!(got.last().is_some_and(|r| r == "**Answer:**"), "{got:#?}");
+    }
+
+    #[test]
+    fn reader_keeps_hand_written_text_as_before() {
+        let en = locale("en");
+        // Prose wrapped by hand joins into one paragraph; lists and blank lines stay; no marker, no change.
+        let body =
+            "Mid-cycle changes produce\nfractions of a cent.\n\n1. Round per line\n   item\n2. Round once\n\nAnswer:\n";
+        assert_eq!(
+            laid_out(&en, body),
+            "Mid-cycle changes produce fractions of a cent.\n\n1. Round per line item\n2. Round once\n\nAnswer:"
+        );
+        // An options field without an `(a) …` run stays whole.
+        assert_eq!(
+            split_options("**Options:** see the list"),
+            ["**Options:** see the list"]
+        );
+        assert_eq!(item_hang("(a) x"), 4);
+        assert_eq!(item_hang("  (10) x"), 7);
+        assert_eq!(item_hang("(abcd) x"), 0);
+        assert_eq!(item_hang("- x"), 2);
+    }
+
+    #[test]
+    fn reader_leaves_a_marker_quoted_in_a_sentence_where_it_is() {
+        let en = locale("en");
+        // Fields are cut where `caster ask add` leaves two spaces; a marker after one space is part of the text,
+        // and `(e.g.)` inside an option is not the next option.
+        let body = "**Question:** Should the bot fill **Answer:** by itself?  **Context:** It runs nightly.  \
+                    **Options:** (a) Yes, with a, b; (e.g.) a note; (b) No\n**Blocks:** W1   **Answer:**\n";
+        assert_eq!(
+            laid_out(&en, body),
+            "**Question:** Should the bot fill **Answer:** by itself?\n\
+             \n\
+             **Context:** It runs nightly.\n\
+             \n\
+             **Options:**\n\
+             (a) Yes, with a, b; (e.g.) a note\n\
+             (b) No\n\
+             \n\
+             **Blocks:** W1\n\
+             **Answer:**"
+        );
     }
 }

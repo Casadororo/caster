@@ -1,0 +1,7 @@
+# caster: the files caster writes in this directory keep LF endings on every OS; a file of yours that caster
+# only adds a block to keeps its own. This file sits in a directory executors never see.
+{% for name in [".gitattributes", ".gitignore", "settings.json"] %}
+{% if name not in own_eol %}
+{{ name|attr_pattern }} text eol=lf
+{% endif %}
+{% endfor %}

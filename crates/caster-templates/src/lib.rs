@@ -21,15 +21,16 @@
 //! | `version` | generated file headers | the caster version |
 //! | `preset` | `caster.toml.j2` | the preset name |
 //! | `project` | `caster.toml.j2`, `AGENTS.md.j2`, `CLAUDE.md.j2`, `process/*` | `id`, `name`, `owner_language`, `milestone` |
-//! | `git` | `caster.toml.j2`, `hooks/*` | `remote`, `integration_branch`, `require_private`, `protected`, `push_refs`, `hooks_path`, `hooks_chain` |
+//! | `git` | `caster.toml.j2`, `hooks/*`, `gitattributes.fragment` | `remote`, `integration_branch`, `require_private`, `protected`, `push_refs`, `hooks_path`, `hooks_chain` |
 //! | `gate` | `caster.toml.j2`, `hooks/*`, `AGENTS.md.j2` | `verify` (a command or a list of steps), `fast`, `fast_paths`, `timeout_min`, `detach_after_min`; the hooks also need `verify_sha8`, the 8-hex digest of the verify command (`caster_io::gatelog::verify_digest`) |
 //! | `lane`, `merge` | `caster.toml.j2` | `setup`, `link_dirs`, `copy_dirs`; `regen` |
 //! | `brief` | `caster.toml.j2`, `process/briefs/_TEMPLATE.md.j2` | `max_words` |
-//! | `paths` | `AGENTS.md.j2`, `CLAUDE.md.j2`, `process/*` | the `[paths]` section |
+//! | `paths` | `AGENTS.md.j2`, `CLAUDE.md.j2`, `process/*`, `gitattributes.fragment` | the `[paths]` section |
 //! | `executors` | `caster.toml.j2` | the `[executors.<name>]` blocks to write: `name`, `brief_max_words`, `tools`, `forbidden_terms`, `hide` |
 //! | `executor_tools` | `caster` callers | the preset's toolchain binaries, the default `tools` of a new executor block |
 //! | `rules` | `AGENTS.md.j2` (audience `all`), `CLAUDE.md.j2` (audience `claude`) | the `[[rule]]` rows of `rules.toml` ([`TemplateCtx::with_rules`]) |
 //! | `lfs` | `hooks/*` | whether the repository uses Git LFS |
+//! | `own_eol` | `gitattributes.fragment`, `claude.gitattributes.fragment` | the files of the fragment's directory that keep their own line endings (no `eol=lf` rule): names such as `AGENTS.md`, empty by default |
 //! | `locale` | `owner/*` | the question markers (`caster_contracts::locale::Locale`) |
 //! | `auto_compact_window` | `settings.fragment.json` | the economy profile's window in tokens, or `null` |
 //!
@@ -41,7 +42,8 @@
 //! # Filters
 //!
 //! Besides minijinja's built-ins: `sh_quote` ([`sh_quote`]), `shell_word` ([`shell_word`], an error for a value
-//! that cannot be one word), `case_pattern` ([`case_pattern`]) and `toml` (a value as an inline TOML value).
+//! that cannot be one word), `case_pattern` ([`case_pattern`]), `attr_pattern` ([`attr_pattern`], with an
+//! optional suffix argument) and `toml` (a value as an inline TOML value).
 
 use caster_contracts::config::ProjectConfig;
 use caster_contracts::locale::Locale;
@@ -229,6 +231,7 @@ pub fn init_ctx(preset_name: &str, id: &str) -> Result<TemplateCtx, CasterError>
         )
         .with("rules", json!([]))
         .with("lfs", json!(false))
+        .with("own_eol", json!([]))
         .with("locale", serde_json::to_value(locale).unwrap_or_else(|_| json!({})))
         .with("auto_compact_window", Value::Null))
 }
@@ -268,6 +271,28 @@ pub fn shell_word(s: &str) -> Option<String> {
         Some(w)
     } else {
         Some(format!("\"{w}\""))
+    }
+}
+
+/// A `.gitattributes` pattern for a path relative to the repository root, followed by `suffix` (`/**` for
+/// everything under a directory). The pattern is anchored with a leading `/`, so a file of the same name in a
+/// subdirectory does not match. Backslashes become `/`, glob characters in the path are escaped, and a pattern
+/// with whitespace or a `"` is C-quoted, as gitattributes(5) reads it.
+pub fn attr_pattern(path: &str, suffix: &str) -> String {
+    let p = path.replace('\\', "/");
+    let p = p.trim_start_matches("./").trim_matches('/');
+    let mut out = String::from("/");
+    for c in p.chars() {
+        if "*?[".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push_str(suffix);
+    if out.chars().any(|c| c.is_whitespace() || c == '"') {
+        format!("\"{}\"", out.replace('\\', r"\\").replace('"', "\\\""))
+    } else {
+        out
     }
 }
 
@@ -390,6 +415,9 @@ fn environment() -> &'static Environment<'static> {
             })
         });
         env.add_filter("case_pattern", |globs: Vec<String>| case_pattern(&globs));
+        env.add_filter("attr_pattern", |path: String, suffix: Option<String>| {
+            attr_pattern(&path, suffix.as_deref().unwrap_or(""))
+        });
         env.add_filter("toml", |v: minijinja::Value| to_toml(&v));
         env
     })

@@ -6,11 +6,12 @@ use caster_adopt::InitOp;
 use caster_contracts::ErrorCode;
 use caster_contracts::adopt::TxnAction;
 use caster_contracts::config::ProjectConfig;
-use caster_contracts::input::{HooksMode, InitInput, PresetArg};
+use caster_contracts::input::{HooksMode, InitInput, PresetArg, UninstallScope};
 use caster_io::fsx::remove_managed_block;
-use caster_op::{Op, Registry};
+use caster_op::{EnvFacts, Op, Registry};
 use common::{World, plan_lines, redact_version, snapshot_files, tree};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 const PRESETS: &[(PresetArg, &str)] = &[
     (PresetArg::Rust, "rust"),
@@ -381,4 +382,161 @@ fn rollback_list_of_one_transaction_does_not_claim_to_have_skipped_a_restore() {
     let listed = r.run_json(&w.ctx(), "rollback", json!({"list": true})).unwrap();
     assert!(!listed.text.contains("nothing restored"), "{}", listed.text);
     assert_eq!(listed.json["listed"], json!(true), "{}", listed.json);
+}
+
+/// The hermetic git variables with `core.autocrlf` turned on, as on a Windows machine with Git's default setup
+/// (the hermetic environment pins it off, above the repository's own config).
+fn autocrlf_vars(w: &World) -> BTreeMap<String, String> {
+    let mut vars: BTreeMap<String, String> = w
+        .repo
+        .git_env()
+        .vars()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.to_string_lossy().into_owned()))
+        .collect();
+    let key = vars
+        .iter()
+        .find(|(k, v)| k.starts_with("GIT_CONFIG_KEY_") && v.as_str() == "core.autocrlf")
+        .map(|(k, _)| k.replace("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+        .expect("the hermetic env pins core.autocrlf");
+    vars.insert(key, "true".into());
+    vars
+}
+
+/// git with `vars`; asserts success and gives back (stdout, stderr), trimmed.
+fn git_with(w: &World, vars: &BTreeMap<String, String>, args: &[&str]) -> (String, String) {
+    let out = w.repo.git_command().envs(vars).args(args).output().expect("spawn git");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+    (text(&out.stdout), text(&out.stderr))
+}
+
+#[test]
+fn adopt_init_on_an_autocrlf_checkout_adds_cleanly() {
+    let w = World::new();
+    let vars = autocrlf_vars(&w);
+    let git = |args: &[&str]| git_with(&w, &vars, args);
+    let mut ctx = w.ctx();
+    ctx.env = EnvFacts::from_vars(vars.clone(), false, false);
+    assert_eq!(git(&["config", "--get", "core.autocrlf"]).0, "true");
+    // The adopter's own files, committed before init.
+    w.write("README.md", "# Mine\r\n");
+    w.write("sub/AGENTS.md", "Nested notes.\r\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "own files"]);
+
+    let mut input = InitInput::default();
+    input.preset = PresetArg::Generic;
+    let out = w.init_with(&ctx, input).expect("init applies");
+    assert!(out.result.is_some());
+    let (_, warnings) = git(&["add", "-A"]);
+    assert!(!warnings.contains("CRLF"), "git add warned: {warnings}");
+    git(&["diff", "--cached", "--check"]);
+
+    // Every text file init wrote is LF in the work tree under an `eol=lf` rule, except CLAUDE.md; the adopter's
+    // files keep the repository's own rules.
+    let staged = git(&["diff", "--cached", "--name-only"]).0;
+    let staged: Vec<&str> = staged.lines().collect();
+    assert!(staged.len() >= 15, "{staged:?}");
+    let attr = |path: &str| git(&["check-attr", "eol", "--", path]).0;
+    for path in &staged {
+        let bytes = std::fs::read(w.root().join(path)).unwrap();
+        if *path == "CLAUDE.md" {
+            // The root rules may not name it, so it takes the endings of this checkout: CRLF.
+            assert!(attr(path).ends_with(": eol: unspecified"), "{}", attr(path));
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(
+                text.contains("\r\n") && !text.replace("\r\n", "").contains('\n'),
+                "{text:?}"
+            );
+        } else {
+            assert!(attr(path).ends_with(": eol: lf"), "{}", attr(path));
+            assert!(!bytes.contains(&b'\r'), "{path} has a CR");
+        }
+    }
+    let root_rules = w.read(".gitattributes").unwrap().to_lowercase();
+    assert!(!root_rules.contains("claude"), "{root_rules}");
+    for path in [
+        "README.md",
+        "sub/AGENTS.md",
+        "sub/CLAUDE.md",
+        "sub/caster.toml",
+        "docs/other.md",
+    ] {
+        assert!(attr(path).ends_with(": eol: unspecified"), "{}", attr(path));
+    }
+    let ls = git(&["ls-files", "--eol", "--", "CLAUDE.md"]).0;
+    assert!(ls.starts_with("i/lf "), "the index holds LF: {ls}");
+
+    // A second init plans nothing, and uninstall removes what init wrote.
+    let again = w.init_with(&ctx, InitInput::default()).expect("init runs");
+    assert!(again.plan.steps.is_empty(), "{:?}", plan_lines(&again.plan));
+    w.uninstall(UninstallScope::Project).unwrap();
+    for path in ["CLAUDE.md", ".claude/.gitattributes", ".gitattributes"] {
+        assert_eq!(w.read(path), None, "{path} is left");
+    }
+}
+
+#[test]
+fn adopt_init_on_an_autocrlf_checkout_keeps_the_endings_of_the_files_it_merges_into() {
+    let w = World::new();
+    let vars = autocrlf_vars(&w);
+    let git = |args: &[&str]| git_with(&w, &vars, args);
+    let mut ctx = w.ctx();
+    ctx.env = EnvFacts::from_vars(vars.clone(), false, false);
+    // The adopter's own files at the paths init merges into, committed on this checkout: LF in the index, CRLF
+    // in the work tree.
+    let own = [
+        ("AGENTS.md", "# Our agents\r\n\r\nBe kind.\r\n"),
+        ("CLAUDE.md", "Personal notes.\r\n"),
+        (".gitignore", "/target\r\n"),
+        (".gitattributes", "*.png binary\r\n"),
+        (".claude/.gitignore", "local.json\r\n"),
+        (".claude/settings.json", "{\r\n  \"model\": \"x\"\r\n}\r\n"),
+    ];
+    for (path, text) in own {
+        w.write(path, text);
+    }
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "own files"]);
+
+    let mut input = InitInput::default();
+    input.preset = PresetArg::Generic;
+    let out = w.init_with(&ctx, input).expect("init applies");
+    assert!(out.result.is_some());
+    let (_, warnings) = git(&["add", "-A"]);
+    assert!(!warnings.contains("CRLF"), "git add warned: {warnings}");
+    git(&["diff", "--cached", "--check"]);
+
+    // No rule pins them: each keeps CRLF in the work tree, with init's block merged in the same endings.
+    let attr = |path: &str| git(&["check-attr", "eol", "--", path]).0;
+    for (path, text) in own {
+        assert!(attr(path).ends_with(": eol: unspecified"), "{}", attr(path));
+        let now = w.read(path).unwrap();
+        assert!(now.len() > text.len(), "{path} gained nothing: {now:?}");
+        assert!(!now.replace("\r\n", "").contains('\n'), "{path} lost its CRLF: {now:?}");
+    }
+    let root_rules = w.read(".gitattributes").unwrap();
+    for name in ["/AGENTS.md", "/.gitignore", "/.gitattributes"] {
+        assert!(!root_rules.contains(&format!("{name} text")), "{root_rules}");
+    }
+    // What init created still gets its rule.
+    for path in [
+        "caster.toml",
+        ".claude/.gitattributes",
+        "docs/process/STATUS.md",
+        ".caster/hooks/pre-commit",
+    ] {
+        assert!(attr(path).ends_with(": eol: lf"), "{}", attr(path));
+    }
+    let inner = w.read(".claude/.gitattributes").unwrap();
+    assert!(inner.contains("\n/.gitattributes text eol=lf\n"), "{inner}");
+    assert!(
+        !inner.contains("/.gitignore") && !inner.contains("/settings.json"),
+        "{inner}"
+    );
+
+    // A second init keeps the same rules: nothing to plan.
+    let again = w.init_with(&ctx, InitInput::default()).expect("init runs");
+    assert!(again.plan.steps.is_empty(), "{:?}", plan_lines(&again.plan));
 }

@@ -206,6 +206,47 @@ fn uses_lfs(root: &Path) -> bool {
     })
 }
 
+/// Whether git checks text files out with CRLF here: the effective `core.autocrlf` is true. Unset, `false`,
+/// `input` or unreadable all mean no.
+fn autocrlf(ctx: &Ctx, root: &Path) -> Result<bool, CasterError> {
+    let out = paths::git(&ctx.env, root, &["config", "--get", "core.autocrlf"])?;
+    let value = out.stdout.trim().to_ascii_lowercase();
+    Ok(out.code == Some(0) && matches!(value.as_str(), "true" | "yes" | "on" | "1"))
+}
+
+/// The files at the repository root that init merges a block into, each pinned to LF by the root
+/// `.gitattributes` unless it keeps its own endings ([`own_eol`]).
+const ROOT_MERGED: &[&str] = &["AGENTS.md", ".gitignore", ".gitattributes"];
+/// The same, under `.claude/`, pinned by `.claude/.gitattributes`.
+const CLAUDE_MERGED: &[&str] = &[".gitattributes", ".gitignore", "settings.json"];
+
+/// The files of `names` in `dir` that keep their own line endings: each exists before this init and the caster
+/// block of `dir/.gitattributes` does not pin it yet. Such a file is the adopter's; init merges its block in the
+/// endings the file has, and an `eol=lf` rule would make git warn about (and convert) a CRLF work-tree copy. A
+/// file init creates gets the rule, and keeps it on every later init because the block names it.
+fn own_eol(dir: &Path, names: &[&str]) -> Vec<String> {
+    let block = std::fs::read_to_string(dir.join(".gitattributes"))
+        .ok()
+        .and_then(|text| {
+            managed_blocks(&text)
+                .into_iter()
+                .find(|(name, _, _)| name == "gitattributes")
+                .map(|(_, _, body)| body)
+        })
+        .unwrap_or_default();
+    names
+        .iter()
+        .filter(|name| {
+            let pattern = caster_templates::attr_pattern(name, "");
+            let pinned = block
+                .lines()
+                .any(|l| l.split_whitespace().next() == Some(pattern.as_str()));
+            dir.join(name).exists() && !pinned
+        })
+        .map(|name| (*name).to_string())
+        .collect()
+}
+
 fn same_dir(a: &Path, b: &Path) -> bool {
     same_path(a, b) || a == b
 }
@@ -815,11 +856,17 @@ pub(crate) fn run(ctx: &Ctx, input: InitInput) -> Result<InitOutput, CasterError
     if let Some((text, mode)) = &config.write {
         plan.file(file.clone(), text.clone().into_bytes(), *mode, false);
     }
+    let crlf = autocrlf(ctx, &root)?;
     for (name, template) in [("AGENTS.md", "AGENTS.md.j2"), ("CLAUDE.md", "CLAUDE.md.j2")] {
         let path = root.join(name);
         let text = render(template, &t)?;
         if path.exists() {
+            // A merge keeps the file's own line endings.
             plan.file(path, text.into_bytes(), WriteMode::Merge, false);
+        } else if name == "CLAUDE.md" && crlf {
+            // The root `.gitattributes` is visible to executors and must not name this file, so it takes the
+            // endings git checks text out with here, and `git add` has nothing to convert.
+            plan.file(path, text.replace('\n', "\r\n").into_bytes(), WriteMode::Create, false);
         } else {
             plan.file(path, text.into_bytes(), WriteMode::Create, false);
         }
@@ -838,12 +885,21 @@ pub(crate) fn run(ctx: &Ctx, input: InitInput) -> Result<InitOutput, CasterError
         WriteMode::Merge,
         false,
     );
-    plan.file(
-        root.join(".gitattributes"),
-        fragment_block("gitattributes", "gitattributes.fragment", &t)?.into_bytes(),
-        WriteMode::Merge,
-        false,
-    );
+    // LF for the text files init writes: the root rules name only what executors may see; the files under
+    // `.claude/` get theirs from inside it. A file of the adopter's that init merges into keeps its endings.
+    let claude_dir = root.join(".claude");
+    for (dir, template, names) in [
+        (&root, "gitattributes.fragment", ROOT_MERGED),
+        (&claude_dir, "claude.gitattributes.fragment", CLAUDE_MERGED),
+    ] {
+        let to = t.clone().with("own_eol", json!(own_eol(dir, names)));
+        plan.file(
+            dir.join(".gitattributes"),
+            fragment_block("gitattributes", template, &to)?.into_bytes(),
+            WriteMode::Merge,
+            false,
+        );
+    }
     plan.json(join_rel(&root, SETTINGS_FILE), &settings_fragment(&t)?, SETTINGS_FILE);
     let path_values = serde_json::to_value(&cfg.paths).unwrap_or_default();
     for (template, key, leaf) in PROCESS_FILES {

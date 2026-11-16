@@ -18,7 +18,9 @@ caster init --yes           # apply it as one transaction
 | `AGENTS.md`, `CLAUDE.md` | a managed block with the rules for agents, generated from `methodology/rules.toml` |
 | `docs/process/` | the project's methodology notes, STATUS, DECISIONS, the plan and the brief template |
 | `.caster/hooks/pre-commit`, `pre-push` | POSIX sh hooks with the gate command baked in |
-| `.gitattributes`, `.gitignore`, `.claude/settings.json` | small additions, merged without touching existing content |
+| `.gitattributes`, `.gitignore`, `.claude/.gitattributes`, `.claude/.gitignore`, `.claude/settings.json` | small additions, merged without touching existing content |
+
+Line endings: the `.gitattributes` block marks each file and directory caster writes with `text eol=lf`, path by path (`/caster.toml`, `/AGENTS.md`, the `[paths]` files and directories, the hooks directory; `.claude/.gitattributes` does the same for the files under `.claude/`). It adds no `* text=auto` rule, so your own files keep the line endings they have. That includes a file of yours that init only adds a block to: an `AGENTS.md`, `.gitignore`, `.gitattributes`, `.claude/.gitignore` or `.claude/settings.json` that was there before the first init gets no rule, and the block goes in with the endings the file has. On a `core.autocrlf=true` machine `git add` then prints no line-ending warning for caster's files. `CLAUDE.md` is the one file init creates that no rule names, because executors see the root block; on such a machine init writes a new `CLAUDE.md` with CRLF, the endings git checks text out with there, and elsewhere with LF, so the file follows git's defaults like your own files. To normalise the whole repository, add `* text=auto eol=lf` yourself and run `git add --renormalize .`.
 
 It sets `core.hooksPath` to `.caster/hooks`. Hook managers already in the repository (husky, lefthook, the pre-commit framework) and Git LFS are chained, not replaced. `caster rollback --list` shows the transaction, and `caster rollback <TXN> --yes` undoes it byte for byte (without `--yes`, it asks on a terminal and restores nothing elsewhere).
 

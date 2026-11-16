@@ -135,3 +135,63 @@ fn cockpit_json_and_print_read_the_fixture_project() {
         "a user config exists, so the old one is never read:\n{stdout}"
     );
 }
+
+#[test]
+fn cockpit_reader_lays_out_an_asked_question() {
+    let w = World::new();
+    // The questions file as `caster ask add` writes it: the question, context and options on one line.
+    let loc = caster_core::locale::resolve(&caster_contracts::config::ProjectConfig::default());
+    let mut q = caster_contracts::owner::NewQuestion::default();
+    q.title = "Retry policy".into();
+    q.question = "How long should a failing call be retried before it is given up?".into();
+    q.context = "Each retry costs one queue message.".into();
+    for (k, t) in [
+        ("a", "Exponential backoff, 8 attempts over 24 h"),
+        ("b", "Every 15 minutes for 6 h"),
+    ] {
+        let mut o = caster_contracts::owner::QuestionOption::default();
+        o.key = k.into();
+        o.text = t.into();
+        q.options.push(o);
+    }
+    q.default = Some("a".into());
+    // A question that blocks a slice waits on the owner (one with a default alone waits for later).
+    q.blocks = vec!["G1-S2".into()];
+    let (file, _) = caster_formats::questions::add("", &q, &loc);
+    let ops = w.repo.scratch().join("opsroot").join("demo");
+    std::fs::create_dir_all(&ops).expect("create the ops dir");
+    std::fs::write(ops.join("questions.md"), file).expect("write the questions file");
+
+    let out = w.run(&["--frame", "120", "36"]);
+    let stdout = text(&out.stdout);
+    assert!(out.status.success(), "--frame failed: {}", text(&out.stderr));
+    let reader: Vec<&str> = stdout
+        .split("── the question reader")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no reader frame:\n{stdout}"))
+        .lines()
+        .map(str::trim)
+        .collect();
+    let at = |line: &str| {
+        reader
+            .iter()
+            .position(|l| *l == line)
+            .unwrap_or_else(|| panic!("{line:?} is not a line of the reader:\n{}", reader.join("\n")))
+    };
+    let question = at("Question: How long should a failing call be retried before it is given up?");
+    let context = at("Context: Each retry costs one queue message.");
+    let options = at("Options:");
+    assert!(question < context && context < options, "{}", reader.join("\n"));
+    assert_eq!(reader[context - 1], "", "a paragraph each");
+    assert_eq!(reader[options + 1], "(a) Exponential backoff, 8 attempts over 24 h");
+    assert_eq!(reader[options + 2], "(b) Every 15 minutes for 6 h");
+    let default = at("Default: a");
+    assert_eq!(
+        default,
+        options + 4,
+        "a blank row after the list: {}",
+        reader.join("\n")
+    );
+    assert_eq!(reader[default + 1], "Blocks: G1-S2", "{}", reader.join("\n"));
+    assert_eq!(at("Answer:"), default + 2, "{}", reader.join("\n"));
+}

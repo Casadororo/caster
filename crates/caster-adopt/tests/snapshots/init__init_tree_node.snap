@@ -11,6 +11,7 @@ plan:
   create .gitignore
   create .claude/.gitignore
   create .gitattributes
+  create .claude/.gitattributes
   create .claude/settings.json
   create docs/process/methodology.md
   create docs/process/STATUS.md
@@ -26,6 +27,7 @@ plan:
 files:
   .caster/hooks/pre-commit
   .caster/hooks/pre-push
+  .claude/.gitattributes
   .claude/.gitignore
   .claude/settings.json
   .gitattributes

@@ -2,6 +2,18 @@
 source: crates/caster-templates/src/tests.rs
 expression: "redact(&render_for(name, \"rust\"))"
 ---
-# caster: generated git hooks, and the hooks chained after them, keep LF endings on every OS so sh runs them.
-.caster/hooks/* text eol=lf
-.caster/hooks/**/* text eol=lf
+# caster: the text files caster writes keep LF endings on every OS, so a core.autocrlf=true checkout neither
+# warns about them nor converts them, and sh runs the hooks. Every other file keeps the repository's own rules,
+# and so does a file of yours that caster only adds a block to.
+/caster.toml text eol=lf
+/AGENTS.md text eol=lf
+/.gitignore text eol=lf
+/.gitattributes text eol=lf
+/docs/process/methodology.md text eol=lf
+/docs/process/STATUS.md text eol=lf
+/docs/process/DECISIONS.md text eol=lf
+/docs/process/plan.toml text eol=lf
+/docs/process/pipeline_log.md text eol=lf
+/docs/process/briefs/** text eol=lf
+/docs/process/reviews/** text eol=lf
+/.caster/hooks/** text eol=lf
