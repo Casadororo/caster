@@ -96,3 +96,19 @@ depends = ["D5b"]
 executor = "claude"
 gate = ""
 touches = []
+
+[[slice]]
+id = "Q1"
+title = "Polish from the hexbore adoption: template endings, init line endings, cockpit question text"
+depends = []
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "Q2"
+title = "Polish: CLI colour, local-time queue, dependency-aware next, coloured CLI screenshots"
+depends = ["D3"]
+executor = "claude"
+gate = ""
+touches = []
