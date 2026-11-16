@@ -3,6 +3,7 @@
 //! Run as `cargo run -p xtask --locked -- <command>`. Every check prints one line per finding and a summary,
 //! and exits 0 when clean, 1 on findings and 2 when it could not run.
 
+mod app;
 mod budgets;
 mod capabilities;
 mod check;
@@ -19,6 +20,7 @@ mod rules;
 mod schemas;
 mod screenshots;
 mod stubs;
+mod tsgen;
 mod util;
 mod workspace;
 
@@ -69,6 +71,8 @@ enum Cmd {
     Install(install::InstallArgs),
     /// Draw the README's images in docs/assets/ from the real cockpit and CLI (`--check` for drift).
     Screenshots(screenshots::ScreenshotsArgs),
+    /// The desktop app: build it, generate its TypeScript (`gen --check` for drift), run it (docs/design/app.md §5.4).
+    App(app::AppArgs),
 }
 
 fn main() -> ExitCode {
@@ -91,5 +95,6 @@ fn main() -> ExitCode {
         Cmd::RealProbe(args) => real::probe(args),
         Cmd::Install(args) => install::run(args),
         Cmd::Screenshots(args) => screenshots::run(args),
+        Cmd::App(args) => app::run(args),
     }
 }

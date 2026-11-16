@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The app icon: a generic monogram, a rounded square with an open ring and a dot. Drawn by hand; rendered
+       once into the icon set with `npx tauri icon` (docs/design/app.md §3.1, §5.1). -->
+  <rect x="32" y="32" width="960" height="960" rx="208" fill="#1f2a37"/>
+  <path d="M 700 330 A 250 250 0 1 0 700 694" fill="none" stroke="#e8edf3" stroke-width="112" stroke-linecap="round"/>
+  <circle cx="742" cy="512" r="64" fill="#f2a83b"/>
+</svg>

@@ -1,0 +1,131 @@
+//! The main window (docs/design/app.md §3.2, §4.4): the only place that builds a webview window.
+//!
+//! The window is built in Rust (`windows: []` in `tauri.conf.json`) so that it carries the hardening of §4.4: the
+//! WebView2 profile under the app data dir, incognito, devtools only in debug builds, every navigation away from the
+//! app's own origin stopped, and every new window denied.
+
+use crate::geometry::{self, Geometry, MIN_SIZE};
+use crate::ipc::types::Theme;
+use crate::state::AppCore;
+use std::sync::Arc;
+use tauri::webview::NewWindowResponse;
+use tauri::{Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+/// The main window's label; the capability and every event target it.
+pub const MAIN: &str = "main";
+
+/// Whether `url` is the app's own page. With the `custom-protocol` feature the page is served by Tauri's protocol
+/// handler (`http://tauri.localhost` on Windows, `tauri://localhost` elsewhere); without it (`cargo xtask app dev`,
+/// debug only) Vite's dev server on 127.0.0.1:5173.
+pub fn is_app_url(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let protocol = (url.scheme() == "http" || url.scheme() == "https") && host == "tauri.localhost"
+        || url.scheme() == "tauri" && host == "localhost";
+    let dev =
+        !cfg!(feature = "custom-protocol") && url.scheme() == "http" && host == "127.0.0.1" && url.port() == Some(5173);
+    protocol || dev
+}
+
+/// The native theme for the app's theme setting: `None` follows Windows.
+pub fn native_theme(t: Theme) -> Option<tauri::Theme> {
+    match t {
+        Theme::Dark => Some(tauri::Theme::Dark),
+        Theme::Light => Some(tauri::Theme::Light),
+        _ => None,
+    }
+}
+
+/// Builds the main window. Called from `setup` for the first window; any later creation (D6: tray, single
+/// instance, notifications) goes through [`open_main`], which builds off the calling handler (§3.2).
+pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -> tauri::Result<WebviewWindow<R>> {
+    let saved = geometry::load(&core.paths);
+    let (w, h) = saved.size();
+    let mut b = WebviewWindowBuilder::new(manager, MAIN, WebviewUrl::App("index.html".into()))
+        .title("caster")
+        .inner_size(w, h)
+        .min_inner_size(MIN_SIZE.0, MIN_SIZE.1)
+        .maximized(saved.maximized)
+        .theme(native_theme(core.settings().theme))
+        .data_directory(core.paths.webview2())
+        .incognito(true)
+        .devtools(cfg!(debug_assertions))
+        .on_navigation(is_app_url)
+        .on_new_window(|_url, _features| NewWindowResponse::Deny);
+    if let Some((x, y)) = saved.position() {
+        b = b.position(x, y);
+    }
+    let window = b.build()?;
+    let saver = core.clone();
+    let win = window.clone();
+    window.on_window_event(move |e| {
+        if matches!(e, WindowEvent::CloseRequested { .. }) {
+            let g = saver.geometry_to_save(current_geometry(&win));
+            if let Err(err) = geometry::save(&saver.paths, &g) {
+                saver.log_error("geometry", &err);
+            }
+        }
+    });
+    Ok(window)
+}
+
+/// Opens the main window from a handler: the build runs in a task of its own, never in a synchronous handler,
+/// where `WebviewWindowBuilder::build` deadlocks on Windows (§3.2). A window that exists is shown instead.
+pub fn open_main<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let (app, core) = (app.clone(), core.clone());
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = build_main(&app, &core) {
+            core.log_error(
+                "window",
+                &caster_contracts::CasterError::new(caster_contracts::ErrorCode::Internal, e.to_string()),
+            );
+        }
+    });
+}
+
+/// The window's position and size in logical pixels, and whether it is maximised.
+fn current_geometry<R: Runtime>(w: &WebviewWindow<R>) -> Geometry {
+    let mut g = Geometry::default();
+    let scale = w.scale_factor().unwrap_or(1.0);
+    g.maximized = w.is_maximized().unwrap_or(false);
+    if !g.maximized {
+        if let Ok(p) = w.outer_position() {
+            let p = p.to_logical::<f64>(scale);
+            g.x = Some(p.x);
+            g.y = Some(p.y);
+        }
+        if let Ok(s) = w.inner_size() {
+            let s = s.to_logical::<f64>(scale);
+            g.width = Some(s.width);
+            g.height = Some(s.height);
+        }
+    }
+    g
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_stays_on_the_app_origin() {
+        let ok = |s: &str| is_app_url(&s.parse::<Url>().unwrap());
+        assert!(ok("http://tauri.localhost/index.html"));
+        assert!(ok("tauri://localhost/#/projects"));
+        for bad in [
+            "https://example.com/",
+            "http://tauri.localhost.example.com/",
+            "file:///C:/Windows/notepad.exe",
+            "javascript:alert(1)",
+            "http://127.0.0.1:8080/",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        assert_eq!(ok("http://127.0.0.1:5173/"), !cfg!(feature = "custom-protocol"));
+    }
+}

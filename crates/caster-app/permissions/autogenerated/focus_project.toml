@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-focus-project"
+description = "Enables the focus_project command without any pre-configured scope."
+commands.allow = ["focus_project"]
+
+[[permission]]
+identifier = "deny-focus-project"
+description = "Denies the focus_project command without any pre-configured scope."
+commands.deny = ["focus_project"]

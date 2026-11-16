@@ -1,0 +1,339 @@
+//! The IPC (docs/design/app.md §3.4, §3.7, §4.4): the manifest lists exactly the commands, the committed
+//! `ipc.json` is current, no argument is a path, a URL, a command or a glob (in the manifest and in the handlers'
+//! signatures), each command answers through Tauri's IPC (`tauri::test::mock_builder` with the real
+//! `generate_context!()`, so the generated ACL applies), and every other command is refused (VA9).
+
+mod common;
+
+use caster_app::command_list::COMMANDS;
+use caster_app::ipc::manifest::{Arg, ArgType, COMMAND_SPECS, manifest, manifest_text};
+use caster_app::reads;
+use common::*;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
+use tauri::webview::InvokeRequest;
+
+const CRATE: &str = env!("CARGO_MANIFEST_DIR");
+
+#[test]
+fn app_ipc_manifest_is_current_and_lists_every_command() {
+    let committed = std::fs::read_to_string(format!("{CRATE}/ipc.json")).expect("ipc.json is committed");
+    assert_eq!(
+        committed.replace("\r\n", "\n"),
+        manifest_text(),
+        "ipc.json is stale: run `cargo xtask app build`"
+    );
+    let names: Vec<&str> = COMMAND_SPECS.iter().map(|c| c.name).collect();
+    assert_eq!(
+        names, COMMANDS,
+        "the manifest and command_list.rs list the same commands, in order"
+    );
+
+    // The capability grants the two event permissions and one `allow-<command>` per command, nothing else (the
+    // identifier form is what tauri-build generates, VA2).
+    let cap: Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{CRATE}/capabilities/main.json")).unwrap()).unwrap();
+    let mut granted: Vec<String> = cap["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_string())
+        .collect();
+    granted.sort();
+    let mut expected: Vec<String> = vec!["core:event:allow-listen".into(), "core:event:allow-unlisten".into()];
+    expected.extend(COMMANDS.iter().map(|c| format!("allow-{}", c.replace('_', "-"))));
+    expected.sort();
+    assert_eq!(granted, expected);
+    assert_eq!(cap["windows"], json!(["main"]));
+    assert!(cap.get("remote").is_none(), "local only");
+}
+
+/// The words a field name must not contain: an argument naming a path, a file, a dir, a URL, a command or a glob.
+const PATHLIKE: &[&str] = &[
+    "path", "file", "dir", "url", "uri", "cmd", "command", "glob", "exe", "program",
+];
+
+/// Walks one argument schema: every field name, and every string, which must carry an `x-input` kind or be an
+/// enum or a constant.
+fn check_arg(schema: &Value, schemas: &Value, at: &str, seen: &mut Vec<String>) {
+    if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+        let name = r.rsplit('/').next().unwrap();
+        if seen.iter().any(|s| s == name) {
+            return;
+        }
+        seen.push(name.to_string());
+        let target = schemas
+            .get(name)
+            .or_else(|| {
+                // A `$defs` entry of one of the app schemas.
+                schemas
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find_map(|s| s.get("$defs").and_then(|d| d.get(name)))
+            })
+            .unwrap_or_else(|| panic!("{at}: unresolved {r}"));
+        check_arg(target, schemas, &format!("{at}->{name}"), seen);
+        return;
+    }
+    if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+        for (k, v) in props {
+            let lower = k.to_lowercase();
+            assert!(
+                !PATHLIKE.iter().any(|w| lower.contains(w)),
+                "{at}.{k}: an argument field named like a path, URL, command or glob"
+            );
+            check_arg(v, schemas, &format!("{at}.{k}"), seen);
+        }
+    }
+    for key in ["anyOf", "oneOf"] {
+        for alt in schema.get(key).and_then(Value::as_array).into_iter().flatten() {
+            check_arg(alt, schemas, at, seen);
+        }
+    }
+    let is_string = match schema.get("type") {
+        Some(Value::String(t)) => t == "string",
+        Some(Value::Array(a)) => a.iter().any(|t| t == "string"),
+        _ => false,
+    };
+    if is_string {
+        let kind = schema.get("x-input").is_some();
+        let closed = schema.get("enum").is_some() || schema.get("const").is_some();
+        assert!(kind || closed, "{at}: a free string argument");
+    }
+}
+
+#[test]
+fn app_ipc_takes_no_paths() {
+    let m = manifest();
+    let schemas = &m["schemas"];
+    let mut args = 0;
+    for c in m["commands"].as_array().unwrap() {
+        let name = c["name"].as_str().unwrap();
+        for a in c["args"].as_array().unwrap() {
+            let arg = a["name"].as_str().unwrap();
+            let lower = arg.to_lowercase();
+            assert!(!PATHLIKE.iter().any(|w| lower.contains(w)), "{name}({arg})");
+            check_arg(&a["schema"], schemas, &format!("{name}({arg})"), &mut Vec::new());
+            args += 1;
+        }
+    }
+    assert!(args >= 4, "the walk saw the arguments");
+
+    // The walk catches each forbidden form.
+    for (bad, why) in [
+        (
+            json!({"type": "object", "properties": {"repo_path": {"type": "string", "x-input": "project_id"}}}),
+            "name",
+        ),
+        (
+            json!({"type": "object", "properties": {"text": {"type": "string"}}}),
+            "free string",
+        ),
+        (
+            json!({"type": "object", "properties": {"target": {"type": ["string", "null"]}}}),
+            "free string",
+        ),
+    ] {
+        let r = std::panic::catch_unwind(|| check_arg(&bad, &json!({}), "probe", &mut Vec::new()));
+        assert!(r.is_err(), "{why}: {bad}");
+    }
+}
+
+fn request(cmd: &str, body: Value) -> InvokeRequest {
+    InvokeRequest {
+        cmd: cmd.into(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        url: "http://tauri.localhost".parse().unwrap(),
+        body: InvokeBody::Json(body),
+        headers: Default::default(),
+        invoke_key: INVOKE_KEY.to_string(),
+    }
+}
+
+#[test]
+fn app_commands_answer_through_the_ipc() {
+    let app = App::new();
+    let scratch = app.world.scratch().to_path_buf();
+    let core = Arc::new(app.core);
+    let tauri_app = caster_app::builder(core.clone(), mock_builder())
+        .build(tauri::generate_context!())
+        .expect("the mock app builds with the real context");
+    let webview = tauri::WebviewWindowBuilder::new(&tauri_app, "main", Default::default())
+        .build()
+        .expect("the main window");
+    let call = |cmd: &str, body: Value| -> Result<Value, Value> {
+        get_ipc_response(&webview, request(cmd, body)).map(|b| b.deserialize::<Value>().unwrap())
+    };
+
+    let status = call("project_status", json!({"project": "demo"})).expect("project_status answers");
+    assert_eq!(status["card"]["project"], "demo");
+    let direct = json(&reads::project_status(&core, "demo").unwrap());
+    assert_eq!(redact(&status, &scratch), redact(&direct, &scratch));
+
+    let info = call("app_info", json!({})).expect("app_info answers");
+    assert_eq!(info, json(&reads::app_info(&core)));
+    let view = call("projects_list", json!({})).expect("projects_list answers");
+    assert_eq!(view["projects"][0]["id"], "demo");
+    let view = call("focus_project", json!({"project": "demo"})).expect("focus_project answers");
+    assert_eq!(view["focused"], "demo");
+    assert_eq!(
+        call("project_refresh", json!({})).expect("no project: every project"),
+        Value::Null
+    );
+    assert_eq!(
+        call("project_refresh", json!({"project": "demo"})).unwrap(),
+        Value::Null
+    );
+    let settings = call("settings_get", json!({})).expect("settings_get answers");
+    assert_eq!(settings["theme"], "system");
+    let settings = call("settings_set", json!({"patch": {"theme": "light"}})).expect("settings_set answers");
+    assert_eq!(settings["theme"], "light");
+
+    // Argument names are the camelCase Tauri maps; a wrong one or a refused input comes back as a CasterError.
+    let e = call("project_status", json!({"project": "nope"})).unwrap_err();
+    assert_eq!(e["code"], "USAGE", "{e}");
+    let e = call("settings_set", json!({"patch": {"path": "C:/x"}})).unwrap_err();
+    assert_eq!(e["code"], "USAGE", "{e}");
+    assert!(
+        call("project_status", json!({"repo": "demo"})).is_err(),
+        "a missing argument is refused"
+    );
+}
+
+/// The Rust type a manifest argument has in its handler's signature.
+fn rust_type(a: &Arg) -> String {
+    let base = match a.ty {
+        ArgType::Str(_) => "String",
+        ArgType::App("SettingsPatch") => "serde_json::Value",
+        ArgType::App(other) => panic!("no handler type is allowed for {other}"),
+    };
+    if a.optional {
+        format!("Option<{base}>")
+    } else {
+        base.to_string()
+    }
+}
+
+/// The parameters of each `#[tauri::command]` in `src/commands.rs`, `State` aside, as (name, type) pairs.
+fn handler_signatures(src: &str) -> Vec<(String, Vec<(String, String)>)> {
+    let mut out = Vec::new();
+    for chunk in src.split("#[tauri::command]").skip(1) {
+        let sig = chunk.trim_start();
+        let sig = sig.strip_prefix("pub ").unwrap_or(sig);
+        let sig = sig.strip_prefix("async ").unwrap_or(sig);
+        let rest = sig.strip_prefix("fn ").expect("a command is a fn");
+        let (name, rest) = rest.split_once('(').expect("a parameter list");
+        let (mut parens, mut angles) = (1, 0);
+        let mut params = Vec::new();
+        let mut cur = String::new();
+        for c in rest.chars() {
+            match c {
+                '(' => parens += 1,
+                ')' => parens -= 1,
+                '<' => angles += 1,
+                '>' => angles -= 1,
+                _ => {}
+            }
+            if parens == 0 {
+                break;
+            }
+            if c == ',' && parens == 1 && angles == 0 {
+                params.push(std::mem::take(&mut cur));
+            } else {
+                cur.push(c);
+            }
+        }
+        params.push(cur);
+        let params = params
+            .iter()
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| {
+                let (n, t) = p.split_once(':').expect("name: type");
+                (n.trim().to_string(), t.split_whitespace().collect::<String>())
+            })
+            .filter(|(_, t)| !t.starts_with("State<"))
+            .collect();
+        out.push((name.trim().to_string(), params));
+    }
+    out
+}
+
+#[test]
+fn app_command_signatures_match_the_manifest() {
+    let src = std::fs::read_to_string(format!("{CRATE}/src/commands.rs")).unwrap();
+    let handlers = handler_signatures(&src);
+    let names: Vec<&str> = handlers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names, COMMANDS,
+        "commands.rs defines exactly the listed commands, in order"
+    );
+    // Each handler takes exactly the manifest's arguments, with the one Rust type each kind allows: a project ID is a
+    // `String` checked against the slots, a settings patch a `serde_json::Value` parsed into the known keys. A new
+    // `path: String`, or a `String` listed as a project ID under another name, fails here.
+    for (name, params) in &handlers {
+        let spec = COMMAND_SPECS.iter().find(|c| c.name == name).unwrap();
+        let want: Vec<(String, String)> = spec.args.iter().map(|a| (a.name.to_string(), rust_type(a))).collect();
+        assert_eq!(params, &want, "{name}");
+    }
+    // The handler registered with Tauri lists the same commands.
+    let lib = std::fs::read_to_string(format!("{CRATE}/src/lib.rs")).unwrap();
+    let list = lib
+        .split_once("generate_handler![")
+        .and_then(|(_, r)| r.split_once(']'))
+        .map(|(l, _)| l)
+        .expect("generate_handler! in lib.rs");
+    let registered: Vec<&str> = list
+        .split(',')
+        .map(|s| s.trim().trim_start_matches("commands::"))
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(registered, COMMANDS);
+
+    // The parser sees a forbidden parameter.
+    let probe = "#[tauri::command]\npub async fn focus_project(core: State<'_, Shared>, path: String) -> R {";
+    assert_eq!(
+        handler_signatures(probe),
+        vec![(
+            "focus_project".to_string(),
+            vec![("path".to_string(), "String".to_string())]
+        )]
+    );
+}
+
+#[test]
+fn app_ipc_denies_unlisted_commands() {
+    let app = App::new();
+    let core = Arc::new(app.core);
+    let tauri_app = caster_app::builder(core, mock_builder())
+        .build(tauri::generate_context!())
+        .expect("the mock app builds with the real context");
+    let webview = tauri::WebviewWindowBuilder::new(&tauri_app, "main", Default::default())
+        .build()
+        .expect("the main window");
+    let call = |cmd: &str, body: Value| get_ipc_response(&webview, request(cmd, body));
+    assert!(call("app_info", json!({})).is_ok(), "a granted command answers");
+    for (cmd, body) in [
+        ("write_file", json!({"path": "C:/x"})),
+        ("plugin:window|close", json!({})),
+        ("plugin:webview|create_webview_window", json!({})),
+        (
+            "plugin:event|emit",
+            json!({"event": "projects:changed", "payload": null}),
+        ),
+        ("plugin:path|resolve_directory", json!({"directory": 1})),
+        ("plugin:shell|open", json!({"path": "https://example.com"})),
+    ] {
+        assert!(call(cmd, body).is_err(), "{cmd} is refused");
+    }
+    // A page from another origin gets nothing, not even a granted command (the capability is local only).
+    let mut remote = request("app_info", json!({}));
+    remote.url = "https://example.com".parse().unwrap();
+    assert!(
+        get_ipc_response(&webview, remote).is_err(),
+        "a remote origin is refused"
+    );
+}

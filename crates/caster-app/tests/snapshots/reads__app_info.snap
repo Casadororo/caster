@@ -1,0 +1,21 @@
+---
+source: tests/reads.rs
+expression: "redact(v, scratch)"
+---
+{
+  "version": "[version]",
+  "caster_cli": null,
+  "owner": {
+    "acts": true,
+    "reasons": [],
+    "launch": "caster app"
+  },
+  "settings": {
+    "theme": "system",
+    "notifications": false,
+    "close_to_tray": false,
+    "drafts": {}
+  },
+  "smoke": false,
+  "user_config": "[scratch]/userconf/config.toml"
+}

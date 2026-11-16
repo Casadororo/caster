@@ -9,10 +9,12 @@
 //! This crate is one of the few allowed to read the process environment (architecture §2); everything else
 //! receives it as [`EnvFacts`].
 
+mod app;
 mod cockpit;
 mod hook;
 mod mcp;
 
+pub use app::{Echo as AppEcho, app_context, app_main, find_app, start_app};
 pub use cockpit::{cockpit_main, find_cockpit};
 pub use hook::{hook_main, run_guarded};
 pub use mcp::{mcp_main, parse_serve_args};

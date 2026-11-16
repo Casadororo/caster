@@ -1,0 +1,339 @@
+//! Project slots (docs/design/app.md §3.3).
+//!
+//! The list is every `[projects.<id>]` of the user config (honouring `--user-config` and `CASTER_CONFIG` as the
+//! cockpit does), plus the `-C <dir>` project when no listed project has that repository. A slot holds the
+//! project's identity, a context factory (the CLI's context for that repository), a `caster_state::Collector`
+//! built with `Collector::new` (the app drives rounds itself, never `spawn`) and the last snapshot. The webview
+//! names projects by slot ID only.
+
+use crate::ipc::types::{Badges, ConfigState, ProjectEntry};
+use caster_contracts::config::UserConfig;
+use caster_contracts::economy::Verdict;
+use caster_contracts::state::StatusSnapshot;
+use caster_contracts::{CasterError, ErrorCode};
+use caster_op::{EnvFacts, GlobalOpts, expand_home, same_path};
+use caster_state::{Collector, CtxFactory};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+
+/// How the app was asked to start (the arguments of §3.12 that choose projects and files).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LaunchOpts {
+    /// `-C <dir>`: add or focus this project.
+    pub project_dir: Option<PathBuf>,
+    /// `--project <id>`: focus this project.
+    pub project_id: Option<String>,
+    /// `--user-config <file>`.
+    pub user_config: Option<PathBuf>,
+    /// `--data-dir <dir>`.
+    pub data_dir: Option<PathBuf>,
+    /// `--hidden` (D6: start in the tray); accepted and ignored before then.
+    pub hidden: bool,
+}
+
+/// Locks a mutex, recovering the data of a poisoned one: a panicked round must not stop the app.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One project.
+pub struct Slot {
+    pub id: String,
+    pub name: String,
+    pub repo: PathBuf,
+    pub milestone: String,
+    pub config: ConfigState,
+    /// Why the config did not load.
+    pub error: Option<CasterError>,
+    /// `[projects.<id>] orchestrator`: `auto`, a job name or a short ID.
+    pub orchestrator: String,
+    factory: Option<CtxFactory>,
+    collector: Mutex<Option<Collector>>,
+    last: Mutex<Option<StatusSnapshot>>,
+    last_round: Mutex<Option<Instant>>,
+}
+
+impl std::fmt::Debug for Slot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Slot")
+            .field("id", &self.id)
+            .field("repo", &self.repo)
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Slot {
+    /// The context factory, absent for a project whose config did not load.
+    pub fn factory(&self) -> Option<&CtxFactory> {
+        self.factory.as_ref()
+    }
+
+    /// The last snapshot, if a round ran.
+    pub fn last(&self) -> Option<StatusSnapshot> {
+        lock(&self.last).clone()
+    }
+
+    /// When the last round finished.
+    pub fn last_round(&self) -> Option<Instant> {
+        *lock(&self.last_round)
+    }
+
+    /// One round: `Collector::snapshot()` (which computes without storing `snapshot.json`). `force` starts from a
+    /// fresh collector, so the state is computed again even when the git stamp has not moved. Returns the snapshot
+    /// and whether it differs from the last one (`card.at` aside); `None` for a project whose config did not load.
+    pub fn round(&self, force: bool) -> Option<(StatusSnapshot, bool)> {
+        let factory = self.factory.clone()?;
+        let snap = {
+            let mut c = lock(&self.collector);
+            if force || c.is_none() {
+                *c = Some(Collector::new(factory));
+            }
+            c.as_mut().map(Collector::snapshot)?
+        };
+        *lock(&self.last_round) = Some(Instant::now());
+        let mut last = lock(&self.last);
+        let changed = last.as_ref().is_none_or(|old| !same_but_time(old, &snap));
+        *last = Some(snap.clone());
+        Some((snap, changed))
+    }
+
+    /// The card entry of this slot.
+    pub fn entry(&self, user: &UserConfig) -> ProjectEntry {
+        let last = self.last();
+        let orchestrator = user.projects.get(&self.id).map(|p| p.orchestrator.as_str());
+        ProjectEntry {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            repo: self.repo.to_string_lossy().into_owned(),
+            config: self.config,
+            error: self.error.clone(),
+            badges: last
+                .as_ref()
+                .map(|s| badges(s, orchestrator, &self.repo))
+                .unwrap_or_default(),
+            card: last.map(|s| s.card),
+            milestone: self.milestone.clone(),
+        }
+    }
+}
+
+/// Whether two snapshots are equal with `card.at` aside.
+pub fn same_but_time(a: &StatusSnapshot, b: &StatusSnapshot) -> bool {
+    let mut b = b.clone();
+    b.card.at = a.card.at;
+    *a == b
+}
+
+/// The badges of a card (§3.6). `needs_you` counts the hold, open questions, waiting gates, protected requests
+/// (D3 adds them to the card), sessions of this repository waiting for input, and a budget verdict other than `go`.
+pub fn badges(s: &StatusSnapshot, orchestrator: Option<&str>, repo: &Path) -> Badges {
+    let c = &s.card;
+    let waiting_sessions = s
+        .sessions
+        .iter()
+        .filter(|x| !x.needs.trim().is_empty() && caster_op::is_within(Path::new(&x.cwd), repo))
+        .count();
+    let n = |len: usize| u32::try_from(len).unwrap_or(u32::MAX);
+    let mut b = Badges {
+        questions: c.owner.open_questions,
+        gates: n(c.owner.gates_waiting.len()),
+        protected: 0,
+        hold: c.hold.active,
+        running: n(c.running.len()),
+        merge: n(c.ready.merge.len()),
+        review: n(c.ready.review.len()),
+        decide: n(c.ready.decide.len()),
+        verdict: c.budget.verdict,
+        session: caster_claude::orchestrator::pick(&s.sessions, orchestrator.unwrap_or("auto"), repo)
+            .map(|x| x.state.clone()),
+        errors: n(s.errors.len()),
+        ..Badges::default()
+    };
+    let slow = !matches!(b.verdict, Verdict::Go);
+    b.needs_you = b
+        .questions
+        .saturating_add(b.gates)
+        .saturating_add(b.protected)
+        .saturating_add(u32::from(b.hold))
+        .saturating_add(n(waiting_sessions))
+        .saturating_add(u32::from(slow));
+    b
+}
+
+/// The user config and the slots it gives.
+pub struct ProjectList {
+    pub user: UserConfig,
+    pub user_file: Option<PathBuf>,
+    pub slots: Vec<Arc<Slot>>,
+    /// The slot of `-C`, when given.
+    pub launch_slot: Option<String>,
+}
+
+/// The user config file this launch reads: `--user-config`, else `CASTER_CONFIG` (the flag wins, A§4.3).
+pub fn explicit_user_config(launch: &LaunchOpts, env: &EnvFacts) -> Option<PathBuf> {
+    launch.user_config.clone().or_else(|| {
+        env.get("CASTER_CONFIG")
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+/// Builds every slot: the user config's projects, then the `-C` project when it is not among them.
+pub fn load(launch: &LaunchOpts, env: &EnvFacts) -> Result<ProjectList, CasterError> {
+    let explicit = explicit_user_config(launch, env);
+    let (user, user_file) = caster_core::config::load_user(explicit.as_deref())?;
+    let home = env.home();
+    let mut slots: Vec<Arc<Slot>> = Vec::new();
+    for (id, p) in &user.projects {
+        let raw = p.repo.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let repo = expand_home(raw, home.as_deref()).unwrap_or_else(|| PathBuf::from(raw));
+        slots.push(Arc::new(slot(id, &repo, &p.orchestrator, launch, env)));
+    }
+    let mut launch_slot = None;
+    if let Some(dir) = &launch.project_dir {
+        let dir = if dir.is_absolute() {
+            dir.clone()
+        } else {
+            std::env::current_dir()
+                .map_err(|_| CasterError::new(ErrorCode::Io, "cannot read the current directory"))?
+                .join(dir)
+        };
+        let fresh = slot("", &dir, "auto", launch, env);
+        let listed = slots
+            .iter()
+            .find(|s| same_path(&s.repo, &fresh.repo) || same_path(&s.repo, &dir))
+            .map(|s| s.id.clone());
+        match listed {
+            Some(id) => launch_slot = Some(id),
+            None => {
+                let mut fresh = fresh;
+                if fresh.id.is_empty() {
+                    fresh.id = dir
+                        .file_name()
+                        .map_or_else(|| "project".to_string(), |n| n.to_string_lossy().into_owned());
+                }
+                if fresh.name.is_empty() {
+                    fresh.name.clone_from(&fresh.id);
+                }
+                let mut id = fresh.id.clone();
+                let mut n = 2;
+                while slots.iter().any(|s| s.id == id) {
+                    id = format!("{}-{n}", fresh.id);
+                    n += 1;
+                }
+                fresh.id.clone_from(&id);
+                launch_slot = Some(id);
+                slots.push(Arc::new(fresh));
+            }
+        }
+    }
+    Ok(ProjectList {
+        user,
+        user_file,
+        slots,
+        launch_slot,
+    })
+}
+
+/// One slot for repository `repo`, listed under `id` (empty for the `-C` project: its config names it).
+fn slot(id: &str, repo: &Path, orchestrator: &str, launch: &LaunchOpts, env: &EnvFacts) -> Slot {
+    let mut opts = GlobalOpts::default();
+    opts.json = true;
+    opts.project = Some(repo.to_path_buf());
+    opts.config = launch.user_config.clone();
+    let mut s = Slot {
+        id: id.to_string(),
+        name: String::new(),
+        repo: repo.to_path_buf(),
+        milestone: String::new(),
+        config: ConfigState::Ok,
+        error: None,
+        orchestrator: orchestrator.to_string(),
+        factory: None,
+        collector: Mutex::new(None),
+        last: Mutex::new(None),
+        last_round: Mutex::new(None),
+    };
+    match caster::app_context(&opts, env.clone()) {
+        Ok(ctx) => match (&ctx.project, &ctx.project_error) {
+            (Some(p), _) => {
+                if s.id.is_empty() {
+                    s.id.clone_from(&p.id);
+                }
+                s.name = if p.config.project.name.trim().is_empty() {
+                    s.id.clone()
+                } else {
+                    p.config.project.name.clone()
+                };
+                s.milestone.clone_from(&p.config.project.milestone);
+                s.repo.clone_from(&p.main_root);
+                let env = env.clone();
+                s.factory = Some(Arc::new(move || caster::app_context(&opts, env.clone())));
+            }
+            (None, Some(e)) => {
+                s.config = ConfigState::Invalid;
+                s.error = Some(e.clone());
+            }
+            (None, None) => {
+                s.config = ConfigState::Missing;
+                s.error = Some(CasterError::new(
+                    ErrorCode::ConfigMissing,
+                    format!("no caster.toml in {}", repo.display()),
+                ));
+            }
+        },
+        Err(e) => {
+            s.config = ConfigState::Invalid;
+            s.error = Some(e);
+        }
+    }
+    if s.name.is_empty() {
+        s.name.clone_from(&s.id);
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caster_contracts::session::SessionInfo;
+
+    #[test]
+    fn badges_count_what_waits_on_the_owner() {
+        let repo = std::env::temp_dir().join("badge-repo");
+        let mut s = StatusSnapshot::default();
+        s.card.owner.open_questions = 2;
+        s.card.owner.gates_waiting = vec!["release-1".into()];
+        s.card.hold.active = true;
+        s.card.budget.verdict = Verdict::Slow;
+        s.card.ready.merge = vec!["G1-S1".into()];
+        let mut waiting = SessionInfo::default();
+        waiting.cwd = repo.to_string_lossy().into_owned();
+        waiting.needs = "permission".into();
+        waiting.state = "waiting".into();
+        waiting.live = true;
+        let mut elsewhere = waiting.clone();
+        elsewhere.cwd = std::env::temp_dir().join("other").to_string_lossy().into_owned();
+        s.sessions = vec![waiting, elsewhere];
+        s.errors = vec!["git: x".into()];
+        let b = badges(&s, Some("auto"), &repo);
+        assert_eq!(b.needs_you, 2 + 1 + 1 + 1 + 1, "{b:?}");
+        assert_eq!((b.merge, b.errors, b.hold), (1, 1, true));
+        assert_eq!(b.session.as_deref(), Some("waiting"));
+    }
+
+    #[test]
+    fn snapshots_compare_without_their_time() {
+        let a = StatusSnapshot::default();
+        let mut b = a.clone();
+        b.card.at = chrono::Utc::now();
+        assert!(same_but_time(&a, &b));
+        b.errors.push("x".into());
+        assert!(!same_but_time(&a, &b));
+    }
+}

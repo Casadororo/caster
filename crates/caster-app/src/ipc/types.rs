@@ -1,0 +1,173 @@
+//! The app's own IPC types (docs/design/app.md §3.6). They follow the contract rules of architecture §7: every
+//! struct derives `Default`, carries `#[serde(default)]` and is `#[non_exhaustive]`; enums are `#[non_exhaustive]`.
+//! Their JSON Schemas go into `ipc.json`, from which `cargo xtask app gen` writes the TypeScript types.
+
+use caster_contracts::CasterError;
+use caster_contracts::economy::Verdict;
+use caster_contracts::state::{StatusCard, StatusSnapshot};
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// `app_info`: the app's version, the owner check, the settings and where the user config lives.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AppInfo {
+    pub version: String,
+    /// The version of the `caster` CLI beside the app or on PATH, when one answers.
+    pub caster_cli: Option<String>,
+    pub owner: OwnerCheck,
+    pub settings: Settings,
+    /// Whether the app runs its `--smoke` self-test.
+    pub smoke: bool,
+    /// The user config file the projects come from, when one exists.
+    pub user_config: Option<String>,
+}
+
+/// The owner check of §4.1. `reasons` are fixed strings, one per failed condition; `acts` is true when none failed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct OwnerCheck {
+    pub acts: bool,
+    pub reasons: Vec<String>,
+    /// How the app was started: `caster app`, `explorer` or `other` (the launch proof of §4.1).
+    pub launch: String,
+}
+
+/// `projects_list` and the `projects:changed` event: every project, focused one named.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProjectsView {
+    pub at: DateTime<Utc>,
+    pub focused: Option<String>,
+    pub projects: Vec<ProjectEntry>,
+}
+
+/// Whether a project's `caster.toml` loaded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ConfigState {
+    #[default]
+    Ok,
+    Missing,
+    Invalid,
+}
+
+/// One project card: the project's `caster.status.card/1` plus the badges computed from it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProjectEntry {
+    pub id: String,
+    pub name: String,
+    pub repo: String,
+    pub config: ConfigState,
+    /// Why the config did not load, or why the last round failed.
+    pub error: Option<CasterError>,
+    /// The last snapshot's card; absent until the first round, and for a project whose config did not load.
+    pub card: Option<StatusCard>,
+    pub badges: Badges,
+    pub milestone: String,
+}
+
+/// Counts and flags drawn on a card, computed from the snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Badges {
+    /// Everything that waits on the owner: the hold, open questions, waiting gates, protected requests, sessions
+    /// waiting for input and a budget verdict other than `go`.
+    pub needs_you: u32,
+    pub questions: u32,
+    pub gates: u32,
+    pub protected: u32,
+    pub hold: bool,
+    pub running: u32,
+    pub merge: u32,
+    pub review: u32,
+    pub decide: u32,
+    pub verdict: Verdict,
+    /// The orchestrator session's state word, when one was found.
+    pub session: Option<String>,
+    /// The snapshot's error lines.
+    pub errors: u32,
+}
+
+/// The colour theme: Windows' choice, or one the owner picked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Theme {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+/// `settings.json` (§3.11).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Settings {
+    pub theme: Theme,
+    pub notifications: bool,
+    pub close_to_tray: bool,
+    /// Compose drafts by project ID (D5b); never set before then.
+    pub drafts: BTreeMap<String, String>,
+}
+
+/// The argument of `settings_set`: the keys to change, each optional. Unknown keys are refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Theme>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub close_to_tray: Option<bool>,
+}
+
+/// The `status:changed` event: the focused project's new snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StatusChanged {
+    pub project: String,
+    pub status: StatusSnapshot,
+}
+
+/// How loud an `app:notice` is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NoticeLevel {
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
+/// The `app:notice` event: a background job failed, a refresh was skipped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Notice {
+    pub level: NoticeLevel,
+    pub text: String,
+}
+
+impl Notice {
+    pub fn new(level: NoticeLevel, text: impl Into<String>) -> Self {
+        Self {
+            level,
+            text: text.into(),
+        }
+    }
+}

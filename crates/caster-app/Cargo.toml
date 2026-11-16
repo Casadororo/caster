@@ -1,0 +1,76 @@
+[package]
+name = "caster-app"
+description = "The caster desktop app: a Tauri 2 window over caster's crates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+default-run = "caster-app"
+
+[lints]
+workspace = true
+
+[lib]
+name = "caster_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "caster-app"
+path = "src/main.rs"
+
+# A workspace of its own (docs/design/app.md §3.1): Tauri depends on tokio, which the root workspace forbids, so the
+# root `Cargo.toml` excludes this crate and the root lock stays free of it. caster's crates are path dependencies;
+# each resolves its own `workspace = true` keys against the root workspace.
+[workspace]
+resolver = "3"
+members = ["."]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+
+# Every build that is run or shipped passes `--features custom-protocol`: without it tauri-build treats the build as
+# a development build and the exe loads `build.devUrl` instead of the embedded `app/dist` (app.md §3.1).
+[features]
+default = []
+custom-protocol = ["tauri/custom-protocol"]
+
+# The root `[profile.release]` does not apply to another workspace, so the app repeats it (app.md §3.1, §5.9).
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+
+[dependencies]
+caster = { path = "../caster" }
+caster-claude = { path = "../caster-claude" }
+caster-contracts = { path = "../caster-contracts" }
+caster-core = { path = "../caster-core" }
+caster-io = { path = "../caster-io" }
+caster-op = { path = "../caster-op" }
+caster-state = { path = "../caster-state" }
+chrono = { version = "0.4.45", features = ["serde"] }
+dirs = "7.0.0"
+schemars = { version = "1.2.3", features = ["chrono04", "preserve_order"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
+tauri = { version = "2.12.5", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2.5.5"
+
+[dev-dependencies]
+caster-testkit = { path = "../caster-testkit" }
+insta = { version = "1.49.0", features = ["json", "redactions", "filters"] }
+tauri = { version = "2.12.5", features = ["test"] }
+tempfile = "3.27.0"
