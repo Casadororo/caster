@@ -216,18 +216,9 @@ impl Drop for Embed {
 
 /// What a paste sends: the text on one line with every control character out (ESC, Enter, everything below 0x20
 /// but tab, DEL), so nothing in it can end the paste early or press Enter; bracketed when the program asked for it.
+/// The rules are caster-claude's, shared with the desktop app's hand-off.
 pub fn paste_bytes(s: &str, bracketed: bool) -> String {
-    let clean = s
-        .split(['\r', '\n'])
-        .map(|l| l.chars().filter(|c| *c == '\t' || !c.is_control()).collect::<String>())
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if bracketed {
-        format!("\x1b[200~{clean}\x1b[201~")
-    } else {
-        clean
-    }
+    caster_claude::attach::paste_bytes(s, bracketed, false)
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {

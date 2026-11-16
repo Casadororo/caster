@@ -7,7 +7,7 @@ use crate::proc::{Finished, RunError};
 use caster_contracts::{CasterError, ErrorCode};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::Duration;
 
 /// One invocation of the CLI.
@@ -71,7 +71,7 @@ pub(crate) fn command(program: &str, call: &Call<'_>) -> Command {
 }
 
 /// The programs tried for `cli`, in order.
-fn candidates(cli: &str) -> Vec<String> {
+pub(crate) fn candidates(cli: &str) -> Vec<String> {
     let mut out = vec![cli.to_string()];
     if cfg!(windows) && Path::new(cli).extension().is_none() {
         out.push(format!("{cli}.cmd"));
@@ -126,9 +126,76 @@ pub(crate) fn run_ok(cli: &str, call: &Call<'_>, timeout: Duration) -> Result<Fi
     ))
 }
 
+/// Starts `argv` (the CLI first) in `cwd` with the Windows creation `flags`, a console window of its own for
+/// `crate::attach::open_terminal`, and returns the child without waiting for it. Unlike every other call here the
+/// child is meant to be seen: it inherits the standard handles. A bare program name that is not found is retried
+/// as `<name>.cmd`. Windows only: elsewhere it is refused with `PROVIDER_UNAVAILABLE`.
+#[cfg(windows)]
+pub(crate) fn spawn_console(argv: &[String], cwd: &Path, flags: u32) -> Result<Child, CasterError> {
+    use std::os::windows::process::CommandExt;
+    let (cli, args) = argv
+        .split_first()
+        .ok_or_else(|| CasterError::new(ErrorCode::Usage, "open terminal: nothing to start"))?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let call = Call::new(&args).cwd(Some(cwd));
+    let mut failure = None;
+    for program in candidates(cli) {
+        let mut cmd = command(&program, &call);
+        cmd.creation_flags(flags);
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    Err(console_failure(&call.what(), failure.as_ref()))
+}
+
+/// The error of a console that did not start: not found anywhere, or the cause the system gave (access denied, a
+/// policy block), so the owner is not sent to check an install that is fine.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn console_failure(what: &str, cause: Option<&std::io::Error>) -> CasterError {
+    let detail = match cause {
+        None => "the claude CLI could not be started (is it installed and on PATH?)".to_string(),
+        Some(e) => format!("the claude CLI was found but did not start ({:?}): {e}", e.kind()),
+    };
+    CasterError::new(ErrorCode::ProviderUnavailable, format!("{what}: {detail}"))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn spawn_console(_argv: &[String], _cwd: &Path, _flags: u32) -> Result<Child, CasterError> {
+    Err(CasterError::new(
+        ErrorCode::ProviderUnavailable,
+        "open terminal: opening a session in a new console is supported on Windows only",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_failure_names_the_cause() {
+        let missing = console_failure("claude attach", None);
+        assert_eq!(missing.code, ErrorCode::ProviderUnavailable);
+        assert!(
+            missing.message.contains("is it installed and on PATH?"),
+            "{}",
+            missing.message
+        );
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "blocked by policy");
+        let err = console_failure("claude attach", Some(&denied));
+        assert_eq!(err.code, ErrorCode::ProviderUnavailable);
+        assert!(err.message.starts_with("claude attach: "), "{}", err.message);
+        assert!(err.message.contains("PermissionDenied") && err.message.contains("blocked by policy"));
+        assert!(
+            !err.message.contains("PATH"),
+            "a cause other than not found is not an install problem"
+        );
+    }
 
     #[test]
     fn claude_cli_command_carries_args_cwd_and_env() {

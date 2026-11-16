@@ -10,12 +10,18 @@
 //! - [`ClaudeLauncher`] (`SessionLauncher`): `claude --bg`;
 //! - [`ClaudeQuota`] (`QuotaSource`): the usage windows, from the pinned host only (R-CRED-01).
 //!
+//! For the desktop app it also serves a session's conversation as `caster.session.feed/1` ([`feed`]) and the
+//! hand-off of a message the owner sends himself ([`attach`]: the text made safe to paste, and a console window
+//! running `claude attach`).
+//!
 //! It depends on caster-contracts and caster-op only, so it has its own small process helper and its own pinned
 //! HTTP client.
 
+pub mod attach;
 mod cli;
 pub mod context;
 pub mod cost;
+pub mod feed;
 pub mod forks;
 pub mod launch;
 mod ops;
