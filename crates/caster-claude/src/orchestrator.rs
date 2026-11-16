@@ -124,26 +124,92 @@ pub fn parse_feed(lines: &[Value]) -> Feed {
 /// Notification key (`<task id>/<status>`) to when it was last seen.
 type Seen = HashMap<String, Option<DateTime<Utc>>>;
 
+/// How long after its first copy a repeated notification or prompt is the same one, shown once.
+pub(crate) const REPEAT_MINUTES: i64 = 10;
+
+/// How many numbers one transcript line has: an item's `seq` is its line's byte offset times this, plus one, plus
+/// its place among the line's items (crate::feed), so no item is numbered 0.
+pub(crate) const SEQ_STRIDE: u64 = 1024;
+
+/// Where a feed item came from, kept beside `Feed::feed` (same length, same order) for crate::feed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Mark {
+    /// The line's byte offset times [`SEQ_STRIDE`], plus one, plus the item's place among the line's items; `None`
+    /// for an item past the stride, which has no number of its own.
+    pub seq: Option<u64>,
+    /// The model's text with its Markdown, for a `Said` item (its feed text has the marks taken out).
+    pub markdown: Option<String>,
+}
+
 /// A parse in progress: what was read so far, and what reading on needs to remember.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Parser {
     pub feed: Feed,
     seen: Seen,
+    /// The byte offset of the line being parsed.
+    pub at: u64,
+    /// One mark per item of `feed.feed`.
+    pub marks: Vec<Mark>,
+    /// Items were dropped from the front of `feed.feed`.
+    pub dropped: bool,
+    /// The Markdown of the `Said` items of the line being parsed, by their index in `feed.feed`.
+    markdown: Vec<(usize, String)>,
+    /// The owner's last prompt before this parse started, from [`Parser::primer`]: checked for a repeat while
+    /// `feed.talk` has no prompt of its own.
+    prior_you: Option<(String, Option<DateTime<Utc>>)>,
 }
 
 impl Parser {
+    /// A fresh parser that keeps only what this one saw for dropping repeats: the notifications and the owner's
+    /// last prompt. A parse that starts mid-file, primed with the lines just before its start, drops the same
+    /// repeats as a parse of the whole file (crate::transcript::primed).
+    pub fn primer(self) -> Parser {
+        let prior_you = self
+            .feed
+            .talk
+            .iter()
+            .rev()
+            .find(|f| f.kind == FeedKind::You)
+            .map(|f| (f.text.clone(), f.when))
+            .or(self.prior_you);
+        Parser {
+            seen: self.seen,
+            prior_you,
+            ..Parser::default()
+        }
+    }
+
     pub fn trim(&mut self) {
         let p = &mut self.feed;
         if p.feed.len() > FEED_MAX {
-            p.feed.drain(..p.feed.len() - FEED_MAX);
+            let cut = p.feed.len() - FEED_MAX;
+            p.feed.drain(..cut);
+            self.marks.drain(..cut.min(self.marks.len()));
+            self.dropped = true;
         }
         if p.talk.len() > TALK_MAX {
             p.talk.drain(..p.talk.len() - TALK_MAX);
         }
     }
 
+    /// Parses one transcript line, numbering the items it adds from [`Parser::at`].
     pub fn line(&mut self, v: &Value) {
-        let (p, seen) = (&mut self.feed, &mut self.seen);
+        let before = self.feed.feed.len();
+        self.markdown.clear();
+        self.parse(v);
+        let base = self.at.saturating_mul(SEQ_STRIDE).saturating_add(1);
+        for i in before..self.feed.feed.len() {
+            let place = (i - before) as u64;
+            let markdown = self.markdown.iter().find(|(at, _)| *at == i).map(|(_, m)| m.clone());
+            self.marks.push(Mark {
+                seq: (place + 1 < SEQ_STRIDE).then(|| base.saturating_add(place)),
+                markdown,
+            });
+        }
+    }
+
+    fn parse(&mut self, v: &Value) {
+        let (p, seen, prior) = (&mut self.feed, &mut self.seen, &self.prior_you);
         let when = v["timestamp"].as_str().and_then(parse_time);
         if when.is_some() {
             p.last = when;
@@ -160,14 +226,14 @@ impl Parser {
                         .join("\n"),
                     _ => return,
                 };
-                prompt(p, when, &text, seen);
+                prompt(p, when, &text, seen, prior);
             }
             Some("attachment") => {
                 let a = &v["attachment"];
                 if a["type"] == "queued_command"
                     && let Some(t) = a["prompt"].as_str()
                 {
-                    prompt(p, when, t, seen);
+                    prompt(p, when, t, seen, prior);
                 }
             }
             Some("assistant") => {
@@ -192,8 +258,10 @@ impl Parser {
                 for b in msg["content"].as_array().into_iter().flatten() {
                     match b["type"].as_str() {
                         Some("text") => {
-                            let t = clean(b["text"].as_str().unwrap_or(""));
+                            let raw = b["text"].as_str().unwrap_or("");
+                            let t = clean(raw);
                             if !t.is_empty() {
+                                self.markdown.push((p.feed.len(), raw.trim().to_string()));
                                 push(p, when, FeedKind::Said, t);
                             }
                         }
@@ -224,7 +292,15 @@ impl Parser {
 }
 
 /// A user-side message: the owner's prompt, or a task notification; harness wrappers are skipped.
-fn prompt(p: &mut Feed, when: Option<DateTime<Utc>>, text: &str, seen: &mut Seen) {
+fn prompt(
+    p: &mut Feed,
+    when: Option<DateTime<Utc>>,
+    text: &str,
+    seen: &mut Seen,
+    prior: &Option<(String, Option<DateTime<Utc>>)>,
+) {
+    let repeat =
+        |a: Option<DateTime<Utc>>| matches!((a, when), (Some(a), Some(b)) if b - a < Duration::minutes(REPEAT_MINUTES));
     let t = text.trim();
     if let Some(body) = t.strip_prefix("<task-notification>") {
         let (id, status) = (tag(body, "task-id"), tag(body, "status"));
@@ -237,7 +313,7 @@ fn prompt(p: &mut Feed, when: Option<DateTime<Utc>>, text: &str, seen: &mut Seen
         // The same notification shows once queued and once delivered; a resumed task may notify again later.
         let key = format!("{id}/{status}");
         if let Some(prev) = seen.insert(key, when)
-            && matches!((prev, when), (Some(a), Some(b)) if b - a < Duration::minutes(10))
+            && repeat(prev)
         {
             return;
         }
@@ -259,9 +335,16 @@ fn prompt(p: &mut Feed, when: Option<DateTime<Utc>>, text: &str, seen: &mut Seen
         return;
     }
     // A queued prompt can show both as an attachment and as the next turn's message.
-    if let Some(last) = p.talk.iter().rev().find(|f| f.kind == FeedKind::You)
-        && last.text == t
-        && matches!((last.when, when), (Some(a), Some(b)) if b - a < Duration::minutes(10))
+    let last = p
+        .talk
+        .iter()
+        .rev()
+        .find(|f| f.kind == FeedKind::You)
+        .map(|f| (f.text.as_str(), f.when))
+        .or_else(|| prior.as_ref().map(|(t, w)| (t.as_str(), *w)));
+    if let Some((said, at)) = last
+        && said == t
+        && repeat(at)
     {
         return;
     }
