@@ -22,7 +22,7 @@ pub(crate) fn neutral_kind(h: &Hit) -> &'static str {
         (Rule::Git04, _) => "branch",
         (Rule::Dynamic, _) | (_, What::NotLiteral(_)) => "dynamic",
         (Rule::Parse, _) => "input",
-        (_, What::DeniedCommand(_) | What::Owner(_) | What::AppLaunch(_)) => "command",
+        (_, What::DeniedCommand(_) | What::Owner(_) | What::AppLaunch(_) | What::AppScriptUnread(_)) => "command",
         _ => "path",
     }
 }
@@ -119,6 +119,14 @@ fn rich(h: &Hit) -> (String, Option<String>) {
         What::AppLaunch(how) => (
             format!("{how} starts the desktop app, the owner's own surface; agents cannot launch it"),
             s("ask the owner to open it"),
+        ),
+        What::AppScriptUnread(script) => (
+            format!(
+                "the script `{script}` cannot be read in full as text (larger than {} KiB, not UTF-8, unreadable, \
+                 or on a network path), so it cannot be cleared of starting the desktop app",
+                crate::SCRIPT_MAX_BYTES / 1024
+            ),
+            s("run its commands directly, or save the script as UTF-8 text under the size cap on a local drive"),
         ),
         What::DeniedCommand(name) => (
             format!("`{name}` in this form starts, attaches to or resumes a session; agents may not"),

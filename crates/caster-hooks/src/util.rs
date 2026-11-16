@@ -3,6 +3,7 @@
 
 use caster_io::gitx::GitEnv;
 use caster_op::{EnvFacts, ProjectHandle};
+use caster_policy::ScriptFile;
 use serde_json::Value;
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -277,9 +278,103 @@ pub(crate) fn rel_display(p: &Path, root: &Path) -> String {
     }
 }
 
+/// What is at the path of a script file a Bash call runs, for `BashContext::read_script_file` (R-OWN-01,
+/// app.md §4.1): a relative path resolves against the call's `cwd`. `None` when there is no regular file there
+/// (missing, a directory, a device name). A network path is never opened, and a file that exists but cannot be
+/// opened or read is [`ScriptFile::Unreadable`], which R-OWN-01 refuses. Of a regular file at most
+/// `SCRIPT_MAX_BYTES + 1` bytes are read, and `caster_policy::script_file` passes them as text only when they are
+/// UTF-8 within the cap. The open handle is checked again, so a path that stopped being a regular file after the
+/// first look is not read (on Windows no regular path can turn into a pipe; on Unix a swap to a FIFO between the
+/// two looks could still hold the open).
+///
+/// Kept in step with its twin `caster_flow::accept::read_script` (crates/caster-flow/src/accept.rs): the hook and the
+/// merge's acceptance must answer alike for the same script. Their shared home would be caster-io, outside
+/// this slice; change both together.
+pub(crate) fn read_script(cwd: &Path, path: &Path) -> Option<ScriptFile> {
+    use caster_policy::{SCRIPT_MAX_BYTES, ScriptPath};
+    use std::io::Read;
+    let path = cwd.join(path);
+    match caster_policy::script_path(&path) {
+        ScriptPath::Local => {}
+        ScriptPath::Remote => return Some(ScriptFile::Unreadable { head: String::new() }),
+        _ => return None,
+    }
+    // A FIFO or a device would block the open or the read: only a regular file is opened.
+    if !std::fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let unreadable = || Some(ScriptFile::Unreadable { head: String::new() });
+    let Ok(file) = std::fs::File::open(&path) else {
+        return unreadable();
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    if file.take(SCRIPT_MAX_BYTES + 1).read_to_end(&mut bytes).is_err() {
+        return unreadable();
+    }
+    Some(caster_policy::script_file(&bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_reads_are_bounded_and_fail_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let text = |f: &dyn AsRef<Path>| match read_script(dir, f.as_ref()) {
+            Some(ScriptFile::Text(t)) => t,
+            other => panic!("{other:?}"),
+        };
+        let cap = caster_policy::SCRIPT_MAX_BYTES as usize;
+        let at_cap = format!("caster-app\n{}", "#".repeat(cap - "caster-app\n".len()));
+        std::fs::write(dir.join("at_cap.sh"), &at_cap).unwrap();
+        std::fs::write(dir.join("over_cap.sh"), format!("{at_cap}#")).unwrap();
+        std::fs::write(dir.join("latin1.sh"), b"caster-app \xe9\n").unwrap();
+        std::fs::write(dir.join("utf16.ps1"), [0xff, 0xfe, b'c', 0, b'a', 0]).unwrap();
+        std::fs::write(dir.join("bom.sh"), "\u{feff}#!/bin/sh\ncaster-app\n").unwrap();
+        std::fs::create_dir(dir.join("sub.sh")).unwrap();
+        // Read in full: UTF-8 at or under the cap, by an absolute path or relative to the call's directory.
+        assert_eq!(text(&dir.join("at_cap.sh")).len(), cap);
+        assert_eq!(text(&"at_cap.sh").len(), cap);
+        assert_eq!(text(&"bom.sh"), "#!/bin/sh\ncaster-app\n");
+        // Over the cap or not UTF-8: not passed as text, and reported so the policy refuses it.
+        let unreadable = |f: &str| match read_script(dir, Path::new(f)) {
+            Some(ScriptFile::Unreadable { head }) => head,
+            other => panic!("{f}: {other:?}"),
+        };
+        assert!(unreadable("over_cap.sh").starts_with("caster-app\n#"));
+        assert_eq!(unreadable("latin1.sh"), "caster-app \u{fffd}\n");
+        assert_eq!(unreadable("utf16.ps1"), "\u{fffd}\u{fffd}c\0a\0");
+        // No regular file: nothing to read.
+        assert_eq!(read_script(dir, Path::new("sub.sh")), None);
+        assert_eq!(read_script(dir, Path::new("missing.sh")), None);
+        assert_eq!(read_script(Path::new("/nowhere"), Path::new("at_cap.sh")), None);
+        if cfg!(windows) {
+            // A device name is no file, and a network path is never opened: it is refused unread.
+            assert_eq!(read_script(dir, Path::new("nul")), None);
+            assert_eq!(read_script(dir, Path::new("con.ps1")), None);
+            let started = std::time::Instant::now();
+            assert_eq!(
+                read_script(dir, Path::new(r"\\unreachable.invalid\share\x.sh")),
+                Some(ScriptFile::Unreadable { head: String::new() })
+            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        }
+        // A link is followed, so a launcher kept outside the tree is still checked (when links can be made here).
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("open.sh"), "#!/bin/sh\ncaster app\n").unwrap();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(outside.path().join("open.sh"), dir.join("link.sh"));
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(outside.path().join("open.sh"), dir.join("link.sh"));
+        if linked.is_ok() {
+            assert_eq!(text(&"link.sh"), "#!/bin/sh\ncaster app\n");
+        }
+    }
 
     #[test]
     fn verbatim_prefixes_are_stripped() {

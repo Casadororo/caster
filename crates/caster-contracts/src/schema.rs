@@ -67,6 +67,7 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster.slice.explain/1", s::<state::StageExplain>),
     ("caster.slice.new/1", s::<state::SliceNewOutput>),
     ("caster.session.list/1", s::<session::SessionList>),
+    ("caster.session.feed/1", s::<session::SessionFeed>),
     ("caster.budget/1", s::<economy::Budget>),
     ("caster.quota/1", s::<economy::QuotaOutput>),
     ("caster.recover/1", s::<state::RecoverOutput>),

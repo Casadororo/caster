@@ -18,9 +18,48 @@ use caster_contracts::{CasterError, ErrorCode};
 use caster_formats::brief::run_line_violation;
 use caster_io::text::one_line;
 use caster_op::Ctx;
-use caster_policy::{Actor, BashContext, Shell, Verdict, check_bash_with};
+use caster_policy::{Actor, BashContext, ScriptFile, Shell, Verdict, check_bash_with};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// What is at the path of a script file an acceptance line runs, for `BashContext::read_script_file` (R-OWN-01,
+/// app.md §4.1): a relative path resolves against the line's directory. `None` when there is no regular file there
+/// (missing, a directory, a device name). A network path is never opened, and a file that exists but cannot be
+/// opened or read is [`ScriptFile::Unreadable`], which R-OWN-01 refuses. Of a regular file at most
+/// `SCRIPT_MAX_BYTES + 1` bytes are read, and `caster_policy::script_file` passes them as text only when they are
+/// UTF-8 within the cap. The open handle is checked again, so a path that stopped being a regular file after the
+/// first look is not read (on Windows no regular path can turn into a pipe; on Unix a swap to a FIFO between the
+/// two looks could still hold the open).
+///
+/// Kept in step with its twin `caster_hooks::util::read_script` (crates/caster-hooks/src/util.rs): the hook and the
+/// merge's acceptance must answer alike for the same script. Their shared home would be caster-io, outside
+/// this slice; change both together.
+fn read_script(dir: &Path, path: &Path) -> Option<ScriptFile> {
+    use caster_policy::{SCRIPT_MAX_BYTES, ScriptPath};
+    use std::io::Read;
+    let path = dir.join(path);
+    match caster_policy::script_path(&path) {
+        ScriptPath::Local => {}
+        ScriptPath::Remote => return Some(ScriptFile::Unreadable { head: String::new() }),
+        _ => return None,
+    }
+    // A FIFO or a device would block the open or the read: only a regular file is opened.
+    if !std::fs::metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let unreadable = || Some(ScriptFile::Unreadable { head: String::new() });
+    let Ok(file) = std::fs::File::open(&path) else {
+        return unreadable();
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    if file.take(SCRIPT_MAX_BYTES + 1).read_to_end(&mut bytes).is_err() {
+        return unreadable();
+    }
+    Some(caster_policy::script_file(&bytes))
+}
 
 /// Why one acceptance line may not run: BR009, or the merger's policy for a command started in `dir`, on
 /// `branch` when the worktree has one checked out. `None` when it may.
@@ -31,6 +70,8 @@ fn refusal(spec: &caster_policy::PolicySpec, line: &str, dir: &Path, branch: Opt
     let mut bc = BashContext::default();
     bc.cwd = Some(dir);
     bc.branch = branch;
+    let read = |p: &Path| read_script(dir, p);
+    bc.read_script_file = Some(&read);
     match check_bash_with(spec, line, Shell::Sh, false, &bc) {
         Verdict::Allow => None,
         Verdict::Deny { rule, reason, .. } | Verdict::Ask { rule, reason } => Some(format!("{rule}: {reason}")),

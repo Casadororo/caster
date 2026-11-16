@@ -1,8 +1,9 @@
 //! caster-policy: the pure policy engine (architecture §11, §7.6).
 //!
 //! It performs no I/O except two optional callbacks: canonicalisation, and reading a script a command runs
-//! ([`BashContext::read_script`]). Every list of paths and commands it denies arrives as data in a [`PolicySpec`]
-//! (the primary side, built by `caster_hooks::policy_spec`) or a [`GuardSpec`] (the executor side, built by
+//! ([`BashContext::read_script_file`], or the text-only [`BashContext::read_script`]). Every list of paths and
+//! commands it denies arrives as data in a [`PolicySpec`] (the primary side, built by `caster_hooks::policy_spec`)
+//! or a [`GuardSpec`] (the executor side, built by
 //! `caster_exec::guard_spec`); the crate itself names no tool, except, with the `primary` feature only, the
 //! desktop app's launch forms that R-OWN-01 denies whatever the spec lists (app.md §4.1).
 //!
@@ -311,6 +312,119 @@ pub type Canon<'a> = &'a dyn Fn(&Path) -> Option<PathBuf>;
 /// not read.
 pub type ReadScript<'a> = &'a dyn Fn(&Path) -> Option<String>;
 
+/// The most bytes of a script file a reader reads and passes to the policy (app.md §4.1): a larger file is not read
+/// in full ([`ScriptFile::Unreadable`]), so a hook's latency stays bounded whatever a command names.
+pub const SCRIPT_MAX_BYTES: u64 = 256 * 1024;
+
+/// How many bytes of a file [`script_file`] does not pass as text it keeps as its `head`.
+const SCRIPT_HEAD_BYTES: usize = 64;
+
+/// How far into a file [`script_file`] looks for the NUL that marks a binary's first line: bash's own test before
+/// it runs a file without `#!` as a script (`check_binary_file`, 80 bytes).
+const BINARY_LINE_BYTES: usize = 80;
+
+/// The magic numbers of native executables a kernel loads itself: ELF, PE (`MZ`), Mach-O (32 and 64 bit, either
+/// byte order) and fat Mach-O.
+const EXECUTABLE_MAGICS: &[&[u8]] = &[
+    b"\x7fELF",
+    b"MZ",
+    b"\xfe\xed\xfa\xce",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+];
+
+/// What a [`ReadScriptFile`] reader found at the path of a script a command runs (R-OWN-01, app.md §4.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScriptFile {
+    /// The file's whole text: UTF-8, at most [`SCRIPT_MAX_BYTES`], with no NUL, a leading byte-order mark removed.
+    /// R-OWN-01 refuses running it when the text names the desktop app, whichever way it is run.
+    Text(String),
+    /// A native executable that is not text: it starts with the magic number of an ELF, PE or Mach-O file and has a
+    /// NUL in its first line (within the first 80 bytes, as bash looks). Run by its path, the kernel loads it and
+    /// bash refuses to run it as a script, so R-OWN-01 lets it pass; run through an interpreter (`sh x`,
+    /// `source x`), the check cannot clear it and refuses it like [`ScriptFile::Unreadable`]. A file built to look
+    /// like an executable while holding shell text is no more than a compiled program that starts the app, which no
+    /// read of a file can catch.
+    Binary,
+    /// A file that exists but that the reader did not pass as text: larger than [`SCRIPT_MAX_BYTES`], not UTF-8
+    /// (or holding a NUL), a failed open or read, or a network path it does not open ([`ScriptPath::Remote`]).
+    /// `head` is the start of the file (its first bytes, invalid UTF-8 replaced) when they were read, else empty.
+    /// R-OWN-01 refuses running it however it is run, because the check cannot clear it: a shell that falls back to
+    /// running a file as a script may drop its NULs (dash does), so even text in UTF-16 is not safe by its path.
+    Unreadable { head: String },
+}
+
+/// A script reader for [`BashContext::read_script_file`]: what is at an absolute path, `None` when there is no
+/// regular file there (missing, a directory, a device).
+pub type ReadScriptFile<'a> = &'a dyn Fn(&Path) -> Option<ScriptFile>;
+
+/// What a reader passes on for the bytes it read of a file, at most `SCRIPT_MAX_BYTES + 1` of them (pure): UTF-8
+/// text of at most [`SCRIPT_MAX_BYTES`] bytes without a NUL is [`ScriptFile::Text`] (a UTF-8 byte-order mark
+/// removed); a native executable is [`ScriptFile::Binary`]; anything else (more bytes, another encoding, other
+/// bytes with a NUL) is [`ScriptFile::Unreadable`] with its head.
+pub fn script_file(bytes: &[u8]) -> ScriptFile {
+    if bytes.len() as u64 <= SCRIPT_MAX_BYTES {
+        let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        if let Ok(text) = std::str::from_utf8(body)
+            && !text.contains('\0')
+        {
+            return ScriptFile::Text(text.to_string());
+        }
+    }
+    let first = &bytes[..bytes.len().min(BINARY_LINE_BYTES)];
+    let first = first.split(|b| *b == b'\n').next().unwrap_or_default();
+    if EXECUTABLE_MAGICS.iter().any(|m| bytes.starts_with(m)) && first.contains(&0) {
+        return ScriptFile::Binary;
+    }
+    let head = &bytes[..bytes.len().min(SCRIPT_HEAD_BYTES)];
+    ScriptFile::Unreadable {
+        head: String::from_utf8_lossy(head).into_owned(),
+    }
+}
+
+/// Where a script path points, from its text alone: a reader opens only a [`ScriptPath::Local`] one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScriptPath {
+    /// A path on a local drive: the reader may open it. The text of a path cannot tell a mapped network drive
+    /// (`Z:\`) or a stalled disk from a local one, so a reader may still wait on those for as long as the OS does,
+    /// as any other look at such a path in the hook would.
+    Local,
+    /// A network share or a device namespace (`\\server\share`, `//server/share`, `\\.\`, `\\?\UNC\`): opening it
+    /// could hold the hook on the network, so the reader does not, and gives [`ScriptFile::Unreadable`] with an empty
+    /// head.
+    Remote,
+    /// A Windows reserved device name (`nul`, `con`, `com1` ...), whatever its directory or extension: no file
+    /// to read, so the reader gives `None`.
+    Device,
+}
+
+/// Classifies a script path a reader is about to open (pure: it looks at the text of the path only).
+pub fn script_path(path: &Path) -> ScriptPath {
+    use std::path::{Component, Prefix};
+    if let Some(Component::Prefix(p)) = path.components().next()
+        && !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    {
+        return ScriptPath::Remote;
+    }
+    let reserved = cfg!(windows)
+        && path.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+            let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_lowercase();
+            let numbered = |p: &str| stem.len() == 4 && stem.starts_with(p) && stem.as_bytes()[3].is_ascii_digit();
+            matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+                || numbered("com")
+                || numbered("lpt")
+        });
+    if reserved {
+        ScriptPath::Device
+    } else {
+        ScriptPath::Local
+    }
+}
+
 /// Facts about where a command runs that [`check_bash`] cannot take: the hook passes them from its input.
 ///
 /// Construct it with `BashContext::default()` and set the fields that are known.
@@ -329,6 +443,13 @@ pub struct BashContext<'a> {
     /// (missing, not text, too large). With it, R-OWN-01 also refuses running a script whose text names the desktop
     /// app (app.md §4.1); without it, scripts are not read and the check covers the command line only.
     pub read_script: Option<ReadScript<'a>>,
+    /// Reads a script file a command runs, as [`ScriptFile`]: like `read_script`, and also says when a file
+    /// exists but was not passed as text (too large, not UTF-8, unreadable), which R-OWN-01 then refuses rather
+    /// than allows, or is a native executable. Because its text is UTF-8 with no NUL, a file run by its path is
+    /// checked whether or not it has a `#!` line (a shell runs a text file without one as a script). It takes
+    /// precedence over `read_script` when both are set. The hooks and the merge's acceptance
+    /// pass it.
+    pub read_script_file: Option<ReadScriptFile<'a>>,
 }
 
 impl std::fmt::Debug for BashContext<'_> {
@@ -338,6 +459,7 @@ impl std::fmt::Debug for BashContext<'_> {
             .field("branch", &self.branch)
             .field("canon", &self.canon.map(|_| "fn"))
             .field("read_script", &self.read_script.map(|_| "fn"))
+            .field("read_script_file", &self.read_script_file.map(|_| "fn"))
             .finish()
     }
 }
@@ -390,7 +512,10 @@ pub fn check_bash_with(p: &PolicySpec, command: &str, shell: Shell, background: 
         cwd,
         branch: ctx.branch.map(str::to_string),
         canon,
-        read: ctx.read_script,
+        read: ctx
+            .read_script_file
+            .map(engine::Reader::File)
+            .or(ctx.read_script.map(engine::Reader::Text)),
     };
     verdict(view.command(command, shell, background, &at))
 }

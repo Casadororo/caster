@@ -158,7 +158,7 @@ pub(crate) fn card_text(c: &StatusCard, extra: &[String]) -> String {
         lines.push((2, format!("Ready: {}.", ready.join("; "))));
     }
     let o = &c.owner;
-    if o.open_questions > 0 || !o.gates_waiting.is_empty() {
+    if o.open_questions > 0 || !o.gates_waiting.is_empty() || !o.protected_waiting.is_empty() {
         let mut s = format!(
             "Owner: {} open {}",
             o.open_questions,
@@ -166,6 +166,12 @@ pub(crate) fn card_text(c: &StatusCard, extra: &[String]) -> String {
         );
         if !o.gates_waiting.is_empty() {
             s.push_str(&format!("; gates waiting for sign-off: {}", list(&o.gates_waiting)));
+        }
+        if !o.protected_waiting.is_empty() {
+            s.push_str(&format!(
+                "; protected paths waiting for allow-protected: {}",
+                list(&o.protected_waiting)
+            ));
         }
         s.push('.');
         lines.push((3, s));
@@ -268,12 +274,38 @@ mod tests {
     }
 
     #[test]
+    fn card_text_names_protected_waiting() {
+        let mut c = card();
+        c.owner.protected_waiting = vec!["G2-S6".into()];
+        c.owner.needs_owner = true;
+        let t = card_text(&c, &[]);
+        assert!(
+            t.contains("Owner: 0 open questions; protected paths waiting for allow-protected: G2-S6."),
+            "{t}"
+        );
+        c.owner.open_questions = 1;
+        c.owner.gates_waiting = vec!["release-1".into()];
+        let t = card_text(&c, &[]);
+        assert!(
+            t.contains(
+                "Owner: 1 open question; gates waiting for sign-off: release-1; protected paths waiting for \
+                 allow-protected: G2-S6."
+            ),
+            "{t}"
+        );
+        assert!(!card_text(&card(), &[]).contains("protected"));
+    }
+
+    #[test]
     fn card_text_fits_the_budget() {
         let mut c = card();
         c.warnings = (0..50)
             .map(|i| format!("warning number {i} with some padding text"))
             .collect();
         c.ready.launch = (0..40).map(|i| format!("G9-S{i}")).collect();
+        c.owner.open_questions = 12;
+        c.owner.gates_waiting = (0..40).map(|i| format!("release-{i}")).collect();
+        c.owner.protected_waiting = (0..40).map(|i| format!("G8-S{i}")).collect();
         let t = card_text(&c, &["A cut was recorded.".into()]);
         assert!(t.chars().count() <= CARD_TEXT_MAX, "{}", t.len());
         assert!(t.contains("Work on hold"));

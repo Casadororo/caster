@@ -252,6 +252,8 @@ fn bash(c: &Call, tool: &str) -> Answer {
     bc.branch = branch.as_deref();
     let canon: &dyn Fn(&Path) -> Option<PathBuf> = &util::canon;
     bc.canon = Some(canon);
+    let read = |p: &Path| util::read_script(&c.cwd, p);
+    bc.read_script_file = Some(&read);
     let answer = from_verdict(engine(|| check_bash_with(&spec, command, shell, background, &bc)));
     if !answer.is_pass() {
         return answer;
