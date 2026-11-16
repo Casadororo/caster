@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { AppInfo, Notice, ProjectsView, Settings, SettingsPatch, StatusChanged, StatusSnapshot } from './contracts';
+import type { AppInfo, Notice, ProjectsView, Settings, SettingsPatch, SmokePage, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -39,6 +39,11 @@ export function settingsSet(patch: SettingsPatch): Promise<Settings> {
   return ipc().invoke<Settings>('settings_set', { patch });
 }
 
+/** The `--smoke` self-test's report; refused outside `--smoke` mode. */
+export function smokeReport(report: SmokePage): Promise<void> {
+  return ipc().invoke<void>('smoke_report', { report });
+}
+
 /** A project's card changed. */
 export function onProjectsChanged(handler: (payload: ProjectsView) => void): Promise<Unlisten> {
   return ipc().listen<ProjectsView>('projects:changed', handler);
@@ -52,4 +57,9 @@ export function onStatusChanged(handler: (payload: StatusChanged) => void): Prom
 /** A background job failed or a refresh was skipped. */
 export function onAppNotice(handler: (payload: Notice) => void): Promise<Unlisten> {
   return ipc().listen<Notice>('app:notice', handler);
+}
+
+/** `--smoke` only: the page runs its self-test and answers with `smoke_report`. */
+export function onSmokeRun(handler: (payload: void) => void): Promise<Unlisten> {
+  return ipc().listen<void>('smoke:run', handler);
 }

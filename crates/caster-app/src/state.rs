@@ -2,7 +2,7 @@
 //! Nothing here depends on Tauri, so tests build it over a fixture world and call the read impls directly.
 
 use crate::geometry::{self, Geometry};
-use crate::ipc::types::{OwnerCheck, ProjectsView, Settings, Theme};
+use crate::ipc::types::{OwnerCheck, ProjectsView, Settings, SmokePage, Theme};
 use crate::owner::{self, OwnerFacts};
 use crate::paths::AppPaths;
 use crate::projects::{self, LaunchOpts, Slot, lock};
@@ -40,6 +40,8 @@ pub struct AppCore {
     theme_hook: Mutex<Option<ThemeHook>>,
     /// Held across `settings_set`'s read, apply and write, so two quick patches cannot lose one.
     settings_write: Mutex<()>,
+    /// The page's `--smoke` report, until the smoke driver takes it.
+    smoke_inbox: Mutex<Option<SmokePage>>,
 }
 
 /// What follows a theme change outside the webview: the native title bar (`Window::set_theme`, §2.11).
@@ -75,6 +77,7 @@ impl AppCore {
             emit: Mutex::new(None),
             theme_hook: Mutex::new(None),
             settings_write: Mutex::new(()),
+            smoke_inbox: Mutex::new(None),
             paths,
         })
     }
@@ -156,6 +159,21 @@ impl AppCore {
         }
     }
 
+    /// Keeps the page's smoke report for the smoke driver (§6.4).
+    pub fn smoke_put(&self, r: SmokePage) {
+        *lock(&self.smoke_inbox) = Some(r);
+    }
+
+    /// Whether a smoke report waits.
+    pub fn smoke_waiting(&self) -> bool {
+        lock(&self.smoke_inbox).is_some()
+    }
+
+    /// Takes the waiting smoke report.
+    pub fn smoke_take(&self) -> Option<SmokePage> {
+        lock(&self.smoke_inbox).take()
+    }
+
     /// The quota period, `None` when no quota is read on this machine.
     pub fn quota_period(&self) -> Option<Duration> {
         let any = self.user.quota.claude || self.user.executors.iter().any(|e| e.quota);
@@ -212,6 +230,7 @@ pub fn append_log(paths: &AppPaths, op: &str, e: &CasterError) {
         let _ = std::fs::rename(&path, path.with_extension("log.1"));
     }
     let _ = std::fs::create_dir_all(&paths.root);
+    crate::paths::note_written(&path);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let line = format!(
             "{} {op} {:?}: {}\n",

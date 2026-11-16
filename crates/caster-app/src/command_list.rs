@@ -10,4 +10,5 @@ pub const COMMANDS: &[&str] = &[
     "project_refresh",
     "settings_get",
     "settings_set",
+    "smoke_report",
 ];

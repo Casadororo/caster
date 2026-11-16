@@ -168,6 +168,11 @@ export interface OwnerSummary {
   open_questions: number;
   gates_waiting: string[];
   needs_owner: boolean;
+  /**
+   * Slices whose merge was refused for protected paths and that wait for the owner's `allow-protected`
+   * (`owner state`'s `protected`). Omitted when empty.
+   */
+  protected_waiting?: string[];
 }
 
 /** One project card: the project's `caster.status.card/1` plus the badges computed from it. */
@@ -325,6 +330,32 @@ export interface SliceRow {
   /** The lane branch or executor ref, while one exists. */
   lane: string | null;
   updated: string | null;
+}
+
+/**
+ * The argument of `smoke_report`: what the page saw during the `--smoke` self-test (§6.4). Rust completes it
+ * into the [`SmokeReport`] it writes.
+ */
+export interface SmokePage {
+  screens?: SmokeScreen[];
+  /** `window.onerror` messages and unhandled rejections. */
+  errors?: string[];
+  /** Every `securitypolicyviolation` the page saw: the directive and the blocked resource. */
+  csp_violations?: string[];
+}
+
+/** One screen the `--smoke` self-test visited (§6.4). */
+export interface SmokeScreen {
+  /** The screen's name in the rail (`projects`). */
+  name?: string;
+  /** How many `data-testid` landmarks it showed once its data arrived. */
+  landmarks?: number;
+  /** How many project cards it showed. */
+  cards?: number;
+  /** How long it took to show its data, in milliseconds. */
+  ms?: number;
+  /** Whether it showed its data with no error. */
+  ok?: boolean;
 }
 
 /** A slice's stage. The highest stage with evidence wins. */

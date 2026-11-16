@@ -12,6 +12,7 @@
 //! | CAP008 | no outbound contact (R-SEND-01): no raw sockets, notifications or keystroke injection |
 //! | CAP009 | a crate embedding files with `include_dir!` has a `build.rs` with `rerun-if-changed` |
 //! | CAP010 | caster-guard takes caster-policy with `default-features = false` and nothing else of caster |
+//! | CAP011 | the desktop app's confinement (docs/design/app.md §4.8): each sensitive API only in its one file |
 //!
 //! Exceptions are listed in this file with their reason. The cockpit's are temporary ([`PORT_PENDING`]): they
 //! hold only while `caster-cockpit` still depends on `ureq`, and lapse by themselves once build-plan slice I1a
@@ -159,6 +160,49 @@ const SPAWN_ALLOWED: &[(&str, &str)] = &[
     ("caster-state", "src/paths.rs"),
 ];
 
+/// The desktop app crate, checked as an extra member (it is a cargo workspace of its own, docs/design/app.md §3.1).
+pub const APP_CRATE: &str = "caster-app";
+
+/// CAP011: where the desktop app may use each sensitive API (docs/design/app.md §4.8), by crate-relative file, with
+/// what the pattern finds. The app has no `unsafe` code anywhere (`forbid(unsafe_code)`, VA1).
+const APP_CONFINED: &[(&str, &[&str], &str)] = &[
+    (
+        r"\bCommand::new\s*\(|\bproc::(run|spawn|output|status)\s*\(",
+        &["src/version.rs"],
+        "a process started outside src/version.rs",
+    ),
+    (
+        r"\bWebviewWindowBuilder\b",
+        &["src/window.rs"],
+        "a window built outside src/window.rs (window::open_main, §3.2)",
+    ),
+    (
+        r"\bdirs::|\bPathResolver\b|\bBaseDirectory\b|\bapp_data_dir\b|\.path\(\)\s*\.\s*(app_|local_|data_|config_|cache_|home_|resolve)",
+        &["src/paths.rs"],
+        "a data location resolved outside src/paths.rs (§3.11)",
+    ),
+    (
+        r"(?i)clipboard",
+        &["src/send.rs"],
+        "the clipboard used outside src/send.rs (§3.9)",
+    ),
+    (
+        r"\bopen_terminal\b",
+        &["src/send.rs", "src/commands.rs"],
+        "a terminal opened outside src/send.rs and its command (§3.9)",
+    ),
+    (
+        r"(?i)\bnotification\b|tauri_plugin_notification",
+        &["src/notify.rs"],
+        "a notification outside src/notify.rs (§4.7)",
+    ),
+    (
+        r"\bunsafe\s*(\{|fn\b|impl\b|extern\b)",
+        &[],
+        "unsafe code in the app (forbid(unsafe_code), VA1)",
+    ),
+];
+
 /// Files whose `Command::new` builds a clap command, not a process; a process use there is still a finding.
 const CLAP_BUILDERS: &[(&str, &str)] = &[
     ("caster-cli", "src/tree.rs"),
@@ -200,6 +244,30 @@ pub fn check(root: &Path) -> Result<Vec<Finding>> {
     f.extend(lock_findings(root)?);
     f.extend(source_findings(root, &ms)?);
     f.extend(outbound_findings(root, &ms)?);
+    f.extend(app_findings(root, &ms)?);
+    Ok(f)
+}
+
+/// CAP011 on the desktop app's shipped sources: each sensitive API only in its file (docs/design/app.md §4.8).
+pub fn app_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
+    let rules: Vec<(Regex, &[&str], &str)> = APP_CONFINED
+        .iter()
+        .map(|(re, files, what)| (Regex::new(re).expect("app pattern"), *files, *what))
+        .collect();
+    let mut f = Vec::new();
+    for m in ms.iter().filter(|m| m.name == APP_CRATE) {
+        for path in shipped_files(m)? {
+            let src = source(root, &path, true)?;
+            let file = in_crate(m, &src);
+            for (n, line) in src.lines.iter().enumerate() {
+                for (re, files, what) in &rules {
+                    if re.is_match(line) && !files.contains(&file.as_str()) {
+                        f.push(Finding::new(&src.rel, n + 1, "CAP011", *what));
+                    }
+                }
+            }
+        }
+    }
     Ok(f)
 }
 
@@ -833,6 +901,55 @@ mod tests {
         assert!(!has("crates/caster-exec/", "CAP002"));
         assert!(!has("crates/caster-io/", "CAP001"));
         assert!(!has("crates/caster-adopt/", "CAP001"));
+    }
+
+    #[test]
+    fn capabilities_confine_the_app_apis_to_their_files() {
+        let dir = fixture(&[(
+            "caster-app",
+            "",
+            "fn a() { let _ = std::process::Command::new(\"git\"); }\n\
+             fn b(app: &App) { tauri::WebviewWindowBuilder::new(app, \"x\", u); }\n\
+             fn c() { let _ = dirs::data_local_dir(); }\n\
+             fn d(app: &App) { let _ = app.path().app_data_dir(); }\n\
+             fn e() { set_clipboard(\"x\"); }\n\
+             fn f() { caster_claude::attach::open_terminal(\"s\"); }\n\
+             fn g() { unsafe { x() } }\n\
+             fn h(app: &App) { app.notification().builder(); }\n\
+             // dirs::data_local_dir() in a comment is fine\n\
+             #[cfg(test)]\n\
+             mod tests { fn t() { let _ = dirs::home_dir(); } }\n",
+        )]);
+        let root = dir.path();
+        let app = root.join("crates/caster-app/src");
+        for (file, body) in [
+            ("version.rs", "fn v() { caster_io::proc::run(\"caster\", &[], &o); }\n"),
+            (
+                "window.rs",
+                "fn w(a: &A) { tauri::WebviewWindowBuilder::new(a, \"main\", u); }\n",
+            ),
+            ("paths.rs", "fn p() { let _ = dirs::data_local_dir(); }\n"),
+            ("send.rs", "fn s() { clipboard_write(\"x\"); open_terminal(\"s\"); }\n"),
+            ("notify.rs", "fn n(app: &App) { app.notification(); }\n"),
+            ("other.rs", "fn o() { let _ = tempdir.path().join(\"x\"); }\n"),
+        ] {
+            std::fs::write(app.join(file), body).unwrap();
+        }
+        let found = app_findings(root, &members(root).unwrap()).unwrap();
+        let lines: Vec<(String, usize)> = found
+            .iter()
+            .map(|x| (x.path.rsplit('/').next().unwrap().to_string(), x.line))
+            .collect();
+        let lib = |l: usize| ("lib.rs".to_string(), l);
+        assert_eq!(
+            lines,
+            [lib(1), lib(2), lib(3), lib(4), lib(5), lib(6), lib(7), lib(8)],
+            "{found:#?}"
+        );
+        assert!(found.iter().all(|x| x.rule == "CAP011"));
+        // The repository's own app keeps every rule.
+        let ws = crate::util::workspace_root();
+        assert_eq!(app_findings(&ws, &members(&ws).unwrap()).unwrap(), Vec::new());
     }
 
     #[test]

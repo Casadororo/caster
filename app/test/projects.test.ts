@@ -42,6 +42,13 @@ describe('Projects', () => {
     expect(screen.getByTestId('top-bar').textContent).toContain('HOLD off');
   });
 
+  it('shows the protected paths waiting for the owner in the owner summary', async () => {
+    const status = snapshot<{ card: { owner: Record<string, unknown> } }>('project_status');
+    status.card.owner.protected_waiting = ['G1-S2'];
+    await mount({ project_status: status });
+    expect(screen.getByTestId('protected-waiting').textContent).toContain('allow-protected: G1-S2');
+  });
+
   it('shows the error code of a project whose config did not load', async () => {
     await mount({ projects_list: snapshot('projects_list_states') });
     const cards = screen.getAllByTestId('project-card');

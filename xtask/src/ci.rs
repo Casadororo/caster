@@ -10,6 +10,10 @@
 //! `--plan` prints the steps, each with what it runs or why it is skipped, and runs nothing. `--only <step>`
 //! (repeatable) runs just the named steps, for example `--nightly --only hook-latency`.
 //!
+//! The desktop app's steps come after the others (docs/design/app.md §5.6): `app-gen` (no Node), `app-npm`,
+//! `app-check`, `app-test`, `app-build`, `app-clippy`, `app-cargo-test`, `app-deny`, `app-audit` and `app-smoke`.
+//! Without Node every step that needs it prints `skipped: node not installed`, like the other optional tools.
+//!
 //! `--nightly` adds what the nightly workflow ran: cargo-mutants on caster-policy (a score of 90 % or more),
 //! caster-formats and caster-state, and the release-mode spawned-hook latency test, whose best p95 is appended
 //! to `build/ci/hook-latency.tsv` with the time and the commit.
@@ -79,6 +83,8 @@ pub struct Tools {
     pub found: BTreeSet<String>,
     /// The POSIX shell for the scripts.
     pub sh: Option<PathBuf>,
+    /// Node and npm, for the desktop app's steps.
+    pub node: Option<crate::app::Node>,
 }
 
 impl Tools {
@@ -117,6 +123,7 @@ impl Tools {
             msrv,
             found,
             sh: sh_program(),
+            node: crate::app::node(),
         }
     }
 
@@ -407,6 +414,7 @@ pub fn steps(root: &Path, args: &CiArgs, tools: &Tools) -> Vec<Step> {
         cargo_step("audit", &["audit", "--deny", "warnings"]).needs(tools.has("cargo-audit"), "cargo-audit"),
         cargo_step("machete", &["machete"]).needs(tools.has("cargo-machete"), "cargo-machete"),
     ];
+    v.extend(app_steps(root, tools));
     if args.nightly {
         for &(krate, min_score) in MUTANTS {
             let out = target.join("mutants").join(krate);
@@ -434,6 +442,56 @@ pub fn steps(root: &Path, args: &CiArgs, tools: &Tools) -> Vec<Step> {
         });
     }
     v
+}
+
+fn run_app_gen(root: &Path) -> ExitCode {
+    crate::app::run(&crate::app::AppArgs {
+        cmd: crate::app::AppCmd::Gen { check: true },
+        root: Some(root.to_path_buf()),
+    })
+}
+
+/// The desktop app's steps (docs/design/app.md §5.6), each Node step skipped with its reason without Node.
+pub fn app_steps(root: &Path, tools: &Tools) -> Vec<Step> {
+    let has_node = tools.node.is_some();
+    let npm = tools
+        .node
+        .as_ref()
+        .map_or_else(|| PathBuf::from("npm"), |n| n.npm.clone());
+    let app_cargo = |name: &str, sub: &str, rest: &[&str]| {
+        let args = crate::app::app_cargo_args(root, sub, rest);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        cargo_step(name, &refs)
+    };
+    vec![
+        xtask_step("app-gen", "xtask app gen --check", run_app_gen),
+        xtask_step(
+            "app-npm",
+            "npm ci (when app/package-lock.json changed)",
+            crate::app::ci_npm,
+        )
+        .needs(has_node, "node"),
+        program_step("app-check", npm.clone(), "npm", &["--prefix", "app", "run", "check"]).needs(has_node, "node"),
+        program_step("app-test", npm, "npm", &["--prefix", "app", "test"]).needs(has_node, "node"),
+        xtask_step(
+            "app-build",
+            "xtask app build --release (custom-protocol)",
+            crate::app::ci_build,
+        )
+        .needs(has_node, "node"),
+        app_cargo("app-clippy", "clippy", &["--all-targets", "--", "-D", "warnings"]).needs(has_node, "node"),
+        app_cargo("app-cargo-test", "test", &[])
+            .with_env(CI_TRUE)
+            .needs(has_node, "node"),
+        cargo_step("app-deny", crate::app::APP_DENY_ARGS).needs(tools.has("cargo-deny"), "cargo-deny"),
+        cargo_step("app-audit", &["audit", "-f", crate::app::APP_LOCK]).needs(tools.has("cargo-audit"), "cargo-audit"),
+        xtask_step(
+            "app-smoke",
+            "xtask app smoke (interactive desktop)",
+            crate::app::ci_smoke,
+        )
+        .needs(has_node, "node"),
+    ]
 }
 
 /// The steps named in `only`, in run order; all of them when `only` is empty. A name that is not a step of
@@ -749,7 +807,73 @@ mod tests {
             msrv: Some("1.95-x86_64-pc-windows-msvc".into()),
             found: OPTIONAL.iter().map(|s| (*s).to_string()).collect(),
             sh: Some(PathBuf::from("sh")),
+            node: Some(crate::app::Node {
+                node: PathBuf::from("node"),
+                npm: PathBuf::from("npm.cmd"),
+            }),
         }
+    }
+
+    /// The desktop app's steps, in order (docs/design/app.md §5.6).
+    const APP_STEPS: &[&str] = &[
+        "app-gen",
+        "app-npm",
+        "app-check",
+        "app-test",
+        "app-build",
+        "app-clippy",
+        "app-cargo-test",
+        "app-deny",
+        "app-audit",
+        "app-smoke",
+    ];
+
+    #[test]
+    fn ci_app_steps_skip_without_node() {
+        let root = crate::util::workspace_root();
+        let s = steps(&root, &CiArgs::default(), &everything());
+        let names: Vec<&str> = names(&s);
+        assert_eq!(&names[names.len() - APP_STEPS.len()..], APP_STEPS);
+        assert!(
+            s.iter().all(|x| x.skip.is_none()),
+            "with Node and the tools, every app step runs"
+        );
+        let shown = |s: &[Step], n: &str| s.iter().find(|x| x.name == n).unwrap().shown.clone();
+        assert!(shown(&s, "app-clippy").contains("--manifest-path crates/caster-app/Cargo.toml"));
+        assert!(shown(&s, "app-clippy").ends_with("--all-targets -- -D warnings"));
+        // cargo-deny takes --config before `check`, never after it.
+        assert_eq!(
+            shown(&s, "app-deny"),
+            "cargo deny --manifest-path crates/caster-app/Cargo.toml --config crates/caster-app/deny.toml --locked check"
+        );
+        assert_eq!(shown(&s, "app-audit"), "cargo audit -f crates/caster-app/Cargo.lock");
+
+        let no_node = Tools {
+            node: None,
+            ..everything()
+        };
+        let s = steps(&root, &CiArgs::default(), &no_node);
+        let skipped: Vec<(&str, &str)> = s
+            .iter()
+            .filter_map(|x| x.skip.as_deref().map(|why| (x.name.as_str(), why)))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("app-npm", "node not installed"),
+                ("app-check", "node not installed"),
+                ("app-test", "node not installed"),
+                ("app-build", "node not installed"),
+                ("app-clippy", "node not installed"),
+                ("app-cargo-test", "node not installed"),
+                ("app-smoke", "node not installed"),
+            ],
+            "only the Node steps skip: app-gen needs no Node, deny and audit read the lock"
+        );
+        // A skipped step does not fail the run: the summary shows the reason.
+        let smoke = s.iter().find(|x| x.name == "app-smoke").unwrap();
+        let table = summary(&[(smoke, &Outcome::Skipped("node not installed".into()), None)]);
+        assert!(table.contains("skipped: node not installed"), "{table}");
     }
 
     #[test]
@@ -757,7 +881,12 @@ mod tests {
         let root = crate::util::workspace_root();
         let s = steps(&root, &CiArgs::default(), &everything());
         assert_eq!(
-            names(&s),
+            names(&s)[s.len() - APP_STEPS.len()..],
+            *APP_STEPS,
+            "the app's steps come last"
+        );
+        assert_eq!(
+            names(&s)[..s.len() - APP_STEPS.len()],
             [
                 "fmt",
                 "clippy",
@@ -831,6 +960,15 @@ mod tests {
                 ("deny", "cargo-deny not installed"),
                 ("audit", "cargo-audit not installed"),
                 ("machete", "cargo-machete not installed"),
+                ("app-npm", "node not installed"),
+                ("app-check", "node not installed"),
+                ("app-test", "node not installed"),
+                ("app-build", "node not installed"),
+                ("app-clippy", "node not installed"),
+                ("app-cargo-test", "node not installed"),
+                ("app-deny", "cargo-deny not installed"),
+                ("app-audit", "cargo-audit not installed"),
+                ("app-smoke", "node not installed"),
                 ("mutants-caster-policy", "cargo-mutants not installed"),
                 ("mutants-caster-formats", "cargo-mutants not installed"),
                 ("mutants-caster-state", "cargo-mutants not installed"),

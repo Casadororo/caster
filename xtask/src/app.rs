@@ -5,6 +5,10 @@
 //! | `app build [--release]` | `npm ci` when the lock changed, `npm run build`, the app's cargo build with `custom-protocol`, `--write-ipc`, `app gen`, `npm run check` |
 //! | `app gen [--check]` | the TypeScript generator of §3.7 (`xtask/src/tsgen.rs`); `--check` writes nothing and fails on drift (APP001) |
 //! | `app run` | builds when the app is missing, then starts the debug app |
+//! | `app check` | `app gen --check`, `npm run check`, `npm test`, the app's `cargo fmt --check`, `cargo clippy` and `cargo test`, the app capability rules (CAP011), `cargo deny` with the app's config when installed |
+//! | `app gate` | for the commit gate: nothing unless a staged path is under `app/` or `crates/caster-app/`, then `app check` without the deny step; without Node it says why it skipped and passes |
+//! | `app smoke` | builds the release app (`custom-protocol`) and the demo project under `build/app/demo/`, runs `caster-app --smoke` on it and fails on a bad report (§6.4); needs an interactive desktop |
+//! | `app dev` | Vite's dev server on 127.0.0.1:5173 and the debug app pointed at it, the only build without `custom-protocol` |
 //!
 //! Every subcommand that needs Node fails without it, exit 2, with the message of §5.5; `app gen` needs no Node.
 //! The app is its own cargo workspace and builds into its own target dir ([`app_target_dir`]), so it never
@@ -49,6 +53,14 @@ pub enum AppCmd {
     },
     /// Build when needed, then start the debug app.
     Run,
+    /// Every check of the app: generated types, svelte-check, vitest, fmt, clippy, tests, capability rules, deny.
+    Check,
+    /// For the commit gate: `app check` without deny, only when an app path is staged; skips without Node.
+    Gate,
+    /// The release app's `--smoke` self-test on the demo project under build/app/demo/ (interactive desktop).
+    Smoke,
+    /// Vite's dev server and the debug app pointed at it (the only build without `custom-protocol`).
+    Dev,
 }
 
 pub fn run(args: &AppArgs) -> ExitCode {
@@ -57,12 +69,21 @@ pub fn run(args: &AppArgs) -> ExitCode {
         AppCmd::Gen { check } => gen_step(&root, *check),
         AppCmd::Build { release } => with_node(|node| build(&root, node, *release).map(|_| ())),
         AppCmd::Run => with_node(|node| run_app(&root, node)),
+        AppCmd::Check => with_node(|node| check(&root, node, true)),
+        AppCmd::Gate => gate(&root),
+        AppCmd::Smoke => with_node(|node| smoke(&root, node)),
+        AppCmd::Dev => with_node(|node| dev(&root, node)),
     }
+}
+
+/// Node, found on PATH or in its default install dir.
+pub fn node() -> Option<Node> {
+    find_node(std::env::var_os("PATH").as_deref(), &default_node_dirs())
 }
 
 /// Runs `f` with Node found, or fails with the message of §5.5.
 fn with_node(f: impl FnOnce(&Node) -> Result<()>) -> ExitCode {
-    let Some(node) = find_node(std::env::var_os("PATH").as_deref(), &default_node_dirs()) else {
+    let Some(node) = node() else {
         eprintln!("{NO_NODE}");
         return ExitCode::from(EXIT_ERROR);
     };
@@ -300,9 +321,618 @@ fn run_app(root: &Path, node: &Node) -> Result<()> {
     status(Command::new(&exe).arg("-C").arg(root), "caster-app")
 }
 
+// ───────────────────────────── check and gate
+
+/// The paths whose staged change makes `app gate` run the app's checks.
+pub const APP_PATHS: &[&str] = &["app/", "crates/caster-app/"];
+/// The app's cargo-deny config (docs/design/app.md §5.8).
+pub const APP_DENY: &str = "crates/caster-app/deny.toml";
+/// `cargo deny` of the app. `--config` and `--manifest-path` are options of cargo-deny itself, before `check`
+/// (cargo-deny 0.20 refuses them after it).
+pub const APP_DENY_ARGS: &[&str] = &[
+    "deny",
+    "--manifest-path",
+    APP_MANIFEST,
+    "--config",
+    APP_DENY,
+    "--locked",
+    "check",
+];
+/// The app's lock file.
+pub const APP_LOCK: &str = "crates/caster-app/Cargo.lock";
+
+/// Whether a staged path is one of the app's.
+pub fn touches_app(staged: &[String]) -> bool {
+    staged
+        .iter()
+        .any(|p| APP_PATHS.iter().any(|a| p.replace('\\', "/").starts_with(a)))
+}
+
+/// A cargo command on the app's own workspace and target dir: `cargo <sub> --manifest-path … --target-dir …
+/// --locked <rest>`.
+pub fn app_cargo_args(root: &Path, sub: &str, rest: &[&str]) -> Vec<String> {
+    let mut v = vec![
+        sub.to_string(),
+        "--manifest-path".into(),
+        APP_MANIFEST.into(),
+        "--target-dir".into(),
+        app_target_dir(root).display().to_string(),
+        "--locked".into(),
+    ];
+    v.extend(rest.iter().map(|s| (*s).to_string()));
+    v
+}
+
+/// Whether a cargo subcommand (`cargo-deny`) is installed, without running it.
+fn cargo_tool(root: &Path, name: &str) -> bool {
+    crate::ci::Tools::probe(root).found.contains(name)
+}
+
+/// `app check` (§5.4); `deny` adds the cargo-deny step when cargo-deny is installed.
+pub fn check(root: &Path, node: &Node, deny: bool) -> Result<()> {
+    let drift = drift(root)?;
+    if !drift.is_empty() {
+        bail!("app/src/lib/gen/ is stale (APP001); run `cargo xtask app build`");
+    }
+    check_node_version(root, node)?;
+    npm_ci_if_needed(root, node)?;
+    let app = root.join("app");
+    status(
+        Command::new(&node.npm).args(["run", "check"]).current_dir(&app),
+        "npm run check",
+    )?;
+    status(Command::new(&node.npm).arg("test").current_dir(&app), "npm test")?;
+    // build.rs needs app/dist; a fresh clone has none.
+    if !app.join("dist/index.html").is_file() {
+        status(
+            Command::new(&node.npm).args(["run", "build"]).current_dir(&app),
+            "npm run build",
+        )?;
+    }
+    status(
+        cargo()
+            .current_dir(root)
+            .args(["fmt", "--manifest-path", APP_MANIFEST, "--", "--check"]),
+        "cargo fmt --check of the app",
+    )?;
+    status(
+        cargo().current_dir(root).args(app_cargo_args(
+            root,
+            "clippy",
+            &["--all-targets", "--", "-D", "warnings"],
+        )),
+        "cargo clippy of the app",
+    )?;
+    status(
+        cargo()
+            .current_dir(root)
+            .env("CI", "true")
+            .args(app_cargo_args(root, "test", &[])),
+        "cargo test of the app",
+    )?;
+    let rules = crate::capabilities::app_findings(root, &crate::workspace::members(root)?)?;
+    if !rules.is_empty() {
+        for f in &rules {
+            eprintln!("{}:{}: {}: {}", f.path, f.line, f.rule, f.message);
+        }
+        bail!("the app capability rules failed (CAP011)");
+    }
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).with_context(|| format!("cannot read {rel}"));
+    let moved = pin_differences(&read("Cargo.lock")?, &read(APP_LOCK)?)?;
+    if !moved.is_empty() {
+        bail!("{APP_LOCK} moved pins of the root lock: {}", moved.join("; "));
+    }
+    if deny {
+        if cargo_tool(root, "cargo-deny") {
+            status(cargo().current_dir(root).args(APP_DENY_ARGS), "cargo deny of the app")?;
+        } else {
+            eprintln!("app: cargo deny skipped: cargo-deny not installed");
+        }
+    }
+    // The shipped JavaScript dependencies, for information (§5.8).
+    let _ = Command::new(&node.npm)
+        .args(["ls", "--omit=dev", "--all"])
+        .current_dir(&app)
+        .status();
+    eprintln!("app check: ok");
+    Ok(())
+}
+
+/// The paths staged in `root`'s index.
+fn staged(root: &Path) -> Result<Vec<String>> {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args(["diff", "--cached", "--name-only", "-z"])
+        .output()
+        .context("cannot run git diff --cached")?;
+    if !out.status.success() {
+        bail!("git diff --cached failed");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// `app gate` (§5.6): returns at once when no app path is staged; without Node it prints why it skipped and passes.
+fn gate(root: &Path) -> ExitCode {
+    let paths = match staged(root) {
+        Ok(p) => p,
+        Err(e) => return fail("app gate", &e),
+    };
+    if !touches_app(&paths) {
+        println!("app gate: no staged path under app/ or crates/caster-app/; nothing to check");
+        return ExitCode::SUCCESS;
+    }
+    let Some(node) = node() else {
+        println!("app gate: skipped: node not installed (the slice acceptance and `cargo xtask ci` check the app)");
+        return ExitCode::SUCCESS;
+    };
+    match check(root, &node, false) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail("app gate", &e),
+    }
+}
+
+// ───────────────────────────── smoke
+
+/// The demo project and every file of a smoke run, relative to the root.
+pub const DEMO_DIR: &str = "build/app/demo";
+/// The script that builds the README demo project, which the smoke runs the app on.
+pub const DEMO_SCRIPT: &str = "scripts/screenshots-demo.sh";
+/// The page origin of the embedded app on Windows (`custom-protocol`, §3.1).
+pub const APP_ORIGIN: &str = "http://tauri.localhost";
+/// The longest wait for the smoke run; the app gives up on its own after 60 s.
+const SMOKE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// The variables a smoke run keeps from this environment: the system's own (§6.4).
+const SYSTEM_VARS: &[&str] = &[
+    "SystemRoot",
+    "windir",
+    "SystemDrive",
+    "ComSpec",
+    "PATHEXT",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "NUMBER_OF_PROCESSORS",
+    "COMPUTERNAME",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "PUBLIC",
+];
+
+/// Where a smoke run could write outside the demo dir if the isolation failed: the app's default data dir, Tauri's
+/// identifier dirs and WebView2's default profile beside the exe. The smoke compares them before and after.
+fn escape_dirs(exe: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for var in ["LOCALAPPDATA", "APPDATA"] {
+        if let Some(base) = std::env::var_os(var).filter(|b| !b.is_empty()) {
+            let base = PathBuf::from(base);
+            v.push(base.join("local.caster.desktop"));
+            v.push(base.join("caster").join("app"));
+        }
+    }
+    if let Some(dir) = exe.parent() {
+        v.push(dir.join(format!("caster-app{}.WebView2", std::env::consts::EXE_SUFFIX)));
+        v.push(dir.join("EBWebView"));
+    }
+    v
+}
+
+/// Every file under `dirs` with its size and modification time.
+fn file_states(dirs: &[PathBuf]) -> std::collections::BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)> {
+    let mut m = std::collections::BTreeMap::new();
+    for d in dirs.iter().filter(|d| d.exists()) {
+        for e in walkdir::WalkDir::new(d).into_iter().flatten() {
+            if let Ok(meta) = e.metadata()
+                && meta.is_file()
+            {
+                m.insert(e.path().to_path_buf(), (meta.len(), meta.modified().ok()));
+            }
+        }
+    }
+    m
+}
+
+fn under(path: &str, dir: &Path) -> bool {
+    let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let p = norm(path);
+    let d = norm(&dir.to_string_lossy());
+    let p = p.strip_prefix("//?/").unwrap_or(&p);
+    let d = d.strip_prefix("//?/").unwrap_or(&d);
+    p == d || p.starts_with(&format!("{d}/"))
+}
+
+/// What is wrong with a smoke run (§6.4): its exit, its origin, CSP violations, page errors, the Projects screen and
+/// its card, and every written file outside `demo` (from the report and from `escaped`). Empty when it passed.
+pub fn smoke_problems(report: &serde_json::Value, demo: &Path, exit_ok: bool, escaped: &[String]) -> Vec<String> {
+    let mut v = Vec::new();
+    if !exit_ok {
+        v.push("the app exited with a failure".to_string());
+    }
+    let origin = report["origin"].as_str().unwrap_or_default();
+    if origin != APP_ORIGIN {
+        v.push(format!(
+            "the page origin is {origin:?}, not {APP_ORIGIN} (a build without custom-protocol loads 127.0.0.1:5173)"
+        ));
+    }
+    let list = |k: &str| -> Vec<String> {
+        report[k]
+            .as_array()
+            .map(|a| a.iter().map(|x| x.as_str().unwrap_or_default().to_string()).collect())
+            .unwrap_or_default()
+    };
+    let csp = list("csp_violations");
+    if !csp.is_empty() {
+        v.push(format!("{} CSP violation(s): {}", csp.len(), csp.join("; ")));
+    }
+    let errors = list("errors");
+    if !errors.is_empty() {
+        v.push(format!("page errors: {}", errors.join("; ")));
+    }
+    let projects = report["screens"]
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["name"] == "projects"));
+    match projects {
+        None => v.push("the report lists no Projects screen".to_string()),
+        Some(s) if s["ok"] != true || s["cards"].as_u64().unwrap_or(0) == 0 => {
+            v.push(format!("the Projects screen did not show a project card: {s}"));
+        }
+        Some(_) => {}
+    }
+    let outside: Vec<String> = list("written")
+        .into_iter()
+        .filter(|w| !under(w, demo))
+        .chain(escaped.iter().cloned())
+        .collect();
+    if !outside.is_empty() {
+        v.push(format!(
+            "{} file(s) written outside {DEMO_DIR}/: {}",
+            outside.len(),
+            outside.join(", ")
+        ));
+    }
+    v
+}
+
+/// `app smoke` (§6.4): the release app on the demo project, with an emptied environment and its own data dir.
+fn smoke(root: &Path, node: &Node) -> Result<()> {
+    let exe = build(root, node, true)?;
+    status(
+        cargo()
+            .current_dir(root)
+            .args(["build", "-p", "caster", "--bin", "caster", "--locked"]),
+        "cargo build -p caster (the demo's CLI)",
+    )?;
+    let caster = crate::util::workspace_bin(root, "caster").context("the caster binary is not built")?;
+    let demo = root.join(DEMO_DIR);
+    let bin = root.join("build/app/bin");
+    if bin.exists() {
+        std::fs::remove_dir_all(&bin).with_context(|| format!("cannot clear {}", bin.display()))?;
+    }
+    std::fs::create_dir_all(&bin).with_context(|| format!("cannot create {}", bin.display()))?;
+    // A copy, so a later build may replace the original while the demo runs (Windows locks a running exe).
+    let copied = bin.join(caster.file_name().context("a binary has a file name")?);
+    std::fs::copy(&caster, &copied).with_context(|| format!("cannot copy {}", caster.display()))?;
+    let sh = crate::util::sh_program().context("no POSIX sh (Git Bash on Windows) to build the demo project")?;
+    let o = Command::new(&sh)
+        .current_dir(root)
+        .arg(DEMO_SCRIPT)
+        .arg(&bin)
+        .arg(&demo)
+        .output()
+        .context("cannot run the demo script")?;
+    if !o.status.success() {
+        bail!(
+            "the demo script failed:\n{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    let home = demo.join("home");
+    let tmp = demo.join("tmp");
+    let report_file = demo.join("smoke-report.json");
+    std::fs::create_dir_all(&tmp).with_context(|| format!("cannot create {}", tmp.display()))?;
+    let watched = escape_dirs(&exe);
+    let before = file_states(&watched);
+
+    let mut cmd = Command::new(&exe);
+    cmd.current_dir(&demo).env_clear();
+    for k in SYSTEM_VARS {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone()).chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths)),
+    )
+    .context("cannot build PATH")?;
+    cmd.env("PATH", path)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("APPDATA", home.join("AppData/Roaming"))
+        .env("LOCALAPPDATA", home.join("AppData/Local"))
+        .env("TEMP", &tmp)
+        .env("TMP", &tmp)
+        .env("CASTER_CONFIG", home.join("caster-user.toml"))
+        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .arg("--smoke")
+        .arg(&report_file)
+        .arg("--data-dir")
+        .arg(demo.join("app-data"))
+        .arg("-C")
+        .arg(demo.join("acme-api"));
+    eprintln!("app: caster-app --smoke on {}", demo.display());
+    let started = std::time::Instant::now();
+    let mut child = cmd.spawn().with_context(|| format!("cannot start {}", exe.display()))?;
+    let exit_ok = loop {
+        if let Some(st) = child.try_wait().context("cannot wait for the app")? {
+            break st.success();
+        }
+        if started.elapsed() > SMOKE_WAIT {
+            let _ = child.kill();
+            bail!("the smoke run did not end within {} s", SMOKE_WAIT.as_secs());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    let after = file_states(&watched);
+    let escaped: Vec<String> = after
+        .iter()
+        .filter(|(p, s)| before.get(*p) != Some(*s))
+        .map(|(p, _)| p.display().to_string())
+        .collect();
+    let text = std::fs::read_to_string(&report_file)
+        .with_context(|| format!("the app wrote no report at {}", report_file.display()))?;
+    let report: serde_json::Value = serde_json::from_str(&text).context("the smoke report is not JSON")?;
+    for s in report["screens"].as_array().into_iter().flatten() {
+        eprintln!(
+            "app smoke: screen {} ok={} landmarks={} cards={} in {} ms",
+            s["name"].as_str().unwrap_or_default(),
+            s["ok"],
+            s["landmarks"],
+            s["cards"],
+            s["ms"]
+        );
+    }
+    let written = report["written"].as_array().map_or(0, Vec::len);
+    eprintln!(
+        "app smoke: origin {}, {} CSP violation(s), {} written path(s) reported, {} changed outside the demo, {:.1} s",
+        report["origin"].as_str().unwrap_or_default(),
+        report["csp_violations"].as_array().map_or(0, Vec::len),
+        written,
+        escaped.len(),
+        started.elapsed().as_secs_f64()
+    );
+    let problems = smoke_problems(&report, &demo, exit_ok, &escaped);
+    if !problems.is_empty() {
+        bail!("the smoke failed: {}", problems.join("; "));
+    }
+    eprintln!("app smoke: ok ({})", report_file.display());
+    Ok(())
+}
+
+// ───────────────────────────── dev
+
+/// `app dev`: Vite on 127.0.0.1:5173 and the debug app (no `custom-protocol`) pointed at it; Vite stops with the app.
+fn dev(root: &Path, node: &Node) -> Result<()> {
+    check_node_version(root, node)?;
+    npm_ci_if_needed(root, node)?;
+    let app = root.join("app");
+    // Vite started through node itself, so stopping it stops the server rather than an npm wrapper.
+    let mut vite = Command::new(&node.node)
+        .args([
+            "node_modules/vite/bin/vite.js",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "5173",
+            "--strictPort",
+        ])
+        .current_dir(&app)
+        .spawn()
+        .context("cannot start Vite's dev server")?;
+    let ran = (|| {
+        status(
+            cargo().current_dir(root).args(app_cargo_args(root, "build", &[])),
+            "cargo build of the debug app (dev server, no custom-protocol)",
+        )?;
+        status(
+            Command::new(app_exe(root, false))
+                .arg("-C")
+                .arg(root)
+                .arg("--data-dir")
+                .arg(root.join("build/app/dev-data")),
+            "caster-app (dev)",
+        )
+    })();
+    let _ = vite.kill();
+    let _ = vite.wait();
+    ran
+}
+
+// ───────────────────────────── the `xtask ci` steps
+
+fn exit_of(r: Result<()>, what: &str) -> ExitCode {
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(what, &e),
+    }
+}
+
+/// `app-npm`: `npm ci` when the lock changed.
+pub fn ci_npm(root: &Path) -> ExitCode {
+    match node() {
+        Some(n) => exit_of(
+            check_node_version(root, &n).and_then(|()| npm_ci_if_needed(root, &n)),
+            "app-npm",
+        ),
+        None => fail("app-npm", &anyhow::anyhow!(NO_NODE)),
+    }
+}
+
+/// `app-build`: the release build of the frontend and the crate.
+pub fn ci_build(root: &Path) -> ExitCode {
+    match node() {
+        Some(n) => exit_of(build(root, &n, true).map(|_| ()), "app-build"),
+        None => fail("app-build", &anyhow::anyhow!(NO_NODE)),
+    }
+}
+
+/// `app-smoke`: the self-test of §6.4.
+pub fn ci_smoke(root: &Path) -> ExitCode {
+    match node() {
+        Some(n) => exit_of(smoke(root, &n), "app-smoke"),
+        None => fail("app-smoke", &anyhow::anyhow!(NO_NODE)),
+    }
+}
+
+/// The versions of each package in a `Cargo.lock`, by name.
+pub fn lock_versions(text: &str) -> Result<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> {
+    let lock: toml::Table = toml::from_str(text).context("cannot parse a Cargo.lock")?;
+    let mut m: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = Default::default();
+    for p in lock
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(n), Some(v)) = (
+            p.get("name").and_then(toml::Value::as_str),
+            p.get("version").and_then(toml::Value::as_str),
+        ) {
+            m.entry(n.to_string()).or_default().insert(v.to_string());
+        }
+    }
+    Ok(m)
+}
+
+/// The semver-compatible range a version belongs to: `1` for `1.4.2`, `0.40` for `0.40.1`, `0.0.3` for `0.0.3`.
+fn compat(version: &str) -> String {
+    let parts: Vec<&str> = version.split(['.', '-', '+']).collect();
+    match parts.as_slice() {
+        ["0", "0", p, ..] => format!("0.0.{p}"),
+        ["0", m, ..] => format!("0.{m}"),
+        [major, ..] => (*major).to_string(),
+        [] => String::new(),
+    }
+}
+
+/// Every package both locks hold whose version differs within one semver-compatible range: the app's lock was
+/// seeded from the root lock and must keep every pin caster has (docs/design/app.md §3.1). A different major (or
+/// 0.x minor) that only Tauri's side needs is not a difference.
+pub fn pin_differences(root_lock: &str, app_lock: &str) -> Result<Vec<String>> {
+    let (r, a) = (lock_versions(root_lock)?, lock_versions(app_lock)?);
+    let mut v = Vec::new();
+    for (name, rv) in &r {
+        let Some(av) = a.get(name) else { continue };
+        for x in rv {
+            let same_range: Vec<&String> = av.iter().filter(|y| compat(y) == compat(x)).collect();
+            if !same_range.is_empty() && !same_range.contains(&x) {
+                let app: Vec<&str> = same_range.iter().map(|s| s.as_str()).collect();
+                v.push(format!("{name}: root {x}, app {}", app.join(", ")));
+            }
+        }
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_lock_matches_root_pins() {
+        let root = crate::util::workspace_root();
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        let diff = pin_differences(&read("Cargo.lock"), &read(APP_LOCK)).unwrap();
+        assert_eq!(
+            diff,
+            Vec::<String>::new(),
+            "the app's lock moved a pin of the root lock"
+        );
+        // The pin the MSRV depends on (architecture §2) is in both.
+        let app = lock_versions(&read(APP_LOCK)).unwrap();
+        assert!(app["sysinfo"].contains("0.40.1"), "{:?}", app["sysinfo"]);
+
+        // The comparison: a moved pin in one range is a difference; another range only the app needs is not.
+        let lock = |pkgs: &[(&str, &str)]| {
+            pkgs.iter()
+                .map(|(n, v)| format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\n"))
+                .collect::<String>()
+        };
+        let base = lock(&[("serde", "1.0.200"), ("sysinfo", "0.40.1"), ("windows-sys", "0.59.0")]);
+        let app = lock(&[
+            ("serde", "1.0.229"),
+            ("sysinfo", "0.40.1"),
+            ("windows-sys", "0.59.0"),
+            ("windows-sys", "0.61.2"),
+            ("tauri", "2.12.5"),
+        ]);
+        assert_eq!(
+            pin_differences(&base, &app).unwrap(),
+            ["serde: root 1.0.200, app 1.0.229"]
+        );
+        assert_eq!(compat("0.0.3"), "0.0.3");
+        assert_eq!(compat("0.40.1"), "0.40");
+        assert_eq!(compat("2.12.5"), "2");
+    }
+
+    #[test]
+    fn app_gate_runs_only_for_staged_app_paths() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert!(!touches_app(&s(&["xtask/src/ci.rs", "docs/design/app.md", "apps.md"])));
+        assert!(touches_app(&s(&["README.md", "app/src/App.svelte"])));
+        assert!(touches_app(&s(&["crates/caster-app/src/lib.rs"])));
+        assert!(touches_app(&s(&["crates\\caster-app\\Cargo.lock"])));
+        assert!(!touches_app(&s(&["crates/caster-application/x"])));
+        let a = app_cargo_args(Path::new("repo"), "clippy", &["--all-targets"]);
+        assert_eq!(&a[..3], ["clippy", "--manifest-path", APP_MANIFEST]);
+        assert_eq!(a[5], "--locked");
+        assert_eq!(a.last().map(String::as_str), Some("--all-targets"));
+    }
+
+    #[test]
+    fn app_smoke_checks_origin_csp_screens_and_written_files() {
+        let demo = Path::new("C:/repo/build/app/demo");
+        let good = serde_json::json!({
+            "screens": [{"name": "projects", "landmarks": 12, "cards": 1, "ms": 300, "ok": true}],
+            "errors": [],
+            "origin": "http://tauri.localhost",
+            "csp_violations": [],
+            "written": ["C:/repo/build/app/demo/app-data/window.json", "c:\\repo\\build\\app\\demo\\smoke-report.json"]
+        });
+        assert_eq!(smoke_problems(&good, demo, true, &[]), Vec::<String>::new());
+        let with = |k: &str, v: serde_json::Value| {
+            let mut r = good.clone();
+            r[k] = v;
+            r
+        };
+        let one = |r: &serde_json::Value, escaped: &[String]| {
+            let p = smoke_problems(r, demo, true, escaped);
+            assert_eq!(p.len(), 1, "{p:?}");
+            p[0].clone()
+        };
+        assert!(one(&with("origin", "http://127.0.0.1:5173".into()), &[]).contains("custom-protocol"));
+        assert!(one(&with("csp_violations", serde_json::json!(["style-src inline"])), &[]).contains("1 CSP"));
+        assert!(one(&with("errors", serde_json::json!(["TypeError"])), &[]).contains("page errors"));
+        assert!(one(&with("screens", serde_json::json!([])), &[]).contains("no Projects screen"));
+        let no_card = serde_json::json!([{"name": "projects", "landmarks": 5, "cards": 0, "ok": true}]);
+        assert!(one(&with("screens", no_card), &[]).contains("project card"));
+        let outside = with(
+            "written",
+            serde_json::json!(["C:/Users/x/AppData/Local/caster/app/settings.json"]),
+        );
+        assert!(one(&outside, &[]).contains("1 file(s) written outside build/app/demo/"));
+        assert!(one(&good, &["C:/x/caster-app.exe.WebView2/a".into()]).contains("outside"));
+        assert!(!under("C:/repo/build/app/demo-other/x", demo));
+        assert_eq!(smoke_problems(&good, demo, false, &[]).len(), 1, "a failed exit");
+    }
 
     #[test]
     fn app_without_node_fails_with_the_message() {

@@ -5,8 +5,9 @@
 //! D1a's writes anything but the app's own settings. The window is built in Rust and hardened ([`window`]); the
 //! worker runs collector rounds one at a time ([`worker`]).
 //!
-//! [`run`] starts the window. The headless modes (`--write-ipc`, `--dump-ipc`, `--check-launch`) never build a Tauri
-//! app.
+//! [`run`] starts the window, the worker and the file watcher ([`watch`]); with a smoke report file it also runs the
+//! `--smoke` self-test ([`smoke`]). The headless modes (`--write-ipc`, `--dump-ipc`, `--check-launch`) never build a
+//! Tauri app.
 
 // Without `custom-protocol`, tauri-build treats a build as a development build: the exe would load `build.devUrl`
 // (whatever listens on 127.0.0.1:5173) under the dev CSP. A release build is shipped, so it must embed `app/dist`.
@@ -22,9 +23,11 @@ pub mod paths;
 pub mod projects;
 pub mod reads;
 pub mod settings;
+pub mod smoke;
 pub mod start;
 pub mod state;
 pub mod version;
+pub mod watch;
 pub mod window;
 pub mod worker;
 
@@ -50,6 +53,7 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
         commands::project_refresh,
         commands::settings_get,
         commands::settings_set,
+        commands::smoke_report,
     ])
 }
 
@@ -103,13 +107,20 @@ fn second_launch<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>, arg
     window::open_main(app, core);
 }
 
-/// Runs the window: single instance (registered first), the state, the commands, the window and the worker.
-pub fn run(core: Arc<AppCore>) -> Result<(), String> {
+/// Runs the window: single instance (registered first, except in `--smoke`), the state, the commands, the window,
+/// the worker and the file watcher. With `smoke`, the self-test of §6.4 writes its report there and decides the
+/// exit code. Returns the app's exit code.
+pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32, String> {
     let for_instance = core.clone();
     let for_setup = core.clone();
-    let b = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(move |app, argv, cwd| {
-        second_launch(app, &for_instance, &argv, &cwd);
-    }));
+    let mut b = tauri::Builder::default();
+    // Keyed by the app identifier: with the owner's app running, a smoke run would hand off to it and exit 0 having
+    // tested nothing (§3.12).
+    if smoke.is_none() {
+        b = b.plugin(tauri_plugin_single_instance::init(move |app, argv, cwd| {
+            second_launch(app, &for_instance, &argv, &cwd);
+        }));
+    }
     builder(core, b)
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -120,12 +131,17 @@ pub fn run(core: Arc<AppCore>) -> Result<(), String> {
                     let _ = w.set_theme(window::native_theme(t));
                 }
             }));
-            let emit: Arc<dyn Emit> = Arc::new(TauriEmit(handle));
+            let emit: Arc<dyn Emit> = Arc::new(TauriEmit(handle.clone()));
             for_setup.set_emit(emit.clone());
-            let tx = worker::start(for_setup.clone(), emit);
+            let tx = worker::start(for_setup.clone(), emit.clone());
             for_setup.set_jobs(tx);
+            watch::start(for_setup.clone(), emit);
+            if let Some(file) = smoke.clone() {
+                smoke::start(handle, for_setup.clone(), file);
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
+        .map(|app| app.run_return(|_, _| {}))
         .map_err(|e| e.to_string())
 }

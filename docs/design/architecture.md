@@ -99,6 +99,9 @@ caster/
     caster-testkit/       dev-only: FixtureRepo, canary vendor server, fake-exec bin
     caster/               lib (registry() + context()) and bin `caster`
     cockpit/               bin `caster-cockpit`
+    caster-app/           bin `caster-app`, the desktop app (Tauri 2): a cargo workspace of its own, outside the
+                          root one (docs/design/app.md §3.1)
+  app/                    the desktop app's frontend (Svelte 5, Vite, TypeScript)
   xtask/                  codegen and checks (schemas, manifests, rules, budgets, reference docs)
   plugin/                 Claude Code plugin root (§10)
   .claude-plugin/marketplace.json
@@ -122,6 +125,9 @@ caster/
 | 2 | core, io, formats, templates, testkit, claude, guard | tiers 0 and 1 (claude: contracts and op; guard: policy) |
 | 3 | exec, state, flow, merge, adopt, doctor, hooks, cli, mcp | tiers 0 to 2 (cli and mcp: contracts and op only); never another tier-3 crate |
 | 4 | caster (lib and bin), cockpit, xtask | anything below |
+| 4 | caster-app (the desktop app, outside the root workspace) | anything below, including the `caster` lib, like the cockpit |
+
+**The desktop app** (`crates/caster-app`, docs/design/app.md) is tier 4 but not a member of the root workspace: the root `Cargo.toml` excludes it, and it has its own `[workspace]`, `Cargo.lock` (seeded from the root lock, with every shared pin kept: `app_lock_matches_root_pins`) and `deny.toml`. Tauri runs on tokio, which the root workspace forbids; keeping the app outside keeps the root lock tokio-free and keeps the commit gate and `cargo test --workspace` from compiling Tauri. The app's `deny.toml` allows tokio only below Tauri's crates. `xtask capabilities` checks the app as an extra member: the tier rules and CAP006 as for every crate, and CAP011 confines each sensitive API to one file (process spawns to `src/version.rs`, `WebviewWindowBuilder` to `src/window.rs`, data locations to `src/paths.rs`, the clipboard and `open_terminal` to `src/send.rs`, notifications to `src/notify.rs`, no `unsafe`). Its checks run in `cargo xtask app check` and in the `app-*` steps of `cargo xtask ci`.
 
 Tier-3 crates never depend on each other. Where one needs another's behaviour, the dependency is a trait in `caster-op` that the `caster` lib wires at startup (`GateRunner`, `PolicySource`, `DoctorCheck`, the card and cost functions of the hooks). This is what lets every tier-3 crate be built in parallel.
 

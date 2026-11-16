@@ -1,0 +1,75 @@
+# cargo-deny for the desktop app (docs/design/app.md §5.8): the root policy (licences, sources, wildcards, private
+# crates) with one change to the bans. Tauri runs on tokio, so tokio is allowed, but only below Tauri: its direct
+# dependents must be Tauri's own crates. Run by `cargo xtask app check` and the `app-deny` step of `cargo xtask ci`
+# when cargo-deny is installed:
+#   cargo deny --manifest-path crates/caster-app/Cargo.toml --config crates/caster-app/deny.toml --locked check
+# A licence outside the allow list stops the slice and goes to the owner; it is never added here silently.
+
+[graph]
+all-features = false
+# The app ships for Windows only; Tauri's mobile-only dependencies (reqwest on Android and iOS) are not in it.
+targets = [{ triple = "x86_64-pc-windows-msvc" }]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+
+# caster's crates and the app are private (`publish = false`) and carry no licence (architecture §20, Q1).
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  # Network only in the providers (architecture §2, capability rules).
+  { crate = "ureq", wrappers = [
+    "caster-claude",
+    "caster-exec",
+  ], reason = "network access is confined to the provider crates" },
+  # tokio only below Tauri: the app's own code uses no tokio API but `tauri::async_runtime::spawn_blocking`.
+  { crate = "tokio", wrappers = [
+    "tauri",
+    "tauri-runtime",
+    "tauri-runtime-wry",
+    "tauri-plugin-single-instance",
+    "tauri-plugin-dialog",
+    "tauri-plugin-clipboard-manager",
+    "tauri-plugin-notification",
+    "tokio-util",
+  ], reason = "Tauri's runtime; caster's own crates stay sync I/O only" },
+  { crate = "async-std", reason = "caster is sync I/O only" },
+  { crate = "smol", reason = "caster is sync I/O only" },
+  # One HTTP client, pinned in the providers.
+  { crate = "reqwest", reason = "ureq in caster-claude and caster-exec is the only HTTP client" },
+  { crate = "hyper", reason = "ureq in caster-claude and caster-exec is the only HTTP client" },
+  { crate = "curl", reason = "ureq in caster-claude and caster-exec is the only HTTP client" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

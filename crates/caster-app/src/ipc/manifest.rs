@@ -5,7 +5,7 @@
 //! The table is the single description of the IPC: a test checks that its command names are exactly
 //! [`crate::command_list::COMMANDS`], in order, and that the committed `ipc.json` is current.
 
-use crate::ipc::types::{AppInfo, Notice, ProjectsView, Settings, SettingsPatch, StatusChanged};
+use crate::ipc::types::{AppInfo, Notice, ProjectsView, Settings, SettingsPatch, SmokePage, StatusChanged};
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
 
@@ -137,6 +137,17 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: false,
         about: "Changes the known settings keys and returns the settings.",
     },
+    CommandSpec {
+        name: "smoke_report",
+        args: &[Arg {
+            name: "report",
+            ty: ArgType::App("SmokePage"),
+            optional: false,
+        }],
+        returns: Shape::Nothing,
+        confirm: false,
+        about: "The `--smoke` self-test's report; refused outside `--smoke` mode.",
+    },
 ];
 
 /// The events.
@@ -155,6 +166,11 @@ pub const EVENT_SPECS: &[EventSpec] = &[
         name: "app:notice",
         payload: Shape::App("Notice"),
         about: "A background job failed or a refresh was skipped.",
+    },
+    EventSpec {
+        name: "smoke:run",
+        payload: Shape::Nothing,
+        about: "`--smoke` only: the page runs its self-test and answers with `smoke_report`.",
     },
 ];
 
@@ -178,6 +194,7 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("SettingsPatch", input::<SettingsPatch>()),
         ("StatusChanged", output::<StatusChanged>()),
         ("Notice", output::<Notice>()),
+        ("SmokePage", input::<SmokePage>()),
     ]
 }
 

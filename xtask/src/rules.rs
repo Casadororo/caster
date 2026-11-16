@@ -13,6 +13,10 @@
 //! a source scan of xtask's own tests (architecture §17:
 //! the credential tests exist only with the `canary-endpoint` features), from a file (`--tests-from`, one name
 //! or one `cargo test -- --list` line per line), or from a source scan (`--scan`, `#[test]` functions).
+//!
+//! The desktop app's tests are never in the workspace's listing (docs/design/app.md §6.2): its crate is a cargo
+//! workspace of its own and its frontend tests run under vitest. Both listings add them by a source scan: the
+//! `#[test]` functions of `crates/caster-app` and the `it(…)`/`test(…)` names of `app/test/`.
 
 use crate::util::{
     Finding, cargo, code_lines, fail, files_with_ext, output, read_optional, rel, replace_block, report,
@@ -79,7 +83,29 @@ pub fn parse_test_list(text: &str) -> BTreeSet<String> {
 /// Test function names from a source scan: every `fn` that follows a `#[test]` attribute (possibly after other
 /// attributes), in every member's `src`, `tests` and `benches`.
 pub fn scan_tests(root: &Path) -> Result<BTreeSet<String>> {
-    scan_members(root, &|_| true)
+    let mut names = scan_members(root, &|_| true)?;
+    names.extend(scan_frontend_tests(root)?);
+    Ok(names)
+}
+
+/// The desktop app's frontend tests, relative to the root.
+pub const APP_TESTS: &str = "app/test";
+
+/// The names of the frontend tests: the first argument of every `it(…)` and `test(…)` in `app/test/**/*.ts`,
+/// outside `//` comment lines.
+pub fn scan_frontend_tests(root: &Path) -> Result<BTreeSet<String>> {
+    let call = Regex::new(r#"\b(?:it|test)(?:\.\w+)?\(\s*(['"`])([^'"`]+)['"`]"#).expect("test call regex");
+    let mut out = BTreeSet::new();
+    let dir = root.join(APP_TESTS);
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    for path in files_with_ext(&dir, "ts") {
+        let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        let code: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+        out.extend(call.captures_iter(&code.join("\n")).map(|c| c[2].to_string()));
+    }
+    Ok(out)
 }
 
 /// [`scan_tests`] over the members whose package name `keep` accepts.
@@ -135,7 +161,10 @@ pub fn cargo_tests(root: &Path) -> Result<BTreeSet<String>> {
     ]);
     let out = output(&mut cmd, "cargo test --workspace --exclude xtask -- --list")?;
     let mut names = parse_test_list(&out);
-    names.extend(scan_members(root, &|name| name == "xtask")?);
+    names.extend(scan_members(root, &|name| {
+        name == "xtask" || name == crate::capabilities::APP_CRATE
+    })?);
+    names.extend(scan_frontend_tests(root)?);
     Ok(names)
 }
 
@@ -467,6 +496,39 @@ tests = ["proj_rule"]
              | R-TWO-01 | soft | Second rule. |\n| R-PROJ-* | soft | Project rules. |\n{TABLE_END}\n\nEnd.\n"
         )));
         assert!(run_at(root, &args).unwrap().iter().all(|x| x.rule != "RUL005"));
+    }
+
+    #[test]
+    fn rules_scan_finds_the_app_tests() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("crates/caster-app");
+        std::fs::create_dir_all(app.join("tests")).unwrap();
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"caster-app\"\n[workspace]\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("tests/security.rs"), "#[test]\nfn app_csp_is_strict() {}\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("app/test")).unwrap();
+        std::fs::write(
+            dir.path().join("app/test/security.test.ts"),
+            "describe('x', () => {\n  it('app_no_inline_style_attributes', () => {});\n  \
+             test(\"renders\", () => {});\n  it.skip(`later`, () => {});\n});\n// it('commented out')\n",
+        )
+        .unwrap();
+        let front: Vec<String> = scan_frontend_tests(dir.path()).unwrap().into_iter().collect();
+        assert_eq!(front, ["app_no_inline_style_attributes", "later", "renders"]);
+        let all = scan_tests(dir.path()).unwrap();
+        assert!(all.contains("app_csp_is_strict") && all.contains("app_no_inline_style_attributes"));
+        // This repository's app tests are found, though cargo's workspace listing never sees them.
+        let ws = scan_tests(&crate::util::workspace_root()).unwrap();
+        for name in [
+            "app_capability_grants_only_app_commands",
+            "app_read_ops_do_not_mark_dirty",
+            "app_no_inline_style_attributes",
+        ] {
+            assert!(ws.contains(name), "{name}");
+        }
     }
 
     #[test]

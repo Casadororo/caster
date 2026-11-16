@@ -163,6 +163,58 @@ pub struct Notice {
     pub text: String,
 }
 
+/// One screen the `--smoke` self-test visited (§6.4).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SmokeScreen {
+    /// The screen's name in the rail (`projects`).
+    pub name: String,
+    /// How many `data-testid` landmarks it showed once its data arrived.
+    pub landmarks: u32,
+    /// How many project cards it showed.
+    pub cards: u32,
+    /// How long it took to show its data, in milliseconds.
+    pub ms: u32,
+    /// Whether it showed its data with no error.
+    pub ok: bool,
+}
+
+/// The argument of `smoke_report`: what the page saw during the `--smoke` self-test (§6.4). Rust completes it
+/// into the [`SmokeReport`] it writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SmokePage {
+    pub screens: Vec<SmokeScreen>,
+    /// `window.onerror` messages and unhandled rejections.
+    pub errors: Vec<String>,
+    /// Every `securitypolicyviolation` the page saw: the directive and the blocked resource.
+    pub csp_violations: Vec<String>,
+}
+
+/// The `--smoke` report file (§3.6, §6.4): the page's [`SmokePage`], plus the page origin and every file the app
+/// wrote, which only Rust knows. The page never sends these two, so the IPC takes no path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SmokeReport {
+    pub screens: Vec<SmokeScreen>,
+    pub errors: Vec<String>,
+    /// The page origin from the window's URL (`http://tauri.localhost` with `custom-protocol`).
+    pub origin: String,
+    pub csp_violations: Vec<String>,
+    /// Every file the app wrote.
+    pub written: Vec<String>,
+}
+
+impl SmokeReport {
+    /// Whether every screen showed its data and nothing failed (the app's exit code: 0 when yes).
+    pub fn passed(&self) -> bool {
+        !self.screens.is_empty() && self.screens.iter().all(|s| s.ok && s.landmarks > 0) && self.errors.is_empty()
+    }
+}
+
 impl Notice {
     pub fn new(level: NoticeLevel, text: impl Into<String>) -> Self {
         Self {

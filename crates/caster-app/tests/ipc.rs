@@ -202,6 +202,35 @@ fn app_commands_answer_through_the_ipc() {
         call("project_status", json!({"repo": "demo"})).is_err(),
         "a missing argument is refused"
     );
+    let e = call("smoke_report", json!({"report": {"screens": []}})).unwrap_err();
+    assert_eq!(e["code"], "USAGE", "smoke_report outside --smoke: {e}");
+}
+
+#[test]
+fn app_smoke_report_is_taken_only_in_smoke_mode() {
+    let mut app = App::new();
+    app.core.smoke = true;
+    let core = Arc::new(app.core);
+    let tauri_app = caster_app::builder(core.clone(), mock_builder())
+        .build(tauri::generate_context!())
+        .expect("the mock app builds with the real context");
+    let webview = tauri::WebviewWindowBuilder::new(&tauri_app, "main", Default::default())
+        .build()
+        .expect("the main window");
+    let call = |body: Value| get_ipc_response(&webview, request("smoke_report", body));
+    let page = json!({"report": {
+        "screens": [{"name": "projects", "landmarks": 9, "cards": 1, "ms": 120, "ok": true}],
+        "errors": [],
+        "csp_violations": []
+    }});
+    assert!(call(page).is_ok());
+    let got = core.smoke_take().expect("the report waits for the smoke driver");
+    assert_eq!(got.screens[0].cards, 1);
+    // The page cannot claim the origin or the written files: Rust sets them.
+    for extra in [json!({"origin": "http://tauri.localhost"}), json!({"written": []})] {
+        assert!(call(json!({ "report": extra })).is_err(), "{extra}");
+    }
+    assert!(core.smoke_take().is_none());
 }
 
 /// The Rust type a manifest argument has in its handler's signature.
@@ -209,6 +238,7 @@ fn rust_type(a: &Arg) -> String {
     let base = match a.ty {
         ArgType::Str(_) => "String",
         ArgType::App("SettingsPatch") => "serde_json::Value",
+        ArgType::App("SmokePage") => "SmokePage",
         ArgType::App(other) => panic!("no handler type is allowed for {other}"),
     };
     if a.optional {
