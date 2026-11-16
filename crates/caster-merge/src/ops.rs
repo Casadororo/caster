@@ -236,12 +236,12 @@ impl RenderText for Out<ReviewPacket> {
 }
 
 impl RenderText for Out<ReviewRecordOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         let r = &self.0;
         let _ = writeln!(
             out,
             "recorded the review of {} at {}: {}, {} undecided",
-            r.id,
+            opts.strong(&r.id),
             short(&r.sha),
             plural(r.findings as usize, "finding", "findings"),
             r.undecided.len()
@@ -250,32 +250,32 @@ impl RenderText for Out<ReviewRecordOutput> {
 }
 
 impl RenderText for Out<ReviewDecideOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         let r = &self.0;
         let value = serde_json::to_value(r.decision.value)
             .ok()
             .and_then(|v| v.as_str().map(|s| s.replace('_', "-")))
             .unwrap_or_default();
-        let _ = write!(out, "{} finding {}: {value}", r.id, r.n);
+        let _ = write!(out, "{} finding {}: {}", opts.strong(&r.id), r.n, opts.good(&value));
         if r.undecided.is_empty() {
-            out.push_str("; every finding decided\n");
+            let _ = writeln!(out, "; {}", opts.good("every finding decided"));
         } else {
             let n: Vec<String> = r.undecided.iter().map(u32::to_string).collect();
-            let _ = writeln!(out, "; undecided: {}", n.join(", "));
+            let _ = writeln!(out, "; {} {}", opts.accent("undecided:"), n.join(", "));
         }
     }
 }
 
 impl RenderText for Out<ReviewCheck> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         if self.0.rows.is_empty() {
             out.push_str("no reviews recorded\n");
             return;
         }
         for row in &self.0.rows {
-            let _ = write!(out, "{} {}", row.id, short(&row.sha));
+            let _ = write!(out, "{} {}", opts.strong(&row.id), opts.dim(short(&row.sha)));
             if row.ok {
-                out.push_str(" ok\n");
+                let _ = writeln!(out, " {}", opts.good("ok"));
                 continue;
             }
             let mut why = Vec::new();
@@ -286,16 +286,22 @@ impl RenderText for Out<ReviewCheck> {
             if row.stale {
                 why.push("stale: the lane moved after the review".to_string());
             }
-            let _ = writeln!(out, " {}", why.join("; "));
+            let _ = writeln!(out, " {}", opts.accent(&why.join("; ")));
         }
     }
 }
 
 impl RenderText for Out<ReviewShow> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let r = &self.0.review;
         match &self.0.digest {
-            Some(d) => out.push_str(d),
-            None => out.push_str(&crate::review::detail_text(&self.0.review)),
+            // The digest's first line as recorded, then its finding lines painted from the review itself.
+            Some(d) => {
+                let head = d.split_inclusive('\n').next().unwrap_or_default();
+                out.push_str(&crate::review::digest_head_painted(head, &r.id, opts));
+                out.push_str(&crate::review::digest_findings(r, opts));
+            }
+            None => out.push_str(&crate::review::detail_text_painted(r, opts)),
         }
     }
 }
@@ -395,4 +401,77 @@ pub fn register(r: &mut Registry) {
     r.add::<MergeFinishOp>();
     r.add::<MergeAbortOp>();
     r.add::<PushOp>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use caster_contracts::review::{Decision, DecisionValue, Finding, Review, Severity};
+
+    fn review() -> Review {
+        let mut r = Review::default();
+        r.id = "W1-SIG".into();
+        r.sha = "b77e3a6f".into();
+        r.reviewer = "sonnet".into();
+        let mut must = Finding::default();
+        must.n = 1;
+        must.severity = Severity::Must;
+        must.file = "src/a.rs".into();
+        must.line = Some(42);
+        must.summary = "compared with ==, not [in] constant time.".into();
+        must.decision = Some(Decision::new(DecisionValue::Fix, "cheap"));
+        let mut should = Finding::default();
+        should.n = 2;
+        should.severity = Severity::Should;
+        should.file = "tests/api.rs".into();
+        should.summary = "a summary that ends like a decision [later]".into();
+        r.findings = vec![must, should];
+        r
+    }
+
+    fn shown(digest: bool, o: &RenderOpts) -> String {
+        let mut s = ReviewShow::default();
+        s.review = review();
+        s.digest = digest.then(|| crate::review::digest(&s.review, 10));
+        let mut t = String::new();
+        Out(s).render_text(&mut t, o);
+        t
+    }
+
+    fn strip(t: &str) -> String {
+        regex::Regex::new("\u{1b}\\[[0-9;]*m")
+            .unwrap()
+            .replace_all(t, "")
+            .into_owned()
+    }
+
+    #[test]
+    fn merge_review_text_paints_ids_severities_and_decisions() {
+        let plain = RenderOpts::default();
+        let mut o = RenderOpts::default();
+        o.color = true;
+        for digest in [true, false] {
+            let p = shown(digest, &plain);
+            assert!(!p.contains('\u{1b}'), "no colour, no escapes: {p}");
+            let t = shown(digest, &o);
+            assert_eq!(strip(&t), p, "colour adds escapes and nothing else");
+            let lines: Vec<&str> = t.lines().collect();
+            assert!(lines[0].starts_with("\u{1b}[1mW1-SIG\u{1b}[0m "), "{t}");
+            let must = lines.iter().find(|l| l.contains("src/a.rs")).unwrap();
+            assert!(must.starts_with("\u{1b}[2m1.\u{1b}[0m \u{1b}[31mMUST\u{1b}[0m"), "{t}");
+            assert!(
+                must.contains("not [in] constant time."),
+                "a bracket in the summary stays: {t}"
+            );
+            assert!(must.contains("\u{1b}[32mfix\u{1b}[0m"), "{t}");
+            let should = lines.iter().find(|l| l.contains("tests/api.rs")).unwrap();
+            assert!(should.contains("\u{1b}[33mSHOULD\u{1b}[0m"), "{t}");
+            assert!(
+                should.contains("decision [later]") && !should.contains("\u{1b}[32mlater"),
+                "a summary's own [later] is not painted as a decision: {t}"
+            );
+            assert!(should.contains("\u{1b}[33mundecided\u{1b}[0m"), "{t}");
+        }
+    }
 }

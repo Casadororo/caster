@@ -67,6 +67,7 @@ ureq = { version = "3.5.0", features = ["json"] }
 vt100 = "0.18.1"
 
 # Added by the bootstrap (current compatible versions, resolved with `cargo add`).
+anstyle-query = "1.1.5"
 clap = { version = "4.6.7", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.6.11"
 dunce = "1.0.5"

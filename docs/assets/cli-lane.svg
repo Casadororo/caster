@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="716.4" height="498" viewBox="0 0 716.4 498" role="img" aria-label="acme-api · a lane, and the evidence" xml:space="preserve">
+<svg xmlns="http://www.w3.org/2000/svg" width="859.2" height="498" viewBox="0 0 859.2 498" role="img" aria-label="acme-api · a lane, and the evidence" xml:space="preserve">
 <title>acme-api · a lane, and the evidence</title>
 <style>text{font-family:'Cascadia Mono','Cascadia Code',Consolas,Menlo,'DejaVu Sans Mono',monospace;font-size:14px;white-space:pre}.b{font-weight:700}.i{font-style:italic}.u{text-decoration:underline}.s{text-decoration:line-through}.d{opacity:.6}</style>
-<rect width="716.4" height="498" rx="10" fill="#100f0d"/>
-<path d="M0 36V10Q0 0 10 0H706.4Q716.4 0 716.4 10V36Z" fill="#1b1a17"/>
-<path d="M0 35.5H716.4" stroke="#2e2b26" stroke-width="1"/>
+<rect width="859.2" height="498" rx="10" fill="#100f0d"/>
+<path d="M0 36V10Q0 0 10 0H849.2Q859.2 0 859.2 10V36Z" fill="#1b1a17"/>
+<path d="M0 35.5H859.2" stroke="#2e2b26" stroke-width="1"/>
 <circle cx="20" cy="18" r="6" fill="#ec7a62"/>
 <circle cx="40" cy="18" r="6" fill="#f0b54a"/>
 <circle cx="60" cy="18" r="6" fill="#93c47d"/>
-<text x="358.2" y="22.5" text-anchor="middle" fill="#8e877b" style="font-size:13px">acme-api · a lane, and the evidence</text>
-<rect x="0.5" y="0.5" width="715.4" height="497" rx="10" fill="none" stroke="#2e2b26"/>
+<text x="429.6" y="22.5" text-anchor="middle" fill="#8e877b" style="font-size:13px">acme-api · a lane, and the evidence</text>
+<rect x="0.5" y="0.5" width="858.2" height="497" rx="10" fill="none" stroke="#2e2b26"/>
 <g transform="translate(18 50)">
 <g shape-rendering="crispEdges">
 </g>
@@ -25,17 +25,49 @@
 <text x="0" y="175.5" textLength="243.6" fill="#ddd6c8">recorded 2026-11-10 13:58:12Z</text>
 <text x="4.2" y="211.5" text-anchor="middle" fill="#f0b54a">$</text>
 <text x="16.8" y="211.5" textLength="226.8" fill="#f6f0e4" class="b">caster slice explain B1-INV</text>
-<text x="0" y="229.5" textLength="134.4" fill="#ddd6c8">B1-INV is pushed</text>
-<text x="16.8" y="247.5" textLength="344.4" fill="#ddd6c8">+ planned    trailer  plan commit b8833ae</text>
-<text x="16.8" y="265.5" textLength="420" fill="#ddd6c8">+ planned    plan     docs/process/plan.toml entry</text>
-<text x="16.8" y="283.5" textLength="420" fill="#ddd6c8">+ briefed    trailer  brief commit 74f9e95 on main</text>
-<text x="16.8" y="301.5" textLength="495.6" fill="#ddd6c8">+ briefed    brief    docs/process/briefs/B1-INV.md on main</text>
-<text x="16.8" y="319.5" textLength="646.8" fill="#ddd6c8">+ building   trailer  lane commit a68bf63 on worktree-agent-a1f4c2e9b07d44a51</text>
-<text x="16.8" y="337.5" textLength="495.6" fill="#ddd6c8">+ built      ledger   lane.reported accepted yes at a68bf63</text>
-<text x="16.8" y="355.5" textLength="571.2" fill="#ddd6c8">+ built      gate     gate pass for the tree of a68bf63 (full 2m41s)</text>
-<text x="16.8" y="373.5" textLength="436.8" fill="#ddd6c8">+ reviewed   review   reviews/b1-inv.json at a68bf63</text>
-<text x="16.8" y="391.5" textLength="420" fill="#ddd6c8">+ merged     trailer  merge commit f497e50 on main</text>
-<text x="16.8" y="409.5" textLength="394.8" fill="#ddd6c8">+ pushed     remote   f497e50 is on origin/main</text>
-<text x="16.8" y="427.5" textLength="537.6" fill="#ddd6c8">- signed_off ledger   no owner signoff for a gate that covers it</text>
+<text x="0" y="229.5" textLength="50.4" fill="#ddd6c8" class="b">B1-INV</text>
+<text x="58.8" y="229.5" textLength="16.8" fill="#ddd6c8">is</text>
+<text x="84" y="229.5" textLength="50.4" fill="#93c47d">pushed</text>
+<text x="21" y="247.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="247.5" textLength="58.8" fill="#ddd6c8">planned</text>
+<text x="126" y="247.5" textLength="58.8" fill="#ddd6c8" class="d">trailer</text>
+<text x="201.6" y="247.5" textLength="159.6" fill="#ddd6c8">plan commit b8833ae</text>
+<text x="21" y="265.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="265.5" textLength="58.8" fill="#ddd6c8">planned</text>
+<text x="126" y="265.5" textLength="33.6" fill="#ddd6c8" class="d">plan</text>
+<text x="201.6" y="265.5" textLength="235.2" fill="#ddd6c8">docs/process/plan.toml entry</text>
+<text x="21" y="283.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="283.5" textLength="58.8" fill="#ddd6c8">briefed</text>
+<text x="126" y="283.5" textLength="58.8" fill="#ddd6c8" class="d">trailer</text>
+<text x="201.6" y="283.5" textLength="235.2" fill="#ddd6c8">brief commit 74f9e95 on main</text>
+<text x="21" y="301.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="301.5" textLength="58.8" fill="#ddd6c8">briefed</text>
+<text x="126" y="301.5" textLength="42" fill="#ddd6c8" class="d">brief</text>
+<text x="201.6" y="301.5" textLength="310.8" fill="#ddd6c8">docs/process/briefs/B1-INV.md on main</text>
+<text x="21" y="319.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="319.5" textLength="67.2" fill="#ddd6c8">building</text>
+<text x="126" y="319.5" textLength="58.8" fill="#ddd6c8" class="d">trailer</text>
+<text x="201.6" y="319.5" textLength="462" fill="#ddd6c8">lane commit a68bf63 on worktree-agent-a1f4c2e9b07d44a51</text>
+<text x="21" y="337.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="337.5" textLength="42" fill="#ddd6c8">built</text>
+<text x="126" y="337.5" textLength="50.4" fill="#ddd6c8" class="d">ledger</text>
+<text x="201.6" y="337.5" textLength="310.8" fill="#ddd6c8">lane.reported accepted yes at a68bf63</text>
+<text x="21" y="355.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="355.5" textLength="42" fill="#ddd6c8">built</text>
+<text x="126" y="355.5" textLength="33.6" fill="#ddd6c8" class="d">gate</text>
+<text x="201.6" y="355.5" textLength="386.4" fill="#ddd6c8">gate pass for the tree of a68bf63 (full 2m41s)</text>
+<text x="21" y="373.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="373.5" textLength="67.2" fill="#ddd6c8">reviewed</text>
+<text x="126" y="373.5" textLength="50.4" fill="#ddd6c8" class="d">review</text>
+<text x="201.6" y="373.5" textLength="252" fill="#ddd6c8">reviews/b1-inv.json at a68bf63</text>
+<text x="21" y="391.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="391.5" textLength="50.4" fill="#ddd6c8">merged</text>
+<text x="126" y="391.5" textLength="58.8" fill="#ddd6c8" class="d">trailer</text>
+<text x="201.6" y="391.5" textLength="235.2" fill="#ddd6c8">merge commit f497e50 on main</text>
+<text x="21" y="409.5" text-anchor="middle" fill="#93c47d">+</text>
+<text x="33.6" y="409.5" textLength="50.4" fill="#ddd6c8">pushed</text>
+<text x="126" y="409.5" textLength="50.4" fill="#ddd6c8" class="d">remote</text>
+<text x="201.6" y="409.5" textLength="210" fill="#ddd6c8">f497e50 is on origin/main</text>
+<text x="16.8" y="427.5" textLength="537.6" fill="#ddd6c8" class="d">- signed_off ledger   no owner signoff for a gate that covers it</text>
 </g>
 </svg>

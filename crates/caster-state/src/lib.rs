@@ -131,7 +131,7 @@ pub enum StatusOutput {
 impl RenderText for StatusOutput {
     fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         match self {
-            StatusOutput::Card(c) => out.push_str(&card_text(c)),
+            StatusOutput::Card(c) => ops::render_card(c, out, opts),
             StatusOutput::Full(s) => ops::render_snapshot(s, out, opts),
         }
     }

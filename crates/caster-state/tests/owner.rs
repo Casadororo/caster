@@ -356,3 +356,35 @@ fn owner_state_derives_protected_requests() {
         .expect("allow-protected from the app");
     assert!(protected(&w).is_empty());
 }
+
+#[test]
+fn queue_uses_the_local_date_and_still_reads_utc_named_files() {
+    use caster_contracts::input::{QueueNoteInput, QueueShowInput};
+    use caster_state::{QueueNoteOp, QueueShowOp};
+    let w = world();
+    let ctx = w.ctx();
+    // The wiring through the ops: the date and time of the test clock in this machine's zone. That the zone is
+    // applied at all is proven with fixed offsets by the unit test `queue_note_and_show_use_the_owner_zone`.
+    let local = w.now().with_timezone(&chrono::Local);
+    let date = local.format("%Y-%m-%d").to_string();
+
+    let mut i = QueueNoteInput::default();
+    i.text = "look at the parser".into();
+    let note = QueueNoteOp::run(&ctx, i).expect("queue note").0;
+    assert_eq!(note.date, date);
+    assert_eq!(note.line, format!("- {} look at the parser", local.format("%H:%M")));
+    assert!(note.path.ends_with(&format!("{date}.md")), "{}", note.path);
+
+    let shown = QueueShowOp::run(&ctx, QueueShowInput::default()).expect("queue show").0;
+    assert_eq!(
+        (shown.date.as_str(), shown.notes.clone()),
+        (date.as_str(), vec![note.line.clone()])
+    );
+
+    // A file written before, named by its UTC date, still reads by that date.
+    std::fs::write(w.ops.join("queue").join("2026-11-16.md"), "- 01:11 written in UTC\n").expect("write");
+    let mut i = QueueShowInput::default();
+    i.date = Some("2026-11-16".into());
+    let old = QueueShowOp::run(&ctx, i).expect("queue show --date").0;
+    assert_eq!(old.notes, ["- 01:11 written in UTC"]);
+}

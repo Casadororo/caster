@@ -27,7 +27,7 @@ use caster_formats::{brief, review, secrets};
 use caster_io::fsx::sha256_hex;
 use caster_io::opsfs;
 use caster_io::text::one_line;
-use caster_op::Ctx;
+use caster_op::{Ctx, RenderOpts};
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -140,20 +140,56 @@ fn verdict_word(r: &Review) -> String {
         .unwrap_or_default()
 }
 
+/// A finding's severity in its tone: `MUST` red, `SHOULD` the accent, the others faint.
+fn severity_painted(f: &Finding, o: &RenderOpts) -> String {
+    use caster_contracts::review::Severity;
+    let word = severity(f);
+    match f.severity {
+        Severity::Must => o.alarm(word),
+        Severity::Should => o.accent(word),
+        _ => o.dim(word),
+    }
+}
+
+/// A finding's decision word in its tone: undecided in the accent (it holds the merge), any decision green.
+fn decision_painted(d: Option<&Decision>, o: &RenderOpts) -> String {
+    match d {
+        None => o.accent(decision_word(None)),
+        Some(_) => o.good(decision_word(d)),
+    }
+}
+
 /// A finding on one line: `N. MUST path:line — summary`.
 pub fn finding_line(f: &Finding) -> String {
+    finding_line_painted(f, &RenderOpts::default())
+}
+
+/// [`finding_line`] with the number faint and the severity in its tone (nothing painted without colour).
+pub fn finding_line_painted(f: &Finding, o: &RenderOpts) -> String {
     let at = match (f.file.trim(), f.line) {
         ("", _) => String::new(),
         (file, Some(l)) => format!(" {file}:{l}"),
         (file, None) => format!(" {file}"),
     };
-    format!("{}. {}{at} — {}", f.n, severity(f), one_line(&f.summary, 160))
+    format!(
+        "{} {}{at} — {}",
+        o.dim(&format!("{}.", f.n)),
+        severity_painted(f, o),
+        one_line(&f.summary, 160)
+    )
 }
 
 /// The digest of a review: one line with the score and verdict, then one line per finding with its decision.
 pub fn digest(r: &Review, scale: u32) -> String {
+    let mut out = digest_head(r, scale, &RenderOpts::default());
+    out.push_str(&digest_findings(r, &RenderOpts::default()));
+    out
+}
+
+/// The first line of a digest: the slice ID (bold), the commit, the reviewer, the score and the verdict.
+fn digest_head(r: &Review, scale: u32, o: &RenderOpts) -> String {
     let sha7: String = r.sha.chars().take(7).collect();
-    let mut out = format!("{} at {}", r.id, if sha7.is_empty() { "-" } else { &sha7 });
+    let mut out = format!("{} at {}", o.strong(&r.id), if sha7.is_empty() { "-" } else { &sha7 });
     if !r.reviewer.trim().is_empty() {
         out.push_str(&format!(" by {}", one_line(&r.reviewer, 40)));
     }
@@ -168,14 +204,28 @@ pub fn digest(r: &Review, scale: u32) -> String {
         r.findings.len(),
         if r.findings.len() == 1 { "" } else { "s" }
     ));
+    out
+}
+
+/// The finding lines of a digest, each with its `[decision]`, painted from the review itself.
+pub fn digest_findings(r: &Review, o: &RenderOpts) -> String {
+    let mut out = String::new();
     for f in &r.findings {
         out.push_str(&format!(
             "{} [{}]\n",
-            finding_line(f),
-            decision_word(f.decision.as_ref())
+            finding_line_painted(f, o),
+            decision_painted(f.decision.as_ref(), o)
         ));
     }
     out
+}
+
+/// A digest's first line with its leading slice ID painted bold.
+pub fn digest_head_painted(head: &str, id: &str, o: &RenderOpts) -> String {
+    match head.strip_prefix(id) {
+        Some(rest) if !id.is_empty() => format!("{}{rest}", o.strong(id)),
+        _ => head.to_string(),
+    }
 }
 
 /// The claims a brief makes: its acceptance lines.
@@ -488,8 +538,17 @@ pub fn show(ctx: &Ctx, input: ReviewShowInput) -> Result<ReviewShow, CasterError
 /// The whole review as text, without needing the project's scale: the lens scores and their total, the verdict,
 /// what was confirmed, and each finding with its details and decision.
 pub fn detail_text(r: &Review) -> String {
+    detail_text_painted(r, &RenderOpts::default())
+}
+
+/// [`detail_text`] with the slice ID, each finding's number and severity, and each decision in their tones.
+pub fn detail_text_painted(r: &Review, o: &RenderOpts) -> String {
     let sha7: String = r.sha.chars().take(7).collect();
-    let mut out = format!("{} blind review ({})", r.id, if sha7.is_empty() { "-" } else { &sha7 });
+    let mut out = format!(
+        "{} blind review ({})",
+        o.strong(&r.id),
+        if sha7.is_empty() { "-" } else { &sha7 }
+    );
     if !r.reviewer.trim().is_empty() {
         out.push_str(&format!(", {}", one_line(&r.reviewer, 40)));
     }
@@ -513,16 +572,16 @@ pub fn detail_text(r: &Review) -> String {
         out.push_str(&format!("Confirmed: {}\n", one_line(&r.confirmed, 400)));
     }
     for f in &r.findings {
-        out.push_str(&finding_line(f));
+        out.push_str(&finding_line_painted(f, o));
         match &f.decision {
             Some(d) if !d.reason.trim().is_empty() => {
                 out.push_str(&format!(
                     " -> {}: {}\n",
-                    decision_word(Some(d)),
+                    decision_painted(Some(d), o),
                     one_line(&d.reason, 200)
                 ));
             }
-            d => out.push_str(&format!(" -> {}\n", decision_word(d.as_ref()))),
+            d => out.push_str(&format!(" -> {}\n", decision_painted(d.as_ref(), o))),
         }
         for (k, v) in [
             ("Lens", &f.lens),

@@ -34,7 +34,9 @@ export CLAUDE_CONFIG_DIR="$home/.claude"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME="acme dev" GIT_AUTHOR_EMAIL="dev@acme.example"
 export GIT_COMMITTER_NAME="acme dev" GIT_COMMITTER_EMAIL="dev@acme.example"
-export NO_COLOR=1 COLUMNS=100
+# caster colours its text as on a terminal, though the output goes to a capture file; the images keep the colours.
+export CLICOLOR_FORCE=1 COLUMNS=100
+unset NO_COLOR 2>/dev/null || true
 unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT CASTER_AGENT_SHELL CASTER_SESSION 2>/dev/null || true
 export PATH="$bin_dir:$PATH"
 

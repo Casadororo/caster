@@ -3,7 +3,8 @@
 //! The order: push owed, merges ready, findings to decide, reviews to run (re-reviews of stale reviews too), cut
 //! lanes to resume or relaunch, stalled lanes and stalled or dead executor runs, launches (executor-routed first
 //! when the verdict is not `go`; none during a hold, at `max_parallel`, or when `touches` overlap a running lane),
-//! briefs to write, and owner questions, which are shown and never acted on.
+//! briefs to write, and owner questions, which are shown and never acted on. A launch or a brief needs every
+//! dependency merged; the slices that wait are listed apart ([`waiting`]).
 
 use crate::derive::sha7;
 use crate::recover;
@@ -179,7 +180,11 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     let hold = caster_core::owner::hold_state(&e.ledger);
     let blocks = |role: &str| hold.active && cfg.owner.hold_blocks.iter().any(|b| b.trim() == role);
     if !blocks("brief-writer") {
-        for s in i.slices.iter().filter(|s| s.row.stage == Stage::Planned) {
+        for s in i
+            .slices
+            .iter()
+            .filter(|s| s.row.stage == Stage::Planned && unmet_depends(s, i.slices).is_empty())
+        {
             out.push(action(
                 ActionKind::Brief,
                 Some(&s.id.raw),
@@ -251,6 +256,17 @@ pub(crate) fn gates_waiting(p: &ProjectHandle, e: &Evidence, slices: &[SliceStat
             !covered.is_empty() && covered.iter().all(|s| s.row.stage >= Stage::Merged)
         })
         .map(|gate| gate.name.clone())
+        .collect()
+}
+
+/// The slices that wait on a dependency: planned or briefed, not rejected, with a dependency that has not merged.
+/// `next` proposes no brief or launch for them; it lists them, with what they wait on, after its ranked actions.
+pub(crate) fn waiting(slices: &[SliceState]) -> Vec<(&SliceState, Vec<&str>)> {
+    slices
+        .iter()
+        .filter(|s| matches!(s.row.stage, Stage::Planned | Stage::Briefed) && !s.row.flags.contains(&Flag::Rejected))
+        .map(|s| (s, unmet_depends(s, slices)))
+        .filter(|(_, on)| !on.is_empty())
         .collect()
 }
 
@@ -635,6 +651,48 @@ mod tests {
         assert_eq!(a[0].do_.cmd.as_deref(), Some("caster push"));
         assert_eq!(a[1].do_.agent.as_deref(), Some("caster:merger"));
         assert_eq!(a[5].do_.tool.as_deref(), Some("lane_plan"));
+    }
+
+    #[test]
+    fn next_waits_for_unmerged_dependencies() {
+        let mut w = World::new();
+        w.plan("G1-S1", &[], "");
+        w.plan("G1-S2", &[], "");
+        w.plan("G1-S3", &[], "").brief("G1-S3");
+        w.plan("G1-S4", &[], "");
+        for (id, deps) in [
+            ("G1-S2", vec!["G1-S1"]),
+            ("G1-S3", vec!["G1-S1"]),
+            ("G1-S4", vec!["G9-S9"]),
+        ] {
+            let p = w.e.plan.as_mut().unwrap();
+            let s = p.slice.iter_mut().find(|s| s.id == id).unwrap();
+            s.depends = deps.into_iter().map(str::to_string).collect();
+        }
+        let a = w.rank(Verdict::Go);
+        assert_eq!(
+            kinds(&a),
+            [(ActionKind::Brief, "G1-S1".to_string())],
+            "no brief or launch for a slice whose dependency has not merged"
+        );
+        let g = IdGrammar::from_cfg(&w.cfg.ids).unwrap();
+        let c = Conventions::from_cfg(&w.cfg.commits, &g).unwrap();
+        let mut e = w.e.clone();
+        e.config = w.cfg.clone();
+        let slices = derive_all(&e, &g, &c, World::now());
+        let waits: Vec<(&str, Stage, Vec<&str>)> = waiting(&slices)
+            .into_iter()
+            .map(|(s, on)| (s.id.raw.as_str(), s.row.stage, on))
+            .collect();
+        assert_eq!(
+            waits,
+            [
+                ("G1-S2", Stage::Planned, vec!["G1-S1"]),
+                ("G1-S3", Stage::Briefed, vec!["G1-S1"]),
+                ("G1-S4", Stage::Planned, vec!["G9-S9"]),
+            ],
+            "an unknown dependency never merges, so its slice waits too"
+        );
     }
 
     #[test]
