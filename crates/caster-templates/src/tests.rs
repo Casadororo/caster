@@ -201,6 +201,37 @@ fn templates_sh_hooks_have_lf_and_a_shebang() {
 }
 
 #[test]
+fn templates_init_files_pass_git_diff_check() {
+    // What `git diff --check` flags in a file init writes: trailing whitespace, or a blank line at the end.
+    let mut names = list("process/");
+    names.extend([
+        "caster.toml.j2",
+        "AGENTS.md.j2",
+        "CLAUDE.md.j2",
+        "gitattributes.fragment",
+        "gitignore.fragment",
+        "claude.gitignore.fragment",
+        "claude.gitattributes.fragment",
+    ]);
+    assert!(names.len() >= 7 + 7, "{names:?}");
+    for name in names {
+        for preset in PRESETS {
+            let out = render_for(name, preset);
+            assert!(out.ends_with('\n'), "{name} ({preset}) does not end with a newline");
+            assert!(!out.ends_with("\n\n"), "{name} ({preset}) ends with a blank line");
+            for (i, line) in out.lines().enumerate() {
+                assert_eq!(
+                    line,
+                    line.trim_end(),
+                    "{name} ({preset}) line {} has trailing whitespace",
+                    i + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn templates_executor_files_contain_no_leak_term() {
     // Everything an executor can see: its brief, its vendor blocks and launchers, and the files of the clone's
     // sparse tree that caster writes (AGENTS.md, the hooks, .gitattributes, .gitignore).
@@ -756,4 +787,97 @@ fn templates_finish_line_endings() {
     assert_eq!(finish("a.md.j2", "x\r\ny\n".into()), "x\ny\n");
     assert_eq!(finish("executors/launcher.cmd.j2", "x\r\ny\n".into()), "x\r\ny\r\n");
     assert_eq!(normalize("templates\\a\\b.j2"), "a/b.j2");
+}
+
+#[test]
+fn templates_attr_pattern_anchors_and_quotes() {
+    assert_eq!(attr_pattern("caster.toml", ""), "/caster.toml");
+    assert_eq!(attr_pattern("./docs/process/", "/**"), "/docs/process/**");
+    assert_eq!(attr_pattern(r"docs\process\STATUS.md", ""), "/docs/process/STATUS.md");
+    assert_eq!(attr_pattern("notes [old]/*.md", ""), r#""/notes \\[old]/\\*.md""#);
+    assert_eq!(attr_pattern("notes[1]", ""), r"/notes\[1]");
+    assert_eq!(attr_pattern("a\"b", "/**"), r#""/a\"b/**""#);
+}
+
+#[test]
+fn templates_gitattributes_fragment_lists_what_init_writes() {
+    let lines = |c: &TemplateCtx| -> Vec<String> {
+        render("gitattributes.fragment", c)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(str::to_string)
+            .collect()
+    };
+    let c = ctx_for("gitattributes.fragment", "generic");
+    let got = lines(&c);
+    for l in &got {
+        assert!(l.starts_with('/') && l.ends_with(" text eol=lf"), "{l}");
+    }
+    assert!(!got.iter().any(|l| l.starts_with('*')), "no catch-all rule: {got:?}");
+    for want in [
+        "/caster.toml",
+        "/AGENTS.md",
+        "/.gitignore",
+        "/.gitattributes",
+        "/docs/process/methodology.md",
+        "/docs/process/STATUS.md",
+        "/docs/process/DECISIONS.md",
+        "/docs/process/plan.toml",
+        "/docs/process/pipeline_log.md",
+        "/docs/process/briefs/**",
+        "/docs/process/reviews/**",
+        "/.caster/hooks/**",
+    ] {
+        assert!(
+            got.contains(&format!("{want} text eol=lf")),
+            "{want} is missing: {got:?}"
+        );
+    }
+    assert_eq!(got.len(), 12, "{got:?}");
+    // The files under `.claude/` get their rules from inside it: the root file is visible to executors.
+    let inner = render("claude.gitattributes.fragment", &c).unwrap();
+    for want in ["/.gitattributes", "/.gitignore", "/settings.json"] {
+        assert!(
+            inner.contains(&format!("\n{want} text eol=lf\n")),
+            "{want} is missing: {inner}"
+        );
+    }
+
+    // Paths follow `[paths]` and `git.hooks_path`; a path outside the repository (`@ops/`) has no rule.
+    let mut c = c;
+    c.set("paths.status", json!("STATUS.md"));
+    c.set("paths.decisions", json!("@ops/DECISIONS.md"));
+    c.set("paths.briefs", json!("process notes/briefs"));
+    c.set("git.hooks_path", json!("tools/hooks"));
+    let got = lines(&c);
+    assert!(got.contains(&"/STATUS.md text eol=lf".to_string()), "{got:?}");
+    assert!(
+        got.contains(&"\"/process notes/briefs/**\" text eol=lf".to_string()),
+        "{got:?}"
+    );
+    assert!(got.contains(&"/tools/hooks/** text eol=lf".to_string()), "{got:?}");
+    assert!(
+        !got.iter().any(|l| l.contains("DECISIONS") || l.contains("@ops")),
+        "{got:?}"
+    );
+    assert_eq!(got.len(), 11, "{got:?}");
+
+    // A file of the adopter's that init only merges into keeps its own endings: no rule names it.
+    let c = ctx_for("gitattributes.fragment", "generic").with("own_eol", json!(["AGENTS.md", ".gitignore"]));
+    let got = lines(&c);
+    assert!(got.contains(&"/.gitattributes text eol=lf".to_string()), "{got:?}");
+    assert!(
+        !got.iter()
+            .any(|l| l.starts_with("/AGENTS.md ") || l.starts_with("/.gitignore ")),
+        "{got:?}"
+    );
+    assert_eq!(got.len(), 10, "{got:?}");
+    let inner = render(
+        "claude.gitattributes.fragment",
+        &c.with("own_eol", json!(["settings.json"])),
+    )
+    .unwrap();
+    assert!(inner.contains("\n/.gitignore text eol=lf\n"), "{inner}");
+    assert!(!inner.contains("settings.json"), "{inner}");
 }

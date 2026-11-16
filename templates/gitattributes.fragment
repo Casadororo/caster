@@ -1,3 +1,22 @@
-# caster: generated git hooks, and the hooks chained after them, keep LF endings on every OS so sh runs them.
-.caster/hooks/* text eol=lf
-.caster/hooks/**/* text eol=lf
+# caster: the text files caster writes keep LF endings on every OS, so a core.autocrlf=true checkout neither
+# warns about them nor converts them, and sh runs the hooks. Every other file keeps the repository's own rules,
+# and so does a file of yours that caster only adds a block to.
+/caster.toml text eol=lf
+{% for name in ["AGENTS.md", ".gitignore", ".gitattributes"] %}
+{% if name not in own_eol %}
+{{ name|attr_pattern }} text eol=lf
+{% endif %}
+{% endfor %}
+{% for key in ["methodology", "status", "decisions", "plan", "pipeline_log"] %}
+{% set p = paths[key]|trim %}
+{% if p and p is not startingwith("@ops/") %}
+{{ p|attr_pattern }} text eol=lf
+{% endif %}
+{% endfor %}
+{% for key in ["briefs", "reviews"] %}
+{% set p = paths[key]|trim %}
+{% if p and p is not startingwith("@ops/") %}
+{{ p|attr_pattern("/**") }} text eol=lf
+{% endif %}
+{% endfor %}
+{{ git.hooks_path|attr_pattern("/**") }} text eol=lf
