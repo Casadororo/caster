@@ -1,23 +1,25 @@
 //! The owner's ops (architecture §8.2, §10.5): questions, decisions, owner acts and queue notes.
 //!
-//! Owner acts run through the `Effect::Owner` wrapper (no agent marker, a terminal on stdin and stdout) and are
-//! recorded as `owner.act` ledger lines with a `tty` provenance. Every free text passes the secret lint before it
-//! is written anywhere (R-SECRET-01).
+//! Owner acts run through the `Effect::Owner` wrapper (no agent marker and, from the CLI, a terminal on stdin and
+//! stdout; from the desktop app, its own owner check) and are recorded as `owner.act` ledger lines whose provenance
+//! and source follow `ctx.surface`: `tty` and `{cli, role}` from the CLI, `app` and `{app: true}` from the app
+//! (app.md §3.10). Every free text passes the secret lint before it is written anywhere (R-SECRET-01).
 
 use crate::paths::{git_env, integration_dir, project_path, user_name};
 use caster_contracts::flow::Plan;
 use caster_contracts::input::AskAddInput;
 use caster_contracts::ledger::{
-    ActKind, AskAdded, Event, LedgerLine, OwnerAct, Provenance, Role, Source, TtyProvenance,
+    ActKind, AppProvenance, AskAdded, Event, LedgerLine, MergeRefused, OwnerAct, Provenance, Role, Source,
+    TtyProvenance,
 };
 use caster_contracts::owner::{
     AskAdd, AskAnswer, AskBoard, AskList, DecisionAdd, DecisionEntry, DecisionList, NewQuestion, OwnerActOutput,
     Question, QuestionOption, QueueNote, QueueShow,
 };
-use caster_contracts::state::{GateState, OwnerState, Stage};
+use caster_contracts::state::{GateState, OwnerState, ProtectedRequest, Stage};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::ledger::{Filter, Ledger};
-use caster_op::{Capability, Ctx, ProjectHandle};
+use caster_op::{Capability, Ctx, ProjectHandle, Surface};
 use std::path::{Path, PathBuf};
 
 /// The group a question goes to when none is given.
@@ -44,7 +46,25 @@ fn display(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-/// Records an owner act with the TTY provenance; under `--plan` nothing is written.
+/// The provenance and source of an owner act recorded by op `op` on this context's surface: `{tty: {user}}` and
+/// `{cli: op, role: owner}` from the CLI, `{app: {}}` and `{app: true}` from the desktop app. A surface this crate
+/// does not know yet records nothing: it is refused rather than given the CLI's `tty` provenance.
+pub(crate) fn act_origin(ctx: &Ctx, op: &str) -> Result<(Provenance, Source), CasterError> {
+    match ctx.surface {
+        Surface::Cli => {
+            let mut tty = TtyProvenance::default();
+            tty.user = user_name(&ctx.env);
+            Ok((Provenance::Tty(tty), Source::cli(op, Role::Owner)))
+        }
+        Surface::App => Ok((Provenance::App(AppProvenance::default()), Source::app())),
+        other => Err(CasterError::new(
+            ErrorCode::CapabilityDenied,
+            format!("owner acts are not recorded from the {other:?} surface"),
+        )),
+    }
+}
+
+/// Records an owner act with the provenance and source of `ctx.surface`; under `--plan` nothing is written.
 pub(crate) fn record_act(ctx: &Ctx, op: &str, mut act: OwnerAct) -> Result<OwnerActOutput, CasterError> {
     let p = ctx.project()?;
     ctx.caps.require(Capability::OwnerAct)?;
@@ -57,12 +77,11 @@ pub(crate) fn record_act(ctx: &Ctx, op: &str, mut act: OwnerAct) -> Result<Owner
     for path in &act.paths {
         caster_formats::secrets::guard(path)?;
     }
-    let mut tty = TtyProvenance::default();
-    tty.user = user_name(&ctx.env);
-    act.provenance = Some(Provenance::Tty(tty));
+    let (provenance, source) = act_origin(ctx, op)?;
+    act.provenance = Some(provenance);
     let mut out = OwnerActOutput::default();
     if !ctx.plan_only() {
-        Ledger::open(&p.ops_dir)?.append_at(ctx.now(), Event::OwnerAct(act.clone()), Source::cli(op, Role::Owner))?;
+        Ledger::open(&p.ops_dir)?.append_at(ctx.now(), Event::OwnerAct(act.clone()), source)?;
         out.recorded = true;
     }
     out.act = act;
@@ -268,18 +287,13 @@ pub(crate) fn ask_answer(ctx: &Ctx, n: u32, text: &str) -> Result<AskAnswer, Cas
     let mut a = act(ActKind::Answer, None);
     a.question = Some(n);
     a.answer = Some(text.to_string());
-    let mut tty = TtyProvenance::default();
-    tty.user = user_name(&ctx.env);
-    a.provenance = Some(Provenance::Tty(tty));
+    let (provenance, source) = act_origin(ctx, "ask.answer")?;
+    a.provenance = Some(provenance);
     let mut out = AskAnswer::default();
     out.n = n;
     if !ctx.plan_only() {
         caster_io::fsx::atomic_write(&path, new_text.as_bytes())?;
-        let line = LedgerLine::new(
-            ctx.now(),
-            Source::cli("ask.answer", Role::Owner),
-            Event::OwnerAct(a.clone()),
-        );
+        let line = LedgerLine::new(ctx.now(), source, Event::OwnerAct(a.clone()));
         Ledger::open(&p.ops_dir)?.append_line_held(&lock, &line)?;
         out.recorded = true;
     }
@@ -450,7 +464,47 @@ pub(crate) fn owner_state(ctx: &Ctx) -> Result<OwnerState, CasterError> {
         })
         .collect();
     out.recent = acts[acts.len().saturating_sub(RECENT_ACTS)..].to_vec();
+    out.protected = protected_requests(&ledger);
     Ok(out)
+}
+
+/// The protected requests of a ledger (app.md §3.10): per slice, its latest `merge.refused` for protected paths,
+/// unless a later owner `allow_protected` act for that slice covers every path it names, or a later `merged` event
+/// records the slice. Oldest refusal first.
+pub(crate) fn protected_requests(ledger: &[LedgerLine]) -> Vec<ProtectedRequest> {
+    // `Debug` prints an error code's serialised name, as `merge stage` records it.
+    let protected_code = format!("{:?}", ErrorCode::ProtectedPathTouched);
+    let mut latest: Vec<(usize, &LedgerLine, &MergeRefused)> = Vec::new();
+    for (n, line) in ledger.iter().enumerate() {
+        let Event::MergeRefused(r) = &line.event else {
+            continue;
+        };
+        let id = r.id.trim();
+        if id.is_empty() || r.code.trim() != protected_code {
+            continue;
+        }
+        latest.retain(|(_, _, old)| old.id.trim() != id);
+        latest.push((n, line, r));
+    }
+    latest
+        .into_iter()
+        .filter(|(n, _, r)| {
+            let after = &ledger[n + 1..];
+            let id = r.id.trim();
+            let merged = after
+                .iter()
+                .any(|l| matches!(&l.event, Event::Merged(m) if m.id.trim() == id));
+            !merged && !caster_core::owner::allowed_protected(after, id, &r.paths)
+        })
+        .map(|(_, line, r)| {
+            let mut req = ProtectedRequest::default();
+            req.id = r.id.trim().to_string();
+            req.paths = r.paths.clone();
+            req.at = line.ts;
+            req.code = r.code.trim().to_string();
+            req
+        })
+        .collect()
 }
 
 /// `<ops>/queue/<date>.md`.

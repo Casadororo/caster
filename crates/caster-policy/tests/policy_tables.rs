@@ -1,5 +1,6 @@
 //! The policy tables of `fixtures/policy` (architecture §11, §17): one test function per rule file, each with
-//! at least 3 deny and 3 allow cases. Every case states the verdict and, for a deny or an ask, the rule.
+//! at least 3 deny and 3 allow cases. Every case states the verdict and, for a deny or an ask, the rule. A case's
+//! `files` (absolute path to text) are the script files the check may read; no case touches the disk.
 #![cfg(feature = "primary")]
 
 mod common;
@@ -7,7 +8,7 @@ mod common;
 use caster_policy::{Access, BashContext, PolicySpec, Shell, Verdict, check_bash_with, check_path};
 use common::{fixture, merge, root, runs_here};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +28,13 @@ struct Case {
     #[allow(dead_code)]
     note: Option<String>,
     spec: Option<toml::Table>,
+    files: Option<toml::Table>,
+}
+
+/// A path as the tables compare it: `/` separators, and case-insensitive on Windows.
+fn path_key(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) { s.to_lowercase() } else { s }
 }
 
 fn run_table(file: &str) {
@@ -72,9 +80,20 @@ fn run_table(file: &str) {
                     Some(other) => panic!("{file} case {n}: unknown shell {other}"),
                 };
                 let cwd = case.cwd.as_ref().map(PathBuf::from);
+                let files: Vec<(String, String)> = case
+                    .files
+                    .iter()
+                    .flatten()
+                    .map(|(k, v)| (path_key(Path::new(k)), v.as_str().expect("file text").to_string()))
+                    .collect();
+                let read = |p: &Path| {
+                    let k = path_key(p);
+                    files.iter().find(|(f, _)| *f == k).map(|(_, t)| t.clone())
+                };
                 let mut ctx = BashContext::default();
                 ctx.cwd = cwd.as_deref();
                 ctx.branch = case.branch.as_deref();
+                ctx.read_script = Some(&read);
                 check_bash_with(&spec, command, shell, case.background, &ctx)
             }
             (None, Some(path)) => {

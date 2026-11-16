@@ -33,8 +33,8 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-GIT-04 | soft | Subagents stay on their own branch and leave git config alone: no checkout of a protected branch, no worktree add or remove, no git config writes. |
 | R-GATE-01 | hard | Every commit runs the verify gate through the pre-commit hook. The merge re-runs gate and acceptance with the integration branch's config, and that run is the authority. |
 | R-ACC-01 | hard | Acceptance commands come from the brief committed on the integration branch, pass lint rule BR009, and pass the merger's policy check before they run. |
-| R-OWN-01 | soft | Agents never run owner commands: hold, go, signoff, up, ask answer, allow-protected, attest-private, decision add with free text, or the cockpit. |
-| R-OWN-02 | soft | An owner act exists only with provenance: the owner's typed prompt, a TTY, or a cockpit key. A session becomes the orchestrator only with the up token or an owner-typed prompt. |
+| R-OWN-01 | soft | Agents never run owner commands: hold, go, signoff, up, ask answer, allow-protected, attest-private, decision add with free text, or the cockpit. Nor do they launch the desktop app (caster app or caster-app), directly or through Start-Process, start, explorer.exe, rundll32 or a PowerShell command that names it; a script that names it is refused where the check is given a reader for scripts. |
+| R-OWN-02 | soft | An owner act exists only with provenance: the owner's typed prompt, a TTY, a cockpit key, or a click the owner confirmed in the desktop app. A session becomes the orchestrator only with the up token or an owner-typed prompt. |
 | R-CLAUDE-01 | soft | Agents never start, attach to or resume Claude Code sessions: no print, background, attach, resume, continue or respawn modes. |
 | R-CTX-01 | soft | The orchestrator's context stays small: it reads the status card and next, never diffs, logs or long files, and sends reading to the digest agent. |
 | R-LANE-01 | soft | Subagents never run background commands. Every command runs in the foreground with a timeout of 600000 ms or less. |

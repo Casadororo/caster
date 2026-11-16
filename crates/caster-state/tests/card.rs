@@ -3,15 +3,24 @@
 mod common;
 
 use caster_contracts::input::{AskAddInput, NextInput, StatusInput};
-use caster_contracts::ledger::{ActKind, CutEvent, Event, LaneStarted};
+use caster_contracts::ledger::{ActKind, CutEvent, Event, LaneStarted, MergeRefused};
 use caster_contracts::state::{ActionDo, NextAction};
 use caster_op::Op;
 use caster_state::{AskAddOp, CARD_TEXT_MAX, NextOp, StatusOp, StatusOutput, card_text};
 use caster_testkit::{FixtureRepo, lane_branch};
 use common::{World, config};
 
+/// A merge refusal of `id` for protected `paths`, as `merge stage` records it.
+fn refused(w: &World, minutes: i64, id: &str, paths: &[&str]) {
+    let mut r = MergeRefused::default();
+    r.id = id.into();
+    r.code = "PROTECTED_PATH_TOUCHED".into();
+    r.paths = paths.iter().map(|p| (*p).to_string()).collect();
+    w.event(minutes, Event::MergeRefused(r));
+}
+
 /// A busy project: one slice pushed, one merged and unpushed (its owner gate waits), one reviewed, one built, one
-/// building, one cut, two briefed, two planned, an owner question and a hold.
+/// building, one cut, two briefed, two planned, an owner question, a hold and a merge refused for protected paths.
 fn busy() -> World {
     let ids = [
         "G1-S1", "G1-S2", "G1-S3", "G1-S4", "G1-S5", "G1-S6", "G1-S7", "G1-S8", "G1-S9", "G2-S1",
@@ -64,6 +73,7 @@ fn busy() -> World {
     let mut hold = World::act(ActKind::Hold);
     hold.reason = Some("reviewing the plan".into());
     w.owner_act(-5, hold);
+    refused(&w, -3, "G1-S3", &["caster.toml", ".caster/hooks/pre-commit"]);
     w
 }
 
@@ -167,4 +177,40 @@ fn collector_snapshot_carries_the_same_card() {
     assert_eq!(card_text(&snap.card), card_text(&card_of(&w)));
     assert_eq!(snap.slices.len(), 10);
     assert!(snap.errors.is_empty(), "{:?}", snap.errors);
+}
+
+#[test]
+fn card_counts_protected_requests_in_needs_owner() {
+    let w = World::new(
+        FixtureRepo::new("main")
+            .config(&config(""))
+            .plan("G1", &["G1-S1", "G1-S2"]),
+    );
+    let card = card_of(&w);
+    assert!(card.owner.protected_waiting.is_empty());
+    assert!(
+        !card.owner.needs_owner,
+        "nothing waits for the owner yet: {:?}",
+        card.owner
+    );
+
+    refused(&w, 1, "G1-S2", &["caster.toml"]);
+    let card = card_of(&w);
+    assert_eq!(card.owner.protected_waiting, vec!["G1-S2".to_string()]);
+    assert!(card.owner.needs_owner, "a protected request needs the owner");
+    let text = card_text(&card);
+    assert!(
+        text.contains("Owner: 0 open questions; protected paths waiting for the owner: G1-S2."),
+        "{text}"
+    );
+
+    // The owner's allow-protected for those paths answers the request.
+    let mut allow = World::act(ActKind::AllowProtected);
+    allow.id = Some("G1-S2".into());
+    allow.paths = vec!["caster.toml".into()];
+    w.owner_act(2, allow);
+    let card = card_of(&w);
+    assert!(card.owner.protected_waiting.is_empty(), "{:?}", card.owner);
+    assert!(!card.owner.needs_owner);
+    assert!(!card_text(&card).contains("protected paths"));
 }

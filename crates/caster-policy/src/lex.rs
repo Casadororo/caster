@@ -95,6 +95,12 @@ pub(crate) struct Word {
     pub invokes: bool,
 }
 
+impl AsRef<str> for Word {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
 impl Word {
     pub(crate) fn lit(text: impl Into<String>) -> Self {
         Word {
@@ -159,6 +165,10 @@ pub(crate) struct Seg {
     /// `[IO.File]::WriteAllText(...)`) or an assignment to a member or provider path (`$f.IsReadOnly = 1`,
     /// `${c:.txt} = 'x'`). The segment is kept even when its words are an expression and were dropped.
     pub net_member: bool,
+    /// The PowerShell code a `pwsh -Command` or `-EncodedCommand` wrapper ran this segment from (decoded), or the
+    /// whole PowerShell tool command for its .NET member calls and WMI or CIM process calls, for the rules that
+    /// judge the whole line rather than one command (R-OWN-01's desktop-app check).
+    pub pwsh_text: Option<String>,
 }
 
 impl Seg {
@@ -206,8 +216,26 @@ pub(crate) fn lex(command: &str, shell: Shell) -> R<Vec<Seg>> {
         Shell::PowerShell => Dialect::Pwsh,
         _ => Dialect::Sh,
     };
-    lex_str(command, dialect, 0, Vec::new(), HashMap::new(), 0)
+    let mut segs = lex_str(command, dialect, 0, Vec::new(), HashMap::new(), 0)?;
+    if dialect == Dialect::Pwsh {
+        // A PowerShell tool command is PowerShell code itself: its .NET member calls and WMI or CIM process
+        // calls keep the whole command, as a `pwsh -Command` wrapper's segments keep the wrapper's code.
+        for s in &mut segs {
+            let process_call = s
+                .words
+                .first()
+                .is_some_and(|w| PWSH_PROCESS_CALLS.contains(&command_name(&w.text).as_str()));
+            if s.dialect == Dialect::Pwsh && s.pwsh_text.is_none() && (s.net_member || process_call) {
+                s.pwsh_text = Some(command.to_string());
+            }
+        }
+    }
+    Ok(segs)
 }
+
+/// PowerShell cmdlets that start a process from a command line given in their arguments, often inside a
+/// hashtable the words do not show (`Invoke-CimMethod -Arguments @{CommandLine='...'}`).
+const PWSH_PROCESS_CALLS: &[&str] = &["invoke-wmimethod", "iwmi", "invoke-cimmethod"];
 
 fn lex_str(src: &str, dialect: Dialect, depth: u8, env: Env, vars: HashMap<String, String>, nest: u32) -> R<Vec<Seg>> {
     if depth > MAX_DEPTH {
@@ -2023,7 +2051,7 @@ impl Lx {
             {
                 Ok(unwrap_package_runner(seg, 2))
             }
-            "cargo" if seg.words.get(1).is_some_and(|w| w.text == "run") => Ok(unwrap_cargo_run(seg)),
+            "cargo" if cargo_run_at(&seg.words).is_some() => Ok(unwrap_cargo_run(seg)),
             "start-process" | "saps" => Ok(start_process(seg)),
             "start" if pwsh => Ok(start_process(seg)),
             "start" => Ok(start_cmd(seg)),
@@ -2142,7 +2170,7 @@ impl Lx {
                     return Ok(Step::Done);
                 };
                 return match decode_utf16_base64(&arg.text) {
-                    Some(text) if !arg.dynamic => self.wrap_string(seg, &text, Dialect::Pwsh, HashMap::new()),
+                    Some(text) if !arg.dynamic => self.wrap_pwsh(seg, &text),
                     _ => {
                         seg.dynamic = true;
                         Ok(Step::Done)
@@ -2184,7 +2212,20 @@ impl Lx {
             return Ok(Step::Done);
         }
         let text = join(words);
-        self.wrap_string(seg, &text, Dialect::Pwsh, HashMap::new())
+        self.wrap_pwsh(seg, &text)
+    }
+
+    /// `wrap_string` for a PowerShell wrapper's code: each segment it yields keeps the code it came from
+    /// (the innermost wrapper's, when wrappers nest).
+    fn wrap_pwsh(&mut self, seg: &mut Seg, text: &str) -> R<Step> {
+        let start = self.out.len();
+        let step = self.wrap_string(seg, text, Dialect::Pwsh, HashMap::new())?;
+        for s in self.out.iter_mut().skip(start) {
+            if s.pwsh_text.is_none() {
+                s.pwsh_text = Some(text.to_string());
+            }
+        }
+        Ok(step)
     }
 
     fn unwrap_cmd(&mut self, seg: &mut Seg) -> R<Step> {
@@ -2331,13 +2372,39 @@ fn unwrap_package_runner(seg: &mut Seg, skip: usize) -> Step {
     Step::Again
 }
 
-/// `cargo run [--bin B | -p P] [opts] [-- args]`: the built binary runs as `B` (or `P`) with `args`. Without a
-/// binary or package name the program is not known here, and the segment stays `cargo run`.
+/// Where `run` (or its alias `r`) stands in a `cargo` command line, after an optional `+toolchain` and cargo's
+/// global options (`cargo +nightly -q --color never run`); `None` when the subcommand is another one.
+pub(crate) fn cargo_run_at<W: AsRef<str>>(words: &[W]) -> Option<usize> {
+    // Global options that take a value as the next word.
+    const VALUED: &[&str] = &["--color", "--config", "-Z", "-C"];
+    let mut i = 1;
+    if words.get(i).is_some_and(|w| w.as_ref().starts_with('+')) {
+        i += 1;
+    }
+    while let Some(w) = words.get(i) {
+        let t = w.as_ref();
+        if matches!(t, "run" | "r") {
+            return Some(i);
+        }
+        if !t.starts_with('-') || t == "--" {
+            return None;
+        }
+        i += if VALUED.contains(&t) { 2 } else { 1 };
+    }
+    None
+}
+
+/// `cargo [+toolchain] [global options] run|r [--bin B | -p P] [opts] [-- args]`: the built binary runs as `B`
+/// (or `P`) with `args`. Without a binary or package name the program is not known here, and the segment stays
+/// `cargo run`.
 fn unwrap_cargo_run(seg: &mut Seg) -> Step {
     let mut bin: Option<String> = None;
     let mut package: Option<String> = None;
     let mut dashdash = None;
-    let mut i = 2;
+    let Some(at) = cargo_run_at(&seg.words) else {
+        return Step::Done;
+    };
+    let mut i = at + 1;
     while let Some(w) = seg.words.get(i) {
         let t = w.text.as_str();
         match t {
@@ -2817,6 +2884,14 @@ mod tests {
         assert_eq!(sh("cargo run -q -p app -- go now"), vec![v(&["app", "go", "now"])]);
         assert_eq!(sh("cargo run --bin=app"), vec![v(&["app"])]);
         assert_eq!(sh("cargo run -- go"), vec![v(&["cargo", "run", "--", "go"])]);
+        assert_eq!(sh("cargo +nightly run -p app -- go"), vec![v(&["app", "go"])]);
+        assert_eq!(sh("cargo r --bin=app"), vec![v(&["app"])]);
+        assert_eq!(sh("cargo -q --color never run -p app"), vec![v(&["app"])]);
+        assert_eq!(sh("cargo build -p app"), vec![v(&["cargo", "build", "-p", "app"])]);
+        assert_eq!(
+            sh("cargo +nightly test -p app"),
+            vec![v(&["cargo", "+nightly", "test", "-p", "app"])]
+        );
         assert_eq!(
             sh("cmd /c \"git push origin main\""),
             vec![v(&["git", "push", "origin", "main"])]

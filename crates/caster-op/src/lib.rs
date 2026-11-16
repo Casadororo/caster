@@ -18,8 +18,11 @@ mod providers;
 mod registry;
 
 pub use caster_contracts::ledger::Role;
-pub use ctx::{ConfigSource, Ctx, Format, GlobalOpts, ProjectHandle, SystemClock};
-pub use env::{AGENT_MARKERS, Capabilities, Capability, EXECUTOR_MARKERS, EnvFacts, expand_home, is_within, same_path};
+pub use ctx::{ConfigSource, Ctx, Format, GlobalOpts, ProjectHandle, Surface, SystemClock};
+pub use env::{
+    AGENT_MARKERS, Capabilities, Capability, EXECUTOR_MARKERS, EnvFacts, desktop_refusal, expand_home, is_within,
+    same_path,
+};
 pub use output::{RenderOpts, RenderText, Rendered, data_warnings, render, render_json};
 pub use providers::{
     Clock, DoctorCheck, GateRunner, PluginSource, PolicySource, Providers, QuotaSource, SessionLauncher, SessionSource,

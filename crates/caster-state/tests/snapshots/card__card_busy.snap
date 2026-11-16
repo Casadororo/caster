@@ -7,7 +7,7 @@ Work is on hold since 2026-11-01 13:57 UTC (reviewing the plan).
 Budget verdict: go.
 Running: G1-S5 (agent, 0 min, working); G1-S6 (agent, 50 min, cut).
 Ready: to merge G1-S3; to review G1-S4; 8 commits to push.
-Owner: 1 open question; gates waiting for sign-off: first-light.
+Owner: 1 open question; gates waiting for sign-off: first-light; protected paths waiting for the owner: G1-S3.
 Commits are ready to push (8 commits on main not on origin/main).
 G1-S3 is ready to merge (reviewed at 9f37f2b, 0/0 decided).
 G1-S4 is ready for review (built at 4424b87, not reviewed).

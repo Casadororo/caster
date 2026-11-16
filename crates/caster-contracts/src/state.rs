@@ -229,6 +229,10 @@ pub struct OwnerSummary {
     pub open_questions: u32,
     pub gates_waiting: Vec<String>,
     pub needs_owner: bool,
+    /// Slices whose merge was refused for protected paths and that wait for the owner's `allow-protected`
+    /// (`owner state`'s `protected`). Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub protected_waiting: Vec<String>,
 }
 
 /// The budget in brief (StatusCard `budget`).
@@ -394,6 +398,21 @@ pub struct GateState {
     pub waiting_on: Vec<String>,
 }
 
+/// A protected request: a `merge.refused` for protected paths with no later `allow_protected` act for the slice
+/// covering those paths and no later `merged` event for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProtectedRequest {
+    pub id: String,
+    /// The protected paths the slice changes.
+    pub paths: Vec<String>,
+    /// When the merge was refused.
+    pub at: DateTime<Utc>,
+    /// The refusal's error code, `PROTECTED_PATH_TOUCHED`.
+    pub code: String,
+}
+
 /// `owner state` (`caster.owner.state/1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -404,6 +423,9 @@ pub struct OwnerState {
     pub gates: Vec<GateState>,
     /// The most recent owner acts, newest last.
     pub recent: Vec<OwnerAct>,
+    /// The protected requests waiting for the owner, oldest first. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub protected: Vec<ProtectedRequest>,
 }
 
 /// `recover` (`caster.recover/1`): one action per cut item.

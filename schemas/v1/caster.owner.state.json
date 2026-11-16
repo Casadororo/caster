@@ -35,6 +35,13 @@
         "$ref": "#/$defs/OwnerAct"
       },
       "default": []
+    },
+    "protected": {
+      "description": "The protected requests waiting for the owner, oldest first. Omitted when empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProtectedRequest"
+      }
     }
   },
   "required": [
@@ -245,6 +252,19 @@
             "cockpit_key"
           ],
           "additionalProperties": false
+        },
+        {
+          "description": "The desktop app: the owner clicked the act and confirmed it in a native dialog, with the app's owner check\npassing (app.md §4.1, §4.2).",
+          "type": "object",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/AppProvenance"
+            }
+          },
+          "required": [
+            "app"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -282,6 +302,45 @@
     "CockpitKeyProvenance": {
       "description": "`{cockpit_key: {}}`.",
       "type": "object"
+    },
+    "AppProvenance": {
+      "description": "`{app: {}}`.",
+      "type": "object"
+    },
+    "ProtectedRequest": {
+      "description": "A protected request: a `merge.refused` for protected paths with no later `allow_protected` act for the slice\ncovering those paths and no later `merged` event for it.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "paths": {
+          "description": "The protected paths the slice changes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "at": {
+          "description": "When the merge was refused.",
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "code": {
+          "description": "The refusal's error code, `PROTECTED_PATH_TOUCHED`.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "id",
+        "paths",
+        "at",
+        "code"
+      ]
     }
   }
 }

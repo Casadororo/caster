@@ -301,6 +301,13 @@
         "needs_owner": {
           "type": "boolean",
           "default": false
+        },
+        "protected_waiting": {
+          "description": "Slices whose merge was refused for protected paths and that wait for the owner's `allow-protected`\n(`owner state`'s `protected`). Omitted when empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

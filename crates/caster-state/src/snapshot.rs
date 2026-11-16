@@ -190,8 +190,14 @@ fn build_card(
     card.owner.open_questions = open;
     card.owner.gates_waiting = next::gates_waiting(p, e, slices);
     card.owner.gates_waiting.truncate(CARD_LIST_MAX);
+    card.owner.protected_waiting = crate::owner::protected_requests(&e.ledger)
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    card.owner.protected_waiting.truncate(CARD_LIST_MAX);
     card.owner.needs_owner = open > 0
         || !card.owner.gates_waiting.is_empty()
+        || !card.owner.protected_waiting.is_empty()
         || budget.verdict == caster_contracts::economy::Verdict::Hold
         || slices
             .iter()
@@ -450,7 +456,7 @@ pub fn card_text(c: &StatusCard) -> String {
         lines.push((2, format!("Ready: {}.", ready.join("; "))));
     }
     let o = &c.owner;
-    if o.open_questions > 0 || !o.gates_waiting.is_empty() {
+    if o.open_questions > 0 || !o.gates_waiting.is_empty() || !o.protected_waiting.is_empty() {
         let mut s = format!(
             "Owner: {} open {}",
             o.open_questions,
@@ -458,6 +464,12 @@ pub fn card_text(c: &StatusCard) -> String {
         );
         if !o.gates_waiting.is_empty() {
             s.push_str(&format!("; gates waiting for sign-off: {}", o.gates_waiting.join(", ")));
+        }
+        if !o.protected_waiting.is_empty() {
+            s.push_str(&format!(
+                "; protected paths waiting for the owner: {}",
+                o.protected_waiting.join(", ")
+            ));
         }
         s.push('.');
         lines.push((1, s));

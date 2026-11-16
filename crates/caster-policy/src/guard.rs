@@ -35,6 +35,7 @@ pub fn guard_check_with(g: &GuardSpec, input: &GuardInput, canon: &dyn Fn(&Path)
                     cwd,
                     branch: None,
                     canon,
+                    read: None,
                 };
                 view.command(&command, Shell::Sh, false, &at)
             }
@@ -135,6 +136,7 @@ fn tool_call(view: &View, name: &str, input: &Value, cwd: PathBuf, canon: &dyn F
                     cwd: ctx.cwd.clone(),
                     branch: None,
                     canon,
+                    read: None,
                 };
                 ctx.cwd = view.abs(dir, &ctx.cwd, &at);
             }
@@ -175,6 +177,7 @@ fn entry(ctx: &ToolCtx, key: &str, v: &Value, depth: u32) -> Out {
         cwd: ctx.cwd.clone(),
         branch: None,
         canon: ctx.canon,
+        read: None,
     };
     if COMMAND_KEYS.contains(&key) {
         return match v {

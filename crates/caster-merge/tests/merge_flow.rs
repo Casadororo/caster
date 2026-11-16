@@ -4,7 +4,8 @@ mod common;
 
 use caster_contracts::ErrorCode;
 use caster_contracts::flow::GateMode;
-use caster_contracts::ledger::Event;
+use caster_contracts::input::MergeStageInput;
+use caster_contracts::ledger::{Event, MergeRefused, Source};
 use caster_contracts::review::DecisionValue;
 use caster_io::fsx::sha256_hex;
 use caster_merge::merge::{lock_path, read_lock};
@@ -234,6 +235,83 @@ fn merge_stage_refuses_protected() {
     let staged = w.stage("G1-S2").unwrap();
     assert_eq!(staged.picked.len(), 1);
     assert!(w.plan(&["G1-S2"]).unwrap().rows[0].blockers[0].starts_with("staged"));
+}
+
+/// `merge stage` records each protected-path refusal as `merge.refused {id, code, paths}` before it returns the
+/// error (app.md §3.10), under the ops-dir lock; `--plan` records nothing, and a stage that passes records no
+/// refusal.
+#[test]
+fn merge_stage_records_refusal() {
+    let cfg = public_config();
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&cfg)
+        .brief("G1-S2")
+        .push()
+        .lane(
+            "G1-S2",
+            &[
+                ("src/ok.txt", "fine\n"),
+                (".caster/hooks/pre-commit", "#!/bin/sh\nexit 0\n"),
+            ],
+        );
+    let w = World::new(repo);
+    w.review_at_head("G1-S2", 1);
+    w.decide_all("G1-S2", 1);
+    let refusals = |w: &World| -> Vec<(Source, MergeRefused)> {
+        w.ledger()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                Event::MergeRefused(r) => Some((l.src, r)),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // `--plan` writes nothing, the refusal included.
+    let mut plan_ctx = w.ctx();
+    plan_ctx.opts.plan = true;
+    let mut input = MergeStageInput::default();
+    input.id = "G1-S2".into();
+    let e = caster_merge::merge::stage(&plan_ctx, input).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched);
+    assert!(refusals(&w).is_empty(), "the plan recorded nothing");
+
+    // The refusal is in the ledger when the error returns.
+    let e = w.stage("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched);
+    let got = refusals(&w);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let (src, r) = &got[0];
+    assert_eq!(r.id, "G1-S2");
+    assert_eq!(r.code, "PROTECTED_PATH_TOUCHED");
+    assert_eq!(r.paths, vec![".caster/hooks/pre-commit".to_string()]);
+    assert_eq!(src.cli.as_deref(), Some("merge.stage"));
+    let line = w
+        .ledger()
+        .into_iter()
+        .find(|l| l.event.kind() == "merge.refused")
+        .unwrap();
+    let v = serde_json::to_value(&line).unwrap();
+    assert_eq!(v["kind"], "merge.refused");
+    assert_eq!(v["paths"], serde_json::json!([".caster/hooks/pre-commit"]));
+
+    // The line is written under the ops-dir lock: while another holder keeps it, the refusal still returns and
+    // says that it was not recorded.
+    {
+        let _held = caster_io::opsfs::lock(&w.ops).unwrap();
+        let e = w.stage("G1-S2").unwrap_err();
+        assert_eq!(e.code, ErrorCode::ProtectedPathTouched);
+        assert!(e.message.contains("not recorded in the ledger"), "{}", e.message);
+        assert_eq!(refusals(&w).len(), 1, "nothing written past the lock");
+    }
+
+    // Each refusal is recorded; once the owner allows the paths, the stage passes and records none.
+    assert_eq!(code(w.stage("G1-S2")), ErrorCode::ProtectedPathTouched);
+    assert_eq!(refusals(&w).len(), 2);
+    w.allow_protected("G1-S2", &[".caster/hooks/*"]);
+    w.stage("G1-S2").expect("the owner allowed the paths");
+    assert_eq!(refusals(&w).len(), 2);
+    assert!(read_lock(&w.ops).unwrap().is_some());
 }
 
 #[test]

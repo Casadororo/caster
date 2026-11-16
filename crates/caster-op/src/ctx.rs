@@ -45,6 +45,20 @@ pub struct GlobalOpts {
     pub timings: bool,
 }
 
+/// The surface an invocation comes from. It decides the provenance and source of the owner acts it records
+/// (`tty` and `{cli, role}` from the CLI, `app` and `{app: true}` from the desktop app, app.md §3.10) and which
+/// owner check computes `owner_act` ([`Ctx::set_surface`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Surface {
+    /// The `caster` CLI and the MCP server: owner acts need a terminal ([`Capabilities::compute`]).
+    #[default]
+    Cli,
+    /// The desktop app: owner acts need the desktop owner check ([`Capabilities::compute_desktop`]).
+    App,
+}
+
 /// Where the project config of a context came from (architecture §4.3).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -133,6 +147,8 @@ pub struct Ctx {
     /// The tree hash of the plugin embedded in this binary (the `+<sha8>` of the local marketplace version), filled
     /// by the `caster` lib from `caster_adopt::plugin_tree_hash()`; `None` when nothing set it (a test context).
     pub plugin_tree: Option<String>,
+    /// The surface this context serves: [`Surface::Cli`] unless [`Ctx::set_surface`] chose the app.
+    pub surface: Surface,
 }
 
 impl Ctx {
@@ -154,7 +170,18 @@ impl Ctx {
             opts: GlobalOpts::default(),
             project_error: None,
             plugin_tree: None,
+            surface: Surface::Cli,
         }
+    }
+
+    /// Sets the surface and recomputes the capabilities with that surface's owner check, so a context never
+    /// pairs the app's provenance with the terminal check or the reverse.
+    pub fn set_surface(&mut self, surface: Surface) {
+        self.surface = surface;
+        self.caps = match surface {
+            Surface::App => Capabilities::compute_desktop(&self.env, &self.cwd, &self.user),
+            Surface::Cli => Capabilities::compute(&self.env, &self.cwd, &self.user),
+        };
     }
 
     /// The project, or the error to return when there is none: the load error of an invalid config, else

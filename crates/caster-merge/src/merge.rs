@@ -18,7 +18,7 @@ use caster_contracts::config::ProjectConfig;
 use caster_contracts::flow::{GateMode, GateResult, MergeAbort, MergePlan, MergePlanRow, MergeResult, MergeStage};
 use caster_contracts::ids::SliceId;
 use caster_contracts::input::{MergeAbortInput, MergeFinishInput, MergePlanInput, MergeStageInput};
-use caster_contracts::ledger::{Event, MergedEvent};
+use caster_contracts::ledger::{Event, MergeRefused, MergedEvent};
 use caster_contracts::owner::StatusEntry;
 use caster_contracts::review::Review;
 use caster_contracts::{CasterError, ErrorCode};
@@ -162,6 +162,26 @@ fn protected_refusal(id: &str, paths: &[String]) -> CasterError {
         ),
     )
     .with_run(&cmd)
+}
+
+/// Appends `merge.refused {id, code, paths}` for a refusal under the ops-dir lock and returns the refusal, so the
+/// owner sees the request (`owner state`'s `protected`, the card's `protected_waiting`, app.md §3.10). When the line
+/// cannot be written, the refusal still returns, its message saying the request was not recorded.
+fn record_refusal(repo: &Repo, id: &str, paths: &[String], mut refusal: CasterError) -> CasterError {
+    let mut event = MergeRefused::default();
+    event.id = id.to_string();
+    // Debug prints the serialised name, `PROTECTED_PATH_TOUCHED`.
+    event.code = format!("{:?}", refusal.code);
+    event.paths = paths.to_vec();
+    let written =
+        opsfs::lock(repo.ops_dir()).and_then(|held| repo.record_held(&held, "merge.stage", Event::MergeRefused(event)));
+    if let Err(e) = written {
+        refusal.message = format!(
+            "{} (the request was not recorded in the ledger: {})",
+            refusal.message, e.message
+        );
+    }
+    refusal
 }
 
 /// The integration HEAD, when it is still the base the merge was staged on. A commit on the integration branch
@@ -377,7 +397,11 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
     }
     let protected = touched(&repo, &trusted, &head, &src.head)?;
     if !protected.is_empty() && !allowed_protected(&repo.owner_acts()?, &id.raw, &protected) {
-        return Err(protected_refusal(&id.raw, &protected));
+        let refusal = protected_refusal(&id.raw, &protected);
+        if ctx.plan_only() {
+            return Err(refusal);
+        }
+        return Err(record_refusal(&repo, &id.raw, &protected, refusal));
     }
 
     let lock = MergeLock {

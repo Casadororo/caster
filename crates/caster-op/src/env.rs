@@ -40,6 +40,10 @@ pub struct EnvFacts {
     /// An agent host (`claude`, `codex` ...) found among the process's ancestors, which removes `owner_act` like
     /// a marker does. The `caster` lib fills it when an owner act is otherwise possible; tests set it.
     pub agent_ancestor: Option<String>,
+    /// The ancestor walk ran, so `agent_ancestor` is its answer rather than "not looked". The desktop owner check
+    /// ([`Capabilities::compute_desktop`]) requires it in place of a terminal (app.md §4.1); set it with
+    /// [`EnvFacts::with_ancestry`].
+    pub ancestry_checked: bool,
 }
 
 impl EnvFacts {
@@ -73,6 +77,14 @@ impl EnvFacts {
             facts.get("CASTER_ROLE").and_then(|r| Role::from_name(r.trim()))
         };
         facts
+    }
+
+    /// Records the answer of the ancestor walk (`caster_io::proc::agent_ancestor`): the agent host found, or
+    /// `None` when the chain holds none. Marks the walk as run.
+    pub fn with_ancestry(mut self, agent_ancestor: Option<String>) -> Self {
+        self.agent_ancestor = agent_ancestor;
+        self.ancestry_checked = true;
+        self
     }
 
     /// A variable's value. Names compare case-insensitively on Windows, as the OS does.
@@ -152,22 +164,32 @@ impl Capabilities {
     /// - `owner_act` also needs no agent marker, no agent host among the ancestors, and a terminal on both stdin
     ///   and stdout.
     pub fn compute(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Self {
-        let home = env.home();
-        let in_clone = user
-            .executors
-            .iter()
-            .filter_map(|e| expand_home(e.clone.trim(), home.as_deref()))
-            .any(|clone| is_within(cwd, &clone));
-        let confined = env.sandbox || in_clone;
-        Self {
-            read_claude_data: !confined,
-            owner_act: !confined
-                && env.agent_markers.is_empty()
-                && env.agent_ancestor.is_none()
-                && env.stdin_tty
-                && env.stdout_tty,
-            network: !confined,
-            write_machine: !confined,
+        let mut caps = Self::unconfined_or_none(env, cwd, user);
+        caps.owner_act = caps.owner_act
+            && env.agent_markers.is_empty()
+            && env.agent_ancestor.is_none()
+            && env.stdin_tty
+            && env.stdout_tty;
+        caps
+    }
+
+    /// The capabilities of the desktop app (app.md §4.1): the same as [`Capabilities::compute`] for every
+    /// capability, except that `owner_act` needs the ancestor walk to have run ([`EnvFacts::ancestry_checked`])
+    /// instead of a terminal on stdin and stdout, which a GUI process never has. No agent marker, no agent host
+    /// among the ancestors and no confinement are required as before. [`desktop_refusal`] says why it is off.
+    pub fn compute_desktop(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Self {
+        let mut caps = Self::unconfined_or_none(env, cwd, user);
+        caps.owner_act =
+            caps.owner_act && env.agent_markers.is_empty() && env.agent_ancestor.is_none() && env.ancestry_checked;
+        caps
+    }
+
+    /// Every capability, or none at all in a sandbox or under a configured executor clone.
+    fn unconfined_or_none(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Self {
+        if confinement(env, cwd, user).is_some() {
+            Self::default()
+        } else {
+            Self::all()
         }
     }
 
@@ -199,6 +221,48 @@ impl Capabilities {
             ),
         })
     }
+}
+
+/// What confines an invocation to plain reads: a sandbox, or a working directory under a configured executor clone.
+fn confinement(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Option<&'static str> {
+    if env.sandbox {
+        return Some("it runs in a sandbox");
+    }
+    let home = env.home();
+    let in_clone = user
+        .executors
+        .iter()
+        .filter_map(|e| expand_home(e.clone.trim(), home.as_deref()))
+        .any(|clone| is_within(cwd, &clone));
+    in_clone.then_some("its working directory is under an executor clone")
+}
+
+/// Why the desktop app may not record owner acts here, as one banner sentence (app.md §4.1), or `None` when
+/// [`Capabilities::compute_desktop`] grants `owner_act`. Every reason that holds is named, in a fixed order; the
+/// text holds marker and program names only, never a variable's value.
+pub fn desktop_refusal(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Option<String> {
+    let mut reasons: Vec<String> = Vec::new();
+    if !env.agent_markers.is_empty() {
+        reasons.push(format!(
+            "an agent or executor marker is set in its environment ({})",
+            env.agent_markers.join(", ")
+        ));
+    }
+    if let Some(why) = confinement(env, cwd, user) {
+        reasons.push(why.to_string());
+    }
+    if let Some(host) = &env.agent_ancestor {
+        reasons.push(format!("an agent host ({host}) is among its ancestors"));
+    } else if !env.ancestry_checked {
+        reasons.push("its ancestors were not checked for an agent host".to_string());
+    }
+    if reasons.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Owner acts are off in this app: {}. It shows the project read-only.",
+        reasons.join("; ")
+    ))
 }
 
 /// An absolute path from a configured one (an executor clone or home, a `path_extra` entry): `~` and `~/x` expand
