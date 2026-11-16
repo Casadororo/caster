@@ -632,7 +632,7 @@ The exact fields are the Rust types in §7.1. Fields are only ever added (§6.3)
 
 `at` is in whole seconds. `budget.pace` is `on`, `ahead` or `behind`, and empty when there is no quota reading to pace against (`caster budget` gives `null` then).
 
-**`caster.next/1`**: `{verdict, actions:[{rank, kind, id?, why, do:{agent?, prompt?, tool?, args?, cmd?, background?}, est_window_pct?}]}`.
+**`caster.next/1`**: `{verdict, actions:[{rank, kind, id?, why, do:{agent?, prompt?, tool?, args?, cmd?, background?}, est_window_pct?}]}`. It also carries `waiting:[{id, stage, on}]` (omitted when empty): planned or briefed slices whose dependencies have not merged, shown and never acted on; `caster.status/1` carries the same list.
 
 - `kind` is one of `push`, `merge`, `decide`, `review`, `resume`, `relaunch`, `check_stalled`, `check_run`, `launch`, `launch_executor`, `brief`, `ask_owner`.
 - `do` is ready to execute: the orchestrator copies `prompt` into the Agent tool, or `args` into the named tool, without composing anything itself. `background: true` (only on `launch_executor`) tells the orchestrator to run `cmd` with the Bash tool's `run_in_background` (§12.3).
@@ -1327,7 +1327,7 @@ The hook never calls `caster`, so humans and executors are verified too.
 
 When the repository uses Git LFS, it then runs `git lfs pre-push "$@"` (§16).
 
-**`lane commit <ID> -m S`** builds the subject and trailers from conventions, then runs `git -c core.hooksPath=<main_root>/<hooks_path> commit`, with the **main root's** hooks directory as an absolute path. This defeats the hooksPath reset that comes with worktree creation, and it means a lane's edited copy of `.caster/hooks/` is never the one that runs. It then confirms that a gate record exists for the new tree.
+**`lane commit <ID> -m S`** builds the subject and trailers from conventions, then runs `git -c core.hooksPath=<main_root>/<hooks_path> commit`, with the **main root's** hooks directory as an absolute path. This defeats the hooksPath reset that comes with worktree creation, and it means a lane's edited copy of `.caster/hooks/` is never the one that runs. Before the commit it runs, resumes or waits on the gate for the staged tree (at most 540 s per call; `GATE_RUNNING` names the command that continues), so the hook only finds the recorded pass and git's timeout never cuts a slow gate; it refuses hooks generated for another verify (`GATE_MISSING`). It then confirms that a gate record exists for the new tree. A full request (`gate run --full`, or the plan of a code tree) is answered only by a full pass; a fast pass never satisfies it. Every failed run keeps its log, and the error names the failing step with the log's tail.
 
 **`accept <ID> [--on DIR]`** reads the brief from the integration branch at its brief commit (§6.6), never from the lane tree. Each `run:` line is checked with BR009 and with `check_bash` under the merger's policy (`ctx.providers.policy.spec(ctx, Actor::Merger, …)`) before it is spawned; a denied line fails with `POLICY_DENIED` and nothing runs. The lines run with a timeout of `gate.timeout_min`.
 
