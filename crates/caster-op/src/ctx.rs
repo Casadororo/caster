@@ -210,6 +210,6 @@ impl Ctx {
 
     /// The text render options of this invocation.
     pub fn render_opts(&self) -> RenderOpts {
-        RenderOpts::from_opts(&self.opts, self.env.stdout_tty)
+        RenderOpts::from_env(&self.opts, &self.env)
     }
 }

@@ -661,8 +661,24 @@ fn merge_h(d: &str) -> String {
 // ───────────────────────────── the captures
 
 /// Replaces what varies between runs with fixed values: dates and clock times, the gate's and a lane's
-/// durations, and SHAs (each real SHA gets one stand-in, by order of first appearance in `shas`).
+/// durations, and SHAs (each real SHA gets one stand-in, by order of first appearance in `shas`). The text between
+/// two ANSI sequences is masked on its own, so a coloured SHA is masked like a plain one and no sequence changes.
 pub fn mask(text: &str, shas: &mut BTreeMap<String, String>) -> String {
+    static ESC: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").expect("valid"));
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for m in ESC.find_iter(text) {
+        out.push_str(&mask_plain(&text[last..m.start()], shas));
+        out.push_str(m.as_str());
+        last = m.end();
+    }
+    out.push_str(&mask_plain(&text[last..], shas));
+    out
+}
+
+/// [`mask`] of text without ANSI sequences.
+fn mask_plain(text: &str, shas: &mut BTreeMap<String, String>) -> String {
     static RULES: std::sync::LazyLock<Vec<(Regex, &'static str)>> = std::sync::LazyLock::new(|| {
         [
             (r"\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}Z", "2026-11-10 13:58:12Z"),
@@ -973,6 +989,20 @@ mod tests {
         assert!(!a.contains("ee45a57") && !a.contains("1228975"), "{a}");
         let words: Vec<&str> = a.split_whitespace().collect();
         assert_eq!(words[6], words[10], "one SHA, one stand-in: {a}");
+        assert_eq!(shas.len(), 2);
+        // A coloured SHA is masked like a plain one, with the same stand-in, and the colour stays.
+        let c = mask(
+            "\u{1b}[2mee45a57\u{1b}[0m \u{1b}[1mW1-SIG\u{1b}[0m at 2026-11-15 22:19 UTC",
+            &mut shas,
+        );
+        assert_eq!(
+            c,
+            format!(
+                "\u{1b}[2m{}\u{1b}[0m \u{1b}[1mW1-SIG\u{1b}[0m at 2026-11-10 14:32 UTC",
+                words[6]
+            ),
+            "{c}"
+        );
         assert_eq!(shas.len(), 2);
     }
 }

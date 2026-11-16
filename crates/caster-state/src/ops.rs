@@ -31,6 +31,8 @@ use std::fmt::Write as _;
 
 /// How many actions `next` returns without `--limit`.
 const DEFAULT_NEXT: usize = 10;
+/// The waiting slices `next` lists by name; the rest are counted.
+const WAITING_SHOWN: usize = 5;
 
 caster_op::declare_output!(
     /// An op output of this crate: it serialises as, and has the JSON Schema of, its data contract.
@@ -79,7 +81,7 @@ impl Op for NextOp {
     const DATA_CONTRACT: &'static str = "caster.next/1";
     const MCP: Option<McpMeta> = Some(McpMeta::new("next", McpFamily::Core, McpMeta::ORCHESTRATOR_ROLES));
     type Input = NextInput;
-    type Output = Out<NextOutput>;
+    type Output = NextOut;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
         let limit = input
@@ -90,7 +92,60 @@ impl Op for NextOp {
         let mut out = NextOutput::default();
         out.verdict = c.budget.verdict;
         out.actions = c.actions.into_iter().take(limit).collect();
-        Ok(out.into())
+        Ok(TextPlus(out, c.waiting))
+    }
+}
+
+/// An output whose data is the contract type `T`, which it serialises as (with that contract's JSON Schema), and
+/// `E`, more for the text only.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TextPlus<T, E>(pub T, pub E);
+
+/// `next`'s output: the `caster.next/1` data and the slices that wait on an unmerged dependency, which the text
+/// lists after the ranked actions.
+///
+/// CR caster-contracts::state::ActionKind: a `wait` kind (shown, never acted on) would carry the waiting slices in
+/// the data too; until then they are text only, and the data simply proposes no brief or launch for them.
+pub type NextOut = TextPlus<NextOutput, Vec<Waiting>>;
+
+/// `queue show`'s output: the `caster.queue.show/1` data and, for the default day, the UTC-named queue file of
+/// today that the text points at (see [`owner::queue_show`]).
+pub type QueueShowOut = TextPlus<QueueShow, Option<String>>;
+
+/// A slice that waits: its ID, its stage (planned or briefed) and the dependencies that have not merged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Waiting {
+    pub id: String,
+    pub stage: Stage,
+    pub on: Vec<String>,
+}
+
+impl<T, E> std::ops::Deref for TextPlus<T, E> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: serde::Serialize, E> serde::Serialize for TextPlus<T, E> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<T: caster_op::schemars::JsonSchema, E> caster_op::schemars::JsonSchema for TextPlus<T, E> {
+    fn inline_schema() -> bool {
+        T::inline_schema()
+    }
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        T::schema_name()
+    }
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        T::schema_id()
+    }
+    fn json_schema(generator: &mut caster_op::schemars::SchemaGenerator) -> caster_op::schemars::Schema {
+        T::json_schema(generator)
     }
 }
 
@@ -580,10 +635,10 @@ impl Op for QueueShowOp {
     const ABOUT: &'static str = "Show a day's queue";
     const DATA_CONTRACT: &'static str = "caster.queue.show/1";
     type Input = QueueShowInput;
-    type Output = Out<QueueShow>;
+    type Output = QueueShowOut;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
-        owner::queue_show(ctx, input.date.as_deref()).map(Into::into)
+        owner::queue_show(ctx, input.date.as_deref()).map(|(show, utc_named)| TextPlus(show, utc_named))
     }
 }
 
@@ -890,14 +945,107 @@ fn kind_word(k: caster_contracts::state::ActionKind) -> &'static str {
     }
 }
 
-fn row_line(r: &SliceRow) -> String {
-    let mut s = format!("{:<12} {:<10}", r.id, stage_word(r.stage));
+/// A stage word in its tone, padded to `width` after the colour: done stages green, a lane at work in the accent.
+fn stage_painted(o: &RenderOpts, s: Stage, width: usize) -> String {
+    let w = stage_word(s);
+    let painted = match s {
+        Stage::Merged | Stage::Pushed | Stage::SignedOff => o.good(w),
+        Stage::Building => o.accent(w),
+        _ => w.to_string(),
+    };
+    padded(painted, w, width)
+}
+
+/// `painted` (the colour of `plain`) followed by the spaces that pad `plain` to `width` characters.
+fn padded(painted: String, plain: &str, width: usize) -> String {
+    let n = width.saturating_sub(plain.chars().count());
+    painted + &" ".repeat(n)
+}
+
+/// Flags as `[a,b]`, each in its tone: red for what went wrong, cyan for the owner's hold, the accent otherwise.
+fn flags_painted(o: &RenderOpts, flags: &[Flag]) -> String {
+    let words: Vec<String> = flags
+        .iter()
+        .map(|f| {
+            let w = flag_word(*f);
+            match f {
+                Flag::Rejected | Flag::Cut | Flag::RunDead | Flag::Stalled | Flag::GateMissing => o.alarm(w),
+                Flag::Held => o.owner(w),
+                _ => o.accent(w),
+            }
+        })
+        .collect();
+    format!("[{}]", words.join(","))
+}
+
+/// The budget verdict in its tone: `go` green, `slow` the accent, `hold` red.
+fn verdict_painted(o: &RenderOpts, v: caster_contracts::economy::Verdict) -> String {
+    let w = snapshot::verdict_word(v);
+    paint_verdict(o, w)
+}
+
+fn paint_verdict(o: &RenderOpts, w: &str) -> String {
+    match w {
+        "go" => o.good(w),
+        "slow" => o.accent(w),
+        "hold" => o.alarm(w),
+        _ => w.to_string(),
+    }
+}
+
+/// The card's fact text (shared with the hooks, so never coloured itself) with its labels in their tones.
+fn card_painted(text: &str, o: &RenderOpts) -> String {
+    if !o.color {
+        return text.to_string();
+    }
+    let label = |line: &str, prefix: &str, paint: &dyn Fn(&str) -> String| {
+        line.strip_prefix(prefix).map(|rest| format!("{}{rest}", paint(prefix)))
+    };
+    let mut out = String::with_capacity(text.len() + 64);
+    for line in text.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        let painted = if let Some(rest) = body.strip_prefix("Project ") {
+            let (name, tail) = rest.split_once(' ').unwrap_or((rest, ""));
+            Some(
+                format!("{} {tail}", o.strong(&format!("Project {name}")))
+                    .trim_end()
+                    .to_string(),
+            )
+        } else if body.starts_with("Work is on hold") {
+            Some(o.alarm(body))
+        } else if let Some(rest) = body.strip_prefix("Budget verdict: ") {
+            let end = rest.find([',', '.']).unwrap_or(rest.len());
+            let (word, tail) = rest.split_at(end);
+            Some(format!("Budget verdict: {}{tail}", paint_verdict(o, word)))
+        } else if body == "Nothing is running." {
+            Some(o.dim(body))
+        } else {
+            label(body, "Running:", &|p| o.accent(p))
+                .or_else(|| label(body, "Ready:", &|p| o.accent(p)))
+                .or_else(|| label(body, "Owner:", &|p| o.owner(p)))
+                .or_else(|| label(body, "Executors:", &|p| o.dim(p)))
+                .or_else(|| label(body, "Warning:", &|p| o.accent(p)))
+        };
+        out.push_str(painted.as_deref().unwrap_or(body));
+        out.push_str(nl);
+    }
+    out
+}
+
+fn row_line(r: &SliceRow, o: &RenderOpts) -> String {
+    let mut s = format!(
+        "{} {}",
+        padded(o.strong(&r.id), &r.id, 12),
+        stage_painted(o, r.stage, 10)
+    );
     if !r.flags.is_empty() {
-        let flags: Vec<&str> = r.flags.iter().map(|f| flag_word(*f)).collect();
-        let _ = write!(s, " [{}]", flags.join(","));
+        let _ = write!(s, " {}", flags_painted(o, &r.flags));
     }
     if r.executor != caster_core::conventions::PRIMARY_EXECUTOR && !r.executor.is_empty() {
-        let _ = write!(s, " ({})", r.executor);
+        let _ = write!(s, " {}", o.dim(&format!("({})", r.executor)));
     }
     if !r.title.is_empty() {
         let _ = write!(s, " {}", r.title);
@@ -905,20 +1053,38 @@ fn row_line(r: &SliceRow) -> String {
     s.trim_end().to_string()
 }
 
-fn chain_line(i: &EvidenceItem) -> String {
+/// One evidence line: `+` (green) for evidence found, the whole line faint for evidence missing.
+fn chain_line(i: &EvidenceItem, o: &RenderOpts) -> String {
+    if !i.matched {
+        return format!(
+            "  {}",
+            o.dim(&format!("- {:<10} {:<8} {}", stage_word(i.stage), i.source, i.detail))
+        );
+    }
     format!(
-        "  {} {:<10} {:<8} {}",
-        if i.matched { "+" } else { "-" },
+        "  {} {:<10} {} {}",
+        o.good("+"),
         stage_word(i.stage),
-        i.source,
+        padded(o.dim(&i.source), &i.source, 8),
         i.detail
     )
 }
 
-fn action_line(a: &NextAction) -> String {
-    let mut s = format!("{}. {}", a.rank, kind_word(a.kind));
+/// The kind of an action in its tone: owner questions cyan, checks of a lane in trouble red, the rest the accent.
+fn kind_painted(o: &RenderOpts, k: caster_contracts::state::ActionKind) -> String {
+    use caster_contracts::state::ActionKind as K;
+    let w = kind_word(k);
+    match k {
+        K::AskOwner => o.owner(w),
+        K::CheckStalled | K::CheckRun => o.alarm(w),
+        _ => o.accent(w),
+    }
+}
+
+fn action_line(a: &NextAction, o: &RenderOpts) -> String {
+    let mut s = format!("{} {}", o.dim(&format!("{}.", a.rank)), kind_painted(o, a.kind));
     if let Some(id) = &a.id {
-        let _ = write!(s, " {id}");
+        let _ = write!(s, " {}", o.strong(id));
     }
     let _ = write!(s, ": {}", a.why);
     let d = &a.do_;
@@ -944,7 +1110,7 @@ fn action_line(a: &NextAction) -> String {
         _ => String::new(),
     };
     if !what.is_empty() {
-        let _ = write!(s, "\n   do: {what}");
+        let _ = write!(s, "\n   {} {what}", o.dim("do:"));
     }
     s
 }
@@ -970,45 +1136,68 @@ fn usage_line(u: &Usage) -> String {
 }
 
 /// The full snapshot as text: the card's facts, then one line per slice.
-pub(crate) fn render_snapshot(s: &StatusSnapshot, out: &mut String, _opts: &RenderOpts) {
-    out.push_str(&crate::card_text(&s.card));
+pub(crate) fn render_snapshot(s: &StatusSnapshot, out: &mut String, opts: &RenderOpts) {
+    render_card(&s.card, out, opts);
     if !s.slices.is_empty() {
-        out.push_str("Slices:\n");
+        let _ = writeln!(out, "{}", opts.strong("Slices:"));
         for r in &s.slices {
             out.push_str("  ");
-            out.push_str(&row_line(r));
+            out.push_str(&row_line(r, opts));
             out.push('\n');
         }
     }
     let open = s.questions.iter().filter(|q| q.is_open()).count();
     if open > 0 {
-        let _ = writeln!(out, "Open questions: {open}");
+        let _ = writeln!(out, "{} {open}", opts.owner("Open questions:"));
     }
     for e in &s.errors {
-        let _ = writeln!(out, "error: {e}");
+        let _ = writeln!(out, "{} {e}", opts.alarm("error:"));
     }
 }
 
-impl RenderText for Out<NextOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        let _ = writeln!(out, "Budget verdict: {}", snapshot::verdict_word(self.0.verdict));
+/// `status --card` as text: the card's facts, their labels in their tones.
+pub(crate) fn render_card(c: &caster_contracts::state::StatusCard, out: &mut String, opts: &RenderOpts) {
+    out.push_str(&card_painted(&crate::card_text(c), opts));
+}
+
+impl RenderText for NextOut {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let _ = writeln!(out, "Budget verdict: {}", verdict_painted(opts, self.0.verdict));
         if self.0.actions.is_empty() {
             out.push_str("Nothing to do.\n");
         }
         for a in &self.0.actions {
-            out.push_str(&action_line(a));
+            out.push_str(&action_line(a, opts));
             out.push('\n');
+        }
+        // After the ranked actions: what waits, and on what (the first few; `--quiet` leaves them out). No brief or
+        // launch is proposed for these.
+        if self.1.is_empty() || opts.quiet {
+            return;
+        }
+        let _ = writeln!(out, "{}", opts.dim("Waiting on a dependency:"));
+        for w in self.1.iter().take(WAITING_SHOWN) {
+            let _ = writeln!(
+                out,
+                "   {} {}",
+                opts.strong(&w.id),
+                opts.dim(&format!("{}, waits on {}", stage_word(w.stage), w.on.join(", ")))
+            );
+        }
+        if self.1.len() > WAITING_SHOWN {
+            let more = self.1.len() - WAITING_SHOWN;
+            let _ = writeln!(out, "   {}", opts.dim(&format!("+{more} more (caster slice list)")));
         }
     }
 }
 
 impl RenderText for Out<SliceList> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         if self.0.rows.is_empty() {
             out.push_str("No slices.\n");
         }
         for r in &self.0.rows {
-            out.push_str(&row_line(r));
+            out.push_str(&row_line(r, opts));
             out.push('\n');
         }
         if let Some(c) = &self.0.next_cursor {
@@ -1018,9 +1207,9 @@ impl RenderText for Out<SliceList> {
 }
 
 impl RenderText for Out<SliceDetail> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         let d = &self.0;
-        out.push_str(&row_line(&d.row));
+        out.push_str(&row_line(&d.row, opts));
         out.push('\n');
         if let Some(p) = &d.planned
             && !p.depends.is_empty()
@@ -1058,7 +1247,7 @@ impl RenderText for Out<SliceDetail> {
         if !d.evidence.is_empty() {
             out.push_str("  evidence:\n");
             for i in &d.evidence {
-                out.push_str(&chain_line(i));
+                out.push_str(&chain_line(i, opts));
                 out.push('\n');
             }
         }
@@ -1066,24 +1255,23 @@ impl RenderText for Out<SliceDetail> {
 }
 
 impl RenderText for Out<StageExplain> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         let x = &self.0;
-        let _ = write!(out, "{} is {}", x.id, stage_word(x.stage));
+        let _ = write!(out, "{} is {}", opts.strong(&x.id), stage_painted(opts, x.stage, 0));
         if !x.flags.is_empty() {
-            let flags: Vec<&str> = x.flags.iter().map(|f| flag_word(*f)).collect();
-            let _ = write!(out, " [{}]", flags.join(","));
+            let _ = write!(out, " {}", flags_painted(opts, &x.flags));
         }
         out.push('\n');
         for i in &x.chain {
-            out.push_str(&chain_line(i));
+            out.push_str(&chain_line(i, opts));
             out.push('\n');
         }
     }
 }
 
 impl RenderText for Out<SliceNewOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        let _ = writeln!(out, "planned {} in {}", self.0.slice.id, self.0.plan_path);
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let _ = writeln!(out, "planned {} in {}", opts.strong(&self.0.slice.id), self.0.plan_path);
     }
 }
 
@@ -1145,7 +1333,7 @@ impl RenderText for Out<QuotaOutput> {
 }
 
 impl RenderText for Out<RecoverOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         match self.0.cut_at {
             Some(t) => {
                 let _ = writeln!(out, "Last cut: {}", t.format("%Y-%m-%d %H:%M UTC"));
@@ -1156,7 +1344,7 @@ impl RenderText for Out<RecoverOutput> {
             out.push_str("Nothing to recover.\n");
         }
         for a in &self.0.actions {
-            out.push_str(&action_line(a));
+            out.push_str(&action_line(a, opts));
             out.push('\n');
         }
     }
@@ -1327,12 +1515,21 @@ impl RenderText for Out<QueueNote> {
     }
 }
 
-impl RenderText for Out<QueueShow> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+impl RenderText for QueueShowOut {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         let _ = writeln!(out, "queue {}", self.0.date);
         for n in &self.0.notes {
             out.push_str(n);
             out.push('\n');
+        }
+        if let Some(d) = &self.1 {
+            let _ = writeln!(
+                out,
+                "{}",
+                opts.dim(&format!(
+                    "Notes written before the queue used local time are under {d}: caster queue show --date {d}"
+                ))
+            );
         }
     }
 }
@@ -1363,4 +1560,57 @@ pub fn register(r: &mut Registry) {
     r.add::<AttestPrivateOp>();
     r.add::<QueueNoteOp>();
     r.add::<QueueShowOp>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waiting(n: usize) -> NextOut {
+        let w = (1..=n)
+            .map(|i| Waiting {
+                id: format!("G1-S{}", i + 1),
+                stage: Stage::Planned,
+                on: vec!["G1-S1".to_string()],
+            })
+            .collect();
+        TextPlus(NextOutput::default(), w)
+    }
+
+    fn text(out: &NextOut, quiet: bool) -> String {
+        let mut o = RenderOpts::default();
+        o.quiet = quiet;
+        let mut t = String::new();
+        out.render_text(&mut t, &o);
+        t
+    }
+
+    #[test]
+    fn next_lists_a_few_waiting_slices_and_counts_the_rest() {
+        let t = text(&waiting(WAITING_SHOWN + 3), false);
+        let lines: Vec<&str> = t.lines().skip_while(|l| !l.starts_with("Waiting")).collect();
+        assert_eq!(lines.len(), 1 + WAITING_SHOWN + 1, "{t}");
+        assert_eq!(lines[1], "   G1-S2 planned, waits on G1-S1");
+        assert_eq!(lines.last().copied(), Some("   +3 more (caster slice list)"));
+
+        let t = text(&waiting(WAITING_SHOWN), false);
+        assert!(!t.contains("more"), "{t}");
+        assert!(!text(&waiting(2), true).contains("Waiting"), "--quiet leaves them out");
+    }
+
+    #[test]
+    fn queue_show_points_at_the_utc_named_file() {
+        let mut show = QueueShow::default();
+        show.date = "2026-11-15".into();
+        show.notes = vec!["- 22:11 look".into()];
+        let mut t = String::new();
+        TextPlus(show.clone(), Some("2026-11-16".to_string())).render_text(&mut t, &RenderOpts::default());
+        assert_eq!(
+            t,
+            "queue 2026-11-15\n- 22:11 look\nNotes written before the queue used local time are under 2026-11-16: \
+             caster queue show --date 2026-11-16\n"
+        );
+        let json = serde_json::to_value(TextPlus(show.clone(), Some("x".to_string()))).unwrap();
+        assert_eq!(json, serde_json::to_value(&show).unwrap(), "the data is the contract's");
+    }
 }

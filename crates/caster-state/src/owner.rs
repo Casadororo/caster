@@ -20,6 +20,7 @@ use caster_contracts::state::{GateState, OwnerState, ProtectedRequest, Stage};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::ledger::{Filter, Ledger};
 use caster_op::{Capability, Ctx, ProjectHandle, Surface};
+use chrono::{DateTime, FixedOffset, Utc};
 use std::path::{Path, PathBuf};
 
 /// The group a question goes to when none is given.
@@ -519,16 +520,31 @@ fn valid_date(d: &str) -> Result<String, CasterError> {
         .map_err(|_| usage(format!("invalid date {d}: use yyyy-mm-dd")))
 }
 
-/// `queue note <TEXT>`: a line `- HH:MM <text>` in today's queue (UTC).
+/// The owner's offset from UTC at `now`: this machine's local zone. The queue is the owner's notebook, so its
+/// file dates and note times are the owner's local ones; notes written before (UTC dates and times) keep their
+/// files and still read by date.
+fn owner_offset(now: DateTime<Utc>) -> FixedOffset {
+    *now.with_timezone(&chrono::Local).offset()
+}
+
+/// The queue file's date and the note's time at a local moment: `(yyyy-mm-dd, HH:MM)`.
+fn queue_stamp(at: DateTime<FixedOffset>) -> (String, String) {
+    (at.format("%Y-%m-%d").to_string(), at.format("%H:%M").to_string())
+}
+
+/// `queue note <TEXT>`: a line `- HH:MM <text>` in today's queue, both in the owner's local time.
 pub(crate) fn queue_note(ctx: &Ctx, text: &str) -> Result<QueueNote, CasterError> {
+    queue_note_in(ctx, text, owner_offset(ctx.now()))
+}
+
+/// [`queue_note`] in the owner's zone `zone`.
+fn queue_note_in(ctx: &Ctx, text: &str, zone: FixedOffset) -> Result<QueueNote, CasterError> {
     let p = ctx.project()?;
     if text.trim().is_empty() {
         return Err(usage("caster queue note: the note text is required"));
     }
-    let now = ctx.now();
-    let date = now.format("%Y-%m-%d").to_string();
-    let line = caster_formats::queue::note_checked(&now.format("%H:%M").to_string(), text)
-        .map_err(|e| e.into_error(ErrorCode::Usage))?;
+    let (date, time) = queue_stamp(ctx.now().with_timezone(&zone));
+    let line = caster_formats::queue::note_checked(&time, text).map_err(|e| e.into_error(ErrorCode::Usage))?;
     let path = queue_path(p, &date);
     let mut out = QueueNote::default();
     out.date = date;
@@ -548,12 +564,28 @@ pub(crate) fn queue_note(ctx: &Ctx, text: &str) -> Result<QueueNote, CasterError
     Ok(out)
 }
 
-/// `queue show [--date D]`.
-pub(crate) fn queue_show(ctx: &Ctx, date: Option<&str>) -> Result<QueueShow, CasterError> {
+/// `queue show [--date D]`: the queue of `D`, by default the owner's local today. The default day also names
+/// the queue file of today's UTC date when that date is later than the local one and its file exists: notes
+/// written there before the queue used local time, which the local today does not show yet.
+pub(crate) fn queue_show(ctx: &Ctx, date: Option<&str>) -> Result<(QueueShow, Option<String>), CasterError> {
+    queue_show_in(ctx, date, owner_offset(ctx.now()))
+}
+
+/// [`queue_show`] in the owner's zone `zone`.
+fn queue_show_in(ctx: &Ctx, date: Option<&str>, zone: FixedOffset) -> Result<(QueueShow, Option<String>), CasterError> {
     let p = ctx.project()?;
+    let mut utc_named = None;
     let date = match date.map(str::trim).filter(|d| !d.is_empty()) {
         Some(d) => valid_date(d)?,
-        None => ctx.now().format("%Y-%m-%d").to_string(),
+        None => {
+            let now = ctx.now();
+            let local = now.with_timezone(&zone);
+            let utc_date = now.format("%Y-%m-%d").to_string();
+            if now.date_naive() > local.date_naive() && queue_path(p, &utc_date).is_file() {
+                utc_named = Some(utc_date);
+            }
+            queue_stamp(local).0
+        }
     };
     let text = read_text(&queue_path(p, &date))?;
     let mut out = QueueShow::default();
@@ -563,7 +595,7 @@ pub(crate) fn queue_show(ctx: &Ctx, date: Option<&str>) -> Result<QueueShow, Cas
         .map(str::to_string)
         .collect();
     out.date = date;
-    Ok(out)
+    Ok((out, utc_named))
 }
 
 /// The plan of a project, from the integration worktree (an absent file is an empty plan).
@@ -575,4 +607,81 @@ pub(crate) fn plan_text(p: &ProjectHandle) -> Result<(PathBuf, String), CasterEr
 /// Checks a plan text parses before it is extended.
 pub(crate) fn parse_plan(text: &str) -> Result<Plan, CasterError> {
     caster_formats::plan::parse(text).map_err(|e| e.into_error(ErrorCode::ConfigInvalid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caster_contracts::config::ProjectConfig;
+    use caster_op::{ConfigSource, fakes};
+    use std::sync::Arc;
+
+    #[test]
+    fn queue_stamp_is_the_local_date_and_time() {
+        let utc: DateTime<Utc> = "2026-11-16T01:11:00Z".parse().unwrap();
+        let west = FixedOffset::west_opt(3 * 3600).unwrap();
+        assert_eq!(
+            queue_stamp(utc.with_timezone(&west)),
+            ("2026-11-15".to_string(), "22:11".to_string()),
+            "01:11 UTC is 22:11 the day before, three hours west"
+        );
+        let east = FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+        assert_eq!(
+            queue_stamp(utc.with_timezone(&east)),
+            ("2026-11-16".to_string(), "06:41".to_string())
+        );
+    }
+
+    /// A context with a project whose ops dir is in `dir`, its clock at `at`.
+    fn ctx_at(dir: &Path, at: &str) -> Ctx {
+        let mut ctx = fakes::ctx(dir);
+        ctx.clock = Arc::new(fakes::FixedClock::new(at.parse().unwrap()));
+        ctx.project = Some(ProjectHandle::new(
+            ProjectConfig::default(),
+            ConfigSource::MainRoot,
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            dir.join("ops"),
+        ));
+        ctx
+    }
+
+    #[test]
+    fn queue_note_and_show_use_the_owner_zone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx_at(dir.path(), "2026-11-16T01:11:00Z");
+        let west = FixedOffset::west_opt(3 * 3600).unwrap();
+
+        // The UTC queue of before: a file named by today's UTC date, later than the owner's date.
+        let queue = dir.path().join("ops").join("queue");
+        std::fs::create_dir_all(&queue).unwrap();
+        std::fs::write(queue.join("2026-11-16.md"), "- 01:05 written in UTC\n").unwrap();
+
+        let note = queue_note_in(&ctx, "look at the parser", west).unwrap();
+        assert_eq!(note.date, "2026-11-15", "the owner's date, a day before UTC's");
+        assert_eq!(note.line, "- 22:11 look at the parser");
+        assert!(note.path.ends_with("2026-11-15.md"), "{}", note.path);
+
+        let (shown, utc_named) = queue_show_in(&ctx, None, west).unwrap();
+        assert_eq!(shown.date, "2026-11-15");
+        assert_eq!(shown.notes, ["- 22:11 look at the parser"]);
+        assert_eq!(
+            utc_named.as_deref(),
+            Some("2026-11-16"),
+            "the UTC-named file is pointed at"
+        );
+
+        let (old, hint) = queue_show_in(&ctx, Some("2026-11-16"), west).unwrap();
+        assert_eq!(old.notes, ["- 01:05 written in UTC"], "it still reads by its date");
+        assert_eq!(hint, None, "an explicit date names no other file");
+
+        // East of UTC the UTC date is never later, so yesterday's local file is not pointed at.
+        let east = FixedOffset::east_opt(9 * 3600).unwrap();
+        let ctx = ctx_at(dir.path(), "2026-11-15T16:00:00Z");
+        let (shown, utc_named) = queue_show_in(&ctx, None, east).unwrap();
+        assert_eq!((shown.date.as_str(), utc_named), ("2026-11-16", None));
+        // The same local and UTC date: nothing to point at either.
+        let (_, utc_named) = queue_show_in(&ctx, None, FixedOffset::east_opt(0).unwrap()).unwrap();
+        assert_eq!(utc_named, None);
+    }
 }

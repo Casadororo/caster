@@ -140,6 +140,16 @@ every gap is in the [CHANGELOG](CHANGELOG.md#known-gaps).
 `--json`, `--format text|json|jsonl|md`, `--plan`, `-C/--project <DIR>`, `--config <FILE>` (the user config),
 `--yes`, `--quiet`, `--no-color`, `--timings`, `--contract <N>` (serve major N of the data contract).
 
+The text format is coloured on a terminal, in one small palette of the terminal's own colours (bold, faint, yellow
+for the accent, cyan for the owner, green for done, red for alarms). `--no-color` or a non-empty `NO_COLOR` turns
+it off, `CLICOLOR_FORCE=1` turns it on without a terminal, `TERM=dumb` and `CLICOLOR=0` turn it off unless forced,
+and `json`, `jsonl` and `md` are never coloured. On Windows caster turns on the console's escape processing, and
+prints no colour on a console that refuses it. Control characters in the text output (from a plan title, a brief
+or a review finding) are dropped, except caster's own colour codes; the JSON keeps them, escaped.
+`queue note` and `queue show` use the owner's local date and time. Notes written before that change are in files
+named by their UTC date; when today's UTC date is later than the local one and its file exists, `queue show`
+names it.
+
 ### Command families
 
 | Job | Commands |
@@ -285,7 +295,10 @@ so. Run one comparison slice (`caster measure cost --compare`) before an executo
 - `caster budget --calibrate` regresses quota deltas against weighted token cost, per provider, and says
   `uncalibrated` rather than guess.
 - `caster next` never proposes a launch on hold, above `max_parallel`, or when a slice's `touches` overlap a
-  running lane's, and ranks executor-routed launches first when the Claude verdict is not `go`.
+  running lane's, and ranks executor-routed launches first when the Claude verdict is not `go`. It proposes no
+  brief and no launch for a slice whose dependencies have not all merged; its text lists those slices after the
+  ranked actions, with what each waits on (the first five; `--quiet` leaves them out). The waiting slices are not
+  in `--json` yet: the data proposes nothing for them.
 - `caster measure cost`, `timeline`, `context` and `forks` show where spend went and diagnose past incidents.
 
 See [Budget and calibration](docs/src/guides/budget-and-calibration.md).
@@ -314,9 +327,9 @@ There is no hosted CI. caster gates its own commits with itself, and everything 
 | `cargo xtask dist`, for a release | release binaries for this machine with `sha256sums.txt` in `build/dist/`, scanned, then the README quickstart run with them. It uploads nothing |
 | `cargo xtask screenshots` | the SVG images in `docs/assets/`: the cockpit from `caster cockpit --demo --cells`, the CLI from the real binary run by `scripts/screenshots-demo.sh` in a demo repository with an isolated home; dates, SHAs and durations masked. `--check` fails on drift |
 
-The CLI prints no colour today: the `--no-color` flag exists, but no command emits ANSI colour, so the
-CLI images are plain text with only the `$ command` lines highlighted (by the image, not by caster). The converter
-in `xtask/src/screenshots.rs` keeps ANSI colours, so a command that gains colour shows it at the next render.
+The demo script runs caster with `CLICOLOR_FORCE=1`, so the CLI images show the colours a terminal shows; the
+converter in `xtask/src/screenshots.rs` keeps ANSI colours (and masks the text between them), and only the
+`$ command` lines are highlighted by the image itself.
 
 `cargo xtask <cmd>` means `cargo run -p xtask --locked -- <cmd>`. The README quickstart (the first `sh` block after
 `<!-- caster quickstart -->` in README.md) is executed as written against a fresh repository by the test suite,

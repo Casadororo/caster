@@ -14,6 +14,7 @@
 //! - The envelope's `warnings` are the coded entries of the data's top-level `warnings` list
 //!   (`"W_OVERLAP: …"`), until ops hand the adapter their warnings directly.
 
+mod console;
 mod output;
 mod tree;
 
@@ -42,9 +43,10 @@ pub fn command(reg: &Registry) -> clap::Command {
 /// Parses `argv`, builds the context with `make_ctx`, runs the op and prints the result; returns the exit code
 /// (architecture §6.2). `--json` prints exactly one envelope, usage errors included.
 pub fn run(reg: &Registry, argv: Vec<OsString>, make_ctx: &dyn Fn(&GlobalOpts) -> Result<Ctx, CasterError>) -> u8 {
+    let vt_on = console::enable_vt();
     let stdout = std::io::stdout();
     let stderr = std::io::stderr();
-    run_with(reg, argv, make_ctx, &mut stdout.lock(), &mut stderr.lock())
+    run_streams(reg, argv, make_ctx, &mut stdout.lock(), &mut stderr.lock(), vt_on)
 }
 
 /// [`run`] with explicit output streams: results and envelopes go to `out`, text errors and timings to `err`.
@@ -54,6 +56,18 @@ pub fn run_with(
     make_ctx: &dyn Fn(&GlobalOpts) -> Result<Ctx, CasterError>,
     out: &mut dyn Write,
     err: &mut dyn Write,
+) -> u8 {
+    run_streams(reg, argv, make_ctx, out, err, true)
+}
+
+/// [`run_with`], told whether the console on stdout shows colour escapes (see [`console::enable_vt`]).
+fn run_streams(
+    reg: &Registry,
+    argv: Vec<OsString>,
+    make_ctx: &dyn Fn(&GlobalOpts) -> Result<Ctx, CasterError>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    vt_on: bool,
 ) -> u8 {
     let start = Instant::now();
     let pre = output::prescan(reg, &argv);
@@ -73,7 +87,7 @@ pub fn run_with(
         return code;
     };
 
-    let (result, project) = run_op(entry, leaf, &opts, make_ctx, &mut timings);
+    let (result, project) = run_op(entry, leaf, &opts, make_ctx, vt_on, &mut timings);
     let code = output::exit_code(&result);
     let meta = Meta::new(VERSION, project, millis(start.elapsed()));
     match mode {
@@ -109,6 +123,7 @@ fn run_op(
     leaf: &clap::ArgMatches,
     opts: &GlobalOpts,
     make_ctx: &dyn Fn(&GlobalOpts) -> Result<Ctx, CasterError>,
+    vt_on: bool,
     timings: &mut Timings,
 ) -> (Result<Rendered, CasterError>, Option<String>) {
     if let Some(n) = opts.contract
@@ -120,8 +135,11 @@ fn run_op(
         Ok(c) => c,
         Err(e) => return (Err(e), None),
     };
-    // The command line is the authority on the global flags.
+    // The command line is the authority on the global flags; a console that cannot show colour adds `--no-color`.
     ctx.opts = opts.clone();
+    if console::colour_refused(vt_on, &ctx.env) {
+        ctx.opts.no_color = true;
+    }
     timings.mark("context");
     let project = ctx.project.as_ref().map(|p| p.id.clone()).filter(|id| !id.is_empty());
     let r = catch_unwind(AssertUnwindSafe(|| (entry.run_matches)(&ctx, leaf))).unwrap_or_else(|_| {

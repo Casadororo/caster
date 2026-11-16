@@ -17,6 +17,9 @@ clap_complete.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+anstyle-query.workspace = true
+
 [dev-dependencies]
 insta.workspace = true
 jsonschema.workspace = true
