@@ -1,0 +1,9 @@
+---
+source: tests/reads.rs
+expression: "redact(v, scratch)"
+---
+{
+  "at": "[time]",
+  "focused": null,
+  "projects": []
+}

@@ -13,6 +13,7 @@
 
 mod canary;
 mod fixture;
+pub mod worlds;
 
 pub use canary::{CanaryServer, RecordedRequest};
 pub use fixture::{FIXTURE_EPOCH, FixtureRepo, LANE_EXECUTOR, brief_text, lane_branch};

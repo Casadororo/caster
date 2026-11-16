@@ -1,0 +1,75 @@
+//! The Tauri commands: thin wrappers over [`crate::reads`] (docs/design/app.md §3.4).
+//!
+//! Every command is an `async fn` that moves its body into `tauri::async_runtime::spawn_blocking`: a command
+//! without `async` runs on the main thread, and every caster call is blocking I/O (git, files). The app's own code
+//! uses no tokio API but `spawn_blocking` through `tauri::async_runtime`. Every error is a `CasterError`.
+
+use crate::ipc::types::{AppInfo, ProjectsView, Settings};
+use crate::reads;
+use crate::state::AppCore;
+use caster_contracts::state::StatusSnapshot;
+use caster_contracts::{CasterError, ErrorCode};
+use std::sync::Arc;
+use tauri::State;
+
+/// The app state as Tauri manages it.
+pub type Shared = Arc<AppCore>;
+
+/// Runs `f` on the blocking pool; a panic in it becomes an `INTERNAL` error instead of taking the app down.
+async fn blocking<T, F>(f: F) -> Result<T, CasterError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, CasterError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|_| Err(CasterError::new(ErrorCode::Internal, "the command failed unexpectedly")))
+}
+
+#[tauri::command]
+pub async fn app_info(core: State<'_, Shared>) -> Result<AppInfo, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || Ok(reads::app_info(&core))).await
+}
+
+#[tauri::command]
+pub async fn projects_list(core: State<'_, Shared>) -> Result<ProjectsView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || Ok(reads::projects_list(&core))).await
+}
+
+#[tauri::command]
+pub async fn focus_project(core: State<'_, Shared>, project: String) -> Result<ProjectsView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::focus_project(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn project_status(core: State<'_, Shared>, project: String) -> Result<StatusSnapshot, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::project_status(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn project_refresh(core: State<'_, Shared>, project: Option<String>) -> Result<(), CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::project_refresh(&core, project.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn settings_get(core: State<'_, Shared>) -> Result<Settings, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || Ok(reads::settings_get(&core))).await
+}
+
+#[tauri::command]
+pub async fn settings_set(core: State<'_, Shared>, patch: serde_json::Value) -> Result<Settings, CasterError> {
+    let core = core.inner().clone();
+    let s = blocking({
+        let core = core.clone();
+        move || reads::settings_set(&core, &patch)
+    })
+    .await?;
+    core.theme_changed(s.theme);
+    Ok(s)
+}

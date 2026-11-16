@@ -55,6 +55,8 @@ pub const TIERS: &[(&str, u8)] = &[
     ("caster-mcp", 3),
     ("caster", 4),
     ("caster-cockpit", 4),
+    // The desktop app: its own cargo workspace, outside the root one (docs/design/app.md §3.1).
+    ("caster-app", 4),
     ("xtask", 4),
 ];
 
@@ -141,6 +143,7 @@ const OUTBOUND_EXEMPT: &[&str] = &["caster-testkit", "xtask"];
 /// that starts one is a CAP008 finding: a new spawn is where a notification, a session write or a network call
 /// would hide, so each one is reviewed and listed here.
 const SPAWN_ALLOWED: &[(&str, &str)] = &[
+    ("caster", "src/app.rs"),
     ("caster", "src/cockpit.rs"),
     ("caster-claude", "src/cli.rs"),
     ("caster-claude", "src/proc.rs"),
@@ -225,8 +228,11 @@ pub fn tier_findings(ms: &[Member]) -> Vec<Finding> {
                 (Some((_, allowed)), _) => allowed.contains(&dep.as_str()),
                 (None, Some(t)) => match own {
                     3 => t < 3 && dep != "caster-testkit",
-                    // Tier 4 takes anything below it; the cockpit also takes the caster lib.
-                    4 => (t < 4 && dep != "caster-testkit") || (m.name == "caster-cockpit" && dep == "caster"),
+                    // Tier 4 takes anything below it; the cockpit and the desktop app also take the caster lib.
+                    4 => {
+                        (t < 4 && dep != "caster-testkit")
+                            || (matches!(m.name.as_str(), "caster-cockpit" | "caster-app") && dep == "caster")
+                    }
                     _ => t < own,
                 },
             };

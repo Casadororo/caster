@@ -1,7 +1,8 @@
 //! caster: the CLI, the MCP server and the hook handler (architecture §7.14).
 //!
 //! `caster hook <handler>` goes to caster-hooks (always exit 0), `caster mcp serve` to caster-mcp,
-//! `caster cockpit [args]` to the `caster-cockpit` binary, and everything else to caster-cli, which also answers
+//! `caster cockpit [args]` to the `caster-cockpit` binary, `caster app [args]` to the desktop app (which answers its
+//! own `--help`), and everything else to caster-cli, which also answers
 //! `--help` (and `--help --json`) for `mcp`, `mcp serve` and `cockpit`.
 
 use std::ffi::OsString;
@@ -14,6 +15,7 @@ fn main() -> ExitCode {
         Some("hook") => hook(args.get(2).and_then(|a| a.to_str()).unwrap_or("")),
         Some("mcp") if !to_adapter(&args[2..], true) => caster::mcp_main(&args[2..]),
         Some("cockpit") if !to_adapter(&args[2..], false) => caster::cockpit_main(&args[2..]),
+        Some("app") => caster::app_main(&args[2..]),
         _ => ExitCode::from(caster_cli::run(&caster::registry(), args, &caster::context)),
     }
 }

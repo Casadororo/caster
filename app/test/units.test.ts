@@ -1,0 +1,55 @@
+// Unit tests: the keyboard map of §2.10 and the formatters.
+
+import { describe, expect, it } from 'vitest';
+import { action, type KeyInput } from '../src/lib/keys';
+import { aheadBehind, clock, minutes, pct, sha7 } from '../src/lib/format';
+
+const k = (key: string, more: Partial<KeyInput> = {}): KeyInput => ({
+  key,
+  ctrl: false,
+  alt: false,
+  shift: false,
+  meta: false,
+  inText: false,
+  ...more,
+});
+
+describe('keys', () => {
+  it('maps the frame shortcuts', () => {
+    expect(action(k('2', { ctrl: true }))).toEqual({ kind: 'screen', index: 2 });
+    expect(action(k('k', { ctrl: true }))).toEqual({ kind: 'switcher' });
+    expect(action(k('ArrowDown', { alt: true }))).toEqual({ kind: 'project', step: 1 });
+    expect(action(k('ArrowUp', { alt: true }))).toEqual({ kind: 'project', step: -1 });
+    expect(action(k('F5'))).toEqual({ kind: 'refresh' });
+    expect(action(k('r', { ctrl: true }))).toEqual({ kind: 'refresh' });
+    expect(action(k('L', { ctrl: true, shift: true }))).toEqual({ kind: 'theme' });
+    expect(action(k('?'))).toEqual({ kind: 'help' });
+    expect(action(k('Escape'))).toEqual({ kind: 'escape' });
+    expect(action(k('j'))).toEqual({ kind: 'move', step: 1 });
+    expect(action(k('7', { ctrl: true }))).toBeNull();
+  });
+
+  it('never acts on single letters inside a text field', () => {
+    for (const key of ['?', 'j', 'k', 'Enter', 'ArrowDown']) {
+      expect(action(k(key, { inText: true }))).toBeNull();
+    }
+    // Modified keys and F5 still work there.
+    expect(action(k('F5', { inText: true }))).toEqual({ kind: 'refresh' });
+    expect(action(k('k', { ctrl: true, inText: true }))).toEqual({ kind: 'switcher' });
+  });
+});
+
+describe('format', () => {
+  it('formats durations, percentages, SHAs and times', () => {
+    expect(minutes(132)).toBe('2h12m');
+    expect(minutes(12)).toBe('12m');
+    expect(minutes(120)).toBe('2h');
+    expect(minutes(null)).toBe('');
+    expect(pct(41.4)).toBe('41 %');
+    expect(pct(undefined)).toBe('');
+    expect(sha7('4be1c07aa11')).toBe('4be1c07');
+    expect(aheadBehind(2, 0)).toBe('+2 -0');
+    expect(clock('[time]')).toBe('');
+    expect(clock('2026-11-01T14:02:11Z')).toMatch(/^\d\d:\d\d:11$/);
+  });
+});

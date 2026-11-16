@@ -1,0 +1,33 @@
+---
+source: tests/reads.rs
+expression: "redact(v, scratch)"
+---
+{
+  "at": "[time]",
+  "focused": "demo",
+  "projects": [
+    {
+      "id": "demo",
+      "name": "Demo",
+      "repo": "[scratch]/work",
+      "config": "ok",
+      "error": null,
+      "card": null,
+      "badges": {
+        "needs_you": 0,
+        "questions": 0,
+        "gates": 0,
+        "protected": 0,
+        "hold": false,
+        "running": 0,
+        "merge": 0,
+        "review": 0,
+        "decide": 0,
+        "verdict": "go",
+        "session": null,
+        "errors": 0
+      },
+      "milestone": "first light"
+    }
+  ]
+}

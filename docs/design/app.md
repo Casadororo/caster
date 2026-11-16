@@ -297,7 +297,7 @@ crates/caster-app/              the Tauri backend: package and binary `caster-ap
   tauri.conf.json               §4.4
   capabilities/main.json        §4.4
   icons/                        icon.svg (source) and the generated .ico/.png set, committed (tauri-build
-                                needs icons/icon.ico on Windows; generated once by D1a with `cargo tauri icon`)
+                                needs icons/icon.ico on Windows; generated once by D1a with `npx tauri icon`, §5.1)
   ipc.json                      generated: the IPC manifest and the app's own schemas (committed)
   src/
     main.rs                     arguments and modes (window, --smoke, --write-ipc, --dump-ipc)
@@ -546,6 +546,7 @@ The nudge language follows the project's `owner_language` (en, pt-BR; any other 
 | `<data_local_dir>/caster/app/window.json` | window position, size, maximised, last screen and project |
 | `<data_local_dir>/caster/app/webview2/` | the WebView2 user data folder (`WebviewWindowBuilder::data_directory`; the webview runs `incognito`, so it holds no browsing data) |
 | `<data_local_dir>/caster/app/app.log` | errors only (op, code, fixed message), never message text, answers or transcript text; rotated at 1 MiB |
+| caster's quota cache (`caster_state::paths::quota_dir`: `<data_local_dir>/caster/quota`, or `<ops.root>/.quota`) | the quota readings the registry op `quota` stores on the app's quota tick (§3.8); the CLI's own cache, shared with the CLI and the cockpit, so it stays where they read it and does not move with the app data dir |
 | the project's ops dir | owner acts, answers and queue notes, through caster's ops and their locks (A§5) |
 
 Window geometry is saved by the app itself rather than by the window-state plugin, which writes under the Tauri identifier's config dir; this keeps the app inside caster's write locations (A§8.1). D6 adds these rows to A§5.
@@ -721,7 +722,7 @@ Once per machine, for building the app only (no other caster binary needs them):
   4. Check: `node --version` prints v22.12 or later and `npm --version` prints a version; in Git Bash, `command -v node` prints `/c/Program Files/nodejs/node`. In PowerShell, `npm --version` may fail with "running scripts is disabled on this system": the default execution policy blocks `npm.ps1`. Use `npm.cmd --version` there (or Git Bash); no policy change is needed, and `cargo xtask` is unaffected because it calls `npm.cmd` directly.
   5. Then `cargo xtask app build`.
 - **WebView2 runtime**: present on Windows 11 (version 157 on this machine).
-- **`tauri-cli` 2** (`cargo install tauri-cli --version "^2" --locked`): needed once, before D1a, to generate the icon set (`cargo tauri icon`, committed, because tauri-build requires `icons/icon.ico` on Windows), and later for the NSIS installer (§5.7). Every other build works without it.
+- **Tauri CLI 2 for the icons**: `@tauri-apps/cli` 2 is an `app/` devDependency (pinned in `app/package-lock.json`, installed by `npm ci`); D1a ran `npx tauri icon` once on the generic SVG monogram `crates/caster-app/icons/icon.svg` and committed the rendered set, because tauri-build requires `icons/icon.ico` on Windows. Nothing is cargo-installed for the icons. `tauri-cli` 2 (`cargo install tauri-cli --version "^2" --locked`) is needed only for the NSIS installer (§5.7); every other build works without it.
 - **Optional**: `tauri-driver` and an `msedgedriver` matching the installed WebView2 for the WebDriver e2e (§6.4).
 
 xtask finds `node` and `npm` on PATH, then in `C:\Program Files\nodejs\` on Windows (calling `npm.cmd` there), and checks the Node version against `engines.node`.
@@ -881,10 +882,10 @@ D3 core owner surface ----------+-----------------------------------------------
   - `crates/caster/src/app.rs` (new), the `app` arm of `crates/caster/src/main.rs` and its re-export in `crates/caster/src/lib.rs`
   - `crates/caster-testkit/src/worlds.rs` (new) and its `pub mod` line
   - root `Cargo.toml`: the `exclude = ["crates/caster-app"]` line only; `.gitignore`: the app lines only (`app/node_modules/`, `app/dist/`, `crates/caster-app/gen/`)
-- **Depends:** no slice (runs alongside D3). Node installed (§5.1) and `tauri-cli` 2 installed for the one-time icon generation (§5.1). The README and screenshot work in flight on 2026-11-15 committed first (it edits `xtask/src/main.rs`).
+- **Depends:** no slice (runs alongside D3). Node installed (§5.1); the one-time icon generation uses the `@tauri-apps/cli` 2 devDependency (§5.1). The README and screenshot work in flight on 2026-11-15 committed first (it edits `xtask/src/main.rs`).
 - **Sections:** app.md §1, §2.1, §2.3, §2.10 to §2.12, §3.1 to §3.4 (D1a rows), §3.5 to §3.7, §3.8 (rounds and slow refresh only), §3.11, §3.12, §4.1 (launch handshake; markers and ancestors shown), §4.4, §5.1 to §5.5, §6.1, §6.3.
 - **Work:**
-  - The Tauri 2 crate: `Cargo.toml` per §3.1, `tauri.conf.json`, `capabilities/main.json`, `build.rs` (dist check, `AppManifest::commands`), `window.rs` with the window built in Rust and hardened per §4.4, `paths.rs` with `--data-dir` and `CASTER_APP_DATA` (§3.11), single instance (not registered in the dev modes), theme, geometry and settings files; icons drawn as a generic SVG monogram, rendered once with `cargo tauri icon` and committed.
+  - The Tauri 2 crate: `Cargo.toml` per §3.1, `tauri.conf.json`, `capabilities/main.json`, `build.rs` (dist check, `AppManifest::commands`), `window.rs` with the window built in Rust and hardened per §4.4, `paths.rs` with `--data-dir` and `CASTER_APP_DATA` (§3.11), single instance (not registered in the dev modes), theme, geometry and settings files; icons drawn as a generic SVG monogram, rendered once with `npx tauri icon` and committed.
   - Commands `app_info`, `projects_list`, `focus_project`, `project_status`, `project_refresh`, `settings_get`, `settings_set` (without drafts); events `projects:changed`, `status:changed`, `app:notice`.
   - Project slots and the worker (§3.3), rounds with the slow refresh of §3.8 and F5 (file watching comes in D1b), the quota tick. The owner check is computed and shown (markers, ancestors, launch handshake); no command writes anything.
   - The frontend: the frame of §2.1, Projects with the project overview (§2.3), the project switcher, themes, the shortcuts that apply, the empty and error states; `lib/ipc.ts` with real, test and fixture implementations.

@@ -1,0 +1,10 @@
+---
+source: tests/reads.rs
+expression: "redact(v, scratch)"
+---
+{
+  "theme": "dark",
+  "notifications": false,
+  "close_to_tray": false,
+  "drafts": {}
+}
