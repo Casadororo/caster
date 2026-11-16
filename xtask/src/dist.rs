@@ -7,13 +7,20 @@
 //!    of `xtask guard-scan`, in `<target>/guard-scan`; architecture §2, feature unification);
 //! 3. scans those binaries as guard-scan does: the guard for every leak term (GS001), `caster` for the
 //!    `canary-endpoint` marker (GS002). With a finding it writes nothing;
-//! 4. copies the three binaries to `build/dist/caster-<version>-<host target>/`, replacing what an earlier run
-//!    wrote there, and writes `build/dist/sha256sums.txt` in `sha256sum` format;
-//! 5. runs the README quickstart against a fresh fixture repository with those binaries first on `PATH`
+//! 4. builds the desktop app when Node is present (docs/design/app.md §5.7): the frontend and `caster-app` in
+//!    release with `custom-protocol` (the **portable exe**), then, when the Tauri CLI 2 that `npm ci` installs from
+//!    `app/package.json` is there, the per-user **NSIS installer** (`caster_<version>_x64-setup.exe`). Without Node
+//!    it says `app: skipped: node not installed`; without the CLI, `installer: skipped: tauri-cli not installed`;
+//! 5. checks the app's sizes against the budget of app.md §5.9 (portable exe 24 MB or less, installer 10 MB or
+//!    less, 1 MB = 1,000,000 bytes). Over budget it writes nothing (DIST001);
+//! 6. copies the binaries (and the app's files) to `build/dist/caster-<version>-<host target>/`, replacing what an
+//!    earlier run wrote there, and writes `build/dist/sha256sums.txt` in `sha256sum` format;
+//! 7. runs the README quickstart against a fresh fixture repository with those binaries first on `PATH`
 //!    (`--no-smoke` skips it).
 //!
 //! `sh scripts/install.sh --dist build/dist` (or `./scripts/install.ps1 -Dist build\dist`) checks the sums and
-//! installs the binaries; `build/` is gitignored.
+//! installs the three CLI binaries; the app is installed by running the installer, by copying `caster-app.exe`
+//! beside `caster.exe`, or with `cargo xtask install --app`. `build/` is gitignored.
 
 use crate::util::{EXIT_FINDINGS, Finding, cargo, fail, output, report, root_or_default, sh_program, target_dir};
 use anyhow::{Context, Result, bail};
@@ -27,6 +34,12 @@ pub const DIST_DIR: &str = "build/dist";
 pub const SUMS: &str = "sha256sums.txt";
 /// The binaries of a release, by package (each package's binary has its name).
 pub const BINARIES: &[&str] = &["caster", "caster-cockpit", "caster-guard"];
+/// The portable app exe's budget in bytes (docs/design/app.md §5.9: 24 MB or less).
+pub const PORTABLE_MAX: u64 = 24_000_000;
+/// The installer's budget in bytes (app.md §5.9: 10 MB or less).
+pub const INSTALLER_MAX: u64 = 10_000_000;
+/// What dist says when Node is missing (app.md §5.5).
+pub const NO_NODE_SKIP: &str = "skipped: node not installed";
 
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct DistArgs {
@@ -158,14 +171,95 @@ fn build_release(root: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// What [`build_and_write`] did: the scan found something and nothing was written, or the build's dir name and
-/// its files.
-enum Built {
-    Refused(Vec<Finding>),
-    Written(String, Vec<DistFile>),
+/// What dist built of the desktop app: the portable exe and the installer when they were built, and one line per
+/// part it skipped, with the reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppBuild {
+    pub portable: Option<PathBuf>,
+    pub installer: Option<PathBuf>,
+    pub skipped: Vec<String>,
 }
 
-/// Builds and scans the binaries, then writes them when the scan is clean.
+impl AppBuild {
+    /// Nothing built: Node is missing.
+    pub fn without_node() -> Self {
+        Self {
+            skipped: vec![format!("app: {NO_NODE_SKIP}")],
+            ..Self::default()
+        }
+    }
+
+    /// The files to ship, in order: the portable exe, then the installer.
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.portable.iter().chain(&self.installer).cloned().collect()
+    }
+}
+
+/// Builds the app (§5.7): nothing without Node; the portable exe with Node; the installer too when the Tauri CLI is
+/// installed (by `npm ci`, from `app/package.json`).
+fn build_app(root: &Path) -> Result<AppBuild> {
+    let Some(node) = crate::app::node() else {
+        return Ok(AppBuild::without_node());
+    };
+    println!("dist: building the desktop app (release, custom-protocol)");
+    let mut app = AppBuild {
+        portable: Some(crate::app::compile(root, &node, true)?),
+        ..AppBuild::default()
+    };
+    match crate::app::tauri_cli(root) {
+        Some(cli) => {
+            println!("dist: building the per-user NSIS installer");
+            app.installer = Some(crate::app::build_installer(root, &node, &cli)?);
+        }
+        None => app.skipped.push(format!("installer: {}", crate::app::NO_TAURI_CLI)),
+    }
+    Ok(app)
+}
+
+/// DIST001 for each of the app's files over its budget of app.md §5.9.
+pub fn size_findings(app: &AppBuild) -> Result<Vec<Finding>> {
+    let mut v = Vec::new();
+    for (path, max, what) in [
+        (&app.portable, PORTABLE_MAX, "the portable caster-app exe"),
+        (&app.installer, INSTALLER_MAX, "the NSIS installer"),
+    ] {
+        let Some(path) = path else { continue };
+        let bytes = std::fs::metadata(path)
+            .with_context(|| format!("cannot read {}", path.display()))?
+            .len();
+        v.extend(over_budget(path, bytes, max, what));
+    }
+    Ok(v)
+}
+
+/// DIST001 when `bytes` is over `max`.
+pub fn over_budget(path: &Path, bytes: u64, max: u64, what: &str) -> Option<Finding> {
+    (bytes > max).then(|| {
+        Finding::file(
+            path.display().to_string(),
+            "DIST001",
+            format!(
+                "{what} is {}, over its budget of {} (docs/design/app.md §5.9)",
+                mb(bytes),
+                mb(max)
+            ),
+        )
+    })
+}
+
+/// Bytes as decimal megabytes with two decimals: `12.35 MB`.
+pub fn mb(bytes: u64) -> String {
+    format!("{:.2} MB", bytes as f64 / 1_000_000.0)
+}
+
+/// What [`build_and_write`] did: the scan or the size check found something and nothing was written, or the
+/// build's dir name, its files and what was skipped of the app.
+enum Built {
+    Refused(Vec<Finding>),
+    Written(String, Vec<DistFile>, Vec<String>),
+}
+
+/// Builds and scans the binaries, builds the app and checks its sizes, then writes everything when both are clean.
 fn build_and_write(root: &Path, out: &Path) -> Result<Built> {
     let version = crate::manifests::workspace_version(root)?;
     let target = host_target()?;
@@ -183,9 +277,18 @@ fn build_and_write(root: &Path, out: &Path) -> Result<Built> {
         return Ok(Built::Refused(findings));
     }
     binaries.push(guard);
+    let app = build_app(root)?;
+    for line in &app.skipped {
+        println!("dist: {line}");
+    }
+    let over = size_findings(&app)?;
+    if !over.is_empty() {
+        return Ok(Built::Refused(over));
+    }
+    binaries.extend(app.files());
     let name = dist_name(&version, &target);
     let files = write_dist(out, &name, &binaries)?;
-    Ok(Built::Written(name, files))
+    Ok(Built::Written(name, files, app.skipped))
 }
 
 /// Runs the README quickstart with the binaries of `bins` first on `PATH`.
@@ -208,10 +311,13 @@ fn smoke(root: &Path, bins: &Path) -> Result<()> {
 pub fn run(args: &DistArgs) -> ExitCode {
     let root = root_or_default(args.root.as_deref());
     let out = args.out.clone().unwrap_or_else(|| root.join(DIST_DIR));
-    let (name, files) = match build_and_write(&root, &out) {
-        Ok(Built::Written(name, files)) => (name, files),
+    let (name, files, skipped) = match build_and_write(&root, &out) {
+        Ok(Built::Written(name, files, skipped)) => (name, files, skipped),
         Ok(Built::Refused(findings)) => {
-            println!("dist: the scan failed, so nothing was written to {}", out.display());
+            println!(
+                "dist: the scan or the size check failed, so nothing was written to {}",
+                out.display()
+            );
             return report("dist", findings, "");
         }
         Err(e) => return fail("dist", &e),
@@ -219,7 +325,16 @@ pub fn run(args: &DistArgs) -> ExitCode {
     println!("dist: {}", out.join(&name).display());
     let w = files.iter().map(|f| f.rel.len()).max().unwrap_or(0);
     for f in &files {
-        println!("  {:<w$}  {:>10} bytes  sha256 {}", f.rel, f.bytes, f.sha256);
+        println!(
+            "  {:<w$}  {:>10} bytes  {:>9}  sha256 {}",
+            f.rel,
+            f.bytes,
+            mb(f.bytes),
+            f.sha256
+        );
+    }
+    for line in &skipped {
+        println!("dist: {line}");
     }
     println!("dist: {} written; nothing was uploaded", out.join(SUMS).display());
     if !args.no_smoke
@@ -288,6 +403,64 @@ mod tests {
             .collect();
         top.sort();
         assert_eq!(top, [name.clone(), SUMS.to_string()]);
+    }
+
+    #[test]
+    fn dist_lists_the_app_files_in_the_sums_and_checks_their_budgets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut bins = fake_bins(tmp.path());
+        let exe = std::env::consts::EXE_SUFFIX;
+        let app = AppBuild {
+            portable: Some(tmp.path().join(format!("caster-app{exe}"))),
+            installer: Some(tmp.path().join("caster_0.1.0_x64-setup.exe")),
+            skipped: Vec::new(),
+        };
+        for f in app.files() {
+            std::fs::write(&f, b"app").unwrap();
+        }
+        assert_eq!(size_findings(&app).unwrap(), Vec::new());
+        bins.extend(app.files());
+        let name = dist_name("0.1.0", "x86_64-pc-windows-msvc");
+        let out = tmp.path().join("dist");
+        write_dist(&out, &name, &bins).unwrap();
+        let sums = std::fs::read_to_string(out.join(SUMS)).unwrap();
+        for file in [format!("caster-app{exe}"), "caster_0.1.0_x64-setup.exe".to_string()] {
+            assert!(out.join(&name).join(&file).is_file(), "{file}");
+            assert!(sums.lines().any(|l| l.ends_with(&format!("  {name}/{file}"))), "{sums}");
+        }
+        assert_eq!(sums.lines().count(), 5);
+
+        // The budgets: at the limit passes, one byte over fails, each with its own limit.
+        let p = Path::new("caster-app.exe");
+        assert!(over_budget(p, PORTABLE_MAX, PORTABLE_MAX, "x").is_none());
+        let f = over_budget(p, PORTABLE_MAX + 1, PORTABLE_MAX, "the portable caster-app exe").unwrap();
+        assert_eq!(f.rule, "DIST001");
+        assert!(
+            f.message.contains("24.00 MB") && f.message.contains("§5.9"),
+            "{}",
+            f.message
+        );
+        assert!(over_budget(p, INSTALLER_MAX + 1, INSTALLER_MAX, "the NSIS installer").is_some());
+        assert_eq!((PORTABLE_MAX, INSTALLER_MAX), (24_000_000, 10_000_000));
+        assert_eq!(mb(12_345_678), "12.35 MB");
+        // A file one byte over (set_len, so nothing is written) fails the check, and only that file.
+        let big = AppBuild {
+            installer: Some(tmp.path().join("big-setup.exe")),
+            ..app.clone()
+        };
+        std::fs::File::create(big.installer.as_ref().unwrap())
+            .unwrap()
+            .set_len(INSTALLER_MAX + 1)
+            .unwrap();
+        let found = size_findings(&big).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].path.ends_with("big-setup.exe") && found[0].message.contains("installer"));
+
+        // Without Node nothing of the app is built, and dist says why.
+        let none = AppBuild::without_node();
+        assert!(none.files().is_empty());
+        assert_eq!(none.skipped, ["app: skipped: node not installed"]);
+        assert_eq!(size_findings(&none).unwrap(), Vec::new());
     }
 
     #[test]

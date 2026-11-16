@@ -530,6 +530,8 @@ Lanes cannot write the main root (R-PATH-02) or protected paths (R-LANE-04), and
 | `refs/caster/<executor>/<ID>` | `executor fetch` | executor work fetched into the primary |
 | ops dir `<ops.root>/<id>/` | CLI, hooks, MCP writes | `ledger.jsonl`, `sessions.json`, `lanes.json`, `snapshot.json`, `questions.md`, `queue/<date>.md`, `reviews/<key>.json`, `reviews/<key>.packet.json` (packet prompt hash, §10.4), `runs/<executor>/<ID>.{jsonl,summary.json,lock}`, `up-token.json` (one-time, §8.3), `private-origin.json` (§8.3), `txn/<id>/`, `hooks.log` (errors only, never payloads) |
 | `<data_local_dir>/caster/` | setup, quota | `marketplace/` (the embedded plugin materialised as a local marketplace, §10.1), `quota/{cache,history}.jsonl` (numbers only), `txn/<id>/` (machine transactions) |
+| `<data_local_dir>/caster/app/` (the app data dir; `--data-dir` or `CASTER_APP_DATA` moves it) | the desktop app (§21) | `settings.json` (theme, close to tray, notifications, compose drafts), `window.json` (geometry, last screen and project), `webview2/` (the WebView2 profile, incognito), `app.log` (errors only: op, code, fixed message; rotated at 1 MiB); app.md §3.11. The app's quota tick writes the CLI's quota cache above, and its owner acts and queue notes go to the ops dir through the ops |
+| `<data_local_dir>/caster/` (`%LOCALAPPDATA%\caster\`) | the app's per-user NSIS installer, run by the owner (app.md §5.7) | `caster-app.exe`, `uninstall.exe`; a Start menu entry `caster`; its uninstall entry under the user's registry hive. Uninstalling removes those and leaves caster's data in place |
 | user config dir | setup, `config` ops | `config.toml` |
 | executor home | `executor install` | managed block in the vendor config; `caster/caster-guard[.exe]`; `caster/guard-policy.json`; `caster/bin/` (PATH shim); `user/` (the executor's `HOME`, with a minimal `.gitconfig`) |
 | executor clone | the executor | its branch, `build/<ID>/handoff.md`, scratch |
@@ -1203,6 +1205,7 @@ pub fn tool_list(reg: &Registry, opts: &ServeOpts) -> Value;                    
 - **`--json` works on every command**, with no exceptions. The `json_*_is_one_envelope_*` tests of `crates/caster/tests/json_everywhere.rs` enforce this by running each registry op's `--help` and its error path with `--json`; they are workspace tests, so the commit gate runs them.
 - **Text output** is compact by default. `--full` expands it where offered. Agents should use `--json`.
 - **Writes** go through `Txn` or the ledger lock. Nothing writes outside the repo, the ops dir, the user config dir, `<data_local_dir>/caster/`, or a configured executor clone or home.
+- **The desktop app** (§21) keeps to the same places: its own files only under the app data dir (`<data_local_dir>/caster/app/`, or `--data-dir`, §5), the quota cache through the `quota` op, and owner acts and queue notes in the ops dir through the registry ops. It writes no repository file, and never calls `dirs`, Tauri's path resolver or `app_data_dir()` outside `src/paths.rs` (app.md §3.11, §4.8).
 
 ### 8.2 Command tree
 
@@ -1281,6 +1284,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | `hook <event>` (hidden) | | | HookOutput on stdout | | always 0 |
 | `mcp serve` | `--families F,… --schema compact\|full` | | MCP stdio | | |
 | `cockpit [args]` | adapter-level command: execs `caster-cockpit` beside the binary, then on PATH | W | TUI | | |
+| `app [args]` | adapter-level command: starts `caster-app` (beside the binary, then on PATH) detached, after the launch handshake of app.md §4.1; `-C DIR --project ID --user-config F --data-dir DIR --hidden`; `cargo xtask install --app` puts the app beside the binary | W | desktop app | | 4 |
 
 **Brief lint rules:**
 

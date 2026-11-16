@@ -1,0 +1,181 @@
+# The desktop app
+
+The desktop app is the owner's surface in a window: what needs you across every caster project on this machine, where each slice stands, the budget, decisions, and the orchestrator's conversation. It reads the same contracts as the CLI and the [cockpit](cockpit.md), through the same crate functions, so it shows the same truth. The cockpit stays for terminal use. The full design is `docs/design/app.md`; your part in the method is in [The owner](../methodology/10-owner.md).
+
+It is a Tauri 2 app: a Rust core that links caster's crates, and a small Svelte page in the system's WebView2. There is no bundled browser and no Node at runtime. There is no server, no open port and no auto-update.
+
+## What works today, and what comes next
+
+The app is built in slices. This guide describes the whole app as designed and marks each part with the slice that delivers it.
+
+| Part | Status |
+|---|---|
+| The window, Projects, Needs you (read-only), Work map, Budget, Decisions and queue (read-only), live updates | available |
+| Packaging: the portable exe, the per-user installer, `cargo xtask install --app` | available |
+| Owner acts: answer, sign off, hold, go, allow protected paths, queue notes, each through a native confirm | D5a |
+| The Session screen: the orchestrator's conversation and a box to write to it | D5b |
+| Tray icon with the count, close to tray, `--hidden`, Settings, notifications (only if you allow them) | D6b |
+
+Until D5a lands, the app only shows: no button in it writes anything. Until D6b lands, closing the window quits the app.
+
+## Install
+
+The app is built on your machine from this checkout, like the other caster binaries. Building it needs two things beyond Rust, once per machine:
+
+- **Node.js LTS** (22.12 or later), for the build only: `winget install OpenJS.NodeJS.LTS`, or the `.msi` from nodejs.org with the defaults. Reopen your terminals afterwards. Check with `node --version`. In PowerShell use `npm.cmd`, because the default execution policy blocks `npm.ps1`; `cargo xtask` calls `npm.cmd` itself.
+- **The WebView2 runtime**, already present on Windows 11.
+
+Nothing is cargo-installed for the app: the Tauri CLI that builds the installer is a development dependency of `app/`, installed by `npm ci`.
+
+Then pick one of three ways.
+
+**Beside your installed caster** (what `caster app` looks for first):
+
+```sh
+cargo xtask install --app
+```
+
+It builds the page and `caster-app` in release, installs `caster`, `caster-cockpit` and `caster-guard` as `cargo xtask install` always does, and copies `caster-app.exe` into the same `bin` dir as `caster.exe`. `--install-root DIR` installs into `DIR/bin` instead of cargo's default (`~/.cargo/bin`); `--plan` prints the steps without running them. Without Node it stops before installing anything and says how to get Node.
+
+**From a local release:**
+
+```sh
+cargo xtask dist
+```
+
+writes `build/dist/caster-<version>-<target>/` with the three CLI binaries, the portable `caster-app.exe` and the installer `caster_<version>_x64-setup.exe`, all listed in `build/dist/sha256sums.txt`. It fails when the portable exe is over 24 MB or the installer over 10 MB (1 MB = 1,000,000 bytes). Without Node it ships the CLI binaries only and says `app: skipped: node not installed`; without the Tauri CLI it ships the portable exe and says `installer: skipped: tauri-cli not installed`. The first installer build downloads the bundler's NSIS toolset once (into the Tauri cache under `%LOCALAPPDATA%`); later builds run offline. Nothing is uploaded or signed.
+
+- **The installer** installs for you alone, without administrator rights, into `%LOCALAPPDATA%\caster\`, and adds a Start menu entry named "caster". Its last page offers to start the app and to add a desktop shortcut. Uninstall it from Settings > Apps; the uninstaller removes the exe, its own uninstaller and the shortcuts, and leaves caster's data (the app's settings under `%LOCALAPPDATA%\caster\app\`, the quota cache, the marketplace) in place. The installed app is not on `PATH`, so `caster app` does not find it: use the Start menu, or install the portable exe beside `caster` as well.
+- **The portable exe** is one file. Put it next to `caster.exe` (or anywhere on `PATH`) and `caster app` starts it.
+
+`scripts/install.sh --dist` and `install.ps1 -Dist` install the three CLI binaries from a dist dir; they do not install the app.
+
+## Launch
+
+```sh
+caster app
+caster app -C path/to/repo
+caster app --project acme-api
+```
+
+`caster app` finds `caster-app` next to its own executable, then on `PATH`, starts it detached and returns once the app has confirmed its start, so your terminal stays free. When the app is missing it says so with exit code 4 and names the two ways to get it (`cargo xtask app build`, `cargo xtask install --app`).
+
+| Argument | What it does |
+|---|---|
+| `-C <dir>` | add or focus the project in this directory (shown even when the user config does not list it) |
+| `--project <id>` | focus a project the user config lists |
+| `--user-config <file>` | the user config file (else `CASTER_CONFIG`, else the default location) |
+| `--data-dir <dir>` | where the app keeps its settings, window state, log and WebView2 profile |
+| `--hidden` | start in the tray (D6b) |
+
+`caster app --help` prints these; the app itself has no console. The Start menu entry and a double click on the exe start the app too.
+
+**Only you can act through the app.** The app records owner acts only while its owner check passes (from D5a): no agent marker in its environment, no agent host among its ancestors, not in a sandbox or an executor clone, a `caster` CLI with the same major.minor version beside it or on `PATH`, the project's config loaded, and a launch proof. The launch proof holds when the app was started by `caster app` from your own terminal (which runs the CLI's full owner check first and hands the result over a one-line handshake) or by Windows Explorer (the Start menu, a shortcut, a double click). Started any other way, by a script, a scheduler or another program, the app is a read-only viewer: the rail footer says `owner acts: off`, Needs you names the reason, and the act buttons are hidden. Restart it from the Start menu or with `caster app` to act. Agents are denied launching the app at all (R-OWN-01).
+
+A second launch while the app runs hands only `--project` and `-C` to the running app, which focuses that project; it never acts.
+
+## The window
+
+One window with a left rail and a top bar. The top bar shows the focused project with a switcher (Ctrl+K), its integration branch, head and ahead/behind counts, the hold state (a red pill while a hold is active), the orchestrator session's state, the time of the last snapshot, and refresh (F5). The rail switches screens and shows the Needs you count; its footer shows whether owner acts are on. Read errors show as thin amber lines under the top bar, never as dialogs, and the last good data stays on screen.
+
+Changes on disk (the ledger, the ops files, git refs, the orchestrator's transcript) show within about a second; a slow periodic refresh backs that up. The quota is read on the same schedule as the cockpit's, under the user config's `[quota]`.
+
+## The screens
+
+**Needs you.** Everything that waits on you in the focused project, in this order: the hold, open questions (blocking groups first), gates ready for sign-off, protected-path requests from refused merges, sessions waiting for input, the budget verdict when it is `slow` or `hold`, and rejected slices without a diagnosis. From D5a each item has its action: take a question's default or answer it with the picked options and a note; sign off a gate whose covered slices are all merged; hold or go; allow exactly the refused paths of a protected request (never typed globs); open a waiting session in a terminal. Each action opens a native confirm, and nothing is written before you confirm.
+
+**Projects.** Every project of your user config (`[projects.<id>]`), plus one given with `-C`, as cards sorted by what needs you: needs-you count and hold, branch and head, what is running, the budget, the orchestrator's state. A project whose config is missing or invalid shows the error code and file and is read-only ("universal rules only"). Below the cards, an overview of the focused project: its status card, the `next` actions with their reasons (shown for your information; the app never runs them), and warnings. With no project configured, the screen says where the user config is: run `caster setup` in a project, or start the app with `caster app -C <repo>`.
+
+**Session** (D5b). The orchestrator's conversation as a chat: your messages, its answers rendered as Markdown (no raw HTML, links shown as text), tool calls folded into one line per run, notices, turn ends and API errors. The header names the session and has "Open in terminal", which opens `claude attach <short>` in a console window for whatever the chat cannot do (permission prompts, slash commands). The compose box sends nothing by itself: "Send…" (Ctrl+Enter) runs the secret check, shows the exact text and the target session in a native confirm, and only then puts the text on the clipboard and opens the session in a terminal, where you paste it and press Enter. The app never presses Enter for you. Drafts survive restarts, except a draft the secret check matches, which stays in memory only.
+
+**Work map.** Slices by stage, grouped by the project's `[[areas]]` and coloured like the cockpit, with flags (held, rejected, stalled, cut, undecided, stale review, missing gate, dead run); lanes, reviews to decide, merges ready and executor runs. Selecting a slice opens a read-only drawer with its evidence, review and brief summary.
+
+**Budget.** The verdict, a gauge per provider and window with time to reset, the burn rate, the calibration, and a chart of recent readings with the projection to reset. A stale reading says why.
+
+**Decisions and queue.** Decisions, newest first, read-only. The queue of a chosen date; from D5a, "Add…" writes a queue note after a confirm.
+
+**Settings** (D6b, Ctrl+,). Theme, close to tray, and notifications when you have allowed them.
+
+## Owner acts and confirms (D5a)
+
+Every write you start goes through one native dialog drawn by the Rust side; the page cannot open, answer or skip it. It states exactly what will be written and what will be sent. Owner acts (answer, sign off, hold, go, allow protected paths) offer three buttons:
+
+- **act and tell**: records the act, then hands a fixed line such as `[app] Q3 answered: b (…)` to the orchestrator the same way as a Session message (clipboard, terminal, you press Enter). The line starts with `[app]` so it is never taken for a second act;
+- **act only**: records the act and sends nothing;
+- **Cancel** (or closing the dialog): writes nothing.
+
+An act is recorded through the same operations as the CLI, with the provenance `app`, so hooks, `next`, the merge and the cockpit see it at once. Every reason, answer and note passes the secret check before the dialog opens.
+
+## Tray and notifications (D6b)
+
+A tray icon shows the total count of what needs you (1 to 9, then 9+), with a tooltip per project; its menu lists each project, Open and Quit. Closing the window keeps the app running in the tray with its webview destroyed to free memory; Quit (tray menu or Ctrl+Q) ends it. Windows notifications exist only if you allow them (the owner question Q-A1 in `docs/design/app.md`): until then they are built switched off with the switch hidden. When allowed, they state facts only (project, IDs, a question's title), at most one per project every two minutes, none at start and none for the project you are looking at. They show under the app's own name and icon only for the installed app.
+
+## Keys
+
+Single letters never act inside a text field, and every key that would act only opens a confirm.
+
+| Keys | Action | From |
+|---|---|---|
+| Ctrl+1 … Ctrl+6 | Needs you, Projects, Session, Work map, Budget, Decisions | now (Session: D5b) |
+| Ctrl+K | project switcher: type to filter, Enter to focus | now |
+| Alt+Up / Alt+Down | previous / next project | now |
+| F5 or Ctrl+R | refresh now | now |
+| Ctrl+Shift+L | cycle the theme: system, dark, light | now |
+| ? | shortcut help | now |
+| Up/Down or j/k, Enter, Esc | move in a list, open, close a drawer or leave a field | now |
+| 1 … 9 | pick an option of the focused question | D5a |
+| D / A | take the default / answer the focused question | D5a |
+| S | sign off the focused gate | D5a |
+| H / G | hold / go | D5a |
+| Ctrl+L, Ctrl+Enter, Ctrl+T, End | focus the compose box, Send…, fold tool calls, jump to the newest item | D5b |
+| / | find a slice | Work map |
+| Ctrl+, | settings | D6b |
+| Ctrl+W | close to the tray | D6b |
+| Ctrl+Q | quit | D6b |
+
+## Files it writes
+
+| Location | Contents |
+|---|---|
+| `%LOCALAPPDATA%\caster\app\settings.json` | theme, close to tray, notifications, compose drafts |
+| `%LOCALAPPDATA%\caster\app\window.json` | window position and size, the last screen and project |
+| `%LOCALAPPDATA%\caster\app\webview2\` | the WebView2 profile (the page runs private, so it keeps no browsing data) |
+| `%LOCALAPPDATA%\caster\app\app.log` | errors only: operation, code, a fixed message; never your text |
+| the project's ops dir | owner acts, answers and queue notes, through caster's own operations (from D5a) |
+
+`--data-dir <dir>` or `CASTER_APP_DATA` moves the first four. The quota cache stays where the CLI and the cockpit read it.
+
+## What it never does
+
+- It never sends a message, a keypress or an Enter into a session. Handing text over means the clipboard and a visible terminal, after your click in a native dialog; you paste and press Enter (R-SEND-01).
+- It never launches lanes, merges, pushes, reviews, edits code or starts an orchestrator (`caster up` stays in the terminal), and never runs the `do` of a `next` action.
+- It opens no port, serves nothing, registers no URL scheme, and accepts no act from the command line or from a second launch.
+- It loads no remote content: no CDN, fonts or images from the network, and no link navigation. Agent-written text is rendered without HTML, under a strict content security policy.
+- It has no auto-update, telemetry, crash upload or analytics. Its only network traffic is caster's existing quota reader, to its pinned host.
+- It never reads a credential or opens a file under the Claude home itself, and never writes a secret to disk.
+
+## The residual risk, stated plainly
+
+These layers stop a script in the page and an agent that launches the app in the ordinary ways. They do not stop an agent that has a general shell on your desktop session and sets out to defeat them: it could start the exe through a route the policy does not recognise so that Explorer appears as its parent, and then press the native dialog's button with UI Automation or synthetic input. Nothing inside a user-mode app can tell such input from yours. This is the same exposure as your own terminal and the cockpit, which such an agent could type into; caster's model relies on agents running under the PreToolUse policy and without input-injection tools, and the app does not weaken it. It adds no new way in: no port, no URL scheme, no command-line act, and a second launch never acts.
+
+## Checks only you can do
+
+Some facts can only be confirmed by hand on your desktop. Until you have done these, treat the parts they cover as unconfirmed.
+
+| Check | When | How |
+|---|---|---|
+| The window | now | Start the app from the Start menu (after running the installer) and from `caster app` in your own terminal. The window opens on your projects; the rail footer says `owner acts: on` for both starts, and `off` with a reason when started from a script. |
+| The installer | now | Run `caster_<version>_x64-setup.exe` from `build/dist/`: no administrator prompt, the app under `%LOCALAPPDATA%\caster\`, a "caster" Start menu entry; then uninstall it from Settings > Apps. |
+| VA5, the confirm dialogs | after D5a | In a scratch project, answer a question with each of the three buttons. The act is recorded once with provenance `app` (or not at all on Cancel), and "Answer and tell" leaves the `[app]` line on the clipboard with the session's terminal open. Note which button has the default focus. |
+| VA6, the hand-off | after D5b | Send a two-line message to a scratch session. Paste it in the session's terminal and press Enter: it arrives as one prompt. |
+| VA4, notifications | after D6b, if you allow them | A toast from the installed app and from the portable exe, and what clicking one does. |
+
+## When something goes wrong
+
+| Symptom | Cause and fix |
+|---|---|
+| `caster-app not found` (exit 4) | Neither beside `caster` nor on `PATH`. Run `cargo xtask install --app`, or copy the portable exe next to `caster.exe`. |
+| `owner acts: off`, "started outside `caster app` and the Start menu" | Restart the app from the Start menu or with `caster app` in your terminal. |
+| `owner acts: off`, a version reason | The `caster` CLI beside the app or on `PATH` has another version. Reinstall both from the same checkout (`cargo xtask install --app`). |
+| `Node.js not found` while building | Install Node LTS (above), reopen the terminal, and run the command again. |
+| A project card says `CONFIG_INVALID` | Fix the file and line it names; `caster config validate` in that project shows the details. |

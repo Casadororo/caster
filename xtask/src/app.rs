@@ -12,7 +12,9 @@
 //!
 //! Every subcommand that needs Node fails without it, exit 2, with the message of §5.5; `app gen` needs no Node.
 //! The app is its own cargo workspace and builds into its own target dir ([`app_target_dir`]), so it never
-//! invalidates the main workspace's fingerprints.
+//! invalidates the main workspace's fingerprints. `xtask dist` and `xtask install --app` reuse [`compile`] (the
+//! frontend and the release exe, nothing written to the tree) and `xtask dist` the installer helpers
+//! ([`tauri_cli`], [`build_installer`]); every release build is optimised for size ([`RELEASE_OPT_LEVEL`]).
 
 use crate::util::{EXIT_ERROR, Finding, cargo, fail, read_optional, report, root_or_default, write_if_changed};
 use anyhow::{Context, Result, bail};
@@ -213,8 +215,10 @@ fn npm_ci_if_needed(root: &Path, node: &Node) -> Result<()> {
     Ok(())
 }
 
-/// The whole build of §5.4; returns the built exe.
-pub fn build(root: &Path, node: &Node, release: bool) -> Result<PathBuf> {
+/// The frontend and the exe, nothing else: `npm ci` when the lock changed, `npm run build`, and the app's cargo
+/// build with `custom-protocol`. It writes no tracked file, so `xtask dist` and `xtask install --app` use it; `app
+/// build` adds the IPC manifest, the generated TypeScript and the type check. Returns the built exe.
+pub fn compile(root: &Path, node: &Node, release: bool) -> Result<PathBuf> {
     check_node_version(root, node)?;
     npm_ci_if_needed(root, node)?;
     let app = root.join("app");
@@ -235,11 +239,23 @@ pub fn build(root: &Path, node: &Node, release: bool) -> Result<PathBuf> {
         "custom-protocol",
     ]);
     if release {
-        cmd.arg("--release");
+        cmd.arg("--release").env(RELEASE_OPT_LEVEL.0, RELEASE_OPT_LEVEL.1);
     }
     status(&mut cmd, "cargo build of the app (custom-protocol)")?;
-    let exe = app_exe(root, release);
-    let ipc_data = target.join("ipc-data");
+    Ok(app_exe(root, release))
+}
+
+/// Every release build of the app is optimised for size (`opt-level = "s"`, app.md §3.1 "if the size budget needs
+/// it"): measured on Windows 11, the portable exe is 33.1 MB at the default `opt-level` 3 and 22.9 MB with `s`,
+/// against the budget of 24 MB (§5.9). Set through cargo's environment so that `app build --release`, `xtask dist`,
+/// `xtask install --app` and the installer's Tauri CLI build all produce the same exe.
+pub const RELEASE_OPT_LEVEL: (&str, &str) = ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s");
+
+/// The whole build of §5.4; returns the built exe.
+pub fn build(root: &Path, node: &Node, release: bool) -> Result<PathBuf> {
+    let exe = compile(root, node, release)?;
+    let app = root.join("app");
+    let ipc_data = app_target_dir(root).join("ipc-data");
     status(
         Command::new(&exe)
             .current_dir(root)
@@ -756,6 +772,90 @@ fn dev(root: &Path, node: &Node) -> Result<()> {
     ran
 }
 
+// ───────────────────────────── the installer (`xtask dist`, §5.7)
+
+/// The Tauri CLI 2's entry script, relative to the root: the `app/` devDependency `@tauri-apps/cli`, which `npm ci`
+/// installs (§5.1). xtask runs it with Node; nothing is cargo-installed.
+pub const TAURI_CLI: &str = "app/node_modules/@tauri-apps/cli/tauri.js";
+/// What dist says when the Tauri CLI is missing.
+pub const NO_TAURI_CLI: &str = "skipped: tauri-cli not installed";
+/// The installer's file name starts with the `productName` of `tauri.conf.json`, then `_<version>_`; it ends with
+/// `-setup.exe` (`caster_0.1.0_x64-setup.exe`).
+pub const INSTALLER_PRODUCT: &str = "caster";
+
+/// The Tauri CLI, when `npm ci` installed it.
+pub fn tauri_cli(root: &Path) -> Option<PathBuf> {
+    Some(root.join(TAURI_CLI)).filter(|p| p.is_file())
+}
+
+/// The Tauri CLI's arguments for the per-user NSIS installer: a release build of the app with `custom-protocol` and
+/// `--locked`, bundled as NSIS only (the `bundle` section of `tauri.conf.json`: `currentUser`, no MSI, no updater
+/// artifacts). `--no-binary-patching` leaves the built exe as cargo wrote it, so the portable exe dist ships is the
+/// one inside the installer; nothing is signed.
+pub fn installer_args() -> Vec<&'static str> {
+    vec![
+        "build",
+        "--bundles",
+        "nsis",
+        "--features",
+        "custom-protocol",
+        "--ci",
+        "--no-sign",
+        "--no-binary-patching",
+        "--",
+        "--locked",
+    ]
+}
+
+/// Where the bundler writes the NSIS installer.
+pub fn installer_dir(root: &Path) -> PathBuf {
+    app_target_dir(root).join("release").join("bundle").join("nsis")
+}
+
+/// Whether `name` is the installer of `version`.
+pub fn is_installer(name: &str, version: &str) -> bool {
+    name.starts_with(&format!("{INSTALLER_PRODUCT}_{version}_")) && name.ends_with("-setup.exe")
+}
+
+/// The one installer of `version` in `dir`.
+pub fn find_installer(dir: &Path, version: &str) -> Result<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("the bundler wrote no {}", dir.display()))?
+        .flatten()
+        .filter(|e| is_installer(&e.file_name().to_string_lossy(), version))
+        .map(|e| e.path())
+        .collect();
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => bail!("no {INSTALLER_PRODUCT}_{version}_*-setup.exe in {}", dir.display()),
+        n => bail!("{n} installers of {version} in {}", dir.display()),
+    }
+}
+
+/// Builds the NSIS installer with the Tauri CLI, in the app's target dir; returns it. An installer of the same
+/// version left by an earlier run is removed first, so a failed bundle cannot pass for a fresh one.
+pub fn build_installer(root: &Path, node: &Node, cli: &Path) -> Result<PathBuf> {
+    let version = crate::manifests::workspace_version(root)?;
+    let dir = installer_dir(root);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            if is_installer(&e.file_name().to_string_lossy(), &version) {
+                std::fs::remove_file(e.path()).with_context(|| format!("cannot remove {}", e.path().display()))?;
+            }
+        }
+    }
+    status(
+        Command::new(&node.node)
+            .arg(cli)
+            .args(installer_args())
+            .current_dir(root.join("crates/caster-app"))
+            .env("CARGO_TARGET_DIR", app_target_dir(root))
+            .env(RELEASE_OPT_LEVEL.0, RELEASE_OPT_LEVEL.1),
+        "tauri build --bundles nsis (the per-user installer)",
+    )?;
+    find_installer(&dir, &version)
+}
+
 // ───────────────────────────── the `xtask ci` steps
 
 fn exit_of(r: Result<()>, what: &str) -> ExitCode {
@@ -967,6 +1067,45 @@ mod tests {
         assert!(!node_meets("v20.0.0", ">=22.12"));
         assert!(!node_meets("garbage", ">=22.12"));
         assert!(node_meets("v20.0.0", ""));
+    }
+
+    #[test]
+    fn app_installer_is_found_by_version_and_built_by_the_npm_tauri_cli() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(tauri_cli(tmp.path()), None);
+        let cli = tmp.path().join(TAURI_CLI);
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, b"").unwrap();
+        assert_eq!(tauri_cli(tmp.path()), Some(cli));
+        assert_eq!(NO_TAURI_CLI, "skipped: tauri-cli not installed");
+
+        let a = installer_args();
+        assert_eq!(&a[..3], ["build", "--bundles", "nsis"]);
+        for flag in ["--ci", "--no-sign", "--no-binary-patching"] {
+            assert!(a.contains(&flag), "{flag}");
+        }
+        let features = a.iter().position(|x| *x == "--features").unwrap();
+        assert_eq!(a[features + 1], "custom-protocol");
+        assert_eq!(a[a.len() - 2..], ["--", "--locked"]);
+        assert!(!a.iter().any(|x| x.contains("msi") || x.contains("updater")));
+
+        assert!(is_installer("caster_0.1.0_x64-setup.exe", "0.1.0"));
+        assert!(!is_installer("caster_0.1.0_x64-setup.exe", "0.1"));
+        assert!(!is_installer("caster_0.0.9_x64-setup.exe", "0.1.0"));
+        assert!(!is_installer("caster_0.1.0_x64_en-US.msi", "0.1.0"));
+        let dir = tmp.path().join("nsis");
+        assert!(find_installer(&dir, "0.1.0").is_err(), "no dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("caster_0.0.9_x64-setup.exe"), b"old").unwrap();
+        assert!(find_installer(&dir, "0.1.0").is_err(), "only another version");
+        std::fs::write(dir.join("caster_0.1.0_x64-setup.exe"), b"new").unwrap();
+        assert_eq!(
+            find_installer(&dir, "0.1.0").unwrap(),
+            dir.join("caster_0.1.0_x64-setup.exe")
+        );
+        assert!(installer_dir(Path::new("r")).ends_with("release/bundle/nsis"));
+        // The size budget needs opt-level "s" (33.1 MB at 3, 22.9 MB at "s", against 24 MB).
+        assert_eq!(RELEASE_OPT_LEVEL, ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s"));
     }
 
     #[test]
