@@ -246,6 +246,10 @@ fn lane_gate_run_stages_the_commit_tree_and_clean_removes_merged() {
         &format!("Caster-Slice: {ID}\nCaster-Stage: merge\nCaster-Source: {head}"),
     ]);
     let keep = w.worktree("G1-S2");
+    // The merged lane's build cache: lanes.json still has the lane running, but this clean removes its worktree.
+    let cache = w.root().join("build").join(ID).join("target");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("blob"), vec![0u8; 300]).unwrap();
     let mut cl = LaneCleanInput::default();
     cl.merged = true;
     let mut plan_ctx = w.ctx();
@@ -253,9 +257,25 @@ fn lane_gate_run_stages_the_commit_tree_and_clean_removes_merged() {
     let planned = LaneCleanOp::run(&plan_ctx, cl.clone()).expect("lane clean --plan").0;
     assert_eq!(planned.removed.len(), 1);
     assert!(wt.is_dir(), "--plan removes nothing");
+    assert!(cache.is_dir(), "--plan removes no cache");
+    assert_eq!(
+        planned
+            .caches
+            .iter()
+            .map(|c| (c.id.as_str(), c.bytes))
+            .collect::<Vec<_>>(),
+        vec![(ID, 300)],
+        "--plan lists the cache of the lane whose worktree it would remove"
+    );
     let cleaned = LaneCleanOp::run(&w.ctx(), cl).expect("lane clean").0;
     assert_eq!(cleaned.removed, vec![wt.to_string_lossy().replace('\\', "/")]);
     assert!(!wt.exists());
+    assert_eq!(
+        cleaned.caches, planned.caches,
+        "--plan listed what the real run removed"
+    );
+    assert_eq!(cleaned.cache_bytes, planned.cache_bytes);
+    assert!(!cache.exists());
     assert!(keep.is_dir(), "an unmerged lane stays");
     let lanes = LaneListOp::run(&w.ctx(), LaneListInput::default())
         .expect("lane list")
@@ -265,4 +285,77 @@ fn lane_gate_run_stages_the_commit_tree_and_clean_removes_merged() {
         "{:?}",
         lanes.lanes
     );
+}
+
+/// `lane clean --merged` removes the build caches of merged slices from the main checkout, and nothing else: not
+/// an unmerged slice's (`G1-S10` is not `G1-S1`'s), not one a live lane builds, not one git tracks files in, not a
+/// name that is no slice ID. `--plan` lists them with their sizes and removes nothing.
+#[test]
+fn lane_clean_removes_only_merged_build_caches() {
+    let w = World::with_config(&config());
+    let build = w.root().join("build");
+    let mk = |name: &str, bytes: usize| {
+        let d = build.join(name).join("target");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("blob"), vec![0u8; bytes]).unwrap();
+    };
+    for (name, bytes) in [
+        ("G1-S1", 1000),
+        ("G1-S1-review", 500),
+        ("G1-S10", 100),
+        ("G1-S2", 100),
+        ("G1-S3", 100),
+        ("G1", 100),
+        ("notes", 100),
+        ("G1-S4", 100),
+    ] {
+        mk(name, bytes);
+    }
+    // G1-S4's dir holds a tracked file: it is not a cache.
+    w.repo.git(&["add", "-f", "build/G1-S4/target/blob"]);
+    w.repo
+        .git(&["commit", "-q", "--no-verify", "-m", "a tracked build file"]);
+    // Merged: G1-S1, G1-S3 and G1-S4 by merge commits; G1 (a track ID) by nothing.
+    for id in ["G1-S1", "G1-S3", "G1-S4"] {
+        w.repo.git(&[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--no-verify",
+            "-m",
+            &format!("{id} merged (agent 0000000): work"),
+            "-m",
+            &format!("Caster-Slice: {id}\nCaster-Stage: merge"),
+        ]);
+    }
+    // A live lane builds G1-S3 again (its worktree has no work of its own, so it stays).
+    let live = w.worktree("G1-S3");
+    setup(&w, &live, "G1-S3").expect("lane setup");
+
+    let mut cl = LaneCleanInput::default();
+    cl.merged = true;
+    let mut plan_ctx = w.ctx();
+    plan_ctx.opts.plan = true;
+    let planned = LaneCleanOp::run(&plan_ctx, cl.clone()).expect("lane clean --plan").0;
+    let paths: Vec<String> = planned.caches.iter().map(|c| c.path.clone()).collect();
+    let fwd = |p: std::path::PathBuf| p.to_string_lossy().replace('\\', "/");
+    assert_eq!(paths, vec![fwd(build.join("G1-S1")), fwd(build.join("G1-S1-review"))]);
+    assert_eq!(
+        planned
+            .caches
+            .iter()
+            .map(|c| (c.id.as_str(), c.bytes))
+            .collect::<Vec<_>>(),
+        vec![("G1-S1", 1000), ("G1-S1", 500)]
+    );
+    assert_eq!(planned.cache_bytes, 1500);
+    assert!(build.join("G1-S1").is_dir(), "--plan removes nothing");
+
+    let cleaned = LaneCleanOp::run(&w.ctx(), cl).expect("lane clean").0;
+    assert_eq!(cleaned.caches, planned.caches);
+    assert!(cleaned.caches_kept.is_empty(), "{:?}", cleaned.caches_kept);
+    assert!(!build.join("G1-S1").exists() && !build.join("G1-S1-review").exists());
+    for kept in ["G1-S10", "G1-S2", "G1-S3", "G1", "notes", "G1-S4"] {
+        assert!(build.join(kept).join("target").join("blob").is_file(), "{kept} stays");
+    }
 }

@@ -307,6 +307,8 @@ pub struct Tile {
     pub updated: Option<DateTime<Utc>>,
     /// Its short ID is another tile's too ("S1" of G21-S1 and G30-S1): it is shown in full.
     pub wide: bool,
+    /// The dependencies it waits on that have not merged (the snapshot's `waiting`, as `next` lists them).
+    pub waits_on: Vec<String>,
 }
 
 impl Tile {
@@ -328,8 +330,12 @@ impl Tile {
     pub fn on_executor(&self) -> bool {
         self.by_executor
     }
-    /// The word a tile shows under it: planned, half merged, on hold, merging, reviewing, building, or its stage.
+    /// The word a tile shows under it: waiting (on a dependency), planned, half merged, on hold, merging,
+    /// reviewing, building, or its stage.
     pub fn word(&self) -> &'static str {
+        if !self.waits_on.is_empty() && self.active.is_none() && !self.half && self.hold.is_none() {
+            return "waiting";
+        }
         match self.stage {
             None => "planned",
             Some(st) => {
@@ -572,6 +578,7 @@ pub(crate) mod tests {
             mentions: vec![],
             updated: None,
             wide: false,
+            waits_on: vec![],
         };
         let tiles = vec![
             t("G28-E4", None),
@@ -600,5 +607,15 @@ pub(crate) mod tests {
             busy.active = Some(role.into());
             assert_eq!(busy.word(), word, "{role}");
         }
+        // A slice that waits on a dependency says so, planned or briefed, until something works on it.
+        let mut waits = tiles[0].clone();
+        waits.waits_on = vec!["G28-E3C".into()];
+        assert_eq!(waits.word(), "waiting");
+        waits.active = Some("lane".into());
+        assert_eq!(
+            waits.word(),
+            "planned",
+            "a planned tile keeps its word while something works on it"
+        );
     }
 }

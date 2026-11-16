@@ -17,10 +17,67 @@
         "type": "string"
       },
       "default": []
+    },
+    "caches": {
+      "description": "The build caches of merged slices (`paths.scratch` dirs, `build/<ID>` and `build/<ID>-*`) removed, or\nunder `--plan` the ones that would be. Omitted when empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BuildCache"
+      }
+    },
+    "caches_kept": {
+      "description": "The build caches of merged slices that could not be removed (in use, or a file that cannot be deleted).\nOmitted when empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BuildCache"
+      }
+    },
+    "cache_bytes": {
+      "description": "The bytes of `caches`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
     }
   },
   "required": [
     "removed",
     "kept"
-  ]
+  ],
+  "$defs": {
+    "BuildCache": {
+      "description": "A slice's build cache dir in the main checkout.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The slice it belongs to.",
+          "type": "string",
+          "default": ""
+        },
+        "path": {
+          "description": "Its path, with forward slashes.",
+          "type": "string",
+          "default": ""
+        },
+        "bytes": {
+          "description": "Its size in bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "reason": {
+          "description": "Why it was kept, for a cache that could not be removed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "bytes"
+      ]
+    }
+  }
 }

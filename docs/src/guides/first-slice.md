@@ -56,10 +56,10 @@ The lane follows its contract:
 1. `caster lane setup --id T1`, then `git status && git log -3`, then read only the brief;
 2. build;
 3. test through the entry point the brief names;
-4. `caster lane commit T1 -m "Parse the config file"`, which commits with the main checkout's hooks and so runs the gate;
+4. `caster lane commit T1 -m "Parse the config file"`, which runs the gate first (or reuses a pass for the staged tree), then commits with the main checkout's hooks, which find the pass;
 5. end with the report.
 
-Every command runs in the foreground. A gate longer than `detach_after_min` runs as `caster gate run --detach` followed by `caster gate wait --timeout 540`, repeated until it finishes. The report is the lane's last message, ten lines or fewer:
+Every command runs in the foreground. `lane commit` runs or waits on the gate for at most 540 s per call: a verify with steps continues from its first unfinished step when the same `lane commit` runs again, and a gate longer than `detach_after_min` runs detached, so the error names `caster gate wait --timeout 540` and then the `lane commit` to repeat. A failed gate names its step, keeps its log under `<git common dir>/caster/gate/` and prints the log's tail; nothing is committed. A fast pass (the docs-only gate) never answers `caster gate run --full`, nor a `lane commit` of a change outside `gate.fast_paths`. The report is the lane's last message, ten lines or fewer:
 
 ```
 Slice: T1

@@ -320,6 +320,22 @@ pub struct NextAction {
 pub struct NextOutput {
     pub verdict: Verdict,
     pub actions: Vec<NextAction>,
+    /// The slices that wait on a dependency that has not merged, in plan order: shown, never acted on (`next`
+    /// proposes no brief or launch for them). Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<WaitingSlice>,
+}
+
+/// A planned or briefed slice that waits on dependencies that have not merged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct WaitingSlice {
+    pub id: String,
+    /// `planned` or `briefed`.
+    pub stage: Stage,
+    /// The dependencies (`depends` of the plan) that have not merged.
+    pub on: Vec<String>,
 }
 
 /// `status --card` (`caster.status.card/1`): 1.5k tokens or fewer.
@@ -384,6 +400,9 @@ pub struct StatusSnapshot {
     /// The git stamp the snapshot was computed for.
     pub stamp: Option<String>,
     pub errors: Vec<String>,
+    /// The slices that wait on a dependency that has not merged, as `next` lists them. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<WaitingSlice>,
 }
 
 /// An owner gate and whether it is signed off.

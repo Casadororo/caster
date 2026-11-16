@@ -102,6 +102,13 @@
         "type": "string"
       },
       "default": []
+    },
+    "waiting": {
+      "description": "The slices that wait on a dependency that has not merged, as `next` lists them. Omitted when empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WaitingSlice"
+      }
     }
   },
   "required": [
@@ -1255,6 +1262,34 @@
         "label",
         "used",
         "resets"
+      ]
+    },
+    "WaitingSlice": {
+      "description": "A planned or briefed slice that waits on dependencies that have not merged.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "stage": {
+          "description": "`planned` or `briefed`.",
+          "$ref": "#/$defs/Stage",
+          "default": "planned"
+        },
+        "on": {
+          "description": "The dependencies (`depends` of the plan) that have not merged.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "stage",
+        "on"
       ]
     }
   }

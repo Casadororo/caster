@@ -639,21 +639,30 @@ impl Git {
         trailers: &[(String, String)],
         hooks_path: &Path,
     ) -> Result<String, CasterError> {
+        match self.commit_or_output(subject, body, trailers, hooks_path)? {
+            Ok(sha) => Ok(sha),
+            Err(out) => Err(fail(&COMMIT_ARGS, &out)),
+        }
+    }
+
+    /// [`Git::commit`], handing back the output of a commit that failed or timed out (its hooks' output, which a
+    /// caller keeps as a log) instead of an error built from its first line. `Err` is for a git that cannot start.
+    pub fn commit_or_output(
+        &self,
+        subject: &str,
+        body: &str,
+        trailers: &[(String, String)],
+        hooks_path: &Path,
+    ) -> Result<Result<String, Output>, CasterError> {
         let message = commit_message(subject, body, trailers)?;
         let hooks = format!("core.hooksPath={}", hooks_path.to_string_lossy().replace('\\', "/"));
-        let args = [
-            "-c",
-            hooks.as_str(),
-            "commit",
-            "--quiet",
-            "--cleanup=whitespace",
-            "--file=-",
-        ];
+        let mut args: Vec<&str> = vec!["-c", hooks.as_str()];
+        args.extend_from_slice(&COMMIT_ARGS);
         let out = self.exec(&args, Some(message.as_bytes()))?;
         if !out.success() {
-            return Err(fail(&args, &out));
+            return Ok(Err(out));
         }
-        self.head()
+        self.head().map(Ok)
     }
 
     /// Never `--force`: `git -c push.default=nothing push --porcelain --no-recurse-submodules --no-follow-tags
@@ -843,6 +852,9 @@ impl Git {
 }
 
 /// The error for a failed call of this module.
+/// The arguments of [`Git::commit`] after its `-c core.hooksPath=` pin.
+const COMMIT_ARGS: [&str; 4] = ["commit", "--quiet", "--cleanup=whitespace", "--file=-"];
+
 fn fail(args: &[&str], out: &Output) -> CasterError {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     git_error(ErrorCode::GitFailed, &args, out)

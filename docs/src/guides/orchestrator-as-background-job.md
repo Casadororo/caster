@@ -30,7 +30,7 @@ The `/caster:orchestrate` skill gives the orchestrator one loop:
 3. Do the top action with its payload.
 4. Repeat.
 
-`next` ranks deterministically: a push owed, merges ready, findings to decide, reviews to run, cut lanes to resume, stalled lanes or runs to check, launches, briefs to write, and owner questions (shown, never acted on). It never proposes a launch during a hold, above `max_parallel`, or when the slice's `touches` overlap a running lane's.
+`next` ranks deterministically: a push owed, merges ready, findings to decide, reviews to run, cut lanes to resume, stalled lanes or runs to check, launches, briefs to write, and owner questions (shown, never acted on). It never proposes a launch during a hold, above `max_parallel`, or when the slice's `touches` overlap a running lane's. Nor does it propose a brief or a launch for a slice whose plan `depends` has not merged: those slices are listed under `waiting` in `caster.next/1`, each with what it waits on (and the same list is in `caster.status/1`, which the cockpit reads).
 
 Habits the skill enforces:
 

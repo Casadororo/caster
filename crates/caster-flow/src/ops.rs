@@ -16,6 +16,7 @@ use caster_contracts::input::{
 };
 use caster_contracts::report::{LaneReportOutput, LaneShow};
 use caster_contracts::state::LaneList;
+use caster_io::fsx::human_bytes;
 use caster_op::{Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText};
 use std::fmt::Write as _;
 
@@ -408,19 +409,28 @@ impl RenderText for Out<BriefLint> {
         for b in &self.briefs {
             if b.findings.is_empty() {
                 if !opts.quiet {
-                    let _ = writeln!(out, "{} ok ({} words)", b.id, b.words);
+                    let words = format!("({} words)", b.words);
+                    let _ = writeln!(out, "{} {} {}", opts.strong(&b.id), opts.good("ok"), opts.dim(&words));
                 }
                 continue;
             }
             bad += 1;
-            let _ = writeln!(out, "{}: {} finding(s) in {}", b.id, b.findings.len(), b.path);
+            let count = format!("{} finding(s)", b.findings.len());
+            let _ = writeln!(
+                out,
+                "{}: {} in {}",
+                opts.strong(&b.id),
+                opts.alarm(&count),
+                opts.dim(&b.path)
+            );
             for f in &b.findings {
                 match f.line {
                     Some(l) => {
-                        let _ = writeln!(out, "  {} line {l}: {}", f.rule, f.message);
+                        let at = format!("line {l}:");
+                        let _ = writeln!(out, "  {} {} {}", opts.accent(&f.rule), opts.dim(&at), f.message);
                     }
                     None => {
-                        let _ = writeln!(out, "  {}: {}", f.rule, f.message);
+                        let _ = writeln!(out, "  {}: {}", opts.accent(&f.rule), f.message);
                     }
                 }
             }
@@ -428,7 +438,8 @@ impl RenderText for Out<BriefLint> {
         if self.briefs.is_empty() {
             out.push_str("no briefs\n");
         } else if bad > 0 {
-            let _ = writeln!(out, "{bad} of {} brief(s) have findings", self.briefs.len());
+            let summary = format!("{bad} of {} brief(s) have findings", self.briefs.len());
+            let _ = writeln!(out, "{}", opts.alarm(&summary));
         }
     }
 }
@@ -520,19 +531,55 @@ impl RenderText for Out<LaneReportOutput> {
 }
 
 impl RenderText for Out<LaneShow> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         match &self.report {
             Some(r) => {
-                out.push_str(&caster_formats::report::render(r));
-                ensure_newline(out);
+                for line in caster_formats::report::render(r).lines() {
+                    out.push_str(&report_line_painted(line, opts));
+                    out.push('\n');
+                }
             }
             None => {
-                let _ = writeln!(out, "{}: no report recorded", self.id);
+                let _ = writeln!(out, "{}: no report recorded", opts.strong(&self.id));
             }
         }
         if let Some(at) = self.recorded_at {
-            let _ = writeln!(out, "recorded {}", at.format("%Y-%m-%d %H:%M:%SZ"));
+            let at = format!("recorded {}", at.format("%Y-%m-%d %H:%M:%SZ"));
+            let _ = writeln!(out, "{}", opts.dim(&at));
         }
+    }
+}
+
+/// One `Key: value` line of a lane report in the CLI palette: the key faint, the slice strong, the verdict and the
+/// gate green when they passed, red when they failed, the accent for a partial verdict and for open items and
+/// deviations. Other lines stay as they are.
+fn report_line_painted(line: &str, opts: &RenderOpts) -> String {
+    let Some((key, value)) = line.split_once(':') else {
+        return line.to_string();
+    };
+    let v = value.trim();
+    let first = v.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let painted = match key.trim() {
+        "Slice" => opts.strong(v),
+        "Accepted" => match first.as_str() {
+            "yes" => opts.good(v),
+            "partly" => opts.accent(v),
+            "no" => opts.alarm(v),
+            _ => v.to_string(),
+        },
+        "Gate" => match first.as_str() {
+            "passed" => opts.good(v),
+            "failed" => opts.alarm(v),
+            _ => v.to_string(),
+        },
+        "Open" | "Deviations" if first != "none" && !v.is_empty() => opts.accent(v),
+        _ => v.to_string(),
+    };
+    let key = format!("{}:", key);
+    if v.is_empty() {
+        opts.dim(&key)
+    } else {
+        format!("{} {painted}", opts.dim(&key))
     }
 }
 
@@ -555,7 +602,7 @@ impl RenderText for Out<LaneList> {
 }
 
 impl RenderText for Out<LaneCleanOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
         for r in &self.removed {
             let _ = writeln!(out, "removed {r}");
         }
@@ -564,6 +611,27 @@ impl RenderText for Out<LaneCleanOutput> {
         }
         if self.removed.is_empty() && self.kept.is_empty() {
             out.push_str("no lane worktrees\n");
+        }
+        for c in &self.caches {
+            let _ = writeln!(
+                out,
+                "cache {} ({}): {}",
+                c.path,
+                opts.strong(&c.id),
+                human_bytes(c.bytes)
+            );
+        }
+        for c in &self.caches_kept {
+            let why = c.reason.as_deref().unwrap_or("kept");
+            let _ = writeln!(out, "kept cache {} ({}): {}", c.path, c.id, opts.alarm(why));
+        }
+        if !self.caches.is_empty() {
+            let _ = writeln!(
+                out,
+                "{} build cache(s) of merged slices, {}",
+                self.caches.len(),
+                opts.good(&human_bytes(self.cache_bytes))
+            );
         }
     }
 }

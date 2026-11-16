@@ -121,6 +121,8 @@ pub enum Detail {
 #[schemars(crate = "caster_op::schemars")]
 #[serde(untagged)]
 #[non_exhaustive]
+// One value per command, moved once: boxing the snapshot would only change the variant's type for its users.
+#[allow(clippy::large_enum_variant)]
 pub enum StatusOutput {
     /// `caster.status.card/1`.
     Card(StatusCard),

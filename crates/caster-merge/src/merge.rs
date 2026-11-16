@@ -760,7 +760,17 @@ pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterE
     }
 
     // 3. The gate, with verify from the integration HEAD before this merge.
-    let gate = ctx.providers.gate.run(ctx, &repo.dir, GateMode::Full, &verify)?;
+    // A failed gate is GATE_FAILED with its step and kept log (caster-flow's gate); the slice is named here.
+    let gate = ctx
+        .providers
+        .gate
+        .run(ctx, &repo.dir, GateMode::Full, &verify)
+        .map_err(|mut e| {
+            if e.code == ErrorCode::GateFailed {
+                e.message = format!("on the merged tree of {}: {}", id.raw, e.message);
+            }
+            e
+        })?;
     if gate.result != GateResult::Pass {
         return Err(CasterError::new(
             ErrorCode::GateFailed,

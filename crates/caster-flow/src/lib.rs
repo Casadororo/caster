@@ -14,6 +14,7 @@
 
 mod accept;
 mod brief;
+mod cache;
 mod gate;
 mod hooks;
 mod lane;
@@ -38,7 +39,7 @@ use std::path::Path;
 /// Runs the gate in `dir` and records the result in `gate.log` when the worktree matches the index. Used by
 /// `gate run` and `lane commit`; `hook` when called from the git hook.
 pub fn gate_run(ctx: &Ctx, dir: &Path, mode: GateMode, verify: &str, hook: bool) -> Result<GateRecord, CasterError> {
-    gate::gate_run_impl(ctx, dir, mode, verify, hook)
+    gate::gate_run_impl(ctx, dir, mode, verify, hook, false)
 }
 
 /// Runs the acceptance lines of the brief committed at `brief_commit` on the integration branch, each one checked
@@ -52,8 +53,10 @@ pub fn accept(ctx: &Ctx, id: &SliceId, dir: &Path, brief_commit: &str) -> Result
 pub struct FlowGate;
 
 impl GateRunner for FlowGate {
+    /// A failed gate is `GATE_FAILED`, naming the step, the kept log and its tail, where a `fail` record would
+    /// name neither.
     fn run(&self, ctx: &Ctx, dir: &Path, mode: GateMode, verify: &str) -> Result<GateRecord, CasterError> {
-        gate_run(ctx, dir, mode, verify, false)
+        gate::gate_run_impl(ctx, dir, mode, verify, false, true)
     }
 
     fn accept(&self, ctx: &Ctx, id: &SliceId, dir: &Path, brief_commit: &str) -> Result<AcceptanceResult, CasterError> {

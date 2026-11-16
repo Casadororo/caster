@@ -92,7 +92,8 @@ impl Op for NextOp {
         let mut out = NextOutput::default();
         out.verdict = c.budget.verdict;
         out.actions = c.actions.into_iter().take(limit).collect();
-        Ok(TextPlus(out, c.waiting))
+        out.waiting = c.snapshot.waiting;
+        Ok(out.into())
     }
 }
 
@@ -101,25 +102,16 @@ impl Op for NextOp {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextPlus<T, E>(pub T, pub E);
 
-/// `next`'s output: the `caster.next/1` data and the slices that wait on an unmerged dependency, which the text
-/// lists after the ranked actions.
-///
-/// CR caster-contracts::state::ActionKind: a `wait` kind (shown, never acted on) would carry the waiting slices in
-/// the data too; until then they are text only, and the data simply proposes no brief or launch for them.
-pub type NextOut = TextPlus<NextOutput, Vec<Waiting>>;
+/// `next`'s output: the `caster.next/1` data, whose `waiting` slices (each with the dependencies it waits on) the
+/// text lists after the ranked actions.
+pub type NextOut = Out<NextOutput>;
 
 /// `queue show`'s output: the `caster.queue.show/1` data and, for the default day, the UTC-named queue file of
 /// today that the text points at (see [`owner::queue_show`]).
 pub type QueueShowOut = TextPlus<QueueShow, Option<String>>;
 
 /// A slice that waits: its ID, its stage (planned or briefed) and the dependencies that have not merged.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Waiting {
-    pub id: String,
-    pub stage: Stage,
-    pub on: Vec<String>,
-}
+pub type Waiting = caster_contracts::state::WaitingSlice;
 
 impl<T, E> std::ops::Deref for TextPlus<T, E> {
     type Target = T;
@@ -1172,11 +1164,11 @@ impl RenderText for NextOut {
         }
         // After the ranked actions: what waits, and on what (the first few; `--quiet` leaves them out). No brief or
         // launch is proposed for these.
-        if self.1.is_empty() || opts.quiet {
+        if self.0.waiting.is_empty() || opts.quiet {
             return;
         }
         let _ = writeln!(out, "{}", opts.dim("Waiting on a dependency:"));
-        for w in self.1.iter().take(WAITING_SHOWN) {
+        for w in self.0.waiting.iter().take(WAITING_SHOWN) {
             let _ = writeln!(
                 out,
                 "   {} {}",
@@ -1184,8 +1176,8 @@ impl RenderText for NextOut {
                 opts.dim(&format!("{}, waits on {}", stage_word(w.stage), w.on.join(", ")))
             );
         }
-        if self.1.len() > WAITING_SHOWN {
-            let more = self.1.len() - WAITING_SHOWN;
+        if self.0.waiting.len() > WAITING_SHOWN {
+            let more = self.0.waiting.len() - WAITING_SHOWN;
             let _ = writeln!(out, "   {}", opts.dim(&format!("+{more} more (caster slice list)")));
         }
     }
@@ -1567,14 +1559,17 @@ mod tests {
     use super::*;
 
     fn waiting(n: usize) -> NextOut {
-        let w = (1..=n)
-            .map(|i| Waiting {
-                id: format!("G1-S{}", i + 1),
-                stage: Stage::Planned,
-                on: vec!["G1-S1".to_string()],
+        let mut out = NextOutput::default();
+        out.waiting = (1..=n)
+            .map(|i| {
+                let mut w = Waiting::default();
+                w.id = format!("G1-S{}", i + 1);
+                w.stage = Stage::Planned;
+                w.on = vec!["G1-S1".to_string()];
+                w
             })
             .collect();
-        TextPlus(NextOutput::default(), w)
+        out.into()
     }
 
     fn text(out: &NextOut, quiet: bool) -> String {
@@ -1596,6 +1591,14 @@ mod tests {
         let t = text(&waiting(WAITING_SHOWN), false);
         assert!(!t.contains("more"), "{t}");
         assert!(!text(&waiting(2), true).contains("Waiting"), "--quiet leaves them out");
+
+        // The data carries them too, each with its stage and what it waits on; with none, no key at all.
+        let json = serde_json::to_value(waiting(1)).unwrap();
+        assert_eq!(
+            json["waiting"],
+            serde_json::json!([{"id": "G1-S2", "stage": "planned", "on": ["G1-S1"]}])
+        );
+        assert!(serde_json::to_value(waiting(0)).unwrap().get("waiting").is_none());
     }
 
     #[test]

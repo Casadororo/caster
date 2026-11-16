@@ -257,9 +257,86 @@ pub fn mtime(p: &Path) -> Option<DateTime<Utc>> {
         .map(DateTime::<Utc>::from)
 }
 
+/// The size of a directory tree: the bytes of its regular files, and whether every entry was counted. Symbolic
+/// links and junctions are not followed (nor counted). The walk stops at `deadline`, if one is given, and the
+/// count is then a lower bound (`false`); an entry that cannot be read is skipped the same way.
+pub fn dir_size(p: &Path, deadline: Option<std::time::Instant>) -> (u64, bool) {
+    let mut bytes = 0u64;
+    let mut complete = true;
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return (bytes, false);
+        }
+        let Ok(rd) = fs::read_dir(&dir) else {
+            complete = false;
+            continue;
+        };
+        for e in rd {
+            let Ok(e) = e else {
+                complete = false;
+                continue;
+            };
+            let Ok(ft) = e.file_type() else {
+                complete = false;
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else if ft.is_file() {
+                match e.metadata() {
+                    Ok(m) => bytes += m.len(),
+                    Err(_) => complete = false,
+                }
+            }
+        }
+    }
+    (bytes, complete)
+}
+
+/// A byte count for people: `812 B`, `3.4 KB` … `1.2 TB` (powers of 1024).
+pub fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u + 1 < UNITS.len() {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn io_dir_size_counts_files_and_stops_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("t");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("one"), [0u8; 10]).unwrap();
+        std::fs::write(root.join("a/two"), [0u8; 20]).unwrap();
+        std::fs::write(root.join("a/b/three"), [0u8; 30]).unwrap();
+        assert_eq!(dir_size(&root, None), (60, true));
+        let past = std::time::Instant::now();
+        assert_eq!(
+            dir_size(&root, Some(past)),
+            (0, false),
+            "a spent deadline counts nothing"
+        );
+        assert_eq!(dir_size(&dir.path().join("missing"), None), (0, false));
+        assert_eq!(human_bytes(812), "812 B");
+        assert_eq!(human_bytes(3 * 1024 + 400), "3.4 KB");
+        assert_eq!(human_bytes(8 * 1024 * 1024 * 1024), "8.0 GB");
+    }
 
     #[test]
     fn tail_starts_on_a_line() {

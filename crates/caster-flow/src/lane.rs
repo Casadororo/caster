@@ -26,9 +26,10 @@ use caster_formats::{report, secrets};
 use caster_io::gatelog;
 use caster_io::ledger::Filter;
 use caster_io::opsfs::{self, OpsLock};
+use caster_io::proc::Output;
 use caster_io::text::one_line;
 use caster_op::{Ctx, same_path};
-use caster_templates::TemplateCtx;
+use caster_templates::{TemplateCtx, sh_quote};
 use globset::Glob;
 use serde_json::{Value, json};
 use std::io::Read;
@@ -72,7 +73,7 @@ pub(crate) fn recorded_id(ops: &Path, top: &Path) -> Option<String> {
 }
 
 /// Whether a running or pending lane is live.
-fn is_live(l: &LaneInfo) -> bool {
+pub(crate) fn is_live(l: &LaneInfo) -> bool {
     matches!(l.state.as_str(), "pending" | "running" | "stalled" | "")
 }
 
@@ -551,24 +552,28 @@ pub(crate) fn commit_op(ctx: &Ctx, input: LaneCommitInput) -> Result<LaneCommitO
     let common = git.common_dir()?;
     let g = gate_cfg(&site, &top)?;
     let digest = gatelog::verify_digest(&verify_command(&g.cfg.gate.verify));
+    if let Some(hook_digest) = hook_digest(&hooks.join("pre-commit"))
+        && hook_digest != digest
+    {
+        return Err(CasterError::new(
+            ErrorCode::GateMissing,
+            format!(
+                "the pre-commit hook in {} was generated for another gate.verify (digest {hook_digest}, the \
+                 trusted caster.toml's is {digest}), so the commit's hook would run the old verify itself; \
+                 regenerate the hooks in the main checkout",
+                slash(&hooks)
+            ),
+        )
+        .with_run("caster gate install"));
+    }
     let staged_tree = git.write_tree()?;
-    let sha = match git.commit(&subject, "", &trailers, &hooks) {
+    // The gate runs (or resumes, or is waited on) here, before the commit: the hook then finds the pass, and git's
+    // timeout never covers a long gate.
+    let rerun = format!("caster lane commit {} -m {}", id.raw, sh_quote(summary));
+    gate::ensure_pass(ctx, &git, &common, &g, &staged_tree, &rerun)?;
+    let sha = match git.commit_or_output(&subject, "", &trailers, &hooks)? {
         Ok(sha) => sha,
-        Err(e) => {
-            if let Some(r) = gate::last_record(&common, &staged_tree, &digest)
-                && r.result != caster_contracts::flow::GateResult::Pass
-            {
-                return Err(CasterError::new(
-                    ErrorCode::GateFailed,
-                    format!(
-                        "the gate failed for tree {}, so the commit was refused",
-                        short(&staged_tree, 7)
-                    ),
-                )
-                .with_run("caster gate run --explain"));
-            }
-            return Err(e);
-        }
+        Err(output) => return Err(refused_commit(ctx, &common, &staged_tree, &output, &rerun)),
     };
     out.sha = sha.clone();
     let tree = git_text(ctx, &top, &["rev-parse", &format!("{sha}^{{tree}}")])?
@@ -586,6 +591,87 @@ pub(crate) fn commit_op(ctx: &Ctx, input: LaneCommitInput) -> Result<LaneCommitO
         .with_run("caster gate run"));
     }
     Ok(out)
+}
+
+/// The verify digest a generated pre-commit hook was written for (its `caster_verify_sha8=` line), if it is one.
+fn hook_digest(hook: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(hook).ok()?;
+    let v = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("caster_verify_sha8="))?
+        .trim()
+        .trim_matches(['\'', '"']);
+    (v.len() == 8 && v.bytes().all(|b| b.is_ascii_hexdigit())).then(|| v.to_ascii_lowercase())
+}
+
+/// The error of a commit that git refused or that timed out. When the hooks ran (their `caster:` lines are in the
+/// output) or git timed out, the commit's output is kept as a run log under the gate dir (URL credentials
+/// scrubbed), and a refusal is
+/// `GATE_FAILED` naming the hook's step: its own gate, or a chained hook after the pass. Any other refusal is
+/// git's own (`GIT_FAILED`, with its first line).
+fn refused_commit(ctx: &Ctx, common: &Path, tree: &str, out: &Output, rerun: &str) -> CasterError {
+    let all = format!("{}\n{}", out.stdout, out.stderr);
+    if !out.timed_out && !all.lines().any(|l| l.trim_start().starts_with("caster: ")) {
+        let first = all.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        return CasterError::new(
+            ErrorCode::GitFailed,
+            format!("git commit failed ({}): {}", status_word(out), one_line(first, 200)),
+        );
+    }
+    let dir = gate::gate_dir(common);
+    let log = dir.join(format!("{}.log", gate::new_run_id(ctx.now())));
+    let mut text = format!(
+        "{} (tree {}, {})\n",
+        gate::HOOK_FAIL_MARK,
+        short(tree, 7),
+        status_word(out)
+    );
+    text.push_str(&out.stdout);
+    text.push_str(&out.stderr);
+    // A chained hook may print a remote URL with its credentials: the kept log, like the error's tail, has them
+    // scrubbed.
+    let text = caster_io::gitx::scrub_urls(&text);
+    let kept = std::fs::create_dir_all(&dir).is_ok() && caster_io::fsx::atomic_write(&log, text.as_bytes()).is_ok();
+    let where_ = if kept {
+        format!("log {}", slash(&log))
+    } else {
+        "no log could be written".to_string()
+    };
+    let tail_text = tail(out, TAIL_LINES);
+    let mut msg = if out.timed_out {
+        format!(
+            "git commit timed out after {} s for tree {}, after the gate had passed; the pre-commit hook or a \
+             chained hook hung; {where_}",
+            crate::site::GIT_TIMEOUT.as_secs(),
+            short(tree, 7)
+        )
+    } else {
+        let step = match all.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix("caster: the ")
+                .and_then(|r| r.split_once(" gate failed"))
+                .map(|(m, _)| m.to_string())
+        }) {
+            Some(mode) => format!("the hook's {mode} gate"),
+            None if all.contains("caster: the gate already passed") => "a chained pre-commit hook".to_string(),
+            None => "the pre-commit hook".to_string(),
+        };
+        format!(
+            "the pre-commit hook refused the commit of tree {} ({}) at {step}; {where_}",
+            short(tree, 7),
+            status_word(out)
+        )
+    };
+    if !tail_text.is_empty() {
+        msg.push('\n');
+        msg.push_str(&tail_text);
+    }
+    let code = if out.timed_out {
+        ErrorCode::GitFailed
+    } else {
+        ErrorCode::GateFailed
+    };
+    CasterError::new(code, msg).with_run(rerun)
 }
 
 /// Reads a report from a file or from stdin, at most [`MAX_REPORT`] bytes.
@@ -812,7 +898,8 @@ fn is_lane_commit(site: &Site, sha: &str) -> Result<bool, CasterError> {
 
 /// `lane clean --merged`: removes the worktrees of lanes whose work is merged (a merge commit names the head, or
 /// an ancestor of it, as its source; or the head is a lane commit on the integration branch). A lane with no
-/// commit of its own, or with changes, is kept; branches stay.
+/// commit of its own, or with changes, is kept; branches stay. Then it removes the build caches of merged slices
+/// from the main checkout ([`crate::cache`]); `--plan` lists them with their sizes and removes nothing.
 pub(crate) fn clean_op(ctx: &Ctx, input: LaneCleanInput) -> Result<LaneCleanOutput, CasterError> {
     if !input.merged {
         return Err(usage("lane clean removes the worktrees of merged lanes: add --merged"));
@@ -878,6 +965,17 @@ pub(crate) fn clean_op(ctx: &Ctx, input: LaneCleanInput) -> Result<LaneCleanOutp
             })
             .collect();
         write_lanes(&lock, &ops, lanes)?;
+    }
+    for mut c in crate::cache::merged_caches(&site, &removed)? {
+        if !ctx.plan_only()
+            && let Err(e) = std::fs::remove_dir_all(&c.path)
+        {
+            c.reason = Some(format!("cannot remove: {}", e.kind()));
+            out.caches_kept.push(c);
+            continue;
+        }
+        out.cache_bytes += c.bytes;
+        out.caches.push(c);
     }
     Ok(out)
 }

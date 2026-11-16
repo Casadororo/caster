@@ -67,13 +67,29 @@ pub fn parse_line(l: &str) -> Option<GateRecord> {
     Some(r)
 }
 
-/// The newest pass for this tree and verify digest.
+/// The newest pass for this tree and verify digest, in either mode: the generated pre-commit hook's rule, which
+/// lets a commit through on any pass for its staged tree.
 pub fn find_pass(common_dir: &Path, tree: &str, verify_sha8: &str) -> Option<GateRecord> {
     let text = std::fs::read(path(common_dir)).ok()?;
     String::from_utf8_lossy(&text)
         .lines()
         .filter_map(parse_line)
         .rfind(|r| r.result == GateResult::Pass && r.tree == tree && r.verify_sha8 == verify_sha8)
+}
+
+/// The newest pass for this tree and verify digest that answers a request in `mode`: a full request takes only a
+/// full pass, so a fast pass (the docs-only gate) never stands in for the full verify; a fast request takes either.
+pub fn find_pass_for(common_dir: &Path, tree: &str, verify_sha8: &str, mode: GateMode) -> Option<GateRecord> {
+    let text = std::fs::read(path(common_dir)).ok()?;
+    String::from_utf8_lossy(&text)
+        .lines()
+        .filter_map(parse_line)
+        .rfind(|r| {
+            r.result == GateResult::Pass
+                && r.tree == tree
+                && r.verify_sha8 == verify_sha8
+                && (mode == GateMode::Fast || r.mode == GateMode::Full)
+        })
 }
 
 /// Appends one record as a single write. A dirty record (the worktree did not match the index) is refused: it
@@ -174,6 +190,36 @@ mod tests {
         let mut dirty = pass;
         dirty.dirty = true;
         assert!(append(common, &dirty).is_err());
+    }
+
+    #[test]
+    fn io_gatelog_full_request_takes_only_a_full_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let common = tmp.path();
+        let digest = verify_digest("cargo test");
+        let fast = record(GateResult::Pass, TREE, "cargo test");
+        append(common, &fast).unwrap();
+        assert_eq!(
+            find_pass(common, TREE, &digest),
+            Some(fast.clone()),
+            "the hook's rule: any pass"
+        );
+        assert!(
+            find_pass_for(common, TREE, &digest, GateMode::Full).is_none(),
+            "a fast pass never answers a full request"
+        );
+        assert_eq!(find_pass_for(common, TREE, &digest, GateMode::Fast), Some(fast.clone()));
+        let mut full = fast.clone();
+        full.mode = GateMode::Full;
+        full.seconds = 250;
+        append(common, &full).unwrap();
+        append(common, &fast).unwrap();
+        assert_eq!(find_pass_for(common, TREE, &digest, GateMode::Full), Some(full));
+        assert_eq!(
+            find_pass_for(common, TREE, &digest, GateMode::Fast),
+            Some(fast),
+            "a fast request takes the newest pass of either mode"
+        );
     }
 
     #[test]

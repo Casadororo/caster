@@ -51,7 +51,7 @@ caster merge finish T1 --summary "config file parsed"
 
 1. Requires a clean `caster review check T1`.
 2. Re-runs the acceptance `run:` lines on the merged tree. The brief is read from the integration branch, and each line passes lint rule BR009 and the merger's policy before it is spawned (R-ACC-01); a denied line fails with `POLICY_DENIED`.
-3. Runs the gate with `verify` read from the integration HEAD before this merge, so a staged change to `caster.toml` cannot weaken the gate that judges it (R-GATE-01). This run is the authority; the lane's own gate record is only a convenience.
+3. Runs the gate with `verify` read from the integration HEAD before this merge, so a staged change to `caster.toml` cannot weaken the gate that judges it (R-GATE-01). This run is the authority; the lane's own gate record is only a convenience. A failed run fails with `GATE_FAILED`, naming the slice, the failing step and the run's kept log, with the log's tail.
 4. Appends the STATUS line, renders the review into `docs/process/reviews/`, and commits with the merge subject and trailers through the hook:
 
    ```
@@ -70,6 +70,15 @@ To back out a staged merge:
 ```sh
 caster merge abort T1
 ```
+
+## Cleaning up after merges
+
+```sh
+caster lane clean --merged --plan
+caster lane clean --merged
+```
+
+`lane clean --merged` removes the worktrees of merged lanes, then the build caches of merged slices in the main checkout: the `paths.scratch` dirs (`build/T1`, and `build/T1-review` beside it), each holding a cargo target dir of several GB. Only a directory whose name is a slice ID, or a slice ID followed by a character that is not a letter or a digit, counts, and it belongs to the longest such ID (`build/T10` is never `T1`'s). It is removed only when the ledger or a merge commit on the integration branch says that slice merged, no live lane builds it (a lane whose worktree this clean removes is not live), git tracks no file in it and it is not a link. `--plan` lists the caches with their sizes, exactly as the real run would remove them, and removes nothing. `caster doctor` reports the caches' total size (`WT003`) and warns over 64 GB.
 
 ## Push
 

@@ -167,6 +167,7 @@ const TABLE: &[(&str, &str, CheckFn)] = &[
     ("AGT003", "AGT", repo::vendored_binaries),
     ("WT001", "WT", repo::prunable_worktrees),
     ("WT002", "WT", repo::merged_lane_worktrees),
+    ("WT003", "WT", repo::build_caches),
     ("WIN001", "WIN", repo::path_length),
     ("WIN002", "WIN", repo::long_paths),
     ("DEC001", "DEC", repo::decisions_append_only),
@@ -182,7 +183,7 @@ const TABLE: &[(&str, &str, CheckFn)] = &[
 pub const CHECK_IDS: &[&str] = &[
     "CFG001", "CFG002", "CFG003", "CFG004", "CFG005", "CFG006", "CFG007", "CFG008", "CFG009", "CFG010", "CFG011",
     "CFG012", "CFG013", "CFG014", "CFG015", "CFG016", "CFG017", "CFG020", "GIT001", "GIT002", "GIT003", "GIT004",
-    "GIT005", "GIT006", "PLG001", "PLG002", "MCP001", "HK001", "AGT001", "AGT002", "AGT003", "WT001", "WT002",
+    "GIT005", "GIT006", "PLG001", "PLG002", "MCP001", "HK001", "AGT001", "AGT002", "AGT003", "WT001", "WT002", "WT003",
     "WIN001", "WIN002", "DEC001", "CTX001", "CTX002", "RUL001", "RUL002", "FCT001", "BIN001",
 ];
 

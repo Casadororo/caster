@@ -42,7 +42,7 @@ impl<T: Serialize> RenderText for Out<T> {
 #[derive(Debug, Clone, PartialEq, Serialize, caster_op::schemars::JsonSchema)]
 #[schemars(crate = "caster_op::schemars")]
 #[serde(untagged)]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::large_enum_variant)]
 enum StatusOutput {
     Card(StatusCard),
     Full(StatusSnapshot),

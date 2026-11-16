@@ -233,6 +233,37 @@ pub struct LaneCommitOutput {
 pub struct LaneCleanOutput {
     pub removed: Vec<String>,
     pub kept: Vec<String>,
+    /// The build caches of merged slices (`paths.scratch` dirs, `build/<ID>` and `build/<ID>-*`) removed, or
+    /// under `--plan` the ones that would be. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub caches: Vec<BuildCache>,
+    /// The build caches of merged slices that could not be removed (in use, or a file that cannot be deleted).
+    /// Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub caches_kept: Vec<BuildCache>,
+    /// The bytes of `caches`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cache_bytes: u64,
+}
+
+/// A slice's build cache dir in the main checkout.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BuildCache {
+    /// The slice it belongs to.
+    pub id: String,
+    /// Its path, with forward slashes.
+    pub path: String,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// Why it was kept, for a cache that could not be removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Which gate command ran.
