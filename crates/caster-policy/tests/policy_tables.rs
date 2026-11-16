@@ -1,11 +1,16 @@
 //! The policy tables of `fixtures/policy` (architecture §11, §17): one test function per rule file, each with
 //! at least 3 deny and 3 allow cases. Every case states the verdict and, for a deny or an ask, the rule. A case's
-//! `files` (absolute path to text) are the script files the check may read; no case touches the disk.
+//! `files` (absolute path to text) are the script files the check may read, and its `unreadable` (absolute path to
+//! the decoded start of the file, empty when unknown) the files a reader found but could not read in full
+//! (`caster_policy::ScriptFile::Unreadable`), and its `binary` (absolute paths) the native executables
+//! (`ScriptFile::Binary`); no case touches the disk. A case runs with both reader forms, `read_script_file` and the
+//! text-only `read_script`, and must hold for each, unless it names one in `reader` (`file` or `text`) or has
+//! `unreadable` or `binary` rows, which only `read_script_file` can report.
 #![cfg(feature = "primary")]
 
 mod common;
 
-use caster_policy::{Access, BashContext, PolicySpec, Shell, Verdict, check_bash_with, check_path};
+use caster_policy::{Access, BashContext, PolicySpec, ScriptFile, Shell, Verdict, check_bash_with, check_path};
 use common::{fixture, merge, root, runs_here};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -29,6 +34,9 @@ struct Case {
     note: Option<String>,
     spec: Option<toml::Table>,
     files: Option<toml::Table>,
+    unreadable: Option<toml::Table>,
+    binary: Option<Vec<String>>,
+    reader: Option<String>,
 }
 
 /// A path as the tables compare it: `/` separators, and case-insensitive on Windows.
@@ -72,7 +80,7 @@ fn run_table(file: &str) {
             .try_into()
             .unwrap_or_else(|e| panic!("{file} case {n}: {e}"));
         let what = case.command.clone().or_else(|| case.path.clone()).unwrap_or_default();
-        let verdict = match (&case.command, &case.path) {
+        let verdicts: Vec<Verdict> = match (&case.command, &case.path) {
             (Some(command), None) => {
                 let shell = match case.shell.as_deref() {
                     Some("powershell") => Shell::PowerShell,
@@ -86,15 +94,48 @@ fn run_table(file: &str) {
                     .flatten()
                     .map(|(k, v)| (path_key(Path::new(k)), v.as_str().expect("file text").to_string()))
                     .collect();
+                let unread: Vec<(String, String)> = case
+                    .unreadable
+                    .iter()
+                    .flatten()
+                    .map(|(k, v)| (path_key(Path::new(k)), v.as_str().expect("file head").to_string()))
+                    .collect();
                 let read = |p: &Path| {
                     let k = path_key(p);
                     files.iter().find(|(f, _)| *f == k).map(|(_, t)| t.clone())
                 };
+                let binary: Vec<String> = case.binary.iter().flatten().map(|p| path_key(Path::new(p))).collect();
+                let read_file = |p: &Path| {
+                    let k = path_key(p);
+                    if binary.contains(&k) {
+                        return Some(ScriptFile::Binary);
+                    }
+                    match unread.iter().find(|(f, _)| *f == k) {
+                        Some((_, head)) => Some(ScriptFile::Unreadable { head: head.clone() }),
+                        None => read(p).map(ScriptFile::Text),
+                    }
+                };
+                let file_only = !unread.is_empty() || !binary.is_empty();
+                let (with_file, with_text) = match case.reader.as_deref() {
+                    None => (true, !file_only),
+                    Some("file") => (true, false),
+                    Some("text") if !file_only => (false, true),
+                    Some(other) => panic!("{file} case {n}: reader {other} cannot run this case"),
+                };
                 let mut ctx = BashContext::default();
                 ctx.cwd = cwd.as_deref();
                 ctx.branch = case.branch.as_deref();
-                ctx.read_script = Some(&read);
-                check_bash_with(&spec, command, shell, case.background, &ctx)
+                let mut verdicts = Vec::new();
+                if with_file {
+                    ctx.read_script_file = Some(&read_file);
+                    verdicts.push(check_bash_with(&spec, command, shell, case.background, &ctx));
+                }
+                if with_text {
+                    ctx.read_script_file = None;
+                    ctx.read_script = Some(&read);
+                    verdicts.push(check_bash_with(&spec, command, shell, case.background, &ctx));
+                }
+                verdicts
             }
             (None, Some(path)) => {
                 let access = match case.access.as_deref() {
@@ -108,22 +149,24 @@ fn run_table(file: &str) {
                     .as_ref()
                     .map(PathBuf::from)
                     .unwrap_or_else(|| PathBuf::from(format!("{}/wt/lane", root())));
-                check_path(&spec, path, &cwd, access, &|_| None)
+                vec![check_path(&spec, path, &cwd, access, &|_| None)]
             }
             _ => panic!("{file} case {n}: give exactly one of command and path"),
         };
         let want = case.rule.as_deref().unwrap_or(&rule);
-        let ok = match (case.expect.as_str(), &verdict) {
-            ("allow", Verdict::Allow) => true,
-            ("deny", Verdict::Deny { rule, reason, .. }) => *rule == want && !reason.is_empty(),
-            ("ask", Verdict::Ask { rule, reason }) => *rule == want && !reason.is_empty(),
-            _ => false,
-        };
-        if !ok {
-            failures.push(format!(
-                "  case {n} `{what}`: expected {} {want}, got {verdict:?}",
-                case.expect
-            ));
+        for verdict in &verdicts {
+            let ok = match (case.expect.as_str(), verdict) {
+                ("allow", Verdict::Allow) => true,
+                ("deny", Verdict::Deny { rule, reason, .. }) => *rule == want && !reason.is_empty(),
+                ("ask", Verdict::Ask { rule, reason }) => *rule == want && !reason.is_empty(),
+                _ => false,
+            };
+            if !ok {
+                failures.push(format!(
+                    "  case {n} `{what}`: expected {} {want}, got {verdict:?}",
+                    case.expect
+                ));
+            }
         }
     }
     assert!(failures.is_empty(), "{file}:\n{}", failures.join("\n"));

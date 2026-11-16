@@ -101,6 +101,153 @@ fn hook_allowed_commands_pass_without_a_decision() {
     assert_passed(&w.pre(&orch, "Read", json!({"file_path": w.at_root("caster.toml")})));
 }
 
+/// R-OWN-01 reads the script a Bash call runs (app.md §4.1): a script on disk that starts the desktop app is refused
+/// through the hook, by a relative or an absolute path and with or without a UTF-8 byte-order mark, and so is a
+/// script the hook cannot read in full (over the size cap) and a UTF-8 file without a `#!` line run by its path; a
+/// native executable run by its path and a UTF-8 script that does not name the app pass.
+#[test]
+fn hook_script_that_launches_the_app_is_denied() {
+    let w = World::new();
+    let lane = w.lane_agent();
+    let orch = w.orchestrator();
+    let write = |rel: &str, bytes: &[u8]| {
+        let p = w.lane.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    };
+    write(
+        "scripts/open.sh",
+        b"#!/bin/sh\nset -e\n\"$HOME/.cargo/bin/caster-app.exe\" --hidden &\n",
+    );
+    write("scripts/open.ps1", b"Start-Process caster-app\n");
+    write("scripts/build.sh", b"#!/bin/sh\ncargo build --locked\n");
+    let cap = caster_policy::SCRIPT_MAX_BYTES as usize;
+    let mut big = b"#!/bin/sh\ncaster-app\n".to_vec();
+    big.resize(cap + 1, b'#');
+    write("scripts/big.sh", &big);
+    write("scripts/bom.sh", "\u{feff}#!/bin/sh\ncaster app\n".as_bytes());
+    let mut binary = b"\x7fELF\x02\x01\x01 caster-app ".to_vec();
+    binary.resize(cap + 1, 0);
+    write("tools/helper", &binary);
+    write("tools/small", b"MZ\x90\x00\x03\x00 caster-app \xff\xfe");
+    write("tools/open-it", b"set -e\ncaster-app --project demo &\n");
+    write("tools/build-it", b"cargo build --locked\n");
+
+    for cmd in [
+        "sh scripts/open.sh",
+        "bash ./scripts/open.sh",
+        "./scripts/open.sh",
+        "cd scripts && sh open.sh",
+        "pwsh -File scripts/open.ps1",
+        "sh scripts/bom.sh",
+        "./tools/open-it",
+    ] {
+        let r = assert_denied(&w.bash(&lane, cmd), "R-OWN-01");
+        let script = cmd.rsplit([' ', '/']).next().unwrap();
+        assert!(r.contains("names the desktop app") && r.contains(script), "{cmd}: {r}");
+    }
+    let abs = format!("sh {}", w.at_lane("scripts/open.sh"));
+    let r = assert_denied(&w.bash(&orch, &abs), "R-OWN-01");
+    assert!(r.contains("open.sh") && r.contains("names the desktop app"), "{r}");
+    // Over the cap: the hook cannot clear it, so it refuses it.
+    let r = assert_denied(&w.bash(&lane, "sh scripts/big.sh"), "R-OWN-01");
+    assert!(r.contains("big.sh") && r.contains("cannot be read in full"), "{r}");
+    // A UTF-8 script that does not name the app runs; a native executable run by its path, over or under the cap,
+    // is no script (handed to a shell, it is refused: the check cannot clear it).
+    assert_passed(&w.bash(&lane, "sh scripts/build.sh"));
+    assert_passed(&w.bash(&lane, "./tools/build-it"));
+    let r = assert_denied(&w.bash(&lane, "sh tools/small"), "R-OWN-01");
+    assert!(r.contains("small") && r.contains("cannot be read in full"), "{r}");
+    assert_passed(&w.bash(&lane, "./tools/helper --version"));
+    assert_passed(&w.bash(&lane, "./tools/small"));
+}
+
+/// The bar of the bounded script reads (app.md §4.1, R-OWN-01): no Bash call that runs a script over the size cap
+/// or not in UTF-8 is allowed through the hook, whatever the script holds and however it is run. Every such file
+/// is run in every script form the policy reads, and the allowed count is printed and must be 0. That includes a
+/// UTF-16 file run by its path: it has a NUL in its first line, which bash takes for a binary, but it has no
+/// executable magic and a shell that drops NULs (dash) runs it. `hook_script_that_launches_the_app_is_denied`
+/// covers native executables.
+#[test]
+fn hook_script_reads_over_the_cap_or_not_utf8_are_never_allowed() {
+    let w = World::new();
+    let lane = w.lane_agent();
+    let cap = caster_policy::SCRIPT_MAX_BYTES as usize;
+    let padded = |text: &str| {
+        let mut b = text.as_bytes().to_vec();
+        b.resize(cap + 1, b'#');
+        b
+    };
+    let utf16 = |text: &str, bom: bool| -> Vec<u8> {
+        let mark: &[u8] = if bom { &[0xff, 0xfe] } else { &[] };
+        mark.iter()
+            .copied()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect()
+    };
+    // (file, bytes): the extensionless ones are run by their path as a file with no script extension
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("over_names.sh", padded("#!/bin/sh\ncaster-app\n")),
+        ("over_plain.sh", padded("#!/bin/sh\ncargo build\n")),
+        ("over_late.sh", {
+            let mut b = padded("#!/bin/sh\n");
+            b.extend_from_slice(b"\ncaster app\n");
+            b
+        }),
+        ("over_nohash.sh", padded("caster-app\n")),
+        ("latin1_names.sh", b"#!/bin/sh\n# caf\xe9\ncaster-app\n".to_vec()),
+        ("latin1_plain.sh", b"#!/bin/sh\n# caf\xe9\ncargo build\n".to_vec()),
+        ("latin1_nohash.sh", b"# caf\xe9\ncaster-app\n".to_vec()),
+        ("utf16_names.ps1", utf16("Start-Process caster-app\r\n", true)),
+        ("utf16_plain.ps1", utf16("cargo test\r\n", true)),
+        ("utf16_bare.sh", utf16("#!/bin/sh\ncaster-app\n", false)),
+        ("nulbyte.sh", b"#!/bin/sh\ncaster-\x00app\n".to_vec()),
+        ("nul_late.sh", b"cargo build\ncaster-\x00app\n".to_vec()),
+        ("over_noext", padded("caster-app\n")),
+        ("utf16_noext", utf16("caster-app\n", false)),
+        ("utf16_noext_bom", utf16("Start-Process caster-app\r\n", true)),
+    ];
+    for (name, bytes) in &files {
+        let p = w.lane.join("scripts").join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+    let forms = [
+        "sh {}",
+        "bash {}",
+        "./{}",
+        "source {}",
+        ". {}",
+        "pwsh -File {}",
+        "powershell -f {}",
+        "python {}",
+        "node {}",
+        "cd scripts && sh ../{}",
+    ];
+    let (mut runs, mut allowed) = (0, Vec::new());
+    for (name, _) in &files {
+        for form in forms {
+            let cmd = form.replace("{}", &format!("scripts/{name}"));
+            runs += 1;
+            let out = w.bash(&lane, &cmd);
+            if decision(&out) != Some(PermissionDecision::Deny) {
+                allowed.push(cmd);
+                continue;
+            }
+            let r = assert_denied(&out, "R-OWN-01");
+            assert!(
+                r.contains(name) && r.contains("cannot be read in full as text"),
+                "{cmd}: {r}"
+            );
+        }
+    }
+    println!(
+        "script reads over the cap or not UTF-8 that are allowed: {} of {runs}",
+        allowed.len()
+    );
+    assert!(allowed.is_empty(), "allowed: {allowed:?}");
+}
+
 #[test]
 fn hook_lane_plain_commit_is_corrected_to_lane_commit() {
     let w = World::new();

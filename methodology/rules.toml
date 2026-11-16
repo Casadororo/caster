@@ -192,7 +192,7 @@ tests = ["brief_lint_br009", "accept_run_line_policy_checked", "accept_reads_bri
 [[rule]]
 id = "R-OWN-01"
 tags = ["owner"]
-text = "Agents never run owner commands: hold, go, signoff, up, ask answer, allow-protected, attest-private, decision add with free text, or the cockpit. Nor do they launch the desktop app (caster app or caster-app), directly or through Start-Process, start, explorer.exe, rundll32 or a PowerShell command that names it; a script that names it is refused where the check is given a reader for scripts."
+text = "Agents never run owner commands: hold, go, signoff, up, ask answer, allow-protected, attest-private, decision add with free text, or the cockpit. Nor do they launch the desktop app (caster app or caster-app), directly or through Start-Process, start, explorer.exe, rundll32, a PowerShell command or a script file that names it; a script file the check cannot read in full as UTF-8 text is refused too."
 why = "Owner commands record decisions only the owner may take. An agent that runs one turns its own guess into an owner decision."
 strength = "soft"
 applies_to = [

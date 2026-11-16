@@ -593,6 +593,11 @@ fn session_feed_reads_its_documented_shape() {
     let v = jsonschema::validator_for(schema.as_value()).unwrap();
     assert!(v.is_valid(&feed));
     assert!(!v.is_valid(&json!({"items":[{"kind":"shout"}]})));
+    // The catalog serves it under the contract's name (D3b), and its schema checks the same shapes.
+    let served = schema::schema(session::SESSION_FEED_CONTRACT).expect("caster.session.feed/1 is in the catalog");
+    let sv = jsonschema::validator_for(served.as_value()).unwrap();
+    assert!(sv.is_valid(&feed));
+    assert!(!sv.is_valid(&json!({"items":[{"kind":"shout"}]})));
 }
 
 #[test]
@@ -953,6 +958,8 @@ fn schemas_cover_every_data_contract() {
         "review.decide",
         "merge.abort",
         "review",
+        // The session feed (app.md §7 D3): no op serves it until D4.
+        "session.feed",
     ];
     let all = schemas();
     let names: Vec<&str> = all.iter().map(|(n, _)| *n).collect();

@@ -138,6 +138,67 @@ fn accept_run_line_policy_checked() {
     assert_eq!(r.runs[1].exit, Some(7));
 }
 
+/// R-OWN-01 reads the script an acceptance line runs (app.md §4.1): a script in the target directory that starts the
+/// desktop app refuses the acceptance before any line runs, and so does one over the size cap or not in UTF-8.
+#[test]
+fn accept_refuses_a_script_that_launches_the_app() {
+    let w = world_with_brief(&["touch ran-app.txt", "sh scripts/open.sh"]);
+    std::fs::create_dir_all(w.root().join("scripts")).unwrap();
+    std::fs::write(w.root().join("scripts/open.sh"), "#!/bin/sh\ncaster app\n").unwrap();
+    let policy = merger_policy(&w, Vec::new());
+    let e = err(accept_in(&ctx_with(&w, w.root(), &policy), None));
+    assert_eq!(e.code, ErrorCode::PolicyDenied, "{}", e.message);
+    assert!(
+        e.message.contains("R-OWN-01") && e.message.contains("desktop app"),
+        "{}",
+        e.message
+    );
+    assert!(
+        !w.root().join("ran-app.txt").exists(),
+        "nothing runs when one line is refused"
+    );
+
+    // A script the merge cannot read in full as text is refused too, whatever it holds: over the size cap, or not
+    // UTF-8 (UTF-16, Latin-1).
+    let utf16: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain("cargo test --locked\r\n".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let mut big = b"#!/bin/sh\nexit 0\n".to_vec();
+    big.resize(caster_policy::SCRIPT_MAX_BYTES as usize + 1, b'#');
+    let why = "cannot be read in full as text";
+    for (line, file, bytes) in [
+        ("sh scripts/big.sh", "scripts/big.sh", big),
+        ("pwsh -File scripts/open.ps1", "scripts/open.ps1", utf16),
+        (
+            "sh scripts/latin1.sh",
+            "scripts/latin1.sh",
+            b"#!/bin/sh\n# caf\xe9\nexit 0\n".to_vec(),
+        ),
+    ] {
+        let w = world_with_brief(&["touch ran.txt", line]);
+        std::fs::create_dir_all(w.root().join("scripts")).unwrap();
+        std::fs::write(w.root().join(file), bytes).unwrap();
+        let policy = merger_policy(&w, Vec::new());
+        let e = err(accept_in(&ctx_with(&w, w.root(), &policy), None));
+        assert_eq!(e.code, ErrorCode::PolicyDenied, "{line}: {}", e.message);
+        assert!(
+            e.message.contains("R-OWN-01") && e.message.contains(why),
+            "{line}: {}",
+            e.message
+        );
+        assert!(!w.root().join("ran.txt").exists(), "{line}");
+    }
+
+    // A script under the cap that does not name the app runs.
+    let w = world_with_brief(&["sh scripts/ok.sh"]);
+    std::fs::create_dir_all(w.root().join("scripts")).unwrap();
+    std::fs::write(w.root().join("scripts/ok.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+    let policy = merger_policy(&w, Vec::new());
+    let r = accept_in(&ctx_with(&w, w.root(), &policy), None).expect("a script that does not name the app runs");
+    assert!(r.ok);
+}
+
 #[test]
 fn accept_reads_brief_from_integration() {
     let w = world_with_brief(&["git rev-parse --is-inside-work-tree"]);

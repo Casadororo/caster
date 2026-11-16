@@ -232,6 +232,7 @@ fn act_line(ts: DateTime<Utc>, a: &OwnerAct) -> String {
         Some(Provenance::Tty(_)) => "at a terminal".to_string(),
         Some(Provenance::UserPrompt(p)) => format!("by owner prompt in session {}", short(&p.session_id)),
         Some(Provenance::CockpitKey(_)) => "by a cockpit key".to_string(),
+        Some(Provenance::App(_)) => "in the desktop app".to_string(),
         Some(_) => "with a provenance".to_string(),
         None => "WITHOUT provenance: ignored".to_string(),
     };
@@ -328,6 +329,9 @@ mod tests {
             "{line}"
         );
         assert!(!line.contains("private plan"), "{line}");
+        a.provenance = Some(Provenance::App(caster_contracts::ledger::AppProvenance::default()));
+        let line = act_line(caster_op::fakes::epoch(), &a);
+        assert!(line.ends_with("answer Q3 in the desktop app"), "{line}");
         a.provenance = None;
         assert!(act_line(caster_op::fakes::epoch(), &a).ends_with("WITHOUT provenance: ignored"));
     }

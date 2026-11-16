@@ -263,8 +263,70 @@ files = { "{root}/wt/lane/scripts/build.sh" = "#!/bin/sh\ncargo build --workspac
 [[case]]
 command = "./target/release/caster status"
 expect = "allow"
-note = "app: a binary without a #! line is not read as a script"
+note = "app: with the text-only reader, a file run by its path without a #! line is not read as a script"
+reader = "text"
 files = { "{root}/wt/lane/target/release/caster" = "ELF caster-app caster app" }
+
+[[case]]
+command = "./tools/open-it"
+expect = "deny"
+note = "app: a UTF-8 text file run by its path with no #! line: a shell still runs it as a script"
+reader = "file"
+files = { "{root}/wt/lane/tools/open-it" = "set -e\ncaster-app --project demo &\n" }
+
+[[case]]
+command = "./tools/build-it"
+expect = "allow"
+note = "app: a UTF-8 text file run by its path with no #! line that does not name it"
+files = { "{root}/wt/lane/tools/build-it" = "cargo build --workspace --locked\n" }
+
+[[case]]
+command = "sh scripts/padded.sh"
+expect = "deny"
+note = "app: a script the reader could not read in full (over the size cap) cannot be cleared"
+unreadable = { "{root}/wt/lane/scripts/padded.sh" = "#!/bin/sh\n# padding\n" }
+
+[[case]]
+command = "pwsh -File scripts/launch.ps1"
+expect = "deny"
+note = "app: a script the reader found but could not open or read"
+unreadable = { "{root}/wt/lane/scripts/launch.ps1" = "" }
+
+[[case]]
+command = "./tools/run-big"
+expect = "deny"
+note = "app: an extensionless file over the cap whose start is a #! line"
+unreadable = { "{root}/wt/lane/tools/run-big" = "#!/usr/bin/env bash\n" }
+
+[[case]]
+command = "sh scripts/legacy.sh"
+expect = "deny"
+note = "app: a script that is not UTF-8 (Latin-1) is not read as text, so it cannot be cleared"
+unreadable = { "{root}/wt/lane/scripts/legacy.sh" = "#!/bin/sh\n# caf\ufffd\ncargo build\n" }
+
+[[case]]
+command = "./tools/padded"
+expect = "deny"
+note = "app: a text file over the cap with no #! line, run by its path: a shell still runs it as a script"
+unreadable = { "{root}/wt/lane/tools/padded" = "caster-app\n# padding\n" }
+
+[[case]]
+command = "./target/release/caster-tool status"
+expect = "allow"
+note = "app: a native executable (an ELF, PE or Mach-O magic and a NUL in its first line), run by its path"
+binary = ["{root}/wt/lane/target/release/caster-tool"]
+
+[[case]]
+command = "sh target/release/caster-tool"
+expect = "deny"
+note = "app: a native executable handed to a shell as a script cannot be cleared"
+binary = ["{root}/wt/lane/target/release/caster-tool"]
+
+[[case]]
+command = "./tools/launch"
+expect = "deny"
+note = "app: UTF-16 text run by its path: a NUL in its first line but no executable magic (dash drops NULs and runs it)"
+unreadable = { "{root}/wt/lane/tools/launch" = "c\u0000a\u0000s\u0000t\u0000e\u0000r\u0000-\u0000a\u0000p\u0000p\u0000" }
 
 [[case]]
 command = "caster apply-patch"

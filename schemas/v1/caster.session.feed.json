@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SessionFeed",
+  "description": "A session's conversation as a feed (`caster.session.feed/1`): a page of items, oldest first.",
+  "type": "object",
+  "properties": {
+    "session": {
+      "$ref": "#/$defs/FeedSession",
+      "default": {
+        "short_id": "",
+        "name": "",
+        "state": "",
+        "live": false,
+        "busy": false,
+        "needs": "",
+        "model": "",
+        "context": null
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FeedItem"
+      },
+      "default": []
+    },
+    "recap": {
+      "description": "A recap of what the items leave out, when the transcript holds one (for example a compaction summary).",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "truncated": {
+      "description": "Older items exist before the first one; ask for them before its `seq`.",
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "required": [
+    "session",
+    "items",
+    "recap",
+    "truncated"
+  ],
+  "$defs": {
+    "FeedSession": {
+      "description": "The session a feed follows, as its header shows it.",
+      "type": "object",
+      "properties": {
+        "short_id": {
+          "description": "The job's short ID.",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "state": {
+          "description": "The provider's state word, for example `running` or `waiting`.",
+          "type": "string",
+          "default": ""
+        },
+        "live": {
+          "type": "boolean",
+          "default": false
+        },
+        "busy": {
+          "description": "A turn is in progress.",
+          "type": "boolean",
+          "default": false
+        },
+        "needs": {
+          "description": "What the session waits on, when it waits.",
+          "type": "string",
+          "default": ""
+        },
+        "model": {
+          "type": "string",
+          "default": ""
+        },
+        "context": {
+          "description": "The tokens in the session's context at its last turn, when known.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "default": null
+        }
+      },
+      "required": [
+        "short_id",
+        "name",
+        "state",
+        "live",
+        "busy",
+        "needs",
+        "model",
+        "context"
+      ]
+    },
+    "FeedItem": {
+      "description": "One item of a session feed.",
+      "type": "object",
+      "properties": {
+        "seq": {
+          "description": "A number stable for the life of the transcript, increasing with the item's place in it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "when": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "kind": {
+          "$ref": "#/$defs/FeedKind",
+          "default": "said"
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "seq",
+        "when",
+        "kind",
+        "text"
+      ]
+    },
+    "FeedKind": {
+      "description": "The kind of one item of a session feed.",
+      "oneOf": [
+        {
+          "description": "A message the owner typed into the session.",
+          "type": "string",
+          "const": "you"
+        },
+        {
+          "description": "A message the session's model wrote (Markdown).",
+          "type": "string",
+          "const": "said"
+        },
+        {
+          "description": "A tool call, as a one-line description.",
+          "type": "string",
+          "const": "tool"
+        },
+        {
+          "description": "A notice the session received from an agent or a hook.",
+          "type": "string",
+          "const": "notice"
+        },
+        {
+          "description": "The end of a turn; the text gives its duration.",
+          "type": "string",
+          "const": "turn_end"
+        },
+        {
+          "description": "An API or session error.",
+          "type": "string",
+          "const": "error"
+        }
+      ]
+    }
+  }
+}

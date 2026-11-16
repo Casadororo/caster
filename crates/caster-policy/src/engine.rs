@@ -122,6 +122,8 @@ pub(crate) enum What {
     Owner(String),
     /// A launch of the desktop app, described (R-OWN-01).
     AppLaunch(String),
+    /// A script run whose file the reader found but could not read in full, so R-OWN-01 cannot clear it.
+    AppScriptUnread(String),
     DeniedCommand(String),
     Background,
     BackgroundOp,
@@ -244,7 +246,16 @@ pub(crate) struct At<'a> {
     /// Reads a script file a command runs (`BashContext::read_script`); `None`: scripts are not read. Only the
     /// primary side's desktop-app check reads scripts.
     #[cfg_attr(not(feature = "primary"), allow(dead_code))]
-    pub read: Option<crate::ReadScript<'a>>,
+    pub read: Option<Reader<'a>>,
+}
+
+/// A caller's script reader: the text-only form (`BashContext::read_script`) or the form that also reports a
+/// file it could not read in full (`BashContext::read_script_file`).
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "primary"), allow(dead_code))]
+pub(crate) enum Reader<'a> {
+    Text(crate::ReadScript<'a>),
+    File(crate::ReadScriptFile<'a>),
 }
 
 /// A spec reduced to what the rules compare against.
@@ -549,9 +560,9 @@ impl<'a> View<'a> {
         #[cfg(feature = "primary")]
         if self.app_guard
             && self.kind != Kind::Interactive
-            && let Some(how) = self.app_launch(seg, &cwd, at)
+            && let Some(what) = self.app_launch(seg, &cwd, at)
         {
-            return Out::Deny(hit(Rule::Own01, What::AppLaunch(how)));
+            return Out::Deny(hit(Rule::Own01, what));
         }
         #[cfg(feature = "primary")]
         if seg.net_member && self.kind.reviewer() {
@@ -646,9 +657,18 @@ impl<'a> View<'a> {
     /// by the lexer first), `cargo run` of the app's manifest, a launcher or a .NET call whose arguments name the
     /// app (`explorer.exe`, `rundll32`, `Invoke-Item` ...), a PowerShell `-Command` or `-EncodedCommand` line
     /// that names it, inline interpreter code that names it, and a script file whose text names it when the
-    /// caller gave a reader.
+    /// caller gave a reader (or that the reader found but could not read in full: [`crate::ScriptFile`]).
     #[cfg(feature = "primary")]
-    fn app_launch(&self, seg: &Seg, cwd: &Path, at: &At) -> Option<String> {
+    fn app_launch(&self, seg: &Seg, cwd: &Path, at: &At) -> Option<What> {
+        if let Some(how) = self.app_command(seg, cwd) {
+            return Some(What::AppLaunch(how));
+        }
+        self.app_script(seg, cwd, at)
+    }
+
+    /// The command-line forms of [`Self::app_launch`]: everything but a script file.
+    #[cfg(feature = "primary")]
+    fn app_command(&self, seg: &Seg, cwd: &Path) -> Option<String> {
         if seg.pwsh_text.as_deref().is_some_and(names_app) {
             return Some("a PowerShell command that names the desktop app".into());
         }
@@ -674,14 +694,39 @@ impl<'a> View<'a> {
         if inline_code(&argv, &name) && args.iter().any(|a| names_app(a)) {
             return Some(format!("`{name}` code that names the desktop app"));
         }
+        None
+    }
+
+    /// The script-file form of [`Self::app_launch`]: a script whose text names the app, or one the reader found
+    /// but did not pass as text (larger than [`crate::SCRIPT_MAX_BYTES`], not UTF-8, a read error, a network
+    /// path), which the check cannot clear. A file run by its path is a script too, with or without a `#!` line
+    /// (a shell runs a text file without one as a script), unless it is a native executable
+    /// ([`crate::ScriptFile::Binary`]). Only the text-only reader (`BashContext::read_script`), which may hand over a
+    /// binary as text, keeps the older rule that a file run by its path counts only with a `#!` line.
+    #[cfg(feature = "primary")]
+    fn app_script(&self, seg: &Seg, cwd: &Path, at: &At) -> Option<What> {
         let read = at.read?;
-        let (word, needs_shebang) = script_word(seg, &name)?;
+        let name = command_name(&seg.words.first()?.text);
+        let (word, by_path) = script_word(seg, &name)?;
         let path = self.abs(&self.literal(word)?, cwd, at);
-        let text = read(&path)?;
-        if needs_shebang && !text.starts_with("#!") {
-            return None;
+        let file = match read {
+            Reader::Text(read) => {
+                let text = read(&path)?;
+                if by_path && !text.starts_with("#!") {
+                    return None;
+                }
+                crate::ScriptFile::Text(text)
+            }
+            Reader::File(read) => read(&path)?,
+        };
+        match file {
+            crate::ScriptFile::Text(text) => names_app(&text)
+                .then(|| What::AppLaunch(format!("the script `{}`, which names the desktop app", word.text))),
+            crate::ScriptFile::Binary if by_path => None,
+            crate::ScriptFile::Binary | crate::ScriptFile::Unreadable { .. } => {
+                Some(What::AppScriptUnread(word.text.clone()))
+            }
         }
-        names_app(&text).then(|| format!("the script `{}`, which names the desktop app", word.text))
     }
 
     fn denied_rule(&self) -> Rule {
@@ -2805,9 +2850,9 @@ fn dev_run(argv: &[String], name: &str) -> bool {
         || argv.windows(2).any(|w| w[0] == "tauri" && w[1] == "dev")
 }
 
-/// The script file a segment runs, and whether it counts only with a `#!` line: a script run by its path (by
-/// extension, or any other path that is not a Windows executable, which then needs the `#!`), a shell or an
-/// interpreter's first operand, `source` and `.`, and PowerShell's `-File`.
+/// The script file a segment runs, and whether it is run by its path with no script extension (`true`: any path
+/// that is not a Windows executable, where a native executable is no script). `false` for a path with a script
+/// extension, a shell or an interpreter's first operand, `source` and `.`, and PowerShell's `-File`.
 #[cfg(feature = "primary")]
 fn script_word<'s>(seg: &'s Seg, name: &str) -> Option<(&'s Word, bool)> {
     const SCRIPT_EXTS: &[&str] = &[
