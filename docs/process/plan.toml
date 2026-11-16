@@ -90,9 +90,17 @@ gate = ""
 touches = []
 
 [[slice]]
-id = "D6"
-title = "App tray, notifications, packaging and the guide"
-depends = ["D5b"]
+id = "D6a"
+title = "App packaging, install and the owner guide"
+depends = ["D2"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D6b"
+title = "App tray, notifications, close to tray and the memory budget"
+depends = ["D5b", "D6a"]
 executor = "claude"
 gate = ""
 touches = []
