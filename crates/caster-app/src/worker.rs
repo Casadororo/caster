@@ -10,7 +10,7 @@
 //! A job that panics (a malformed file, an unexpected git output) is caught: the worker logs it, tells the window with
 //! an `app:notice` and goes on with the next job, so one bad round never stops the refresh of every project.
 
-use crate::ipc::types::{Notice, NoticeLevel, StatusChanged};
+use crate::ipc::types::{Notice, NoticeLevel, OwnerCheck, StatusChanged};
 use crate::state::AppCore;
 use caster_contracts::state::StatusSnapshot;
 use caster_contracts::{CasterError, ErrorCode};
@@ -43,6 +43,8 @@ pub trait Emit: Send + Sync {
     fn projects_changed(&self, core: &AppCore);
     fn status_changed(&self, ev: &StatusChanged);
     fn notice(&self, n: &Notice);
+    /// The owner check changed (`owner:changed`, §3.5).
+    fn owner_changed(&self, _check: &OwnerCheck) {}
 }
 
 /// An emitter that drops everything (the headless modes).

@@ -1,5 +1,6 @@
-// The keyboard map of docs/design/app.md §2.10, as far as D1a's screens go. Single letters never act inside a
-// text field; every key that would act on the owner's behalf only opens a confirm (from D5a on).
+// The keyboard map of docs/design/app.md §2.10, as far as the built screens go. Single letters never act inside a
+// text field; every key that would act on the owner's behalf only opens a confirm (D5a): 1 to 9 pick an option of
+// the focused question, D takes its default, A answers it, S signs off the focused gate, H and G hold and go.
 
 export type Action =
   | { kind: 'screen'; index: number }
@@ -10,7 +11,11 @@ export type Action =
   | { kind: 'help' }
   | { kind: 'escape' }
   | { kind: 'move'; step: -1 | 1 }
-  | { kind: 'open' };
+  | { kind: 'open' }
+  | { kind: 'act'; key: ActKey };
+
+/** The act keys of Needs you: an option number, or D, A, S, H, G. */
+export type ActKey = '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'D' | 'A' | 'S' | 'H' | 'G';
 
 /** The parts of a key event the map reads. */
 export interface KeyInput {
@@ -46,6 +51,9 @@ export function action(k: KeyInput): Action | null {
   if (key === 'ArrowUp' || key === 'k') return { kind: 'move', step: -1 };
   if (key === 'ArrowDown' || key === 'j') return { kind: 'move', step: 1 };
   if (key === 'Enter') return { kind: 'open' };
+  if (/^[1-9]$/.test(key)) return { kind: 'act', key: key as ActKey };
+  const letter = key.length === 1 ? key.toUpperCase() : '';
+  if (['D', 'A', 'S', 'H', 'G'].includes(letter)) return { kind: 'act', key: letter as ActKey };
   return null;
 }
 
@@ -63,6 +71,11 @@ export const HELP: [string, string][] = [
   ['F5 or Ctrl+R', 'refresh now'],
   ['Ctrl+Shift+L', 'cycle theme: system, dark, light'],
   ['Up/Down or j/k', 'move in a list; Enter opens'],
+  ['1 … 9', 'pick an option of the focused question (Needs you)'],
+  ['D', 'take the default of the focused question (opens the confirm)'],
+  ['A', 'answer the focused question with the picked options (opens the confirm)'],
+  ['S', 'sign off the focused gate (opens the confirm)'],
+  ['H / G', 'hold / go (opens the confirm)'],
   ['Esc', 'close a dialog or leave a field'],
   ['?', 'this help'],
 ];

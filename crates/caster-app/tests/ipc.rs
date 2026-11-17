@@ -306,6 +306,7 @@ fn rust_type(a: &Arg) -> String {
         ArgType::App("SettingsPatch") => "serde_json::Value",
         ArgType::App("SmokePage") => "SmokePage",
         ArgType::App("HistorySpan") => "HistorySpan",
+        ArgType::App("QuestionNumber") => "u32",
         ArgType::App(other) => panic!("no handler type is allowed for {other}"),
     };
     if a.optional {
@@ -423,6 +424,12 @@ fn app_ipc_denies_unlisted_commands() {
         ),
         ("plugin:path|resolve_directory", json!({"directory": 1})),
         ("plugin:shell|open", json!({"path": "https://example.com"})),
+        // The dialog and the hand-off's plugins are registered, and used from Rust only: their commands are not
+        // granted to the webview (§4.4), so a script can neither show a dialog nor write the clipboard.
+        ("plugin:dialog|message", json!({"message": "x", "buttons": "OkCancel"})),
+        ("plugin:dialog|open", json!({"options": {}})),
+        ("plugin:clipboard-manager|write_text", json!({"text": "go"})),
+        ("plugin:clipboard-manager|read_text", json!({})),
     ] {
         assert!(call(cmd, body).is_err(), "{cmd} is refused");
     }

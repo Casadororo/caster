@@ -13,6 +13,7 @@
   import Budget from './screens/Budget.svelte';
   import Decisions from './screens/Decisions.svelte';
   import { action, inTextField } from './lib/keys';
+  import { pressActKey } from './lib/acts';
   import {
     SCREENS,
     boot,
@@ -72,6 +73,13 @@
       case 'escape':
         switcherOpen.set(false);
         helpOpen.set(false);
+        break;
+      case 'act':
+        // Needs you's keys; each only opens a native confirm.
+        if ($screen === 'needs' && !$switcherOpen && !$helpOpen) {
+          e.preventDefault();
+          pressActKey(a.key);
+        }
         break;
       default:
         break;

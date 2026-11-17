@@ -1,0 +1,47 @@
+---
+source: tests/acts.rs
+expression: "redact(v, &scratch)"
+---
+{
+  "hold": {
+    "active": false,
+    "since": null,
+    "reason": null
+  },
+  "open_questions": [
+    1
+  ],
+  "gates": [
+    {
+      "name": "release-1",
+      "covers": [
+        "G1-*"
+      ],
+      "signed_off": false,
+      "waiting_on": [
+        "G1-S2",
+        "G1-S3"
+      ]
+    },
+    {
+      "name": "first",
+      "covers": [
+        "G1-S1"
+      ],
+      "signed_off": false,
+      "waiting_on": []
+    }
+  ],
+  "recent": [],
+  "protected": [
+    {
+      "id": "G1-S2",
+      "paths": [
+        "caster.toml",
+        "docs/process/plan.toml"
+      ],
+      "at": "[time]",
+      "code": "PROTECTED_PATH_TOUCHED"
+    }
+  ]
+}

@@ -18,7 +18,12 @@ strength = "hard"
 applies_to = ["all"]
 audience = "claude"
 enforced_by = ["xtask:capabilities", "xtask:hooks-json"]
-tests = ["arch_no_outbound", "cockpit_paste_has_no_cr", "hooks_json_has_no_async"]
+tests = [
+  "arch_no_outbound",
+  "cockpit_paste_has_no_cr",
+  "hooks_json_has_no_async",
+  "app_nudge_is_never_an_owner_act",
+]
 
 [[rule]]
 id = "R-CRED-01"
@@ -55,7 +60,7 @@ enforced_by = [
   "cli:review.record",
   "hook:user-prompt",
 ]
-tests = ["secret_lint_*"]
+tests = ["secret_lint_*", "app_act_refuses_secrets"]
 
 [[rule]]
 id = "R-EXEC-01"
@@ -247,6 +252,9 @@ tests = [
   "orchestrator_registration_needs_token_or_owner_prompt",
   "desktop_owner_check_*",
   "owner_act_app_provenance_roundtrip",
+  "app_owner_acts_refused_*",
+  "app_refuses_acts_without_launch_proof",
+  "app_act_records_app_provenance",
 ]
 
 [[rule]]

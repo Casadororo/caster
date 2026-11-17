@@ -16,7 +16,7 @@ use caster_contracts::economy::Verdict;
 use caster_contracts::session::{SessionInfo, SubagentInfo};
 use caster_contracts::state::StatusSnapshot;
 use caster_contracts::{CasterError, ErrorCode};
-use caster_op::{Ctx, EnvFacts, GlobalOpts, SessionSource, expand_home, same_path};
+use caster_op::{Ctx, EnvFacts, GlobalOpts, SessionSource, Surface, expand_home, same_path};
 use caster_state::{Collector, CtxFactory};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -54,6 +54,13 @@ impl SharedSessions {
             }
         }
         ctx.providers.sessions = self.clone();
+    }
+
+    /// Sets the source this one wraps, in place of the one the first context gives, and drops the cache (tests:
+    /// a fixed session list).
+    pub fn set_source(&self, source: Arc<dyn SessionSource>) {
+        *lock(&self.inner) = Some(source);
+        *lock(&self.cache) = [None, None];
     }
 
     fn inner(&self) -> Result<Arc<dyn SessionSource>, CasterError> {
@@ -336,6 +343,8 @@ pub struct ProjectList {
     pub slots: Vec<Arc<Slot>>,
     /// The slot of `-C`, when given.
     pub launch_slot: Option<String>,
+    /// The session source every slot's context shares.
+    pub sessions: Arc<SharedSessions>,
 }
 
 /// The user config file this launch reads: `--user-config`, else `CASTER_CONFIG` (the flag wins, A§4.3).
@@ -405,6 +414,7 @@ pub fn load(launch: &LaunchOpts, env: &EnvFacts) -> Result<ProjectList, CasterEr
         user_file,
         slots,
         launch_slot,
+        sessions,
     })
 }
 
@@ -458,9 +468,12 @@ fn slot(
                 ));
                 let env = env.clone();
                 let sessions = sessions.clone();
+                // The app's surface (§3.3, §3.10): owner acts are recorded with provenance `app`, and `owner_act`
+                // comes from `Capabilities::compute_desktop`, which needs the ancestor walk the app ran at start.
                 s.factory = Some(Arc::new(move || {
                     let mut ctx = caster::app_context(&opts, env.clone())?;
                     sessions.adopt(&mut ctx);
+                    ctx.set_surface(Surface::App);
                     Ok(ctx)
                 }));
             }

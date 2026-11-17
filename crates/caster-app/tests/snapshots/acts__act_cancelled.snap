@@ -1,0 +1,9 @@
+---
+source: tests/acts.rs
+expression: "redact(v, &scratch)"
+---
+{
+  "cancelled": true,
+  "recorded": null,
+  "told": null
+}

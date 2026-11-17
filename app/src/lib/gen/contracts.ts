@@ -8,6 +8,39 @@ export type Accepted = 'yes' | 'partly' | 'no';
 export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private';
 
 /**
+ * What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or
+ * recorded with the registry op's data, and what "act and tell" handed to the orchestrator. One schema per use:
+ * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
+ */
+export interface ActOutcomeAskAnswer {
+  cancelled: boolean;
+  recorded: AskAnswer | null;
+  told: SendResult | null;
+}
+
+/**
+ * What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or
+ * recorded with the registry op's data, and what "act and tell" handed to the orchestrator. One schema per use:
+ * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
+ */
+export interface ActOutcomeOwnerAct {
+  cancelled: boolean;
+  recorded: OwnerActOutput | null;
+  told: SendResult | null;
+}
+
+/**
+ * What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or
+ * recorded with the registry op's data, and what "act and tell" handed to the orchestrator. One schema per use:
+ * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
+ */
+export interface ActOutcomeQueueNote {
+  cancelled: boolean;
+  recorded: QueueNote | null;
+  told: SendResult | null;
+}
+
+/**
  * A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,
  * or runs `cmd` (in the background when `background` is true, only for `launch_executor`).
  */
@@ -38,6 +71,13 @@ export interface AppInfo {
 
 /** `{app: {}}`. */
 export type AppProvenance = Record<string, unknown>;
+
+/** `ask answer` (`caster.ask.answer/1`). */
+export interface AskAnswer {
+  n: number;
+  act: OwnerAct;
+  recorded: boolean;
+}
 
 /** `ask list` (`caster.ask.list/1`). */
 export interface AskList {
@@ -301,6 +341,11 @@ export interface NextAction {
 export interface NextOutput {
   verdict: Verdict;
   actions: NextAction[];
+  /**
+   * The slices that wait on a dependency that has not merged, in plan order: shown, never acted on (`next`
+   * proposes no brief or launch for them). Omitted when empty.
+   */
+  waiting?: WaitingSlice[];
 }
 
 /** The `app:notice` event: a background job failed, a refresh was skipped. */
@@ -331,6 +376,12 @@ export interface OwnerAct {
   /** The session a `claim_orchestrator` registers. */
   session_id?: string | null;
   provenance: Provenance | null;
+}
+
+/** `hold`, `go`, `signoff`, `allow-protected` and `attest-private` (`caster.owner.act/1`). */
+export interface OwnerActOutput {
+  act: OwnerAct;
+  recorded: boolean;
 }
 
 /** The owner check of §4.1. `reasons` are fixed strings, one per failed condition; `acts` is true when none failed. */
@@ -451,12 +502,23 @@ export interface Question {
   answer: string | null;
 }
 
+/** A question's number, `Q<n>`. */
+export type QuestionNumber = number;
+
 /** One option of a question, `(a) ...`. */
 export interface QuestionOption {
   key: string;
   text: string;
   /** Marked as the recommendation. */
   recommended: boolean;
+}
+
+/** `queue note` (`caster.queue.note/1`). */
+export interface QueueNote {
+  date: string;
+  /** The line written, `- 14:05 <text>`. */
+  line: string;
+  path: string;
 }
 
 /** `queue show` (`caster.queue.show/1`). */
@@ -579,6 +641,31 @@ export interface RunningItem {
   state: string;
   stalled: boolean;
 }
+
+/**
+ * What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.
+ * The app never presses Enter for the owner before D7, so `entered` is always false.
+ */
+export interface SendResult {
+  /** The session's short ID. */
+  session: string;
+  /** The length of the text handed over, in characters. */
+  chars: number;
+  route: SendRoute;
+  copied: boolean;
+  terminal_opened: boolean;
+  entered: boolean;
+  /** When the session's transcript showed the text (D5b); absent until then. */
+  seen_at: string | null;
+  /** What the owner does next, or why a step did not happen. Fixed text and the session's ID only. */
+  note: string;
+}
+
+/**
+ * How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,
+ * the owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.
+ */
+export type SendRoute = 'handoff' | 'enter';
 
 /** One agent session (`claude agents --json`, or a job state file). */
 export interface SessionInfo {
@@ -719,6 +806,8 @@ export interface StatusSnapshot {
   /** The git stamp the snapshot was computed for. */
   stamp: string | null;
   errors: string[];
+  /** The slices that wait on a dependency that has not merged, as `next` lists them. Omitted when empty. */
+  waiting?: WaitingSlice[];
 }
 
 /** The colour theme: Windows' choice, or one the owner picked. */
@@ -758,6 +847,15 @@ export interface UserPromptProvenance {
 
 /** The budget verdict. */
 export type Verdict = 'go' | 'slow' | 'hold';
+
+/** A planned or briefed slice that waits on dependencies that have not merged. */
+export interface WaitingSlice {
+  id: string;
+  /** `planned` or `briefed`. */
+  stage: Stage;
+  /** The dependencies (`depends` of the plan) that have not merged. */
+  on: string[];
+}
 
 /** One quota window of one provider (the cockpit's shape). */
 export interface Window {
