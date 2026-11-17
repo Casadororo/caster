@@ -61,7 +61,7 @@ fn project_read(core: &AppCore, project: &str, op: &str, input: Value) -> Result
 /// else is `USAGE`, with the echoed value clipped. The cheap checks (the project is a slot, the ID is not empty and
 /// not too long) run before a context is built; the known IDs are those of the slot's last snapshot, and only an ID
 /// that snapshot does not have yet costs a gather of its own.
-fn slice_ctx(core: &AppCore, project: &str, id: &str) -> Result<Ctx, CasterError> {
+pub(crate) fn slice_ctx(core: &AppCore, project: &str, id: &str) -> Result<Ctx, CasterError> {
     core.require_slot(project)?;
     let shown: String = id.chars().take(ID_MAX).collect();
     let bad = |why: &str| CasterError::new(ErrorCode::Usage, format!("{shown:?} {why}"));
@@ -181,7 +181,7 @@ pub fn app_info(core: &AppCore) -> AppInfo {
     AppInfo {
         version: crate::version::APP_VERSION.to_string(),
         caster_cli: core.cli_version.clone(),
-        owner: core.owner().clone(),
+        owner: core.owner(),
         settings: core.settings(),
         smoke: core.smoke,
         user_config: core

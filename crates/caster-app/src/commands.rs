@@ -1,12 +1,14 @@
-//! The Tauri commands: thin wrappers over [`crate::reads`] (docs/design/app.md §3.4).
+//! The Tauri commands: thin wrappers over [`crate::reads`] and [`crate::acts`] (docs/design/app.md §3.4).
 //!
 //! Every command is an `async fn` that moves its body into `tauri::async_runtime::spawn_blocking`: a command
 //! without `async` runs on the main thread, and every caster call is blocking I/O (git, files). The app's own code
 //! uses no tokio API but `spawn_blocking` through `tauri::async_runtime`. Every error is a `CasterError`.
 
-use crate::ipc::types::{AppInfo, HistorySpan, ProjectsView, Settings, SmokePage};
+use crate::acts;
+use crate::ipc::types::{ActOutcome, AppInfo, HistorySpan, ProjectsView, Settings, SmokePage};
 use crate::reads;
 use crate::state::AppCore;
+use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
 use caster_contracts::state::StatusSnapshot;
 use caster_contracts::{CasterError, ErrorCode};
 use serde_json::Value;
@@ -139,4 +141,66 @@ pub async fn queue_show(core: State<'_, Shared>, project: String, date: Option<S
 pub async fn next_actions(core: State<'_, Shared>, project: String) -> Result<Value, CasterError> {
     let core = core.inner().clone();
     blocking(move || reads::next_actions(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn act_hold(
+    core: State<'_, Shared>,
+    project: String,
+    reason: Option<String>,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_hold(&core, &project, reason.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn act_go(
+    core: State<'_, Shared>,
+    project: String,
+    reason: Option<String>,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_go(&core, &project, reason.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn act_signoff(
+    core: State<'_, Shared>,
+    project: String,
+    gate: String,
+    reason: Option<String>,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_signoff(&core, &project, &gate, reason.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn act_answer(
+    core: State<'_, Shared>,
+    project: String,
+    n: u32,
+    answer: String,
+) -> Result<ActOutcome<AskAnswer>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_answer(&core, &project, n, &answer)).await
+}
+
+#[tauri::command]
+pub async fn act_allow_protected(
+    core: State<'_, Shared>,
+    project: String,
+    id: String,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_allow_protected(&core, &project, &id)).await
+}
+
+#[tauri::command]
+pub async fn queue_note(
+    core: State<'_, Shared>,
+    project: String,
+    text: String,
+) -> Result<ActOutcome<QueueNote>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::queue_note(&core, &project, &text)).await
 }

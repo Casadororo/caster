@@ -21,4 +21,10 @@ pub const COMMANDS: &[&str] = &[
     "decisions",
     "queue_show",
     "next_actions",
+    "act_hold",
+    "act_go",
+    "act_signoff",
+    "act_answer",
+    "act_allow_protected",
+    "queue_note",
 ];

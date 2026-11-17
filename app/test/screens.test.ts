@@ -1,6 +1,7 @@
-// The read screens of D2 over the Rust snapshots (docs/design/app.md §2.2, §2.5 to §2.7, §6.3): Needs you without
-// act buttons, the Work map and its drawer, Budget with gauges and the SVG chart, Decisions and queue, and the rule
-// of §3.8 that a screen re-reads only when its own data changed.
+// The read screens of D2 over the Rust snapshots (docs/design/app.md §2.2, §2.5 to §2.7, §6.3): Needs you (its act
+// buttons hidden while owner acts are off; the acts are in acts.test.ts), the Work map and its drawer, Budget with
+// gauges and the SVG chart, Decisions and queue, and the rule of §3.8 that a screen re-reads only when its own data
+// changed.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen as dom } from '@testing-library/svelte';
@@ -52,14 +53,18 @@ describe('Needs you', () => {
     expect(dom.getByTestId('needs-count').textContent, 'a gate still waiting is shown, not counted').toContain('1 open');
   });
 
-  it('shows no act button: the screen is read-only before owner acts', async () => {
-    await open('needs');
+  it('shows no act button while owner acts are off', async () => {
+    const info = snapshot<{ owner: { acts: boolean; reasons: string[] } }>('app_info');
+    info.owner.acts = false;
+    info.owner.reasons = ['started outside `caster app` and the Start menu'];
+    await open('needs', { app_info: info });
     const el = dom.getByTestId('screen-needs');
     const labels = [...el.querySelectorAll('button')].map((b) => b.textContent ?? '');
     expect(labels).toEqual([]);
-    for (const word of ['Answer', 'Take default', 'Sign off', 'Hold…', 'Go…', 'Allow']) {
+    for (const word of ['Answer…', 'Take default', 'Sign off', 'Hold…', 'Go…', 'Allow']) {
       expect(el.textContent).not.toContain(word);
     }
+    expect(dom.getByTestId('acts-off').textContent).toContain('started outside');
   });
 
   it('renders protected requests from owner_state, and the reason when owner acts are off', async () => {
@@ -249,13 +254,15 @@ describe('Budget', () => {
 });
 
 describe('Decisions and queue', () => {
-  it('lists the decisions and the day queue, read-only, and moves between days', async () => {
+  it('lists the decisions, read-only, and the day queue, and moves between days', async () => {
     await open('decisions');
     expect(dom.getByTestId('screen-decisions').dataset.ready).toBe('true');
     expect(dom.getByTestId('decision').textContent).toContain('Logs are JSON lines');
     expect(dom.getByTestId('queue-note').textContent).toBe('14:05 rerun the bench after G1-S2');
-    expect(dom.getByTestId('screen-decisions').textContent).not.toContain('Add');
-    expect(dom.getByTestId('screen-decisions').querySelectorAll('input, textarea')).toHaveLength(0);
+    expect(dom.getByTestId('decisions-list').querySelectorAll('button, input, textarea')).toHaveLength(0);
+    // The only field is the queue note box of owner acts (acts.test.ts).
+    const fields = dom.getByTestId('screen-decisions').querySelectorAll('input, textarea');
+    expect([...fields].map((f) => f.getAttribute('data-testid'))).toEqual(['queue-input']);
   });
 
   it('asks for the previous day', async () => {

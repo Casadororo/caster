@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-act-signoff"
+description = "Enables the act_signoff command without any pre-configured scope."
+commands.allow = ["act_signoff"]
+
+[[permission]]
+identifier = "deny-act-signoff"
+description = "Denies the act_signoff command without any pre-configured scope."
+commands.deny = ["act_signoff"]

@@ -354,6 +354,196 @@
         "contract": "caster.next/1"
       },
       "confirm": false
+    },
+    {
+      "name": "act_hold",
+      "about": "Puts work on hold after the native confirm (registry op `hold`, provenance app); \"tell\" hands its nudge over.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "reason",
+          "ts": "reason",
+          "optional": true,
+          "schema": {
+            "type": "string",
+            "x-input": "reason",
+            "maxLength": 200
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeOwnerAct"
+      },
+      "confirm": true
+    },
+    {
+      "name": "act_go",
+      "about": "Lifts the hold after the native confirm (registry op `go`, provenance app); \"tell\" hands its nudge over.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "reason",
+          "ts": "reason",
+          "optional": true,
+          "schema": {
+            "type": "string",
+            "x-input": "reason",
+            "maxLength": 200
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeOwnerAct"
+      },
+      "confirm": true
+    },
+    {
+      "name": "act_signoff",
+      "about": "Signs off a ready owner gate after the native confirm (registry op `signoff`, provenance app).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "gate",
+          "ts": "gate",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "gate"
+          }
+        },
+        {
+          "name": "reason",
+          "ts": "reason",
+          "optional": true,
+          "schema": {
+            "type": "string",
+            "x-input": "reason",
+            "maxLength": 200
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeOwnerAct"
+      },
+      "confirm": true
+    },
+    {
+      "name": "act_answer",
+      "about": "Answers an open question after the native confirm (registry op `ask.answer`, provenance app).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "n",
+          "ts": "n",
+          "optional": false,
+          "schema": {
+            "$ref": "#/schemas/QuestionNumber"
+          }
+        },
+        {
+          "name": "answer",
+          "ts": "answer",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "answer",
+            "maxLength": 2000
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeAskAnswer"
+      },
+      "confirm": true
+    },
+    {
+      "name": "act_allow_protected",
+      "about": "Allows exactly the paths of a slice's open protected request after the native confirm (registry op `allow-protected`).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "id",
+          "ts": "id",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "slice_id"
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeOwnerAct"
+      },
+      "confirm": true
+    },
+    {
+      "name": "queue_note",
+      "about": "Adds a note to today's queue after the native confirm (registry op `queue.note`).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "text",
+          "ts": "text",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "note",
+            "maxLength": 500
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeQueueNote"
+      },
+      "confirm": true
     }
   ],
   "events": [
@@ -376,6 +566,13 @@
       "about": "A background job failed or a refresh was skipped.",
       "payload": {
         "app": "Notice"
+      }
+    },
+    {
+      "name": "owner:changed",
+      "about": "The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again).",
+      "payload": {
+        "app": "OwnerCheck"
       }
     },
     {
@@ -1696,6 +1893,13 @@
                 "type": "string"
               },
               "default": []
+            },
+            "waiting": {
+              "description": "The slices that wait on a dependency that has not merged, as `next` lists them. Omitted when empty.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WaitingSlice"
+              }
             }
           },
           "required": [
@@ -2851,6 +3055,34 @@
             "resets"
           ]
         },
+        "WaitingSlice": {
+          "description": "A planned or briefed slice that waits on dependencies that have not merged.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "default": ""
+            },
+            "stage": {
+              "description": "`planned` or `briefed`.",
+              "$ref": "#/$defs/Stage",
+              "default": "planned"
+            },
+            "on": {
+              "description": "The dependencies (`depends` of the plan) that have not merged.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            }
+          },
+          "required": [
+            "id",
+            "stage",
+            "on"
+          ]
+        },
         "ReadMarks": {
           "description": "Marks of the files behind the reads no snapshot field follows (§3.8): the decisions file and the queue folder.\nEach is an opaque digest of sizes and modification times (empty when absent), so a screen re-reads `decisions`\nor `queue_show` only when its mark changed. A round whose marks moved is announced even when its snapshot did not.",
           "type": "object",
@@ -3896,6 +4128,816 @@
             "merge_with_fixes",
             "rework",
             "diagnose"
+          ]
+        }
+      }
+    },
+    "OwnerCheck": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "OwnerCheck",
+      "description": "The owner check of §4.1. `reasons` are fixed strings, one per failed condition; `acts` is true when none failed.",
+      "type": "object",
+      "properties": {
+        "acts": {
+          "type": "boolean",
+          "default": false
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "launch": {
+          "description": "How the app was started: `caster app`, `explorer` or `other` (the launch proof of §4.1).",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "acts",
+        "reasons",
+        "launch"
+      ]
+    },
+    "QuestionNumber": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "QuestionNumber",
+      "description": "A question's number, `Q<n>`.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    },
+    "ActOutcomeOwnerAct": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ActOutcome",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or\nrecorded with the registry op's data, and what \"act and tell\" handed to the orchestrator. One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+          "default": false
+        },
+        "recorded": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OwnerActOutput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "told": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SendResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "cancelled",
+        "recorded",
+        "told"
+      ],
+      "$defs": {
+        "OwnerActOutput": {
+          "description": "`hold`, `go`, `signoff`, `allow-protected` and `attest-private` (`caster.owner.act/1`).",
+          "type": "object",
+          "properties": {
+            "act": {
+              "$ref": "#/$defs/OwnerAct",
+              "default": {
+                "act": "hold",
+                "provenance": null
+              }
+            },
+            "recorded": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "act",
+            "recorded"
+          ]
+        },
+        "OwnerAct": {
+          "description": "`owner.act`. An act without a provenance is not an owner act; readers must ignore it.",
+          "type": "object",
+          "properties": {
+            "act": {
+              "$ref": "#/$defs/ActKind",
+              "default": "hold"
+            },
+            "reason": {
+              "description": "The hold reason, or the reason given with `go` or `signoff`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "gate": {
+              "description": "The owner gate a `signoff` covers.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "question": {
+              "description": "The question an `answer` answers.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "answer": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The slice an `allow_protected` names.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paths": {
+              "description": "The protected path globs an `allow_protected` lifts.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "remote_url": {
+              "description": "The remote URL an `attest_private` names.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "description": "The session a `claim_orchestrator` registers.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provenance": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Provenance"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "act",
+            "provenance"
+          ]
+        },
+        "ActKind": {
+          "description": "The kind of an owner act.",
+          "type": "string",
+          "enum": [
+            "hold",
+            "go",
+            "signoff",
+            "answer",
+            "claim_orchestrator",
+            "allow_protected",
+            "attest_private"
+          ]
+        },
+        "Provenance": {
+          "description": "Where an owner act came from (architecture §10.5).",
+          "oneOf": [
+            {
+              "description": "The UserPromptSubmit handler, under the conditions of architecture §10.4.",
+              "type": "object",
+              "properties": {
+                "user_prompt": {
+                  "$ref": "#/$defs/UserPromptProvenance"
+                }
+              },
+              "required": [
+                "user_prompt"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "description": "An `Effect::Owner` CLI op run with `caps.owner_act`.",
+              "type": "object",
+              "properties": {
+                "tty": {
+                  "$ref": "#/$defs/TtyProvenance"
+                }
+              },
+              "required": [
+                "tty"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "description": "The cockpit's own hold key, in the owner's terminal.",
+              "type": "object",
+              "properties": {
+                "cockpit_key": {
+                  "$ref": "#/$defs/CockpitKeyProvenance"
+                }
+              },
+              "required": [
+                "cockpit_key"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "description": "The desktop app: the owner clicked the act and confirmed it in a native dialog, with the app's owner check\npassing (app.md §4.1, §4.2).",
+              "type": "object",
+              "properties": {
+                "app": {
+                  "$ref": "#/$defs/AppProvenance"
+                }
+              },
+              "required": [
+                "app"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "UserPromptProvenance": {
+          "description": "`{user_prompt: {session_id, prompt_sha}}`.",
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "type": "string",
+              "default": ""
+            },
+            "prompt_sha": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "session_id",
+            "prompt_sha"
+          ]
+        },
+        "TtyProvenance": {
+          "description": "`{tty: {user}}`.",
+          "type": "object",
+          "properties": {
+            "user": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "user"
+          ]
+        },
+        "CockpitKeyProvenance": {
+          "description": "`{cockpit_key: {}}`.",
+          "type": "object"
+        },
+        "AppProvenance": {
+          "description": "`{app: {}}`.",
+          "type": "object"
+        },
+        "SendResult": {
+          "description": "What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.\nThe app never presses Enter for the owner before D7, so `entered` is always false.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "description": "The session's short ID.",
+              "type": "string",
+              "default": ""
+            },
+            "chars": {
+              "description": "The length of the text handed over, in characters.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            },
+            "route": {
+              "$ref": "#/$defs/SendRoute",
+              "default": "handoff"
+            },
+            "copied": {
+              "type": "boolean",
+              "default": false
+            },
+            "terminal_opened": {
+              "type": "boolean",
+              "default": false
+            },
+            "entered": {
+              "type": "boolean",
+              "default": false
+            },
+            "seen_at": {
+              "description": "When the session's transcript showed the text (D5b); absent until then.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time",
+              "default": null
+            },
+            "note": {
+              "description": "What the owner does next, or why a step did not happen. Fixed text and the session's ID only.",
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "session",
+            "chars",
+            "route",
+            "copied",
+            "terminal_opened",
+            "entered",
+            "seen_at",
+            "note"
+          ]
+        },
+        "SendRoute": {
+          "description": "How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,\nthe owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.",
+          "type": "string",
+          "enum": [
+            "handoff",
+            "enter"
+          ]
+        }
+      }
+    },
+    "ActOutcomeAskAnswer": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ActOutcome",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or\nrecorded with the registry op's data, and what \"act and tell\" handed to the orchestrator. One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+          "default": false
+        },
+        "recorded": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AskAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "told": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SendResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "cancelled",
+        "recorded",
+        "told"
+      ],
+      "$defs": {
+        "AskAnswer": {
+          "description": "`ask answer` (`caster.ask.answer/1`).",
+          "type": "object",
+          "properties": {
+            "n": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            },
+            "act": {
+              "$ref": "#/$defs/OwnerAct",
+              "default": {
+                "act": "hold",
+                "provenance": null
+              }
+            },
+            "recorded": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "n",
+            "act",
+            "recorded"
+          ]
+        },
+        "OwnerAct": {
+          "description": "`owner.act`. An act without a provenance is not an owner act; readers must ignore it.",
+          "type": "object",
+          "properties": {
+            "act": {
+              "$ref": "#/$defs/ActKind",
+              "default": "hold"
+            },
+            "reason": {
+              "description": "The hold reason, or the reason given with `go` or `signoff`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "gate": {
+              "description": "The owner gate a `signoff` covers.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "question": {
+              "description": "The question an `answer` answers.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "answer": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The slice an `allow_protected` names.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paths": {
+              "description": "The protected path globs an `allow_protected` lifts.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "remote_url": {
+              "description": "The remote URL an `attest_private` names.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "description": "The session a `claim_orchestrator` registers.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provenance": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Provenance"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "act",
+            "provenance"
+          ]
+        },
+        "ActKind": {
+          "description": "The kind of an owner act.",
+          "type": "string",
+          "enum": [
+            "hold",
+            "go",
+            "signoff",
+            "answer",
+            "claim_orchestrator",
+            "allow_protected",
+            "attest_private"
+          ]
+        },
+        "Provenance": {
+          "description": "Where an owner act came from (architecture §10.5).",
+          "oneOf": [
+            {
+              "description": "The UserPromptSubmit handler, under the conditions of architecture §10.4.",
+              "type": "object",
+              "properties": {
+                "user_prompt": {
+                  "$ref": "#/$defs/UserPromptProvenance"
+                }
+              },
+              "required": [
+                "user_prompt"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "description": "An `Effect::Owner` CLI op run with `caps.owner_act`.",
+              "type": "object",
+              "properties": {
+                "tty": {
+                  "$ref": "#/$defs/TtyProvenance"
+                }
+              },
+              "required": [
+                "tty"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "description": "The cockpit's own hold key, in the owner's terminal.",
+              "type": "object",
+              "properties": {
+                "cockpit_key": {
+                  "$ref": "#/$defs/CockpitKeyProvenance"
+                }
+              },
+              "required": [
+                "cockpit_key"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "description": "The desktop app: the owner clicked the act and confirmed it in a native dialog, with the app's owner check\npassing (app.md §4.1, §4.2).",
+              "type": "object",
+              "properties": {
+                "app": {
+                  "$ref": "#/$defs/AppProvenance"
+                }
+              },
+              "required": [
+                "app"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "UserPromptProvenance": {
+          "description": "`{user_prompt: {session_id, prompt_sha}}`.",
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "type": "string",
+              "default": ""
+            },
+            "prompt_sha": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "session_id",
+            "prompt_sha"
+          ]
+        },
+        "TtyProvenance": {
+          "description": "`{tty: {user}}`.",
+          "type": "object",
+          "properties": {
+            "user": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "user"
+          ]
+        },
+        "CockpitKeyProvenance": {
+          "description": "`{cockpit_key: {}}`.",
+          "type": "object"
+        },
+        "AppProvenance": {
+          "description": "`{app: {}}`.",
+          "type": "object"
+        },
+        "SendResult": {
+          "description": "What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.\nThe app never presses Enter for the owner before D7, so `entered` is always false.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "description": "The session's short ID.",
+              "type": "string",
+              "default": ""
+            },
+            "chars": {
+              "description": "The length of the text handed over, in characters.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            },
+            "route": {
+              "$ref": "#/$defs/SendRoute",
+              "default": "handoff"
+            },
+            "copied": {
+              "type": "boolean",
+              "default": false
+            },
+            "terminal_opened": {
+              "type": "boolean",
+              "default": false
+            },
+            "entered": {
+              "type": "boolean",
+              "default": false
+            },
+            "seen_at": {
+              "description": "When the session's transcript showed the text (D5b); absent until then.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time",
+              "default": null
+            },
+            "note": {
+              "description": "What the owner does next, or why a step did not happen. Fixed text and the session's ID only.",
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "session",
+            "chars",
+            "route",
+            "copied",
+            "terminal_opened",
+            "entered",
+            "seen_at",
+            "note"
+          ]
+        },
+        "SendRoute": {
+          "description": "How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,\nthe owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.",
+          "type": "string",
+          "enum": [
+            "handoff",
+            "enter"
+          ]
+        }
+      }
+    },
+    "ActOutcomeQueueNote": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ActOutcome",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or\nrecorded with the registry op's data, and what \"act and tell\" handed to the orchestrator. One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+          "default": false
+        },
+        "recorded": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueueNote"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "told": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SendResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "cancelled",
+        "recorded",
+        "told"
+      ],
+      "$defs": {
+        "QueueNote": {
+          "description": "`queue note` (`caster.queue.note/1`).",
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string",
+              "default": ""
+            },
+            "line": {
+              "description": "The line written, `- 14:05 <text>`.",
+              "type": "string",
+              "default": ""
+            },
+            "path": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "date",
+            "line",
+            "path"
+          ]
+        },
+        "SendResult": {
+          "description": "What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.\nThe app never presses Enter for the owner before D7, so `entered` is always false.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "description": "The session's short ID.",
+              "type": "string",
+              "default": ""
+            },
+            "chars": {
+              "description": "The length of the text handed over, in characters.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            },
+            "route": {
+              "$ref": "#/$defs/SendRoute",
+              "default": "handoff"
+            },
+            "copied": {
+              "type": "boolean",
+              "default": false
+            },
+            "terminal_opened": {
+              "type": "boolean",
+              "default": false
+            },
+            "entered": {
+              "type": "boolean",
+              "default": false
+            },
+            "seen_at": {
+              "description": "When the session's transcript showed the text (D5b); absent until then.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time",
+              "default": null
+            },
+            "note": {
+              "description": "What the owner does next, or why a step did not happen. Fixed text and the session's ID only.",
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "session",
+            "chars",
+            "route",
+            "copied",
+            "terminal_opened",
+            "entered",
+            "seen_at",
+            "note"
+          ]
+        },
+        "SendRoute": {
+          "description": "How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,\nthe owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.",
+          "type": "string",
+          "enum": [
+            "handoff",
+            "enter"
           ]
         }
       }

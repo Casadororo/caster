@@ -1,11 +1,13 @@
 //! The app's state, shared by the commands, the worker and the headless modes (docs/design/app.md §3.2, §3.3).
 //! Nothing here depends on Tauri, so tests build it over a fixture world and call the read impls directly.
 
+use crate::confirm::{Confirm, ConfirmSlot};
 use crate::geometry::{self, Geometry};
 use crate::ipc::types::{OwnerCheck, ProjectsView, Settings, SmokePage, Theme};
 use crate::owner::{self, OwnerFacts};
 use crate::paths::AppPaths;
-use crate::projects::{self, LaunchOpts, Slot, lock};
+use crate::projects::{self, LaunchOpts, SharedSessions, Slot, lock};
+use crate::send::Deliver;
 use crate::worker::{Emit, Job, QUOTA_MIN};
 use caster_contracts::config::UserConfig;
 use caster_contracts::{CasterError, ErrorCode};
@@ -32,8 +34,19 @@ pub struct AppCore {
     /// Whether the app runs its `--smoke` self-test (D1b).
     pub smoke: bool,
     slots: Vec<Arc<Slot>>,
+    /// The session source every slot's context shares.
+    pub sessions: Arc<SharedSessions>,
     focused: Mutex<Option<String>>,
-    owner: OwnerCheck,
+    /// The facts of the owner check, gathered at start; the CLI's version is read again before every act.
+    facts: Mutex<OwnerFacts>,
+    owner: Mutex<OwnerCheck>,
+    /// Reads the `caster` CLI's version again (before every act); absent in tests and the headless modes.
+    cli_probe: Mutex<Option<CliProbe>>,
+    /// The owner's confirm: the native dialog in the window, a scripted one in tests; absent in the headless modes.
+    confirm: Mutex<Option<Arc<dyn Confirm>>>,
+    /// The hand-off of "act and tell" (§3.9).
+    deliver: Mutex<Option<Arc<dyn Deliver>>>,
+    confirm_slot: ConfirmSlot,
     settings: Mutex<Settings>,
     jobs: Mutex<Option<Sender<Job>>>,
     emit: Mutex<Option<Arc<dyn Emit>>>,
@@ -46,6 +59,9 @@ pub struct AppCore {
 
 /// What follows a theme change outside the webview: the native title bar (`Window::set_theme`, §2.11).
 pub type ThemeHook = Box<dyn Fn(Theme) + Send>;
+
+/// Reads the `caster` CLI's version (`version::caster_cli`).
+pub type CliProbe = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
 impl AppCore {
     /// Loads the projects and the settings, and computes the owner check from `facts`. Nothing is written.
@@ -70,8 +86,14 @@ impl AppCore {
             cli_version: facts.cli_version.clone(),
             smoke: false,
             slots: list.slots,
+            sessions: list.sessions,
             focused: Mutex::new(focused),
-            owner: owner::check(facts),
+            facts: Mutex::new(facts.clone()),
+            owner: Mutex::new(owner::check(facts)),
+            cli_probe: Mutex::new(None),
+            confirm: Mutex::new(None),
+            deliver: Mutex::new(None),
+            confirm_slot: ConfirmSlot::default(),
             settings: Mutex::new(settings),
             jobs: Mutex::new(None),
             emit: Mutex::new(None),
@@ -108,8 +130,70 @@ impl AppCore {
         *lock(&self.focused) = Some(id.to_string());
     }
 
-    pub fn owner(&self) -> &OwnerCheck {
-        &self.owner
+    /// The owner check as last computed.
+    pub fn owner(&self) -> OwnerCheck {
+        lock(&self.owner).clone()
+    }
+
+    /// The owner check's facts as last gathered.
+    pub fn owner_facts(&self) -> OwnerFacts {
+        lock(&self.facts).clone()
+    }
+
+    /// Sets how the CLI's version is read again before an act.
+    pub fn set_cli_probe(&self, probe: CliProbe) {
+        *lock(&self.cli_probe) = Some(probe);
+    }
+
+    /// The owner check's facts with the CLI's version read again (when a probe is set), before an act (§4.1: the
+    /// environment cannot change, but the version can). A changed check is kept and announced (`owner:changed`).
+    pub fn recheck_owner(&self) -> OwnerFacts {
+        let fresh = lock(&self.cli_probe).as_ref().map(|probe| probe());
+        let facts = {
+            let mut f = lock(&self.facts);
+            if let Some(v) = fresh {
+                f.cli_version = v;
+            }
+            f.clone()
+        };
+        let now = owner::check(&facts);
+        let changed = {
+            let mut o = lock(&self.owner);
+            let changed = *o != now;
+            *o = now.clone();
+            changed
+        };
+        if changed && let Some(e) = self.emitter() {
+            e.owner_changed(&now);
+        }
+        facts
+    }
+
+    /// Connects the owner's confirm.
+    pub fn set_confirm(&self, c: Arc<dyn Confirm>) {
+        *lock(&self.confirm) = Some(c);
+    }
+
+    /// The owner's confirm; without one (the headless modes) every act is refused.
+    pub fn confirm(&self) -> Result<Arc<dyn Confirm>, CasterError> {
+        lock(&self.confirm)
+            .clone()
+            .ok_or_else(|| CasterError::new(ErrorCode::OwnerOnly, "this mode has no confirm dialog"))
+    }
+
+    /// At most one confirm dialog at a time.
+    pub fn confirm_slot(&self) -> &ConfirmSlot {
+        &self.confirm_slot
+    }
+
+    /// Connects the hand-off.
+    pub fn set_deliver(&self, d: Arc<dyn Deliver>) {
+        *lock(&self.deliver) = Some(d);
+    }
+
+    /// The hand-off, when connected.
+    pub fn deliver(&self) -> Option<Arc<dyn Deliver>> {
+        lock(&self.deliver).clone()
     }
 
     pub fn settings(&self) -> Settings {

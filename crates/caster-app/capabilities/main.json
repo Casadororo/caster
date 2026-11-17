@@ -24,6 +24,12 @@
     "allow-quota",
     "allow-decisions",
     "allow-queue-show",
-    "allow-next-actions"
+    "allow-next-actions",
+    "allow-act-hold",
+    "allow-act-go",
+    "allow-act-signoff",
+    "allow-act-answer",
+    "allow-act-allow-protected",
+    "allow-queue-note"
   ]
 }

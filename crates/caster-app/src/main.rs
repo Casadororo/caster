@@ -81,7 +81,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let env = EnvFacts::detect();
+    // The ancestor walk runs once, for every mode: the app has no terminal to gate owner acts, so the desktop owner
+    // check (`Capabilities::compute_desktop`) needs its answer (§4.1).
+    let env = EnvFacts::detect().with_ancestry(caster_io::proc::agent_ancestor());
     let exe = std::env::current_exe().ok();
     if let Mode::WriteIpc(file) = &mode {
         return write(file, caster_app::ipc::manifest::manifest_text().as_bytes());
@@ -111,9 +113,12 @@ fn main() -> ExitCode {
     let cli = version::caster_cli(&env, exe.as_deref());
     let facts = OwnerFacts::gather(&env, &prepared.cwd, &prepared.user, cli, proof);
     let paths = prepared.paths.clone();
+    let probe_env = env.clone();
     let core = match AppCore::new(launch_opts, env, prepared.paths, &facts) {
         Ok(mut c) => {
             c.smoke = matches!(mode, Mode::Smoke(_));
+            // The CLI's version is read again before every act: the app and the CLI may be updated apart.
+            c.set_cli_probe(Box::new(move || version::caster_cli(&probe_env, exe.as_deref())));
             Arc::new(c)
         }
         Err(e) => {

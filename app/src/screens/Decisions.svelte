@@ -1,8 +1,10 @@
 <script lang="ts">
-  // Decisions and queue (§2.7), read-only: the decisions from `decisions`, newest first, and a day's queue from
-  // `queue_show` with the previous and next day. Adding a queue note arrives with owner acts (D5a).
-  import { marks, refreshTick, status, view } from '../lib/stores/app';
+  // Decisions and queue (§2.7): the decisions from `decisions`, newest first and read-only, and a day's queue from
+  // `queue_show` with the previous and next day. With owner acts on, "Add…" writes a queue note to today's queue
+  // after the native confirm (D5a); Rust runs the secret lint before the dialog opens.
+  import { info, marks, refreshTick, status, view } from '../lib/stores/app';
   import { decisions, queue, queueDate } from '../lib/stores/reads';
+  import * as acts from '../lib/acts';
 
   const d = decisions.value;
   const qs = queue.value;
@@ -28,6 +30,21 @@
     const t = Date.parse(`${date}T00:00:00Z`);
     if (!Number.isFinite(t)) return null;
     return new Date(t + by * 86_400_000).toISOString().slice(0, 10);
+  }
+
+  const can = $derived($info?.owner.acts === true);
+  const acting = acts.acting;
+  const result = acts.actResult;
+  let draft = $state('');
+
+  /** Adds the note to today's queue, then shows today. */
+  async function add() {
+    const text = draft.trim();
+    if (text === '' || !$view?.focused) return;
+    if (await acts.queueNote($view.focused, text)) {
+      draft = '';
+      queueDate.set(null);
+    }
   }
 
   /** From the day asked for last, not the last reply's: two quick clicks move two days. */
@@ -80,6 +97,29 @@
         {/each}
       </ul>
     {/if}
+    {#if can}
+      <form
+        class="add"
+        data-testid="queue-add"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void add();
+        }}
+      >
+        <input
+          type="text"
+          data-testid="queue-input"
+          aria-label="Add a note to today's queue"
+          placeholder="add a note"
+          maxlength={acts.NOTE_MAX}
+          bind:value={draft}
+        />
+        <button type="submit" data-testid="act-note" disabled={$acting || draft.trim() === ''}>Add…</button>
+      </form>
+      {#if $result}
+        <p class={'result ' + $result.level} data-testid="act-result" role="status">{$result.text}</p>
+      {/if}
+    {/if}
   </div>
 </section>
 
@@ -98,6 +138,35 @@
     display: flex;
     gap: 6px;
     align-items: baseline;
+  }
+  .add {
+    display: flex;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .add input {
+    flex: 1;
+  }
+  .add button {
+    background: var(--raise);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 2px 10px;
+    cursor: pointer;
+  }
+  .add button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .result {
+    margin: 6px 0 0;
+    font-size: 13px;
+  }
+  .result.ok {
+    color: var(--green);
+  }
+  .result.error {
+    color: var(--red);
   }
   .nav {
     margin-left: auto;

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-act-hold"
+description = "Enables the act_hold command without any pre-configured scope."
+commands.allow = ["act_hold"]
+
+[[permission]]
+identifier = "deny-act-hold"
+description = "Denies the act_hold command without any pre-configured scope."
+commands.deny = ["act_hold"]

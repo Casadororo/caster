@@ -1,16 +1,19 @@
-//! The owner check (docs/design/app.md §4.1): whether this app may record owner acts. D1a computes and shows it;
-//! no command of D1a writes anything, and D5a enforces it for every act.
+//! The owner check (docs/design/app.md §4.1): whether this app may record owner acts. It is computed at start and
+//! shown, and [`act_refusal`] evaluates it again before every act (the environment cannot change, but the CLI's
+//! version and a project's config can).
 //!
-//! The conditions: no agent or executor marker in the environment, no agent host among the ancestors, not
-//! confined (a sandbox, or a working directory under an executor clone), the `caster` CLI beside the app or on
-//! PATH at the app's major.minor when present, and the launch proof of [`crate::launch`]. Each failed condition
-//! adds one fixed reason.
+//! The conditions: no agent or executor marker in the environment, no agent host among the ancestors (the walk
+//! always runs for the app: it has no terminal to gate it), not confined (a sandbox, or a working directory under an
+//! executor clone), the `caster` CLI beside the app or on PATH at the app's major.minor when present, and the launch
+//! proof of [`crate::launch`]. Before an act, also `Capabilities::compute_desktop` on the act's own context and the
+//! project's config loaded (not "universal rules only"). Each failed condition adds one fixed reason.
 
 use crate::ipc::types::OwnerCheck;
 use crate::launch::LaunchProof;
 use crate::version::same_major_minor;
 use caster_contracts::config::UserConfig;
-use caster_op::{Capabilities, EnvFacts};
+use caster_contracts::{CasterError, ErrorCode};
+use caster_op::{Capabilities, ConfigSource, Ctx, EnvFacts};
 use std::path::Path;
 
 /// The facts the check reads, gathered once at start.
@@ -26,9 +29,9 @@ pub struct OwnerFacts {
 }
 
 impl OwnerFacts {
-    /// The facts of this process: markers from `env`, confinement as `Capabilities::compute` sees it for `cwd`,
-    /// the ancestor walk (always run for the app: it has no terminal to gate it), and the given CLI version and
-    /// launch proof.
+    /// The facts of this process: markers and the ancestor walk's answer from `env` (the app runs the walk once at
+    /// start, `EnvFacts::with_ancestry`), confinement as `Capabilities::compute_desktop` sees it for `cwd`, and the
+    /// given CLI version and launch proof.
     pub fn gather(
         env: &EnvFacts,
         cwd: &Path,
@@ -36,11 +39,11 @@ impl OwnerFacts {
         cli_version: Option<String>,
         launch: LaunchProof,
     ) -> Self {
-        // `compute` grants `read_claude_data` exactly when the process is not confined.
-        let confined = !Capabilities::compute(env, cwd, user).read_claude_data;
+        // `compute_desktop` grants `read_claude_data` exactly when the process is not confined.
+        let confined = !Capabilities::compute_desktop(env, cwd, user).read_claude_data;
         Self {
             agent_markers: env.agent_markers.clone(),
-            agent_ancestor: caster_io::proc::agent_ancestor(),
+            agent_ancestor: env.agent_ancestor.clone(),
             confined,
             app_version: crate::version::APP_VERSION.to_string(),
             cli_version,
@@ -80,6 +83,40 @@ pub fn check(f: &OwnerFacts) -> OwnerCheck {
         reasons,
         launch: f.launch.word().to_string(),
     }
+}
+
+/// Why an act may not run on `ctx` (a context of the app's surface for the act's project), or `None`: the start
+/// check of `facts` (with a fresh CLI version), `Capabilities::compute_desktop` on the context, and the project's
+/// config loaded. Every act command refuses with [`refused`] when this says why.
+pub fn act_refusal(facts: &OwnerFacts, ctx: &Ctx) -> Option<String> {
+    let mut reasons = check(facts).reasons;
+    if !Capabilities::compute_desktop(&ctx.env, &ctx.cwd, &ctx.user).owner_act && reasons.is_empty() {
+        // The banner sentence names the reasons between a fixed head and tail; the reasons alone go into the list.
+        let why = caster_op::desktop_refusal(&ctx.env, &ctx.cwd, &ctx.user).map(|t| {
+            let t = t.strip_prefix("Owner acts are off in this app: ").unwrap_or(&t);
+            t.strip_suffix(". It shows the project read-only.")
+                .unwrap_or(t)
+                .to_string()
+        });
+        reasons.push(why.unwrap_or_else(|| "the desktop owner check refused".to_string()));
+    }
+    let config_loaded = ctx.project_error.is_none()
+        && ctx
+            .project
+            .as_ref()
+            .is_some_and(|p| !matches!(p.config_source, ConfigSource::Defaults));
+    if !config_loaded {
+        reasons.push("the project's config did not load (universal rules only)".to_string());
+    }
+    (!reasons.is_empty()).then(|| reasons.join("; "))
+}
+
+/// The refusal of an act: `OWNER_ONLY` with the reasons.
+pub fn refused(reasons: &str) -> CasterError {
+    CasterError::new(
+        ErrorCode::OwnerOnly,
+        format!("owner acts are off in this app: {reasons}"),
+    )
 }
 
 #[cfg(test)]

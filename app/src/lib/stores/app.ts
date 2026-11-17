@@ -102,6 +102,8 @@ export async function boot(): Promise<void> {
     }
   });
   await api.onAppNotice((n) => notices.update((xs) => [...xs.slice(-4), n]));
+  // The owner check found before an act changed (a CLI of another version): the act buttons follow it.
+  await api.onOwnerChanged((c) => info.update((i) => (i ? { ...i, owner: c } : i)));
   const i = await read('app_info', () => api.appInfo());
   if (i) {
     info.set(i);

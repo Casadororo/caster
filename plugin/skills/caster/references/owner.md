@@ -1,8 +1,8 @@
 # The owner
 
 The owner is the human who decides scope, gates and sign-offs. An owner act exists only with provenance: the
-owner's own typed prompt, a terminal command, or a cockpit key. A model cannot produce one, and the hooks
-refuse acts from nested sessions, print-mode sessions and relayed messages.
+owner's own typed prompt, a terminal command, a cockpit key, or a desktop-app click confirmed in a native dialog.
+A model cannot produce one, and the hooks refuse acts from nested sessions, print-mode sessions and relayed messages.
 
 ## Owner acts
 
@@ -17,6 +17,10 @@ refuse acts from nested sessions, print-mode sessions and relayed messages.
 
 Agents never run these commands, never type these words for the owner and never relay them. The skills
 `/caster:hold`, `/caster:go` and `/caster:signoff` exist for the owner to type; they do nothing themselves.
+
+A prompt that starts with `[app]` (`[app] Q3 answered: b`, `[app] hold recorded: <reason>`) reports an owner act
+the desktop app already recorded, with provenance `app`. Read `owner_state` (`caster owner state`) and continue;
+never record it again.
 
 ## While on hold
 

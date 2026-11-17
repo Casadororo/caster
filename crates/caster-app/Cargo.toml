@@ -57,6 +57,8 @@ caster = { path = "../caster" }
 caster-claude = { path = "../caster-claude" }
 caster-contracts = { path = "../caster-contracts" }
 caster-core = { path = "../caster-core" }
+# The secret lint on every text the owner sends or writes, before the confirm opens (app.md §4.6, D5a).
+caster-formats = { path = "../caster-formats" }
 caster-io = { path = "../caster-io" }
 caster-op = { path = "../caster-op" }
 caster-state = { path = "../caster-state" }
@@ -70,6 +72,10 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 tauri = { version = "2.12.5", features = ["tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2.5.5"
+# The native confirm of every write the owner starts (app.md §2.8, §4.3) and the hand-off of a nudge (§3.9). Both are
+# used from Rust only: the webview is granted no plugin permission (§4.4). Licences: Apache-2.0 OR MIT.
+tauri-plugin-clipboard-manager = "2.5.0"
+tauri-plugin-dialog = "2.8.4"
 
 [dev-dependencies]
 caster-testkit = { path = "../caster-testkit" }

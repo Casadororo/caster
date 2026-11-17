@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { AppInfo, AskList, Budget, DecisionList, HistorySpan, NextOutput, Notice, OwnerState, ProjectsView, QueueShow, QuotaOutput, ReviewShow, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AppInfo, AskList, Budget, DecisionList, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -94,6 +94,36 @@ export function nextActions(project: string): Promise<NextOutput> {
   return ipc().invoke<NextOutput>('next_actions', { project });
 }
 
+/** Puts work on hold after the native confirm (registry op `hold`, provenance app); "tell" hands its nudge over. */
+export function actHold(project: string, reason?: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_hold', { project, reason });
+}
+
+/** Lifts the hold after the native confirm (registry op `go`, provenance app); "tell" hands its nudge over. */
+export function actGo(project: string, reason?: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_go', { project, reason });
+}
+
+/** Signs off a ready owner gate after the native confirm (registry op `signoff`, provenance app). */
+export function actSignoff(project: string, gate: string, reason?: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_signoff', { project, gate, reason });
+}
+
+/** Answers an open question after the native confirm (registry op `ask.answer`, provenance app). */
+export function actAnswer(project: string, n: QuestionNumber, answer: string): Promise<ActOutcomeAskAnswer> {
+  return ipc().invoke<ActOutcomeAskAnswer>('act_answer', { project, n, answer });
+}
+
+/** Allows exactly the paths of a slice's open protected request after the native confirm (registry op `allow-protected`). */
+export function actAllowProtected(project: string, id: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_allow_protected', { project, id });
+}
+
+/** Adds a note to today's queue after the native confirm (registry op `queue.note`). */
+export function queueNote(project: string, text: string): Promise<ActOutcomeQueueNote> {
+  return ipc().invoke<ActOutcomeQueueNote>('queue_note', { project, text });
+}
+
 /** A project's card changed. */
 export function onProjectsChanged(handler: (payload: ProjectsView) => void): Promise<Unlisten> {
   return ipc().listen<ProjectsView>('projects:changed', handler);
@@ -107,6 +137,11 @@ export function onStatusChanged(handler: (payload: StatusChanged) => void): Prom
 /** A background job failed or a refresh was skipped. */
 export function onAppNotice(handler: (payload: Notice) => void): Promise<Unlisten> {
   return ipc().listen<Notice>('app:notice', handler);
+}
+
+/** The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again). */
+export function onOwnerChanged(handler: (payload: OwnerCheck) => void): Promise<Unlisten> {
+  return ipc().listen<OwnerCheck>('owner:changed', handler);
 }
 
 /** `--smoke` only: the page runs its self-test and answers with `smoke_report`. */

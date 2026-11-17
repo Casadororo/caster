@@ -1,5 +1,5 @@
 // The frontend tests answer commands from the Rust insta snapshots (docs/design/app.md §6.3), so both sides test
-// against one set of data: `crates/caster-app/tests/snapshots/reads__<name>.snap`, the JSON after the insta header.
+// against one set of data: `crates/caster-app/tests/snapshots/<file>__<name>.snap`, the JSON after the insta header.
 
 import { testIpc, type TestIpc, type Answer } from '../src/lib/ipc';
 
@@ -9,10 +9,10 @@ const files = import.meta.glob('../../crates/caster-app/tests/snapshots/*.snap',
   eager: true,
 }) as Record<string, string>;
 
-/** The JSON of one snapshot of `tests/reads.rs`. */
-export function snapshot<T = unknown>(name: string): T {
-  const key = Object.keys(files).find((k) => k.endsWith(`/reads__${name}.snap`));
-  if (!key) throw new Error(`no snapshot reads__${name}.snap`);
+/** The JSON of one snapshot of `tests/reads.rs`, or of another test file of the crate (`acts`). */
+export function snapshot<T = unknown>(name: string, file = 'reads'): T {
+  const key = Object.keys(files).find((k) => k.endsWith(`/${file}__${name}.snap`));
+  if (!key) throw new Error(`no snapshot ${file}__${name}.snap`);
   const lines = (files[key] ?? '').replace(/\r\n/g, '\n').split('\n');
   const second = lines.indexOf('---', 1);
   return JSON.parse(lines.slice(second + 1).join('\n')) as T;

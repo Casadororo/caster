@@ -1,0 +1,13 @@
+---
+source: tests/acts.rs
+expression: "redact(v, &scratch)"
+---
+{
+  "cancelled": false,
+  "recorded": {
+    "date": "[date]",
+    "line": "- [time] rerun the bench",
+    "path": "[scratch]/opsroot/demo/queue/[date].md"
+  },
+  "told": null
+}

@@ -6,8 +6,10 @@
 //! [`crate::command_list::COMMANDS`], in order, and that the committed `ipc.json` is current.
 
 use crate::ipc::types::{
-    AppInfo, HistorySpan, Notice, ProjectsView, Settings, SettingsPatch, SmokePage, StatusChanged,
+    ActOutcome, AppInfo, HistorySpan, Notice, OwnerCheck, ProjectsView, Settings, SettingsPatch, SmokePage,
+    StatusChanged,
 };
+use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
 use caster_contracts::review::ReviewShow;
 use caster_contracts::state::SliceDetail;
 use schemars::JsonSchema;
@@ -25,7 +27,7 @@ pub enum Shape {
 }
 
 /// The kind of value a string argument holds. No argument is a path, a URL, a command or a glob (§3.4, §4.4):
-/// every string is one of these, checked in Rust before anything else.
+/// every string is one of these, checked in Rust before anything else. The free texts the owner writes are capped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
     /// A project ID that names a slot.
@@ -34,6 +36,14 @@ pub enum Input {
     SliceId,
     /// A `YYYY-MM-DD` date.
     Date,
+    /// A configured owner gate.
+    Gate,
+    /// An answer to a question: free text of at most 2,000 characters, secret-linted.
+    Answer,
+    /// A hold, go or sign-off reason: free text of at most 200 characters, secret-linted.
+    Reason,
+    /// A queue note: free text of at most 500 characters, secret-linted.
+    Note,
 }
 
 impl Input {
@@ -42,6 +52,20 @@ impl Input {
             Input::ProjectId => "project_id",
             Input::SliceId => "slice_id",
             Input::Date => "date",
+            Input::Gate => "gate",
+            Input::Answer => "answer",
+            Input::Reason => "reason",
+            Input::Note => "note",
+        }
+    }
+
+    /// The longest value Rust accepts, for the capped texts (§3.4 input rules).
+    pub fn max_chars(self) -> Option<usize> {
+        match self {
+            Input::Answer => Some(crate::acts::ANSWER_MAX),
+            Input::Reason => Some(crate::acts::REASON_MAX),
+            Input::Note => Some(crate::acts::NOTE_MAX),
+            Input::ProjectId | Input::SliceId | Input::Date | Input::Gate => None,
         }
     }
 }
@@ -92,6 +116,12 @@ const SLICE: Arg = Arg {
     name: "id",
     ty: ArgType::Str(Input::SliceId),
     optional: false,
+};
+
+const REASON: Arg = Arg {
+    name: "reason",
+    ty: ArgType::Str(Input::Reason),
+    optional: true,
 };
 
 /// The commands, in the order of [`crate::command_list::COMMANDS`].
@@ -250,6 +280,75 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: false,
         about: "The ranked next actions, at most 10; the app shows their payloads and never runs them (registry op `next`).",
     },
+    CommandSpec {
+        name: "act_hold",
+        args: &[PROJECT, REASON],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Puts work on hold after the native confirm (registry op `hold`, provenance app); \"tell\" hands its nudge over.",
+    },
+    CommandSpec {
+        name: "act_go",
+        args: &[PROJECT, REASON],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Lifts the hold after the native confirm (registry op `go`, provenance app); \"tell\" hands its nudge over.",
+    },
+    CommandSpec {
+        name: "act_signoff",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "gate",
+                ty: ArgType::Str(Input::Gate),
+                optional: false,
+            },
+            REASON,
+        ],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Signs off a ready owner gate after the native confirm (registry op `signoff`, provenance app).",
+    },
+    CommandSpec {
+        name: "act_answer",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "n",
+                ty: ArgType::App("QuestionNumber"),
+                optional: false,
+            },
+            Arg {
+                name: "answer",
+                ty: ArgType::Str(Input::Answer),
+                optional: false,
+            },
+        ],
+        returns: Shape::App("ActOutcomeAskAnswer"),
+        confirm: true,
+        about: "Answers an open question after the native confirm (registry op `ask.answer`, provenance app).",
+    },
+    CommandSpec {
+        name: "act_allow_protected",
+        args: &[PROJECT, SLICE],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Allows exactly the paths of a slice's open protected request after the native confirm (registry op `allow-protected`).",
+    },
+    CommandSpec {
+        name: "queue_note",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "text",
+                ty: ArgType::Str(Input::Note),
+                optional: false,
+            },
+        ],
+        returns: Shape::App("ActOutcomeQueueNote"),
+        confirm: true,
+        about: "Adds a note to today's queue after the native confirm (registry op `queue.note`).",
+    },
 ];
 
 /// The events.
@@ -268,6 +367,11 @@ pub const EVENT_SPECS: &[EventSpec] = &[
         name: "app:notice",
         payload: Shape::App("Notice"),
         about: "A background job failed or a refresh was skipped.",
+    },
+    EventSpec {
+        name: "owner:changed",
+        payload: Shape::App("OwnerCheck"),
+        about: "The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again).",
     },
     EventSpec {
         name: "smoke:run",
@@ -334,7 +438,24 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("HistorySpan", input::<HistorySpan>()),
         ("SliceDetail", review_named(output::<SliceDetail>())),
         ("ReviewShow", review_named(output::<ReviewShow>())),
+        ("OwnerCheck", output::<OwnerCheck>()),
+        ("QuestionNumber", question_number()),
+        ("ActOutcomeOwnerAct", output::<ActOutcome<OwnerActOutput>>()),
+        ("ActOutcomeAskAnswer", output::<ActOutcome<AskAnswer>>()),
+        ("ActOutcomeQueueNote", output::<ActOutcome<QueueNote>>()),
     ]
+}
+
+/// The schema of `act_answer`'s `n`: a question number, a positive integer (the argument is never free text).
+fn question_number() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "QuestionNumber",
+        "description": "A question's number, `Q<n>`.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 1
+    })
 }
 
 fn shape(s: Shape) -> Value {
@@ -345,10 +466,14 @@ fn shape(s: Shape) -> Value {
     }
 }
 
-/// The schema of one argument: a string with its `x-input` kind, or a reference to an app type.
+/// The schema of one argument: a string with its `x-input` kind (and its cap, for a free text), or a reference to
+/// an app type.
 fn arg_schema(ty: ArgType) -> Value {
     match ty {
-        ArgType::Str(kind) => json!({ "type": "string", "x-input": kind.as_str() }),
+        ArgType::Str(kind) => match kind.max_chars() {
+            Some(max) => json!({ "type": "string", "x-input": kind.as_str(), "maxLength": max }),
+            None => json!({ "type": "string", "x-input": kind.as_str() }),
+        },
         ArgType::App(name) => json!({ "$ref": format!("#/schemas/{name}") }),
     }
 }
