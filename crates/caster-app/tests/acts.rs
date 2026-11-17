@@ -215,6 +215,51 @@ fn app_act_and_tell_records_once_and_hands_off_once() {
 }
 
 #[test]
+fn app_act_tell_refuses_a_session_changed_during_confirm() {
+    struct ChangingSessions {
+        calls: std::sync::atomic::AtomicUsize,
+        first: caster_contracts::session::SessionInfo,
+        second: caster_contracts::session::SessionInfo,
+    }
+
+    impl caster_op::SessionSource for ChangingSessions {
+        fn sessions(&self, _all: bool) -> Result<Vec<caster_contracts::session::SessionInfo>, CasterError> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![if n == 0 {
+                self.first.clone()
+            } else {
+                self.second.clone()
+            }])
+        }
+
+        fn subagents(&self, _session_id: &str) -> Result<Vec<caster_contracts::session::SubagentInfo>, CasterError> {
+            Ok(Vec::new())
+        }
+    }
+
+    let t = Acts::new(Choice::ActAndTell);
+    let first = orchestrator(t.world.root());
+    let mut second = first.clone();
+    second.session_id = "b4e5d6aa-0000-4000-8000-000000000002".into();
+    second.short_id = "b4e5d6".into();
+    second.name = "replacement".into();
+    let source = Arc::new(ChangingSessions {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        first,
+        second,
+    });
+    t.core.sessions.set_source(source.clone());
+
+    let out = acts::act_go(&t.core, "demo", None).unwrap();
+    assert_eq!(t.acts().len(), 1, "the confirmed act stays recorded");
+    let told = out.told.expect("the attempted hand-off");
+    assert!(!told.copied && !told.terminal_opened, "{told:?}");
+    assert!(told.note.contains("the orchestrator session changed"), "{told:?}");
+    assert!(t.deliver.copies().is_empty() && t.deliver.opened().is_empty());
+    assert_eq!(source.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
 fn app_act_without_a_session_offers_no_tell() {
     let t = Acts::with(Choice::ActAndTell, &owner_facts(), false);
     let out = acts::act_go(&t.core, "demo", None).unwrap();

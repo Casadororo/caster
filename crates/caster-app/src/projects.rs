@@ -63,6 +63,11 @@ impl SharedSessions {
         *lock(&self.cache) = [None, None];
     }
 
+    /// Drops both cached lists, so the next session read sees the current processes.
+    pub fn invalidate(&self) {
+        *lock(&self.cache) = [None, None];
+    }
+
     fn inner(&self) -> Result<Arc<dyn SessionSource>, CasterError> {
         lock(&self.inner)
             .clone()

@@ -278,6 +278,7 @@ fn run<T: DeserializeOwned>(
 
 /// "Tell", after the act is recorded: to the session the dialog named, resolved again after the click (§4.3).
 fn tell_after(core: &AppCore, slot: &Slot, ctx: &Ctx, before: &Target, line: &str) -> SendResult {
+    core.sessions.invalidate();
     let now = tell_target(slot, ctx);
     let mut refused = SendResult::to(&before.short, line.chars().count());
     match (now, core.deliver()) {
