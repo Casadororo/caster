@@ -53,8 +53,8 @@ describe('smoke', () => {
     expect(projects?.ok).toBe(true);
     expect(projects?.cards).toBe(1);
     expect(projects?.landmarks).toBeGreaterThan(3);
-    // Every read screen of D2 is visited and shows its data (§6.4).
-    expect(page.screens?.map((x) => x.name)).toEqual(['needs', 'projects', 'work', 'budget', 'decisions']);
+    // Every built screen is visited and shows its data (§6.4).
+    expect(page.screens?.map((x) => x.name)).toEqual(['needs', 'projects', 'session', 'work', 'budget', 'decisions']);
     expect(page.screens?.every((x) => x.ok && (x.landmarks ?? 0) > 0)).toBe(true);
     expect(page.errors).toEqual([]);
     expect(page.csp_violations).toEqual([]);

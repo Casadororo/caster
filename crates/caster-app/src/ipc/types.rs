@@ -4,6 +4,7 @@
 
 use caster_contracts::CasterError;
 use caster_contracts::economy::Verdict;
+use caster_contracts::session::SessionFeed;
 use caster_contracts::state::{StatusCard, StatusSnapshot};
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
@@ -117,7 +118,7 @@ pub struct Settings {
     pub theme: Theme,
     pub notifications: bool,
     pub close_to_tray: bool,
-    /// Compose drafts by project ID (D5b); never set before then.
+    /// Compose drafts by project ID. Secret-matching drafts are held in memory only.
     pub drafts: BTreeMap<String, String>,
 }
 
@@ -132,6 +133,20 @@ pub struct SettingsPatch {
     pub notifications: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub close_to_tray: Option<bool>,
+    /// Drafts to replace by project ID; an empty draft removes that project's saved text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drafts: Option<BTreeMap<String, String>>,
+}
+
+/// The `feed:appended` event: new items, or a replacement page when the transcript started a new life.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FeedAppended {
+    pub project: String,
+    pub feed: SessionFeed,
+    /// Drop every item currently shown before applying `feed`.
+    pub replaced: bool,
 }
 
 /// The `status:changed` event: the focused project's new snapshot, and the marks of the files the snapshot does not

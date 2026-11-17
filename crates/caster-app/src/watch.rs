@@ -59,6 +59,8 @@ pub struct Targets {
     pub process_dir: Option<PathBuf>,
     /// The main root: the process folder is registered only while it resolves inside it.
     pub root: Option<PathBuf>,
+    /// The focused orchestrator's transcript; its parent is watched non-recursively and only this file counts.
+    pub transcript: Option<PathBuf>,
 }
 
 impl Targets {
@@ -75,6 +77,7 @@ impl Targets {
             git_dir: git.is_dir().then_some(git),
             process_dir: process,
             root: Some(p.main_root.clone()),
+            transcript: None,
         }
     }
 
@@ -96,6 +99,9 @@ impl Targets {
             && self.root.as_deref().is_none_or(|root| resolves_inside(p, root))
         {
             v.push((p.clone(), RecursiveMode::Recursive));
+        }
+        if let Some(parent) = self.transcript.as_deref().and_then(Path::parent) {
+            v.push((parent.to_path_buf(), RecursiveMode::NonRecursive));
         }
         v.retain(|(p, _)| p.is_dir());
         v
@@ -281,7 +287,9 @@ impl Watch {
         };
         let mut failed = Vec::new();
         for s in core.slots() {
-            let Some(t) = &s.watch else { continue };
+            let Some(t) = crate::feed::targets(core, s) else {
+                continue;
+            };
             if self.polled.contains(&s.id) {
                 continue;
             }
@@ -368,6 +376,9 @@ impl Watch {
                     .any(|p| core.user_file.as_deref().is_some_and(|f| caster_op::same_path(f, p)));
                 let mut n = 0;
                 for s in core.slots() {
+                    if crate::feed::concerns(core, &s.id, &ev.paths) {
+                        crate::feed::poll(core, &s.id);
+                    }
                     let hit = user_config || s.watch.as_ref().is_some_and(|t| ev.paths.iter().any(|p| t.concerns(p)));
                     if hit {
                         s.mark_dirty(now);
@@ -405,11 +416,15 @@ impl Watch {
     /// whose period passed (`last_poll` keeps the times).
     pub fn step(&mut self, core: &AppCore, wait: Duration, last_poll: &mut BTreeMap<String, Instant>) {
         self.pump(core, wait);
-        if self.resync || self.synced.elapsed() >= RESYNC_EVERY {
+        let resync = self.resync || self.synced.elapsed() >= RESYNC_EVERY;
+        if resync {
             self.sync(core, true);
         }
         let now = Instant::now();
         let focused = core.focused();
+        if resync && let Some(project) = focused.as_deref() {
+            crate::feed::poll(core, project);
+        }
         for s in core.slots() {
             if s.take_if_due(now, focused.as_deref() == Some(s.id.as_str())) {
                 core.enqueue(Job::Round {
@@ -531,6 +546,7 @@ mod tests {
             git_dir: Some(root.join("repo").join(".git")),
             process_dir: Some(root.join("repo").join("docs").join("process")),
             root: Some(root.join("repo")),
+            transcript: None,
         };
         assert!(t.concerns(&root.join("ops/demo/ledger.jsonl")));
         assert!(!t.concerns(&root.join("ops/demo/snapshot.json")));
@@ -554,6 +570,7 @@ mod tests {
             git_dir: Some(git.clone()),
             process_dir: Some(repo.join("docs/process")),
             root: Some(repo.clone()),
+            transcript: None,
         };
         let paths = |t: &Targets| -> Vec<PathBuf> { t.registrations().into_iter().map(|(p, _)| p).collect() };
         // No ops dir, no worktrees/ and no caster/ yet: a later resync registers them when they appear.

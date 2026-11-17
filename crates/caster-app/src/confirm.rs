@@ -87,6 +87,18 @@ impl ConfirmRequest {
         }
     }
 
+    /// A session message: Copy and open session, Cancel.
+    pub fn session(title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            buttons: Buttons::Two {
+                ok: ("Copy and open session".into(), Choice::Send),
+                cancel: CANCEL.into(),
+            },
+        }
+    }
+
     /// The plugin's buttons for this dialog.
     pub fn dialog_buttons(&self) -> MessageDialogButtons {
         match &self.buttons {

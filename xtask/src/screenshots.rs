@@ -1071,6 +1071,8 @@ fn fixture(root: &Path, node: &crate::app::Node, exe: &Path, demo: &Path) -> Res
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .arg("--dump-ipc")
         .arg(&dumped)
+        .arg("--feed-from")
+        .arg(root.join("fixtures/transcripts/orchestrator.jsonl"))
         .arg("--data-dir")
         .arg(raw.join("app-data"))
         .arg("-C")

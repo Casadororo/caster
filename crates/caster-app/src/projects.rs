@@ -106,6 +106,8 @@ pub struct LaunchOpts {
     pub user_config: Option<PathBuf>,
     /// `--data-dir <dir>`.
     pub data_dir: Option<PathBuf>,
+    /// `--feed-from <file>`: a fixture transcript for `--dump-ipc` (D5b).
+    pub feed_from: Option<PathBuf>,
     /// `--hidden` (D6: start in the tray); accepted and ignored before then.
     pub hidden: bool,
 }

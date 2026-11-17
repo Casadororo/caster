@@ -19,10 +19,14 @@
     {
       "file": "app-budget-light.png",
       "route": "#/budget?theme=light"
+    },
+    {
+      "file": "app-session.png",
+      "route": "#/session?theme=dark"
     }
   ],
   "inputs": {
-    "fixture_ipc": "bc8a947f39265f84ba8dfe15970e5c2d7326dffa1bd640870c3df4730fe70306",
-    "fixture_build": "248c181eb7919dbae7af63fd505f1ce321ca8653a45615604cf00ce2b7e5d475"
+    "fixture_ipc": "2aeee7837853bc6811f20ff6323f90327909b3bff3615405b7358c4bfa919b19",
+    "fixture_build": "09bb7e9319917062237614d6ab00a000aba8544691db6a7abeebb96cb57a6ab2"
   }
 }

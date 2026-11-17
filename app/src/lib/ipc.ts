@@ -75,6 +75,7 @@ export interface Dump {
   decisions?: PerProject;
   queue_show?: PerProject;
   next_actions?: PerProject;
+  session_feed?: PerProject;
   /** Per project, per slice ID. */
   slice_show?: Record<string, PerProject>;
   slice_explain?: Record<string, PerProject>;
@@ -113,6 +114,8 @@ export function fixtureIpc(dump: Dump): TestIpc {
     decisions: per(dump.decisions, 'decisions'),
     queue_show: per(dump.queue_show, 'queue_show'),
     next_actions: per(dump.next_actions, 'next_actions'),
+    session_feed: per(dump.session_feed, 'session_feed'),
+    session_open_terminal: null,
     slice_show: bySlice(dump.slice_show, 'slice_show'),
     slice_explain: bySlice(dump.slice_explain, 'slice_explain'),
     review_show: bySlice(dump.review_show, 'review_show'),

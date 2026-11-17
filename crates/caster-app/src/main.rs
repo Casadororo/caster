@@ -30,7 +30,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 const USAGE: &str = "usage: caster-app [-C <dir>] [--project <id>] [--user-config <file>] [--data-dir <dir>] \
-                     [--hidden] [--write-ipc <file> | --dump-ipc <file> | --smoke <file> | --check-launch]";
+                     [--hidden] [--feed-from <file>] [--write-ipc <file> | --dump-ipc <file> | --smoke <file> | --check-launch]";
 
 /// What to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +58,7 @@ fn parse(args: &[OsString]) -> Result<(Mode, LaunchOpts), String> {
             "--project" => o.project_id = Some(value("--project")?.to_string_lossy().into_owned()),
             "--user-config" => o.user_config = Some(value("--user-config")?),
             "--data-dir" => o.data_dir = Some(value("--data-dir")?),
+            "--feed-from" => o.feed_from = Some(value("--feed-from")?),
             "--hidden" => o.hidden = true,
             "--write-ipc" => mode = Mode::WriteIpc(value("--write-ipc")?),
             "--dump-ipc" => mode = Mode::DumpIpc(value("--dump-ipc")?),
@@ -181,6 +182,16 @@ mod tests {
         assert_eq!(o.project_id.as_deref(), Some("demo"));
         let (m, _) = parse(&args(&["--dump-ipc", "out.json", "--data-dir", "d"])).unwrap();
         assert_eq!(m, Mode::DumpIpc(PathBuf::from("out.json")));
+        let (_, o) = parse(&args(&[
+            "--dump-ipc",
+            "out.json",
+            "--feed-from",
+            "feed.jsonl",
+            "--data-dir",
+            "d",
+        ]))
+        .unwrap();
+        assert_eq!(o.feed_from, Some(PathBuf::from("feed.jsonl")));
         assert!(
             parse(&args(&["--dump-ipc", "out.json"])).is_err(),
             "dev modes need --data-dir"

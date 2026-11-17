@@ -211,6 +211,46 @@ export interface ExecutorSummary {
   window_used_pct: number | null;
 }
 
+/** The `feed:appended` event: new items, or a replacement page when the transcript started a new life. */
+export interface FeedAppended {
+  project: string;
+  feed: SessionFeed;
+  /** Drop every item currently shown before applying `feed`. */
+  replaced: boolean;
+}
+
+/** One item of a session feed. */
+export interface FeedItem {
+  /** A number stable for the life of the transcript, increasing with the item's place in it. */
+  seq: number;
+  when: string | null;
+  kind: FeedKind;
+  text: string;
+}
+
+/** The kind of one item of a session feed. */
+export type FeedKind = 'you' | 'said' | 'tool' | 'notice' | 'turn_end' | 'error';
+
+/** A feed item's positive sequence number. */
+export type FeedSequence = number;
+
+/** The session a feed follows, as its header shows it. */
+export interface FeedSession {
+  /** The job's short ID. */
+  short_id: string;
+  name: string;
+  /** The provider's state word, for example `running` or `waiting`. */
+  state: string;
+  live: boolean;
+  /** A turn is in progress. */
+  busy: boolean;
+  /** What the session waits on, when it waits. */
+  needs: string;
+  model: string;
+  /** The tokens in the session's context at its last turn, when known. */
+  context: number | null;
+}
+
 /** One finding. `decision` is null until the orchestrator decides it. */
 export interface Finding {
   /** 1-based number within the review. */
@@ -667,6 +707,16 @@ export interface SendResult {
  */
 export type SendRoute = 'handoff' | 'enter';
 
+/** A session's conversation as a feed (`caster.session.feed/1`): a page of items, oldest first. */
+export interface SessionFeed {
+  session: FeedSession;
+  items: FeedItem[];
+  /** A recap of what the items leave out, when the transcript holds one (for example a compaction summary). */
+  recap: string | null;
+  /** Older items exist before the first one; ask for them before its `seq`. */
+  truncated: boolean;
+}
+
 /** One agent session (`claude agents --json`, or a job state file). */
 export interface SessionInfo {
   session_id: string;
@@ -690,7 +740,7 @@ export interface Settings {
   theme: Theme;
   notifications: boolean;
   close_to_tray: boolean;
-  /** Compose drafts by project ID (D5b); never set before then. */
+  /** Compose drafts by project ID. Secret-matching drafts are held in memory only. */
   drafts: Record<string, string>;
 }
 
@@ -699,6 +749,8 @@ export interface SettingsPatch {
   theme?: Theme | null;
   notifications?: boolean | null;
   close_to_tray?: boolean | null;
+  /** Drafts to replace by project ID; an empty draft removes that project's saved text. */
+  drafts?: Record<string, string> | null;
 }
 
 /** How much a finding matters. */

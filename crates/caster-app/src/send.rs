@@ -7,8 +7,8 @@
 //! and no Enter into any process. [`tell`] is the hand-off of an act's `[app]` nudge (§3.10); it refuses a nudge
 //! that the session's UserPromptSubmit hook would record as an owner act a second time.
 //!
-//! No timer, file change, event or notification calls this module: only the act commands, after the confirm. The
-//! clipboard and `open_terminal` are confined here (and to the open-terminal command) by `xtask capabilities`.
+//! No timer, file change, event or notification calls this module: only the act commands and session sends, after
+//! the confirm. The clipboard and `open_terminal` are confined here (and to the open-terminal command) by `xtask capabilities`.
 
 use crate::ipc::types::SendResult;
 use crate::projects::lock;

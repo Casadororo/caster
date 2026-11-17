@@ -121,7 +121,7 @@ fn app_inputs_are_checked_before_anything_else() {
     let long = reads::focus_project(core, &"x".repeat(500)).unwrap_err();
     assert!(long.message.len() < 120, "the echoed ID is clipped: {}", long.message);
     for bad in [
-        json!({"drafts": {"demo": "a draft"}}),
+        json!({"drafts": {"unknown": "a draft"}}),
         json!({"theme": "neon"}),
         json!({"file": "C:/x.json"}),
         json!("dark"),

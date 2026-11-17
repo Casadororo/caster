@@ -19,6 +19,7 @@ pub mod acts;
 pub mod command_list;
 pub mod commands;
 pub mod confirm;
+pub mod feed;
 pub mod geometry;
 pub mod launch;
 pub mod owner;
@@ -78,6 +79,9 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
             commands::act_answer,
             commands::act_allow_protected,
             commands::queue_note,
+            commands::session_feed,
+            commands::session_send,
+            commands::session_open_terminal,
         ])
 }
 
@@ -95,6 +99,10 @@ impl<R: Runtime> Emit for TauriEmit<R> {
 
     fn notice(&self, n: &Notice) {
         let _ = self.0.emit_to(window::MAIN, "app:notice", n);
+    }
+
+    fn feed_appended(&self, ev: &crate::ipc::types::FeedAppended) {
+        let _ = self.0.emit_to(window::MAIN, "feed:appended", ev);
     }
 
     fn owner_changed(&self, c: &OwnerCheck) {

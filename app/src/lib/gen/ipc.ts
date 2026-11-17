@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AppInfo, AskList, Budget, DecisionList, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AppInfo, AskList, Budget, DecisionList, FeedAppended, FeedSequence, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -124,6 +124,21 @@ export function queueNote(project: string, text: string): Promise<ActOutcomeQueu
   return ipc().invoke<ActOutcomeQueueNote>('queue_note', { project, text });
 }
 
+/** The orchestrator's latest feed page, or the older page before an item's sequence number. */
+export function sessionFeed(project: string, before?: FeedSequence): Promise<SessionFeed> {
+  return ipc().invoke<SessionFeed>('session_feed', { project, before });
+}
+
+/** Copies a sanitised message and opens its session after the native confirm; the owner pastes and presses Enter. */
+export function sessionSend(project: string, text: string): Promise<SendResult> {
+  return ipc().invoke<SendResult>('session_send', { project, text });
+}
+
+/** Opens the orchestrator in a visible terminal after the owner's click, without handing over text. */
+export function sessionOpenTerminal(project: string): Promise<void> {
+  return ipc().invoke<void>('session_open_terminal', { project });
+}
+
 /** A project's card changed. */
 export function onProjectsChanged(handler: (payload: ProjectsView) => void): Promise<Unlisten> {
   return ipc().listen<ProjectsView>('projects:changed', handler);
@@ -132,6 +147,11 @@ export function onProjectsChanged(handler: (payload: ProjectsView) => void): Pro
 /** The focused project's snapshot changed. */
 export function onStatusChanged(handler: (payload: StatusChanged) => void): Promise<Unlisten> {
   return ipc().listen<StatusChanged>('status:changed', handler);
+}
+
+/** The focused orchestrator's transcript grew, or its replacement page starts the view over. */
+export function onFeedAppended(handler: (payload: FeedAppended) => void): Promise<Unlisten> {
+  return ipc().listen<FeedAppended>('feed:appended', handler);
 }
 
 /** A background job failed or a refresh was skipped. */

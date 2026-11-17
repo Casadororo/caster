@@ -1,6 +1,6 @@
 <script lang="ts">
   // The frame of §2.1: the top bar, the amber error strip, the rail and the selected screen, with the keyboard map
-  // of §2.10. The Session screen arrives with a later version.
+  // of §2.10.
   import { onMount } from 'svelte';
   import TopBar from './components/TopBar.svelte';
   import Rail from './components/Rail.svelte';
@@ -9,6 +9,7 @@
   import Help from './components/Help.svelte';
   import Projects from './screens/Projects.svelte';
   import NeedsYou from './screens/NeedsYou.svelte';
+  import Session from './screens/Session.svelte';
   import WorkMap from './screens/WorkMap.svelte';
   import Budget from './screens/Budget.svelte';
   import Decisions from './screens/Decisions.svelte';
@@ -104,6 +105,8 @@
         <Projects />
       {:else if $screen === 'needs'}
         <NeedsYou />
+      {:else if $screen === 'session'}
+        <Session />
       {:else if $screen === 'work'}
         <WorkMap />
       {:else if $screen === 'budget'}

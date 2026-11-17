@@ -51,6 +51,8 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
     focus_project: snapshot('focus_project'),
     project_status: snapshot('project_status'),
     project_refresh: null,
+    session_feed: () => snapshot('feed', 'session'),
+    session_open_terminal: null,
     settings_get: snapshot('settings_get'),
     settings_set: (a: Record<string, unknown>) => ({
       ...(snapshot('settings_get') as object),

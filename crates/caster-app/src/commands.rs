@@ -5,10 +5,11 @@
 //! uses no tokio API but `spawn_blocking` through `tauri::async_runtime`. Every error is a `CasterError`.
 
 use crate::acts;
-use crate::ipc::types::{ActOutcome, AppInfo, HistorySpan, ProjectsView, Settings, SmokePage};
+use crate::ipc::types::{ActOutcome, AppInfo, HistorySpan, ProjectsView, SendResult, Settings, SmokePage};
 use crate::reads;
 use crate::state::AppCore;
 use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
+use caster_contracts::session::SessionFeed;
 use caster_contracts::state::StatusSnapshot;
 use caster_contracts::{CasterError, ErrorCode};
 use serde_json::Value;
@@ -203,4 +204,26 @@ pub async fn queue_note(
 ) -> Result<ActOutcome<QueueNote>, CasterError> {
     let core = core.inner().clone();
     blocking(move || acts::queue_note(&core, &project, &text)).await
+}
+
+#[tauri::command]
+pub async fn session_feed(
+    core: State<'_, Shared>,
+    project: String,
+    before: Option<u64>,
+) -> Result<SessionFeed, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::feed::page(&core, &project, before)).await
+}
+
+#[tauri::command]
+pub async fn session_send(core: State<'_, Shared>, project: String, text: String) -> Result<SendResult, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::session_send(&core, &project, &text)).await
+}
+
+#[tauri::command]
+pub async fn session_open_terminal(core: State<'_, Shared>, project: String) -> Result<(), CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::session_open_terminal(&core, &project)).await
 }

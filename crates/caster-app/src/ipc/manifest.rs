@@ -6,8 +6,8 @@
 //! [`crate::command_list::COMMANDS`], in order, and that the committed `ipc.json` is current.
 
 use crate::ipc::types::{
-    ActOutcome, AppInfo, HistorySpan, Notice, OwnerCheck, ProjectsView, Settings, SettingsPatch, SmokePage,
-    StatusChanged,
+    ActOutcome, AppInfo, FeedAppended, HistorySpan, Notice, OwnerCheck, ProjectsView, SendResult, Settings,
+    SettingsPatch, SmokePage, StatusChanged,
 };
 use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
 use caster_contracts::review::ReviewShow;
@@ -44,6 +44,8 @@ pub enum Input {
     Reason,
     /// A queue note: free text of at most 500 characters, secret-linted.
     Note,
+    /// A session message: free text of at most 8,000 characters, secret-linted.
+    Message,
 }
 
 impl Input {
@@ -56,6 +58,7 @@ impl Input {
             Input::Answer => "answer",
             Input::Reason => "reason",
             Input::Note => "note",
+            Input::Message => "message",
         }
     }
 
@@ -65,6 +68,7 @@ impl Input {
             Input::Answer => Some(crate::acts::ANSWER_MAX),
             Input::Reason => Some(crate::acts::REASON_MAX),
             Input::Note => Some(crate::acts::NOTE_MAX),
+            Input::Message => Some(crate::acts::MESSAGE_MAX),
             Input::ProjectId | Input::SliceId | Input::Date | Input::Gate => None,
         }
     }
@@ -349,6 +353,41 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: true,
         about: "Adds a note to today's queue after the native confirm (registry op `queue.note`).",
     },
+    CommandSpec {
+        name: "session_feed",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "before",
+                ty: ArgType::App("FeedSequence"),
+                optional: true,
+            },
+        ],
+        returns: Shape::Contract("caster.session.feed/1"),
+        confirm: false,
+        about: "The orchestrator's latest feed page, or the older page before an item's sequence number.",
+    },
+    CommandSpec {
+        name: "session_send",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "text",
+                ty: ArgType::Str(Input::Message),
+                optional: false,
+            },
+        ],
+        returns: Shape::App("SendResult"),
+        confirm: true,
+        about: "Copies a sanitised message and opens its session after the native confirm; the owner pastes and presses Enter.",
+    },
+    CommandSpec {
+        name: "session_open_terminal",
+        args: &[PROJECT],
+        returns: Shape::Nothing,
+        confirm: false,
+        about: "Opens the orchestrator in a visible terminal after the owner's click, without handing over text.",
+    },
 ];
 
 /// The events.
@@ -362,6 +401,11 @@ pub const EVENT_SPECS: &[EventSpec] = &[
         name: "status:changed",
         payload: Shape::App("StatusChanged"),
         about: "The focused project's snapshot changed.",
+    },
+    EventSpec {
+        name: "feed:appended",
+        payload: Shape::App("FeedAppended"),
+        about: "The focused orchestrator's transcript grew, or its replacement page starts the view over.",
     },
     EventSpec {
         name: "app:notice",
@@ -433,6 +477,9 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("Settings", output::<Settings>()),
         ("SettingsPatch", input::<SettingsPatch>()),
         ("StatusChanged", output::<StatusChanged>()),
+        ("FeedAppended", output::<FeedAppended>()),
+        ("SendResult", output::<SendResult>()),
+        ("FeedSequence", feed_sequence()),
         ("Notice", output::<Notice>()),
         ("SmokePage", input::<SmokePage>()),
         ("HistorySpan", input::<HistorySpan>()),
@@ -454,6 +501,18 @@ fn question_number() -> Value {
         "description": "A question's number, `Q<n>`.",
         "type": "integer",
         "format": "uint32",
+        "minimum": 1
+    })
+}
+
+/// The schema of `session_feed`'s optional `before`: a feed item's positive sequence number.
+fn feed_sequence() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FeedSequence",
+        "description": "A feed item's positive sequence number.",
+        "type": "integer",
+        "format": "uint64",
         "minimum": 1
     })
 }

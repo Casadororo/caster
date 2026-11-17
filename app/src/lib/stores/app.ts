@@ -2,7 +2,7 @@
 // Every value comes from a command or an event; nothing here is computed from the disk.
 
 import { get, writable } from 'svelte/store';
-import type { AppInfo, CasterError, Notice, ProjectsView, ReadMarks, StatusSnapshot, Theme } from '../gen/contracts';
+import type { AppInfo, CasterError, FeedAppended, Notice, ProjectsView, ReadMarks, StatusSnapshot, Theme } from '../gen/contracts';
 import * as api from '../gen/ipc';
 
 export type ScreenId = 'needs' | 'projects' | 'session' | 'work' | 'budget' | 'decisions';
@@ -11,7 +11,7 @@ export type ScreenId = 'needs' | 'projects' | 'session' | 'work' | 'budget' | 'd
 export const SCREENS: { id: ScreenId; label: string; ready: boolean }[] = [
   { id: 'needs', label: 'Needs you', ready: true },
   { id: 'projects', label: 'Projects', ready: true },
-  { id: 'session', label: 'Session', ready: false },
+  { id: 'session', label: 'Session', ready: true },
   { id: 'work', label: 'Work map', ready: true },
   { id: 'budget', label: 'Budget', ready: true },
   { id: 'decisions', label: 'Decisions', ready: true },
@@ -26,6 +26,8 @@ export const marks = writable<ReadMarks | null>(null);
 /** Reads that failed: `op: message`, shown in the amber strip; the last good data stays visible. */
 export const readErrors = writable<string[]>([]);
 export const notices = writable<Notice[]>([]);
+/** The latest focused-project feed delta, including whether it replaces the visible page. */
+export const feedEvent = writable<FeedAppended | null>(null);
 export const screen = writable<ScreenId>('projects');
 export const theme = writable<Theme>('system');
 export const switcherOpen = writable(false);
@@ -43,6 +45,7 @@ export function reset(): void {
   marks.set(null);
   readErrors.set([]);
   notices.set([]);
+  feedEvent.set(null);
   screen.set('projects');
   theme.set('system');
   switcherOpen.set(false);
@@ -100,6 +103,9 @@ export async function boot(): Promise<void> {
       marks.set(ev.marks);
       status.set(ev.status);
     }
+  });
+  await api.onFeedAppended((ev) => {
+    if (ev.project === get(view)?.focused) feedEvent.set(ev);
   });
   await api.onAppNotice((n) => notices.update((xs) => [...xs.slice(-4), n]));
   // The owner check found before an act changed (a CLI of another version): the act buttons follow it.

@@ -30,6 +30,9 @@
     "allow-act-signoff",
     "allow-act-answer",
     "allow-act-allow-protected",
-    "allow-queue-note"
+    "allow-queue-note",
+    "allow-session-feed",
+    "allow-session-send",
+    "allow-session-open-terminal"
   ]
 }
