@@ -544,6 +544,81 @@
         "app": "ActOutcomeQueueNote"
       },
       "confirm": true
+    },
+    {
+      "name": "session_feed",
+      "about": "The orchestrator's latest feed page, or the older page before an item's sequence number.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "before",
+          "ts": "before",
+          "optional": true,
+          "schema": {
+            "$ref": "#/schemas/FeedSequence"
+          }
+        }
+      ],
+      "returns": {
+        "contract": "caster.session.feed/1"
+      },
+      "confirm": false
+    },
+    {
+      "name": "session_send",
+      "about": "Copies a sanitised message and opens its session after the native confirm; the owner pastes and presses Enter.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "text",
+          "ts": "text",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "message",
+            "maxLength": 8000
+          }
+        }
+      ],
+      "returns": {
+        "app": "SendResult"
+      },
+      "confirm": true
+    },
+    {
+      "name": "session_open_terminal",
+      "about": "Opens the orchestrator in a visible terminal after the owner's click, without handing over text.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        }
+      ],
+      "returns": {
+        "nothing": true
+      },
+      "confirm": false
     }
   ],
   "events": [
@@ -559,6 +634,13 @@
       "about": "The focused project's snapshot changed.",
       "payload": {
         "app": "StatusChanged"
+      }
+    },
+    {
+      "name": "feed:appended",
+      "about": "The focused orchestrator's transcript grew, or its replacement page starts the view over.",
+      "payload": {
+        "app": "FeedAppended"
       }
     },
     {
@@ -686,7 +768,7 @@
               "default": false
             },
             "drafts": {
-              "description": "Compose drafts by project ID (D5b); never set before then.",
+              "description": "Compose drafts by project ID. Secret-matching drafts are held in memory only.",
               "type": "object",
               "additionalProperties": {
                 "type": "string"
@@ -1647,7 +1729,7 @@
           "default": false
         },
         "drafts": {
-          "description": "Compose drafts by project ID (D5b); never set before then.",
+          "description": "Compose drafts by project ID. Secret-matching drafts are held in memory only.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -1700,6 +1782,16 @@
             "boolean",
             "null"
           ]
+        },
+        "drafts": {
+          "description": "Drafts to replace by project ID; an empty draft removes that project's saved text.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false,
@@ -3102,6 +3194,299 @@
           ]
         }
       }
+    },
+    "FeedAppended": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "FeedAppended",
+      "description": "The `feed:appended` event: new items, or a replacement page when the transcript started a new life.",
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "default": ""
+        },
+        "feed": {
+          "$ref": "#/$defs/SessionFeed",
+          "default": {
+            "session": {
+              "short_id": "",
+              "name": "",
+              "state": "",
+              "live": false,
+              "busy": false,
+              "needs": "",
+              "model": "",
+              "context": null
+            },
+            "items": [],
+            "recap": null,
+            "truncated": false
+          }
+        },
+        "replaced": {
+          "description": "Drop every item currently shown before applying `feed`.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "project",
+        "feed",
+        "replaced"
+      ],
+      "$defs": {
+        "SessionFeed": {
+          "description": "A session's conversation as a feed (`caster.session.feed/1`): a page of items, oldest first.",
+          "type": "object",
+          "properties": {
+            "session": {
+              "$ref": "#/$defs/FeedSession",
+              "default": {
+                "short_id": "",
+                "name": "",
+                "state": "",
+                "live": false,
+                "busy": false,
+                "needs": "",
+                "model": "",
+                "context": null
+              }
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FeedItem"
+              },
+              "default": []
+            },
+            "recap": {
+              "description": "A recap of what the items leave out, when the transcript holds one (for example a compaction summary).",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "truncated": {
+              "description": "Older items exist before the first one; ask for them before its `seq`.",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "session",
+            "items",
+            "recap",
+            "truncated"
+          ]
+        },
+        "FeedSession": {
+          "description": "The session a feed follows, as its header shows it.",
+          "type": "object",
+          "properties": {
+            "short_id": {
+              "description": "The job's short ID.",
+              "type": "string",
+              "default": ""
+            },
+            "name": {
+              "type": "string",
+              "default": ""
+            },
+            "state": {
+              "description": "The provider's state word, for example `running` or `waiting`.",
+              "type": "string",
+              "default": ""
+            },
+            "live": {
+              "type": "boolean",
+              "default": false
+            },
+            "busy": {
+              "description": "A turn is in progress.",
+              "type": "boolean",
+              "default": false
+            },
+            "needs": {
+              "description": "What the session waits on, when it waits.",
+              "type": "string",
+              "default": ""
+            },
+            "model": {
+              "type": "string",
+              "default": ""
+            },
+            "context": {
+              "description": "The tokens in the session's context at its last turn, when known.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0,
+              "default": null
+            }
+          },
+          "required": [
+            "short_id",
+            "name",
+            "state",
+            "live",
+            "busy",
+            "needs",
+            "model",
+            "context"
+          ]
+        },
+        "FeedItem": {
+          "description": "One item of a session feed.",
+          "type": "object",
+          "properties": {
+            "seq": {
+              "description": "A number stable for the life of the transcript, increasing with the item's place in it.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "default": 0
+            },
+            "when": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time",
+              "default": null
+            },
+            "kind": {
+              "$ref": "#/$defs/FeedKind",
+              "default": "said"
+            },
+            "text": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "seq",
+            "when",
+            "kind",
+            "text"
+          ]
+        },
+        "FeedKind": {
+          "description": "The kind of one item of a session feed.",
+          "oneOf": [
+            {
+              "description": "A message the owner typed into the session.",
+              "type": "string",
+              "const": "you"
+            },
+            {
+              "description": "A message the session's model wrote (Markdown).",
+              "type": "string",
+              "const": "said"
+            },
+            {
+              "description": "A tool call, as a one-line description.",
+              "type": "string",
+              "const": "tool"
+            },
+            {
+              "description": "A notice the session received from an agent or a hook.",
+              "type": "string",
+              "const": "notice"
+            },
+            {
+              "description": "The end of a turn; the text gives its duration.",
+              "type": "string",
+              "const": "turn_end"
+            },
+            {
+              "description": "An API or session error.",
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        }
+      }
+    },
+    "SendResult": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "SendResult",
+      "description": "What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.\nThe app never presses Enter for the owner before D7, so `entered` is always false.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "description": "The session's short ID.",
+          "type": "string",
+          "default": ""
+        },
+        "chars": {
+          "description": "The length of the text handed over, in characters.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "route": {
+          "$ref": "#/$defs/SendRoute",
+          "default": "handoff"
+        },
+        "copied": {
+          "type": "boolean",
+          "default": false
+        },
+        "terminal_opened": {
+          "type": "boolean",
+          "default": false
+        },
+        "entered": {
+          "type": "boolean",
+          "default": false
+        },
+        "seen_at": {
+          "description": "When the session's transcript showed the text (D5b); absent until then.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "note": {
+          "description": "What the owner does next, or why a step did not happen. Fixed text and the session's ID only.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "session",
+        "chars",
+        "route",
+        "copied",
+        "terminal_opened",
+        "entered",
+        "seen_at",
+        "note"
+      ],
+      "$defs": {
+        "SendRoute": {
+          "description": "How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,\nthe owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.",
+          "type": "string",
+          "enum": [
+            "handoff",
+            "enter"
+          ]
+        }
+      }
+    },
+    "FeedSequence": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "FeedSequence",
+      "description": "A feed item's positive sequence number.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1
     },
     "Notice": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

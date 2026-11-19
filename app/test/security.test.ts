@@ -3,6 +3,8 @@
 // which the policy allows) and the page has no inline script.
 
 import { describe, expect, it } from 'vitest';
+import { render } from '@testing-library/svelte';
+import Markdown from '../src/components/Markdown.svelte';
 
 const svelteFiles = import.meta.glob('../src/**/*.svelte', {
   query: '?raw',
@@ -52,5 +54,32 @@ describe('webview hardening', () => {
       expect(body?.trim()).toBe('');
     }
     expect(html).not.toMatch(/\sstyle\s*=/);
+  });
+});
+
+describe('untrusted Markdown', () => {
+  it('app_markdown_renders_no_html', () => {
+    const source = [
+      '<script>window.pwned = true</script>',
+      '<img src="https://example.test/x.png" onerror="alert(1)" alt="remote">',
+      '<style>body { display: none }</style>',
+      '<iframe src="https://example.test"></iframe>',
+      '[safe](https://example.test/docs)',
+      '[bad](javascript:alert(1))',
+      '**bold** and `code`',
+    ].join('\n\n');
+    const { container, unmount } = render(Markdown, { text: source });
+    const root = container.querySelector('.markdown')!;
+    const allowed = new Set(['P', 'BR', 'PRE', 'CODE', 'EM', 'STRONG', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'HR', 'DEL', 'S']);
+    for (const el of root.querySelectorAll('*')) {
+      expect(allowed.has(el.tagName), `unexpected <${el.tagName.toLowerCase()}>`).toBe(true);
+      for (const attr of el.attributes) expect(attr.name, el.outerHTML).toBe('class');
+    }
+    expect(root.querySelectorAll('script, style, iframe, img, a')).toHaveLength(0);
+    expect(root.textContent).toContain('safe (https://example.test/docs)');
+    expect(root.textContent).toContain('https://example.test/docs');
+    expect(root.textContent).toContain('bold');
+    expect((window as unknown as { pwned?: boolean }).pwned).toBeUndefined();
+    unmount();
   });
 });

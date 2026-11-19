@@ -1,6 +1,6 @@
 // The `--smoke` self-test (docs/design/app.md §6.4). `watchPage` runs first in main.ts and collects, from the page's
 // start, every error, unhandled rejection and CSP violation. In `--smoke` mode Rust emits `smoke:run` until the page
-// answers; the page then visits every built screen (Projects, Needs you, Work map, Budget, Decisions), waits for its
+// answers; the page then visits every built screen (Projects, Needs you, Session, Work map, Budget, Decisions), waits for its
 // data, counts its `data-testid` landmarks and calls `smoke_report`. Rust adds the page origin and the files the app wrote, writes the report and exits.
 
 import { get } from 'svelte/store';

@@ -1,6 +1,5 @@
 <script lang="ts">
-  // The left rail of §2.1: the screens, and the owner check in the footer. Screens of later versions are listed
-  // but disabled.
+  // The left rail of §2.1: the screens, and the owner check in the footer.
   import { SCREENS, info, screen } from '../lib/stores/app';
 
   const owner = $derived($info?.owner ?? null);

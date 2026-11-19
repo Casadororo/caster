@@ -541,6 +541,80 @@ pub fn queue_note(core: &AppCore, project: &str, text: &str) -> Result<ActOutcom
     })
 }
 
+/// The longest session message (§3.4 input rules).
+pub const MESSAGE_MAX: usize = 8_000;
+
+/// `session_send`: lint and confirm first, then hand the sanitised text to the same orchestrator the dialog named.
+/// No clipboard or terminal is touched on Cancel. `seen_at` comes only from a matching owner item in the feed.
+pub fn session_send(core: &AppCore, project: &str, text: &str) -> Result<SendResult, CasterError> {
+    core.require_slot(project)?;
+    if text.chars().count() > MESSAGE_MAX {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            format!("the message is longer than {MESSAGE_MAX} characters"),
+        ));
+    }
+    let (slot, ctx) = act_ctx(core, project)?;
+    owner_gate(core, &ctx)?;
+    caster_formats::secrets::guard(text)?;
+    let clean = caster_claude::attach::sanitize(text, true);
+    if clean.trim().is_empty() {
+        return Err(CasterError::new(ErrorCode::Usage, "the message text is required"));
+    }
+    let before = tell_target(&slot, &ctx).map_err(|why| CasterError::new(ErrorCode::NotFound, why))?;
+    let p = ctx.project()?;
+    let loc = caster_core::locale::resolve(&p.config);
+    let owner_act = caster_core::owner::match_owner_act(&clean, &loc, &p.config.owner).is_some();
+    let mut message = format!(
+        "Copy this message and open session {} in a terminal, where you paste it and press Enter:\n\n{}",
+        named(&before),
+        shown(&clean)
+    );
+    if owner_act {
+        message.push_str("\n\nThe session's hook records this as an owner act (user prompt).");
+    }
+    let request = ConfirmRequest::session(format!("Write to the orchestrator · {}", slot.id), message);
+    let confirm = core.confirm()?;
+    let choice = {
+        let _open = core.confirm_slot().take()?;
+        confirm.ask(&request)
+    };
+    if choice != Choice::Send {
+        let mut r = SendResult::to(&before.short, clean.chars().count());
+        r.note = "Cancelled. Nothing was copied and no terminal was opened.".into();
+        return Ok(r);
+    }
+
+    core.sessions.invalidate();
+    let now = tell_target(&slot, &ctx).map_err(|why| CasterError::new(ErrorCode::NotFound, why))?;
+    if now.short != before.short {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "the orchestrator session changed; nothing was handed over",
+        ));
+    }
+    let deliver = core
+        .deliver()
+        .ok_or_else(|| CasterError::new(ErrorCode::ProviderUnavailable, "this mode has no hand-off"))?;
+    let mut result = send::handoff(deliver.as_ref(), &ctx.user.claude.cli, &now, &clean);
+    if result.copied {
+        result.seen_at = crate::feed::wait_seen(core, project, &clean, crate::feed::SEEN_WAIT);
+    }
+    Ok(result)
+}
+
+/// `session_open_terminal`: the Session header's explicit click, with no confirm and no text handed over.
+pub fn session_open_terminal(core: &AppCore, project: &str) -> Result<(), CasterError> {
+    let (slot, ctx) = act_ctx(core, project)?;
+    let target = tell_target(&slot, &ctx).map_err(|why| CasterError::new(ErrorCode::NotFound, why))?;
+    let deliver = core
+        .deliver()
+        .ok_or_else(|| CasterError::new(ErrorCode::ProviderUnavailable, "this mode has no terminal hand-off"))?;
+    deliver
+        .open(&ctx.user.claude.cli, &target.short, &target.cwd)
+        .map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

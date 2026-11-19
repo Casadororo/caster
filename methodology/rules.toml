@@ -23,6 +23,7 @@ tests = [
   "cockpit_paste_has_no_cr",
   "hooks_json_has_no_async",
   "app_nudge_is_never_an_owner_act",
+  "app_send_cancel_delivers_nothing",
 ]
 
 [[rule]]
@@ -60,7 +61,12 @@ enforced_by = [
   "cli:review.record",
   "hook:user-prompt",
 ]
-tests = ["secret_lint_*", "app_act_refuses_secrets"]
+tests = [
+  "secret_lint_*",
+  "app_act_refuses_secrets",
+  "app_send_refuses_secrets",
+  "app_settings_never_persist_secret_drafts",
+]
 
 [[rule]]
 id = "R-EXEC-01"

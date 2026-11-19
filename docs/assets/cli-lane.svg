@@ -14,15 +14,23 @@
 </g>
 <text x="4.2" y="13.5" text-anchor="middle" fill="#f0b54a">$</text>
 <text x="16.8" y="13.5" textLength="193.2" fill="#f6f0e4" class="b">caster lane show B1-INV</text>
-<text x="0" y="31.5" textLength="109.2" fill="#ddd6c8">Slice: B1-INV</text>
-<text x="0" y="49.5" textLength="126" fill="#ddd6c8">Commit: a68bf63</text>
-<text x="0" y="67.5" textLength="109.2" fill="#ddd6c8">Accepted: yes</text>
-<text x="0" y="85.5" textLength="310.8" fill="#ddd6c8">Changed: src/invoice.rs, tests/api.rs</text>
-<text x="0" y="103.5" textLength="310.8" fill="#ddd6c8">Numbers: 41 tests; p95 38 ms (bar 50)</text>
-<text x="0" y="121.5" textLength="134.4" fill="#ddd6c8">Deviations: none</text>
-<text x="0" y="139.5" textLength="84" fill="#ddd6c8">Open: none</text>
-<text x="0" y="157.5" textLength="193.2" fill="#ddd6c8">Gate: passed full 2m41s</text>
-<text x="0" y="175.5" textLength="243.6" fill="#ddd6c8">recorded 2026-11-10 13:58:12Z</text>
+<text x="0" y="31.5" textLength="50.4" fill="#ddd6c8" class="d">Slice:</text>
+<text x="58.8" y="31.5" textLength="50.4" fill="#ddd6c8" class="b">B1-INV</text>
+<text x="0" y="49.5" textLength="58.8" fill="#ddd6c8" class="d">Commit:</text>
+<text x="67.2" y="49.5" textLength="58.8" fill="#ddd6c8">a68bf63</text>
+<text x="0" y="67.5" textLength="75.6" fill="#ddd6c8" class="d">Accepted:</text>
+<text x="84" y="67.5" textLength="25.2" fill="#93c47d">yes</text>
+<text x="0" y="85.5" textLength="67.2" fill="#ddd6c8" class="d">Changed:</text>
+<text x="75.6" y="85.5" textLength="235.2" fill="#ddd6c8">src/invoice.rs, tests/api.rs</text>
+<text x="0" y="103.5" textLength="67.2" fill="#ddd6c8" class="d">Numbers:</text>
+<text x="75.6" y="103.5" textLength="235.2" fill="#ddd6c8">41 tests; p95 38 ms (bar 50)</text>
+<text x="0" y="121.5" textLength="92.4" fill="#ddd6c8" class="d">Deviations:</text>
+<text x="100.8" y="121.5" textLength="33.6" fill="#ddd6c8">none</text>
+<text x="0" y="139.5" textLength="42" fill="#ddd6c8" class="d">Open:</text>
+<text x="50.4" y="139.5" textLength="33.6" fill="#ddd6c8">none</text>
+<text x="0" y="157.5" textLength="42" fill="#ddd6c8" class="d">Gate:</text>
+<text x="50.4" y="157.5" textLength="142.8" fill="#93c47d">passed full 2m41s</text>
+<text x="0" y="175.5" textLength="243.6" fill="#ddd6c8" class="d">recorded 2026-11-10 13:58:12Z</text>
 <text x="4.2" y="211.5" text-anchor="middle" fill="#f0b54a">$</text>
 <text x="16.8" y="211.5" textLength="226.8" fill="#f6f0e4" class="b">caster slice explain B1-INV</text>
 <text x="0" y="229.5" textLength="50.4" fill="#ddd6c8" class="b">B1-INV</text>

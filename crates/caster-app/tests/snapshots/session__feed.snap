@@ -1,0 +1,128 @@
+---
+source: tests/session.rs
+expression: "redact(&value, world.scratch())"
+---
+{
+  "session": {
+    "short_id": "a3f9c2",
+    "name": "main",
+    "state": "working",
+    "live": true,
+    "busy": true,
+    "needs": "",
+    "model": "claude-opus-5-5",
+    "context": 51504
+  },
+  "items": [
+    {
+      "seq": 189441,
+      "when": "[time]",
+      "kind": "you",
+      "text": "Where does acme-api stand? Keep it short."
+    },
+    {
+      "seq": 354305,
+      "when": "[time]",
+      "kind": "said",
+      "text": "Checking the status first."
+    },
+    {
+      "seq": 354306,
+      "when": "[time]",
+      "kind": "tool",
+      "text": "Bash: Read the project status"
+    },
+    {
+      "seq": 1020929,
+      "when": "[time]",
+      "kind": "said",
+      "text": "**acme-api** is in the build stage.\n\n- `G1-S3` merged: retry policy and its tests\n- `G1-S4` built, review pending\n- `G2-S1` waits on G1-S4\n\nNothing needs you right now."
+    },
+    {
+      "seq": 1495041,
+      "when": "[time]",
+      "kind": "turn_end",
+      "text": "26s"
+    },
+    {
+      "seq": 1626113,
+      "when": "[time]",
+      "kind": "you",
+      "text": "Merge G1-S4 when the review is decided, then start G2-S1."
+    },
+    {
+      "seq": 1807361,
+      "when": "[time]",
+      "kind": "tool",
+      "text": "Read: docs/process/reviews/G1-S4.md"
+    },
+    {
+      "seq": 2457601,
+      "when": "[time]",
+      "kind": "said",
+      "text": "G1-S4 review: **3 findings**, 2 fixed, 1 later.\n\n1. `src/retry.rs:42` backoff cap is applied after the jitter (fixed)\n2. the fixture clock drifts in one test (fixed)\n3. a flaky timeout on slow disks (later)\n\nMerging now."
+    },
+    {
+      "seq": 2457602,
+      "when": "[time]",
+      "kind": "tool",
+      "text": "Bash: Stage the merge of G1-S4"
+    },
+    {
+      "seq": 2457603,
+      "when": "[time]",
+      "kind": "tool",
+      "text": "Bash: Finish the merge"
+    },
+    {
+      "seq": 3527681,
+      "when": "[time]",
+      "kind": "said",
+      "text": "Merged as `9c1e2d4`. Starting the lane for G2-S1:"
+    },
+    {
+      "seq": 3527682,
+      "when": "[time]",
+      "kind": "tool",
+      "text": "Agent: Lane G2-S1 request parser"
+    },
+    {
+      "seq": 4242433,
+      "when": "[time]",
+      "kind": "turn_end",
+      "text": "2m"
+    },
+    {
+      "seq": 4374529,
+      "when": "[time]",
+      "kind": "notice",
+      "text": "Lane G2-S1 reported: accepted yes"
+    },
+    {
+      "seq": 4648961,
+      "when": "[time]",
+      "kind": "said",
+      "text": "G2-S1 is **accepted**. It goes to review next; I will tell you when a decision needs you."
+    },
+    {
+      "seq": 5035009,
+      "when": "[time]",
+      "kind": "turn_end",
+      "text": "21s"
+    },
+    {
+      "seq": 5406721,
+      "when": "[time]",
+      "kind": "you",
+      "text": "Review G2-S1 now."
+    },
+    {
+      "seq": 5547009,
+      "when": "[time]",
+      "kind": "error",
+      "text": "Usage limit reached; resets 16:00"
+    }
+  ],
+  "recap": "The goal is to finish wave G2 of acme-api. G1-S4 is merged and G2-S1 waits for review.",
+  "truncated": false
+}

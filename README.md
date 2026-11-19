@@ -63,6 +63,12 @@ One Claude Code session plans and delegates. It reads a status card of a few lin
 
 <p align="center"><img src="docs/assets/cockpit-map.svg" width="835" alt="The cockpit's work map: slices by area, pushed, in flight and planned, with the selected slice's evidence"></p>
 
+### The owner's app
+
+The desktop app shows the orchestrator's conversation as chat. A message is copied and its terminal opens only after your native confirmation; you paste it and press Enter yourself.
+
+<p align="center"><img src="docs/assets/app-session.png" width="835" alt="The caster app's Session screen: the orchestrator's conversation as chat, folded tool calls, and a compose box with a confirmed hand-off"></p>
+
 ### Guardrails
 
 Some rules sit outside the agents' reach: the git hooks and the merge gate. Others hold while Claude Code's hooks fire, with the hard ones behind them. caster is not a sandbox, and [README.ai.md](README.ai.md#4-rules-and-their-real-strength) says what each rule really guarantees.

@@ -36,6 +36,8 @@ pub struct AppCore {
     slots: Vec<Arc<Slot>>,
     /// The session source every slot's context shares.
     pub sessions: Arc<SharedSessions>,
+    /// The Session screen's followers, keyed by project.
+    pub(crate) feeds: Mutex<crate::feed::Cache>,
     focused: Mutex<Option<String>>,
     /// The facts of the owner check, gathered at start; the CLI's version is read again before every act.
     facts: Mutex<OwnerFacts>,
@@ -87,6 +89,7 @@ impl AppCore {
             smoke: false,
             slots: list.slots,
             sessions: list.sessions,
+            feeds: Mutex::new(crate::feed::Cache::default()),
             focused: Mutex::new(focused),
             facts: Mutex::new(facts.clone()),
             owner: Mutex::new(owner::check(facts)),

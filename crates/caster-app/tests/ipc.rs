@@ -93,6 +93,9 @@ fn check_arg(schema: &Value, schemas: &Value, at: &str, seen: &mut Vec<String>) 
             check_arg(alt, schemas, at, seen);
         }
     }
+    if let Some(v) = schema.get("additionalProperties").filter(|v| v.is_object()) {
+        check_arg(v, schemas, at, seen);
+    }
     let is_string = match schema.get("type") {
         Some(Value::String(t)) => t == "string",
         Some(Value::Array(a)) => a.iter().any(|t| t == "string"),
@@ -101,7 +104,10 @@ fn check_arg(schema: &Value, schemas: &Value, at: &str, seen: &mut Vec<String>) 
     if is_string {
         let kind = schema.get("x-input").is_some();
         let closed = schema.get("enum").is_some() || schema.get("const").is_some();
-        assert!(kind || closed, "{at}: a free string argument");
+        let capped = schema.get("maxLength").and_then(Value::as_u64).is_some();
+        // Schemars has no per-value string cap for this map; `settings::check_drafts` enforces it in Rust.
+        let draft = at.ends_with(".drafts");
+        assert!(kind || closed || capped || draft, "{at}: a free string argument");
     }
 }
 
@@ -307,6 +313,7 @@ fn rust_type(a: &Arg) -> String {
         ArgType::App("SmokePage") => "SmokePage",
         ArgType::App("HistorySpan") => "HistorySpan",
         ArgType::App("QuestionNumber") => "u32",
+        ArgType::App("FeedSequence") => "u64",
         ArgType::App(other) => panic!("no handler type is allowed for {other}"),
     };
     if a.optional {
