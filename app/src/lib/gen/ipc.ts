@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AppInfo, AskList, Budget, DecisionList, FeedAppended, FeedSequence, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AskList, Budget, ChecksView, DecisionList, FeedAppended, FeedSequence, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -147,6 +147,41 @@ export function sessionSend(project: string, text: string): Promise<SendResult> 
 /** Opens the orchestrator in a visible terminal after the owner's click, without handing over text. */
 export function sessionOpenTerminal(project: string): Promise<void> {
   return ipc().invoke<void>('session_open_terminal', { project });
+}
+
+/** Picks a folder in a native dialog and reads its init plan. */
+export function adoptPick(): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('adopt_pick');
+}
+
+/** The folder being adopted, its steps and its current plan. */
+export function adoptView(): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('adopt_view');
+}
+
+/** Reads the init or setup plan without writing. */
+export function adoptPlan(step: AdoptStepKind, lang?: OwnerLanguage): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('adopt_plan', { step, lang });
+}
+
+/** Re-reads and compares the plan, then applies it after a native confirm. */
+export function adoptApply(step: AdoptStepKind, lang?: OwnerLanguage): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('adopt_apply', { step, lang });
+}
+
+/** Rolls back only the init transaction this app applied, before setup. */
+export function adoptUndo(): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('adopt_undo');
+}
+
+/** Forgets the picked folder without changing the disk. */
+export function adoptClose(): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('adopt_close');
+}
+
+/** Runs caster doctor in the project's main root and returns redacted findings. */
+export function checksRun(project: string): Promise<ChecksView> {
+  return ipc().invoke<ChecksView>('checks_run', { project });
 }
 
 /** A project's card changed. */

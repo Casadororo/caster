@@ -66,8 +66,33 @@ describe('Projects', () => {
     const empty = screen.getByTestId('projects-empty');
     expect(empty.textContent).toContain('[scratch]/userconf/config.toml');
     expect(empty.textContent).toContain('caster setup');
-    expect(empty.textContent).toContain('caster app -C');
+    expect(empty.textContent).toContain('Pick its folder');
     expect(screen.queryAllByTestId('project-card')).toHaveLength(0);
+  });
+
+  it('adds a picked folder without sending its path over IPC', async () => {
+    const empty = { folder: null, steps: [], plan: null, checks: null, busy: null };
+    const step = (kind: string) => ({ step: kind, state: 'todo', note: '', result: null });
+    await mount({
+      app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
+      projects_list: snapshot('projects_list_empty'),
+      adopt_pick: {
+        folder: { name: 'scratch', shown: 'C:/scratch', project: null },
+        steps: [step('git'), step('init'), step('setup'), step('checks')],
+        plan: null,
+        checks: null,
+        busy: null,
+      },
+      adopt_close: empty,
+    });
+    await fireEvent.click(screen.getByTestId('projects-add'));
+    await settle();
+    expect(screen.getByTestId('adopt-panel').textContent).toContain('C:/scratch');
+    expect(ipc.calls.find((c) => c.cmd === 'adopt_pick')?.args).toEqual({});
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await settle();
+    expect(ipc.calls.find((c) => c.cmd === 'adopt_close')?.args).toEqual({});
+    expect(screen.queryByTestId('adopt-panel')).toBeNull();
   });
 
   it('focuses a project on a click and refreshes on F5 without reloading', async () => {

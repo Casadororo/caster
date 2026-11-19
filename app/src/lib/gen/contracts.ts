@@ -56,6 +56,24 @@ export interface ActionDo {
 /** The kind of a `next` action (architecture §6.4). */
 export type ActionKind = 'push' | 'merge' | 'decide' | 'review' | 'resume' | 'relaunch' | 'check_stalled' | 'check_run' | 'launch' | 'launch_executor' | 'brief' | 'ask_owner';
 
+export interface AdoptStep {
+  step: AdoptStepKind;
+  state: StepState;
+  note: string;
+  result: StepResult | null;
+}
+
+export type AdoptStepKind = 'git' | 'init' | 'setup' | 'checks';
+
+/** The folder currently being adopted and its four steps. */
+export interface AdoptView {
+  folder: FolderView | null;
+  steps: AdoptStep[];
+  plan: PlanView | null;
+  checks: ChecksView | null;
+  busy: string | null;
+}
+
 /** `app_info`: the app's version, the owner check, the settings and where the user config lives. */
 export interface AppInfo {
   version: string;
@@ -154,6 +172,32 @@ export interface CasterError {
 /** The category of an error code (architecture §6.2). */
 export type Category = 'usage' | 'config' | 'policy' | 'owner' | 'git' | 'gate' | 'review' | 'flow' | 'provider' | 'io' | 'internal';
 
+/** One doctor check: an ID, a status, evidence and a fix command. */
+export interface CheckResult {
+  /** For example `GIT004`. */
+  id: string;
+  /** For example `GIT`. */
+  family: string;
+  status: CheckStatus;
+  message: string;
+  evidence: string[];
+  fix: string | null;
+}
+
+/** The result of one doctor check. */
+export type CheckStatus = 'pass' | 'skip' | 'warn' | 'fail';
+
+export interface CheckView {
+  check: CheckResult;
+  /** D8b's fix buttons; every D8a fix remains text. */
+  button: string | null;
+}
+
+export interface ChecksView {
+  at: string;
+  checks: CheckView[];
+}
+
 /** `{cockpit_key: {}}`. */
 export type CockpitKeyProvenance = Record<string, unknown>;
 
@@ -188,6 +232,11 @@ export interface DecisionList {
 
 /** The orchestrator's decision on a finding. */
 export type DecisionValue = 'fix' | 'later' | 'no_change';
+
+export interface DiffLine {
+  kind: LineKind;
+  text: string;
+}
 
 /**
  * Every error caster reports. Serialised as `SCREAMING_SNAKE_CASE` (`GATE_FAILED`).
@@ -270,6 +319,13 @@ export interface Finding {
 
 /** A flag shown next to the stage. */
 export type Flag = 'held' | 'rejected' | 'diagnose' | 'stalled' | 'cut' | 'undecided' | 'stale_review' | 'gate_missing' | 'run_dead';
+
+/** A picked folder. `shown` is display-only and is never an IPC argument. */
+export interface FolderView {
+  name: string;
+  shown: string;
+  project: string | null;
+}
 
 /** Which gate command ran. */
 export type GateMode = 'full' | 'fast';
@@ -369,6 +425,8 @@ export interface LensScore {
   score: number;
 }
 
+export type LineKind = 'add' | 'del' | 'ctx' | 'hunk' | 'meta';
+
 /** One ranked action of `next`, `recover` or the StatusCard. */
 export interface NextAction {
   rank: number;
@@ -434,6 +492,9 @@ export interface OwnerCheck {
   launch: string;
 }
 
+/** The fixed owner-language choices accepted by `caster init --lang`. */
+export type OwnerLanguage = 'en' | 'pt-BR';
+
 /** `owner state` (`caster.owner.state/1`). */
 export interface OwnerState {
   hold: HoldState;
@@ -466,6 +527,22 @@ export interface Pace {
   projected_at_reset: number | null;
   /** `on`, `ahead` or `behind` of an even burn. */
   label: string;
+}
+
+export interface PlanFile {
+  path: string;
+  action: string;
+  lines: DiffLine[];
+  hidden_lines: number;
+}
+
+export interface PlanView {
+  step: string;
+  preset: string | null;
+  chained: string[];
+  lfs: boolean;
+  files: PlanFile[];
+  hidden_lines: number;
 }
 
 /** One planned slice (`[[slice]]` in `plan.toml`). */
@@ -863,6 +940,19 @@ export interface StatusSnapshot {
   /** The slices that wait on a dependency that has not merged, as `next` lists them. Omitted when empty. */
   waiting?: WaitingSlice[];
 }
+
+export interface StepResult {
+  ok: boolean;
+  txn: string | null;
+  applied: string[];
+  rolled_back: boolean;
+  error: CasterError | null;
+  exit: number | null;
+  undo: boolean;
+  note: string;
+}
+
+export type StepState = 'todo' | 'done' | 'skipped' | 'failed' | 'refused';
 
 /** The colour theme: Windows' choice, or one the owner picked. */
 export type Theme = 'system' | 'dark' | 'light';

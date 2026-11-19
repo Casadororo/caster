@@ -1,0 +1,33 @@
+---
+source: tests/adopt.rs
+expression: "redact(&json(value), scratch)"
+---
+{
+  "at": "[time]",
+  "checks": [
+    {
+      "check": {
+        "id": "CFG001",
+        "family": "CFG",
+        "status": "fail",
+        "message": "token [redacted: github token]",
+        "evidence": [],
+        "fix": null
+      },
+      "button": null
+    },
+    {
+      "check": {
+        "id": "GIT001",
+        "family": "GIT",
+        "status": "pass",
+        "message": "ok",
+        "evidence": [
+          "[redacted: github token]"
+        ],
+        "fix": null
+      },
+      "button": null
+    }
+  ]
+}

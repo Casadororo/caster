@@ -25,6 +25,8 @@ pub enum Choice {
     Send,
     /// Add a queue note.
     Add,
+    /// Run an adoption step.
+    Run,
     /// Cancel, a closed dialog, or a button the app does not know: nothing is written.
     Cancel,
 }
@@ -99,6 +101,18 @@ impl ConfirmRequest {
         }
     }
 
+    /// An adoption step: its verb and Cancel.
+    pub fn run(title: impl Into<String>, message: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            buttons: Buttons::Two {
+                ok: (label.into(), Choice::Run),
+                cancel: CANCEL.into(),
+            },
+        }
+    }
+
     /// The plugin's buttons for this dialog.
     pub fn dialog_buttons(&self) -> MessageDialogButtons {
         match &self.buttons {
@@ -144,6 +158,9 @@ pub fn choice_from(req: &ConfirmRequest, result: &MessageDialogResult) -> Choice
 pub trait Confirm: Send + Sync {
     /// Shows `req` and returns the owner's choice; blocks until the dialog closes.
     fn ask(&self, req: &ConfirmRequest) -> Choice;
+
+    /// Opens the native folder picker. The picked path is returned only to Rust.
+    fn pick_folder(&self) -> Option<std::path::PathBuf>;
 }
 
 /// The native dialog, parented to the main window when it exists.
@@ -173,12 +190,25 @@ impl<R: Runtime> Confirm for NativeConfirm<R> {
         // the main thread.
         choice_from(req, &dialog.blocking_show_with_result())
     }
+
+    fn pick_folder(&self) -> Option<std::path::PathBuf> {
+        let mut dialog = self.app.dialog().file();
+        if let Some(w) = self.app.get_webview_window(MAIN) {
+            dialog = dialog.set_parent(&w);
+        }
+        match dialog.blocking_pick_folder() {
+            Some(tauri_plugin_dialog::FilePath::Path(path)) => Some(path),
+            _ => None,
+        }
+    }
 }
 
 /// A scripted confirm for tests: answers `choice` and keeps every request it was shown.
 pub struct FakeConfirm {
     choice: Choice,
     shown: Mutex<Vec<ConfirmRequest>>,
+    folder: Mutex<Option<std::path::PathBuf>>,
+    picks: Mutex<usize>,
 }
 
 impl FakeConfirm {
@@ -186,12 +216,25 @@ impl FakeConfirm {
         Self {
             choice,
             shown: Mutex::new(Vec::new()),
+            folder: Mutex::new(None),
+            picks: Mutex::new(0),
         }
+    }
+
+    /// Scripts the folder the native picker would return.
+    pub fn with_folder(choice: Choice, folder: std::path::PathBuf) -> Self {
+        let f = Self::new(choice);
+        *lock(&f.folder) = Some(folder);
+        f
     }
 
     /// Every request shown so far.
     pub fn shown(&self) -> Vec<ConfirmRequest> {
         lock(&self.shown).clone()
+    }
+
+    pub fn pick_count(&self) -> usize {
+        *lock(&self.picks)
     }
 }
 
@@ -204,6 +247,11 @@ impl Confirm for FakeConfirm {
         } else {
             Choice::Cancel
         }
+    }
+
+    fn pick_folder(&self) -> Option<std::path::PathBuf> {
+        *lock(&self.picks) += 1;
+        lock(&self.folder).clone()
     }
 }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-adopt-close"
+description = "Enables the adopt_close command without any pre-configured scope."
+commands.allow = ["adopt_close"]
+
+[[permission]]
+identifier = "deny-adopt-close"
+description = "Denies the adopt_close command without any pre-configured scope."
+commands.deny = ["adopt_close"]

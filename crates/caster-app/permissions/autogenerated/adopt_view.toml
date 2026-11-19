@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-adopt-view"
+description = "Enables the adopt_view command without any pre-configured scope."
+commands.allow = ["adopt_view"]
+
+[[permission]]
+identifier = "deny-adopt-view"
+description = "Denies the adopt_view command without any pre-configured scope."
+commands.deny = ["adopt_view"]

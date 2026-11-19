@@ -261,6 +261,7 @@ tests = [
   "app_owner_acts_refused_*",
   "app_refuses_acts_without_launch_proof",
   "app_act_records_app_provenance",
+  "adopt_refused_without_owner_check",
 ]
 
 [[rule]]

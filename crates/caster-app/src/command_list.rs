@@ -32,4 +32,11 @@ pub const COMMANDS: &[&str] = &[
     "session_feed",
     "session_send",
     "session_open_terminal",
+    "adopt_pick",
+    "adopt_view",
+    "adopt_plan",
+    "adopt_apply",
+    "adopt_undo",
+    "adopt_close",
+    "checks_run",
 ];

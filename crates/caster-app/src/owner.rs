@@ -111,6 +111,27 @@ pub fn act_refusal(facts: &OwnerFacts, ctx: &Ctx) -> Option<String> {
     (!reasons.is_empty()).then(|| reasons.join("; "))
 }
 
+/// The owner check for a folder that is not a project yet: every condition of [`act_refusal`] except a loaded
+/// project config, with `folder` as the working directory of the desktop capability check.
+pub fn setup_refusal(
+    facts: &OwnerFacts,
+    env: &caster_op::EnvFacts,
+    folder: &Path,
+    user: &UserConfig,
+) -> Option<String> {
+    let mut reasons = check(facts).reasons;
+    if !Capabilities::compute_desktop(env, folder, user).owner_act && reasons.is_empty() {
+        let why = caster_op::desktop_refusal(env, folder, user).map(|t| {
+            let t = t.strip_prefix("Owner acts are off in this app: ").unwrap_or(&t);
+            t.strip_suffix(". It shows the project read-only.")
+                .unwrap_or(t)
+                .to_string()
+        });
+        reasons.push(why.unwrap_or_else(|| "the desktop owner check refused".to_string()));
+    }
+    (!reasons.is_empty()).then(|| reasons.join("; "))
+}
+
 /// The refusal of an act: `OWNER_ONLY` with the reasons.
 pub fn refused(reasons: &str) -> CasterError {
     CasterError::new(

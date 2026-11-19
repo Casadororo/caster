@@ -168,8 +168,13 @@ pub const APP_CRATE: &str = "caster-app";
 const APP_CONFINED: &[(&str, &[&str], &str)] = &[
     (
         r"\bCommand::new\s*\(|\bproc::(run|spawn|output|status)\s*\(",
-        &["src/version.rs"],
-        "a process started outside src/version.rs",
+        &["src/version.rs", "src/adopt.rs"],
+        "a process started outside src/version.rs and src/adopt.rs",
+    ),
+    (
+        r"\bblocking_pick_folder\b|\bFileDialogBuilder\b",
+        &["src/confirm.rs"],
+        "a folder picker outside src/confirm.rs (§10.4)",
     ),
     (
         r"\bWebviewWindowBuilder\b",
@@ -916,6 +921,7 @@ mod tests {
              fn f() { caster_claude::attach::open_terminal(\"s\"); }\n\
              fn g() { unsafe { x() } }\n\
              fn h(app: &App) { app.notification().builder(); }\n\
+             fn i() { let _ = FileDialogBuilder::new(); }\n\
              // dirs::data_local_dir() in a comment is fine\n\
              #[cfg(test)]\n\
              mod tests { fn t() { let _ = dirs::home_dir(); } }\n",
@@ -924,6 +930,7 @@ mod tests {
         let app = root.join("crates/caster-app/src");
         for (file, body) in [
             ("version.rs", "fn v() { caster_io::proc::run(\"caster\", &[], &o); }\n"),
+            ("adopt.rs", "fn a() { caster_io::proc::run(\"caster\", &[], &o); }\n"),
             (
                 "window.rs",
                 "fn w(a: &A) { tauri::WebviewWindowBuilder::new(a, \"main\", u); }\n",
@@ -931,6 +938,7 @@ mod tests {
             ("paths.rs", "fn p() { let _ = dirs::data_local_dir(); }\n"),
             ("send.rs", "fn s() { clipboard_write(\"x\"); open_terminal(\"s\"); }\n"),
             ("notify.rs", "fn n(app: &App) { app.notification(); }\n"),
+            ("confirm.rs", "fn c() { let _ = dialog.blocking_pick_folder(); }\n"),
             ("other.rs", "fn o() { let _ = tempdir.path().join(\"x\"); }\n"),
         ] {
             std::fs::write(app.join(file), body).unwrap();
@@ -943,7 +951,7 @@ mod tests {
         let lib = |l: usize| ("lib.rs".to_string(), l);
         assert_eq!(
             lines,
-            [lib(1), lib(2), lib(3), lib(4), lib(5), lib(6), lib(7), lib(8)],
+            [lib(1), lib(2), lib(3), lib(4), lib(5), lib(6), lib(7), lib(8), lib(9)],
             "{found:#?}"
         );
         assert!(found.iter().all(|x| x.rule == "CAP011"));

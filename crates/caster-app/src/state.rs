@@ -45,6 +45,12 @@ pub struct AppCore {
     owner: Mutex<OwnerCheck>,
     /// Reads the `caster` CLI's version again (before every act); absent in tests and the headless modes.
     cli_probe: Mutex<Option<CliProbe>>,
+    /// The fixed-argument adoption CLI; tests always replace it with `FakeCli`.
+    pub(crate) cli: Mutex<Option<Arc<dyn crate::adopt::CasterCli>>>,
+    /// One CLI call at a time for the whole app.
+    pub(crate) cli_call: Mutex<()>,
+    pub(crate) adoption: Mutex<Option<crate::adopt::Adoption>>,
+    pub(crate) checks: Mutex<std::collections::BTreeMap<String, crate::ipc::types::ChecksView>>,
     /// The owner's confirm: the native dialog in the window, a scripted one in tests; absent in the headless modes.
     confirm: Mutex<Option<Arc<dyn Confirm>>>,
     /// The hand-off of "act and tell" (§3.9).
@@ -99,6 +105,10 @@ impl AppCore {
             facts: Mutex::new(facts.clone()),
             owner: Mutex::new(owner::check(facts)),
             cli_probe: Mutex::new(None),
+            cli: Mutex::new(None),
+            cli_call: Mutex::new(()),
+            adoption: Mutex::new(None),
+            checks: Mutex::new(std::collections::BTreeMap::new()),
             confirm: Mutex::new(None),
             deliver: Mutex::new(None),
             confirm_slot: ConfirmSlot::default(),
@@ -178,6 +188,10 @@ impl AppCore {
     /// Sets how the CLI's version is read again before an act.
     pub fn set_cli_probe(&self, probe: CliProbe) {
         *lock(&self.cli_probe) = Some(probe);
+    }
+
+    pub fn set_cli(&self, cli: Arc<dyn crate::adopt::CasterCli>) {
+        *lock(&self.cli) = Some(cli);
     }
 
     /// The owner check's facts with the CLI's version read again (when a probe is set), before an act (§4.1: the

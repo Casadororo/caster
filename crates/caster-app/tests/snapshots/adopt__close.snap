@@ -1,0 +1,11 @@
+---
+source: tests/adopt.rs
+expression: "redact(&json(value), scratch)"
+---
+{
+  "folder": null,
+  "steps": [],
+  "plan": null,
+  "checks": null,
+  "busy": null
+}
