@@ -5,6 +5,6 @@ expression: "redact(v, scratch)"
 {
   "theme": "system",
   "notifications": false,
-  "close_to_tray": false,
+  "close_to_tray": true,
   "drafts": {}
 }

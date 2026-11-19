@@ -14,6 +14,7 @@ use caster_contracts::{CasterError, ErrorCode};
 use caster_op::{EnvFacts, Registry};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,7 +34,7 @@ pub struct AppCore {
     pub cli_version: Option<String>,
     /// Whether the app runs its `--smoke` self-test (D1b).
     pub smoke: bool,
-    slots: Vec<Arc<Slot>>,
+    slots: Mutex<Vec<Arc<Slot>>>,
     /// The session source every slot's context shares.
     pub sessions: Arc<SharedSessions>,
     /// The Session screen's followers, keyed by project.
@@ -53,14 +54,18 @@ pub struct AppCore {
     jobs: Mutex<Option<Sender<Job>>>,
     emit: Mutex<Option<Arc<dyn Emit>>>,
     theme_hook: Mutex<Option<ThemeHook>>,
+    close_hook: Mutex<Option<WindowHook>>,
+    quit_hook: Mutex<Option<WindowHook>>,
     /// Held across `settings_set`'s read, apply and write, so two quick patches cannot lose one.
     settings_write: Mutex<()>,
     /// The page's `--smoke` report, until the smoke driver takes it.
     smoke_inbox: Mutex<Option<SmokePage>>,
+    open_needs: AtomicBool,
 }
 
 /// What follows a theme change outside the webview: the native title bar (`Window::set_theme`, §2.11).
 pub type ThemeHook = Box<dyn Fn(Theme) + Send>;
+pub type WindowHook = Box<dyn Fn() + Send>;
 
 /// Reads the `caster` CLI's version (`version::caster_cli`).
 pub type CliProbe = Box<dyn Fn() -> Option<String> + Send + Sync>;
@@ -87,7 +92,7 @@ impl AppCore {
             registry: caster::registry(),
             cli_version: facts.cli_version.clone(),
             smoke: false,
-            slots: list.slots,
+            slots: Mutex::new(list.slots),
             sessions: list.sessions,
             feeds: Mutex::new(crate::feed::Cache::default()),
             focused: Mutex::new(focused),
@@ -101,28 +106,47 @@ impl AppCore {
             jobs: Mutex::new(None),
             emit: Mutex::new(None),
             theme_hook: Mutex::new(None),
+            close_hook: Mutex::new(None),
+            quit_hook: Mutex::new(None),
             settings_write: Mutex::new(()),
             smoke_inbox: Mutex::new(None),
+            open_needs: AtomicBool::new(false),
             paths,
         })
     }
 
-    /// Every slot, in the order they were loaded.
-    pub fn slots(&self) -> &[Arc<Slot>] {
-        &self.slots
+    /// Every slot, in the order they were loaded or added by a second launch.
+    pub fn slots(&self) -> Vec<Arc<Slot>> {
+        lock(&self.slots).clone()
     }
 
     /// The slot named `id`.
-    pub fn slot(&self, id: &str) -> Option<&Arc<Slot>> {
-        self.slots.iter().find(|s| s.id == id)
+    pub fn slot(&self, id: &str) -> Option<Arc<Slot>> {
+        lock(&self.slots).iter().find(|s| s.id == id).cloned()
     }
 
     /// The slot named by a webview argument: `USAGE` when no slot has that ID (§3.4 input rules).
-    pub fn require_slot(&self, id: &str) -> Result<&Arc<Slot>, CasterError> {
+    pub fn require_slot(&self, id: &str) -> Result<Arc<Slot>, CasterError> {
         self.slot(id).ok_or_else(|| {
             let shown: String = id.chars().take(64).collect();
             CasterError::new(ErrorCode::Usage, format!("no project {shown:?} in this app"))
         })
+    }
+
+    /// Adds a second launch's new `-C` project as a read-only slot until the next start.
+    pub fn add_project(&self, dir: &std::path::Path) -> Option<String> {
+        if let Some(slot) = self.slots().iter().find(|s| caster_op::same_path(&s.repo, dir)) {
+            return Some(slot.id.clone());
+        }
+        let mut launch = self.launch.clone();
+        launch.project_dir = Some(dir.to_path_buf());
+        let mut list = projects::load(&launch, &self.env).ok()?;
+        let index = list.slots.iter().position(|s| caster_op::same_path(&s.repo, dir))?;
+        let mut slot = list.slots.remove(index);
+        Arc::get_mut(&mut slot)?.make_read_only();
+        let id = slot.id.clone();
+        lock(&self.slots).push(slot);
+        Some(id)
     }
 
     pub fn focused(&self) -> Option<String> {
@@ -131,6 +155,14 @@ impl AppCore {
 
     pub fn set_focused(&self, id: &str) {
         *lock(&self.focused) = Some(id.to_string());
+    }
+
+    pub fn request_needs(&self) {
+        self.open_needs.store(true, Ordering::SeqCst);
+    }
+
+    pub fn take_open_needs(&self) -> bool {
+        self.open_needs.swap(false, Ordering::SeqCst)
     }
 
     /// The owner check as last computed.
@@ -219,6 +251,23 @@ impl AppCore {
         }
     }
 
+    pub fn set_window_hooks(&self, close: WindowHook, quit: WindowHook) {
+        *lock(&self.close_hook) = Some(close);
+        *lock(&self.quit_hook) = Some(quit);
+    }
+
+    pub fn close_window(&self) {
+        if let Some(h) = lock(&self.close_hook).as_ref() {
+            h();
+        }
+    }
+
+    pub fn quit(&self) {
+        if let Some(h) = lock(&self.quit_hook).as_ref() {
+            h();
+        }
+    }
+
     /// Connects the window's events: a command that computes a round itself announces it like the worker does.
     pub fn set_emit(&self, emit: Arc<dyn Emit>) {
         *lock(&self.emit) = Some(emit);
@@ -270,7 +319,7 @@ impl AppCore {
     /// The registry op `quota` on the focused project's context: it reads live when the cache is older than
     /// `[quota] refresh_secs`, else the cache, so the collectors' cache-only rounds see fresh readings.
     pub fn read_quota(&self) -> Result<(), CasterError> {
-        let Some(slot) = self.focused().and_then(|id| self.slot(&id).cloned()) else {
+        let Some(slot) = self.focused().and_then(|id| self.slot(&id)) else {
             return Ok(());
         };
         let Some(factory) = slot.factory() else {
@@ -282,7 +331,7 @@ impl AppCore {
 
     /// Every project's card, sorted by needs-you count (highest first), then by name (§2.3).
     pub fn projects_view(&self) -> ProjectsView {
-        let mut entries: Vec<_> = self.slots.iter().map(|s| s.entry(&self.user)).collect();
+        let mut entries: Vec<_> = self.slots().iter().map(|s| s.entry(&self.user)).collect();
         entries.sort_by(|a, b| {
             b.badges
                 .needs_you

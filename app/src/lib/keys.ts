@@ -8,6 +8,9 @@ export type Action =
   | { kind: 'project'; step: -1 | 1 }
   | { kind: 'refresh' }
   | { kind: 'theme' }
+  | { kind: 'settings' }
+  | { kind: 'close' }
+  | { kind: 'quit' }
   | { kind: 'help' }
   | { kind: 'escape' }
   | { kind: 'move'; step: -1 | 1 }
@@ -36,6 +39,9 @@ export function action(k: KeyInput): Action | null {
     if (!k.shift && (key === 'k' || key === 'K')) return { kind: 'switcher' };
     if (!k.shift && (key === 'r' || key === 'R')) return { kind: 'refresh' };
     if (k.shift && (key === 'l' || key === 'L')) return { kind: 'theme' };
+    if (!k.shift && key === ',') return { kind: 'settings' };
+    if (!k.shift && (key === 'w' || key === 'W')) return { kind: 'close' };
+    if (!k.shift && (key === 'q' || key === 'Q')) return { kind: 'quit' };
     return null;
   }
   if (k.alt && !k.ctrl && !k.meta) {
@@ -70,6 +76,9 @@ export const HELP: [string, string][] = [
   ['Alt+Up / Alt+Down', 'previous / next project'],
   ['F5 or Ctrl+R', 'refresh now'],
   ['Ctrl+Shift+L', 'cycle theme: system, dark, light'],
+  ['Ctrl+,', 'settings'],
+  ['Ctrl+W', 'close to the tray'],
+  ['Ctrl+Q', 'quit'],
   ['Up/Down or j/k', 'move in a list; Enter opens'],
   ['1 … 9', 'pick an option of the focused question (Needs you)'],
   ['D', 'take the default of the focused question (opens the confirm)'],

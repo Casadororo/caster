@@ -13,9 +13,10 @@ expression: "redact(v, scratch)"
   "settings": {
     "theme": "system",
     "notifications": false,
-    "close_to_tray": false,
+    "close_to_tray": true,
     "drafts": {}
   },
   "smoke": false,
+  "open_needs": false,
   "user_config": "[scratch]/userconf/config.toml"
 }

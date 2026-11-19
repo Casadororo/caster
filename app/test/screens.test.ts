@@ -15,7 +15,7 @@ import { settle, snapshot, snapshotIpc } from './fixtures';
 
 let ipc: TestIpc;
 
-async function open(id: 'needs' | 'work' | 'budget' | 'decisions', over = {}) {
+async function open(id: 'needs' | 'work' | 'budget' | 'decisions' | 'settings', over = {}) {
   ipc = snapshotIpc({ project_status: snapshot('project_status_seeded'), ...over });
   setIpc(ipc);
   render(App);
@@ -125,6 +125,27 @@ describe('Needs you', () => {
     await settle();
     expect(calls('owner_state')).toBe(3);
     expect(calls('questions')).toBe(2);
+  });
+});
+
+describe('Settings', () => {
+  it('shows theme and close to tray, hides notifications, and wires close and quit keys', async () => {
+    await open('settings', { window_close: null, app_quit: null });
+    expect(dom.getByTestId('screen-settings').dataset.ready).toBe('true');
+    expect(document.body.textContent).not.toContain('Notifications');
+    await fireEvent.change(dom.getByLabelText('Theme'), { target: { value: 'dark' } });
+    const close = dom.getByLabelText('Keep caster running in the tray when the window closes');
+    expect((close as HTMLInputElement).checked).toBe(true);
+    await fireEvent.click(close);
+    await settle();
+    expect(ipc.calls.filter((c) => c.cmd === 'settings_set').map((c) => c.args.patch)).toEqual([
+      { theme: 'dark' },
+      { close_to_tray: false },
+    ]);
+    await fireEvent.keyDown(window, { key: 'w', ctrlKey: true });
+    await fireEvent.keyDown(window, { key: 'q', ctrlKey: true });
+    expect(calls('window_close')).toBe(1);
+    expect(calls('app_quit')).toBe(1);
   });
 });
 

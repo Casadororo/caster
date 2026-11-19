@@ -108,8 +108,10 @@ pub struct LaunchOpts {
     pub data_dir: Option<PathBuf>,
     /// `--feed-from <file>`: a fixture transcript for `--dump-ipc` (D5b).
     pub feed_from: Option<PathBuf>,
-    /// `--hidden` (D6: start in the tray); accepted and ignored before then.
+    /// `--hidden`: start the core and tray without a webview.
     pub hidden: bool,
+    /// `--measure-tray`: the smoke driver's close, wait, sample and reopen step.
+    pub measure_tray: bool,
 }
 
 /// Locks a mutex, recovering the data of a poisoned one: a panicked round must not stop the app.
@@ -154,6 +156,13 @@ impl Slot {
     /// The context factory, absent for a project whose config did not load.
     pub fn factory(&self) -> Option<&CtxFactory> {
         self.factory.as_ref()
+    }
+
+    /// A project added by a second launch has no operations or watches until restart.
+    pub fn make_read_only(&mut self) {
+        self.factory = None;
+        self.watch = None;
+        self.marked = None;
     }
 
     /// The last snapshot, if a round ran.

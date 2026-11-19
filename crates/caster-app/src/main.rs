@@ -30,7 +30,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 const USAGE: &str = "usage: caster-app [-C <dir>] [--project <id>] [--user-config <file>] [--data-dir <dir>] \
-                     [--hidden] [--feed-from <file>] [--write-ipc <file> | --dump-ipc <file> | --smoke <file> | --check-launch]";
+                     [--hidden] [--feed-from <file>] [--write-ipc <file> | --dump-ipc <file> | --smoke <file> [--measure-tray] | --check-launch]";
 
 /// What to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +60,7 @@ fn parse(args: &[OsString]) -> Result<(Mode, LaunchOpts), String> {
             "--data-dir" => o.data_dir = Some(value("--data-dir")?),
             "--feed-from" => o.feed_from = Some(value("--feed-from")?),
             "--hidden" => o.hidden = true,
+            "--measure-tray" => o.measure_tray = true,
             "--write-ipc" => mode = Mode::WriteIpc(value("--write-ipc")?),
             "--dump-ipc" => mode = Mode::DumpIpc(value("--dump-ipc")?),
             "--smoke" => mode = Mode::Smoke(value("--smoke")?),
@@ -69,6 +70,9 @@ fn parse(args: &[OsString]) -> Result<(Mode, LaunchOpts), String> {
     }
     if mode != Mode::Window && o.data_dir.is_none() {
         return Err("--write-ipc, --dump-ipc, --smoke and --check-launch need --data-dir".into());
+    }
+    if o.measure_tray && !matches!(mode, Mode::Smoke(_)) {
+        return Err("--measure-tray needs --smoke".into());
     }
     Ok((mode, o))
 }
@@ -207,5 +211,10 @@ mod tests {
             parse(&args(&["--smoke", "r.json"])).is_err(),
             "the smoke needs --data-dir"
         );
+        let (_, o) = parse(&args(&["--hidden"])).unwrap();
+        assert!(o.hidden);
+        let (_, o) = parse(&args(&["--smoke", "r.json", "--data-dir", "d", "--measure-tray"])).unwrap();
+        assert!(o.measure_tray);
+        assert!(parse(&args(&["--measure-tray"])).is_err());
     }
 }

@@ -184,6 +184,7 @@ pub fn app_info(core: &AppCore) -> AppInfo {
         owner: core.owner(),
         settings: core.settings(),
         smoke: core.smoke,
+        open_needs: core.take_open_needs(),
         user_config: core
             .user_file
             .as_ref()

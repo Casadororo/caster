@@ -23,6 +23,8 @@ pub struct AppInfo {
     pub settings: Settings,
     /// Whether the app runs its `--smoke` self-test.
     pub smoke: bool,
+    /// A toast click asks a newly created page to open Needs you.
+    pub open_needs: bool,
     /// The user config file the projects come from, when one exists.
     pub user_config: Option<String>,
 }
@@ -111,7 +113,7 @@ pub enum Theme {
 }
 
 /// `settings.json` (§3.11).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct Settings {
@@ -120,6 +122,17 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Compose drafts by project ID. Secret-matching drafts are held in memory only.
     pub drafts: BTreeMap<String, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            notifications: false,
+            close_to_tray: true,
+            drafts: BTreeMap::new(),
+        }
+    }
 }
 
 /// The argument of `settings_set`: the keys to change, each optional. Unknown keys are refused.
@@ -258,6 +271,14 @@ pub struct SmokeReport {
     pub csp_violations: Vec<String>,
     /// Every file the app wrote.
     pub written: Vec<String>,
+    /// Process-tree working set in bytes with the window open.
+    pub memory_open: Option<u64>,
+    /// Process-tree working set in bytes after ten seconds closed to the tray.
+    pub memory_tray: Option<u64>,
+    /// Whether the window was gone before the tray sample.
+    pub webview_destroyed: Option<bool>,
+    /// Whether `open_main` recreated and showed the window.
+    pub app_window_reopens_from_tray: Option<bool>,
 }
 
 impl SmokeReport {

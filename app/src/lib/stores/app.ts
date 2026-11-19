@@ -5,7 +5,7 @@ import { get, writable } from 'svelte/store';
 import type { AppInfo, CasterError, FeedAppended, Notice, ProjectsView, ReadMarks, StatusSnapshot, Theme } from '../gen/contracts';
 import * as api from '../gen/ipc';
 
-export type ScreenId = 'needs' | 'projects' | 'session' | 'work' | 'budget' | 'decisions';
+export type ScreenId = 'needs' | 'projects' | 'session' | 'work' | 'budget' | 'decisions' | 'settings';
 
 /** The rail, in the order of Ctrl+1 … Ctrl+6. `ready` screens are built; the others arrive with later versions. */
 export const SCREENS: { id: ScreenId; label: string; ready: boolean }[] = [
@@ -108,12 +108,14 @@ export async function boot(): Promise<void> {
     if (ev.project === get(view)?.focused) feedEvent.set(ev);
   });
   await api.onAppNotice((n) => notices.update((xs) => [...xs.slice(-4), n]));
+  await api.onAppOpenNeeds(() => screen.set('needs'));
   // The owner check found before an act changed (a CLI of another version): the act buttons follow it.
   await api.onOwnerChanged((c) => info.update((i) => (i ? { ...i, owner: c } : i)));
   const i = await read('app_info', () => api.appInfo());
   if (i) {
     info.set(i);
     applyTheme(i.settings.theme);
+    if (i.open_needs) screen.set('needs');
   }
   const seen = viewEvents;
   const v = await read('projects_list', () => api.projectsList());

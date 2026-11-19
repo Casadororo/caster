@@ -39,6 +39,16 @@ export function settingsSet(patch: SettingsPatch): Promise<Settings> {
   return ipc().invoke<Settings>('settings_set', { patch });
 }
 
+/** Closes the window through the close-to-tray path. */
+export function windowClose(): Promise<void> {
+  return ipc().invoke<void>('window_close');
+}
+
+/** Exits the app, including its tray and watchers. */
+export function appQuit(): Promise<void> {
+  return ipc().invoke<void>('app_quit');
+}
+
 /** The `--smoke` self-test's report; refused outside `--smoke` mode. */
 export function smokeReport(report: SmokePage): Promise<void> {
   return ipc().invoke<void>('smoke_report', { report });
@@ -162,6 +172,11 @@ export function onAppNotice(handler: (payload: Notice) => void): Promise<Unliste
 /** The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again). */
 export function onOwnerChanged(handler: (payload: OwnerCheck) => void): Promise<Unlisten> {
   return ipc().listen<OwnerCheck>('owner:changed', handler);
+}
+
+/** A toast click asks the existing window to show Needs you. */
+export function onAppOpenNeeds(handler: (payload: void) => void): Promise<Unlisten> {
+  return ipc().listen<void>('app:open-needs', handler);
 }
 
 /** `--smoke` only: the page runs its self-test and answers with `smoke_report`. */

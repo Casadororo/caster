@@ -22,6 +22,8 @@ pub struct Geometry {
     pub maximized: bool,
     /// The project focused when the window last closed.
     pub project: Option<String>,
+    /// Whether the one-time close-to-tray note was already shown.
+    pub tray_note_seen: bool,
 }
 
 impl Geometry {

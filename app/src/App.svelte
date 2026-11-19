@@ -13,6 +13,8 @@
   import WorkMap from './screens/WorkMap.svelte';
   import Budget from './screens/Budget.svelte';
   import Decisions from './screens/Decisions.svelte';
+  import Settings from './screens/Settings.svelte';
+  import * as api from './lib/gen/ipc';
   import { action, inTextField } from './lib/keys';
   import { pressActKey } from './lib/acts';
   import {
@@ -67,6 +69,18 @@
         e.preventDefault();
         void cycleTheme();
         break;
+      case 'settings':
+        e.preventDefault();
+        screen.set('settings');
+        break;
+      case 'close':
+        e.preventDefault();
+        void api.windowClose();
+        break;
+      case 'quit':
+        e.preventDefault();
+        void api.appQuit();
+        break;
       case 'help':
         e.preventDefault();
         helpOpen.set(true);
@@ -113,6 +127,8 @@
         <Budget />
       {:else if $screen === 'decisions'}
         <Decisions />
+      {:else if $screen === 'settings'}
+        <Settings />
       {/if}
     </main>
   </div>

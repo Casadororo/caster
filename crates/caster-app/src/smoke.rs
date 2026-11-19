@@ -49,7 +49,34 @@ pub fn complete(page: SmokePage, origin: String, paths: &AppPaths, noted: &[Path
         origin,
         csp_violations: page.csp_violations,
         written: written(paths, noted),
+        ..SmokeReport::default()
     }
+}
+
+/// The working set of this process and all its descendants, in bytes.
+pub fn tree_working_set() -> Option<u64> {
+    let mut system = sysinfo::System::new_all().ok()?;
+    system.refresh_all();
+    let root = sysinfo::Pid::from_u32(std::process::id());
+    let mut members = std::collections::BTreeSet::from([root]);
+    loop {
+        let before = members.len();
+        for (pid, process) in system.processes() {
+            if process.parent().is_some_and(|parent| members.contains(&parent)) {
+                members.insert(*pid);
+            }
+        }
+        if members.len() == before {
+            break;
+        }
+    }
+    let bytes = system
+        .processes()
+        .iter()
+        .filter(|(pid, _)| members.contains(pid))
+        .map(|(_, process)| process.memory())
+        .sum();
+    Some(bytes)
 }
 
 /// The report when the page never answered.
@@ -75,7 +102,7 @@ pub fn start<R: Runtime>(app: tauri::AppHandle<R>, core: Arc<AppCore>, file: Pat
                     .map(|u| origin_of(&u))
                     .unwrap_or_default()
             };
-            let report = loop {
+            let mut report = loop {
                 if let Some(r) = core.smoke_take() {
                     break complete(r, origin(), &core.paths, &crate::paths::written());
                 }
@@ -89,6 +116,38 @@ pub fn start<R: Runtime>(app: tauri::AppHandle<R>, core: Arc<AppCore>, file: Pat
                     std::thread::sleep(NUDGE / 10);
                 }
             };
+            if core.launch.measure_tray {
+                report.memory_open = tree_working_set();
+                if let Some(window) = app.get_webview_window(crate::window::MAIN) {
+                    crate::window::close_main(&window, &core);
+                }
+                std::thread::sleep(Duration::from_secs(10));
+                report.webview_destroyed = Some(app.get_webview_window(crate::window::MAIN).is_none());
+                report.memory_tray = tree_working_set();
+                crate::window::open_main(&app, &core);
+                let reopened_at = Instant::now();
+                let reopened = loop {
+                    let shown = app
+                        .get_webview_window(crate::window::MAIN)
+                        .and_then(|w| w.is_visible().ok())
+                        .unwrap_or(false);
+                    if shown || reopened_at.elapsed() >= Duration::from_secs(20) {
+                        break shown;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                };
+                report.app_window_reopens_from_tray = Some(reopened);
+                if report.webview_destroyed != Some(true) {
+                    report
+                        .errors
+                        .push("app_window_reopens_from_tray: webview was not destroyed".into());
+                }
+                if !reopened {
+                    report
+                        .errors
+                        .push("app_window_reopens_from_tray: window did not reopen".into());
+                }
+            }
             let mut text = serde_json::to_string_pretty(&report).unwrap_or_default();
             text.push('\n');
             let code = match write_atomic(&file, text.as_bytes()) {
