@@ -22,7 +22,9 @@ The first release, 0.1.0.
 - **The Claude Code plugin**, embedded in the binary and installed from a local marketplace: skills, seven subagents, hooks and the MCP registration.
 - **JSON Schemas** for every data contract under `schemas/v1/`, and the mdBook documentation with generated reference pages.
 - **No hosted CI; a local one.** GitHub Actions is not available to the repository, so it has no workflows. The pre-commit gate runs on each commit, and `cargo xtask ci` runs every other check before a push or a release: fmt, clippy (also for the guard's build), the tests with the canary features, the guard's tests, doctests, `xtask check`, the guard scan, the reference pages, the README quickstart, and, when their tools are installed, the MSRV build and tests, the book and its links, `claude plugin validate`, cargo-deny, cargo-audit and cargo-machete, with a summary table and a `skipped: <tool> not installed` line for each missing tool. `--nightly` adds mutation testing and the release hook-latency trend. CONTRIBUTING.md maps every former workflow check to its step.
-- **The desktop tray and Settings**: a needs-you count, safe window recreation, close to tray with the WebView2 tree destroyed, `--hidden`, Ctrl+W/Q, and process-tree memory measurement. Local notifications remain disabled and hidden until owner question Q-A1 allows them.
+- **`caster app`**, the owner's desktop app: a Tauri 2 + WebView2 window over every project, read-only by default, with Projects, Needs you, Work map, Budget, Decisions and queue, and Session screens. Owner acts require a native confirm; Session hand-off puts text on the clipboard and opens a visible terminal, never sending keystrokes.
+- **The desktop tray and Settings**: a needs-you count, safe window recreation, close to tray with the WebView2 tree destroyed, `--hidden`, Ctrl+W/Q, and process-tree memory measurement. Local notifications remain disabled and hidden until owner question Q-A1 allows them. `xtask dist` packages a portable exe and a per-user NSIS installer; `xtask install --app` installs the app beside caster.
+- **Wave 5 dogfood fixes (Q1 to Q3)**: gate reuse by mode, `lane commit` with a slow gate, failed-run logs, build-cache cleaning, waiting slices in `next --json`, CLI colour, and the local-time queue.
 - **`cargo xtask dist`** builds the release binaries on the machine it runs on (the guard alone, with its paths remapped), scans them, writes them with `sha256sums.txt` to `build/dist/` and runs the README quickstart with them. It uploads nothing.
 - **Private source distribution.** caster is never published. `scripts/install.sh` and `scripts/install.ps1` install from a clone (`cargo install --path`), from the binaries of `xtask dist` (checked against their sums), or from the private remote with the git credentials the user already has; there are no release downloads, crates.io packages or site. The installed guard is built with the same path remapping as the scanned one.
 
@@ -35,6 +37,11 @@ The first release, 0.1.0.
 - **The repository is private, all rights reserved**, and caster is distributed from source only (owner, 2026-11-15; owner question Q1): `publish = false`, no licence file, no hosted CI.
 - **Rendered reviews are committed** to projects by default (`review.commit_rendered = true`, owner question Q2).
 - **The plugin installs from a local marketplace** embedded in the binary by default (owner question Q3).
+- **Tauri 2 with WebView2** for the desktop app, with every plugin used from Rust only; the webview has no plugin commands.
+- **The app runs no work actions**: no lanes, merges, pushes or reviews.
+- **Notifications are built but off**, with their switch hidden, until owner question Q-A1 is answered.
+- **The per-user installer keeps Tauri's `%LOCALAPPDATA%\caster` folder**; its uninstaller removes only its own files and leaves caster's data in place.
+- **App memory is measured as the process tree's private working set** (Task Manager's Memory column), not a working-set sum that counts shared pages more than once.
 
 ### Not in 0.1
 
@@ -63,3 +70,5 @@ These are deliberate omissions:
 - Hooks are soft: a tool path the hooks do not observe is caught only by the git hooks, the merge gate and the remote.
 - The reference has no generated doctor-check or file-format pages yet: doctor checks carry an ID and a family but no description to generate from, so `caster doctor --json` (each check's message and fix) and architecture §6.6 stand in.
 - With `kind = "codex"`, the guard is a Codex `PreToolUse` hook: Codex lets a tool call through when the hook errors or times out and hooks no hosted tool (web search), so the workspace-write sandbox and the PATH shim are the outer limits there. `executor install` and `executor smoke` say so. The per-run switches that turn the hook on (`-c features.hooks=true`, `--dangerously-bypass-hook-trust`) come from Codex's docs and are unverified until a live run confirms that Codex calls the hook ([adding an executor](docs/src/guides/adding-an-executor.md)).
+- The app's real-desktop owner checks are still pending: the window check, VA5 confirm dialogs, VA6 Session hand-off, and VA4 notifications if Q-A1 allows them ([app guide](docs/src/guides/app.md#checks-only-you-can-do)).
+- The app's own workspace remains outside the root gate until owner question Q-A8 allows the `app gate` step.
