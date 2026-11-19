@@ -4,7 +4,7 @@
 
 > **Hosted CI and distribution (owner, 2026-11-15), overrides anything below.** GitHub Actions is not available to this repository. Every check runs locally: the pre-commit gate on each commit and `cargo xtask ci` before a push or a release; release binaries come from `cargo xtask dist`. The repository is private and caster is distributed from source; it is never published.
 
-This plan builds `docs/design/architecture.md` (cited as **A§n**) with parallel AI builders. It was revised on 2026-11-01 after the design review. It has 24 slices in five waves, plus a sixth wave added on 2026-11-15 for the desktop app (wave 5, defined in `docs/design/app.md` §7):
+This plan builds `docs/design/architecture.md` (cited as **A§n**) with parallel AI builders. It was revised on 2026-11-01 after the design review. It has 24 slices in five waves, plus a sixth wave added on 2026-11-15 for the desktop app (wave 5, defined in `docs/design/app.md` §7) and a seventh added on 2026-11-19 (wave 6, defined in `docs/design/app.md` §10):
 
 | Wave | Slices | Mode |
 |---|---|---|
@@ -14,6 +14,7 @@ This plan builds `docs/design/architecture.md` (cited as **A§n**) with parallel
 | 3 | integration: I1a, I1b (sequential) alongside I2a; then I2b alone | partly parallel |
 | 4 | release review: R1 | sequential |
 | 5 | the owner's desktop app: D1a, D1b, D2, D3, D4, D5a, D5b, D6 (and D7 only if the owner allows it) | mixed: the app slices are sequential, D3 and D4 run beside them |
+| 6 | everything from the screen: D8a, D8b, D8c | sequential |
 
 Each slice is 2 to 4 hours of agent work, and none is over 4 hours. Wave 5 keeps the cap by splitting D1 and D5 with letter suffixes.
 
@@ -761,6 +762,18 @@ The owner's desktop app is designed in `docs/design/app.md`. Its slices, D1a to 
 | D7 | Send with Enter after the confirm (only if the owner answers app.md Q-A2 yes) |
 
 D1a and D3 start together; the app slices run one at a time in their crate. Dependencies, estimates and the critical path are in app.md §7.
+
+### Wave 6: everything from the screen (owner, 2026-11-19)
+
+The owner asked to do everything from the screen. Wave 6 lets the app take the owner from an empty folder to a running orchestrator: it adopts a folder, sets it up on the machine, checks it, adds a secondary executor and starts the orchestrator. Each step runs the `caster` CLI with fixed arguments after a native confirm; the orchestrator is started by a visible terminal running `caster up`. The app still never launches lanes, merges, pushes, reviews or edits code. The slices are written in this section's format in **app.md §10.13**, their single source; app.md §7's three rules apply to them. All three own the app crate, so they run one at a time, about 11.5 agent hours in all.
+
+| Slice | Title |
+|---|---|
+| D8a | Adopt from the app: folder picker, init and setup plans, checks |
+| D8b | Start the orchestrator from the app, and fix checks |
+| D8c | Executors from the app: allow, configure, clone, install, log in, smoke |
+
+D8a follows D6b; D8b follows D8a, and D8c follows D8b. Dependencies, estimates and acceptance are in app.md §10.13.
 
 ## 4. Where cockpit's 77 tests go
 

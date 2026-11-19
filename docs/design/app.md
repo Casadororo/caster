@@ -14,6 +14,7 @@ Status: design for app v1, dated 2026-11-15. It extends `docs/design/architectur
 - **G4. Light.** A native webview (WebView2), not a bundled browser: an installer of 10 MB or less, a portable exe of 24 MB or less, and about 200 MB of memory with the window open, 60 MB or less closed to the tray (§5.9). No Node at runtime.
 - **G5. Live.** Changes on disk (ledger, ops files, git refs, the orchestrator's transcript) appear within about a second, with a slow periodic refresh as the backstop (§3.8).
 - **G6. Calm.** A tray icon with a count of what needs the owner and, if the owner allows it (§9 Q-A1), Windows notifications that state facts only.
+- **G7. The whole path from the screen** (wave 6, owner, 2026-11-19). From an empty folder to a running orchestrator without a terminal: adopt a folder, set it up on the machine, check it and act on the checks' fixes, add a secondary executor, start the orchestrator. Each step is the CLI command the owner would type, run with fixed arguments after a native confirm (§10).
 
 **Non-goals (v1).**
 
@@ -21,7 +22,7 @@ Status: design for app v1, dated 2026-11-15. It extends `docs/design/architectur
 - No auto-update, no updater plugin, no telemetry, no crash upload, no analytics.
 - No remote content in the webview: no CDN, no remote fonts, no remote images, no link navigation.
 - Single user, local machine, one window. No multi-window, no multi-user, no accounts.
-- No work actions: the app never launches lanes, merges, pushes, reviews, edits code, writes a repository file other than through caster's owner ops, or starts an orchestrator (`caster up` stays in the terminal in v1, §9 Q-A9). Those remain the orchestrator's (A§3.1) or the CLI's.
+- No work actions: the app never launches lanes, merges, pushes, reviews or edits code, commits, or runs the `do` of a `next` action. Those remain the orchestrator's (A§3.1). The app's own process writes no repository file other than through caster's owner ops. From wave 6 (§10, Q-A9 answered yes on 2026-11-19), on the owner's confirmed click, it runs the `caster` CLI (and `git init`) with fixed arguments to adopt a folder, set it up, check it and add an executor; those commands write what they write from a terminal. It starts an orchestrator only by opening a visible terminal that runs `caster up`, and types nothing into it (§10.7).
 - No replacement of the cockpit: `caster cockpit` keeps every feature of A§14.
 - Windows first. The code stays portable (Tauri runs on Linux and macOS), but v1 is built, tested and measured on Windows 11 only; Windows-only features (taskbar overlay, console attach window) are behind `cfg(windows)`.
 - No code signing and no publication: `cargo xtask dist` writes local files only (§5.7).
@@ -109,7 +110,7 @@ Every project listed in the user config `[projects.<id>]` (A§4.2), plus the pro
 ```
 
 - A card is a `ProjectEntry` (§3.6): the project's `caster.status.card/1` plus badges computed from it. A project whose config is missing or invalid shows the error code and file, and is read-only.
-- With no projects configured, the screen says where the user config is and how to add one: run `caster setup` in a project, or start the app with `caster app -C <repo>`.
+- With no projects configured, the screen says where the user config is and offers "Add a project folder…" (D8a, §10.2). Before D8a it says how to add one: run `caster setup` in a project, or start the app with `caster app -C <repo>`.
 - D1a ships this screen plus a **project overview** below the cards for the focused project: the whole StatusCard laid out (integration, hold, running items, ready sets, owner summary, budget summary, executors, `next` actions with their `why`, warnings). The `do` payloads of `next` are shown as text for the owner's information; the app never runs them.
 
 ### 2.4 Session
@@ -141,7 +142,7 @@ The orchestrator's conversation, rendered as chat, with a compose box. The sessi
 - The header shows the session's name, short ID, state, model and context size, and "Open in terminal" (§3.9), which opens a console window with `claude attach <short>` for anything the chat cannot do (permission prompts, slash commands).
 - **Compose.** A multi-line text box. "Send…" (Ctrl+Enter) runs the secret lint, then opens the native confirm showing the exact text and the target session (§2.8). Only the confirm hands the text over, by the **default delivery** of §3.9: the sanitised text goes on the clipboard and the session opens in a terminal window, where the owner pastes it and presses Enter. The app never presses Enter for the owner unless the owner answers Q-A2 yes (§9), which enables the optional delivery of §3.9 in a later slice (D7). A draft survives screen changes and app restarts (kept in the app's settings dir, §3.11), unless the secret lint matches it: such a draft stays in memory only and is never written to disk (the Rust side enforces this, §3.4). Line breaks are kept in the clipboard text; Claude Code receives a multi-line paste as one prompt.
 - When the text is itself an owner act form (`go`, `hold …`, `signoff <gate>`, `Q<n>: …`, checked with `caster_core::owner::match_owner_act`), the confirm says so: "the session's hook records this as an owner act (user prompt)". The owner can use the Needs you buttons instead.
-- When no orchestrator session is found, or it is not live, the screen says so and offers nothing to send. Starting one is `caster up` in a terminal (§9 Q-A9).
+- When no orchestrator session is found, or it is not live, the screen says so and offers nothing to send. From D8b it offers "Start orchestrator…", which opens a visible terminal running `caster up` after a native confirm (§10.7, Q-A9 answered yes); before D8b, starting one is `caster up` in a terminal.
 
 ### 2.5 Work map
 
@@ -227,6 +228,7 @@ Every write the owner starts goes through one **native** dialog shown by the Rus
 - Owner acts (answer, sign off, hold, go, allow protected) offer three buttons: act and tell the orchestrator, act only, cancel. "Tell" hands the act's **nudge** line (§3.10) to the orchestrator through the delivery of §3.9 (by default: clipboard and terminal, the owner presses Enter); the act itself is already recorded and is the authority.
 - A session message offers two buttons: "Copy and open session" (or "Send" once D7 exists, §3.9), Cancel. The dialog shows the text (up to 1,500 characters, then "… (+N characters)") and the target session.
 - A queue note offers Add, Cancel.
+- A wave 6 step (§10.4) offers its verb and Cancel: "Apply init", "Run setup", "Undo init", "Clone", "Open terminal and start" and the like. The folder picker of §10.4 is a native dialog too, opened by Rust.
 - The Rust side reads which button was pressed with tauri-plugin-dialog's `blocking_show_with_result()`, which returns a `MessageDialogResult` (`Yes`, `No`, `Ok`, `Cancel` or `Custom(label)`); `blocking_show()` returns only a `bool` and cannot tell "act only" from "act and tell", so it is never used (§4.3).
 - Closing the dialog cancels. Only one dialog is open at a time; a second request while one is open is refused ("another confirmation is open").
 - If no session can be told (none found, not live), the "tell" button is absent and the dialog says why.
@@ -278,10 +280,10 @@ Single letters never act inside a text field. The letters mirror the cockpit's k
 
 | State | What the app shows |
 |---|---|
-| No user config or no projects | Projects explains where the config lives (`caster config paths`) and how to add a project |
+| No user config or no projects | Projects explains where the config lives (`caster config paths`) and offers "Add a project folder…" (D8a, §10.2); before D8a, how to add a project |
 | Project config invalid | the card shows the error code and file; the project is read-only ("universal rules only") |
 | Owner acts off | the rail footer and a Needs you banner name the reason (§4.1); act buttons are hidden |
-| No orchestrator session | Session says none was found for the repository and how the owner starts one (`caster up`) |
+| No orchestrator session | Session says none was found for the repository and offers "Start orchestrator…" (D8b, §10.7); before D8b, how the owner starts one (`caster up`) |
 | Quota unreadable | Budget marks the reading stale with its fixed-string reason |
 | A read failed | an amber strip with the op and `CasterError.message`; the last good data stays visible |
 
@@ -704,7 +706,7 @@ Until Q-A1 is answered yes, D6 builds them **switched off, with the Settings swi
 | CAP003, `deny.toml` | unchanged for the root workspace; the app's own `deny.toml` allows tokio only below Tauri crates | D1b |
 | CAP004 | `portable-pty` and `vt100` also allowed in caster-claude, file `src/attach.rs` only | D7 only (conditional) |
 | CAP006 | the app crate follows it: no reads of the Claude home and no `claude` spawn outside caster-claude | D1b |
-| CAP008 and app rules | the app crate: spawn sites listed (`src/version.rs` only; `open_terminal` spawns in caster-claude); `WebviewWindowBuilder` only in `src/window.rs`; `dirs`, Tauri's path resolver and `app_data_dir` only in `src/paths.rs`; the clipboard and `attach::open_terminal` only in `src/send.rs` and the open-terminal command; notifications only in `src/notify.rs` | D1b, D5b, D6 |
+| CAP008 and app rules (CAP011 in `xtask/src/capabilities.rs`) | the app crate: spawn sites listed (`src/version.rs`, and from D8a `src/adopt.rs`, §10.3; `open_terminal` and, from D8b, `open_console` spawn in caster-claude); `WebviewWindowBuilder` only in `src/window.rs`; `dirs`, Tauri's path resolver and `app_data_dir` only in `src/paths.rs`; the clipboard and `attach::open_terminal` only in `src/send.rs` and the open-terminal command; notifications only in `src/notify.rs`; wave 6 adds the folder picker, `open_console` and the Claude session flags (§10.10) | D1b, D5b, D6, D8a, D8b |
 | A§2 tiers | `caster-app` tier 4, outside the root workspace | D1b |
 | A§5, A§8.1 | the app's files of §3.11 | D6 |
 | A§8.2 | row `app [args]`: adapter-level command, starts `caster-app` detached after the launch handshake | D6 |
@@ -829,6 +831,8 @@ Each slice writes its names; the ones that prove a rule are added to that rule's
 | D7 (conditional) | `attach_deliver_waits_for_bracketed_paste`, `attach_deliver_writes_one_cr_only_with_enter` |
 
 The cockpit's tracked names (`fixtures/cockpit-tests.txt`) stay exactly once, in the cockpit; no app or caster-claude test reuses one (BP§1.6).
+
+Wave 6's names and their rule mapping are in §10.11, under the same rule.
 
 ### 6.3 Frontend tests
 
@@ -1092,5 +1096,336 @@ Each fact is checked by the slice that relies on it and recorded in `fixtures/cl
 | Q-A6 | Start the app with Windows (in the tray)? An autostart entry is normally started by Explorer, so it would pass the launch proof (§4.1). | No | no |
 | Q-A7 | Closing the window: keep running in the tray (notifications and the count keep working), or quit? | Tray | tray (D6); before D6, closing quits |
 | Q-A8 | Add the `app gate` step to the protected `caster.toml` `[gate] verify` (it does nothing unless app files are staged, and skips without Node)? Needs `allow-protected D1b --path caster.toml`. | Yes | D1b leaves `caster.toml` alone and reports the step under Open |
-| Q-A9 | Start an orchestrator (`caster up`, an owner act) from the app? | Later, not in v1 | not in v1 |
+| Q-A9 | Start an orchestrator (`caster up`, an owner act) from the app? | **Answered yes (owner, 2026-11-19)**: "I want to be able to do everything from the screen". Wave 6 opens a visible terminal running `caster up` after a native confirm (§10.7), and also brings adoption and executors to the app (§10) | answered: yes, from D8b (§10.7) |
 | Q-A10 | An app started from the Start menu or by a double click may record owner acts (launch proof by Explorer, §4.1). Accept that, or require `caster app` from a terminal for acts (the Start menu app then only views)? | Accept | accept |
+| Q-A11 | Where should `setup --executor <N>` put a new executor on this machine (§10.8)? Its clone beside the repository (`<parent of the main root>/<project id>-<N>`) and its home as `~/.<N>-<project id>`, as in the guide's example, with other places a hand edit of the user config? | These defaults | these defaults |
+| Q-A12 | Should a start from the app also write its own ledger line (a new act kind `up` with provenance `app`), beside the `session.role` line the hook already records once the session registers (§10.7)? | No: the CLI in the console does the act under its own check, and the app would be recording an act it did not perform | no extra line |
+
+## 10. Wave 6: adopt, executors and start from the app
+
+> **Direction (owner, 2026-11-19).** "I want to be able to do everything from the screen." The owner's whole path, from an empty folder to a running orchestrator, can be done from the app: adopting a project, setting it up on the machine, checking it, adding a secondary executor and starting the orchestrator. This answers Q-A9 yes. What stays out is unchanged: the app never launches lanes, merges, pushes, reviews or edits code; those belong to the orchestrator (A§3.1).
+
+Status: design for wave 6, dated 2026-11-19. It adds to §1 to §9 without renumbering them; the earlier rows it changes point here (§1, §2.3, §2.4, §2.8, §2.12, §4.8, §6.2, §9).
+
+### 10.1 The owner's path
+
+| Step | Where | What runs | Confirm | Slice |
+|---|---|---|---|---|
+| 1. Choose a folder | Projects, "Add a project folder…" | the native folder picker, opened by Rust | the picker | D8a |
+| 2. Make it a git repository, when it is not one | the Adopt panel | `git init` | native | D8a |
+| 3. Adopt it | Adopt panel | `caster init --plan --json`, then `caster init --yes --json` | native | D8a |
+| 4. Set it up on this machine | Adopt panel | `caster setup --plan --json`, then `caster setup --yes --json` | native | D8a |
+| 5. Check it | Adopt panel, then Projects' Checks | `caster doctor --json`, each finding with its fix (§10.6) | none (a read); a fix button confirms | D8a, D8b (fix buttons) |
+| 6. Start the orchestrator | Session, the Projects card | a visible terminal running `caster up` | native | D8b |
+| 7. Add an executor | Projects' Executors | `caster init --executor N`, `caster setup --executor N`, `caster executor clone\|install\|smoke N`, the executor's login terminal | native (smoke: none) | D8c |
+
+- After step 4 the project is in the user config's `[projects.<id>]`; the watched user config (§3.8) adds its slot, and every screen of §2 works on it.
+- Committing the adoption and filling an empty gate are the orchestrator's first work (§10.6). The app never commits.
+- Options other than the defaults stay in the terminal: `--preset`, `--id`, `--hooks refuse`, `--plugin`, `--economy`, `executor clone --id`, and a `generic` executor (it needs a command template). The one exception is init's `--lang`, offered as a fixed choice of the two locale presets (`en`, `pt-BR`), because the owner language decides the nudges (§3.10). The IPC takes no free argument (§3.4), and the defaults are the ones `docs/src/start/adopt.md` uses.
+
+### 10.2 Screens
+
+**Decision: no new screen.** Adoption, checks and executors are per-project setup; they live on Projects, next to the project overview. The rail keeps its six screens and Ctrl+1…6 stay as they are. Needs you stays the list of what waits on the owner: doctor runs on demand (it starts the CLI, and some checks call `gh` and `claude plugin list`), so its findings are not a live signal and do not enter Needs you.
+
+- **Projects** gains "Add a project folder…" above the cards and in the empty state (§2.12), shown only while owner acts are on. Below the focused project's overview come two sections: **Checks** (the last doctor run, with "Run checks") and **Executors** (D8c, §10.8).
+- **The Adopt panel** replaces the overview while a folder is being adopted. It shows the folder (name and path, for reading only), one row per step with its state, the current step's plan, each applied step's result, and the checks. "Close" forgets the folder; nothing on disk changes.
+
+```
++-- Projects . Add a project folder -----------------------------------------------------------+
+| Folder  acme-tools   C:\work\acme-tools                                       [ Close ]      |
+| 1 git repository  done: initialised (branch main, no commits yet)                            |
+| 2 caster init     preset rust . 15 steps . hook managers chained: none . Git LFS: no         |
+|     create  caster.toml                                                  [ show diff ]       |
+|     create  AGENTS.md   CLAUDE.md   docs/process/ (6 files)   .caster/hooks/ (2 files)       |
+|     merge   .gitignore   .gitattributes   .claude/settings.json   git config core.hooksPath  |
+|     owner language  (o) English  ( ) Portugues (Brasil)               [ Apply init... ]      |
+| 3 caster setup    waits for init                                                             |
+| 4 checks          not run                                                                    |
++----------------------------------------------------------------------------------------------+
+```
+
+- **Session**: when no live orchestrator is found (§2.4), the screen offers "Start orchestrator…" and, while a start is in flight, its state (§10.7). The focused Projects card shows "Start…" beside `orch: none found`.
+- Every button here is hidden, not just disabled, while owner acts are off (§2.1), and while the `caster` CLI is missing (§10.3), with the reason shown once.
+
+### 10.3 Running the caster CLI
+
+**Decision: the app runs the `caster` CLI as a child process with fixed argument lists. It never runs `init`, `setup`, `doctor`, `gate install` or the executor ops in-process.** Reasons:
+
+1. **The same result as the terminal (G2).** These ops name the running executable. `setup` writes `std::env::current_exe()` into the materialised plugin as the command of its hooks and MCP server (`caster_adopt`'s `setup::caster_exe`); `executor install` copies `caster-guard` from beside the running binary; doctor's `BIN001` and `PLG` checks compare against it. Run inside `caster-app`, each would name the app: a plugin whose hooks start the app, a missing guard, false findings.
+2. **The capability rules.** The app's process starts are confined to listed files (CAP011, §4.8). One more listed file whose argument lists are a closed enum is a smaller and more reviewable change than letting the app's process write repository and machine files: A§8.1's "the app writes no repository file" stays true of the app's process.
+3. **No owner act can come out of it.** The child's stdin and stdout are pipes, not a terminal, so the CLI's own owner check refuses every `Effect::Owner` op there (`OWNER_ONLY`): whatever argument list the runner were given, it could not record an act. The app's owner acts stay in-process with `Surface::App`, as in D5a.
+4. **The launch proof gates the click, and the CLI's checks run again.** The owner check (§4.1) and the native confirm come before the call; inside the child the CLI applies its own effect checks (a `Machine` op refused in a sandbox or an executor clone, the trusted config of R-CFG-01). The app adds no authority the terminal does not have.
+
+**The runner** (`src/adopt.rs`, D8a; the app's second spawn site after `src/version.rs`):
+
+- `enum CliCall` is the closed list below; `CliCall::argv()` is a pure function, tested for every variant. Only three parts vary, each checked before use: the owner language (an enum), an executor name (§10.9 input rules) and a transaction ID (taken from the CLI's own output, never from the webview, and checked against the journal's ID form).
+- The program is `version::find_caster` (beside the app, then on PATH), the binary whose version the owner check compared (§4.1). With none found, every step is hidden with "no caster CLI beside the app or on PATH". `GitInit` runs `git` from PATH.
+- The working directory is the picked folder (kept in Rust only) or the project's main root (`Slot.repo`), never a webview argument.
+- It runs through `caster_io::proc::run`: no console window, the call's timeout, the app's environment (which passed the marker check), stdin closed.
+- It reads stdout as one `caster/1` envelope, `data` or `error`, whatever the exit code: doctor exits 10 with findings, `executor smoke` exits 7 or 10. Stdout over 8 MiB, or anything that is not one envelope, is `INTERNAL` with the first stderr line.
+- One call at a time for the whole app; a second request while one runs is refused (`LOCK_TIMEOUT`, "another step is running"), and the screen shows "running caster init…".
+- Every text from the CLI (diff lines, messages, evidence, fixes, error messages) passes `caster_formats::secrets::redact` before it reaches the webview: a diff's context lines can quote the adopter's own files.
+- `trait CasterCli` has `NativeCli` and `FakeCli` (scripted envelopes; it records every call), so app tests never start a process.
+
+| Call | Arguments after the program | Working directory | Timeout | Slice |
+|---|---|---|---|---|
+| `GitInit` | `init` (program `git`) | the folder | 30 s | D8a |
+| `InitPlan`, `InitApply` | `init --plan --json` or `init --yes --json`, plus `--lang en\|pt-BR` when chosen | the folder | 60 s, 120 s | D8a |
+| `SetupPlan`, `SetupApply` | `setup --plan --json` or `setup --yes --json` | the folder or the main root | 60 s, 300 s | D8a |
+| `Rollback` | `rollback <txn> --yes --json` | the folder | 60 s | D8a |
+| `Doctor` | `doctor --json` | the main root | 180 s | D8a |
+| `GateInstallPlan`, `GateInstall` | `gate install --plan --json` or `gate install --json` | the main root | 60 s | D8b |
+| `AllowExecutor` | `init --executor <N> --plan --json` or `--yes --json` | the main root | 60 s, 120 s | D8c |
+| `ConfigureExecutor` | `setup --executor <N> --plan --json` or `--yes --json` | the main root | 60 s, 300 s | D8c |
+| `ExecutorClone` | `executor clone <N> --json` | the main root | 900 s | D8c |
+| `ExecutorInstall` | `executor install <N> --plan --json` or `--yes --json` | the main root | 60 s, 120 s | D8c |
+| `ExecutorSmoke` | `executor smoke <N> --json` | the main root | 120 s | D8c |
+| `LoginStatus` | `doctor --check EXE002 --json` | the main root | 60 s | D8c |
+
+### 10.4 The folder, the owner check and the confirms
+
+- **The picker.** `adopt_pick` opens the native folder picker from Rust: tauri-plugin-dialog's `FileDialogBuilder::blocking_pick_folder`, parented to the window, on the blocking pool (VA18). It is a method of the dialog seam, `Confirm::pick_folder`, so `FakeConfirm` scripts it in tests and the picker holds the one-dialog slot of §2.8. The picked path stays in Rust; the webview gets its name and a copy for reading. Later commands name no folder at all: one folder is adopted at a time.
+- **What the folder is.** Right after the pick the runner calls `InitPlan` there, which writes nothing, and its answer classifies the folder:
+  - `NOT_FOUND` with the remedy `git init`: no repository, so step 2 is offered;
+  - a linked worktree or a bare repository: refused with init's own message;
+  - a plan with steps: a repository to adopt;
+  - an empty plan: already adopted, so setup comes next.
+  A repository the user config already lists is a project: the app focuses its slot instead. A folder inside a repository adopts that repository's main checkout, and the panel says so.
+- **The owner check for a folder.** Before a folder is a project, "the project's config loaded" cannot hold. `owner::setup_refusal(facts, env, folder, user)` is §4.1's check without that condition: no agent marker, no agent host among the ancestors, the launch proof, the CLI's major.minor, and `Capabilities::compute_desktop` with the folder as the working directory, so a folder under an executor clone is refused. Every step on a project uses `owner::act_refusal`, unchanged. Both run before the dialog and again before the call.
+- **Confirms.** One more dialog kind: `ConfirmRequest::run(title, message, label)`, an `OkCancelCustom` dialog whose first button is the step's verb ("Apply init", "Run setup", "Initialise", "Undo init", "Clone", "Open terminal and start") and gives `Choice::Run`. The message is plain text: what runs, where, and what it changes, in one summary line ("creates 11 files, merges 4, sets core.hooksPath and core.longpaths; one transaction, Undo restores it"). The diff itself is read in the panel, never in the dialog. Cancel, closing the dialog or an unknown result runs nothing.
+
+### 10.5 Plans, results and failures
+
+- **Rendering.** Rust turns each `TxnStep` into a `PlanFile`: the path, the action, and the diff cut into lines, each redacted and tagged `add`, `del`, `ctx`, `hunk` or `meta` by its first character. At most 400 lines per file and 4,000 per plan are sent; the rest is counted ("212 more lines: `caster init --plan` in a terminal shows them"). The frontend renders the lines with text interpolation inside `<pre>`, one class per tag. A plan is never Markdown and never passes `{@html}` (§4.5); paths are text. The vitest `adopt_plan_renders_text_only` feeds hostile lines (`<script>`, `<img onerror>`, `javascript:`) and asserts that they show as text.
+- **The plan applied is the plan read.** Before an apply, the runner computes the same plan again and compares it with the one shown (paths, actions and diff text). Any difference refuses with "the folder changed since you read the plan; read it again", shows the new plan and applies nothing. The apply's own output carries the plan it applied; it is compared once more, and a difference is reported beside the result.
+- **All or nothing.** init's and setup's file writes are one transaction each: `Txn::apply` writes every step or none, and undoes the written ones on the first failure (`TXN_CONFLICT`, `TXN_FAILED`). A failed apply therefore leaves the folder as it was, and the panel says "nothing was changed" with the error's code and message.
+- **After an apply.** The panel lists the applied paths and the transaction ID. "Undo init…" runs `Rollback` for the init transaction the app applied for this folder, and is offered only until setup is applied; its ID comes from the result and stays in Rust, and nothing else can be rolled back from the app. setup has no Undo: its plugin calls are outside its transaction, so removing it is `caster uninstall --scope machine` in a terminal, which the panel names.
+- **Errors after the transaction** (init's uninstall record not written, a setup plugin call that failed) show the error and the remedy the CLI names (`run`) as text. setup also offers "Run setup again…": it is idempotent, and re-running it is caster's upgrade path.
+- **A timeout** kills the child. The panel says the step may not have finished and names `caster rollback --list` for the terminal; the app does not guess which transaction to undo.
+
+### 10.6 Checks, their fixes, and the gate
+
+- **Where.** In the Adopt panel after every applied step, and in the focused project's Checks section ("Run checks"). The last run is kept in memory per project; nothing is written.
+- **What.** Each check of `caster.doctor/1`: its status, ID and message, at most five evidence lines, and the fix as text, all redacted. Failures come first, then warnings; passes and skips fold into one line.
+- **Fix buttons** (D8b). A closed table in Rust maps a fix to a button. Every button opens a native confirm; every other fix stays text.
+
+| The fix the check names | Button | What runs |
+|---|---|---|
+| `caster init --plan` | Review init… | the init step of §10.5, in the project's main root |
+| `caster setup --yes` | Run setup… | setup's plan, then its apply (§10.5) |
+| `caster gate install` | Install the hooks… | `GateInstallPlan` shown, then `GateInstall` |
+| `caster executor clone <N>`, `caster executor install <N>` | Executors | scrolls to that executor's step (§10.8) |
+| `caster attest-private --remote <remote>` | Attest… | the owner act `attest-private`, in-process with `Surface::App` like D5a's acts, for the project's configured `git.remote` and never for a name taken from the fix text; the op reads the remote's URL itself, and the dialog shows it, read through caster-io's `Git::remote_url`; recorded once with `{app:{}}` |
+| anything else | none | reads (`caster config explain …`), the orchestrator's work (`caster lane clean …`) and file edits stay text |
+
+`attest-private` is the only owner act a check names today. `allow-protected` already has its button in Needs you (D5a), from the refused merge rather than from a check. A later check that names an owner act gets a row here and its op in `acts::ACT_OPS`, never a free argument list.
+
+- **The gate (adopt.md §2). Decision: the app offers init's defaults and nothing more.** The preset's `[gate]` is part of the `caster.toml` diff in the init plan, so the owner reads it before applying. The app has no editor for it: the IPC takes no command (§3.4), and `verify` is the command every commit runs, the most sensitive line of `caster.toml`. When the preset leaves `verify` empty (`generic`), CFG001 shows with its fix text and no button. The config still loads (CFG001 is a warning), so acts and `caster up` work, and the orchestrator proposes the command: it asks with `ask_add`, with a default taken from the repository; the owner answers in Needs you; the orchestrator sets `verify`, runs `caster gate install` and commits the adoption. D8b adds this as one Rules bullet to the orchestrate skill. Any other change to the gate is an edit the orchestrator proposes the same way.
+
+### 10.7 Starting the orchestrator
+
+- **Offered** on Session and on the focused Projects card when all of these hold: the owner check passes (`act_refusal`, so the config is loaded); a `caster` CLI was found; `caster_claude::orchestrator::pick`, the same pick the Session screen uses, finds no live orchestrator; and no start of this project is in flight (below).
+- **The confirm:** "Start the orchestrator of acme-api. Opens a terminal window in C:\work\acme-api running `caster up`: caster starts a background Claude Code session with a one-time token, then the window closes. The app types nothing into it." The buttons are "Open terminal and start" and Cancel.
+- **After the click** the session list is read again (`sessions.invalidate()`), as §4.3 does before a hand-off. If an orchestrator appeared meanwhile, nothing opens ("an orchestrator is already running: main (a3f9c2)").
+- **The terminal.** `src/console.rs` (D8b) holds the app's console commands as a closed enum: `ConsoleCommand::Up` (D8b) and `ExecutorLogin` (D8c). `Up` builds `[<caster>, "up"]`, with the absolute path from `version::find_caster`, in the project's main root. It opens through `caster_claude::attach::open_console(argv, cwd)`, the sibling of `open_terminal` that D8b adds. It has the same new console (`CREATE_NEW_CONSOLE`) and the same refusal when the app holds standard handles of its own (`passes_own_handles`), and it refuses any argv whose program is `claude`, so `open_terminal`'s `claude attach` stays the only Claude console. There is no shell: nothing is parsed by `cmd`. The app writes nothing to the console and keeps the child only to read its exit status.
+- **States** (`StartState`, event `start:changed`):
+  - `none`: Start is offered.
+  - `starting`: the console is open, or it exited 0 less than 10 minutes ago (the token's life) and no session has registered yet. Start is not offered, because a second start would race the first token. Session reads "Starting: a terminal window runs `caster up` (opened 14:02). The conversation appears here when the session registers." While starting, the app invalidates the shared session cache every 5 s, so the switch does not wait for its 20 s TTL.
+  - `running`: a live orchestrator is found, and Session shows the chat (§2.4).
+  - `failed`: the console exited non-zero. The screen shows the exit code with its meaning from A§6.2 (6: the terminal's owner check refused; 7: Claude Code was not available; 4: not found) and names `caster up` to run in a terminal to read the message, which the closed window took with it. Start is offered again.
+- **From an app started by `caster app`** (piped standard handles, §3.12), `open_console` refuses as `open_terminal` does, and the screen names `caster up` to run in a terminal. Started from the Start menu or by a double click, the app has no standard handles and the terminal opens. This is the condition "Open in terminal" has had since D5b.
+- **R-CLAUDE-01.** The rule's hook-side table forbids agents `claude` with `-p`, `--print`, `--bg`, `attach`, `respawn`, `resume`, `--continue`, `rm` and `stop` (A§11). The app is not an agent, and it still starts no Claude session itself: it starts the `caster` CLI in a visible console, and `caster up` then starts `claude --bg` through caster-claude's launcher, exactly as when the owner types it. The app's only `claude` process stays `open_terminal`'s `claude attach`, an owner click since D5b. Two mechanical checks keep it so (D8b): `open_console` refuses a `claude` program (`open_console_refuses_claude`), and CAP011 fails on the literals `--bg`, `--print`, `"-p"`, `--resume`, `--continue` and `respawn` anywhere in the app's shipped sources (`app_has_no_claude_session_flags`).
+- **`caster up` stays an owner act, gated twice.** The app's owner check, with its launch proof, and the native confirm come before the console opens. Inside it, the CLI's own check for `Effect::Owner` runs: a terminal on stdin and stdout, no agent marker, no agent host among its ancestors (VA19).
+- **Provenance and the record.** `up` writes no `owner.act` line on any surface. Its authority is the one-time token, and the SessionStart hook records the registration once (`session.role` via `up_token`, A§8.3, A§10.4). Starting from the app changes neither. The app records nothing of its own: the act is done by the CLI in the console under the CLI's check, and an `{app:{}}` line would claim an act the app did not perform. The start therefore has the one record the terminal path has (Q-A12).
+
+### 10.8 Executors
+
+- **Where.** The Executors section of the focused project on Projects. Kimi comes first; the code is generic over the preset kinds `kimi` and `codex`. A `generic` executor needs a command template and stays in the terminal (`docs/src/guides/adding-an-executor.md`).
+- **The list** is the registry op `executor.list`, run in-process: it is `Effect::Read` and joins the read allowlist (`READ_OPS`). Each row shows the name and kind, then allowed, configured, cloned, installed, logged in and running. "Add an executor…" offers the preset kinds that are not listed yet.
+- **The steps.** Each is offered when the one before holds, and each shows its plan or its result.
+
+| Step | Offered when | Runs | Confirm |
+|---|---|---|---|
+| Allow in the project | not `enabled` | `AllowExecutor`: adds `[executors.<N>]` to `caster.toml`, uncommitted like the adoption (the orchestrator commits it) | native |
+| Configure on this machine | allowed, not `configured` | `ConfigureExecutor`: the new `setup --executor <N>` (below) | native |
+| Clone | configured, its clone dir absent | `ExecutorClone`; the result's sparse patterns and leak findings | native |
+| Install | cloned, not installed | `ExecutorInstall`'s plan, then its apply; the result's notes (Codex: its hook fails open) | native |
+| Log in | installed, EXE002 not passing | a visible console running the executor's launcher (below) | native |
+| Smoke | installed | `ExecutorSmoke`; exit 10 shows red: "the guard let a write through: stop and fix the install" | none (a read) |
+
+- **`setup --executor <N>`** (D8c, in caster-adopt). Today the machine entry is a hand edit of the user config, which the app cannot make: it writes no file itself, and the IPC takes no path. `SetupInput` gains `executors: Vec<String>` (`--executor N`, repeatable, additive to `caster.setup/1`). For each name, setup's transaction adds an `[[executors]]` entry when none exists for that name and project:
+  - `kind` is the name when it is a preset kind; any other name is refused (`USAGE`, "a generic executor needs its command; add its entry by hand");
+  - `project` is this project's ID, `cli` the kind's default command, and `quota = true`;
+  - `clone = "<parent of the main root>/<project id>-<N>"` and `home = "~/.<N>-<project id>"`, the shape of the guide's example (Q-A11);
+  - nothing else is set.
+
+  The project must allow the executor first (`USAGE`, remedy `caster init --executor <N>`). An existing entry is kept as it is, and the plan says so. The entry goes into setup's record, so `uninstall --scope machine` removes it while it is unchanged. `caster_exec::resolve` still checks the paths when they are used: absolute, and outside the primary's repository, ops dir and agent home.
+- **Log in.** The console runs the launcher `executor install` wrote: the vendor CLI in its executor home, with the sandbox environment and the clone as its working directory. Its path is `caster_exec::paths::caster_dir(home)` joined with `caster_exec::launcher_name()`, computed in Rust from `caster_exec::resolve` on the project's context, never taken from the webview. The dialog names the launcher's path and what to do in the window (Kimi: log in with its device code, then quit). While that console is open the app runs `LoginStatus` every 10 s, for at most 15 minutes, and then `ExecutorSmoke` once.
+- **Credentials never pass through the app.** The device code and the tokens appear only in the vendor's own console. The app reads no file of the executor home (EXE002, inside the CLI, checks that a credential file exists and never reads it), puts nothing on the clipboard, and shows only "logged in: yes" or "no".
+
+### 10.9 IPC commands, events and types
+
+The new commands, in §3.4's style. Each is listed in `command_list.rs` and granted by its own `allow-<command>` permission, and by nothing else.
+
+| Command | Arguments | Calls | Returns | Confirm | Slice |
+|---|---|---|---|---|---|
+| `adopt_pick` | none | `setup_refusal`; `Confirm::pick_folder`; then `InitPlan` in the folder | `AdoptView` (app) | the picker | D8a |
+| `adopt_view` | none | the folder being adopted, its steps and its last plan | `AdoptView` | no | D8a |
+| `adopt_plan` | `step` (`init`, `setup`), `lang?` (`en`, `pt-BR`; init only) | `InitPlan` or `SetupPlan` | `AdoptView` | no (writes nothing) | D8a |
+| `adopt_apply` | `step` (`git`, `init`, `setup`), `lang?` | `setup_refusal`; the plan again, compared; native confirm; `GitInit`, `InitApply` or `SetupApply`; then `Doctor` | `AdoptView` | native | D8a |
+| `adopt_undo` | none | the owner check, native confirm, `Rollback` of the init transaction the app applied for this folder | `AdoptView` | native | D8a |
+| `adopt_close` | none | forgets the folder | nothing | no | D8a |
+| `checks_run` | `project` | `Doctor` in the main root | `ChecksView` (app) | no | D8a |
+| `checks_fix` | `project`, `check` | the fix table of §10.6: `act_refusal`, native confirm, one call or one owner act | `ChecksView` | native | D8b |
+| `session_start` | `project` | `act_refusal`; no live orchestrator and no start in flight, before and after the click; native confirm; `console::open(Up)` | `StartState` (app) | native | D8b |
+| `session_start_state` | `project` | the start's state | `StartState` | no | D8b |
+| `executors_list` | `project` | registry op `executor.list` (read allowlist), and each executor's last step | `ExecutorsView` (app) | no | D8c |
+| `executor_plan` | `project`, `name`, `step` (`allow`, `configure`, `install`) | that step's plan call | `ExecutorsView` | no | D8c |
+| `executor_apply` | `project`, `name`, `step` (`allow`, `configure`, `clone`, `install`) | `act_refusal`; the plan again, compared (not for clone); native confirm; the apply call | `ExecutorsView` | native | D8c |
+| `executor_smoke` | `project`, `name` | `ExecutorSmoke` | `ExecutorsView` | no (a read) | D8c |
+| `executor_login` | `project`, `name` | `act_refusal`, native confirm, `console::open(ExecutorLogin)`; then the polling of §10.8 | `ExecutorsView` | native | D8c |
+
+**Input rules**, added to §3.4's: `step` and `lang` are enums. `name` is an executor that `executor.list` shows for the project; for `allow` it may instead be a preset kind not listed yet. `check` is a check ID from the project's last run whose fix has a button. `app_ipc_takes_no_paths` learns `name` and `check` as checked fields, like `id` and `gate`. Still, no argument is a path, a URL, a command or a glob.
+
+**Events:** `start:changed` `{ project, state: StartState }` (D8b), and `executors:changed` `{ project, view: ExecutorsView }` (D8c, from the login polling).
+
+**Types** (`ipc/types.rs`, under the rules of §3.6):
+
+```rust
+pub struct AdoptView { pub folder: Option<FolderView>, pub steps: Vec<AdoptStep>, pub plan: Option<PlanView>,
+    pub checks: Option<ChecksView>, pub busy: Option<String> /* the call running now */ }
+pub struct FolderView { pub name: String, pub shown: String /* for reading; never sent back */, pub project: Option<String> }
+pub struct AdoptStep { pub step: AdoptStepKind /* git|init|setup|checks */, pub state: StepState /* todo|done|skipped|failed|refused */,
+    pub note: String, pub result: Option<StepResult> }
+pub struct PlanView { pub step: String, pub preset: Option<String>, pub chained: Vec<String>, pub lfs: bool,
+    pub files: Vec<PlanFile>, pub hidden_lines: u32 }
+pub struct PlanFile { pub path: String, pub action: String, pub lines: Vec<DiffLine>, pub hidden_lines: u32 }
+pub struct DiffLine { pub kind: LineKind /* add|del|ctx|hunk|meta */, pub text: String /* redacted */ }
+pub struct StepResult { pub ok: bool, pub txn: Option<String>, pub applied: Vec<String>, pub rolled_back: bool,
+    pub error: Option<CasterError>, pub exit: Option<i32>, pub undo: bool, pub note: String }
+pub struct ChecksView { pub at: DateTime<Utc>, pub checks: Vec<CheckView> }
+pub struct CheckView { pub check: CheckResult /* of caster.doctor/1, redacted */, pub button: Option<String> /* §10.6 */ }
+pub struct StartState { pub state: StartWord /* none|starting|running|failed */, pub session: Option<String>,
+    pub since: Option<DateTime<Utc>>, pub exit: Option<i32>, pub note: String }
+pub struct ExecutorsView { pub list: ExecutorList /* caster.executor.list/1 */, pub add: Vec<String> /* kinds to offer */,
+    pub steps: BTreeMap<String, ExecutorSteps> }
+pub struct ExecutorSteps { pub offered: Option<String>, pub plan: Option<PlanView>, pub last: Option<StepResult>,
+    pub logged_in: Option<bool>, pub login_open: bool, pub smoke: Option<SmokeResult> }
+```
+
+New files in `crates/caster-app/src/`: `adopt.rs` (the runner and the folder's steps, D8a), `checks.rs` (doctor, D8a; the fix table, D8b), `console.rs` (D8b), `executors.rs` (D8c).
+
+### 10.10 Safety: what holds and what changes
+
+**What holds**, for every step of this section:
+
+- **The owner check and the launch proof** (§4.1) run before the dialog and again before the call: `act_refusal` on a project, `setup_refusal` on a folder that is not one yet (§10.4). When they fail, the buttons are hidden and the commands refuse with `OWNER_ONLY`.
+- **The secret lint.** No step takes text the owner wrote: the arguments are enums, a listed executor name and a check ID. Nothing new reaches a file from the app, so R-SECRET-01 is unchanged. On the way out, every CLI text the screen shows is redacted (§10.3).
+- **The native confirm.** Every step that writes or starts something waits for it: `git init`, the applies, Undo, the hooks install, attest, the executor steps and both terminals. Plans, checks, the executor list and smoke write nothing and run without one. Cancel, a closed dialog or an unknown result runs nothing and records nothing.
+- **Recorded once.** The one owner act here, `attest-private`, is recorded in-process once with `{app:{}}`, as in D5a. The CLI steps are not owner acts: their effects are `Repo`, `Machine` and `Read` (A§8.2). They record what they record from a terminal (their transaction journals, and init's `txn` ledger line) exactly once, because one confirm runs one call. For `caster up`, see §10.7.
+- **No keystrokes.** The app writes into no process: runner children get a closed stdin, and the two consoles get nothing from the app. R-SEND-01's text is unchanged.
+- **No new webview permission.** The picker is tauri-plugin-dialog, a dependency since D5a, used from Rust only. `capabilities/main.json` gains only the `allow-<command>` entries of §10.9. There is no new plugin and no new Rust dependency.
+- **No path over the IPC.** The folder, the main root, the CLI, the launcher and the transaction ID are all resolved in Rust.
+
+**Rule and capability changes:**
+
+| Item | Change | Slice |
+|---|---|---|
+| CAP011 (the app rules of §4.8's CAP008 row; `APP_CONFINED` in `xtask/src/capabilities.rs`) | process starts in `src/version.rs` and `src/adopt.rs` only; the folder picker (`pick_folder`, `FileDialogBuilder`) in `src/confirm.rs` only | D8a |
+| CAP011 | `open_console` in `src/console.rs` only; the literals `--bg`, `--print`, `"-p"`, `--resume`, `--continue` and `respawn` nowhere in the app's shipped sources | D8b |
+| caster-claude | `attach::open_console(argv, cwd)`, which refuses a `claude` program; the console failure message names the program it could not start | D8b |
+| R-OWN-02 tests | add `adopt_refused_without_owner_check` (D8a) and `app_start_refused_without_owner_check` (D8b) | D8a, D8b |
+| R-CLAUDE-01 tests | add `open_console_refuses_claude` and `app_has_no_claude_session_flags` | D8b |
+| R-SEND-01 | text unchanged; test added: `app_start_cancel_opens_nothing` | D8b |
+| R-CRED-01 tests | add `executor_login_polls_status_only` | D8c |
+| A§8.1 | the app's process still writes no repository file; on a confirmed click it runs the `caster` CLI (and `git init`) with fixed arguments, which write what the same command writes from a terminal (§10.3) | D8a |
+| A§21 | names wave 6 and its slices | D8a |
+| A§8.2, A§16 | `setup` gains `--executor N…` and the `[[executors]]` entries it adds | D8c |
+| plugin | the orchestrate skill gains one Rules bullet: a fresh adoption with an empty gate (§10.6) | D8b |
+
+### 10.11 Tests
+
+Named in §6.2's style. Each slice adds the names that prove a rule to that rule's `tests` in `methodology/rules.toml`, never earlier.
+
+| Slice | Tests |
+|---|---|
+| D8a | `adopt_argv_is_fixed`, `adopt_refused_without_owner_check`, `adopt_cancel_runs_nothing`, `adopt_apply_refuses_a_changed_plan`, `adopt_reports_a_failed_transaction`, `adopt_output_is_redacted`, `adopt_git_init_only_outside_a_repository`, `adopt_undo_only_what_the_app_applied`, `adopt_picker_path_stays_in_rust`, vitest `adopt_plan_renders_text_only` |
+| D8b | `open_console_refuses_claude` (caster-claude), `console_commands_are_fixed`, `app_start_refused_without_owner_check`, `app_start_cancel_opens_nothing`, `app_start_refused_while_an_orchestrator_runs`, `app_start_opens_one_console_per_project`, `app_start_reports_the_exit_code`, `checks_fix_buttons_are_a_closed_table`, `checks_attest_private_records_app_provenance`, `app_has_no_claude_session_flags` (xtask) |
+| D8c | `setup_adds_executor_entry_once`, `setup_executor_needs_project_allowance`, `uninstall_removes_setup_executor_entry` (caster-adopt); `executor_steps_use_fixed_argv`, `executor_name_must_be_listed`, `executor_login_opens_the_launcher_only`, `executor_login_polls_status_only`, `executor_smoke_unsafe_guard_is_shown` |
+
+Each command also gets a wiring test and a snapshot test (§6.1), with `FakeCli`, `FakeConfirm` and a recording console in place of processes and windows. The smoke (§6.4) counts the new landmarks (`projects-add`, `checks`, `executors`, `session-start`) and runs no step: it has no confirm to answer.
+
+### 10.12 Verify at build
+
+| ID | Fact | Slice | Method | Fallback |
+|---|---|---|---|---|
+| VA18 | `FileDialogBuilder::blocking_pick_folder` from the blocking pool, parented to the window, returns a `FilePath::Path` on Windows | D8a | build, and by hand | an unparented picker |
+| VA19 | a console the app opens with `CREATE_NEW_CONSOLE` running `caster up` gives the CLI a terminal on stdin and stdout, and its ancestor walk counts neither `caster-app` nor `conhost` as an agent host, so its owner check passes; the window closes when the CLI exits, and `try_wait` reads the exit code | D8b | by hand, with the owner present | the start names `caster up` to run in a terminal, as "Open in terminal" does |
+| VA20 | the executor launcher (`launch.cmd`), started directly in a new console (Rust's std runs a `.cmd` through `cmd.exe`), shows the vendor CLI, and its login works there | D8c | by hand, with the owner's go | the step names the launcher to run by hand |
+
+### 10.13 Slices
+
+Wave 6 follows §7's rules: BP§1, the app crate's own manifests, Node for the app slices, and the regeneration rule (D8c changes a contract additively and regenerates the app's generated files itself). All three slices own `crates/caster-app/**` and `app/**`, so they run one at a time: D8a, then D8b, then D8c, about 11.5 agent hours in all. D8a comes first because a folder must be a project before anything else applies; D8b before D8c because the executor login reuses its console.
+
+```
+D6b --> D8a adopt, checks --> D8b start, check fixes --> D8c executors
+```
+
+#### D8a. Adopt from the app: folder picker, init and setup plans, checks
+- **Owner paths:** `crates/caster-app/**` except `Cargo.toml` and `Cargo.lock` (no new dependency); `app/**`; in `xtask/src/capabilities.rs` the `APP_CONFINED` rows only; in `methodology/rules.toml` the `tests` of R-OWN-02 only, and `methodology/14-safety.md` as `xtask rules` regenerates it; `docs/src/guides/app.md` (the adopt and checks sections); `docs/src/start/adopt.md` (one paragraph: the same steps from the app); in `docs/design/architecture.md` the A§8.1 and A§21 sentences only
+- **Depends:** D6b.
+- **Sections:** app.md §10.1 to §10.5, §10.6 (checks, without the fix buttons), §10.9 and §10.10 (D8a rows), §10.11, §10.12 (VA18); §2.3, §2.8, §2.12, §3.4, §4.1, §4.5.
+- **Work:**
+  - `src/adopt.rs`: `CliCall` (the D8a calls), `CasterCli` with `NativeCli` and `FakeCli`, the envelope reader with its caps, the redaction, one call at a time.
+  - `Confirm::pick_folder` (native and fake), `ConfirmRequest::run` and `Choice::Run`; `owner::setup_refusal`.
+  - The folder's state, kept in Rust; commands `adopt_pick`, `adopt_view`, `adopt_plan`, `adopt_apply`, `adopt_undo`, `adopt_close` and `checks_run`; `src/checks.rs`.
+  - Frontend: "Add a project folder…", the Adopt panel with its text-only diff view, the Checks section, the empty state.
+  - The CAP011 rows, the R-OWN-02 mapping, the guide and adopt.md paragraphs, the A§ sentences.
+- **Acceptance:**
+  - `CI=true cargo test --manifest-path crates/caster-app/Cargo.toml --target-dir build/D8a/target-app --locked`, including every D8a name of §10.11
+  - the clippy and fmt lines of D1a for the app crate
+  - `npm --prefix app run check` and `npm --prefix app test`
+  - `cargo run -p xtask --locked -- app gen --check` and `-- app smoke` (the new landmarks, no step run)
+  - `cargo test -p xtask --locked` and `cargo clippy -p xtask --all-targets --locked -- -D warnings`
+  - `cargo run -p xtask --locked -- capabilities`, `-- rules` and `-- check`
+  - by hand, with the owner present (VA18): adopt an empty scratch folder end to end (git init, init, setup, checks); Cancel at each confirm runs nothing; Undo restores the folder
+- **Model:** opus, high. **Estimate:** 4 h.
+
+#### D8b. Start the orchestrator from the app, and fix checks
+- **Owner paths:** in `crates/caster-claude/src/attach.rs` and `crates/caster-claude/src/cli.rs` the console code only (`open_console`, the failure message); `crates/caster-app/**` except `Cargo.toml` and `Cargo.lock`; `app/**`; in `xtask/src/capabilities.rs` the `APP_CONFINED` rows only; in `methodology/rules.toml` the `tests` of R-OWN-02, R-CLAUDE-01 and R-SEND-01 only, and `methodology/14-safety.md` as regenerated; `plugin/skills/orchestrate/SKILL.md` (one Rules bullet); `docs/src/guides/app.md` (the start section and the "never does" bullet)
+- **Depends:** D8a.
+- **Sections:** app.md §10.6 (fix buttons, the gate), §10.7, §10.9 and §10.10 (D8b rows), §10.11, §10.12 (VA19); §2.4, §3.9, §4.3; A§8.3 (`up`), A§10.4, A§11 (R-CLAUDE-01).
+- **Work:**
+  - `attach::open_console` with its pure argv check, and `open_console_refuses_claude`.
+  - `src/console.rs` with `ConsoleCommand::Up`, one console per project and its exit status read; `StartState`, `session_start`, `session_start_state`, `start:changed`, the cache invalidation while starting.
+  - The fix table of §10.6 in `src/checks.rs`, `checks_fix`, `GateInstallPlan` and `GateInstall`, and `attest-private` in `acts::ACT_OPS`.
+  - Frontend: Start on Session and on the card, with its states; the fix buttons.
+  - The CAP011 rows, the rules mapping, the orchestrate bullet within its token budget, the guide.
+- **Acceptance:**
+  - `CI=true cargo test -p caster-claude --locked --features caster-claude/canary-endpoint`, and the clippy and fmt lines for caster-claude
+  - the app crate's test line with `build/D8b/target-app`, and its clippy and fmt lines
+  - `npm --prefix app run check` and `npm --prefix app test`
+  - `cargo run -p xtask --locked -- app gen --check` and `-- app smoke`
+  - `cargo test -p xtask --locked` (including `app_has_no_claude_session_flags`) and `cargo clippy -p xtask --all-targets --locked -- -D warnings`
+  - `cargo run -p xtask --locked -- capabilities`, `-- rules`, `-- budgets` and `-- check`
+  - `git diff --exit-code -- Cargo.lock`
+  - by hand, with the owner present (VA19): Start from an app opened from the Start menu; the session registers and Session shows its chat; a second Start is refused while the first is starting
+- **Model:** opus, high. **Estimate:** 3.5 h.
+
+#### D8c. Executors from the app: allow, configure, clone, install, log in, smoke
+- **Owner paths:** `crates/caster-adopt/**` except `Cargo.toml` (setup's `--executor`, its record and uninstall); in `crates/caster-contracts/src/input.rs` `SetupInput.executors` only; `schemas/v1/**` and `docs/src/reference/**` as regenerated; `crates/caster-app/**` except `Cargo.toml` and `Cargo.lock`; `app/**`; in `methodology/rules.toml` the `tests` of R-CRED-01 only, and `methodology/14-safety.md` as regenerated; `docs/src/guides/adding-an-executor.md`; `docs/src/guides/app.md` (the executors section); in `docs/design/architecture.md` the A§8.2 and A§16 setup lines only
+- **Depends:** D8b.
+- **Sections:** app.md §10.8, §10.9 and §10.10 (D8c rows), §10.11, §10.12 (VA20); A§12, A§16; `docs/src/guides/adding-an-executor.md`.
+- **Work:**
+  - `setup --executor <N>` with its defaults, refusals, record and uninstall, and the three caster-adopt tests; `cargo xtask schemas` and `reference` regenerated; the app's generated files regenerated.
+  - `executor.list` in `READ_OPS`; `src/executors.rs` with the steps of §10.8; `ConsoleCommand::ExecutorLogin`; the polling and `executors:changed`; commands `executors_list`, `executor_plan`, `executor_apply`, `executor_smoke` and `executor_login`.
+  - Frontend: the Executors section.
+  - The R-CRED-01 mapping, the guides, the A§ lines.
+- **Acceptance:**
+  - `CI=true cargo test -p caster-adopt -p caster-contracts --locked`, and their clippy and fmt lines
+  - `cargo run -p xtask --locked -- schemas`, then `git diff --exit-code -- schemas/` against the slice's own regenerated files, and `-- reference --check`
+  - the app crate's test line with `build/D8c/target-app`, and its clippy and fmt lines
+  - `npm --prefix app run check` and `npm --prefix app test`
+  - `cargo run -p xtask --locked -- app gen --check`, `-- app smoke`, `-- capabilities`, `-- rules` and `-- check`
+  - by hand, with the owner's go (VA20): add Kimi to a scratch project from the app, up to a passing smoke
+- **Model:** opus, high. **Estimate:** 4 h.
