@@ -625,17 +625,48 @@ pub fn budget_tsv(report: &serde_json::Value) -> Result<String> {
             .with_context(|| format!("the smoke report has no numeric {key}"))
     };
     let open = number("memory_open")?;
+    let open_private = number("memory_open_private")?;
     let tray = number("memory_tray")?;
+    let tray_private = number("memory_tray_private")?;
     let destroyed = report["webview_destroyed"].as_bool() == Some(true);
     let reopened = report["app_window_reopens_from_tray"].as_bool() == Some(true);
     if !destroyed || !reopened {
         bail!("tray measurement needs webview destruction and a reopened window");
     }
     Ok(format!(
-        "state\tworking_set_bytes\tbudget_bytes\twebview_destroyed\treopened\n\
-         window_open\t{open}\t{OPEN_MEMORY_BUDGET}\t\t\n\
-         tray_after_10s\t{tray}\t{TRAY_MEMORY_BUDGET}\t{destroyed}\t{reopened}\n"
+        "state\tworking_set_bytes\tbudget_bytes\tprivate_working_set_bytes\twebview_destroyed\treopened\n\
+         window_open\t{open}\t{OPEN_MEMORY_BUDGET}\t{open_private}\t\t\n\
+         tray_after_10s\t{tray}\t{TRAY_MEMORY_BUDGET}\t{tray_private}\t{destroyed}\t{reopened}\n"
     ))
+}
+
+/// The per-process detail behind both process-tree memory samples.
+pub fn budget_processes_tsv(report: &serde_json::Value) -> Result<String> {
+    let mut text = String::from("state\tpid\tprocess\trole\tworking_set_bytes\tprivate_working_set_bytes\n");
+    for (state, key) in [
+        ("window_open", "memory_open_processes"),
+        ("tray_after_10s", "memory_tray_processes"),
+    ] {
+        let processes = report[key]
+            .as_array()
+            .with_context(|| format!("the smoke report has no process list {key}"))?;
+        for process in processes {
+            let number = |field| {
+                process[field]
+                    .as_u64()
+                    .with_context(|| format!("a {key} process has no numeric {field}"))
+            };
+            text.push_str(&format!(
+                "{state}\t{}\t{}\t{}\t{}\t{}\n",
+                number("pid")?,
+                process["name"].as_str().unwrap_or_default(),
+                process["role"].as_str().unwrap_or_default(),
+                number("working_set_bytes")?,
+                number("private_working_set_bytes")?,
+            ));
+        }
+    }
+    Ok(text)
 }
 
 /// `app smoke` (§6.4): the release app on the demo project, with an emptied environment and its own data dir.
@@ -758,10 +789,15 @@ fn smoke(root: &Path, node: &Node, measure: bool) -> Result<()> {
         let budget = budget_tsv(&report)?;
         let budget_file = root.join("build/app/budget.tsv");
         std::fs::write(&budget_file, budget).with_context(|| format!("cannot write {}", budget_file.display()))?;
+        let processes_file = root.join("build/app/budget-processes.tsv");
+        std::fs::write(&processes_file, budget_processes_tsv(&report)?)
+            .with_context(|| format!("cannot write {}", processes_file.display()))?;
         let open = report["memory_open"].as_u64().unwrap_or_default();
+        let open_private = report["memory_open_private"].as_u64().unwrap_or_default();
         let tray = report["memory_tray"].as_u64().unwrap_or_default();
+        let tray_private = report["memory_tray_private"].as_u64().unwrap_or_default();
         eprintln!(
-            "app smoke: memory open={open} B, tray after 10 s={tray} B ({})",
+            "app smoke: memory open={open} B (private {open_private} B), tray after 10 s={tray} B (private {tray_private} B) ({})",
             budget_file.display()
         );
         if open > OPEN_MEMORY_BUDGET * 125 / 100 || tray > TRAY_MEMORY_BUDGET * 125 / 100 {
@@ -1076,13 +1112,26 @@ mod tests {
     fn app_smoke_budget_records_open_and_destroyed_tray_samples() {
         let good = serde_json::json!({
             "memory_open": 123_000_000,
+            "memory_open_private": 90_000_000,
+            "memory_open_processes": [{
+                "pid": 10, "name": "caster-app.exe", "role": "caster-app",
+                "working_set_bytes": 40_000_000, "private_working_set_bytes": 35_000_000
+            }],
             "memory_tray": 45_000_000,
+            "memory_tray_private": 30_000_000,
+            "memory_tray_processes": [{
+                "pid": 10, "name": "caster-app.exe", "role": "caster-app",
+                "working_set_bytes": 45_000_000, "private_working_set_bytes": 30_000_000
+            }],
             "webview_destroyed": true,
             "app_window_reopens_from_tray": true
         });
         let text = budget_tsv(&good).unwrap();
-        assert!(text.contains("window_open\t123000000\t200000000"));
-        assert!(text.contains("tray_after_10s\t45000000\t60000000\ttrue\ttrue"));
+        assert!(text.contains("window_open\t123000000\t200000000\t90000000"));
+        assert!(text.contains("tray_after_10s\t45000000\t60000000\t30000000\ttrue\ttrue"));
+        let processes = budget_processes_tsv(&good).unwrap();
+        assert!(processes.contains("window_open\t10\tcaster-app.exe\tcaster-app\t40000000\t35000000"));
+        assert!(processes.contains("tray_after_10s\t10\tcaster-app.exe\tcaster-app\t45000000\t30000000"));
         assert!(budget_tsv(&serde_json::json!({})).is_err());
         let mut missing_reopen = good;
         missing_reopen["app_window_reopens_from_tray"] = serde_json::json!(false);

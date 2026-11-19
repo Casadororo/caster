@@ -7,7 +7,7 @@
 //! every file the app wrote, writes the report and exits: 0 when every screen showed its data with no error, else
 //! 1. Without an answer within 60 s the report says so and the app exits 1. The smoke never runs an act.
 
-use crate::ipc::types::{SmokePage, SmokeReport};
+use crate::ipc::types::{SmokePage, SmokeProcessMemory, SmokeReport};
 use crate::paths::{AppPaths, write_atomic};
 use crate::state::AppCore;
 use std::path::{Path, PathBuf};
@@ -53,8 +53,70 @@ pub fn complete(page: SmokePage, origin: String, paths: &AppPaths, noted: &[Path
     }
 }
 
-/// The working set of this process and all its descendants, in bytes.
-pub fn tree_working_set() -> Option<u64> {
+struct TreeMemory {
+    working_set: u64,
+    private_working_set: Option<u64>,
+    processes: Vec<SmokeProcessMemory>,
+}
+
+#[cfg(windows)]
+fn private_working_sets() -> Option<std::collections::BTreeMap<u32, u64>> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        #[serde(rename = "IDProcess")]
+        pid: u32,
+        #[serde(rename = "WorkingSetPrivate")]
+        bytes: u64,
+    }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "@(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop | Select-Object IDProcess,WorkingSetPrivate) | ConvertTo-Json -Compress",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let rows: Vec<Row> = serde_json::from_slice(&output.stdout).ok()?;
+    Some(rows.into_iter().map(|row| (row.pid, row.bytes)).collect())
+}
+
+#[cfg(not(windows))]
+fn private_working_sets() -> Option<std::collections::BTreeMap<u32, u64>> {
+    None
+}
+
+fn process_role(root: sysinfo::Pid, pid: sysinfo::Pid, name: &str, cmd: &[std::ffi::OsString]) -> &'static str {
+    let name = name.to_ascii_lowercase();
+    if pid == root || name == "caster-app.exe" || name == "caster-app" {
+        return "caster-app";
+    }
+    if name != "msedgewebview2.exe" {
+        return "other";
+    }
+    let kind = cmd
+        .iter()
+        .find_map(|arg| arg.to_string_lossy().strip_prefix("--type=").map(str::to_owned));
+    match kind.as_deref() {
+        None => "browser",
+        Some("gpu-process") => "gpu",
+        Some("renderer") => "renderer",
+        Some("utility") => "utility",
+        Some("crashpad-handler") => "crashpad",
+        Some(_) => "webview2-other",
+    }
+}
+
+/// The working sets of this process and all its descendants. Windows' private working set excludes pages shared
+/// between processes; the ordinary working set counts those shared pages in every process that maps them.
+fn tree_memory() -> Option<TreeMemory> {
+    let private = private_working_sets();
     let mut system = sysinfo::System::new_all().ok()?;
     system.refresh_all();
     let root = sysinfo::Pid::from_u32(std::process::id());
@@ -70,13 +132,41 @@ pub fn tree_working_set() -> Option<u64> {
             break;
         }
     }
-    let bytes = system
+    let mut processes: Vec<_> = system
         .processes()
         .iter()
         .filter(|(pid, _)| members.contains(pid))
-        .map(|(_, process)| process.memory())
-        .sum();
-    Some(bytes)
+        .map(|(pid, process)| {
+            let name = process.name().to_string_lossy().into_owned();
+            SmokeProcessMemory {
+                pid: pid.as_u32(),
+                role: process_role(root, *pid, &name, process.cmd()).into(),
+                name,
+                working_set_bytes: process.memory(),
+                private_working_set_bytes: private.as_ref().and_then(|rows| rows.get(&pid.as_u32()).copied()),
+            }
+        })
+        .collect();
+    processes.sort_by(|a, b| {
+        b.working_set_bytes
+            .cmp(&a.working_set_bytes)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
+    let working_set = processes.iter().map(|process| process.working_set_bytes).sum();
+    let private_working_set = private
+        .as_ref()
+        .and_then(|_| processes.iter().map(|process| process.private_working_set_bytes).sum());
+    Some(TreeMemory {
+        working_set,
+        private_working_set,
+        processes,
+    })
+}
+
+/// The working set of this process and all its descendants, in bytes.
+pub fn tree_working_set() -> Option<u64> {
+    tree_memory().map(|memory| memory.working_set)
 }
 
 /// The report when the page never answered.
@@ -117,13 +207,21 @@ pub fn start<R: Runtime>(app: tauri::AppHandle<R>, core: Arc<AppCore>, file: Pat
                 }
             };
             if core.launch.measure_tray {
-                report.memory_open = tree_working_set();
+                if let Some(memory) = tree_memory() {
+                    report.memory_open = Some(memory.working_set);
+                    report.memory_open_private = memory.private_working_set;
+                    report.memory_open_processes = memory.processes;
+                }
                 if let Some(window) = app.get_webview_window(crate::window::MAIN) {
                     crate::window::close_main(&window, &core);
                 }
                 std::thread::sleep(Duration::from_secs(10));
                 report.webview_destroyed = Some(app.get_webview_window(crate::window::MAIN).is_none());
-                report.memory_tray = tree_working_set();
+                if let Some(memory) = tree_memory() {
+                    report.memory_tray = Some(memory.working_set);
+                    report.memory_tray_private = memory.private_working_set;
+                    report.memory_tray_processes = memory.processes;
+                }
                 crate::window::open_main(&app, &core);
                 let reopened_at = Instant::now();
                 let reopened = loop {
@@ -211,5 +309,26 @@ mod tests {
         assert_eq!(origin_of(&url), "http://tauri.localhost");
         let dev: tauri::Url = "http://127.0.0.1:5173/".parse().unwrap();
         assert_eq!(origin_of(&dev), "http://127.0.0.1:5173");
+    }
+
+    #[test]
+    fn smoke_memory_roles_identify_webview2_processes() {
+        let root = sysinfo::Pid::from_u32(10);
+        let args = |kind: &str| vec![std::ffi::OsString::from(format!("--type={kind}"))];
+        assert_eq!(process_role(root, root, "caster-app.exe", &[]), "caster-app");
+        assert_eq!(process_role(root, 11.into(), "msedgewebview2.exe", &[]), "browser");
+        assert_eq!(
+            process_role(root, 11.into(), "msedgewebview2.exe", &args("gpu-process")),
+            "gpu"
+        );
+        assert_eq!(
+            process_role(root, 11.into(), "msedgewebview2.exe", &args("renderer")),
+            "renderer"
+        );
+        assert_eq!(
+            process_role(root, 11.into(), "msedgewebview2.exe", &args("utility")),
+            "utility"
+        );
+        assert_eq!(process_role(root, 11.into(), "other.exe", &[]), "other");
     }
 }

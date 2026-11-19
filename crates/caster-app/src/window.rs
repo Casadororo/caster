@@ -51,6 +51,10 @@ pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -
         .theme(native_theme(core.settings().theme))
         .data_directory(core.paths.webview2())
         .incognito(true)
+        // Keep wry's feature defaults. Software GPU in the browser process had the lowest measured working set.
+        .additional_browser_args(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --in-process-gpu",
+        )
         .devtools(cfg!(debug_assertions))
         .on_navigation(is_app_url)
         .on_new_window(|_url, _features| NewWindowResponse::Deny);

@@ -704,7 +704,7 @@ Until Q-A1 is answered yes, D6 builds them **switched off, with the Settings swi
 | CAP003, `deny.toml` | unchanged for the root workspace; the app's own `deny.toml` allows tokio only below Tauri crates | D1b |
 | CAP004 | `portable-pty` and `vt100` also allowed in caster-claude, file `src/attach.rs` only | D7 only (conditional) |
 | CAP006 | the app crate follows it: no reads of the Claude home and no `claude` spawn outside caster-claude | D1b |
-| CAP008 and app rules | the app crate: spawn sites listed (`src/version.rs` only; `open_terminal` spawns in caster-claude); `WebviewWindowBuilder` only in `src/window.rs`; `dirs`, Tauri's path resolver and `app_data_dir` only in `src/paths.rs`; the clipboard and `attach::open_terminal` only in `src/send.rs` and the open-terminal command; notifications only in `src/notify.rs` | D1b, D5b, D6 |
+| CAP008 and app rules | the app crate: spawn sites listed (`src/version.rs`; `open_terminal` spawns in caster-claude; measure-only `src/smoke.rs` runs fixed-argument, no-window PowerShell to read process performance counters); `WebviewWindowBuilder` only in `src/window.rs`; `dirs`, Tauri's path resolver and `app_data_dir` only in `src/paths.rs`; the clipboard and `attach::open_terminal` only in `src/send.rs` and the open-terminal command; notifications only in `src/notify.rs` | D1b, D5b, D6 |
 | A§2 tiers | `caster-app` tier 4, outside the root workspace | D1b |
 | A§5, A§8.1 | the app's files of §3.11 | D6 |
 | A§8.2 | row `app [args]`: adapter-level command, starts `caster-app` detached after the launch handshake | D6 |

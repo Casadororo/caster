@@ -258,6 +258,18 @@ pub struct SmokePage {
     pub csp_violations: Vec<String>,
 }
 
+/// One process in a `--measure-tray` memory sample.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SmokeProcessMemory {
+    pub pid: u32,
+    pub name: String,
+    pub role: String,
+    pub working_set_bytes: u64,
+    pub private_working_set_bytes: Option<u64>,
+}
+
 /// The `--smoke` report file (§3.6, §6.4): the page's [`SmokePage`], plus the page origin and every file the app
 /// wrote, which only Rust knows. The page never sends these two, so the IPC takes no path.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -273,8 +285,14 @@ pub struct SmokeReport {
     pub written: Vec<String>,
     /// Process-tree working set in bytes with the window open.
     pub memory_open: Option<u64>,
+    /// Process-tree private working set in bytes with the window open.
+    pub memory_open_private: Option<u64>,
+    pub memory_open_processes: Vec<SmokeProcessMemory>,
     /// Process-tree working set in bytes after ten seconds closed to the tray.
     pub memory_tray: Option<u64>,
+    /// Process-tree private working set in bytes after ten seconds closed to the tray.
+    pub memory_tray_private: Option<u64>,
+    pub memory_tray_processes: Vec<SmokeProcessMemory>,
     /// Whether the window was gone before the tray sample.
     pub webview_destroyed: Option<bool>,
     /// Whether `open_main` recreated and showed the window.
