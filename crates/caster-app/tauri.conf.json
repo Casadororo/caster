@@ -51,7 +51,7 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
     "targets": ["nsis"],
     "createUpdaterArtifacts": false,
     "icon": [
