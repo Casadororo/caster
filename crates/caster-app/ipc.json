@@ -637,6 +637,113 @@
         "nothing": true
       },
       "confirm": false
+    },
+    {
+      "name": "adopt_pick",
+      "about": "Picks a folder in a native dialog and reads its init plan.",
+      "args": [],
+      "returns": {
+        "app": "AdoptView"
+      },
+      "confirm": true
+    },
+    {
+      "name": "adopt_view",
+      "about": "The folder being adopted, its steps and its current plan.",
+      "args": [],
+      "returns": {
+        "app": "AdoptView"
+      },
+      "confirm": false
+    },
+    {
+      "name": "adopt_plan",
+      "about": "Reads the init or setup plan without writing.",
+      "args": [
+        {
+          "name": "step",
+          "ts": "step",
+          "optional": false,
+          "schema": {
+            "$ref": "#/schemas/AdoptStepKind"
+          }
+        },
+        {
+          "name": "lang",
+          "ts": "lang",
+          "optional": true,
+          "schema": {
+            "$ref": "#/schemas/OwnerLanguage"
+          }
+        }
+      ],
+      "returns": {
+        "app": "AdoptView"
+      },
+      "confirm": false
+    },
+    {
+      "name": "adopt_apply",
+      "about": "Re-reads and compares the plan, then applies it after a native confirm.",
+      "args": [
+        {
+          "name": "step",
+          "ts": "step",
+          "optional": false,
+          "schema": {
+            "$ref": "#/schemas/AdoptStepKind"
+          }
+        },
+        {
+          "name": "lang",
+          "ts": "lang",
+          "optional": true,
+          "schema": {
+            "$ref": "#/schemas/OwnerLanguage"
+          }
+        }
+      ],
+      "returns": {
+        "app": "AdoptView"
+      },
+      "confirm": true
+    },
+    {
+      "name": "adopt_undo",
+      "about": "Rolls back only the init transaction this app applied, before setup.",
+      "args": [],
+      "returns": {
+        "app": "AdoptView"
+      },
+      "confirm": true
+    },
+    {
+      "name": "adopt_close",
+      "about": "Forgets the picked folder without changing the disk.",
+      "args": [],
+      "returns": {
+        "app": "AdoptView"
+      },
+      "confirm": false
+    },
+    {
+      "name": "checks_run",
+      "about": "Runs caster doctor in the project's main root and returns redacted findings.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        }
+      ],
+      "returns": {
+        "app": "ChecksView"
+      },
+      "confirm": false
     }
   ],
   "events": [
@@ -5357,6 +5464,767 @@
           ]
         }
       }
+    },
+    "AdoptView": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "AdoptView",
+      "description": "The folder currently being adopted and its four steps.",
+      "type": "object",
+      "properties": {
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AdoptStep"
+          },
+          "default": []
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "checks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChecksView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "busy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "folder",
+        "steps",
+        "plan",
+        "checks",
+        "busy"
+      ],
+      "$defs": {
+        "FolderView": {
+          "description": "A picked folder. `shown` is display-only and is never an IPC argument.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "default": ""
+            },
+            "shown": {
+              "type": "string",
+              "default": ""
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "name",
+            "shown",
+            "project"
+          ]
+        },
+        "AdoptStep": {
+          "type": "object",
+          "properties": {
+            "step": {
+              "$ref": "#/$defs/AdoptStepKind",
+              "default": "init"
+            },
+            "state": {
+              "$ref": "#/$defs/StepState",
+              "default": "todo"
+            },
+            "note": {
+              "type": "string",
+              "default": ""
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StepResult"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "step",
+            "state",
+            "note",
+            "result"
+          ]
+        },
+        "AdoptStepKind": {
+          "type": "string",
+          "enum": [
+            "git",
+            "init",
+            "setup",
+            "checks"
+          ]
+        },
+        "StepState": {
+          "type": "string",
+          "enum": [
+            "todo",
+            "done",
+            "skipped",
+            "failed",
+            "refused"
+          ]
+        },
+        "StepResult": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean",
+              "default": false
+            },
+            "txn": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "applied": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "rolled_back": {
+              "type": "boolean",
+              "default": false
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CasterError"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "exit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "default": null
+            },
+            "undo": {
+              "type": "boolean",
+              "default": false
+            },
+            "note": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "ok",
+            "txn",
+            "applied",
+            "rolled_back",
+            "error",
+            "exit",
+            "undo",
+            "note"
+          ]
+        },
+        "CasterError": {
+          "description": "The error every op returns. Messages are fixed strings plus non-secret values (architecture §6.2).",
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/ErrorCode",
+              "default": "INTERNAL"
+            },
+            "category": {
+              "$ref": "#/$defs/Category",
+              "default": "internal"
+            },
+            "message": {
+              "type": "string",
+              "default": ""
+            },
+            "retryable": {
+              "type": "boolean",
+              "default": false
+            },
+            "remediation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Remediation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recovery"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "code",
+            "category",
+            "message",
+            "retryable",
+            "remediation",
+            "recovery"
+          ]
+        },
+        "ErrorCode": {
+          "description": "Every error caster reports. Serialised as `SCREAMING_SNAKE_CASE` (`GATE_FAILED`).\n\n`Debug` prints the serialised name too, so `CasterError`'s message reads `GATE_FAILED: ...`.",
+          "type": "string",
+          "enum": [
+            "USAGE",
+            "CONTRACT_UNSUPPORTED",
+            "CONFIG_MISSING",
+            "CONFIG_INVALID",
+            "CONFIG_SCOPE",
+            "CONFIG_SCHEMA_NEWER",
+            "POLICY_DENIED",
+            "CAPABILITY_DENIED",
+            "SECRET_DETECTED",
+            "OWNER_ONLY",
+            "OWNER_ANSWER_REQUIRED",
+            "PROTECTED_PATH_TOUCHED",
+            "GIT_FAILED",
+            "DIRTY_TREE",
+            "MERGE_CONFLICT",
+            "NOT_FAST_FORWARD",
+            "PUSH_REMOTE",
+            "NOT_PRIVATE",
+            "GATE_FAILED",
+            "GATE_MISSING",
+            "GATE_RUNNING",
+            "REGEN_DIRTY",
+            "REVIEW_MISSING",
+            "REVIEW_UNDECIDED",
+            "REVIEW_INVALID",
+            "REVIEW_STALE",
+            "NOT_FOUND",
+            "BRIEF_LINT",
+            "BRIEF_LEAK",
+            "BRIEF_UNCOMMITTED",
+            "ACCEPTANCE_FAILED",
+            "HOLD_ACTIVE",
+            "BUDGET_HOLD",
+            "RUN_ACTIVE",
+            "REPORT_INVALID",
+            "PROVIDER_UNAVAILABLE",
+            "PROVIDER_AUTH",
+            "EXECUTOR_FAILED",
+            "IO",
+            "TXN_FAILED",
+            "TXN_CONFLICT",
+            "LOCK_TIMEOUT",
+            "INTERNAL",
+            "VERSION_SKEW"
+          ]
+        },
+        "Category": {
+          "description": "The category of an error code (architecture §6.2).",
+          "type": "string",
+          "enum": [
+            "usage",
+            "config",
+            "policy",
+            "owner",
+            "git",
+            "gate",
+            "review",
+            "flow",
+            "provider",
+            "io",
+            "internal"
+          ]
+        },
+        "Remediation": {
+          "description": "What a human or agent should do about an error, for example `{action: \"run\", command: \"caster gate run\"}`.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "description": "`run`, `ask_owner`, `edit` or `docs`.",
+              "type": "string",
+              "default": ""
+            },
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "action",
+            "command"
+          ]
+        },
+        "Recovery": {
+          "description": "A machine-actionable way to recover from an error.",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "retry_after"
+                },
+                "seconds": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "kind",
+                "seconds"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "run"
+                },
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "command"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "ask_owner"
+                },
+                "question": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "question"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "resume"
+                },
+                "agent_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "agent_id"
+              ]
+            }
+          ]
+        },
+        "PlanView": {
+          "type": "object",
+          "properties": {
+            "step": {
+              "type": "string",
+              "default": ""
+            },
+            "preset": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "chained": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "lfs": {
+              "type": "boolean",
+              "default": false
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PlanFile"
+              },
+              "default": []
+            },
+            "hidden_lines": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          "required": [
+            "step",
+            "preset",
+            "chained",
+            "lfs",
+            "files",
+            "hidden_lines"
+          ]
+        },
+        "PlanFile": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "default": ""
+            },
+            "action": {
+              "type": "string",
+              "default": ""
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/DiffLine"
+              },
+              "default": []
+            },
+            "hidden_lines": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          "required": [
+            "path",
+            "action",
+            "lines",
+            "hidden_lines"
+          ]
+        },
+        "DiffLine": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/LineKind",
+              "default": "ctx"
+            },
+            "text": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        "LineKind": {
+          "type": "string",
+          "enum": [
+            "add",
+            "del",
+            "ctx",
+            "hunk",
+            "meta"
+          ]
+        },
+        "ChecksView": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string",
+              "format": "date-time",
+              "default": "1970-01-01T00:00:00Z"
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CheckView"
+              },
+              "default": []
+            }
+          },
+          "required": [
+            "at",
+            "checks"
+          ]
+        },
+        "CheckView": {
+          "type": "object",
+          "properties": {
+            "check": {
+              "$ref": "#/$defs/CheckResult",
+              "default": {
+                "id": "",
+                "family": "",
+                "status": "fail",
+                "message": "",
+                "evidence": [],
+                "fix": null
+              }
+            },
+            "button": {
+              "description": "D8b's fix buttons; every D8a fix remains text.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "check",
+            "button"
+          ]
+        },
+        "CheckResult": {
+          "description": "One doctor check: an ID, a status, evidence and a fix command.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "For example `GIT004`.",
+              "type": "string",
+              "default": ""
+            },
+            "family": {
+              "description": "For example `GIT`.",
+              "type": "string",
+              "default": ""
+            },
+            "status": {
+              "$ref": "#/$defs/CheckStatus",
+              "default": "fail"
+            },
+            "message": {
+              "type": "string",
+              "default": ""
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "fix": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "id",
+            "family",
+            "status",
+            "message",
+            "evidence",
+            "fix"
+          ]
+        },
+        "CheckStatus": {
+          "description": "The result of one doctor check.",
+          "type": "string",
+          "enum": [
+            "pass",
+            "skip",
+            "warn",
+            "fail"
+          ]
+        }
+      }
+    },
+    "ChecksView": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ChecksView",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CheckView"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "at",
+        "checks"
+      ],
+      "$defs": {
+        "CheckView": {
+          "type": "object",
+          "properties": {
+            "check": {
+              "$ref": "#/$defs/CheckResult",
+              "default": {
+                "id": "",
+                "family": "",
+                "status": "fail",
+                "message": "",
+                "evidence": [],
+                "fix": null
+              }
+            },
+            "button": {
+              "description": "D8b's fix buttons; every D8a fix remains text.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "check",
+            "button"
+          ]
+        },
+        "CheckResult": {
+          "description": "One doctor check: an ID, a status, evidence and a fix command.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "For example `GIT004`.",
+              "type": "string",
+              "default": ""
+            },
+            "family": {
+              "description": "For example `GIT`.",
+              "type": "string",
+              "default": ""
+            },
+            "status": {
+              "$ref": "#/$defs/CheckStatus",
+              "default": "fail"
+            },
+            "message": {
+              "type": "string",
+              "default": ""
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "fix": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "id",
+            "family",
+            "status",
+            "message",
+            "evidence",
+            "fix"
+          ]
+        },
+        "CheckStatus": {
+          "description": "The result of one doctor check.",
+          "type": "string",
+          "enum": [
+            "pass",
+            "skip",
+            "warn",
+            "fail"
+          ]
+        }
+      }
+    },
+    "AdoptStepKind": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "AdoptStepKind",
+      "type": "string",
+      "enum": [
+        "git",
+        "init",
+        "setup",
+        "checks"
+      ]
+    },
+    "OwnerLanguage": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "OwnerLanguage",
+      "description": "The fixed owner-language choices accepted by `caster init --lang`.",
+      "type": "string",
+      "enum": [
+        "en",
+        "pt-BR"
+      ]
     }
   }
 }

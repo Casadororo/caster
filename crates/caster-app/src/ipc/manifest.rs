@@ -402,6 +402,77 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: false,
         about: "Opens the orchestrator in a visible terminal after the owner's click, without handing over text.",
     },
+    CommandSpec {
+        name: "adopt_pick",
+        args: &[],
+        returns: Shape::App("AdoptView"),
+        confirm: true,
+        about: "Picks a folder in a native dialog and reads its init plan.",
+    },
+    CommandSpec {
+        name: "adopt_view",
+        args: &[],
+        returns: Shape::App("AdoptView"),
+        confirm: false,
+        about: "The folder being adopted, its steps and its current plan.",
+    },
+    CommandSpec {
+        name: "adopt_plan",
+        args: &[
+            Arg {
+                name: "step",
+                ty: ArgType::App("AdoptStepKind"),
+                optional: false,
+            },
+            Arg {
+                name: "lang",
+                ty: ArgType::App("OwnerLanguage"),
+                optional: true,
+            },
+        ],
+        returns: Shape::App("AdoptView"),
+        confirm: false,
+        about: "Reads the init or setup plan without writing.",
+    },
+    CommandSpec {
+        name: "adopt_apply",
+        args: &[
+            Arg {
+                name: "step",
+                ty: ArgType::App("AdoptStepKind"),
+                optional: false,
+            },
+            Arg {
+                name: "lang",
+                ty: ArgType::App("OwnerLanguage"),
+                optional: true,
+            },
+        ],
+        returns: Shape::App("AdoptView"),
+        confirm: true,
+        about: "Re-reads and compares the plan, then applies it after a native confirm.",
+    },
+    CommandSpec {
+        name: "adopt_undo",
+        args: &[],
+        returns: Shape::App("AdoptView"),
+        confirm: true,
+        about: "Rolls back only the init transaction this app applied, before setup.",
+    },
+    CommandSpec {
+        name: "adopt_close",
+        args: &[],
+        returns: Shape::App("AdoptView"),
+        confirm: false,
+        about: "Forgets the picked folder without changing the disk.",
+    },
+    CommandSpec {
+        name: "checks_run",
+        args: &[PROJECT],
+        returns: Shape::App("ChecksView"),
+        confirm: false,
+        about: "Runs caster doctor in the project's main root and returns redacted findings.",
+    },
 ];
 
 /// The events.
@@ -509,6 +580,10 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("ActOutcomeOwnerAct", output::<ActOutcome<OwnerActOutput>>()),
         ("ActOutcomeAskAnswer", output::<ActOutcome<AskAnswer>>()),
         ("ActOutcomeQueueNote", output::<ActOutcome<QueueNote>>()),
+        ("AdoptView", output::<crate::ipc::types::AdoptView>()),
+        ("ChecksView", output::<crate::ipc::types::ChecksView>()),
+        ("AdoptStepKind", input::<crate::ipc::types::AdoptStepKind>()),
+        ("OwnerLanguage", input::<crate::ipc::types::OwnerLanguage>()),
     ]
 }
 

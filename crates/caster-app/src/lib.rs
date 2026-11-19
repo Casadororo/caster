@@ -16,6 +16,8 @@
 compile_error!("a release build of caster-app needs `--features custom-protocol` (docs/design/app.md §3.1)");
 
 pub mod acts;
+pub mod adopt;
+pub mod checks;
 pub mod command_list;
 pub mod commands;
 pub mod confirm;
@@ -88,6 +90,13 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
             commands::session_feed,
             commands::session_send,
             commands::session_open_terminal,
+            commands::adopt_pick,
+            commands::adopt_view,
+            commands::adopt_plan,
+            commands::adopt_apply,
+            commands::adopt_undo,
+            commands::adopt_close,
+            commands::checks_run,
         ])
 }
 

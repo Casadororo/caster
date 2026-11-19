@@ -399,3 +399,143 @@ impl SendResult {
         }
     }
 }
+
+/// The folder currently being adopted and its four steps.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AdoptView {
+    pub folder: Option<FolderView>,
+    pub steps: Vec<AdoptStep>,
+    pub plan: Option<PlanView>,
+    pub checks: Option<ChecksView>,
+    pub busy: Option<String>,
+}
+
+/// A picked folder. `shown` is display-only and is never an IPC argument.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct FolderView {
+    pub name: String,
+    pub shown: String,
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AdoptStepKind {
+    Git,
+    #[default]
+    Init,
+    Setup,
+    Checks,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum StepState {
+    #[default]
+    Todo,
+    Done,
+    Skipped,
+    Failed,
+    Refused,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AdoptStep {
+    pub step: AdoptStepKind,
+    pub state: StepState,
+    pub note: String,
+    pub result: Option<StepResult>,
+}
+
+/// The fixed owner-language choices accepted by `caster init --lang`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum OwnerLanguage {
+    #[default]
+    #[serde(rename = "en")]
+    En,
+    #[serde(rename = "pt-BR")]
+    PtBr,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PlanView {
+    pub step: String,
+    pub preset: Option<String>,
+    pub chained: Vec<String>,
+    pub lfs: bool,
+    pub files: Vec<PlanFile>,
+    pub hidden_lines: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PlanFile {
+    pub path: String,
+    pub action: String,
+    pub lines: Vec<DiffLine>,
+    pub hidden_lines: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DiffLine {
+    pub kind: LineKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum LineKind {
+    Add,
+    Del,
+    #[default]
+    Ctx,
+    Hunk,
+    Meta,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepResult {
+    pub ok: bool,
+    pub txn: Option<String>,
+    pub applied: Vec<String>,
+    pub rolled_back: bool,
+    pub error: Option<CasterError>,
+    pub exit: Option<i32>,
+    pub undo: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ChecksView {
+    pub at: DateTime<Utc>,
+    pub checks: Vec<CheckView>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CheckView {
+    pub check: caster_contracts::adopt::CheckResult,
+    /// D8b's fix buttons; every D8a fix remains text.
+    pub button: Option<String>,
+}

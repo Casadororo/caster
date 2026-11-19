@@ -1,0 +1,67 @@
+---
+source: tests/adopt.rs
+expression: "redact(&json(value), scratch)"
+---
+{
+  "folder": {
+    "name": "adopt-me",
+    "shown": "//?/[scratch]/adopt-me",
+    "project": null
+  },
+  "steps": [
+    {
+      "step": "git",
+      "state": "skipped",
+      "note": "already a git repository",
+      "result": null
+    },
+    {
+      "step": "init",
+      "state": "todo",
+      "note": "1 file and git config steps",
+      "result": null
+    },
+    {
+      "step": "setup",
+      "state": "todo",
+      "note": "",
+      "result": null
+    },
+    {
+      "step": "checks",
+      "state": "todo",
+      "note": "",
+      "result": null
+    }
+  ],
+  "plan": {
+    "step": "init",
+    "preset": "rust",
+    "chained": [],
+    "lfs": false,
+    "files": [
+      {
+        "path": "caster.toml",
+        "action": "create",
+        "lines": [
+          {
+            "kind": "del",
+            "text": "--- a/caster.toml"
+          },
+          {
+            "kind": "add",
+            "text": "+++ b/caster.toml"
+          },
+          {
+            "kind": "add",
+            "text": "+[project]"
+          }
+        ],
+        "hidden_lines": 0
+      }
+    ],
+    "hidden_lines": 0
+  },
+  "checks": null,
+  "busy": null
+}

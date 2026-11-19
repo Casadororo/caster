@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-adopt-apply"
+description = "Enables the adopt_apply command without any pre-configured scope."
+commands.allow = ["adopt_apply"]
+
+[[permission]]
+identifier = "deny-adopt-apply"
+description = "Denies the adopt_apply command without any pre-configured scope."
+commands.deny = ["adopt_apply"]

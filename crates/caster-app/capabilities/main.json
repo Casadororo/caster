@@ -35,6 +35,13 @@
     "allow-queue-note",
     "allow-session-feed",
     "allow-session-send",
-    "allow-session-open-terminal"
+    "allow-session-open-terminal",
+    "allow-adopt-pick",
+    "allow-adopt-view",
+    "allow-adopt-plan",
+    "allow-adopt-apply",
+    "allow-adopt-undo",
+    "allow-adopt-close",
+    "allow-checks-run"
   ]
 }

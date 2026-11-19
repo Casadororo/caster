@@ -1,0 +1,54 @@
+<script lang="ts">
+  import type { ChecksView } from '../lib/gen/contracts';
+
+  let { checks }: { checks: ChecksView | null } = $props();
+  const visible = $derived((checks?.checks ?? []).filter((c) => c.check.status === 'fail' || c.check.status === 'warn'));
+  const folded = $derived((checks?.checks ?? []).filter((c) => c.check.status === 'pass' || c.check.status === 'skip'));
+</script>
+
+<div class="checks" data-testid="checks">
+  {#if checks === null}
+    <p class="dim">Checks not run.</p>
+  {:else}
+    <p class="dim">Last run {checks.at}</p>
+    {#each visible as item (item.check.id)}
+      <article class={item.check.status}>
+        <strong>{item.check.status.toUpperCase()} {item.check.id}</strong>
+        <p>{item.check.message}</p>
+        {#if item.check.evidence.length}
+          <ul>
+            {#each item.check.evidence as line, i (i)}<li>{line}</li>{/each}
+          </ul>
+        {/if}
+        {#if item.check.fix}<p>Fix: <code>{item.check.fix}</code></p>{/if}
+      </article>
+    {/each}
+    {#if folded.length}<p class="dim">{folded.length} checks passed or skipped.</p>{/if}
+  {/if}
+</div>
+
+<style>
+  .checks {
+    border-top: 1px solid var(--line);
+    margin-top: 12px;
+    padding-top: 8px;
+  }
+  article {
+    border-left: 3px solid var(--amber);
+    padding: 4px 9px;
+    margin: 7px 0;
+  }
+  article.fail {
+    border-color: var(--red);
+  }
+  p {
+    margin: 4px 0;
+  }
+  ul {
+    margin: 4px 0;
+    padding-left: 20px;
+  }
+  .dim {
+    color: var(--dim);
+  }
+</style>

@@ -1,0 +1,54 @@
+---
+source: tests/adopt.rs
+expression: "redact(&json(value), scratch)"
+---
+{
+  "folder": {
+    "name": "adopt-me",
+    "shown": "//?/[scratch]/adopt-me",
+    "project": null
+  },
+  "steps": [
+    {
+      "step": "git",
+      "state": "skipped",
+      "note": "already a git repository",
+      "result": null
+    },
+    {
+      "step": "init",
+      "state": "done",
+      "note": "done",
+      "result": {
+        "ok": true,
+        "txn": "20261119-abcdef",
+        "applied": [
+          "caster.toml"
+        ],
+        "rolled_back": false,
+        "error": null,
+        "exit": null,
+        "undo": false,
+        "note": "applied as one transaction"
+      }
+    },
+    {
+      "step": "setup",
+      "state": "todo",
+      "note": "",
+      "result": null
+    },
+    {
+      "step": "checks",
+      "state": "done",
+      "note": "0 checks",
+      "result": null
+    }
+  ],
+  "plan": null,
+  "checks": {
+    "at": "[time]",
+    "checks": []
+  },
+  "busy": null
+}

@@ -239,3 +239,56 @@ pub async fn session_open_terminal(core: State<'_, Shared>, project: String) -> 
     let core = core.inner().clone();
     blocking(move || acts::session_open_terminal(&core, &project)).await
 }
+
+#[tauri::command]
+pub async fn adopt_pick(core: State<'_, Shared>) -> Result<crate::ipc::types::AdoptView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::adopt::adopt_pick(&core)).await
+}
+
+#[tauri::command]
+pub async fn adopt_view(core: State<'_, Shared>) -> Result<crate::ipc::types::AdoptView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || Ok(crate::adopt::adopt_view(&core))).await
+}
+
+#[tauri::command]
+pub async fn adopt_plan(
+    core: State<'_, Shared>,
+    step: crate::ipc::types::AdoptStepKind,
+    lang: Option<crate::ipc::types::OwnerLanguage>,
+) -> Result<crate::ipc::types::AdoptView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::adopt::adopt_plan(&core, step, lang)).await
+}
+
+#[tauri::command]
+pub async fn adopt_apply(
+    core: State<'_, Shared>,
+    step: crate::ipc::types::AdoptStepKind,
+    lang: Option<crate::ipc::types::OwnerLanguage>,
+) -> Result<crate::ipc::types::AdoptView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::adopt::adopt_apply(&core, step, lang)).await
+}
+
+#[tauri::command]
+pub async fn adopt_undo(core: State<'_, Shared>) -> Result<crate::ipc::types::AdoptView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::adopt::adopt_undo(&core)).await
+}
+
+#[tauri::command]
+pub async fn adopt_close(core: State<'_, Shared>) -> Result<crate::ipc::types::AdoptView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || Ok(crate::adopt::adopt_close(&core))).await
+}
+
+#[tauri::command]
+pub async fn checks_run(
+    core: State<'_, Shared>,
+    project: String,
+) -> Result<crate::ipc::types::ChecksView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::checks::checks_run(&core, &project)).await
+}

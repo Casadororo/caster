@@ -314,6 +314,8 @@ fn rust_type(a: &Arg) -> String {
         ArgType::App("HistorySpan") => "HistorySpan",
         ArgType::App("QuestionNumber") => "u32",
         ArgType::App("FeedSequence") => "u64",
+        ArgType::App("AdoptStepKind") => "crate::ipc::types::AdoptStepKind",
+        ArgType::App("OwnerLanguage") => "crate::ipc::types::OwnerLanguage",
         ArgType::App(other) => panic!("no handler type is allowed for {other}"),
     };
     if a.optional {

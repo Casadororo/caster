@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-adopt-pick"
+description = "Enables the adopt_pick command without any pre-configured scope."
+commands.allow = ["adopt_pick"]
+
+[[permission]]
+identifier = "deny-adopt-pick"
+description = "Denies the adopt_pick command without any pre-configured scope."
+commands.deny = ["adopt_pick"]
