@@ -56,7 +56,8 @@
     const ev = $feedEvent;
     if (!ev || ev.project !== project) return;
     untrack(() => {
-      feed = ev.feed;
+      const truncated = ev.replaced ? ev.feed.truncated : (feed?.truncated ?? false) || ev.feed.truncated;
+      feed = { ...ev.feed, truncated };
       items = appended(items, ev.feed.items, ev.replaced);
       if (ev.replaced) openTools = new Set();
     });
@@ -79,13 +80,21 @@
 
   async function earlier() {
     const first = items[0]?.seq;
-    if (!first || !project) return;
-    const page = await read('session_feed', () => api.sessionFeed(project, first));
-    if (page) {
+    const id = project;
+    if (!first || !id) return;
+    const page = await read('session_feed', () => api.sessionFeed(id, first));
+    if (page && id === project) {
       items = prepended(items, page.items);
       feed = { ...page, items };
       follow = false;
     }
+  }
+
+  function persistDraft(id: string, text: string) {
+    if (!id) return;
+    void read('settings_set', () => api.settingsSet({ drafts: { [id]: text } })).then((settings) => {
+      if (settings) info.update((old) => (old ? { ...old, settings } : old));
+    });
   }
 
   function saveDraft() {
@@ -93,26 +102,28 @@
     const text = draft;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      void read('settings_set', () => api.settingsSet({ drafts: { [id]: text } })).then((settings) => {
-        if (settings) info.update((old) => (old ? { ...old, settings } : old));
-      });
+      saveTimer = undefined;
+      persistDraft(id, text);
     }, 250);
   }
 
   async function send() {
     if (!canSend) return;
+    const id = project;
+    const text = draft;
     sending = true;
     result = '';
     try {
-      const out: SendResult = await api.sessionSend(project, draft);
+      const out: SendResult = await api.sessionSend(id, text);
+      if (id !== project) return;
       result = out.note;
-      if (out.copied) {
+      if (out.copied && draft === text) {
         draft = '';
         saveDraft();
       }
       if (out.seen_at) result += ` Seen in the transcript at ${clock(out.seen_at)}.`;
     } catch (e) {
-      result = e && typeof e === 'object' && 'message' in e ? String(e.message) : String(e);
+      if (id === project) result = e && typeof e === 'object' && 'message' in e ? String(e.message) : String(e);
     } finally {
       sending = false;
     }
@@ -154,7 +165,10 @@
 
   onDestroy(() => {
     request += 1;
-    clearTimeout(saveTimer);
+    if (saveTimer !== undefined) {
+      clearTimeout(saveTimer);
+      persistDraft(project, draft);
+    }
   });
 </script>
 

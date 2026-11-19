@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cleanup, fireEvent, render, screen as dom } from '@testing-library/svelte';
 import App from '../src/App.svelte';
 import { setIpc, type TestIpc } from '../src/lib/ipc';
-import { reset, screen } from '../src/lib/stores/app';
+import { reset, screen, view } from '../src/lib/stores/app';
 import { resetReads } from '../src/lib/stores/reads';
-import type { FeedItem, SessionFeed } from '../src/lib/gen/contracts';
+import type { FeedItem, SendResult, SessionFeed } from '../src/lib/gen/contracts';
 import { appended, bounded, foldTools, looksLikeOwnerAct, toolLabel } from '../src/lib/session';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 
@@ -86,6 +86,51 @@ describe('Session screen', () => {
     expect(ipc.calls.filter((c) => c.cmd === 'session_open_terminal')).toHaveLength(1);
     expect(dom.getByTestId('session-result').textContent).toContain('Seen in the transcript');
     expect(compose.value).toBe('');
+  });
+
+  it('keeps older paging available after an ordinary live delta', async () => {
+    await open({ session_feed: { ...fixture(), truncated: true } });
+    expect(dom.getByTestId('session-earlier')).toBeTruthy();
+    const next: FeedItem = { seq: 9999999, when: null, kind: 'said', text: 'A live answer.' };
+    ipc.emit('feed:appended', {
+      project: 'demo',
+      feed: { ...fixture(), items: [next], truncated: false },
+      replaced: false,
+    });
+    await settle();
+    expect(dom.getByTestId('session-earlier')).toBeTruthy();
+  });
+
+  it('flushes a pending draft when the owner leaves Session', async () => {
+    await open();
+    const compose = dom.getByTestId('session-compose') as HTMLTextAreaElement;
+    await fireEvent.input(compose, { target: { value: 'Keep this draft.' } });
+    screen.set('projects');
+    await settle();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ipc.calls.filter((c) => c.cmd === 'settings_set').map((c) => c.args)).toEqual([
+      { patch: { drafts: { demo: 'Keep this draft.' } } },
+    ]);
+  });
+
+  it('does not clear another project draft when a send finishes', async () => {
+    let finish!: (out: SendResult) => void;
+    const pending = new Promise<SendResult>((resolve) => {
+      finish = resolve;
+    });
+    await open({ session_send: () => pending });
+    const compose = dom.getByTestId('session-compose') as HTMLTextAreaElement;
+    await fireEvent.input(compose, { target: { value: 'Message for demo.' } });
+    await fireEvent.keyDown(compose, { key: 'Enter', ctrlKey: true });
+    view.update((old) => (old ? { ...old, focused: 'other' } : old));
+    await settle();
+    await fireEvent.input(compose, { target: { value: 'Draft for other.' } });
+    finish({
+      session: 'a3f9c2', chars: 16, route: 'handoff', copied: true, terminal_opened: true,
+      entered: false, seen_at: null, note: 'Copied.',
+    });
+    await settle();
+    expect(compose.value).toBe('Draft for other.');
   });
 
   it('offers no composer when there is no live orchestrator', async () => {
