@@ -346,6 +346,8 @@ fn app_second_instance_never_acts() {
     let app = App::new();
     let core = &app.core;
     let root = app.world.root();
+    let project_before = stamps(root);
+    let app_data_before = stamps(&core.paths.root);
     let argv = |a: &[&str]| -> Vec<String> {
         std::iter::once("caster-app")
             .chain(a.iter().copied())
@@ -378,4 +380,6 @@ fn app_second_instance_never_acts() {
         None,
         "everything else is ignored"
     );
+    assert_eq!(stamps(root), project_before, "no ledger act or project file write");
+    assert_eq!(stamps(&core.paths.root), app_data_before, "no app data file write");
 }

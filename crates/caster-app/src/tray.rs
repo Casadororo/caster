@@ -19,7 +19,17 @@ pub fn count_text(count: u32) -> String {
     }
 }
 
-/// The tray tooltip, including each project's count.
+fn clip_tooltip(text: &str) -> String {
+    const MAX_CHARS: usize = 127;
+    if text.chars().count() <= MAX_CHARS {
+        return text.into();
+    }
+    let mut clipped = text.chars().take(MAX_CHARS - 1).collect::<String>();
+    clipped.push('…');
+    clipped
+}
+
+/// The tray tooltip, including each project's count, clipped to Windows' 127-character limit.
 pub fn tooltip(core: &AppCore) -> String {
     let view = core.projects_view();
     let total: u32 = view.projects.iter().map(|p| p.badges.needs_you).sum();
@@ -29,11 +39,12 @@ pub fn tooltip(core: &AppCore) -> String {
         .map(|p| format!("{} {}", p.name, p.badges.needs_you))
         .collect::<Vec<_>>()
         .join(", ");
-    if projects.is_empty() {
+    let text = if projects.is_empty() {
         format!("caster: {total} need you")
     } else {
         format!("caster: {total} need you ({projects})")
-    }
+    };
+    clip_tooltip(&text)
 }
 
 fn menu<R: Runtime>(app: &AppHandle<R>, core: &Arc<AppCore>) -> tauri::Result<Menu<R>> {
@@ -195,5 +206,14 @@ mod tests {
         let plain = icon(0);
         let counted = icon(12);
         assert_ne!(plain.rgba(), counted.rgba());
+    }
+
+    #[test]
+    fn tray_tooltip_clips_to_127_characters_with_an_ellipsis() {
+        let longest = "é".repeat(127);
+        assert_eq!(clip_tooltip(&longest), longest);
+        let clipped = clip_tooltip(&"é".repeat(128));
+        assert_eq!(clipped.chars().count(), 127);
+        assert!(clipped.ends_with('…'));
     }
 }

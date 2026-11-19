@@ -59,36 +59,47 @@ struct TreeMemory {
     processes: Vec<SmokeProcessMemory>,
 }
 
+#[derive(Clone, Copy)]
+struct ProcessMemory {
+    working_set: u64,
+    private_working_set: u64,
+}
+
 #[cfg(windows)]
-fn private_working_sets() -> Option<std::collections::BTreeMap<u32, u64>> {
-    #[derive(serde::Deserialize)]
-    struct Row {
-        #[serde(rename = "IDProcess")]
-        pid: u32,
-        #[serde(rename = "WorkingSetPrivate")]
-        bytes: u64,
-    }
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "@(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop | Select-Object IDProcess,WorkingSetPrivate) | ConvertTo-Json -Compress",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !output.status.success() {
+#[allow(unsafe_code)]
+fn process_memory(pid: u32) -> Option<ProcessMemory> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: zero is a valid initial byte representation for this C counter struct; `cb` is set before use.
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { std::mem::zeroed() };
+    counters.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+    // SAFETY: OpenProcess takes only the access flags and PID and returns an owned handle or null.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
         return None;
     }
-    let rows: Vec<Row> = serde_json::from_slice(&output.stdout).ok()?;
-    Some(rows.into_iter().map(|row| (row.pid, row.bytes)).collect())
+    // SAFETY: the process handle is live, and the EX2 pointer is valid for `cb` bytes for the duration of the call.
+    let ok = unsafe {
+        GetProcessMemoryInfo(
+            process,
+            (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX2).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    };
+    // SAFETY: this is the handle returned above, closed exactly once after its final use.
+    unsafe { CloseHandle(process) };
+    (ok != 0).then_some(ProcessMemory {
+        working_set: counters.WorkingSetSize as u64,
+        private_working_set: counters.PrivateWorkingSetSize as u64,
+    })
 }
 
 #[cfg(not(windows))]
-fn private_working_sets() -> Option<std::collections::BTreeMap<u32, u64>> {
+fn process_memory(_pid: u32) -> Option<ProcessMemory> {
     None
 }
 
@@ -116,7 +127,6 @@ fn process_role(root: sysinfo::Pid, pid: sysinfo::Pid, name: &str, cmd: &[std::f
 /// The working sets of this process and all its descendants. Windows' private working set excludes pages shared
 /// between processes; the ordinary working set counts those shared pages in every process that maps them.
 fn tree_memory() -> Option<TreeMemory> {
-    let private = private_working_sets();
     let mut system = sysinfo::System::new_all().ok()?;
     system.refresh_all();
     let root = sysinfo::Pid::from_u32(std::process::id());
@@ -138,12 +148,13 @@ fn tree_memory() -> Option<TreeMemory> {
         .filter(|(pid, _)| members.contains(pid))
         .map(|(pid, process)| {
             let name = process.name().to_string_lossy().into_owned();
+            let memory = process_memory(pid.as_u32());
             SmokeProcessMemory {
                 pid: pid.as_u32(),
                 role: process_role(root, *pid, &name, process.cmd()).into(),
                 name,
-                working_set_bytes: process.memory(),
-                private_working_set_bytes: private.as_ref().and_then(|rows| rows.get(&pid.as_u32()).copied()),
+                working_set_bytes: memory.map_or_else(|| process.memory(), |memory| memory.working_set),
+                private_working_set_bytes: memory.map(|memory| memory.private_working_set),
             }
         })
         .collect();
@@ -154,9 +165,7 @@ fn tree_memory() -> Option<TreeMemory> {
             .then_with(|| a.pid.cmp(&b.pid))
     });
     let working_set = processes.iter().map(|process| process.working_set_bytes).sum();
-    let private_working_set = private
-        .as_ref()
-        .and_then(|_| processes.iter().map(|process| process.private_working_set_bytes).sum());
+    let private_working_set = processes.iter().map(|process| process.private_working_set_bytes).sum();
     Some(TreeMemory {
         working_set,
         private_working_set,

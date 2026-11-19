@@ -146,7 +146,6 @@ const OUTBOUND_EXEMPT: &[&str] = &["caster-testkit", "xtask"];
 const SPAWN_ALLOWED: &[(&str, &str)] = &[
     ("caster", "src/app.rs"),
     ("caster", "src/cockpit.rs"),
-    ("caster-app", "src/smoke.rs"),
     ("caster-claude", "src/cli.rs"),
     ("caster-claude", "src/proc.rs"),
     ("caster-claude", "src/quota.rs"),
@@ -165,12 +164,12 @@ const SPAWN_ALLOWED: &[(&str, &str)] = &[
 pub const APP_CRATE: &str = "caster-app";
 
 /// CAP011: where the desktop app may use each sensitive API (docs/design/app.md §4.8), by crate-relative file, with
-/// what the pattern finds. The app has no `unsafe` code anywhere (`forbid(unsafe_code)`, VA1).
+/// what the pattern finds. Only the smoke sampler's direct Win32 memory read needs scoped unsafe code.
 const APP_CONFINED: &[(&str, &[&str], &str)] = &[
     (
         r"\bCommand::new\s*\(|\bproc::(run|spawn|output|status)\s*\(",
-        &["src/version.rs", "src/smoke.rs"],
-        "a process started outside src/version.rs or the measure-only src/smoke.rs",
+        &["src/version.rs"],
+        "a process started outside src/version.rs",
     ),
     (
         r"\bWebviewWindowBuilder\b",
@@ -199,8 +198,8 @@ const APP_CONFINED: &[(&str, &[&str], &str)] = &[
     ),
     (
         r"\bunsafe\s*(\{|fn\b|impl\b|extern\b)",
-        &[],
-        "unsafe code in the app (forbid(unsafe_code), VA1)",
+        &["src/smoke.rs"],
+        "unsafe code outside the smoke sampler's direct Win32 memory read",
     ),
 ];
 
@@ -930,10 +929,6 @@ mod tests {
                 "fn w(a: &A) { tauri::WebviewWindowBuilder::new(a, \"main\", u); }\n",
             ),
             ("paths.rs", "fn p() { let _ = dirs::data_local_dir(); }\n"),
-            (
-                "smoke.rs",
-                "fn m() { std::process::Command::new(\"powershell.exe\"); }\n",
-            ),
             ("send.rs", "fn s() { clipboard_write(\"x\"); open_terminal(\"s\"); }\n"),
             ("notify.rs", "fn n(app: &App) { app.notification(); }\n"),
             ("other.rs", "fn o() { let _ = tempdir.path().join(\"x\"); }\n"),

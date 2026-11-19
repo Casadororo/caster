@@ -617,7 +617,7 @@ pub fn smoke_problems(report: &serde_json::Value, demo: &Path, exit_ok: bool, es
 pub const OPEN_MEMORY_BUDGET: u64 = 200_000_000;
 pub const TRAY_MEMORY_BUDGET: u64 = 60_000_000;
 
-/// The two process-tree working sets and their lifecycle evidence.
+/// The two process-tree private working sets, their working-set sums, and lifecycle evidence.
 pub fn budget_tsv(report: &serde_json::Value) -> Result<String> {
     let number = |key| {
         report[key]
@@ -634,9 +634,9 @@ pub fn budget_tsv(report: &serde_json::Value) -> Result<String> {
         bail!("tray measurement needs webview destruction and a reopened window");
     }
     Ok(format!(
-        "state\tworking_set_bytes\tbudget_bytes\tprivate_working_set_bytes\twebview_destroyed\treopened\n\
-         window_open\t{open}\t{OPEN_MEMORY_BUDGET}\t{open_private}\t\t\n\
-         tray_after_10s\t{tray}\t{TRAY_MEMORY_BUDGET}\t{tray_private}\t{destroyed}\t{reopened}\n"
+        "state\tprivate_working_set_bytes\tbudget_bytes\tworking_set_bytes_shared_pages_once_per_process\twebview_destroyed\treopened\n\
+         window_open\t{open_private}\t{OPEN_MEMORY_BUDGET}\t{open}\t\t\n\
+         tray_after_10s\t{tray_private}\t{TRAY_MEMORY_BUDGET}\t{tray}\t{destroyed}\t{reopened}\n"
     ))
 }
 
@@ -797,11 +797,11 @@ fn smoke(root: &Path, node: &Node, measure: bool) -> Result<()> {
         let tray = report["memory_tray"].as_u64().unwrap_or_default();
         let tray_private = report["memory_tray_private"].as_u64().unwrap_or_default();
         eprintln!(
-            "app smoke: memory open={open} B (private {open_private} B), tray after 10 s={tray} B (private {tray_private} B) ({})",
+            "app smoke: private memory open={open_private} B (working set {open} B), tray after 10 s={tray_private} B (working set {tray} B) ({})",
             budget_file.display()
         );
-        if open > OPEN_MEMORY_BUDGET * 125 / 100 || tray > TRAY_MEMORY_BUDGET * 125 / 100 {
-            bail!("the process-tree working set is more than 25% over budget");
+        if open_private > OPEN_MEMORY_BUDGET * 125 / 100 || tray_private > TRAY_MEMORY_BUDGET * 125 / 100 {
+            bail!("the process-tree private working set is more than 25% over budget");
         }
     }
     eprintln!("app smoke: ok ({})", report_file.display());
@@ -1127,8 +1127,11 @@ mod tests {
             "app_window_reopens_from_tray": true
         });
         let text = budget_tsv(&good).unwrap();
-        assert!(text.contains("window_open\t123000000\t200000000\t90000000"));
-        assert!(text.contains("tray_after_10s\t45000000\t60000000\t30000000\ttrue\ttrue"));
+        assert!(
+            text.contains("private_working_set_bytes\tbudget_bytes\tworking_set_bytes_shared_pages_once_per_process")
+        );
+        assert!(text.contains("window_open\t90000000\t200000000\t123000000"));
+        assert!(text.contains("tray_after_10s\t30000000\t60000000\t45000000\ttrue\ttrue"));
         let processes = budget_processes_tsv(&good).unwrap();
         assert!(processes.contains("window_open\t10\tcaster-app.exe\tcaster-app\t40000000\t35000000"));
         assert!(processes.contains("tray_after_10s\t10\tcaster-app.exe\tcaster-app\t45000000\t30000000"));

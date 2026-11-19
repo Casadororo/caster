@@ -51,10 +51,6 @@ pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -
         .theme(native_theme(core.settings().theme))
         .data_directory(core.paths.webview2())
         .incognito(true)
-        // Keep wry's feature defaults. Software GPU in the browser process had the lowest measured working set.
-        .additional_browser_args(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --in-process-gpu",
-        )
         .devtools(cfg!(debug_assertions))
         .on_navigation(is_app_url)
         .on_new_window(|_url, _features| NewWindowResponse::Deny);
@@ -91,6 +87,14 @@ fn save_geometry<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>, mar
     first
 }
 
+fn close_pending() -> bool {
+    CLOSING.load(Ordering::SeqCst)
+}
+
+fn cancel_pending_close() {
+    CLOSING.store(false, Ordering::SeqCst);
+}
+
 /// The one close-to-tray path used by native close, Ctrl+W and `--measure-tray`.
 pub fn close_main<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>) {
     if CLOSING.swap(true, Ordering::SeqCst) {
@@ -109,7 +113,9 @@ pub fn close_main<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>) {
     }
     let window = window.clone();
     let destroy = move || {
-        let _ = window.destroy();
+        if close_pending() {
+            let _ = window.destroy();
+        }
     };
     if first {
         let _ = std::thread::Builder::new()
@@ -126,6 +132,7 @@ pub fn close_main<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>) {
 /// Opens the main window from a handler: the build runs in a task of its own, never in a synchronous handler,
 /// where `WebviewWindowBuilder::build` deadlocks on Windows (§3.2). A window that exists is shown instead.
 pub fn open_main<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>) {
+    cancel_pending_close();
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -185,5 +192,12 @@ mod tests {
             assert!(!ok(bad), "{bad}");
         }
         assert_eq!(ok("http://127.0.0.1:5173/"), !cfg!(feature = "custom-protocol"));
+    }
+
+    #[test]
+    fn open_main_cancels_pending_close_before_delayed_destroy() {
+        CLOSING.store(true, Ordering::SeqCst);
+        cancel_pending_close();
+        assert!(!close_pending());
     }
 }

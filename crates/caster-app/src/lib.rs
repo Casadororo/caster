@@ -176,7 +176,9 @@ pub fn second_launch_target(core: &AppCore, argv: &[String], cwd: &std::path::Pa
 fn second_launch<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>, argv: &[String], cwd: &str) {
     if let Some(id) = second_launch_target(core, argv, std::path::Path::new(cwd)) {
         let _ = reads::focus_project(core, &id);
-        TauriEmit::new(app.clone(), core.clone()).projects_changed(core);
+        if let Some(emit) = core.emitter() {
+            emit.projects_changed(core);
+        }
     }
     window::open_main(app, core);
 }
