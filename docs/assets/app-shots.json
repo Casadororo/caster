@@ -26,7 +26,7 @@
     }
   ],
   "inputs": {
-    "fixture_ipc": "9364dd446a48b9e6829071180ee12660539b0ed079f1649730db38eeaffccab3",
-    "fixture_build": "0fa752ff892e5ed49f45891ef53d4469c7e9c352526c153f843faeaf0e481612"
+    "fixture_ipc": "32b378f3a0a964ed9700e74b761dc47e2f7c2120ecf421143fe83506cf78e830",
+    "fixture_build": "829342e01d8f7ec5e36d72fed9b778cf2c2984e268a122f30e19496731ab539c"
   }
 }
