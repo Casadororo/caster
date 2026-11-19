@@ -14,7 +14,7 @@
 //! The app is its own cargo workspace and builds into its own target dir ([`app_target_dir`]), so it never
 //! invalidates the main workspace's fingerprints. `xtask dist` and `xtask install --app` reuse [`compile`] (the
 //! frontend and the release exe, nothing written to the tree) and `xtask dist` the installer helpers
-//! ([`tauri_cli`], [`build_installer`]); every release build is optimised for size ([`RELEASE_OPT_LEVEL`]).
+//! ([`tauri_cli`], [`build_installer`]); the size-optimised release profile lives in `crates/caster-app/Cargo.toml`.
 
 use crate::util::{EXIT_ERROR, Finding, cargo, fail, read_optional, report, root_or_default, write_if_changed};
 use anyhow::{Context, Result, bail};
@@ -239,17 +239,11 @@ pub fn compile(root: &Path, node: &Node, release: bool) -> Result<PathBuf> {
         "custom-protocol",
     ]);
     if release {
-        cmd.arg("--release").env(RELEASE_OPT_LEVEL.0, RELEASE_OPT_LEVEL.1);
+        cmd.arg("--release");
     }
     status(&mut cmd, "cargo build of the app (custom-protocol)")?;
     Ok(app_exe(root, release))
 }
-
-/// Every release build of the app is optimised for size (`opt-level = "s"`, app.md §3.1 "if the size budget needs
-/// it"): measured on Windows 11, the portable exe is 33.1 MB at the default `opt-level` 3 and 22.9 MB with `s`,
-/// against the budget of 24 MB (§5.9). Set through cargo's environment so that `app build --release`, `xtask dist`,
-/// `xtask install --app` and the installer's Tauri CLI build all produce the same exe.
-pub const RELEASE_OPT_LEVEL: (&str, &str) = ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s");
 
 /// The whole build of §5.4; returns the built exe.
 pub fn build(root: &Path, node: &Node, release: bool) -> Result<PathBuf> {
@@ -849,8 +843,7 @@ pub fn build_installer(root: &Path, node: &Node, cli: &Path) -> Result<PathBuf> 
             .arg(cli)
             .args(installer_args())
             .current_dir(root.join("crates/caster-app"))
-            .env("CARGO_TARGET_DIR", app_target_dir(root))
-            .env(RELEASE_OPT_LEVEL.0, RELEASE_OPT_LEVEL.1),
+            .env("CARGO_TARGET_DIR", app_target_dir(root)),
         "tauri build --bundles nsis (the per-user installer)",
     )?;
     find_installer(&dir, &version)
@@ -1104,8 +1097,13 @@ mod tests {
             dir.join("caster_0.1.0_x64-setup.exe")
         );
         assert!(installer_dir(Path::new("r")).ends_with("release/bundle/nsis"));
-        // The size budget needs opt-level "s" (33.1 MB at 3, 22.9 MB at "s", against 24 MB).
-        assert_eq!(RELEASE_OPT_LEVEL, ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s"));
+        // The size budget needs opt-level "s" (33.1 MB at 3, 22.9 MB at "s", against 24 MB), set in the profile.
+        let manifest =
+            std::fs::read_to_string(crate::util::workspace_root().join("crates/caster-app/Cargo.toml")).unwrap();
+        assert!(
+            manifest.contains("opt-level = \"s\""),
+            "crates/caster-app/Cargo.toml [profile.release]"
+        );
     }
 
     #[test]

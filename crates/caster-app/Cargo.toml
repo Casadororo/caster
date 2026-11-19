@@ -48,6 +48,8 @@ custom-protocol = ["tauri/custom-protocol"]
 lto = "thin"
 strip = true
 codegen-units = 1
+# Size budget (app.md §5.9): 22.9 MB with "s", 33.1 MB at the default 3, against 24 MB.
+opt-level = "s"
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }
