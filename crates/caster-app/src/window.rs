@@ -5,14 +5,16 @@
 //! app's own origin stopped, and every new window denied.
 
 use crate::geometry::{self, Geometry, MIN_SIZE};
-use crate::ipc::types::Theme;
+use crate::ipc::types::{Notice, NoticeLevel, Theme};
 use crate::state::AppCore;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::webview::NewWindowResponse;
-use tauri::{Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{Emitter, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 /// The main window's label; the capability and every event target it.
 pub const MAIN: &str = "main";
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 /// Whether `url` is the app's own page. With the `custom-protocol` feature the page is served by Tauri's protocol
 /// handler (`http://tauri.localhost` on Windows, `tauri://localhost` elsewhere); without it (`cargo xtask app dev`,
@@ -38,6 +40,7 @@ pub fn native_theme(t: Theme) -> Option<tauri::Theme> {
 /// Builds the main window. Called from `setup` for the first window; any later creation (D6: tray, single
 /// instance, notifications) goes through [`open_main`], which builds off the calling handler (§3.2).
 pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -> tauri::Result<WebviewWindow<R>> {
+    CLOSING.store(false, Ordering::SeqCst);
     let saved = geometry::load(&core.paths);
     let (w, h) = saved.size();
     let mut b = WebviewWindowBuilder::new(manager, MAIN, WebviewUrl::App("index.html".into()))
@@ -55,26 +58,88 @@ pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -
         b = b.position(x, y);
     }
     let window = b.build()?;
+    let total = core.projects_view().projects.iter().map(|p| p.badges.needs_you).sum();
+    crate::tray::update_window(&window, total);
     let saver = core.clone();
     let win = window.clone();
     window.on_window_event(move |e| {
-        if matches!(e, WindowEvent::CloseRequested { .. }) {
-            let g = saver.geometry_to_save(current_geometry(&win));
-            if let Err(err) = geometry::save(&saver.paths, &g) {
-                saver.log_error("geometry", &err);
+        if let WindowEvent::CloseRequested { api, .. } = e {
+            if saver.settings().close_to_tray {
+                api.prevent_close();
+                close_main(&win, &saver);
+            } else {
+                save_geometry(&win, &saver, false);
             }
         }
     });
     Ok(window)
 }
 
+fn save_geometry<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>, mark_note: bool) -> bool {
+    let mut g = core.geometry_to_save(current_geometry(window));
+    let first = mark_note && !g.tray_note_seen;
+    if first {
+        g.tray_note_seen = true;
+    }
+    if let Err(err) = geometry::save(&core.paths, &g) {
+        core.log_error("geometry", &err);
+    }
+    first
+}
+
+fn close_pending() -> bool {
+    CLOSING.load(Ordering::SeqCst)
+}
+
+fn cancel_pending_close() {
+    CLOSING.store(false, Ordering::SeqCst);
+}
+
+/// The one close-to-tray path used by native close, Ctrl+W and `--measure-tray`.
+pub fn close_main<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>) {
+    if CLOSING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let first = save_geometry(window, core, true);
+    if first {
+        let _ = window.app_handle().emit_to(
+            MAIN,
+            "app:notice",
+            Notice::new(
+                NoticeLevel::Info,
+                "caster keeps running in the tray; Quit or Ctrl+Q exits",
+            ),
+        );
+    }
+    let window = window.clone();
+    let destroy = move || {
+        if close_pending() {
+            let _ = window.destroy();
+        }
+    };
+    if first {
+        let _ = std::thread::Builder::new()
+            .name("caster-app-close-note".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                destroy();
+            });
+    } else {
+        tauri::async_runtime::spawn(async move { destroy() });
+    }
+}
+
 /// Opens the main window from a handler: the build runs in a task of its own, never in a synchronous handler,
 /// where `WebviewWindowBuilder::build` deadlocks on Windows (§3.2). A window that exists is shown instead.
 pub fn open_main<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>) {
+    cancel_pending_close();
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        if core.take_open_needs() {
+            let _ = app.emit_to(MAIN, "app:open-needs", ());
+        }
         return;
     }
     let (app, core) = (app.clone(), core.clone());
@@ -127,5 +192,12 @@ mod tests {
             assert!(!ok(bad), "{bad}");
         }
         assert_eq!(ok("http://127.0.0.1:5173/"), !cfg!(feature = "custom-protocol"));
+    }
+
+    #[test]
+    fn open_main_cancels_pending_close_before_delayed_destroy() {
+        CLOSING.store(true, Ordering::SeqCst);
+        cancel_pending_close();
+        assert!(!close_pending());
     }
 }

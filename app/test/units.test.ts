@@ -23,6 +23,9 @@ describe('keys', () => {
     expect(action(k('F5'))).toEqual({ kind: 'refresh' });
     expect(action(k('r', { ctrl: true }))).toEqual({ kind: 'refresh' });
     expect(action(k('L', { ctrl: true, shift: true }))).toEqual({ kind: 'theme' });
+    expect(action(k(',', { ctrl: true }))).toEqual({ kind: 'settings' });
+    expect(action(k('w', { ctrl: true }))).toEqual({ kind: 'close' });
+    expect(action(k('q', { ctrl: true, inText: true }))).toEqual({ kind: 'quit' });
     expect(action(k('?'))).toEqual({ kind: 'help' });
     expect(action(k('Escape'))).toEqual({ kind: 'escape' });
     expect(action(k('j'))).toEqual({ kind: 'move', step: 1 });

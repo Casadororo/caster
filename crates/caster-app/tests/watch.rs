@@ -42,8 +42,7 @@ fn settle(w: &mut Watch, core: &AppCore, ms: u64) -> Vec<String> {
 
 fn ops_dir(core: &AppCore) -> PathBuf {
     core.slot("demo")
-        .and_then(|s| s.watch.as_ref())
-        .and_then(|t| t.ops_dir.clone())
+        .and_then(|s| s.watch.as_ref().and_then(|t| t.ops_dir.clone()))
         .expect("the demo project watches its ops dir")
 }
 

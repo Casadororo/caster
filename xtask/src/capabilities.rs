@@ -164,7 +164,7 @@ const SPAWN_ALLOWED: &[(&str, &str)] = &[
 pub const APP_CRATE: &str = "caster-app";
 
 /// CAP011: where the desktop app may use each sensitive API (docs/design/app.md §4.8), by crate-relative file, with
-/// what the pattern finds. The app has no `unsafe` code anywhere (`forbid(unsafe_code)`, VA1).
+/// what the pattern finds. Only the smoke sampler's direct Win32 memory read needs scoped unsafe code.
 const APP_CONFINED: &[(&str, &[&str], &str)] = &[
     (
         r"\bCommand::new\s*\(|\bproc::(run|spawn|output|status)\s*\(",
@@ -198,8 +198,8 @@ const APP_CONFINED: &[(&str, &[&str], &str)] = &[
     ),
     (
         r"\bunsafe\s*(\{|fn\b|impl\b|extern\b)",
-        &[],
-        "unsafe code in the app (forbid(unsafe_code), VA1)",
+        &["src/smoke.rs"],
+        "unsafe code outside the smoke sampler's direct Win32 memory read",
     ),
 ];
 

@@ -104,6 +104,24 @@
       "confirm": false
     },
     {
+      "name": "window_close",
+      "about": "Closes the window through the close-to-tray path.",
+      "args": [],
+      "returns": {
+        "nothing": true
+      },
+      "confirm": false
+    },
+    {
+      "name": "app_quit",
+      "about": "Exits the app, including its tray and watchers.",
+      "args": [],
+      "returns": {
+        "nothing": true
+      },
+      "confirm": false
+    },
+    {
       "name": "smoke_report",
       "about": "The `--smoke` self-test's report; refused outside `--smoke` mode.",
       "args": [
@@ -658,6 +676,13 @@
       }
     },
     {
+      "name": "app:open-needs",
+      "about": "A toast click asks the existing window to show Needs you.",
+      "payload": {
+        "nothing": true
+      }
+    },
+    {
       "name": "smoke:run",
       "about": "`--smoke` only: the page runs its self-test and answers with `smoke_report`.",
       "payload": {
@@ -697,12 +722,17 @@
           "default": {
             "theme": "system",
             "notifications": false,
-            "close_to_tray": false,
+            "close_to_tray": true,
             "drafts": {}
           }
         },
         "smoke": {
           "description": "Whether the app runs its `--smoke` self-test.",
+          "type": "boolean",
+          "default": false
+        },
+        "open_needs": {
+          "description": "A toast click asks a newly created page to open Needs you.",
           "type": "boolean",
           "default": false
         },
@@ -721,6 +751,7 @@
         "owner",
         "settings",
         "smoke",
+        "open_needs",
         "user_config"
       ],
       "$defs": {
@@ -765,7 +796,7 @@
             },
             "close_to_tray": {
               "type": "boolean",
-              "default": false
+              "default": true
             },
             "drafts": {
               "description": "Compose drafts by project ID. Secret-matching drafts are held in memory only.",
@@ -1726,7 +1757,7 @@
         },
         "close_to_tray": {
           "type": "boolean",
-          "default": false
+          "default": true
         },
         "drafts": {
           "description": "Compose drafts by project ID. Secret-matching drafts are held in memory only.",

@@ -10,6 +10,8 @@ pub const COMMANDS: &[&str] = &[
     "project_refresh",
     "settings_get",
     "settings_set",
+    "window_close",
+    "app_quit",
     "smoke_report",
     "owner_state",
     "questions",

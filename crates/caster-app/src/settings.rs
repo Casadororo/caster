@@ -16,10 +16,12 @@ pub const DRAFTS_MAX_BYTES: usize = 64 * 1024;
 
 /// The settings on disk; the defaults when the file is missing or unreadable.
 pub fn load(paths: &AppPaths) -> Settings {
-    std::fs::read(paths.settings())
+    let mut settings = std::fs::read(paths.settings())
         .ok()
         .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    settings.notifications = false;
+    settings
 }
 
 /// Parses the webview's patch: only the known keys, each with its own type. `USAGE` names the problem.
@@ -78,15 +80,13 @@ pub fn check_drafts(
     Ok(s)
 }
 
-/// The settings with `patch` applied. Draft IDs and caps were checked by [`check_drafts`].
+/// The settings with `patch` applied. Notification patches are ignored while Q-A1 is unanswered.
 pub fn apply(current: &Settings, patch: &SettingsPatch) -> Settings {
     let mut s = current.clone();
     if let Some(t) = patch.theme {
         s.theme = t;
     }
-    if let Some(n) = patch.notifications {
-        s.notifications = n;
-    }
+    s.notifications = false;
     if let Some(c) = patch.close_to_tray {
         s.close_to_tray = c;
     }
@@ -97,6 +97,7 @@ pub fn apply(current: &Settings, patch: &SettingsPatch) -> Settings {
 /// draft remains in `s` (the app's memory) but is absent from the file.
 pub fn save(paths: &AppPaths, s: &Settings) -> Result<(), CasterError> {
     let mut on_disk = s.clone();
+    on_disk.notifications = false;
     on_disk
         .drafts
         .retain(|_, text| caster_formats::secrets::guard(text).is_ok());
@@ -133,6 +134,21 @@ mod tests {
             let e = parse_patch(&bad).unwrap_err();
             assert_eq!(e.code, ErrorCode::Usage, "{bad}");
         }
+    }
+
+    #[test]
+    fn app_notifications_cannot_be_enabled_before_q_a1() {
+        assert!(Settings::default().close_to_tray);
+        let p = parse_patch(&json!({"notifications": true})).unwrap();
+        let current = Settings {
+            notifications: true,
+            ..Settings::default()
+        };
+        assert!(!apply(&current, &p).notifications);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::at(dir.path());
+        save(&paths, &current).unwrap();
+        assert!(!load(&paths).notifications);
     }
 
     #[test]

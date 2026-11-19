@@ -79,6 +79,18 @@ pub async fn settings_set(core: State<'_, Shared>, patch: serde_json::Value) -> 
 }
 
 #[tauri::command]
+pub async fn window_close(core: State<'_, Shared>) -> Result<(), CasterError> {
+    core.close_window();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn app_quit(core: State<'_, Shared>) -> Result<(), CasterError> {
+    core.quit();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn smoke_report(core: State<'_, Shared>, report: SmokePage) -> Result<(), CasterError> {
     let core = core.inner().clone();
     blocking(move || reads::smoke_report(&core, report)).await

@@ -22,6 +22,7 @@ pub mod confirm;
 pub mod feed;
 pub mod geometry;
 pub mod launch;
+pub mod notify;
 pub mod owner;
 pub mod paths;
 pub mod projects;
@@ -31,6 +32,7 @@ pub mod settings;
 pub mod smoke;
 pub mod start;
 pub mod state;
+pub mod tray;
 pub mod version;
 pub mod watch;
 pub mod window;
@@ -44,7 +46,8 @@ pub mod ipc {
 use crate::ipc::types::{Notice, OwnerCheck, StatusChanged};
 use crate::state::AppCore;
 use crate::worker::Emit;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tauri::{Emitter, Manager, Runtime};
 
 /// The app's commands, state and plugins on a builder: shared by [`run`] and the wiring tests, which build on
@@ -52,6 +55,7 @@ use tauri::{Emitter, Manager, Runtime};
 /// only: the capability grants the webview none of their commands (§4.4).
 pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::Builder<R> {
     b.plugin(tauri_plugin_dialog::init())
+        .plugin(notify::plugin())
         .plugin(send::plugin())
         .manage(core)
         .invoke_handler(tauri::generate_handler![
@@ -62,6 +66,8 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
             commands::project_refresh,
             commands::settings_get,
             commands::settings_set,
+            commands::window_close,
+            commands::app_quit,
             commands::smoke_report,
             commands::owner_state,
             commands::questions,
@@ -86,27 +92,65 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
 }
 
 /// Emits to the main window only (§3.5).
-struct TauriEmit<R: Runtime>(tauri::AppHandle<R>);
+struct TauriEmit<R: Runtime> {
+    app: tauri::AppHandle<R>,
+    core: Arc<AppCore>,
+    notifications: Mutex<notify::Tracker>,
+}
+
+impl<R: Runtime> TauriEmit<R> {
+    fn new(app: tauri::AppHandle<R>, core: Arc<AppCore>) -> Self {
+        Self {
+            app,
+            core,
+            notifications: Mutex::new(notify::Tracker::default()),
+        }
+    }
+}
 
 impl<R: Runtime> Emit for TauriEmit<R> {
     fn projects_changed(&self, core: &AppCore) {
-        let _ = self.0.emit_to(window::MAIN, "projects:changed", core.projects_view());
+        let _ = self.app.emit_to(window::MAIN, "projects:changed", core.projects_view());
+        tray::update(&self.app, &self.core);
+        let window_focused = self
+            .app
+            .get_webview_window(window::MAIN)
+            .and_then(|w| w.is_focused().ok())
+            .unwrap_or(false);
+        for slot in core.slots() {
+            let Some(snapshot) = slot.last() else { continue };
+            let focused = window_focused && core.focused().as_deref() == Some(&slot.id);
+            let toast = self
+                .notifications
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .poll(
+                    &slot.id,
+                    &snapshot,
+                    core.settings().notifications,
+                    focused,
+                    Instant::now(),
+                );
+            if let Some(toast) = toast {
+                notify::show(&self.app, &self.core, &slot.id, toast);
+            }
+        }
     }
 
     fn status_changed(&self, ev: &StatusChanged) {
-        let _ = self.0.emit_to(window::MAIN, "status:changed", ev);
+        let _ = self.app.emit_to(window::MAIN, "status:changed", ev);
     }
 
     fn notice(&self, n: &Notice) {
-        let _ = self.0.emit_to(window::MAIN, "app:notice", n);
+        let _ = self.app.emit_to(window::MAIN, "app:notice", n);
     }
 
     fn feed_appended(&self, ev: &crate::ipc::types::FeedAppended) {
-        let _ = self.0.emit_to(window::MAIN, "feed:appended", ev);
+        let _ = self.app.emit_to(window::MAIN, "feed:appended", ev);
     }
 
     fn owner_changed(&self, c: &OwnerCheck) {
-        let _ = self.0.emit_to(window::MAIN, "owner:changed", c);
+        let _ = self.app.emit_to(window::MAIN, "owner:changed", c);
     }
 }
 
@@ -118,14 +162,8 @@ pub fn second_launch_target(core: &AppCore, argv: &[String], cwd: &std::path::Pa
     while let Some(a) = it.next() {
         match a.as_str() {
             "--project" => wanted = it.next().and_then(|id| core.slot(id).map(|s| s.id.clone())),
-            "-C" | "--dir" => {
-                wanted = it.next().and_then(|dir| {
-                    let dir = cwd.join(dir);
-                    core.slots()
-                        .iter()
-                        .find(|s| caster_op::same_path(&s.repo, &dir))
-                        .map(|s| s.id.clone())
-                });
+            "-C" => {
+                wanted = it.next().and_then(|dir| core.add_project(&cwd.join(dir)));
             }
             _ => {}
         }
@@ -138,17 +176,19 @@ pub fn second_launch_target(core: &AppCore, argv: &[String], cwd: &std::path::Pa
 fn second_launch<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>, argv: &[String], cwd: &str) {
     if let Some(id) = second_launch_target(core, argv, std::path::Path::new(cwd)) {
         let _ = reads::focus_project(core, &id);
-        TauriEmit(app.clone()).projects_changed(core);
+        if let Some(emit) = core.emitter() {
+            emit.projects_changed(core);
+        }
     }
     window::open_main(app, core);
 }
 
-/// Runs the window: single instance (registered first, except in `--smoke`), the state, the commands, the window,
-/// the worker and the file watcher. With `smoke`, the self-test of §6.4 writes its report there and decides the
-/// exit code. Returns the app's exit code.
+/// Runs the tray, optional window, worker and file watcher. With `smoke`, the self-test writes its report and decides
+/// the exit code. Returns the app's exit code.
 pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32, String> {
     let for_instance = core.clone();
     let for_setup = core.clone();
+    let for_run = core.clone();
     let mut b = tauri::Builder::default();
     // Keyed by the app identifier: with the owner's app running, a smoke run would hand off to it and exit 0 having
     // tested nothing (§3.12).
@@ -160,17 +200,31 @@ pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32,
     builder(core, b)
         .setup(move |app| {
             let handle = app.handle().clone();
-            window::build_main(&handle, &for_setup)?;
+            tray::build(&handle, &for_setup)?;
+            if !for_setup.launch.hidden {
+                window::build_main(&handle, &for_setup)?;
+            }
             let theme_target = handle.clone();
             for_setup.set_theme_hook(Box::new(move |t| {
                 if let Some(w) = theme_target.get_webview_window(window::MAIN) {
                     let _ = w.set_theme(window::native_theme(t));
                 }
             }));
+            let close_handle = handle.clone();
+            let close_core = for_setup.clone();
+            let quit_handle = handle.clone();
+            for_setup.set_window_hooks(
+                Box::new(move || {
+                    if let Some(window) = close_handle.get_webview_window(window::MAIN) {
+                        window::close_main(&window, &close_core);
+                    }
+                }),
+                Box::new(move || quit_handle.exit(0)),
+            );
             // The owner's confirm and the hand-off; `--smoke` never runs an act (§6.4).
             for_setup.set_confirm(Arc::new(confirm::NativeConfirm::new(handle.clone())));
             for_setup.set_deliver(Arc::new(send::NativeDeliver::new(handle.clone())));
-            let emit: Arc<dyn Emit> = Arc::new(TauriEmit(handle.clone()));
+            let emit: Arc<dyn Emit> = Arc::new(TauriEmit::new(handle.clone(), for_setup.clone()));
             for_setup.set_emit(emit.clone());
             let tx = worker::start(for_setup.clone(), emit.clone());
             for_setup.set_jobs(tx);
@@ -181,6 +235,15 @@ pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32,
             Ok(())
         })
         .build(tauri::generate_context!())
-        .map(|app| app.run_return(|_, _| {}))
+        .map(|app| {
+            app.run_return(move |_, event| {
+                if let tauri::RunEvent::ExitRequested { code, api, .. } = event
+                    && code.is_none()
+                    && for_run.settings().close_to_tray
+                {
+                    api.prevent_exit();
+                }
+            })
+        })
         .map_err(|e| e.to_string())
 }

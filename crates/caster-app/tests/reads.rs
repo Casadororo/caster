@@ -210,7 +210,7 @@ fn app_projects_show_missing_and_invalid_configs() {
         ..LaunchOpts::default()
     };
     let core = core_for(&world, launch);
-    let ids: Vec<&str> = core.slots().iter().map(|s| s.id.as_str()).collect();
+    let ids: Vec<String> = core.slots().iter().map(|s| s.id.clone()).collect();
     assert_eq!(
         ids,
         vec!["broken", "demo", "nothing"],
@@ -342,10 +342,12 @@ fn app_quota_tick_writes_only_the_shared_quota_cache() {
 }
 
 #[test]
-fn app_second_launch_focuses_a_listed_project_from_its_own_directory() {
+fn app_second_instance_never_acts() {
     let app = App::new();
     let core = &app.core;
     let root = app.world.root();
+    let project_before = stamps(root);
+    let app_data_before = stamps(&core.paths.root);
     let argv = |a: &[&str]| -> Vec<String> {
         std::iter::once("caster-app")
             .chain(a.iter().copied())
@@ -363,14 +365,21 @@ fn app_second_launch_focuses_a_listed_project_from_its_own_directory() {
     let abs = root.to_string_lossy().into_owned();
     assert_eq!(target(&["-C", &abs], app.world.scratch()).as_deref(), Some("demo"));
     assert_eq!(target(&["--project", "demo"], root).as_deref(), Some("demo"));
+    let added = target(&["-C", "."], app.world.scratch()).expect("a new -C project is added");
+    assert!(
+        core.slot(&added).is_some_and(|s| s.factory().is_none()),
+        "read-only until restart"
+    );
     assert_eq!(
-        target(&["-C", "."], app.world.scratch()),
+        target(&["--dir", "."], root),
         None,
-        "not a listed repository"
+        "the initial-launch alias is not accepted"
     );
     assert_eq!(
         target(&["--project", "nope", "--write-ipc", "x"], root),
         None,
         "everything else is ignored"
     );
+    assert_eq!(stamps(root), project_before, "no ledger act or project file write");
+    assert_eq!(stamps(&core.paths.root), app_data_before, "no app data file write");
 }

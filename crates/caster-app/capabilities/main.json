@@ -14,6 +14,8 @@
     "allow-project-refresh",
     "allow-settings-get",
     "allow-settings-set",
+    "allow-window-close",
+    "allow-app-quit",
     "allow-smoke-report",
     "allow-owner-state",
     "allow-questions",

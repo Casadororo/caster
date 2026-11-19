@@ -65,6 +65,8 @@ export interface AppInfo {
   settings: Settings;
   /** Whether the app runs its `--smoke` self-test. */
   smoke: boolean;
+  /** A toast click asks a newly created page to open Needs you. */
+  open_needs: boolean;
   /** The user config file the projects come from, when one exists. */
   user_config: string | null;
 }

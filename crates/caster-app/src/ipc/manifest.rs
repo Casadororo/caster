@@ -188,6 +188,20 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         about: "Changes the known settings keys and returns the settings.",
     },
     CommandSpec {
+        name: "window_close",
+        args: &[],
+        returns: Shape::Nothing,
+        confirm: false,
+        about: "Closes the window through the close-to-tray path.",
+    },
+    CommandSpec {
+        name: "app_quit",
+        args: &[],
+        returns: Shape::Nothing,
+        confirm: false,
+        about: "Exits the app, including its tray and watchers.",
+    },
+    CommandSpec {
         name: "smoke_report",
         args: &[Arg {
             name: "report",
@@ -416,6 +430,11 @@ pub const EVENT_SPECS: &[EventSpec] = &[
         name: "owner:changed",
         payload: Shape::App("OwnerCheck"),
         about: "The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again).",
+    },
+    EventSpec {
+        name: "app:open-needs",
+        payload: Shape::Nothing,
+        about: "A toast click asks the existing window to show Needs you.",
     },
     EventSpec {
         name: "smoke:run",

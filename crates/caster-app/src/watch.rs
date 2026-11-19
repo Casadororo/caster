@@ -287,7 +287,7 @@ impl Watch {
         };
         let mut failed = Vec::new();
         for s in core.slots() {
-            let Some(t) = crate::feed::targets(core, s) else {
+            let Some(t) = crate::feed::targets(core, &s) else {
                 continue;
             };
             if self.polled.contains(&s.id) {

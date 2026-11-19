@@ -14,9 +14,9 @@ The app is built in slices. This guide describes the whole app as designed and m
 | Packaging: the portable exe, the per-user installer, `cargo xtask install --app` | available |
 | Owner acts: answer, sign off, hold, go, allow protected paths, queue notes, each through a native confirm | D5a |
 | The Session screen: the orchestrator's conversation and a box to write to it | D5b |
-| Tray icon with the count, close to tray, `--hidden`, Settings, notifications (only if you allow them) | D6b |
+| Tray icon with the count, close to tray, `--hidden`, Settings, notifications (only if you allow them) | available |
 
-Until D5a lands, the app only shows: no button in it writes anything. Until D6b lands, closing the window quits the app.
+Until D5a lands, the app only shows: no button in it writes anything.
 
 ## Install
 
@@ -106,9 +106,13 @@ Every write you start goes through one native dialog drawn by the Rust side; the
 
 An act is recorded through the same operations as the CLI, with the provenance `app`, so hooks, `next`, the merge and the cockpit see it at once. Every reason, answer and note passes the secret check before the dialog opens.
 
-## Tray and notifications (D6b)
+## Tray and notifications
 
-A tray icon shows the total count of what needs you (1 to 9, then 9+), with a tooltip per project; its menu lists each project, Open and Quit. Closing the window keeps the app running in the tray with its webview destroyed to free memory; Quit (tray menu or Ctrl+Q) ends it. Windows notifications exist only if you allow them (the owner question Q-A1 in `docs/design/app.md`): until then they are built switched off with the switch hidden. When allowed, they state facts only (project, IDs, a question's title), at most one per project every two minutes, none at start and none for the project you are looking at. They show under the app's own name and icon only for the installed app.
+A tray icon shows the total count of what needs you (1 to 9, then 9+), with a tooltip listing each project's count; the Windows taskbar overlay matches. Its menu lists each project, Open and Quit, and a click opens or focuses the window. `caster app --hidden` starts the core and tray without creating a window or WebView2.
+
+Close to tray is on by default. Closing the window or pressing Ctrl+W saves its geometry, shows a one-time note, and destroys the window and webview while the core keeps watching. Open recreates them. Change this under Settings (Ctrl+,), which also sets the theme. Quit in the tray menu or Ctrl+Q ends the app.
+
+Windows notifications stay off and no notification switch is shown while owner question Q-A1 in `docs/design/app.md` is unanswered. If you later allow them, they state facts only (project, IDs, a question's title), at most one per project every two minutes, none at start and none for the project you are looking at. They show under the app's own name and icon only for the installed app.
 
 ## Keys
 

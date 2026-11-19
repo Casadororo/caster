@@ -60,7 +60,11 @@ pub enum AppCmd {
     /// For the commit gate: `app check` without deny, only when an app path is staged; skips without Node.
     Gate,
     /// The release app's `--smoke` self-test on the demo project under build/app/demo/ (interactive desktop).
-    Smoke,
+    Smoke {
+        /// Measure the open and closed-to-tray process trees into build/app/budget.tsv.
+        #[arg(long)]
+        measure: bool,
+    },
     /// Vite's dev server and the debug app pointed at it (the only build without `custom-protocol`).
     Dev,
 }
@@ -73,7 +77,7 @@ pub fn run(args: &AppArgs) -> ExitCode {
         AppCmd::Run => with_node(|node| run_app(&root, node)),
         AppCmd::Check => with_node(|node| check(&root, node, true)),
         AppCmd::Gate => gate(&root),
-        AppCmd::Smoke => with_node(|node| smoke(&root, node)),
+        AppCmd::Smoke { measure } => with_node(|node| smoke(&root, node, *measure)),
         AppCmd::Dev => with_node(|node| dev(&root, node)),
     }
 }
@@ -610,8 +614,63 @@ pub fn smoke_problems(report: &serde_json::Value, demo: &Path, exit_ok: bool, es
     v
 }
 
+pub const OPEN_MEMORY_BUDGET: u64 = 200_000_000;
+pub const TRAY_MEMORY_BUDGET: u64 = 60_000_000;
+
+/// The two process-tree private working sets, their working-set sums, and lifecycle evidence.
+pub fn budget_tsv(report: &serde_json::Value) -> Result<String> {
+    let number = |key| {
+        report[key]
+            .as_u64()
+            .with_context(|| format!("the smoke report has no numeric {key}"))
+    };
+    let open = number("memory_open")?;
+    let open_private = number("memory_open_private")?;
+    let tray = number("memory_tray")?;
+    let tray_private = number("memory_tray_private")?;
+    let destroyed = report["webview_destroyed"].as_bool() == Some(true);
+    let reopened = report["app_window_reopens_from_tray"].as_bool() == Some(true);
+    if !destroyed || !reopened {
+        bail!("tray measurement needs webview destruction and a reopened window");
+    }
+    Ok(format!(
+        "state\tprivate_working_set_bytes\tbudget_bytes\tworking_set_bytes_shared_pages_once_per_process\twebview_destroyed\treopened\n\
+         window_open\t{open_private}\t{OPEN_MEMORY_BUDGET}\t{open}\t\t\n\
+         tray_after_10s\t{tray_private}\t{TRAY_MEMORY_BUDGET}\t{tray}\t{destroyed}\t{reopened}\n"
+    ))
+}
+
+/// The per-process detail behind both process-tree memory samples.
+pub fn budget_processes_tsv(report: &serde_json::Value) -> Result<String> {
+    let mut text = String::from("state\tpid\tprocess\trole\tworking_set_bytes\tprivate_working_set_bytes\n");
+    for (state, key) in [
+        ("window_open", "memory_open_processes"),
+        ("tray_after_10s", "memory_tray_processes"),
+    ] {
+        let processes = report[key]
+            .as_array()
+            .with_context(|| format!("the smoke report has no process list {key}"))?;
+        for process in processes {
+            let number = |field| {
+                process[field]
+                    .as_u64()
+                    .with_context(|| format!("a {key} process has no numeric {field}"))
+            };
+            text.push_str(&format!(
+                "{state}\t{}\t{}\t{}\t{}\t{}\n",
+                number("pid")?,
+                process["name"].as_str().unwrap_or_default(),
+                process["role"].as_str().unwrap_or_default(),
+                number("working_set_bytes")?,
+                number("private_working_set_bytes")?,
+            ));
+        }
+    }
+    Ok(text)
+}
+
 /// `app smoke` (§6.4): the release app on the demo project, with an emptied environment and its own data dir.
-fn smoke(root: &Path, node: &Node) -> Result<()> {
+fn smoke(root: &Path, node: &Node, measure: bool) -> Result<()> {
     let exe = build(root, node, true)?;
     status(
         cargo()
@@ -678,6 +737,9 @@ fn smoke(root: &Path, node: &Node) -> Result<()> {
         .arg(demo.join("app-data"))
         .arg("-C")
         .arg(demo.join("acme-api"));
+    if measure {
+        cmd.arg("--measure-tray");
+    }
     eprintln!("app: caster-app --smoke on {}", demo.display());
     let started = std::time::Instant::now();
     let mut child = cmd.spawn().with_context(|| format!("cannot start {}", exe.display()))?;
@@ -722,6 +784,25 @@ fn smoke(root: &Path, node: &Node) -> Result<()> {
     let problems = smoke_problems(&report, &demo, exit_ok, &escaped);
     if !problems.is_empty() {
         bail!("the smoke failed: {}", problems.join("; "));
+    }
+    if measure {
+        let budget = budget_tsv(&report)?;
+        let budget_file = root.join("build/app/budget.tsv");
+        std::fs::write(&budget_file, budget).with_context(|| format!("cannot write {}", budget_file.display()))?;
+        let processes_file = root.join("build/app/budget-processes.tsv");
+        std::fs::write(&processes_file, budget_processes_tsv(&report)?)
+            .with_context(|| format!("cannot write {}", processes_file.display()))?;
+        let open = report["memory_open"].as_u64().unwrap_or_default();
+        let open_private = report["memory_open_private"].as_u64().unwrap_or_default();
+        let tray = report["memory_tray"].as_u64().unwrap_or_default();
+        let tray_private = report["memory_tray_private"].as_u64().unwrap_or_default();
+        eprintln!(
+            "app smoke: private memory open={open_private} B (working set {open} B), tray after 10 s={tray_private} B (working set {tray} B) ({})",
+            budget_file.display()
+        );
+        if open_private > OPEN_MEMORY_BUDGET * 125 / 100 || tray_private > TRAY_MEMORY_BUDGET * 125 / 100 {
+            bail!("the process-tree private working set is more than 25% over budget");
+        }
     }
     eprintln!("app smoke: ok ({})", report_file.display());
     Ok(())
@@ -880,7 +961,7 @@ pub fn ci_build(root: &Path) -> ExitCode {
 /// `app-smoke`: the self-test of §6.4.
 pub fn ci_smoke(root: &Path) -> ExitCode {
     match node() {
-        Some(n) => exit_of(smoke(root, &n), "app-smoke"),
+        Some(n) => exit_of(smoke(root, &n, false), "app-smoke"),
         None => fail("app-smoke", &anyhow::anyhow!(NO_NODE)),
     }
 }
@@ -1025,6 +1106,39 @@ mod tests {
         assert!(one(&good, &["C:/x/caster-app.exe.WebView2/a".into()]).contains("outside"));
         assert!(!under("C:/repo/build/app/demo-other/x", demo));
         assert_eq!(smoke_problems(&good, demo, false, &[]).len(), 1, "a failed exit");
+    }
+
+    #[test]
+    fn app_smoke_budget_records_open_and_destroyed_tray_samples() {
+        let good = serde_json::json!({
+            "memory_open": 123_000_000,
+            "memory_open_private": 90_000_000,
+            "memory_open_processes": [{
+                "pid": 10, "name": "caster-app.exe", "role": "caster-app",
+                "working_set_bytes": 40_000_000, "private_working_set_bytes": 35_000_000
+            }],
+            "memory_tray": 45_000_000,
+            "memory_tray_private": 30_000_000,
+            "memory_tray_processes": [{
+                "pid": 10, "name": "caster-app.exe", "role": "caster-app",
+                "working_set_bytes": 45_000_000, "private_working_set_bytes": 30_000_000
+            }],
+            "webview_destroyed": true,
+            "app_window_reopens_from_tray": true
+        });
+        let text = budget_tsv(&good).unwrap();
+        assert!(
+            text.contains("private_working_set_bytes\tbudget_bytes\tworking_set_bytes_shared_pages_once_per_process")
+        );
+        assert!(text.contains("window_open\t90000000\t200000000\t123000000"));
+        assert!(text.contains("tray_after_10s\t30000000\t60000000\t45000000\ttrue\ttrue"));
+        let processes = budget_processes_tsv(&good).unwrap();
+        assert!(processes.contains("window_open\t10\tcaster-app.exe\tcaster-app\t40000000\t35000000"));
+        assert!(processes.contains("tray_after_10s\t10\tcaster-app.exe\tcaster-app\t45000000\t30000000"));
+        assert!(budget_tsv(&serde_json::json!({})).is_err());
+        let mut missing_reopen = good;
+        missing_reopen["app_window_reopens_from_tray"] = serde_json::json!(false);
+        assert!(budget_tsv(&missing_reopen).is_err());
     }
 
     #[test]
