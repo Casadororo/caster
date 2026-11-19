@@ -136,3 +136,27 @@ depends = []
 executor = "claude"
 gate = ""
 touches = []
+
+[[slice]]
+id = "D8a"
+title = "Adopt from the app: folder picker, init and setup plans, checks"
+depends = ["D6b"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D8b"
+title = "Start the orchestrator from the app, and fix checks"
+depends = ["D8a"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "D8c"
+title = "Executors from the app: allow, configure, clone, install, log in, smoke"
+depends = ["D8b"]
+executor = "claude"
+gate = ""
+touches = []
