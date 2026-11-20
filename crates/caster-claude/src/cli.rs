@@ -151,7 +151,26 @@ pub(crate) fn spawn_console(argv: &[String], cwd: &Path, flags: u32) -> Result<C
             }
         }
     }
-    Err(console_failure(&call.what(), failure.as_ref()))
+    Err(console_failure(&console_what(argv), failure.as_ref()))
+}
+
+/// What a console runs, for its failure message: the program's file name (never `claude` unless it is that
+/// program), then the subcommand words up to the first flag, at most three.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn console_what(argv: &[String]) -> String {
+    let Some((program, args)) = argv.split_first() else {
+        return String::new();
+    };
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    std::iter::once(name)
+        .chain(
+            args.iter()
+                .map(String::as_str)
+                .take_while(|a| !a.starts_with('-'))
+                .take(3),
+        )
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The error of a console that did not start: not found anywhere, or the cause the system gave (access denied, a
@@ -159,8 +178,8 @@ pub(crate) fn spawn_console(argv: &[String], cwd: &Path, flags: u32) -> Result<C
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn console_failure(what: &str, cause: Option<&std::io::Error>) -> CasterError {
     let detail = match cause {
-        None => "the claude CLI could not be started (is it installed and on PATH?)".to_string(),
-        Some(e) => format!("the claude CLI was found but did not start ({:?}): {e}", e.kind()),
+        None => "the program could not be started (is it installed and on PATH?)".to_string(),
+        Some(e) => format!("the program was found but did not start ({:?}): {e}", e.kind()),
     };
     CasterError::new(ErrorCode::ProviderUnavailable, format!("{what}: {detail}"))
 }
@@ -176,6 +195,20 @@ pub(crate) fn spawn_console(_argv: &[String], _cwd: &Path, _flags: u32) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_failure_names_the_program() {
+        let argv = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        assert_eq!(console_what(&argv(&[r"C:\bin\caster.exe", "up"])), "caster.exe up");
+        assert_eq!(
+            console_what(&argv(&["claude", "attach", "a3f9c2"])),
+            "claude attach a3f9c2"
+        );
+        assert_eq!(console_what(&argv(&["/usr/bin/caster", "up", "--json"])), "caster up");
+        let err = console_failure(&console_what(&argv(&["caster.exe", "up"])), None);
+        assert!(err.message.starts_with("caster.exe up: "), "{}", err.message);
+        assert!(!err.message.contains("claude"), "{}", err.message);
+    }
 
     #[test]
     fn console_failure_names_the_cause() {

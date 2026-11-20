@@ -13,9 +13,11 @@ use caster_contracts::{CasterError, ErrorCode};
 use caster_op::EnvFacts;
 use serde_json::Value;
 use std::collections::VecDeque;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 const STDOUT_MAX: usize = 8 * 1024 * 1024;
 const FILE_LINES: usize = 400;
@@ -43,7 +45,7 @@ impl TransactionId {
     }
 }
 
-/// Every process call D8a can make. No webview string becomes an argument.
+/// Every process call the app's adoption and check fixes can make. No webview string becomes an argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCall {
     GitInit,
@@ -53,6 +55,8 @@ pub enum CliCall {
     SetupApply,
     Rollback(TransactionId),
     Doctor,
+    GateInstallPlan,
+    GateInstall,
 }
 
 impl CliCall {
@@ -77,6 +81,8 @@ impl CliCall {
             CliCall::SetupApply => vec!["setup".into(), "--yes".into(), "--json".into()],
             CliCall::Rollback(txn) => vec!["rollback".into(), txn.0.clone(), "--yes".into(), "--json".into()],
             CliCall::Doctor => vec!["doctor".into(), "--json".into()],
+            CliCall::GateInstallPlan => vec!["gate".into(), "install".into(), "--plan".into(), "--json".into()],
+            CliCall::GateInstall => vec!["gate".into(), "install".into(), "--json".into()],
         }
     }
 
@@ -85,8 +91,9 @@ impl CliCall {
             CliCall::GitInit => 30,
             CliCall::InitPlan(_) | CliCall::SetupPlan | CliCall::Rollback(_) => 60,
             CliCall::Doctor => 180,
-            CliCall::InitApply(_) => 120,
+            CliCall::InitApply(_) | CliCall::GateInstall => 120,
             CliCall::SetupApply => 300,
+            CliCall::GateInstallPlan => 60,
         })
     }
 }
@@ -129,6 +136,108 @@ impl NativeCli {
     }
 }
 
+fn run_capped(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<caster_io::proc::Output, CasterError> {
+    if !cwd.is_dir() {
+        return Err(CasterError::new(
+            ErrorCode::Io,
+            format!("cannot start {program}: no directory {}", cwd.display()),
+        ));
+    }
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    caster_io::proc::hide_window(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|e| redact_error(CasterError::new(ErrorCode::Io, format!("cannot start {program}: {e}"))))?;
+    let mut readers = Vec::new();
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [
+        child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+        child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+    ];
+    for pipe in pipes {
+        let (tx, rx) = mpsc::channel();
+        let mut pipe = pipe.ok_or_else(|| CasterError::new(ErrorCode::Internal, "the CLI's output pipe is missing"))?;
+        readers.push(rx);
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut overflow = false;
+            let mut buf = [0_u8; 8192];
+            let result = loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) => break Ok((bytes, overflow)),
+                    Ok(n) => {
+                        overflow |= bytes.len().saturating_add(n) > STDOUT_MAX;
+                        let take = STDOUT_MAX.saturating_sub(bytes.len()).min(n);
+                        bytes.extend_from_slice(&buf[..take]);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => break Err(e),
+                }
+            };
+            let _ = tx.send(result);
+        });
+    }
+    let started = Instant::now();
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) => {}
+            Err(e) => {
+                return Err(redact_error(CasterError::new(
+                    ErrorCode::Io,
+                    format!("cannot wait for {program}: {e}"),
+                )));
+            }
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            let mut out = caster_io::proc::Output {
+                timed_out: true,
+                ..Default::default()
+            };
+            for rx in readers {
+                if let Ok(Ok((bytes, _))) = rx.recv_timeout(Duration::from_secs(2)) {
+                    if out.stdout.is_empty() {
+                        out.stdout = String::from_utf8_lossy(&bytes).into_owned();
+                    } else {
+                        out.stderr = String::from_utf8_lossy(&bytes).into_owned();
+                    }
+                }
+            }
+            return Ok(out);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut text = Vec::new();
+    for rx in readers {
+        let (bytes, overflow) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| CasterError::new(ErrorCode::Io, "the CLI's output pipe did not close"))?
+            .map_err(|e| redact_error(CasterError::new(ErrorCode::Io, format!("cannot read {program}: {e}"))))?;
+        if overflow {
+            return Err(CasterError::new(ErrorCode::Internal, "the CLI's stdout exceeded 8 MiB"));
+        }
+        text.push(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    Ok(caster_io::proc::Output {
+        code,
+        stdout: text.remove(0),
+        stderr: text.remove(0),
+        timed_out: false,
+    })
+}
+
 impl CasterCli for NativeCli {
     fn run(&self, call: CliCall, cwd: &Path) -> Result<CliOutput, CasterError> {
         let git = matches!(call, CliCall::GitInit);
@@ -141,13 +250,7 @@ impl CasterCli for NativeCli {
                 .into_owned()
         };
         let args = call.argv();
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let opts = caster_io::proc::RunOpts {
-            cwd: Some(cwd.to_path_buf()),
-            timeout: Some(call.timeout()),
-            ..Default::default()
-        };
-        let out = caster_io::proc::run(&program, &refs, &opts)?;
+        let out = run_capped(&program, &args, cwd, call.timeout()).map_err(redact_error)?;
         if out.timed_out {
             return Ok(CliOutput::error(CasterError::new(
                 ErrorCode::Io,
@@ -164,9 +267,6 @@ impl CasterCli for NativeCli {
                     ..CliOutput::default()
                 })
             };
-        }
-        if out.stdout.len() > STDOUT_MAX {
-            return Err(CasterError::new(ErrorCode::Internal, "the CLI's stdout exceeded 8 MiB"));
         }
         let envelope: Value = serde_json::from_str(out.stdout.trim()).map_err(|_| {
             CasterError::new(
@@ -293,6 +393,9 @@ pub struct Adoption {
     shown: Option<ShownPlan>,
     checks_view: Option<ChecksView>,
     init_txn: Option<TransactionId>,
+    /// Set once setup's apply has been called for this folder, whatever its outcome: Undo init stays blocked even
+    /// after a later setup plan resets the step.
+    setup_ran: bool,
     lang: OwnerLanguage,
     busy: Option<String>,
 }
@@ -321,6 +424,7 @@ impl Adoption {
             shown: None,
             checks_view: None,
             init_txn: None,
+            setup_ran: false,
             lang: OwnerLanguage::En,
             busy: None,
         }
@@ -441,6 +545,22 @@ fn show_setup(a: &mut Adoption, out: SetupOutput) {
     }
 }
 
+pub(crate) fn project_plan(
+    core: &AppCore,
+    folder: PathBuf,
+    project: &str,
+    step: AdoptStepKind,
+) -> Result<AdoptView, CasterError> {
+    let mut a = Adoption::new(folder, Some(project.to_string()));
+    for step in [&mut a.git, &mut a.init, &mut a.setup, &mut a.checks] {
+        step.state = StepState::Skipped;
+        step.note = "already listed as a project".into();
+    }
+    a.step_mut(step).state = StepState::Todo;
+    *lock(&core.adoption) = Some(a);
+    adopt_plan(core, step, None)
+}
+
 pub fn adopt_pick(core: &AppCore) -> Result<AdoptView, CasterError> {
     let initial = core
         .launch
@@ -451,7 +571,7 @@ pub fn adopt_pick(core: &AppCore) -> Result<AdoptView, CasterError> {
     let confirm = core.confirm()?;
     let folder = {
         let _dialog = core.confirm_slot().take()?;
-        confirm.pick_folder()
+        confirm.choose_folder()
     };
     let Some(folder) = folder else {
         return Ok(adopt_view(core));
@@ -461,7 +581,7 @@ pub fn adopt_pick(core: &AppCore) -> Result<AdoptView, CasterError> {
     let project = core
         .slots()
         .iter()
-        .find(|s| caster_op::same_path(&s.repo, &folder))
+        .find(|s| caster_op::same_path(&s.repo, &folder) || caster_op::is_within(&folder, &s.repo))
         .map(|s| s.id.clone());
     if let Some(id) = &project {
         core.set_focused(id);
@@ -505,34 +625,50 @@ pub fn adopt_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguag
         .map(|a| a.folder.clone())
         .ok_or_else(|| CasterError::new(ErrorCode::Usage, "pick a folder first"))?;
     folder_check(core, &folder)?;
-    let mut guard = lock(&core.adoption);
-    let a = guard.as_mut().expect("folder checked");
-    match step {
-        AdoptStepKind::Init => {
-            let lang = lang.unwrap_or(a.lang);
-            a.busy = Some("running caster init --plan…".into());
-            match init_output(core, &a.folder, lang) {
-                Ok(out) => show_init(a, out, lang),
-                Err(e) => {
+    // Marked busy under the lock, which is then released for the CLI call so `adopt_view` shows `busy`; the
+    // one-call-at-a-time rule stays `run`'s global call lock, and a second plan while busy is refused here.
+    let lang = {
+        let mut guard = lock(&core.adoption);
+        let a = guard
+            .as_mut()
+            .filter(|a| a.folder == folder)
+            .ok_or_else(|| CasterError::new(ErrorCode::Usage, "pick a folder first"))?;
+        if a.busy.is_some() {
+            return Err(CasterError::new(ErrorCode::LockTimeout, "another step is running"));
+        }
+        a.busy = Some(
+            if step == AdoptStepKind::Init {
+                "running caster init --plan…"
+            } else {
+                "running caster setup --plan…"
+            }
+            .into(),
+        );
+        lang.unwrap_or(a.lang)
+    };
+    let init = (step == AdoptStepKind::Init).then(|| init_output(core, &folder, lang));
+    let setup = (step == AdoptStepKind::Setup).then(|| setup_output(core, &folder, false));
+    {
+        let mut guard = lock(&core.adoption);
+        // The panel may have been closed, or another folder picked, during the call: the result is then dropped.
+        if let Some(a) = guard.as_mut().filter(|a| a.folder == folder) {
+            a.busy = None;
+            match (init, setup) {
+                (Some(Ok(out)), _) => show_init(a, out, lang),
+                (Some(Err(e)), _) => {
                     a.init.state = StepState::Failed;
                     a.init.result = Some(failure(e, None, false));
                 }
-            }
-        }
-        AdoptStepKind::Setup => {
-            a.busy = Some("running caster setup --plan…".into());
-            match setup_output(core, &a.folder, false) {
-                Ok(out) => show_setup(a, out),
-                Err(e) => {
+                (_, Some(Ok(out))) => show_setup(a, out),
+                (_, Some(Err(e))) => {
                     a.setup.state = StepState::Failed;
                     a.setup.result = Some(failure(e, None, false));
                 }
+                (None, None) => {}
             }
         }
-        _ => {}
     }
-    a.busy = None;
-    Ok(a.view())
+    Ok(adopt_view(core))
 }
 
 fn same_plan(a: &TxnPlan, b: &TxnPlan) -> bool {
@@ -601,17 +737,22 @@ fn plan_view(step: AdoptStepKind, plan: &TxnPlan, preset: Option<&str>, chained:
 }
 
 fn failure(error: CasterError, exit: Option<i32>, undo: bool) -> StepResult {
+    let error = redact_error(error);
     let transaction = matches!(error.code, ErrorCode::TxnFailed | ErrorCode::TxnConflict);
+    let mut note = if transaction {
+        "nothing was changed".to_string()
+    } else {
+        "the step did not complete".to_string()
+    };
+    if let Some(command) = error.remediation.as_ref().and_then(|r| r.command.as_deref()) {
+        note.push_str(&format!("; run `{command}` in a terminal"));
+    }
     StepResult {
         ok: false,
-        error: Some(redact_error(error)),
+        error: Some(error),
         exit,
         undo,
-        note: if transaction {
-            "nothing was changed".into()
-        } else {
-            "the step did not complete".into()
-        },
+        note,
         ..StepResult::default()
     }
 }
@@ -745,7 +886,13 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
         a.shown = Some(ShownPlan {
             step,
             lang,
-            view: plan_view(step, &fresh, None, &[], false),
+            view: plan_view(
+                step,
+                &fresh,
+                shown.view.preset.as_deref(),
+                &shown.view.chained,
+                shown.view.lfs,
+            ),
             raw: fresh,
         });
         let current = a.step_mut(step);
@@ -773,6 +920,11 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
         return Ok(adopt_view(core));
     }
     folder_check(core, &folder)?;
+    if step == AdoptStepKind::Setup
+        && let Some(a) = lock(&core.adoption).as_mut()
+    {
+        a.setup_ran = true;
+    }
     let answer = match step {
         AdoptStepKind::Init => init_apply_output(core, &folder, lang).map(|o| (o.plan, o.result)),
         AdoptStepKind::Setup => setup_output(core, &folder, true).map(|o| (o.plan, o.result)),
@@ -829,7 +981,7 @@ pub fn adopt_undo(core: &AppCore) -> Result<AdoptView, CasterError> {
         let a = guard
             .as_ref()
             .ok_or_else(|| CasterError::new(ErrorCode::Usage, "pick a folder first"))?;
-        if a.setup.state == StepState::Done {
+        if a.setup_ran || matches!(a.setup.state, StepState::Done | StepState::Failed) {
             return Err(CasterError::new(
                 ErrorCode::Usage,
                 "Undo init is unavailable after setup",

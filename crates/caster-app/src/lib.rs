@@ -21,6 +21,7 @@ pub mod checks;
 pub mod command_list;
 pub mod commands;
 pub mod confirm;
+pub mod console;
 pub mod feed;
 pub mod geometry;
 pub mod launch;
@@ -97,6 +98,9 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
             commands::adopt_undo,
             commands::adopt_close,
             commands::checks_run,
+            commands::checks_fix,
+            commands::session_start,
+            commands::session_start_state,
         ])
 }
 
@@ -233,6 +237,7 @@ pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32,
             // The owner's confirm and the hand-off; `--smoke` never runs an act (§6.4).
             for_setup.set_confirm(Arc::new(confirm::NativeConfirm::new(handle.clone())));
             for_setup.set_deliver(Arc::new(send::NativeDeliver::new(handle.clone())));
+            for_setup.set_console(Arc::new(console::NativeConsole::new(handle.clone())));
             let emit: Arc<dyn Emit> = Arc::new(TauriEmit::new(handle.clone(), for_setup.clone()));
             for_setup.set_emit(emit.clone());
             let tx = worker::start(for_setup.clone(), emit.clone());

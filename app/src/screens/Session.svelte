@@ -3,7 +3,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import Markdown from '../components/Markdown.svelte';
   import * as api from '../lib/gen/ipc';
-  import type { FeedItem, SendResult, SessionFeed } from '../lib/gen/contracts';
+  import type { FeedItem, SendResult, SessionFeed, StartState } from '../lib/gen/contracts';
   import { clock } from '../lib/format';
   import { feedEvent, info, read, refreshTick, view } from '../lib/stores/app';
   import { appended, foldTools, looksLikeOwnerAct, prepended, toolLabel } from '../lib/session';
@@ -14,6 +14,8 @@
   let request = 0;
   let draft = $state('');
   let sending = $state(false);
+  let starting = $state(false);
+  let start = $state<StartState | null>(null);
   let result = $state('');
   let openTools = $state(new Set<number>());
   let follow = $state(true);
@@ -24,6 +26,7 @@
   const rows = $derived(foldTools(items));
   const live = $derived(feed?.session.live === true && feed.session.short_id !== '');
   const canSend = $derived(live && $info?.owner.acts === true && !sending && draft.trim() !== '');
+  const canStart = $derived(!live && !starting && $info?.owner.acts === true && Boolean($info.caster_cli) && start?.state !== 'starting');
   const ready = $derived(feed !== null);
 
   async function load(id: string) {
@@ -35,20 +38,45 @@
     follow = true;
   }
 
+  async function loadStart(id: string) {
+    const state = await read('session_start_state', () => api.sessionStartState(id));
+    if (state && id === project) start = state;
+  }
+
+  async function beginStart() {
+    if (!canStart || !project) return;
+    const id = project;
+    starting = true;
+    result = '';
+    try {
+      const state = await api.sessionStart(id);
+      if (id === project) start = state;
+    } catch (e) {
+      if (id === project) result = e && typeof e === 'object' && 'message' in e ? String(e.message) : String(e);
+    } finally {
+      starting = false;
+    }
+  }
+
   $effect(() => {
     const id = $view?.focused ?? '';
     void $refreshTick;
     untrack(() => {
       if (id === project && feed !== null) {
         void load(id);
+        void loadStart(id);
         return;
       }
       project = id;
       feed = null;
+      start = null;
       items = [];
       result = '';
       draft = (id && $info?.settings.drafts[id]) || '';
-      if (id) void load(id);
+      if (id) {
+        void load(id);
+        void loadStart(id);
+      }
     });
   });
 
@@ -61,6 +89,24 @@
       items = appended(items, ev.feed.items, ev.replaced);
       if (ev.replaced) openTools = new Set();
     });
+  });
+
+  $effect(() => {
+    const id = project;
+    let unlisten: (() => void) | undefined;
+    void api.onStartChanged((ev) => {
+      if (ev.project !== id) return;
+      start = ev.state;
+      if (ev.state.state === 'running') void load(id);
+    }).then((off) => (unlisten = off));
+    return () => unlisten?.();
+  });
+
+  $effect(() => {
+    if (start?.state !== 'starting' || !project) return;
+    const id = project;
+    const timer = setInterval(() => void loadStart(id), 5000);
+    return () => clearInterval(timer);
   });
 
   $effect(() => {
@@ -192,39 +238,49 @@
   <div class="chat" bind:this={chat} onscroll={scrolled} role="region" aria-label="Conversation">
     {#if !feed}
       <p class="dim empty">Loading the conversation…</p>
-    {:else if !feed.session.short_id}
-      <p class="dim empty" data-testid="session-none">No live orchestrator session was found. Start one with `caster up` in a terminal.</p>
     {:else}
-      {#if feed.truncated}<button class="earlier" type="button" data-testid="session-earlier" onclick={earlier}>Load earlier</button>{/if}
-      {#if feed.recap}<aside class="recap"><Markdown text={feed.recap} /></aside>{/if}
-      {#each rows as row (row.key)}
-        {#if row.tools}
-          <div class="tools">
-            <button type="button" data-testid="tool-fold" aria-expanded={openTools.has(row.key)} onclick={() => toggleTools(row.key)}>
-              {toolLabel(row.tools.items)} <span>{openTools.has(row.key) ? 'hide' : 'show'}</span>
-            </button>
-            {#if openTools.has(row.key)}
-              <ul data-testid="tool-lines">
-                {#each row.tools.items as tool (tool.seq)}<li class="mono">{tool.text}</li>{/each}
-              </ul>
-            {/if}
-          </div>
-        {:else if row.item}
-          {@const item = row.item}
-          {#if item.kind === 'turn_end'}
-            <div class="turn" data-testid="feed-item"><span>turn {item.text}</span></div>
-          {:else if item.kind === 'notice' || item.kind === 'error'}
-            <div class={item.kind} data-testid="feed-item">{item.text}</div>
-          {:else}
-            <article class:you={item.kind === 'you'} data-testid="feed-item">
-              <div class="meta">{item.kind === 'you' ? 'You' : 'Orchestrator'} <time>{clock(item.when)}</time></div>
-              {#if item.kind === 'said'}<Markdown text={item.text} />{:else}<div class="owner-text">{item.text}</div>{/if}
-            </article>
+      {#if !live}
+        <div class="empty" data-testid="session-none">
+          <p class="dim">No live orchestrator session was found.</p>
+          {#if start}<p class="dim" data-testid="session-start-state">{start.note}</p>{/if}
+          {#if canStart && (start === null || start.state === 'none' || start.state === 'failed')}
+            <button type="button" data-testid="session-start" onclick={beginStart}>Start orchestrator…</button>
           {/if}
-        {/if}
-      {:else}
-        <p class="dim empty">The transcript has no conversation items yet.</p>
-      {/each}
+        </div>
+      {/if}
+      <!-- A session that was found but is not live keeps its transcript below the start. -->
+      {#if feed.session.short_id}
+        {#if feed.truncated}<button class="earlier" type="button" data-testid="session-earlier" onclick={earlier}>Load earlier</button>{/if}
+        {#if feed.recap}<aside class="recap"><Markdown text={feed.recap} /></aside>{/if}
+        {#each rows as row (row.key)}
+          {#if row.tools}
+            <div class="tools">
+              <button type="button" data-testid="tool-fold" aria-expanded={openTools.has(row.key)} onclick={() => toggleTools(row.key)}>
+                {toolLabel(row.tools.items)} <span>{openTools.has(row.key) ? 'hide' : 'show'}</span>
+              </button>
+              {#if openTools.has(row.key)}
+                <ul data-testid="tool-lines">
+                  {#each row.tools.items as tool (tool.seq)}<li class="mono">{tool.text}</li>{/each}
+                </ul>
+              {/if}
+            </div>
+          {:else if row.item}
+            {@const item = row.item}
+            {#if item.kind === 'turn_end'}
+              <div class="turn" data-testid="feed-item"><span>turn {item.text}</span></div>
+            {:else if item.kind === 'notice' || item.kind === 'error'}
+              <div class={item.kind} data-testid="feed-item">{item.text}</div>
+            {:else}
+              <article class:you={item.kind === 'you'} data-testid="feed-item">
+                <div class="meta">{item.kind === 'you' ? 'You' : 'Orchestrator'} <time>{clock(item.when)}</time></div>
+                {#if item.kind === 'said'}<Markdown text={item.text} />{:else}<div class="owner-text">{item.text}</div>{/if}
+              </article>
+            {/if}
+          {/if}
+        {:else}
+          <p class="dim empty">The transcript has no conversation items yet.</p>
+        {/each}
+      {/if}
     {/if}
   </div>
 

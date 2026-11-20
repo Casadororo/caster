@@ -39,4 +39,7 @@ pub const COMMANDS: &[&str] = &[
     "adopt_undo",
     "adopt_close",
     "checks_run",
+    "checks_fix",
+    "session_start",
+    "session_start_state",
 ];

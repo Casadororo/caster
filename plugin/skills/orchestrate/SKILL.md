@@ -29,6 +29,7 @@ or MCP `owner_state` does not show this session as the orchestrator, say so in o
 - Budget `slow`: finish and merge first, prefer small slices and executor routes. Budget `hold`: launch
   nothing.
 - Ask the owner through MCP `ask_add` with a default, and keep working on the default until the answer comes.
+- On a fresh adoption with an empty gate, ask the owner for the verify command, then set it and run `caster gate install`.
 - Never read diffs, logs or long documents here: hand each one to `caster:digest`.
 - Never make an owner act, and never relay one: hold, go, sign-off, answers and allowances are typed by the
   owner.

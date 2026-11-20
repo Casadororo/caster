@@ -160,7 +160,7 @@ pub trait Confirm: Send + Sync {
     fn ask(&self, req: &ConfirmRequest) -> Choice;
 
     /// Opens the native folder picker. The picked path is returned only to Rust.
-    fn pick_folder(&self) -> Option<std::path::PathBuf>;
+    fn choose_folder(&self) -> Option<std::path::PathBuf>;
 }
 
 /// The native dialog, parented to the main window when it exists.
@@ -191,7 +191,7 @@ impl<R: Runtime> Confirm for NativeConfirm<R> {
         choice_from(req, &dialog.blocking_show_with_result())
     }
 
-    fn pick_folder(&self) -> Option<std::path::PathBuf> {
+    fn choose_folder(&self) -> Option<std::path::PathBuf> {
         let mut dialog = self.app.dialog().file();
         if let Some(w) = self.app.get_webview_window(MAIN) {
             dialog = dialog.set_parent(&w);
@@ -249,7 +249,7 @@ impl Confirm for FakeConfirm {
         }
     }
 
-    fn pick_folder(&self) -> Option<std::path::PathBuf> {
+    fn choose_folder(&self) -> Option<std::path::PathBuf> {
         *lock(&self.picks) += 1;
         lock(&self.folder).clone()
     }

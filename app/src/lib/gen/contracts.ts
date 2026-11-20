@@ -189,7 +189,7 @@ export type CheckStatus = 'pass' | 'skip' | 'warn' | 'fail';
 
 export interface CheckView {
   check: CheckResult;
-  /** D8b's fix buttons; every D8a fix remains text. */
+  /** D8b's fix buttons; every other fix remains text. */
   button: string | null;
 }
 
@@ -899,6 +899,21 @@ export interface StageExplain {
   flags: Flag[];
   chain: EvidenceItem[];
 }
+
+export interface StartChanged {
+  project: string;
+  state: StartState;
+}
+
+export interface StartState {
+  state: StartWord;
+  session: string | null;
+  since: string | null;
+  exit: number | null;
+  note: string;
+}
+
+export type StartWord = 'none' | 'starting' | 'running' | 'failed';
 
 /** `status --card` (`caster.status.card/1`): 1.5k tokens or fewer. */
 export interface StatusCard {

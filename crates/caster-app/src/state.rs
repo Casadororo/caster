@@ -51,6 +51,10 @@ pub struct AppCore {
     pub(crate) cli_call: Mutex<()>,
     pub(crate) adoption: Mutex<Option<crate::adopt::Adoption>>,
     pub(crate) checks: Mutex<std::collections::BTreeMap<String, crate::ipc::types::ChecksView>>,
+    pub(crate) starts: Mutex<std::collections::BTreeMap<String, crate::console::Start>>,
+    pub(crate) start_call: Mutex<()>,
+    pub app_exe: Option<PathBuf>,
+    pub(crate) console: Mutex<Option<Arc<dyn crate::console::Console>>>,
     /// The owner's confirm: the native dialog in the window, a scripted one in tests; absent in the headless modes.
     confirm: Mutex<Option<Arc<dyn Confirm>>>,
     /// The hand-off of "act and tell" (§3.9).
@@ -109,6 +113,10 @@ impl AppCore {
             cli_call: Mutex::new(()),
             adoption: Mutex::new(None),
             checks: Mutex::new(std::collections::BTreeMap::new()),
+            starts: Mutex::new(std::collections::BTreeMap::new()),
+            start_call: Mutex::new(()),
+            app_exe: None,
+            console: Mutex::new(None),
             confirm: Mutex::new(None),
             deliver: Mutex::new(None),
             confirm_slot: ConfirmSlot::default(),
@@ -192,6 +200,10 @@ impl AppCore {
 
     pub fn set_cli(&self, cli: Arc<dyn crate::adopt::CasterCli>) {
         *lock(&self.cli) = Some(cli);
+    }
+
+    pub fn set_console(&self, console: Arc<dyn crate::console::Console>) {
+        *lock(&self.console) = Some(console);
     }
 
     /// The owner check's facts with the CLI's version read again (when a probe is set), before an act (§4.1: the

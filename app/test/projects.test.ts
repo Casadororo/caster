@@ -95,6 +95,44 @@ describe('Projects', () => {
     expect(screen.queryByTestId('adopt-panel')).toBeNull();
   });
 
+  it('starts the orchestrator and hides the button when the start state is running', async () => {
+    await mount({
+      app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
+      session_start: snapshot('starting', 'start'),
+    });
+    await fireEvent.click(screen.getByTestId('session-start'));
+    await settle();
+    expect(ipc.calls.filter((c) => c.cmd === 'session_start').map((c) => c.args)).toEqual([{ project: 'demo' }]);
+    expect(screen.queryByTestId('session-start')).toBeNull();
+    ipc.emit('start:changed', {
+      project: 'demo',
+      state: { state: 'running', session: 'main (a3f9c2)', since: null, exit: null, note: 'Orchestrator main is live.' },
+    });
+    await settle();
+    expect(screen.queryByTestId('session-start')).toBeNull();
+    expect(screen.getByTestId('session-start-state').textContent).toContain('main is live');
+  });
+
+  it('sends only the focused project and closed-table check ID to a fix', async () => {
+    const checks = {
+      at: '2026-11-19T20:00:00Z',
+      checks: [{
+        check: { id: 'CFG003', family: 'CFG', status: 'fail', message: 'The gate is empty.', evidence: [], fix: 'caster gate install' },
+        button: 'Install gate…',
+      }],
+    };
+    await mount({
+      app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
+      checks_run: checks,
+      checks_fix: checks,
+    });
+    await fireEvent.click(screen.getByTestId('checks-run'));
+    await settle();
+    await fireEvent.click(screen.getByTestId('checks-fix'));
+    await settle();
+    expect(ipc.calls.filter((c) => c.cmd === 'checks_fix').map((c) => c.args)).toEqual([{ project: 'demo', check: 'CFG003' }]);
+  });
+
   it('focuses a project on a click and refreshes on F5 without reloading', async () => {
     await mount();
     await fireEvent.click(screen.getAllByTestId('project-card')[0]!);

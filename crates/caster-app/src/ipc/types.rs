@@ -536,6 +536,36 @@ pub struct ChecksView {
 #[non_exhaustive]
 pub struct CheckView {
     pub check: caster_contracts::adopt::CheckResult,
-    /// D8b's fix buttons; every D8a fix remains text.
+    /// D8b's fix buttons; every other fix remains text.
     pub button: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum StartWord {
+    #[default]
+    None,
+    Starting,
+    Running,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StartState {
+    pub state: StartWord,
+    pub session: Option<String>,
+    pub since: Option<DateTime<Utc>>,
+    pub exit: Option<i32>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StartChanged {
+    pub project: String,
+    pub state: StartState,
 }

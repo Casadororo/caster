@@ -24,6 +24,7 @@ tests = [
   "hooks_json_has_no_async",
   "app_nudge_is_never_an_owner_act",
   "app_send_cancel_delivers_nothing",
+  "app_start_cancel_opens_nothing",
 ]
 
 [[rule]]
@@ -262,6 +263,8 @@ tests = [
   "app_refuses_acts_without_launch_proof",
   "app_act_records_app_provenance",
   "adopt_refused_without_owner_check",
+  "app_start_refused_without_owner_check",
+  "checks_attest_private_records_app_provenance",
 ]
 
 [[rule]]
@@ -283,7 +286,11 @@ applies_to = [
 ]
 audience = "claude"
 enforced_by = ["hook:pre-tool-use"]
-tests = ["policy_table_r_claude_01"]
+tests = [
+  "policy_table_r_claude_01",
+  "open_console_refuses_claude",
+  "app_has_no_claude_session_flags",
+]
 
 [[rule]]
 id = "R-CTX-01"

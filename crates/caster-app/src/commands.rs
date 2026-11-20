@@ -292,3 +292,31 @@ pub async fn checks_run(
     let core = core.inner().clone();
     blocking(move || crate::checks::checks_run(&core, &project)).await
 }
+
+#[tauri::command]
+pub async fn checks_fix(
+    core: State<'_, Shared>,
+    project: String,
+    check: String,
+) -> Result<crate::ipc::types::ChecksView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::checks::checks_fix(&core, &project, &check)).await
+}
+
+#[tauri::command]
+pub async fn session_start(
+    core: State<'_, Shared>,
+    project: String,
+) -> Result<crate::ipc::types::StartState, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::console::session_start(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn session_start_state(
+    core: State<'_, Shared>,
+    project: String,
+) -> Result<crate::ipc::types::StartState, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::console::session_start_state(&core, &project)).await
+}
