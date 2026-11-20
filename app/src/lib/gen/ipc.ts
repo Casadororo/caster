@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AskList, Budget, ChecksView, DecisionList, FeedAppended, FeedSequence, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AskList, Budget, ChecksView, DecisionList, ExecutorStepKind, ExecutorsChanged, ExecutorsView, FeedAppended, FeedSequence, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -199,6 +199,31 @@ export function sessionStartState(project: string): Promise<StartState> {
   return ipc().invoke<StartState>('session_start_state', { project });
 }
 
+/** The project's executors (registry read `executor.list`) and each one's steps. */
+export function executorsList(project: string): Promise<ExecutorsView> {
+  return ipc().invoke<ExecutorsView>('executors_list', { project });
+}
+
+/** Reads the plan of an executor's allow, configure or install step without writing. */
+export function executorPlan(project: string, name: string, step: ExecutorStepKind): Promise<ExecutorsView> {
+  return ipc().invoke<ExecutorsView>('executor_plan', { project, name, step });
+}
+
+/** Re-reads and compares the step's plan (not for clone), then runs the step after the owner checks and a native confirm. */
+export function executorApply(project: string, name: string, step: ExecutorStepKind): Promise<ExecutorsView> {
+  return ipc().invoke<ExecutorsView>('executor_apply', { project, name, step });
+}
+
+/** Runs `caster executor smoke`: the login and whether the guard blocks a write outside the clone. */
+export function executorSmoke(project: string, name: string): Promise<ExecutorsView> {
+  return ipc().invoke<ExecutorsView>('executor_smoke', { project, name });
+}
+
+/** Opens the executor's launcher in a visible console after the owner checks and a native confirm, then follows the login with `doctor --check EXE002`. */
+export function executorLogin(project: string, name: string): Promise<ExecutorsView> {
+  return ipc().invoke<ExecutorsView>('executor_login', { project, name });
+}
+
 /** A project's card changed. */
 export function onProjectsChanged(handler: (payload: ProjectsView) => void): Promise<Unlisten> {
   return ipc().listen<ProjectsView>('projects:changed', handler);
@@ -222,6 +247,11 @@ export function onAppNotice(handler: (payload: Notice) => void): Promise<Unliste
 /** A project's orchestrator start state changed. */
 export function onStartChanged(handler: (payload: StartChanged) => void): Promise<Unlisten> {
   return ipc().listen<StartChanged>('start:changed', handler);
+}
+
+/** An executor login the app follows changed: logged in, or its console closed, then the smoke ran. */
+export function onExecutorsChanged(handler: (payload: ExecutorsChanged) => void): Promise<Unlisten> {
+  return ipc().listen<ExecutorsChanged>('executors:changed', handler);
 }
 
 /** The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again). */

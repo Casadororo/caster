@@ -45,6 +45,11 @@
     "allow-checks-run",
     "allow-checks-fix",
     "allow-session-start",
-    "allow-session-start-state"
+    "allow-session-start-state",
+    "allow-executors-list",
+    "allow-executor-plan",
+    "allow-executor-apply",
+    "allow-executor-smoke",
+    "allow-executor-login"
   ]
 }

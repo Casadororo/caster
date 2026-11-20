@@ -1,5 +1,6 @@
-//! Adoption through fixed CLI argument lists (docs/design/app.md §10.3 to §10.5). The picked folder and the init
-//! transaction ID stay in Rust; every CLI string is redacted when converted to an IPC view.
+//! Adoption through fixed CLI argument lists (docs/design/app.md §10.3 to §10.5), and the runner the executor
+//! steps share (§10.8). The picked folder, the init transaction ID and the executor names stay in Rust; every CLI
+//! string is redacted when converted to an IPC view.
 
 use crate::confirm::{Choice, ConfirmRequest};
 use crate::ipc::types::{
@@ -45,7 +46,38 @@ impl TransactionId {
     }
 }
 
-/// Every process call the app's adoption and check fixes can make. No webview string becomes an argument.
+/// An executor name for an argument list: a lowercase key, as `caster init --executor` takes it (letters, digits,
+/// `-` and `_`, starting with a letter). [`crate::executors`] builds it only from a name the registry read
+/// `executor.list` shows for the project, or from a preset kind: never from the webview's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutorName(String);
+
+impl ExecutorName {
+    pub fn new(name: impl Into<String>) -> Result<Self, CasterError> {
+        let name = name.into();
+        let valid = name.len() <= 64
+            && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        if valid {
+            Ok(Self(name))
+        } else {
+            let shown: String = name.chars().take(64).collect();
+            Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("{shown:?} is not an executor name"),
+            ))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Every process call the app's adoption, check fixes and executor steps can make. No webview string becomes an
+/// argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCall {
     GitInit,
@@ -57,6 +89,19 @@ pub enum CliCall {
     Doctor,
     GateInstallPlan,
     GateInstall,
+    /// `init --executor <N> --plan`: allow the executor in the project (D8c).
+    AllowExecutorPlan(ExecutorName),
+    AllowExecutor(ExecutorName),
+    /// `setup --executor <N> --plan`: its machine entry (D8c).
+    ConfigureExecutorPlan(ExecutorName),
+    ConfigureExecutor(ExecutorName),
+    ExecutorClone(ExecutorName),
+    ExecutorInstallPlan(ExecutorName),
+    ExecutorInstall(ExecutorName),
+    ExecutorSmoke(ExecutorName),
+    /// `doctor --check EXE002`: whether each executor's CLI was logged in (a credential file exists; the CLI
+    /// never reads it, and the app reads nothing of the executor home).
+    LoginStatus,
 }
 
 impl CliCall {
@@ -83,6 +128,15 @@ impl CliCall {
             CliCall::Doctor => vec!["doctor".into(), "--json".into()],
             CliCall::GateInstallPlan => vec!["gate".into(), "install".into(), "--plan".into(), "--json".into()],
             CliCall::GateInstall => vec!["gate".into(), "install".into(), "--json".into()],
+            CliCall::AllowExecutorPlan(n) => words(&["init", "--executor", n.as_str(), "--plan", "--json"]),
+            CliCall::AllowExecutor(n) => words(&["init", "--executor", n.as_str(), "--yes", "--json"]),
+            CliCall::ConfigureExecutorPlan(n) => words(&["setup", "--executor", n.as_str(), "--plan", "--json"]),
+            CliCall::ConfigureExecutor(n) => words(&["setup", "--executor", n.as_str(), "--yes", "--json"]),
+            CliCall::ExecutorClone(n) => words(&["executor", "clone", n.as_str(), "--json"]),
+            CliCall::ExecutorInstallPlan(n) => words(&["executor", "install", n.as_str(), "--plan", "--json"]),
+            CliCall::ExecutorInstall(n) => words(&["executor", "install", n.as_str(), "--yes", "--json"]),
+            CliCall::ExecutorSmoke(n) => words(&["executor", "smoke", n.as_str(), "--json"]),
+            CliCall::LoginStatus => words(&["doctor", "--check", "EXE002", "--json"]),
         }
     }
 
@@ -94,8 +148,19 @@ impl CliCall {
             CliCall::InitApply(_) | CliCall::GateInstall => 120,
             CliCall::SetupApply => 300,
             CliCall::GateInstallPlan => 60,
+            CliCall::AllowExecutorPlan(_)
+            | CliCall::ConfigureExecutorPlan(_)
+            | CliCall::ExecutorInstallPlan(_)
+            | CliCall::LoginStatus => 60,
+            CliCall::AllowExecutor(_) | CliCall::ExecutorInstall(_) | CliCall::ExecutorSmoke(_) => 120,
+            CliCall::ConfigureExecutor(_) => 300,
+            CliCall::ExecutorClone(_) => 900,
         })
     }
+}
+
+fn words(w: &[&str]) -> Vec<String> {
+    w.iter().map(|s| (*s).to_string()).collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -362,7 +427,7 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("no error output")
 }
 
-fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     caster_formats::secrets::redact(text)
 }
 
@@ -522,7 +587,7 @@ fn show_init(a: &mut Adoption, out: InitOutput, lang: OwnerLanguage) {
         a.shown = Some(ShownPlan {
             step: AdoptStepKind::Init,
             lang,
-            view: plan_view(AdoptStepKind::Init, &out.plan, Some(&out.preset), &out.chained, out.lfs),
+            view: plan_view("init", &out.plan, Some(&out.preset), &out.chained, out.lfs),
             raw: out.plan,
         });
     }
@@ -539,7 +604,7 @@ fn show_setup(a: &mut Adoption, out: SetupOutput) {
         a.shown = Some(ShownPlan {
             step: AdoptStepKind::Setup,
             lang: a.lang,
-            view: plan_view(AdoptStepKind::Setup, &out.plan, None, &[], false),
+            view: plan_view("setup", &out.plan, None, &[], false),
             raw: out.plan,
         });
     }
@@ -671,7 +736,7 @@ pub fn adopt_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguag
     Ok(adopt_view(core))
 }
 
-fn same_plan(a: &TxnPlan, b: &TxnPlan) -> bool {
+pub(crate) fn same_plan(a: &TxnPlan, b: &TxnPlan) -> bool {
     a.steps.len() == b.steps.len()
         && a.steps
             .iter()
@@ -693,7 +758,16 @@ fn line_kind(line: &str) -> LineKind {
     }
 }
 
-fn plan_view(step: AdoptStepKind, plan: &TxnPlan, preset: Option<&str>, chained: &[String], lfs: bool) -> PlanView {
+fn step_word(step: AdoptStepKind) -> &'static str {
+    match step {
+        AdoptStepKind::Init => "init",
+        AdoptStepKind::Setup => "setup",
+        _ => "step",
+    }
+}
+
+/// A plan as the panels show it: every path and diff line redacted, at most 400 lines a file and 4,000 a plan.
+pub(crate) fn plan_view(step: &str, plan: &TxnPlan, preset: Option<&str>, chained: &[String], lfs: bool) -> PlanView {
     let mut remaining = PLAN_LINES;
     let mut total_hidden = 0_u32;
     let files = plan
@@ -722,12 +796,7 @@ fn plan_view(step: AdoptStepKind, plan: &TxnPlan, preset: Option<&str>, chained:
         })
         .collect();
     PlanView {
-        step: match step {
-            AdoptStepKind::Init => "init",
-            AdoptStepKind::Setup => "setup",
-            _ => "step",
-        }
-        .into(),
+        step: step.into(),
         preset: preset.map(redact),
         chained: chained.iter().map(|s| redact(s)).collect(),
         lfs,
@@ -736,7 +805,7 @@ fn plan_view(step: AdoptStepKind, plan: &TxnPlan, preset: Option<&str>, chained:
     }
 }
 
-fn failure(error: CasterError, exit: Option<i32>, undo: bool) -> StepResult {
+pub(crate) fn failure(error: CasterError, exit: Option<i32>, undo: bool) -> StepResult {
     let error = redact_error(error);
     let transaction = matches!(error.code, ErrorCode::TxnFailed | ErrorCode::TxnConflict);
     let mut note = if transaction {
@@ -785,7 +854,7 @@ fn summary(plan: &TxnPlan) -> String {
     )
 }
 
-fn confirm_run(core: &AppCore, title: &str, message: String, label: &str) -> Result<bool, CasterError> {
+pub(crate) fn confirm_run(core: &AppCore, title: &str, message: String, label: &str) -> Result<bool, CasterError> {
     let confirm = core.confirm()?;
     let _dialog = core.confirm_slot().take()?;
     Ok(confirm.ask(&ConfirmRequest::run(title, message, label)) == Choice::Run)
@@ -887,7 +956,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
             step,
             lang,
             view: plan_view(
-                step,
+                step_word(step),
                 &fresh,
                 shown.view.preset.as_deref(),
                 &shown.view.chained,

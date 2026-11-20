@@ -42,4 +42,9 @@ pub const COMMANDS: &[&str] = &[
     "checks_fix",
     "session_start",
     "session_start_state",
+    "executors_list",
+    "executor_plan",
+    "executor_apply",
+    "executor_smoke",
+    "executor_login",
 ];

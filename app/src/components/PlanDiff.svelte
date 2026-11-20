@@ -1,16 +1,18 @@
 <script lang="ts">
   import type { PlanView } from '../lib/gen/contracts';
 
-  let { plan }: { plan: PlanView } = $props();
+  // `command` is the terminal command that shows the whole plan; adoption's is `caster <step> --plan`.
+  let { plan, testid = 'adopt-plan', command }: { plan: PlanView; testid?: string; command?: string } = $props();
+  const adoption = $derived(plan.step === 'init' || plan.step === 'setup');
 </script>
 
-<div class="plan" data-testid="adopt-plan">
+<div class="plan" data-testid={testid}>
   <p>
     <strong>{plan.step} plan</strong>
     {#if plan.preset} · preset {plan.preset}{/if}
     · {plan.files.length} steps
     {#if plan.chained.length} · hook managers chained: {plan.chained.join(', ')}{/if}
-    · Git LFS: {plan.lfs ? 'yes' : 'no'}
+    {#if adoption}· Git LFS: {plan.lfs ? 'yes' : 'no'}{/if}
   </p>
   {#each plan.files as file (`${file.path}:${file.action}`)}
     <details open>
@@ -21,7 +23,7 @@
     </details>
   {/each}
   {#if plan.hidden_lines > 0}
-    <p class="dim">{plan.hidden_lines} more lines: <code>caster {plan.step} --plan</code> in a terminal shows them.</p>
+    <p class="dim">{plan.hidden_lines} more lines: <code>{command ?? `caster ${plan.step} --plan`}</code> in a terminal shows them.</p>
   {/if}
 </div>
 

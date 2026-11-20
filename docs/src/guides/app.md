@@ -16,6 +16,7 @@ The app is built in slices. This guide describes the whole app as designed and m
 | The Session screen: the orchestrator's conversation and a box to write to it | D5b |
 | Tray icon with the count, close to tray, `--hidden`, Settings, notifications (only if you allow them) | available |
 | Adopt a folder from Projects: git init, init and setup plans, Undo init, and doctor checks | D8a |
+| Add a secondary executor from Projects: allow, configure, clone, install, log in, smoke | D8c |
 
 Until D5a lands, the app only shows: no button in it writes anything.
 
@@ -89,6 +90,17 @@ Changes on disk (the ledger, the ops files, git refs, the orchestrator's transcr
 
 From D8a, **Add a project folder…** opens a native folder picker. The Adopt panel initialises git when needed, then shows `caster init` and `caster setup` as plain-text diffs before their native confirms. Applying re-reads the plan and refuses if it changed. A failed transaction says nothing changed. **Undo init…** rolls back only the init the app applied, and only before setup. After steps, and from **Run checks** on a project, doctor findings show their status, evidence and fix as text. D8b adds buttons only for the fixes in its closed table, each behind a native confirm. With no project configured, the screen also offers the picker and says where the user config lives.
 
+From D8c, the focused project's **Executors** section lists each secondary executor with its state (allowed, configured, cloned, installed, logged in, running) and offers the next step only when the one before holds. **Add an executor…** offers the preset kinds not listed yet (`kimi`, then `codex`); a `generic` executor needs its command template and stays in the terminal ([Adding an executor](adding-an-executor.md)). The steps, each a fixed `caster` command in the project's main root:
+
+- **Allow**: `caster init --executor <N>`, its plan shown first, then a native confirm. The `[executors.<N>]` block stays uncommitted, like the adoption; the orchestrator commits it.
+- **Configure**: `caster setup --executor <N>`, the same way. It writes the machine entry: the clone beside the main root (`<project id>-<N>`) and the home `~/.<N>-<project id>`.
+- **Clone**: `caster executor clone <N>` after a native confirm; the result names its sparse patterns and any leak finding.
+- **Install**: `caster executor install <N>`, its plan, then a native confirm; the result keeps the vendor's notes (Codex: its hook fails open).
+- **Log in**: after a native confirm, a terminal window runs the launcher `executor install` wrote, in the executor's clone. You log the vendor CLI in there (Kimi: its device code), then quit it. The app types nothing into that window and reads nothing of the executor home: every 10 s, for at most 15 minutes, it asks `caster doctor --check EXE002` whether a login exists, shows "logged in: yes" or "no", then runs the smoke once.
+- **Smoke**: `caster executor smoke <N>`, a read with no confirm. Exit 10 shows in red: the guard let a write through, so stop and fix the install.
+
+The checks' **Executors** button (a clone or install fix) now runs that executor's step: the clone with its confirm, or the install plan to review in this section.
+
 **Session** (D5b). The orchestrator's conversation as a chat: your messages, its answers rendered as Markdown (no raw HTML, links shown as text), tool calls folded into one line per run, notices, turn ends and API errors. When no orchestrator is live, **Start orchestrator…** (also on the focused Projects card) shows a native confirm, then opens a terminal running `caster up` in the project's main root. The app types nothing into it, prevents a second start, and follows the start until the conversation appears or the terminal exits. The header names the session and has "Open in terminal", which opens `claude attach <short>` in a console window for whatever the chat cannot do (permission prompts, slash commands). The compose box sends nothing by itself: "Send…" (Ctrl+Enter) runs the secret check, shows the exact text and the target session in a native confirm, and only then puts the text on the clipboard and opens the session in a terminal, where you paste it and press Enter. The app never presses Enter for you. Drafts survive restarts, except a draft the secret check matches, which stays in memory only.
 
 **Work map.** Slices by stage, grouped by the project's `[[areas]]` and coloured like the cockpit, with flags (held, rejected, stalled, cut, undecided, stale review, missing gate, dead run); lanes, reviews to decide, merges ready and executor runs. Selecting a slice opens a read-only drawer with its evidence, review and brief summary.
@@ -159,7 +171,7 @@ Single letters never act inside a text field, and every key that would act only 
 - It opens no port, serves nothing, registers no URL scheme, and accepts no act from the command line or from a second launch.
 - It loads no remote content: no CDN, fonts or images from the network, and no link navigation. Agent-written text is rendered without HTML, under a strict content security policy.
 - It has no auto-update, telemetry, crash upload or analytics. Its only network traffic is caster's existing quota reader, to its pinned host.
-- It never reads a credential or opens a file under the Claude home itself, and never writes a secret to disk.
+- It never reads a credential or opens a file under the Claude home itself, and never writes a secret to disk. An executor's login happens in the vendor's own terminal; the app only asks the CLI whether a credential file exists.
 
 ## The residual risk, stated plainly
 
@@ -176,6 +188,7 @@ Some facts can only be confirmed by hand on your desktop. Until you have done th
 | VA5, the confirm dialogs | after D5a | In a scratch project, answer a question with each of the three buttons. The act is recorded once with provenance `app` (or not at all on Cancel), and "Answer and tell" leaves the `[app]` line on the clipboard with the session's terminal open. Note which button has the default focus. |
 | VA6, the hand-off | after D5b | Send a two-line message to a scratch session. Paste it in the session's terminal and press Enter: it arrives as one prompt. |
 | VA4, notifications | after D6b, if you allow them | A toast from the installed app and from the portable exe, and what clicking one does. |
+| VA20, the executor login | after D8c | In a scratch project, add Kimi from the Executors section up to a passing smoke. The launcher's terminal shows Kimi Code, its device-code login works there, and the section says "logged in: yes" without your typing anything into the app. Cancel at each confirm runs nothing. |
 
 ## When something goes wrong
 

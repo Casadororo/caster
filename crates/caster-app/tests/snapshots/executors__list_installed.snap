@@ -1,0 +1,33 @@
+---
+source: tests/executors.rs
+expression: "redact(&json(value), scratch)"
+---
+{
+  "list": {
+    "executors": [
+      {
+        "name": "kimi",
+        "kind": "kimi",
+        "enabled": true,
+        "configured": true,
+        "clone": "[scratch]/exec/demo-kimi",
+        "home": "[scratch]/exec-home/kimi",
+        "installed": true,
+        "running": null
+      }
+    ]
+  },
+  "add": [
+    "codex"
+  ],
+  "steps": {
+    "kimi": {
+      "offered": "login",
+      "plan": null,
+      "last": null,
+      "logged_in": null,
+      "login_open": false,
+      "smoke": null
+    }
+  }
+}

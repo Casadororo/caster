@@ -168,6 +168,10 @@ Options:
       --economy
           Also apply the economy profile at project scope
 
+      --executor <N>
+          A secondary executor (`kimi` or `codex`) the project allows: adds its `[[executors]]`
+          entry to the user config with the default clone and home, unless one exists. Repeatable
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -181,13 +185,13 @@ Global options:
   -C, --project <DIR>
           Run as if started in DIR
 
+      --config <FILE>
+          Read the user config from FILE
+
       --plan
           Print the plan and change nothing
           
           [alias: --dry-run]
-
-      --config <FILE>
-          Read the user config from FILE
 
       --yes
           Answer yes to every confirmation

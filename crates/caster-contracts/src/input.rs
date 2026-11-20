@@ -159,6 +159,10 @@ pub struct SetupInput {
     /// Also apply the economy profile at project scope.
     #[arg(long)]
     pub economy: bool,
+    /// A secondary executor (`kimi` or `codex`) the project allows: adds its `[[executors]]` entry to the user
+    /// config with the default clone and home, unless one exists. Repeatable.
+    #[arg(long = "executor", value_name = "N")]
+    pub executors: Vec<String>,
 }
 
 /// `uninstall`: remove exactly what init or setup added.

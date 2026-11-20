@@ -2,7 +2,8 @@
 //! §16).
 //!
 //! The transaction (journaled in `<data_local_dir>/caster/txn/`) covers the user config's `[projects.<id>]`
-//! entry, the materialised local marketplace with absolute command paths and the tree-hash version, and with
+//! entry, with `--executor <N>` one `[[executors]]` entry per preset kind the project allows (kept when one
+//! exists), the materialised local marketplace with absolute command paths and the tree-hash version, and with
 //! `--economy` the economy profile at project scope. Then, through `ctx.providers.plugins` only:
 //!
 //! - `--plugin local` (default): add the marketplace (once per machine: a second project's setup finds it added)
@@ -22,7 +23,7 @@ use crate::plugin::{
     GITHUB_MARKETPLACE, GITHUB_SOURCE, LOCAL_MARKETPLACE, PLUGIN_NAME, materialise, materialised_command, plugin_id,
     plugin_version,
 };
-use crate::record::{self, PluginRec, RECORD_VERSION, RecStep, Record};
+use crate::record::{self, ExecutorRec, PluginRec, RECORD_VERSION, RecStep, Record};
 use crate::ui;
 use caster_contracts::adopt::{PluginInfo, Scope, SetupOutput, TxnAction};
 use caster_contracts::input::{PluginMode, SetupInput};
@@ -52,14 +53,84 @@ fn mode_word(m: PluginMode) -> &'static str {
     }
 }
 
-/// The user config with this project's `[projects.<id>]` entry: `(new text, entry added, repo written)`, or
-/// `None` when it is already there with this repository.
-fn user_config_edit(text: &str, id: &str, repo: &str) -> Result<Option<(String, bool)>, CasterError> {
-    use toml_edit::{DocumentMut, Item, Table, value};
+/// The executor kinds `setup --executor` configures: the presets. A `generic` executor needs a command template,
+/// which only a hand edit gives.
+const PRESET_KINDS: &[&str] = &["kimi", "codex"];
+
+/// The `[[executors]]` entries `setup --executor` would add for this project, with the defaults of
+/// docs/design/app.md §10.8 (owner question Q-A11): `clone = "<parent of the main root>/<id>-<N>"`,
+/// `home = "~/.<N>-<id>"`, `cli` the kind's command, `quota = true`. Refuses a name that is not a preset kind and a
+/// name the project does not allow.
+fn executor_entries(p: &ProjectHandle, names: &[String]) -> Result<Vec<ExecutorRec>, CasterError> {
+    let mut out: Vec<ExecutorRec> = Vec::new();
+    for raw in names {
+        let name = raw.trim();
+        if out.iter().any(|e| e.name == name) {
+            continue;
+        }
+        if !PRESET_KINDS.contains(&name) {
+            let shown: String = name.chars().take(64).collect();
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!(
+                    "--executor {shown:?}: setup configures the preset kinds (kimi, codex); a generic executor needs \
+                     its command; add its entry by hand"
+                ),
+            )
+            .with_run("caster config paths"));
+        }
+        if !p.config.executors.get(name).is_some_and(|x| x.enabled) {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!(
+                    "executor {name} is not allowed by this project: allow it first ([executors.{name}] in caster.toml)"
+                ),
+            )
+            .with_run(&format!("caster init --executor {name}")));
+        }
+        let parent = p.main_root.parent().ok_or_else(|| {
+            CasterError::new(
+                ErrorCode::ConfigInvalid,
+                format!("the main root has no parent directory for executor {name}'s clone; add its entry by hand"),
+            )
+        })?;
+        out.push(ExecutorRec {
+            name: name.to_string(),
+            kind: name.to_string(),
+            project: p.id.clone(),
+            clone: fwd(&parent.join(format!("{}-{name}", p.id))),
+            home: format!("~/.{name}-{}", p.id),
+            cli: name.to_string(),
+            quota: true,
+        });
+    }
+    Ok(out)
+}
+
+/// What the user config edit does.
+#[derive(Debug, Default)]
+struct UserEdit {
+    /// The new text, when anything changes.
+    text: Option<String>,
+    /// The `[projects.<id>]` entry was added (not only its `repo` updated).
+    project_added: bool,
+    /// The `[[executors]]` entries added.
+    executors_added: Vec<ExecutorRec>,
+    /// The names whose entry exists already for this project, kept as they are.
+    executors_kept: Vec<String>,
+}
+
+/// The user config with this project's `[projects.<id>]` entry and the `[[executors]]` entries of `execs` that
+/// are not there yet. An entry exists for a name when one names it with this project or with no project (the one
+/// `caster_exec::resolve` would use).
+fn user_config_edit(text: &str, id: &str, repo: &str, execs: &[ExecutorRec]) -> Result<UserEdit, CasterError> {
+    use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
         CasterError::new(ErrorCode::ConfigInvalid, format!("the user config: {}", e.message()))
     })?;
     let invalid = |what: &str| CasterError::new(ErrorCode::ConfigInvalid, format!("the user config: {what}"));
+    let mut edit = UserEdit::default();
+    let mut changed = false;
     if !doc.contains_key("schema") {
         doc.insert("schema", value(1));
     }
@@ -72,26 +143,60 @@ fn user_config_edit(text: &str, id: &str, repo: &str) -> Result<Option<(String, 
         })
         .as_table_mut()
         .ok_or_else(|| invalid("[projects] is not a table"))?;
-    let added = match projects.get_mut(id) {
+    match projects.get_mut(id) {
         Some(item) => {
             let entry = item
                 .as_table_like_mut()
                 .ok_or_else(|| invalid(&format!("[projects.{id}] is not a table")))?;
-            if entry.get("repo").and_then(|v| v.as_str()) == Some(repo) {
-                return Ok(None);
+            if entry.get("repo").and_then(|v| v.as_str()) != Some(repo) {
+                entry.insert("repo", value(repo));
+                changed = true;
             }
-            entry.insert("repo", value(repo));
-            false
         }
         None => {
             let mut t = Table::new();
             t.insert("repo", value(repo));
             t.insert("orchestrator", value("auto"));
             projects.insert(id, Item::Table(t));
-            true
+            edit.project_added = true;
+            changed = true;
         }
-    };
-    Ok(Some((doc.to_string(), added)))
+    }
+    if !execs.is_empty() {
+        let list = doc
+            .entry("executors")
+            .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .ok_or_else(|| invalid("executors is not a list of [[executors]] tables"))?;
+        for e in execs {
+            let exists = list.iter().any(|t| {
+                let field = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                field("name") == e.name && (field("project").is_empty() || field("project") == id)
+            });
+            if exists {
+                edit.executors_kept.push(e.name.clone());
+                continue;
+            }
+            let mut t = Table::new();
+            t.insert("name", value(e.name.as_str()));
+            t.insert("kind", value(e.kind.as_str()));
+            t.insert("project", value(e.project.as_str()));
+            t.insert("clone", value(e.clone.as_str()));
+            t.insert("home", value(e.home.as_str()));
+            t.insert("cli", value(e.cli.as_str()));
+            t.insert("quota", value(e.quota));
+            list.push(t);
+            edit.executors_added.push(e.clone());
+            changed = true;
+        }
+        if list.is_empty() {
+            doc.remove("executors");
+        }
+    }
+    if changed {
+        edit.text = Some(doc.to_string());
+    }
+    Ok(edit)
 }
 
 /// The installations of `caster` from a marketplace, as the provider lists them.
@@ -172,13 +277,24 @@ pub(crate) fn run(ctx: &Ctx, input: SetupInput) -> Result<SetupOutput, CasterErr
         .confine(&p.main_root);
     let mut plan = Plan::new(txn);
 
-    // The user config entry.
+    // The user config entries: the project's, and the executors' of `--executor`.
+    let execs = executor_entries(&p, &input.executors)?;
     let before = std::fs::read_to_string(&user_file).unwrap_or_default();
     let repo = fwd(&p.main_root);
-    let mut entry_added = false;
-    if let Some((text, added)) = user_config_edit(&before, &p.id, &repo)? {
-        entry_added = added;
-        plan.file(user_file.clone(), text.into_bytes(), WriteMode::Replace, false);
+    let edit = user_config_edit(&before, &p.id, &repo, &execs)?;
+    let entry_added = edit.project_added;
+    if let Some(text) = &edit.text {
+        plan.file(user_file.clone(), text.clone().into_bytes(), WriteMode::Replace, false);
+    }
+    for name in &edit.executors_kept {
+        let mut s = caster_contracts::adopt::TxnStep::default();
+        s.path = fwd(&user_file);
+        s.action = TxnAction::Replace;
+        s.diff = format!(
+            "refused: [[executors]] {name} for project {} is already in the user config; kept as it is\n",
+            p.id
+        );
+        plan.refused.push(s);
     }
 
     // The local marketplace.
@@ -264,9 +380,12 @@ pub(crate) fn run(ctx: &Ctx, input: SetupInput) -> Result<SetupOutput, CasterErr
         let result = txn.apply()?;
         let mut steps: Vec<RecStep> = applied_steps(&planned, &result);
         for s in &mut steps {
-            if Path::new(&s.path) == user_file.as_path() && entry_added {
-                s.project_entry = Some(p.id.clone());
-                s.project_repo = Some(repo.clone());
+            if Path::new(&s.path) == user_file.as_path() {
+                if entry_added {
+                    s.project_entry = Some(p.id.clone());
+                    s.project_repo = Some(repo.clone());
+                }
+                s.executors = edit.executors_added.clone();
             }
         }
         rec.id = id.clone();
