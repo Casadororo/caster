@@ -20,25 +20,6 @@
       "confirm": false
     },
     {
-      "name": "focus_project",
-      "about": "Focuses a project and queues its round first.",
-      "args": [
-        {
-          "name": "project",
-          "ts": "project",
-          "optional": false,
-          "schema": {
-            "type": "string",
-            "x-input": "project_id"
-          }
-        }
-      ],
-      "returns": {
-        "app": "ProjectsView"
-      },
-      "confirm": false
-    },
-    {
       "name": "project_status",
       "about": "The project's last snapshot, or one computed now.",
       "args": [
@@ -639,15 +620,6 @@
       "confirm": false
     },
     {
-      "name": "adopt_pick",
-      "about": "Picks a folder in a native dialog and reads its init plan.",
-      "args": [],
-      "returns": {
-        "app": "AdoptView"
-      },
-      "confirm": true
-    },
-    {
       "name": "adopt_view",
       "about": "The folder being adopted, its steps and its current plan.",
       "args": [],
@@ -957,6 +929,179 @@
         "app": "ExecutorsView"
       },
       "confirm": true
+    },
+    {
+      "name": "app_mode",
+      "about": "What the window shows: the launcher, a setup flow or the open project.",
+      "args": [],
+      "returns": {
+        "app": "AppMode"
+      },
+      "confirm": false
+    },
+    {
+      "name": "launcher_list",
+      "about": "The launcher: every listed or recent project with its state, and what the launcher can do.",
+      "args": [],
+      "returns": {
+        "app": "LauncherView"
+      },
+      "confirm": false
+    },
+    {
+      "name": "launcher_open",
+      "about": "Opens a ready row's project, or starts the setup flow of a row that needs setup.",
+      "args": [
+        {
+          "name": "key",
+          "ts": "key",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "row_key",
+            "maxLength": 17
+          }
+        }
+      ],
+      "returns": {
+        "app": "AppMode"
+      },
+      "confirm": false
+    },
+    {
+      "name": "launcher_open_folder",
+      "about": "Picks a folder in a native dialog, then opens it or starts its setup flow.",
+      "args": [],
+      "returns": {
+        "app": "AppMode"
+      },
+      "confirm": true
+    },
+    {
+      "name": "launcher_create",
+      "about": "Picks a location, creates the named folder and runs git init after a native confirm, then starts its setup flow.",
+      "args": [
+        {
+          "name": "name",
+          "ts": "name",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_name",
+            "maxLength": 64
+          }
+        }
+      ],
+      "returns": {
+        "app": "AppMode"
+      },
+      "confirm": true
+    },
+    {
+      "name": "launcher_reveal",
+      "about": "Shows a row's folder in Explorer.",
+      "args": [
+        {
+          "name": "key",
+          "ts": "key",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "row_key",
+            "maxLength": 17
+          }
+        }
+      ],
+      "returns": {
+        "nothing": true
+      },
+      "confirm": false
+    },
+    {
+      "name": "launcher_remove",
+      "about": "Runs `caster uninstall --scope machine` after a native confirm; the project's files stay.",
+      "args": [
+        {
+          "name": "key",
+          "ts": "key",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "row_key",
+            "maxLength": 17
+          }
+        }
+      ],
+      "returns": {
+        "app": "LauncherView"
+      },
+      "confirm": true
+    },
+    {
+      "name": "launcher_delete",
+      "about": "Removes the project from the list, then moves its folder to the Recycle Bin after one native confirm.",
+      "args": [
+        {
+          "name": "key",
+          "ts": "key",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "row_key",
+            "maxLength": 17
+          }
+        }
+      ],
+      "returns": {
+        "app": "LauncherView"
+      },
+      "confirm": true
+    },
+    {
+      "name": "project_close",
+      "about": "Closes the open project and shows the launcher; nothing on disk changes.",
+      "args": [],
+      "returns": {
+        "app": "AppMode"
+      },
+      "confirm": false
+    },
+    {
+      "name": "setup_checks",
+      "about": "Runs caster doctor in the setup flow's folder, after setup only.",
+      "args": [],
+      "returns": {
+        "app": "AdoptView"
+      },
+      "confirm": false
+    },
+    {
+      "name": "setup_fix",
+      "about": "Runs the closed-table fix for a failing check of the setup flow's folder after a native confirm.",
+      "args": [
+        {
+          "name": "check",
+          "ts": "check",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "check_id"
+          }
+        }
+      ],
+      "returns": {
+        "app": "AdoptView"
+      },
+      "confirm": true
+    },
+    {
+      "name": "setup_open",
+      "about": "Opens the set-up project once no check fails.",
+      "args": [],
+      "returns": {
+        "app": "AppMode"
+      },
+      "confirm": false
     }
   ],
   "events": [
@@ -1010,6 +1155,13 @@
       }
     },
     {
+      "name": "mode:changed",
+      "about": "The window switched between the launcher, a setup flow and the open project.",
+      "payload": {
+        "app": "AppMode"
+      }
+    },
+    {
       "name": "app:open-needs",
       "about": "A toast click asks the existing window to show Needs you.",
       "payload": {
@@ -1057,7 +1209,8 @@
             "theme": "system",
             "notifications": false,
             "close_to_tray": true,
-            "drafts": {}
+            "drafts": {},
+            "owner_language": "en"
           }
         },
         "smoke": {
@@ -1139,13 +1292,19 @@
                 "type": "string"
               },
               "default": {}
+            },
+            "owner_language": {
+              "description": "The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2).",
+              "$ref": "#/$defs/OwnerLanguage",
+              "default": "en"
             }
           },
           "required": [
             "theme",
             "notifications",
             "close_to_tray",
-            "drafts"
+            "drafts",
+            "owner_language"
           ]
         },
         "Theme": {
@@ -1155,6 +1314,14 @@
             "system",
             "dark",
             "light"
+          ]
+        },
+        "OwnerLanguage": {
+          "description": "The fixed owner-language choices accepted by `caster init --lang`.",
+          "type": "string",
+          "enum": [
+            "en",
+            "pt-BR"
           ]
         }
       }
@@ -2100,13 +2267,19 @@
             "type": "string"
           },
           "default": {}
+        },
+        "owner_language": {
+          "description": "The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2).",
+          "$ref": "#/$defs/OwnerLanguage",
+          "default": "en"
         }
       },
       "required": [
         "theme",
         "notifications",
         "close_to_tray",
-        "drafts"
+        "drafts",
+        "owner_language"
       ],
       "$defs": {
         "Theme": {
@@ -2116,6 +2289,14 @@
             "system",
             "dark",
             "light"
+          ]
+        },
+        "OwnerLanguage": {
+          "description": "The fixed owner-language choices accepted by `caster init --lang`.",
+          "type": "string",
+          "enum": [
+            "en",
+            "pt-BR"
           ]
         }
       }
@@ -2157,6 +2338,17 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "owner_language": {
+          "description": "The launcher's owner language (`en` or `pt-BR`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OwnerLanguage"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -2168,6 +2360,14 @@
             "system",
             "dark",
             "light"
+          ]
+        },
+        "OwnerLanguage": {
+          "description": "The fixed owner-language choices accepted by `caster init --lang`.",
+          "type": "string",
+          "enum": [
+            "en",
+            "pt-BR"
           ]
         }
       }
@@ -5695,7 +5895,7 @@
     "AdoptView": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "AdoptView",
-      "description": "The folder currently being adopted and its four steps.",
+      "description": "The folder being set up and its steps (§10.2, the setup flow of §11.3): one step is on screen at a time.",
       "type": "object",
       "properties": {
         "folder": {
@@ -5744,6 +5944,28 @@
             "null"
           ],
           "default": null
+        },
+        "current": {
+          "description": "The step on screen, with its one primary button; `None` when no folder is being set up.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdoptStepKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "lang": {
+          "description": "The owner language init's plan was read with (the launcher's choice by default).",
+          "$ref": "#/$defs/OwnerLanguage",
+          "default": "en"
+        },
+        "ready": {
+          "description": "The folder is a project of this machine whose config loads: \"Open project\" is offered.",
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -5751,7 +5973,10 @@
         "steps",
         "plan",
         "checks",
-        "busy"
+        "busy",
+        "current",
+        "lang",
+        "ready"
       ],
       "$defs": {
         "FolderView": {
@@ -6146,6 +6371,11 @@
               "format": "uint32",
               "minimum": 0,
               "default": 0
+            },
+            "summary": {
+              "description": "The plan in one line (\"creates 17 files, changes 2\"); the per-file diff sits behind \"Show what changes\".",
+              "type": "string",
+              "default": ""
             }
           },
           "required": [
@@ -6154,7 +6384,8 @@
             "chained",
             "lfs",
             "files",
-            "hidden_lines"
+            "hidden_lines",
+            "summary"
           ]
         },
         "PlanFile": {
@@ -6319,6 +6550,14 @@
             "skip",
             "warn",
             "fail"
+          ]
+        },
+        "OwnerLanguage": {
+          "description": "The fixed owner-language choices accepted by `caster init --lang`.",
+          "type": "string",
+          "enum": [
+            "en",
+            "pt-BR"
           ]
         }
       }
@@ -6781,6 +7020,11 @@
               "format": "uint32",
               "minimum": 0,
               "default": 0
+            },
+            "summary": {
+              "description": "The plan in one line (\"creates 17 files, changes 2\"); the per-file diff sits behind \"Show what changes\".",
+              "type": "string",
+              "default": ""
             }
           },
           "required": [
@@ -6789,7 +7033,8 @@
             "chained",
             "lfs",
             "files",
-            "hidden_lines"
+            "hidden_lines",
+            "summary"
           ]
         },
         "PlanFile": {
@@ -7403,6 +7648,11 @@
               "format": "uint32",
               "minimum": 0,
               "default": 0
+            },
+            "summary": {
+              "description": "The plan in one line (\"creates 17 files, changes 2\"); the per-file diff sits behind \"Show what changes\".",
+              "type": "string",
+              "default": ""
             }
           },
           "required": [
@@ -7411,7 +7661,8 @@
             "chained",
             "lfs",
             "files",
-            "hidden_lines"
+            "hidden_lines",
+            "summary"
           ]
         },
         "PlanFile": {
@@ -7784,6 +8035,1072 @@
             "logged_in",
             "guard_blocks",
             "findings"
+          ]
+        }
+      }
+    },
+    "AppMode": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "AppMode",
+      "description": "`app_mode` and the `mode:changed` event: what the window shows, the open project, and the setup flow.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/ModeWord",
+          "default": "launcher"
+        },
+        "project": {
+          "description": "The open project's ID (project mode only).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "setup": {
+          "description": "The setup flow (setup mode only).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AdoptView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "note": {
+          "description": "Why a project named at launch did not open (a config error, a missing folder); empty otherwise.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "mode",
+        "project",
+        "setup",
+        "note"
+      ],
+      "$defs": {
+        "ModeWord": {
+          "description": "What the window shows (§11): the launcher, a setup flow, or one open project.",
+          "type": "string",
+          "enum": [
+            "launcher",
+            "setup",
+            "project"
+          ]
+        },
+        "AdoptView": {
+          "description": "The folder being set up and its steps (§10.2, the setup flow of §11.3): one step is on screen at a time.",
+          "type": "object",
+          "properties": {
+            "folder": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FolderView"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AdoptStep"
+              },
+              "default": []
+            },
+            "plan": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanView"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "checks": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChecksView"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "busy": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "current": {
+              "description": "The step on screen, with its one primary button; `None` when no folder is being set up.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AdoptStepKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lang": {
+              "description": "The owner language init's plan was read with (the launcher's choice by default).",
+              "$ref": "#/$defs/OwnerLanguage",
+              "default": "en"
+            },
+            "ready": {
+              "description": "The folder is a project of this machine whose config loads: \"Open project\" is offered.",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "folder",
+            "steps",
+            "plan",
+            "checks",
+            "busy",
+            "current",
+            "lang",
+            "ready"
+          ]
+        },
+        "FolderView": {
+          "description": "A picked folder. `shown` is display-only and is never an IPC argument.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "default": ""
+            },
+            "shown": {
+              "type": "string",
+              "default": ""
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "name",
+            "shown",
+            "project"
+          ]
+        },
+        "AdoptStep": {
+          "type": "object",
+          "properties": {
+            "step": {
+              "$ref": "#/$defs/AdoptStepKind",
+              "default": "init"
+            },
+            "state": {
+              "$ref": "#/$defs/StepState",
+              "default": "todo"
+            },
+            "note": {
+              "type": "string",
+              "default": ""
+            },
+            "result": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StepResult"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "step",
+            "state",
+            "note",
+            "result"
+          ]
+        },
+        "AdoptStepKind": {
+          "type": "string",
+          "enum": [
+            "git",
+            "init",
+            "setup",
+            "checks"
+          ]
+        },
+        "StepState": {
+          "type": "string",
+          "enum": [
+            "todo",
+            "done",
+            "skipped",
+            "failed",
+            "refused"
+          ]
+        },
+        "StepResult": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean",
+              "default": false
+            },
+            "txn": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "applied": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "rolled_back": {
+              "type": "boolean",
+              "default": false
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CasterError"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "exit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "default": null
+            },
+            "undo": {
+              "type": "boolean",
+              "default": false
+            },
+            "note": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "ok",
+            "txn",
+            "applied",
+            "rolled_back",
+            "error",
+            "exit",
+            "undo",
+            "note"
+          ]
+        },
+        "CasterError": {
+          "description": "The error every op returns. Messages are fixed strings plus non-secret values (architecture §6.2).",
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/ErrorCode",
+              "default": "INTERNAL"
+            },
+            "category": {
+              "$ref": "#/$defs/Category",
+              "default": "internal"
+            },
+            "message": {
+              "type": "string",
+              "default": ""
+            },
+            "retryable": {
+              "type": "boolean",
+              "default": false
+            },
+            "remediation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Remediation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recovery"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "code",
+            "category",
+            "message",
+            "retryable",
+            "remediation",
+            "recovery"
+          ]
+        },
+        "ErrorCode": {
+          "description": "Every error caster reports. Serialised as `SCREAMING_SNAKE_CASE` (`GATE_FAILED`).\n\n`Debug` prints the serialised name too, so `CasterError`'s message reads `GATE_FAILED: ...`.",
+          "type": "string",
+          "enum": [
+            "USAGE",
+            "CONTRACT_UNSUPPORTED",
+            "CONFIG_MISSING",
+            "CONFIG_INVALID",
+            "CONFIG_SCOPE",
+            "CONFIG_SCHEMA_NEWER",
+            "POLICY_DENIED",
+            "CAPABILITY_DENIED",
+            "SECRET_DETECTED",
+            "OWNER_ONLY",
+            "OWNER_ANSWER_REQUIRED",
+            "PROTECTED_PATH_TOUCHED",
+            "GIT_FAILED",
+            "DIRTY_TREE",
+            "MERGE_CONFLICT",
+            "NOT_FAST_FORWARD",
+            "PUSH_REMOTE",
+            "NOT_PRIVATE",
+            "GATE_FAILED",
+            "GATE_MISSING",
+            "GATE_RUNNING",
+            "REGEN_DIRTY",
+            "REVIEW_MISSING",
+            "REVIEW_UNDECIDED",
+            "REVIEW_INVALID",
+            "REVIEW_STALE",
+            "NOT_FOUND",
+            "BRIEF_LINT",
+            "BRIEF_LEAK",
+            "BRIEF_UNCOMMITTED",
+            "ACCEPTANCE_FAILED",
+            "HOLD_ACTIVE",
+            "BUDGET_HOLD",
+            "RUN_ACTIVE",
+            "REPORT_INVALID",
+            "PROVIDER_UNAVAILABLE",
+            "PROVIDER_AUTH",
+            "EXECUTOR_FAILED",
+            "IO",
+            "TXN_FAILED",
+            "TXN_CONFLICT",
+            "LOCK_TIMEOUT",
+            "INTERNAL",
+            "VERSION_SKEW"
+          ]
+        },
+        "Category": {
+          "description": "The category of an error code (architecture §6.2).",
+          "type": "string",
+          "enum": [
+            "usage",
+            "config",
+            "policy",
+            "owner",
+            "git",
+            "gate",
+            "review",
+            "flow",
+            "provider",
+            "io",
+            "internal"
+          ]
+        },
+        "Remediation": {
+          "description": "What a human or agent should do about an error, for example `{action: \"run\", command: \"caster gate run\"}`.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "description": "`run`, `ask_owner`, `edit` or `docs`.",
+              "type": "string",
+              "default": ""
+            },
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "action",
+            "command"
+          ]
+        },
+        "Recovery": {
+          "description": "A machine-actionable way to recover from an error.",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "retry_after"
+                },
+                "seconds": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "kind",
+                "seconds"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "run"
+                },
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "command"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "ask_owner"
+                },
+                "question": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "question"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "resume"
+                },
+                "agent_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "agent_id"
+              ]
+            }
+          ]
+        },
+        "PlanView": {
+          "type": "object",
+          "properties": {
+            "step": {
+              "type": "string",
+              "default": ""
+            },
+            "preset": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "chained": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "lfs": {
+              "type": "boolean",
+              "default": false
+            },
+            "files": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PlanFile"
+              },
+              "default": []
+            },
+            "hidden_lines": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            },
+            "summary": {
+              "description": "The plan in one line (\"creates 17 files, changes 2\"); the per-file diff sits behind \"Show what changes\".",
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "step",
+            "preset",
+            "chained",
+            "lfs",
+            "files",
+            "hidden_lines",
+            "summary"
+          ]
+        },
+        "PlanFile": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "default": ""
+            },
+            "action": {
+              "type": "string",
+              "default": ""
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/DiffLine"
+              },
+              "default": []
+            },
+            "hidden_lines": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          "required": [
+            "path",
+            "action",
+            "lines",
+            "hidden_lines"
+          ]
+        },
+        "DiffLine": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/LineKind",
+              "default": "ctx"
+            },
+            "text": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        },
+        "LineKind": {
+          "type": "string",
+          "enum": [
+            "add",
+            "del",
+            "ctx",
+            "hunk",
+            "meta"
+          ]
+        },
+        "ChecksView": {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string",
+              "format": "date-time",
+              "default": "1970-01-01T00:00:00Z"
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CheckView"
+              },
+              "default": []
+            }
+          },
+          "required": [
+            "at",
+            "checks"
+          ]
+        },
+        "CheckView": {
+          "type": "object",
+          "properties": {
+            "check": {
+              "$ref": "#/$defs/CheckResult",
+              "default": {
+                "id": "",
+                "family": "",
+                "status": "fail",
+                "message": "",
+                "evidence": [],
+                "fix": null
+              }
+            },
+            "button": {
+              "description": "D8b's fix buttons; every other fix remains text.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "check",
+            "button"
+          ]
+        },
+        "CheckResult": {
+          "description": "One doctor check: an ID, a status, evidence and a fix command.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "For example `GIT004`.",
+              "type": "string",
+              "default": ""
+            },
+            "family": {
+              "description": "For example `GIT`.",
+              "type": "string",
+              "default": ""
+            },
+            "status": {
+              "$ref": "#/$defs/CheckStatus",
+              "default": "fail"
+            },
+            "message": {
+              "type": "string",
+              "default": ""
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "fix": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "id",
+            "family",
+            "status",
+            "message",
+            "evidence",
+            "fix"
+          ]
+        },
+        "CheckStatus": {
+          "description": "The result of one doctor check.",
+          "type": "string",
+          "enum": [
+            "pass",
+            "skip",
+            "warn",
+            "fail"
+          ]
+        },
+        "OwnerLanguage": {
+          "description": "The fixed owner-language choices accepted by `caster init --lang`.",
+          "type": "string",
+          "enum": [
+            "en",
+            "pt-BR"
+          ]
+        }
+      }
+    },
+    "LauncherView": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "LauncherView",
+      "description": "`launcher_list` (§11.1): the project list and what the right column offers.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "default": ""
+        },
+        "caster_cli": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "acts": {
+          "description": "Owner acts are on and a CLI was found: Create, Open, Remove and Delete are offered.",
+          "type": "boolean",
+          "default": false
+        },
+        "note": {
+          "description": "Why they are not, in one line; empty when they are.",
+          "type": "string",
+          "default": ""
+        },
+        "lang": {
+          "$ref": "#/$defs/OwnerLanguage",
+          "default": "en"
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LauncherRow"
+          },
+          "default": []
+        },
+        "error": {
+          "description": "The user config file could not be read: its error, shown once.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CasterError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "version",
+        "caster_cli",
+        "acts",
+        "note",
+        "lang",
+        "projects",
+        "error"
+      ],
+      "$defs": {
+        "OwnerLanguage": {
+          "description": "The fixed owner-language choices accepted by `caster init --lang`.",
+          "type": "string",
+          "enum": [
+            "en",
+            "pt-BR"
+          ]
+        },
+        "LauncherRow": {
+          "description": "One project of the launcher: the user config's `[projects.*]` and the app's recent list. `key` is opaque; the\npath is for reading only and never sent back.",
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string",
+              "default": ""
+            },
+            "name": {
+              "type": "string",
+              "default": ""
+            },
+            "shown": {
+              "description": "The folder, shortened (`~` for the home folder), never with a `\\\\?\\` prefix.",
+              "type": "string",
+              "default": ""
+            },
+            "state": {
+              "$ref": "#/$defs/RowState",
+              "default": "ready"
+            },
+            "detail": {
+              "description": "Why the row is not ready, in one line.",
+              "type": "string",
+              "default": ""
+            },
+            "listed": {
+              "description": "Listed in the user config (`[projects.<id>]`): removing it runs `caster uninstall --scope machine`.",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "key",
+            "name",
+            "shown",
+            "state",
+            "detail",
+            "listed"
+          ]
+        },
+        "RowState": {
+          "description": "A launcher row's state (§11.1).",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "ready",
+                "folder_missing"
+              ]
+            },
+            {
+              "description": "No `caster.toml`, not listed on this machine, or listed with `caster.toml` missing.",
+              "type": "string",
+              "const": "needs_setup"
+            },
+            {
+              "description": "`caster.toml` does not load; `detail` names the file and line.",
+              "type": "string",
+              "const": "config_error"
+            }
+          ]
+        },
+        "CasterError": {
+          "description": "The error every op returns. Messages are fixed strings plus non-secret values (architecture §6.2).",
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/ErrorCode",
+              "default": "INTERNAL"
+            },
+            "category": {
+              "$ref": "#/$defs/Category",
+              "default": "internal"
+            },
+            "message": {
+              "type": "string",
+              "default": ""
+            },
+            "retryable": {
+              "type": "boolean",
+              "default": false
+            },
+            "remediation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Remediation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Recovery"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "code",
+            "category",
+            "message",
+            "retryable",
+            "remediation",
+            "recovery"
+          ]
+        },
+        "ErrorCode": {
+          "description": "Every error caster reports. Serialised as `SCREAMING_SNAKE_CASE` (`GATE_FAILED`).\n\n`Debug` prints the serialised name too, so `CasterError`'s message reads `GATE_FAILED: ...`.",
+          "type": "string",
+          "enum": [
+            "USAGE",
+            "CONTRACT_UNSUPPORTED",
+            "CONFIG_MISSING",
+            "CONFIG_INVALID",
+            "CONFIG_SCOPE",
+            "CONFIG_SCHEMA_NEWER",
+            "POLICY_DENIED",
+            "CAPABILITY_DENIED",
+            "SECRET_DETECTED",
+            "OWNER_ONLY",
+            "OWNER_ANSWER_REQUIRED",
+            "PROTECTED_PATH_TOUCHED",
+            "GIT_FAILED",
+            "DIRTY_TREE",
+            "MERGE_CONFLICT",
+            "NOT_FAST_FORWARD",
+            "PUSH_REMOTE",
+            "NOT_PRIVATE",
+            "GATE_FAILED",
+            "GATE_MISSING",
+            "GATE_RUNNING",
+            "REGEN_DIRTY",
+            "REVIEW_MISSING",
+            "REVIEW_UNDECIDED",
+            "REVIEW_INVALID",
+            "REVIEW_STALE",
+            "NOT_FOUND",
+            "BRIEF_LINT",
+            "BRIEF_LEAK",
+            "BRIEF_UNCOMMITTED",
+            "ACCEPTANCE_FAILED",
+            "HOLD_ACTIVE",
+            "BUDGET_HOLD",
+            "RUN_ACTIVE",
+            "REPORT_INVALID",
+            "PROVIDER_UNAVAILABLE",
+            "PROVIDER_AUTH",
+            "EXECUTOR_FAILED",
+            "IO",
+            "TXN_FAILED",
+            "TXN_CONFLICT",
+            "LOCK_TIMEOUT",
+            "INTERNAL",
+            "VERSION_SKEW"
+          ]
+        },
+        "Category": {
+          "description": "The category of an error code (architecture §6.2).",
+          "type": "string",
+          "enum": [
+            "usage",
+            "config",
+            "policy",
+            "owner",
+            "git",
+            "gate",
+            "review",
+            "flow",
+            "provider",
+            "io",
+            "internal"
+          ]
+        },
+        "Remediation": {
+          "description": "What a human or agent should do about an error, for example `{action: \"run\", command: \"caster gate run\"}`.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "description": "`run`, `ask_owner`, `edit` or `docs`.",
+              "type": "string",
+              "default": ""
+            },
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "action",
+            "command"
+          ]
+        },
+        "Recovery": {
+          "description": "A machine-actionable way to recover from an error.",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "retry_after"
+                },
+                "seconds": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "kind",
+                "seconds"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "run"
+                },
+                "command": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "command"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "ask_owner"
+                },
+                "question": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "question"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "resume"
+                },
+                "agent_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "agent_id"
+              ]
+            }
           ]
         }
       }

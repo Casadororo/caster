@@ -60,6 +60,17 @@ caster_chain() {
 caster_log_dir="$caster_common/caster"
 caster_log="$caster_log_dir/gate.log"
 
+# Runs one gate step without the variables git exports to a hook to locate the repository: the step finds the
+# repository from its own directory. In a linked worktree GIT_DIR is absolute, so a step that starts git elsewhere
+# (a test's `git init` in a scratch dir) would otherwise act on this repository.
+caster_step() {
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX GIT_QUARANTINE_PATH
+    sh -c "$1"
+  )
+}
+
 caster_full() {
   echo "caster: [gate] verify is not set in caster.toml; set it, then run: caster gate install" >&2
   return 1

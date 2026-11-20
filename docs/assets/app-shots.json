@@ -5,12 +5,28 @@
   ],
   "shots": [
     {
-      "file": "app-needs.png",
-      "route": "#/needs?theme=dark"
+      "file": "app-launcher.png",
+      "route": "#/launcher?theme=dark",
+      "size": [
+        900,
+        600
+      ]
     },
     {
-      "file": "app-projects.png",
-      "route": "#/projects?theme=dark"
+      "file": "app-setup.png",
+      "route": "#/setup?theme=dark",
+      "size": [
+        900,
+        600
+      ]
+    },
+    {
+      "file": "app-project.png",
+      "route": "#/project?theme=dark"
+    },
+    {
+      "file": "app-needs.png",
+      "route": "#/needs?theme=dark"
     },
     {
       "file": "app-work.png",
@@ -26,7 +42,7 @@
     }
   ],
   "inputs": {
-    "fixture_ipc": "d649aa8b16d1d64a1496bb7b8a86ec3bac8eec8fc6f4afb9c299888eea32520c",
-    "fixture_build": "ee3491726556fc562579e67b920b015d7c16b493dc99a004e593eb9baef4eed2"
+    "fixture_ipc": "3770c3f6b739d3abab85f790c7de29778df26b469a30478061d7e6872e6a475d",
+    "fixture_build": "b343d9fc558b293ebbd5d664323ed436ff6c975d488216b6cb797a52a1212498"
   }
 }

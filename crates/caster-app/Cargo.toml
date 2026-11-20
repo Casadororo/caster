@@ -83,7 +83,8 @@ tauri-plugin-clipboard-manager = "2.5.0"
 tauri-plugin-dialog = "2.8.4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+# Win32_UI_Shell: `SHFileOperationW`, the Recycle Bin of the launcher's Delete (app.md §11.4), in src/shell.rs only.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 caster-testkit = { path = "../caster-testkit" }

@@ -2,8 +2,8 @@
 //! Nothing here depends on Tauri, so tests build it over a fixture world and call the read impls directly.
 
 use crate::confirm::{Confirm, ConfirmSlot};
-use crate::geometry::{self, Geometry};
-use crate::ipc::types::{OwnerCheck, ProjectsView, Settings, SmokePage, Theme};
+use crate::geometry::Geometry;
+use crate::ipc::types::{AppMode, ModeWord, OwnerCheck, ProjectsView, Settings, SmokePage, Theme};
 use crate::owner::{self, OwnerFacts};
 use crate::paths::AppPaths;
 use crate::projects::{self, LaunchOpts, SharedSessions, Slot, lock};
@@ -74,28 +74,31 @@ pub struct AppCore {
     /// The page's `--smoke` report, until the smoke driver takes it.
     smoke_inbox: Mutex<Option<SmokePage>>,
     open_needs: AtomicBool,
+    /// A folder named at launch that needs setup: its flow starts on the first `app_mode` (§11.6).
+    pending_setup: Mutex<Option<PathBuf>>,
+    /// Why the project named at launch did not open; shown once by the launcher.
+    launch_note: Mutex<String>,
+    /// Explorer and the Recycle Bin (§11.4); a recording fake in tests.
+    shell: Mutex<Option<Arc<dyn crate::shell::Shell>>>,
+    /// What follows a switch between the launcher and a project outside the webview: the window's size (§11.1).
+    mode_hook: Mutex<Option<ModeHook>>,
 }
 
 /// What follows a theme change outside the webview: the native title bar (`Window::set_theme`, §2.11).
 pub type ThemeHook = Box<dyn Fn(Theme) + Send>;
+/// What follows a change of what the window shows: its size, and the `mode:changed` event.
+pub type ModeHook = Box<dyn Fn(&AppMode) + Send>;
 pub type WindowHook = Box<dyn Fn() + Send>;
 
 /// Reads the `caster` CLI's version (`version::caster_cli`).
 pub type CliProbe = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
 impl AppCore {
-    /// Loads the projects and the settings, and computes the owner check from `facts`. Nothing is written.
+    /// Loads the user config, the project the launch names when it is ready, and the settings, and computes the owner
+    /// check from `facts`. Nothing is written. Without a ready project the window opens on the launcher (§11.1).
     pub fn new(launch: LaunchOpts, env: EnvFacts, paths: AppPaths, facts: &OwnerFacts) -> Result<Self, CasterError> {
         let list = projects::load(&launch, &env)?;
-        let saved = geometry::load(&paths);
-        let known = |id: &str| list.slots.iter().any(|s| s.id == id);
-        let focused = launch
-            .project_id
-            .clone()
-            .filter(|id| known(id))
-            .or_else(|| list.launch_slot.clone())
-            .or_else(|| saved.project.clone().filter(|id| known(id)))
-            .or_else(|| sorted_ids(&list.slots).into_iter().next());
+        let focused = list.launch_slot.clone();
         let settings = crate::settings::load(&paths);
         Ok(Self {
             launch,
@@ -133,6 +136,10 @@ impl AppCore {
             settings_write: Mutex::new(()),
             smoke_inbox: Mutex::new(None),
             open_needs: AtomicBool::new(false),
+            pending_setup: Mutex::new(list.pending_setup),
+            launch_note: Mutex::new(list.note),
+            shell: Mutex::new(None),
+            mode_hook: Mutex::new(None),
             paths,
         })
     }
@@ -155,20 +162,126 @@ impl AppCore {
         })
     }
 
-    /// Adds a second launch's new `-C` project as a read-only slot until the next start.
-    pub fn add_project(&self, dir: &std::path::Path) -> Option<String> {
-        if let Some(slot) = self.slots().iter().find(|s| caster_op::same_path(&s.repo, dir)) {
-            return Some(slot.id.clone());
-        }
-        let mut launch = self.launch.clone();
-        launch.project_dir = Some(dir.to_path_buf());
-        let mut list = projects::load(&launch, &self.env).ok()?;
-        let index = list.slots.iter().position(|s| caster_op::same_path(&s.repo, dir))?;
-        let mut slot = list.slots.remove(index);
-        Arc::get_mut(&mut slot)?.make_read_only();
+    /// Makes `slot` the app's only slot and the focused project (§11.4): the previous project's slot, followers,
+    /// starts, executor steps and checks go, and the window switches to the project view.
+    pub fn open_slot(&self, slot: Slot) {
         let id = slot.id.clone();
-        lock(&self.slots).push(slot);
-        Some(id)
+        self.forget_project_state();
+        *lock(&self.slots) = vec![Arc::new(slot)];
+        *lock(&self.focused) = Some(id.clone());
+        *lock(&self.adoption) = None;
+        self.enqueue(Job::Round {
+            project: id,
+            force: false,
+        });
+        self.mode_changed();
+        if let Some(e) = self.emitter() {
+            e.projects_changed(self);
+        }
+    }
+
+    /// Closes the open project (§11.4): no slot is left, and the window shows the launcher. Nothing on disk changes.
+    pub fn close_project(&self) {
+        self.forget_project_state();
+        lock(&self.slots).clear();
+        *lock(&self.focused) = None;
+        // A plan the project's Checks opened goes with it.
+        *lock(&self.adoption) = None;
+        self.mode_changed();
+        if let Some(e) = self.emitter() {
+            e.projects_changed(self);
+        }
+    }
+
+    fn forget_project_state(&self) {
+        *lock(&self.feeds) = crate::feed::Cache::default();
+        lock(&self.checks).clear();
+        lock(&self.starts).clear();
+        lock(&self.executors).clear();
+    }
+
+    /// The open project's folder.
+    pub fn open_folder(&self) -> Option<PathBuf> {
+        lock(&self.slots).first().map(|s| s.repo.clone())
+    }
+
+    /// What the window shows: the open project, else the setup flow, else the launcher.
+    pub fn mode(&self) -> AppMode {
+        let mut m = AppMode::default();
+        if let Some(id) = self.focused().filter(|id| self.slot(id).is_some()) {
+            m.mode = ModeWord::Project;
+            m.project = Some(id);
+        } else if lock(&self.adoption).is_some() {
+            m.mode = ModeWord::Setup;
+            m.setup = Some(crate::adopt::adopt_view(self));
+        }
+        m.note = lock(&self.launch_note).clone();
+        m
+    }
+
+    /// Whether the window shows the project view, the setup flow or the launcher.
+    pub fn mode_word(&self) -> ModeWord {
+        if self.focused().is_some_and(|id| self.slot(&id).is_some()) {
+            ModeWord::Project
+        } else if lock(&self.adoption).is_some() {
+            ModeWord::Setup
+        } else {
+            ModeWord::Launcher
+        }
+    }
+
+    /// Clears the launch note once the launcher showed it.
+    pub fn clear_launch_note(&self) {
+        lock(&self.launch_note).clear();
+    }
+
+    /// Tells the window what it shows now (its size, and `mode:changed`).
+    pub fn mode_changed(&self) {
+        let hook = lock(&self.mode_hook).take();
+        if let Some(h) = hook {
+            let m = self.mode();
+            h(&m);
+            let mut slot = lock(&self.mode_hook);
+            if slot.is_none() {
+                *slot = Some(h);
+            }
+        }
+    }
+
+    pub fn set_mode_hook(&self, hook: ModeHook) {
+        *lock(&self.mode_hook) = Some(hook);
+    }
+
+    /// The folder named at launch that waits for its setup flow, taken.
+    pub fn take_pending_setup(&self) -> Option<PathBuf> {
+        lock(&self.pending_setup).take()
+    }
+
+    /// Keeps a note for the launcher (why a project did not open).
+    pub fn set_launch_note(&self, note: &str) {
+        *lock(&self.launch_note) = note.to_string();
+    }
+
+    /// Connects Explorer and the Recycle Bin.
+    pub fn set_shell(&self, shell: Arc<dyn crate::shell::Shell>) {
+        *lock(&self.shell) = Some(shell);
+    }
+
+    /// Explorer and the Recycle Bin; absent in the headless modes.
+    pub fn shell(&self) -> Result<Arc<dyn crate::shell::Shell>, CasterError> {
+        lock(&self.shell)
+            .clone()
+            .ok_or_else(|| CasterError::new(ErrorCode::Usage, "this mode has no desktop shell"))
+    }
+
+    /// Whether a caster CLI is there to run: the launcher's Create and Open need one.
+    pub fn cli_found(&self) -> bool {
+        self.cli_version.is_some() || lock(&self.cli).as_ref().is_some_and(|c| c.available())
+    }
+
+    /// The user config file the app runs on when it is not the default one: every CLI call gets it as `--config`.
+    pub fn cli_config(&self) -> Option<PathBuf> {
+        projects::explicit_user_config(&self.launch, &self.env)
     }
 
     pub fn focused(&self) -> Option<String> {
@@ -359,9 +472,9 @@ impl AppCore {
         crate::reads::run_read(self, &ctx, "quota", serde_json::json!({})).map(|_| ())
     }
 
-    /// Every project's card, sorted by needs-you count (highest first), then by name (§2.3).
+    /// The open project's card (§11.4: at most one), as the project view and the tray read it.
     pub fn projects_view(&self) -> ProjectsView {
-        let mut entries: Vec<_> = self.slots().iter().map(|s| s.entry(&self.user)).collect();
+        let mut entries: Vec<_> = self.slots().iter().map(|s| s.entry()).collect();
         entries.sort_by(|a, b| {
             b.badges
                 .needs_you
@@ -376,10 +489,15 @@ impl AppCore {
         }
     }
 
-    /// The window state to save: `g` with the focused project.
+    /// The window state to save: `g` with the open project.
     pub fn geometry_to_save(&self, mut g: Geometry) -> Geometry {
         g.project = self.focused();
         g
+    }
+
+    /// Whether the window shows the compact launcher (the launcher or a setup flow) rather than a project.
+    pub fn compact(&self) -> bool {
+        self.mode_word() != ModeWord::Project
     }
 
     /// Appends one line to `app.log` ([`append_log`]).
@@ -406,10 +524,4 @@ pub fn append_log(paths: &AppPaths, op: &str, e: &CasterError) {
         );
         let _ = f.write_all(line.as_bytes());
     }
-}
-
-fn sorted_ids(slots: &[Arc<Slot>]) -> Vec<String> {
-    let mut v: Vec<(String, String)> = slots.iter().map(|s| (s.name.to_lowercase(), s.id.clone())).collect();
-    v.sort();
-    v.into_iter().map(|(_, id)| id).collect()
 }

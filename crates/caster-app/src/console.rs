@@ -402,7 +402,12 @@ pub fn session_start(core: &AppCore, project: &str) -> Result<StartState, Caster
         }
         _ => {}
     }
-    let argv = ConsoleCommand::Up.argv(&core.env, core.app_exe.as_deref())?;
+    let mut argv = ConsoleCommand::Up.argv(&core.env, core.app_exe.as_deref())?;
+    // The app on a user config of its own: `caster up` reads the same one (§11.5).
+    if let Some(file) = core.cli_config() {
+        argv.push("--config".into());
+        argv.push(crate::paths::plain(&file).to_string_lossy().into_owned());
+    }
     let console = lock(&core.console)
         .clone()
         .ok_or_else(|| CasterError::new(ErrorCode::ProviderUnavailable, "this mode cannot open a console"))?;

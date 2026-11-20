@@ -5,7 +5,7 @@ expression: "redact(&json(value), scratch)"
 {
   "folder": {
     "name": "ipc-adopt",
-    "shown": "//?/[scratch]/ipc-adopt",
+    "shown": "[scratch]/ipc-adopt",
     "project": null
   },
   "steps": [
@@ -18,7 +18,7 @@ expression: "redact(&json(value), scratch)"
     {
       "step": "init",
       "state": "todo",
-      "note": "1 file and git config steps",
+      "note": "1 step to apply",
       "result": null
     },
     {
@@ -52,8 +52,12 @@ expression: "redact(&json(value), scratch)"
         "hidden_lines": 0
       }
     ],
-    "hidden_lines": 0
+    "hidden_lines": 0,
+    "summary": "creates 1 file"
   },
   "checks": null,
-  "busy": null
+  "busy": null,
+  "current": "init",
+  "lang": "en",
+  "ready": false
 }

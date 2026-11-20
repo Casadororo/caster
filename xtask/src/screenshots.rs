@@ -769,6 +769,16 @@ fn copy_bin(from: &Path, dir: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
+/// The demo repository of the images: under the target dir, or in the temp dir when the checkout is a linked
+/// worktree ([`crate::util::demo_dir`]).
+fn demo_dir(root: &Path) -> PathBuf {
+    crate::util::demo_dir(
+        root,
+        target_dir(root).join("screenshots").join("demo"),
+        "screenshots-demo",
+    )
+}
+
 /// Every image: file name → SVG.
 pub fn render(root: &Path) -> Result<BTreeMap<&'static str, String>> {
     let need = |name: &str| {
@@ -816,7 +826,7 @@ pub fn render(root: &Path) -> Result<BTreeMap<&'static str, String>> {
     }
 
     let sh = crate::util::sh_program().context("no POSIX sh (Git Bash on Windows) to run the demo script")?;
-    let demo = work.join("demo");
+    let demo = demo_dir(root);
     let o = Command::new(&sh)
         .current_dir(root)
         .arg(DEMO_SCRIPT)
@@ -898,6 +908,9 @@ pub struct AppShot {
     pub file: String,
     /// The fixture page's hash route: the screen, the theme and the drawer's slice.
     pub route: String,
+    /// The window's size for this image when it is not the list's: the launcher's compact window (§11.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -950,6 +963,24 @@ pub fn stabilize(dump: &serde_json::Value, dirs: &[String], taken: chrono::DateT
     }
     if let Some(cli) = out.pointer_mut("/app_info/caster_cli") {
         *cli = serde_json::Value::Null;
+    }
+    // The launcher's row keys digest this machine's paths: numbered instead, one per row.
+    if let Some(rows) = out
+        .pointer_mut("/launcher_list/projects")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for (i, row) in rows.iter_mut().enumerate() {
+            row["key"] = serde_json::Value::String(format!("p{i:016x}"));
+        }
+    }
+    if let Some(list) = out
+        .pointer_mut("/launcher_list")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        list.insert("caster_cli".into(), serde_json::Value::Null);
+        // As the owner check above: the launcher of `caster app` from the owner's terminal offers Create and Open.
+        list.insert("acts".into(), serde_json::Value::Bool(true));
+        list.insert("note".into(), serde_json::Value::String(String::new()));
     }
     out
 }
@@ -1038,6 +1069,11 @@ fn fixture(root: &Path, node: &crate::app::Node, exe: &Path, demo: &Path) -> Res
     std::fs::create_dir_all(&raw).with_context(|| format!("cannot create {}", raw.display()))?;
     let dumped = raw.join("dump.json");
     let home = demo.join("home");
+    // The launcher's list (§11.1): the demo project, a listed project whose folder is gone and a folder that is
+    // listed but not set up yet.
+    let website = demo.join("website");
+    std::fs::create_dir_all(&website).with_context(|| format!("cannot create {}", website.display()))?;
+    crate::app::list_demo_projects(demo, &[("billing", &demo.join("billing-api")), ("website", &website)])?;
     let mut cmd = Command::new(exe);
     cmd.current_dir(demo).env_clear();
     for k in [
@@ -1216,7 +1252,7 @@ fn shoot(edge: &Path, root: &Path, shots: &AppShots, shot: &AppShot) -> Result<V
     let work = target_dir(root).join("screenshots").join("app");
     let png = work.join(&shot.file);
     let _ = std::fs::remove_file(&png);
-    let (w, h) = shots.size;
+    let (w, h) = shot.size.unwrap_or(shots.size);
     let mut cmd = Command::new(edge);
     cmd.args([
         "--headless=new",
@@ -1373,12 +1409,7 @@ fn run_at(root: &Path, args: &ScreenshotsArgs) -> Result<Vec<Finding>> {
         }
     }
     match tools {
-        Ok(t) => f.extend(app_images(
-            root,
-            args.check,
-            &t,
-            &target_dir(root).join("screenshots").join("demo"),
-        )?),
+        Ok(t) => f.extend(app_images(root, args.check, &t, &demo_dir(root))?),
         Err(skip) => println!("screenshots: the app images are skipped: {}", skip.reason()),
     }
     Ok(f)
@@ -1549,13 +1580,21 @@ mod tests {
         assert_eq!(shots.size, (1280, 800));
         let files: Vec<&str> = shots.shots.iter().map(|s| s.file.as_str()).collect();
         for want in [
+            "app-launcher.png",
+            "app-setup.png",
+            "app-project.png",
             "app-needs.png",
-            "app-projects.png",
             "app-work.png",
             "app-budget-light.png",
         ] {
             assert!(files.contains(&want), "{want} in {files:?}");
         }
+        assert!(
+            !files.contains(&"app-projects.png"),
+            "the multi-project screen is gone (§11.4)"
+        );
+        let launcher = shots.shots.iter().find(|s| s.file == "app-launcher.png").unwrap();
+        assert_eq!(launcher.size, Some((900, 600)), "the launcher's compact window");
         for s in &shots.shots {
             assert!(s.route.starts_with("#/"), "{}", s.route);
             assert!(s.file.starts_with("app-") && s.file.ends_with(".png"), "{}", s.file);

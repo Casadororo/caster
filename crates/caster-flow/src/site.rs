@@ -6,7 +6,8 @@
 //! variable of [`GIT_REDIRECTS`] it did not capture is removed. In production `ctx.env` is the process
 //! environment, so this changes nothing (a `caster gate run --hook` started by git keeps git's `GIT_INDEX_FILE`);
 //! a test builds `ctx.env` from `caster_op::fakes::git_test_env`, so every git call runs under the hermetic
-//! environment of architecture §17.
+//! environment of architecture §17. A shell step drops the variables that locate a repository ([`GIT_LOCATORS`]):
+//! it finds the repository from its own directory, and never acts on a hook's repository from elsewhere.
 //!
 //! **Trusted config.** A context discovered inside a lane worktree carries that worktree's own `caster.toml`,
 //! which the lane may have edited. [`Site::cfg`] is always the main root's copy; [`Site::committed_cfg`] is the
@@ -99,6 +100,35 @@ pub(crate) fn git_env(ctx: &Ctx) -> GitEnv {
 /// with the context's git variables, so a step that runs git sees the repository the op sees.
 pub(crate) fn child_env(ctx: &Ctx) -> EnvPolicy {
     let (set, remove) = git_overlay(ctx);
+    EnvPolicy::Overlay { set, remove }
+}
+
+/// The variables that tell git which repository, work tree or index to use. A shell step never inherits them: it
+/// runs in its own directory and git finds the repository there. A `caster gate run --hook` started by git in a
+/// linked worktree holds an absolute `GIT_DIR`, so a step that starts git elsewhere (a test's `git init` in a
+/// scratch dir) would act on the hook's repository instead (found 2026-11-20: a lane commit's gate set
+/// `core.bare` on the main checkout). The gate's own git calls keep them ([`git_raw`], [`git_env`]).
+pub(crate) const GIT_LOCATORS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+];
+
+/// The environment of a shell step: [`child_env`] without [`GIT_LOCATORS`].
+pub(crate) fn step_env(ctx: &Ctx) -> EnvPolicy {
+    let (mut set, mut remove) = git_overlay(ctx);
+    set.retain(|(k, _)| !GIT_LOCATORS.iter().any(|l| k.eq_ignore_ascii_case(l)));
+    for l in GIT_LOCATORS {
+        if !remove.iter().any(|r| r.eq_ignore_ascii_case(l)) {
+            remove.push((*l).to_string());
+        }
+    }
     EnvPolicy::Overlay { set, remove }
 }
 
@@ -199,9 +229,9 @@ fn git_bundled_sh() -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
-/// Runs one shell command with `sh -c` in `dir`, with the context's git environment and a timeout.
+/// Runs one shell command with `sh -c` in `dir`, with the context's git environment ([`step_env`]) and a timeout.
 pub(crate) fn run_sh(ctx: &Ctx, dir: &Path, cmd: &str, timeout: Duration) -> Result<Output, CasterError> {
-    let mut env = child_env(ctx);
+    let mut env = step_env(ctx);
     let exe = std::env::current_exe().ok();
     if let (Some(target), EnvPolicy::Overlay { set, .. }) = (own_target(ctx, dir, exe.as_deref()), &mut env) {
         set.retain(|(k, _)| !k.eq_ignore_ascii_case("CARGO_TARGET_DIR"));
@@ -463,6 +493,32 @@ fn trusted_cfg(project: &ProjectHandle) -> Result<ProjectConfig, CasterError> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn shell_steps_never_inherit_a_hooks_repository_variables() {
+        let dir = Path::new(if cfg!(windows) { "C:/w/repo" } else { "/w/repo" });
+        let mut ctx = caster_op::fakes::ctx(dir);
+        let vars = BTreeMap::from([
+            ("GIT_DIR".to_string(), "C:/w/main/.git/worktrees/lane".to_string()),
+            (
+                "GIT_INDEX_FILE".to_string(),
+                "C:/w/main/.git/worktrees/lane/index".to_string(),
+            ),
+            ("GIT_AUTHOR_NAME".to_string(), "Owner".to_string()),
+        ]);
+        ctx.env = caster_op::EnvFacts::from_vars(vars, false, false);
+        let EnvPolicy::Overlay { set, remove } = step_env(&ctx) else {
+            panic!("an overlay")
+        };
+        for l in GIT_LOCATORS {
+            assert!(!set.iter().any(|(k, _)| k == l), "{l} is passed: {set:?}");
+            assert!(remove.iter().any(|k| k == l), "{l} is not removed: {remove:?}");
+        }
+        assert!(set.iter().any(|(k, v)| k == "GIT_AUTHOR_NAME" && v == "Owner"));
+        // The gate's own git calls still see the hook's repository.
+        let (git_set, _) = git_overlay(&ctx);
+        assert!(git_set.iter().any(|(k, _)| k == "GIT_DIR"));
+    }
 
     #[test]
     fn gate_steps_build_into_their_own_target_dir_when_caster_runs_from_cargo_s() {

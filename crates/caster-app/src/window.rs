@@ -4,7 +4,7 @@
 //! WebView2 profile under the app data dir, incognito, devtools only in debug builds, every navigation away from the
 //! app's own origin stopped, and every new window denied.
 
-use crate::geometry::{self, Geometry, MIN_SIZE};
+use crate::geometry::{self, Geometry, LAUNCHER_MIN, LAUNCHER_SIZE, MIN_SIZE};
 use crate::ipc::types::{Notice, NoticeLevel, Theme};
 use crate::state::AppCore;
 use std::sync::Arc;
@@ -15,6 +15,8 @@ use tauri::{Emitter, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWi
 /// The main window's label; the capability and every event target it.
 pub const MAIN: &str = "main";
 static CLOSING: AtomicBool = AtomicBool::new(false);
+/// Whether the window has the project view's size (rather than the launcher's): only that size is saved (§11.1).
+static PROJECT_SIZED: AtomicBool = AtomicBool::new(false);
 
 /// Whether `url` is the app's own page. With the `custom-protocol` feature the page is served by Tauri's protocol
 /// handler (`http://tauri.localhost` on Windows, `tauri://localhost` elsewhere); without it (`cargo xtask app dev`,
@@ -42,20 +44,27 @@ pub fn native_theme(t: Theme) -> Option<tauri::Theme> {
 pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -> tauri::Result<WebviewWindow<R>> {
     CLOSING.store(false, Ordering::SeqCst);
     let saved = geometry::load(&core.paths);
-    let (w, h) = saved.size();
+    let project = !core.compact();
+    PROJECT_SIZED.store(project, Ordering::SeqCst);
+    let ((w, h), min) = if project {
+        (saved.size(), MIN_SIZE)
+    } else {
+        (LAUNCHER_SIZE, LAUNCHER_MIN)
+    };
     let mut b = WebviewWindowBuilder::new(manager, MAIN, WebviewUrl::App("index.html".into()))
         .title("caster")
         .inner_size(w, h)
-        .min_inner_size(MIN_SIZE.0, MIN_SIZE.1)
-        .maximized(saved.maximized)
+        .min_inner_size(min.0, min.1)
+        .maximized(project && saved.maximized)
         .theme(native_theme(core.settings().theme))
         .data_directory(core.paths.webview2())
         .incognito(true)
         .devtools(cfg!(debug_assertions))
         .on_navigation(is_app_url)
         .on_new_window(|_url, _features| NewWindowResponse::Deny);
-    if let Some((x, y)) = saved.position() {
-        b = b.position(x, y);
+    match saved.position().filter(|_| project) {
+        Some((x, y)) => b = b.position(x, y),
+        None => b = b.center(),
     }
     let window = b.build()?;
     let total = core.projects_view().projects.iter().map(|p| p.badges.needs_you).sum();
@@ -75,8 +84,45 @@ pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -
     Ok(window)
 }
 
+/// Sizes the window for what it shows (§11.1): the launcher compact and centred, a project at its saved size. The
+/// project view's size is saved as the window leaves it.
+pub fn fit_mode<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>, project: bool) {
+    if PROJECT_SIZED.load(Ordering::SeqCst) == project {
+        return;
+    }
+    if project {
+        let saved = geometry::load(&core.paths);
+        let (w, h) = saved.size();
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1)));
+        let _ = window.set_size(tauri::LogicalSize::new(w, h));
+        match saved.position() {
+            Some((x, y)) => {
+                let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+            }
+            None => {
+                let _ = window.center();
+            }
+        }
+        if saved.maximized {
+            let _ = window.maximize();
+        }
+    } else {
+        save_geometry(window, core, false);
+        let _ = window.unmaximize();
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(LAUNCHER_MIN.0, LAUNCHER_MIN.1)));
+        let _ = window.set_size(tauri::LogicalSize::new(LAUNCHER_SIZE.0, LAUNCHER_SIZE.1));
+        let _ = window.center();
+    }
+    PROJECT_SIZED.store(project, Ordering::SeqCst);
+}
+
 fn save_geometry<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>, mark_note: bool) -> bool {
-    let mut g = core.geometry_to_save(current_geometry(window));
+    // The launcher's size is fixed: only the project view's is kept, with the note mark either way.
+    let mut g = if PROJECT_SIZED.load(Ordering::SeqCst) {
+        core.geometry_to_save(current_geometry(window))
+    } else {
+        geometry::load(&core.paths)
+    };
     let first = mark_note && !g.tray_note_seen;
     if first {
         g.tray_note_seen = true;

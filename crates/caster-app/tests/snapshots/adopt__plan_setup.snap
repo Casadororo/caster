@@ -5,7 +5,7 @@ expression: "redact(&json(value), scratch)"
 {
   "folder": {
     "name": "adopt-me",
-    "shown": "//?/[scratch]/adopt-me",
+    "shown": "[scratch]/adopt-me",
     "project": null
   },
   "steps": [
@@ -18,13 +18,13 @@ expression: "redact(&json(value), scratch)"
     {
       "step": "init",
       "state": "todo",
-      "note": "1 file and git config steps",
+      "note": "1 step to apply",
       "result": null
     },
     {
       "step": "setup",
       "state": "todo",
-      "note": "1 file steps",
+      "note": "1 step to apply",
       "result": null
     },
     {
@@ -60,8 +60,12 @@ expression: "redact(&json(value), scratch)"
         "hidden_lines": 0
       }
     ],
-    "hidden_lines": 0
+    "hidden_lines": 0,
+    "summary": "creates 1 file"
   },
   "checks": null,
-  "busy": null
+  "busy": null,
+  "current": "setup",
+  "lang": "en",
+  "ready": false
 }

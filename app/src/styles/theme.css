@@ -34,6 +34,10 @@
   --st-fly-ink: #1a140a;
   --st-done: #4a3d27;
   --st-done-ink: #f0dfbf;
+  /* The primary button (§11.1): amber with dark ink. */
+  --accent: #f0b54a;
+  --accent-hover: #f7c76c;
+  --on-accent: #1a140a;
 }
 
 :root[data-theme='light'] {
@@ -63,6 +67,9 @@
   --st-fly-ink: #3d2a06;
   --st-done: #d9cdb6;
   --st-done-ink: #2e2414;
+  --accent: #e9a83a;
+  --accent-hover: #f0b54a;
+  --on-accent: #1a140a;
 }
 
 @media (prefers-color-scheme: light) {
@@ -93,6 +100,9 @@
     --st-fly-ink: #3d2a06;
     --st-done: #d9cdb6;
     --st-done-ink: #2e2414;
+    --accent: #e9a83a;
+    --accent-hover: #f0b54a;
+    --on-accent: #1a140a;
   }
 }
 
@@ -129,6 +139,31 @@ button {
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+/* The one primary action of a page (the launcher, the setup flow): amber, dark ink. Disabled, it is an outline. */
+button.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  padding: 5px 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+button.primary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+button.primary:disabled {
+  background: transparent;
+  color: var(--faint);
+  border: 1px dashed var(--line);
+  cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: no-preference) {

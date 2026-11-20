@@ -110,19 +110,29 @@ impl Tracker {
         }
         toast
     }
+
+    /// Forgets every project but `open` (§11.4): a round of a project closed since makes no toast, and a project
+    /// opened again starts from a new baseline.
+    pub fn keep_only(&mut self, open: Option<&str>) {
+        self.previous.retain(|id, _| Some(id.as_str()) == open);
+        self.sent.retain(|id, _| Some(id.as_str()) == open);
+    }
 }
 
 /// Shows a toast and opens Needs you when clicked. Only this module calls the notification plugin.
 pub fn show<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>, project: &str, toast: Toast) {
-    if !core.settings().notifications {
+    // Only the open project notifies (§11.4): a toast from a round of a project closed since is dropped.
+    if !core.settings().notifications || core.focused().as_deref() != Some(project) {
         return;
     }
     let for_click = app.clone();
     let core_click = core.clone();
     let project = project.to_string();
     let _ = app.notification().on_action(move |_| {
-        let _ = crate::reads::focus_project(&core_click, &project);
-        core_click.request_needs();
+        // Only the open project notifies (§11.4); a toast of a project closed since opens nothing.
+        if core_click.focused().as_deref() == Some(project.as_str()) {
+            core_click.request_needs();
+        }
         crate::window::open_main(&for_click, &core_click);
     });
     let result = app.notification().builder().title(toast.title).body(toast.body).show();
@@ -211,5 +221,24 @@ mod tests {
         let mut fifth = fourth.clone();
         fifth.card.owner.gates_waiting.push("later".into());
         assert!(tracker.poll("p", &fifth, true, false, now + RATE_LIMIT).is_some());
+    }
+
+    #[test]
+    fn notification_tracker_forgets_a_closed_project() {
+        let now = Instant::now();
+        let mut tracker = Tracker::default();
+        let first = StatusSnapshot::default();
+        assert!(tracker.poll("p", &first, true, false, now).is_none());
+        tracker.keep_only(None);
+        let mut second = StatusSnapshot::default();
+        second.card.owner.gates_waiting.push("release".into());
+        assert!(
+            tracker.poll("p", &second, true, false, now + RATE_LIMIT).is_none(),
+            "a project opened again starts from a baseline"
+        );
+        tracker.keep_only(Some("p"));
+        let mut third = second.clone();
+        third.card.owner.gates_waiting.push("final".into());
+        assert!(tracker.poll("p", &third, true, false, now + RATE_LIMIT).is_some());
     }
 }

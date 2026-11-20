@@ -33,6 +33,8 @@ Status: design for app v1, dated 2026-11-15. It extends `docs/design/architectur
 
 One window, native title bar (no custom chrome, so no window permissions are needed). A left rail switches screens; a top bar shows the focused project. The minimum size is 960×600; the designed sizes are 1280×800 and 1600×1000.
 
+**Wave 7 (§11).** The window opens on the launcher (§11.1), compact at about 900×600, and shows this frame only for the one open project (§11.4): the top bar names it and offers Close project in place of the switcher.
+
 ```
 +------------------------------------------------------------------------------------------------+
 | caster | acme-api v | foundation 4be1c07 +2 -0 | HOLD off | orch: working 12m | 14:02:11  (R)  |
@@ -94,6 +96,8 @@ Everything that waits on the owner in the focused project, in this order: the ho
 ### 2.3 Projects
 
 Every project listed in the user config `[projects.<id>]` (A§4.2), plus the project given with `-C` at launch when it is not listed, side by side as cards. Cards sort by needs-you count, then by name. A click (or Enter) focuses the project and opens Needs you.
+
+**Wave 7 (§11.4).** One project is open at a time, so this screen is now **Project**: the open project's summary line and overview, then its Checks and Executors, with no cards. The list of projects is the launcher's (§11.1). The cards below describe waves 1 to 6.
 
 ```
 +-- Projects (3) -----------------------------------------------------------------------------+
@@ -268,6 +272,8 @@ Every write the owner starts goes through one **native** dialog shown by the Rus
 
 Single letters never act inside a text field. The letters mirror the cockpit's keys (A§14: `a`, `s`, `g`, `H`); every one of them only opens a confirm.
 
+**Wave 7 (§11.4).** One project is open at a time: Ctrl+K and Alt+Up/Down are gone, Ctrl+2 opens **Project**, and **Ctrl+Shift+W** closes the project and goes back to the launcher. The project shortcuts work in the project view only; the launcher and the setup flow use the page's own keys (Tab, Enter, Esc).
+
 ### 2.11 Themes and look
 
 - Dark and light themes, following Windows (`prefers-color-scheme`) unless the owner picks one; the native title bar follows through `Window::set_theme`.
@@ -280,8 +286,8 @@ Single letters never act inside a text field. The letters mirror the cockpit's k
 
 | State | What the app shows |
 |---|---|
-| No user config or no projects | Projects explains where the config lives (`caster config paths`) and offers "Add a project folder…" (D8a, §10.2); before D8a, how to add a project |
-| Project config invalid | the card shows the error code and file; the project is read-only ("universal rules only") |
+| No user config or no projects | Projects explains where the config lives (`caster config paths`) and offers "Add a project folder…" (D8a, §10.2); before D8a, how to add a project. From wave 7 the launcher shows its empty list with Create and Open, and no error (§11.1) |
+| Project config invalid | the card shows the error code and file; the project is read-only ("universal rules only"). From wave 7 the launcher row says config error with the file and line, and the project never opens (§11.1, §11.4) |
 | Owner acts off | the rail footer and a Needs you banner name the reason (§4.1); act buttons are hidden |
 | No orchestrator session | Session says none was found for the repository and offers "Start orchestrator…" (D8b, §10.7); before D8b, how the owner starts one (`caster up`) |
 | Quota unreadable | Budget marks the reading stale with its fixed-string reason |
@@ -382,6 +388,7 @@ msedgewebview2.exe tree (only while the window exists)
   - `providers.sessions` is replaced by one **shared caching** `SessionSource` for all projects (a 20 s TTL around `ClaudeSessions`), because `claude agents --json` is a Node process and the sessions are machine-wide; without it five projects would spawn it five times per round.
   - From D3 on: `env.agent_ancestor` is always computed (`caster_io::proc::agent_ancestor`), `caps` comes from `Capabilities::compute_desktop`, and `ctx.surface = Surface::App` (§3.10, §4.1).
 - **Webview inputs name projects by id only.** Every command checks the id against the slot map; the webview never passes a path (§4.4).
+- **Wave 7 (§11.4, §11.5).** The slot map holds at most one slot, the open project's, and only a listed project whose config loads gets one; opening another drops the previous slot, its collector, followers and watches. The launcher's rows are named by opaque keys, never by path. When the user config is not the default one, every `caster` call gets `--config <file>`.
 
 ### 3.4 IPC: commands
 
@@ -561,6 +568,7 @@ Window geometry is saved by the app itself rather than by the window-state plugi
 - **Arguments**: `-C <dir>` (add or focus this project), `--project <id>`, `--user-config <file>`, `--data-dir <dir>` (§3.11), `--hidden` (start in the tray, D6). Dev flags: `--write-ipc <file>`, `--dump-ipc <file> [--feed-from <transcript.jsonl>]` (writes every read command's answer for the screenshots, §6.5), `--smoke <report.json>` (§6.4). `caster app --help` is printed by the `caster` adapter, because a GUI-subsystem binary has no console.
 - **Single instance** (tauri-plugin-single-instance, registered first): a second launch passes its arguments to the running app and exits. The plugin is keyed by the app identifier, so with the owner's real app running a smoke run would hand off to it and exit 0 having tested nothing: in `--smoke`, `--dump-ipc` and `--write-ipc` modes the plugin is **not registered**, and those modes also require `--data-dir`. The running app accepts only `--project <id>` and `-C <dir>` from a second launch (focus or add that project, shown read-only until the next start if it is new) and ignores everything else; a second launch never triggers an act.
 - **Start menu** (installer, D6): "caster" opens the app on the configured projects.
+- **Wave 7 (§11.6).** A launch without `-C` or `--project` (the Start menu entry among them) opens the launcher; `-C <dir>` or `--project <id>` opens that project, or its setup flow. A second launch's `-C` or `--project` switches the running app to that project, which replaces the one open; a project that does not open leaves the window as it was, with the reason on the launcher.
 
 ## 4. Safety
 
@@ -752,7 +760,7 @@ xtask finds `node` and `npm` on PATH, then in `C:\Program Files\nodejs\` on Wind
 | `app gen [--check]` | the TypeScript generator of §3.7; `--check` fails on drift (APP001) |
 | `app check` | `app gen --check`, `npm run check`, `npm test`, `cargo fmt --check`, `cargo clippy --all-targets -D warnings` and `cargo test` of the app, the app capability rules, `cargo deny` with the app's config when installed |
 | `app gate` | for the commit gate: returns at once when no staged path is under `app/` or `crates/caster-app/`; otherwise runs `app check` without the deny step |
-| `app smoke [--measure]` | builds the demo project with `scripts/screenshots-demo.sh` into `build/app/demo/`, runs the release app (with `custom-protocol`) on it with `--smoke --data-dir build/app/demo/app-data`, fails on a bad report (§6.4); `--measure` adds `--measure-tray` and records size and memory (§5.9). Needs an interactive desktop session |
+| `app smoke [--measure]` | builds the demo project with `scripts/screenshots-demo.sh` into `build/app/demo/` (in a lane, the temp dir: §11.10), runs the release app (with `custom-protocol`) on it with `--smoke --data-dir build/app/demo/app-data`, fails on a bad report (§6.4); `--measure` adds `--measure-tray` and records size and memory (§5.9). Needs an interactive desktop session |
 | `app e2e` | the WebDriver smoke of §6.4, when `tauri-driver` and `msedgedriver` are installed |
 | `app dev` | Vite's dev server on 127.0.0.1:5173 and the debug app pointed at it (the only build without `custom-protocol`), for frontend work with hot reload |
 | `app run` | builds if needed and starts the debug app |
@@ -851,7 +859,7 @@ Wave 6's names and their rule mapping are in §10.11, under the same rule.
 
 1. Run `caster-app --dump-ipc build/app/fixture-ipc.json --data-dir build/app/fixture-data` against the demo project of §6.4: every read command's real answer. From D5b on, also `--feed-from fixtures/transcripts/orchestrator.jsonl` (the generic fixture transcript D4 adds), which stores a session feed parsed by caster-claude.
 2. `npm run build:fixture`: Vite in mode `fixture` swaps `lib/ipc.ts` for an implementation that answers from that JSON, and `vite-plugin-singlefile` inlines everything into `build/app/fixture/index.html` (a single file needs no server and loads over `file://`).
-3. Render with headless Edge (the same Chromium as WebView2): `msedge --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --window-size=1280,800 --screenshot=<png> "file:///…/index.html#/needs?theme=dark"`, once per image: `app-needs.png`, `app-projects.png`, `app-work.png` (dark) and `app-budget-light.png` (light) from D2; `app-session.png` (dark) from D5b. The list lives in `docs/assets/app-shots.json`, so D5b adds an entry rather than code paths. Each must be 200 KB or less (SHOT002).
+3. Render with headless Edge (the same Chromium as WebView2): `msedge --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --window-size=1280,800 --screenshot=<png> "file:///…/index.html#/needs?theme=dark"`, once per image: `app-needs.png`, `app-projects.png`, `app-work.png` (dark) and `app-budget-light.png` (light) from D2; `app-session.png` (dark) from D5b. Wave 7 replaces `app-projects.png` with `app-launcher.png`, `app-setup.png` (both at 900×600) and `app-project.png` (§11.10). The list lives in `docs/assets/app-shots.json`, so D5b adds an entry rather than code paths. Each must be 200 KB or less (SHOT002).
 4. `docs/assets/app-shots.json` records the SHA-256 of the fixture JSON and of the fixture build. PNG bytes vary with Edge versions, so `--check` does not compare pixels: it fails when an image is missing or too large, or when the recorded input hashes differ from a fresh fixture build (SHOT003: "the app screenshots are stale; run `cargo xtask screenshots`").
 
 Without Node or Edge, the app images are reported `skipped` and the rest of `screenshots` runs. If headless Edge cannot screenshot a `file://` page, the fallback is msedgedriver's screenshot endpoint (verify VA14).
@@ -1125,6 +1133,8 @@ Status: design for wave 6, dated 2026-11-19. It adds to §1 to §9 without renum
 
 ### 10.2 Screens
 
+**Wave 7 (§11.3).** The Adopt panel below became the launcher's **setup flow**, one step on screen at a time with one primary button, and "Add a project folder…" became the launcher's Open folder as project (`adopt_pick` is gone). Doctor runs only after setup, and the Check step's fix buttons work on the folder being set up. The Projects screen described here is now **Project** (§11.4).
+
 **Decision: no new screen.** Adoption, checks and executors are per-project setup; they live on Projects, next to the project overview. The rail keeps its six screens and Ctrl+1…6 stay as they are. Needs you stays the list of what waits on the owner: doctor runs on demand (it starts the CLI, and some checks call `gh` and `claude plugin list`), so its findings are not a live signal and do not enter Needs you.
 
 - **Projects** gains "Add a project folder…" above the cards and in the empty state (§2.12), shown only while owner acts are on. Below the focused project's overview come two sections: **Checks** (the last doctor run, with "Run checks") and **Executors** (D8c, §10.8).
@@ -1161,7 +1171,7 @@ Status: design for wave 6, dated 2026-11-19. It adds to §1 to §9 without renum
 - `enum CliCall` is the closed list below; `CliCall::argv()` is a pure function, tested for every variant. Only three parts vary, each checked before use: the owner language (an enum), an executor name (§10.9 input rules) and a transaction ID (taken from the CLI's own output, never from the webview, and checked against the journal's ID form).
 - The program is `version::find_caster` (beside the app, then on PATH), the binary whose version the owner check compared (§4.1). With none found, every step is hidden with "no caster CLI beside the app or on PATH". `GitInit` runs `git` from PATH.
 - The working directory is the picked folder (kept in Rust only) or the project's main root (`Slot.repo`), never a webview argument.
-- It runs through `caster_io::proc::run`: no console window, the call's timeout, the app's environment (which passed the marker check), stdin closed.
+- It runs through `caster_io::proc::run`: no console window, the call's timeout, the app's environment (which passed the marker check) without git's redirect variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and the rest of caster-exec's list, `adopt::GIT_REDIRECTS`), stdin closed. A git hook in a linked worktree exports an absolute `GIT_DIR`; a child that inherited it would run `git init` on the hook's repository instead of the folder (found 2026-11-20, when an app test inside the commit gate set `core.bare` on the lane's main checkout).
 - It reads stdout as one `caster/1` envelope, `data` or `error`, whatever the exit code: doctor exits 10 with findings, `executor smoke` exits 7 or 10. Stdout over 8 MiB, or anything that is not one envelope, is `INTERNAL` with the first stderr line.
 - One call at a time for the whole app; a second request while one runs is refused (`LOCK_TIMEOUT`, "another step is running"), and the screen shows "running caster init…".
 - Every text from the CLI (diff lines, messages, evidence, fixes, error messages) passes `caster_formats::secrets::redact` before it reaches the webview: a diff's context lines can quote the adopter's own files.
@@ -1429,3 +1439,196 @@ D6b --> D8a adopt, checks --> D8b start, check fixes --> D8c executors
   - `cargo run -p xtask --locked -- app gen --check`, `-- app smoke`, `-- capabilities`, `-- rules` and `-- check`
   - by hand, with the owner's go (VA20): add Kimi to a scratch project from the app, up to a passing smoke
 - **Model:** opus, high. **Estimate:** 4 h.
+
+## 11. Wave 7: the launcher
+
+> **Direction (owner, 2026-11-20).** "I don't want a global view. caster is like Unreal or Unity: you open one project, you don't sit on a view of several. When caster opens it should show a simpler start screen to manage projects." The reference is Obsidian's vault manager: the list on the left; on the right the mark, the version, "Create new vault [Create]", "Open folder as vault [Open]" and a language select. The app now opens on such a **launcher**; opening a project switches the window to the frame of §2 bound to that one project, and the multi-project view goes. The adoption of §10 moves into the launcher as a **setup flow**, one step on screen at a time, tested against the real `caster` CLI. What led here: a fresh folder could not be adopted from the app (doctor turned the panel red right after `git init`, the checks' fixes had no button, the next step sat after a 19-file diff), and a listed project without `caster.toml` filled every screen with errors and could not be adopted ("already listed as a project").
+
+Status: design for wave 7, dated 2026-11-20, built by slice D9. It adds to §1 to §10 without renumbering them; the earlier rows it changes point here (§2.1, §2.3, §2.10, §3.3, §3.12, §10.2). Out of scope: several open projects, renaming, templates beyond init's presets, anything remote, editing the gate or committing the adoption from the app (§10.6), and changes to `init`, `setup` and `uninstall`.
+
+### 11.1 The launcher and the window
+
+The window shows one of three things (`AppMode.mode`): the **launcher**, a **setup flow** (§11.3) or **one open project** (§11.4). It opens on the launcher unless the launch names a project that opens (§11.6), and comes back to it after Close project.
+
+```
++-- caster ------------------------------------------------------------------------------+
+| PROJECTS                      |                      (mark)                            |
+| Demo                       :  |                      caster                            |
+| ~\work\acme-api               |                   Version 0.1.0                        |
+| billing                       |  +--------------------------------------------------+  |
+| ~\work\billing                |  | Create new project                      [Create] |  |
+| (folder missing)              |  | Create a new folder and make it a caster project |  |
+| website                       |  | [ Name                    ]                      |  |
+| ~\work\website                |  |--------------------------------------------------|  |
+| (needs setup)                 |  | Open folder as project                    [Open] |  |
+|                               |  | Choose an existing folder; caster sets it up ... |  |
+|                               |  |--------------------------------------------------|  |
+|                               |  | Owner language                   [ English    v] |  |
+|                               |  +--------------------------------------------------+  |
++----------------------------------------------------------------------------------------+
+```
+
+- **The look** follows Obsidian's vault manager. The list is a narrow column (290 px) on `--raise`: each row has the name (bright), the folder (dim, mono, small) and, when the project is not ready, its state chip and why; the ⋮ button shows on hover or focus, and always on the row whose menu is open. The right column is centred both ways: the app's mark (the shapes of `crates/caster-app/icons/icon.svg`, drawn inline at 72 px, since the content security policy allows no `data:` image), "caster", "Version <n>", then one rounded panel with a row per action: the title and a one-line description on the left, the button on the right. The owner language is the panel's last row.
+- **Primary buttons** (Create, Open, Initialise git…, Apply…, Run setup…, Open project) are amber with dark ink (`button.primary` in `theme.css`, `--accent` and `--on-accent` per theme), with a hover state and the focus ring; disabled, they are a dashed outline, so they never read as enabled. Secondary buttons keep the system look.
+
+- **The window.** Native title bar, about 900×600, minimum 760×520, centred. The launcher and the setup flow use this compact size and save nothing; the project view gets the saved size of §2.1, and only that size is saved (`window::fit_mode`, on every switch).
+- **The list** holds the user config's `[projects.*]`, read again at each call, and the app's own recent list: `launcher.json` in the app's data dir (§3.11), at most 50 folders with their name and last opening, plus Create's last location. The recent list is what keeps an unfinished setup in the list. Rows sort by last opening, newest first, then by name.
+- **A row** shows the name (from `caster.toml` when it loads, else the `[projects.<id>]` key or the folder's name), the folder shortened (`~` for the home folder, never `\\?\`), and, when the project is not ready, its state and why in one line. The state comes from the disk only, without a process and without a project read:
+
+| State | When | Click or Enter |
+|---|---|---|
+| ready | listed, and `caster.toml` loads | opens the project (§11.4) |
+| needs setup | no `caster.toml`, listed or not; or a `caster.toml` that loads in a folder not listed on this machine | the setup flow at the step the folder is at (§11.3) |
+| config error | `caster.toml` does not load; the row shows the loader's first line (file and line), redacted | refused with that line: the project never opens, so no screen fires reads that fail |
+| folder missing | the folder is gone | refused: "… is missing" |
+
+- **The ⋮ menu** of a row: Open, Show in Explorer, Remove from list…, Delete…. Remove and Delete are hidden while owner acts are off, as every act is (§2.1).
+- **The right column:** the caster mark and the app's version; **Create new project** ("Create a new folder and make it a caster project", a name field, [Create], §11.2); **Open folder as project** ("Choose an existing folder; caster sets it up when needed", [Open]); the owner language. When no `caster` CLI is found or owner acts are off, one line says why (`LauncherView.note`) and Create and Open are hidden.
+- **The owner language** (English, Português (Brasil)) is the app setting `owner_language`: the default `--lang` of a new project's `caster init`, and the choice the Adopt step starts with. The app's own text stays English.
+- **An empty start** (no user config, or no project in it) shows the empty line, Create and Open, and no error. A user config that does not parse never stops the app: it starts on the launcher with an empty config, logs the error, and the launcher's error line shows it with its file and line (`config.toml:2:15: unclosed table`).
+
+### 11.2 Create and Open folder
+
+**Create.**
+
+1. The name is typed in the launcher and checked in Rust as `launcher::ProjectName`: 1 to 64 characters of `[A-Za-z0-9._-]`, not `.` or `..`, no trailing dot or space, and not a name Windows reserves for a device (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, with or without an extension). It is the only free text the launcher sends (§11.5). The page enables Create only for a name of that alphabet; Rust has the last word.
+2. The owner check for a folder (§10.4's `setup_refusal`), then the native folder picker for the location, starting at the last location when it still exists. Cancel ends here, with nothing written.
+3. Refused when `<location>\<name>` exists already: "choose another name, or Open folder as project".
+4. The owner check on the location, then one native confirm: "Create `<name>` in `<location>`: creates the folder and runs git init in it. Nothing else is written until you apply the next step." [Create].
+5. The owner check again; Rust creates exactly that folder (`create_dir`, never `create_dir_all`), runs `git init` in it (`CliCall::GitInit`) and remembers the location and the folder in the recent list.
+6. The setup flow begins with Git done ("git init ran when the project was created") and reads init's plan: it is at Adopt. A failed `git init` shows the Git step failed, with [Try again].
+
+**Open folder.** The owner check, the native picker (starting at the last location), the owner check again on the picked folder, then Rust classifies it with `launcher::open_path`, which a row's Open and a launch (§11.6) use too:
+
+| The folder | What opens |
+|---|---|
+| listed (the folder itself) and ready | the project (§11.4) |
+| inside another repository, with no `.git` of its own (a folder of a listed project among them) | the setup flow at Git: "this folder is inside the repository at X; caster needs its own repository here" |
+| has a `caster.toml` that loads, but is not listed on this machine | the setup flow at "Set up on this machine" |
+| no `caster.toml`, listed or not | the setup flow at Git (not a repository) or Adopt; never "already listed" |
+| `caster.toml` does not load | refused with the file and line; nothing opens |
+
+**A folder inside another repository gets its own** (this replaces §10.4's "adopts that repository's main checkout"). `caster init --plan` walks up to the enclosing repository and would succeed there, so the app checks first, from the disk (`adopt::enclosing_repository`: the folder holds no `.git`, a folder above it does): the Git step comes first with the note above, its confirm says the same, and init's and setup's plans and applies are refused (`USAGE`) until the folder has its own repository. Create inside a repository gets its own `.git` from its `git init`; if that `git init` failed, Try again goes through the same check. Every folder opened for setup enters the recent list, so "Back to projects" leaves it there as needs setup.
+
+### 11.3 The setup flow
+
+It replaces §10.2's Adopt panel: a launcher page with the five steps as a row of labels, one step on screen, one primary button (`data-testid="setup-primary"`), and "Back to projects" always there.
+
+| Step | Shown when | On screen | Primary button |
+|---|---|---|---|
+| 1. Folder | always (done) | the name and the folder, for reading | none |
+| 2. Git | the folder is not a repository | "not a git repository yet" | [Initialise git…] |
+| 3. Adopt | init's plan has steps | the plan's summary (preset, "N steps to apply", "creates N files, changes M files", hook managers chained, Git LFS), the owner language prefilled from the launcher, and "Show what changes (N files)" for the per-file diff | [Apply…] |
+| 4. Set up on this machine | after Adopt, or for a `caster.toml` not listed here | setup's plan summary, the same way | [Run setup…] |
+| 5. Check | setup is applied, or its plan is empty | doctor's findings, each failing check with its fix button | [Open project] once the project is listed and its config loads, whatever still fails; else [Run checks again] |
+
+- **Plans and applies** are §10.3 to §10.5, unchanged: a plan writes nothing and needs no confirm; an apply runs the owner check, computes the plan again and refuses one that differs from the plan shown, waits for a native confirm and makes one call.
+- **Doctor runs only on the Check step**, after setup: never after `git init` or init, where it reported as failures the checks that setup fixes. `setup_checks` runs it again.
+- **Fix buttons work on the folder** (`setup_fix`), with §10.6's closed table: Review init and Run setup go back to that step and read its plan; Install the hooks runs `gate install` in the folder (plan, confirm, install) and Attest records the owner act for the project the folder now is, each followed by doctor again. An executor's steps stay text here: they belong to an open project (§10.8).
+- **A step that fails** shows its error, code and the remedy the CLI names, and its primary button becomes [Try again], which runs the step again (doctor again, on the Check step).
+- **Never a dead end.** Once setup has listed the project and its config loads, the Check step always offers **Open project**, with "Run checks again" beside it. A failure with a fix button keeps it; a failure without one (an executor's step, an empty gate) shows as a warning, under one line: "the orchestrator or a terminal handles it once the project is open".
+- **Open project** (`setup_open`) opens the folder only when the user config now lists it and its config loads; the flow is then forgotten.
+- **Back to projects** (`adopt_close`) forgets the flow; nothing on disk changes. The folder is in the recent list, so its row says needs setup, and a click resumes at the step the disk says.
+- Undo init (§10.5) stays on the Adopt step's result until setup is applied.
+
+### 11.4 The project view, Remove from list and Delete
+
+**The project view** is the frame of §2.1, bound to the one open project.
+
+- The top bar shows the project's name in place of the switcher, and **Close project** (also Ctrl+Shift+W), which goes back to the launcher (`project_close`); nothing on disk changes.
+- The rail's second screen is **Project** in place of Projects: the open project's summary line and overview (§2.3), then its Checks and Executors (§10.2, §10.6, §10.8). There is no project list, no card, no Ctrl+K switcher and no Alt+Up or Alt+Down.
+- **One slot.** Opening a project makes its slot the app's only slot (`AppCore::open_slot`): the previous slot, its collector, its feed follower and its watched folders go (`watch::sync` drops a closed slot's registrations and polled entries). Only the open project notifies: the notification tracker forgets every other project, a toast from a round of a project closed since is dropped, and a toast clicked after its project closed opens nothing. Every switch clears the page's read errors and notices. The tray's tooltip is "caster: `<name>`: N need you", or "caster: no project open"; its menu is Open and Quit.
+- A project whose `caster.toml` does not load never opens: it has no slot, so no read and no act can name it. Named at launch, it leaves the window on the launcher with the reason (§11.6).
+
+**Remove from list…**
+
+- A listed project: `caster uninstall --scope machine --plan --json` in its folder; a native confirm that says what goes (the user config's entry and the plugin installation setup made; the shared marketplace stays while another project uses it) and that the project's files are untouched; then `caster uninstall --scope machine --yes --json`. It is the inverse of setup. The applied plan is compared with the one confirmed, and a difference is logged.
+- When the CLI cannot do it, the error says why and names the terminal command (`run`: `caster uninstall --scope machine`): the folder is missing, or the uninstall plan is empty because setup did not write that entry. **The app never edits the user config itself.**
+- An unfinished setup (not listed) leaves the recent list after a confirm; nothing else changes.
+
+**Delete…**
+
+- Remove from list (the uninstall, for a listed project), then the folder goes to the Windows **Recycle Bin**: never a permanent delete. One native confirm names both steps and the folder ("… Then the folder `<folder>` and everything in it go to the Recycle Bin, where you can restore them.") [Move to Recycle Bin].
+- Refused before any dialog (`launcher::unsafe_to_delete`): a drive root; the home folder or a folder that holds it (the app's `HOME` and the system profile both count); a folder that holds another project of the list; a folder that is not its project's root (an ancestor has `.git` or `caster.toml`); a folder that is not a project's own: it holds no `.git` and no `caster.toml`, and the app did not make it through Create (`created` in `launcher.json`), so `Documents` opened as a folder and left half set up is refused; and a missing folder ("use Remove from list").
+- Deleting the open project closes it first.
+- **The shell** (`src/shell.rs`: `trait Shell`, `NativeShell` and the recording `FakeShell`). Show in Explorer starts Explorer by its full path, `%SystemRoot%\explorer.exe`, with `SystemRoot` taken from the app's environment facts (`C:\Windows` when unset), never a name looked up on `PATH`. The Recycle Bin is `SHFileOperationW` with `FO_DELETE`, `FOF_ALLOWUNDO` and `FOF_WANTNUKEWARNING`, so Windows asks before it would delete for good (a drive without a Recycle Bin, a folder too large for it), and No leaves the folder in place. It needs only the `Win32_UI_Shell` feature of `windows-sys`, already a dependency: no new crate. Tests use `FakeShell` and never touch the owner's Recycle Bin.
+
+### 11.5 Paths and the user config
+
+- **No verbatim prefix.** Rust strips `\\?\` (`\\?\C:\x` reads `C:\x`; `\\?\UNC\host\share` reads `\\host\share`) with `paths::plain` before it shows, stores, compares or passes a path: picked and canonicalized folders, the recent list, the rows, the setup flow's folder, and the CLI's own texts (`adopt::redact`).
+- **One user config.** The app reads the user config named by `--user-config` or `CASTER_CONFIG`, else the default one (§3.3). When it is not the default, every `caster` call the app starts gets `--config <file>` (the runner of §10.3 and the `caster up` console of §10.7), so setup and uninstall write the file the app watches. `git init` takes no caster flag.
+- **No path over the IPC.** Rows carry opaque keys (`p` and 16 hex digits, a digest of the plain, lowercase folder); Rust maps a key back to the folder of the list it reads, and an unknown key is `USAGE`. The only free text the launcher sends is a `ProjectName`. The setup commands name no folder: one flow at a time, its folder kept in Rust.
+
+### 11.6 Launch and second launch
+
+- With no `-C` and no `--project` (the Start menu entry, a bare `caster app`), the window opens on the launcher.
+- `caster app -C <dir>` or `--project <id>` opens that project when it is listed and ready. `-C <dir>` names the repository `dir` is in, as the CLI's own `-C` finds it (`launcher::launch_root`: `dir` when it holds `.git`, else the nearest folder above it that does), so a launch from a project's subfolder opens the project; the launcher's Open folder takes the folder itself (§11.2). A folder that needs setup starts its setup flow on the first `app_mode` call, so its plan is read on the blocking pool rather than at start. A config error, a missing folder or an unknown ID opens the launcher with the reason in one line (`AppMode.note`).
+- **A second launch** (§3.12) honours only `-C <dir>` (relative to the second launch's own directory) and `--project <id>`: the running app switches to that project, or to its setup flow, through the same `open_path`, off the event loop, then brings the window up. A setup flow closes the open project first, so the window really shows it. A project that does not open leaves the window as it was, with the reason on the launcher. A second launch never acts.
+- Every switch emits `mode:changed` (an `AppMode`): the page follows it, the window takes its size (§11.1) and the tray its tooltip (§11.4).
+
+### 11.7 The real-CLI test
+
+`real_cli_create_to_open` (`crates/caster-app/tests/real_cli.rs`) runs the launcher's whole chain on the `caster` CLI built from the tree, through `NativeCli` and `FakeConfirm`: Create in a scratch folder, `git init`, init's plan and apply, setup's plan and apply, doctor, Open project.
+
+- **Which CLI.** `CASTER_TEST_CLI`, relative to the workspace root; the acceptance line builds it first. Set to a missing file, the test fails; unset, it says so and passes.
+- **Isolation.** The scratch dir holds every machine write: `--config <scratch>/config.toml` with `[ops] root` in the scratch, and `[claude] cli` and `home` naming a fake `claude.cmd` and a scratch Claude home. The children get `HOME`, `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` in the scratch, the test's hermetic git environment, and none of the inherited `GIT_*` variables (`NativeCli::with_env`). The fake `claude` records its calls and answers `plugin list` with the version setup's plan installs, so doctor's plugin checks pass.
+- **Two more chains** on the same rig: `real_cli_open_folder_without_git` (Open on a folder holding only `PROMPT.md`: the real `NOT_FOUND` with the `git init` remedy puts the flow on Git, and Initialise git… then reads Adopt's plan) and `real_cli_open_folder_inside_a_repository` (a folder inside another repository: Git first, no plan before it, then init's plan in the folder's own repository, nothing written in the enclosing one).
+- **The stop rule.** Before setup is applied, the test reads every absolute path in setup's plan; if one points outside the scratch, it stops at `setup --plan`, asserts up to there and says so. It prints a "reached …" line per step, so a run shows how far the chain went.
+
+### 11.8 IPC commands, events and types
+
+The new commands, in §3.4's style; each is listed in `command_list.rs` and granted by its own `allow-<command>` permission.
+
+| Command | Arguments | Calls | Returns | Confirm |
+|---|---|---|---|---|
+| `app_mode` | none | what the window shows; starts a setup flow named at launch | `AppMode` | no |
+| `launcher_list` | none | the rows of §11.1 | `LauncherView` | no |
+| `launcher_open` | `key` | `open_path` on that row's folder | `AppMode` | no |
+| `launcher_open_folder` | none | `setup_refusal`; the picker; `open_path` | `AppMode` | the picker |
+| `launcher_create` | `name` | `ProjectName`; `setup_refusal`; the picker; native confirm; the folder; `GitInit`; init's plan | `AppMode` | native |
+| `launcher_reveal` | `key` | `Shell::reveal` | nothing | no (writes nothing) |
+| `launcher_remove` | `key` | `setup_refusal`; `UninstallMachinePlan`; native confirm; `UninstallMachine` | `LauncherView` | native |
+| `launcher_delete` | `key` | `unsafe_to_delete`; `setup_refusal`; the uninstall plan; native confirm; `UninstallMachine`; `Shell::recycle` | `LauncherView` | native |
+| `project_close` | none | `close_project` | `AppMode` | no |
+| `setup_checks` | none | `Doctor` in the flow's folder, after setup only | `AdoptView` | no |
+| `setup_fix` | `check` | §10.6's table, on the flow's folder | `AdoptView` | native |
+| `setup_open` | none | the flow's folder as the open project, when listed and its config loads | `AppMode` | no |
+
+- **Removed:** `focus_project` (one project at a time) and `adopt_pick` (Open folder replaces it). `adopt_view`, `adopt_plan`, `adopt_apply`, `adopt_undo` and `adopt_close` stay, on the flow's folder.
+- **Input rules,** added to §10.9's: `key` is a `row_key` input (17 characters, mapped back in Rust); `name` is a `project_name` input (64 characters), checked as `ProjectName`.
+- **Event:** `mode:changed`, an `AppMode`.
+- **Types:**
+
+```rust
+pub struct AppMode { pub mode: ModeWord /* launcher|setup|project */, pub project: Option<String>,
+    pub setup: Option<AdoptView>, pub note: String /* why a launch did not open */ }
+pub struct LauncherView { pub version: String, pub caster_cli: Option<String>, pub acts: bool, pub note: String,
+    pub lang: OwnerLanguage, pub projects: Vec<LauncherRow>, pub error: Option<CasterError> }
+pub struct LauncherRow { pub key: String, pub name: String, pub shown: String /* for reading; never sent back */,
+    pub state: RowState /* ready|needs_setup|config_error|folder_missing */, pub detail: String, pub listed: bool }
+// AdoptView gains: current: Option<AdoptStepKind> (the step on screen), lang: OwnerLanguage, ready: bool
+```
+
+New files: `src/launcher.rs` (the list, Create, Open, Remove, Delete) and `src/shell.rs` (Explorer and the Recycle Bin); in the frontend `screens/Launcher.svelte`, `components/SetupFlow.svelte` (was `AdoptPanel.svelte`) and `screens/Project.svelte` (was `Projects.svelte`). `Switcher.svelte` and `ProjectCard.svelte` are gone.
+
+### 11.9 Safety: what holds and what changes
+
+**What holds** is §10.10, for every step here: the owner check (`setup_refusal` for a folder, `act_refusal` for an open project's steps) before each dialog and again before each call; a native confirm before every write (Create, the applies, Remove, Delete), where Cancel runs nothing; plans rendered as text only; no path from the webview.
+
+| Item | Change |
+|---|---|
+| CAP011 (`APP_CONFINED`) | process starts in `src/version.rs`, `src/adopt.rs` and `src/shell.rs` (Explorer) only; `SHFileOperation`, `IFileOperation`, `FO_DELETE` and `remove_dir_all` in `src/shell.rs` only, with its scoped `unsafe` |
+| CAP005 | `tests/real_cli.rs` may read `CASTER_TEST_CLI` |
+| R-OWN-02 tests | add `launcher_refused_without_owner_check` |
+| A§8.1 | unchanged: the app's process writes no repository file. On a confirmed click, Create makes one empty folder before `git init`, and Delete moves a folder to the Recycle Bin |
+
+### 11.10 Tests
+
+- **Rust** (`tests/launcher.rs` unless named): `launcher_lists_projects_with_state`, `launcher_create_validates_name`, `launcher_create_runs_git_init_after_confirm`, `launcher_open_classifies_folder`, `paths_never_show_verbatim_prefix`, `cli_gets_user_config_flag`, `remove_from_list_runs_uninstall_machine`, `delete_moves_to_recycle_bin_after_confirm`, `delete_refuses_unsafe_folders`, `project_view_has_one_project`, `launcher_refused_without_owner_check`, `launcher_empty_start_offers_create_and_open`, `open_folder_inside_a_repository_starts_at_git`, `second_launch_switches_from_a_project_to_a_setup_flow`, `delete_refuses_a_folder_that_is_not_a_projects_own`, `launcher_shows_a_malformed_user_config`; in `tests/adopt.rs` `setup_flow_checks_only_after_setup`, `setup_flow_fix_buttons_target_the_folder`, `setup_flow_back_keeps_needs_setup_row`; and `real_cli_create_to_open`, `real_cli_open_folder_without_git` and `real_cli_open_folder_inside_a_repository` (§11.7). In `src/`: `explorer_is_started_by_its_full_path`, `notification_tracker_forgets_a_closed_project`.
+- **Vitest:** the launcher renders its list, states, menu and actions (`app/test/launcher.test.ts`); `setup_flow_one_primary_button_per_step`; `project_view_has_one_project` (`app/test/project.test.ts`).
+- **Screenshots** (§6.5): `app-launcher`, `app-setup` and `app-project` replace `app-projects`; the launcher and the setup step are taken at 900×600. The smoke (§6.4) wants one Project screen with one overview.
+- **The demo in a lane.** `app smoke` and `screenshots` build their demo repository under the checkout, except in a linked worktree (a lane), where it goes to the system temp dir (`xtask/src/util.rs`, `demo_dir`). caster's trust rule (A§4.3) gives a repository nested anywhere in a linked worktree of a caster project that project's trusted config, so a demo inside a lane ran under caster's own `caster.toml`, and its first lane commit was refused (`GATE_MISSING`).
+
+### 11.11 Slices
+
+One slice, **D9**, after D8c. It owns `crates/caster-app/**`, `app/**`, `xtask/src/**`, this section and the app guides; about 6 agent hours. It changes no other crate: the uninstall it runs and the `--config` it passes are the CLI's as they are.

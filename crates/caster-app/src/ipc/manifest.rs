@@ -50,6 +50,10 @@ pub enum Input {
     Note,
     /// A session message: free text of at most 8,000 characters, secret-linted.
     Message,
+    /// A launcher row's opaque key (`p` and 16 hex digits): Rust maps it back to the folder it listed (§11.5).
+    RowKey,
+    /// A new project's folder name: 1 to 64 of `A-Z a-z 0-9 . _ -`, checked as `ProjectName` in Rust (§11.2).
+    ProjectName,
 }
 
 impl Input {
@@ -65,6 +69,8 @@ impl Input {
             Input::Reason => "reason",
             Input::Note => "note",
             Input::Message => "message",
+            Input::RowKey => "row_key",
+            Input::ProjectName => "project_name",
         }
     }
 
@@ -75,6 +81,8 @@ impl Input {
             Input::Reason => Some(crate::acts::REASON_MAX),
             Input::Note => Some(crate::acts::NOTE_MAX),
             Input::Message => Some(crate::acts::MESSAGE_MAX),
+            Input::RowKey => Some(crate::launcher::ROW_KEY_LEN),
+            Input::ProjectName => Some(crate::launcher::ProjectName::MAX),
             Input::ProjectId | Input::SliceId | Input::Date | Input::Gate | Input::CheckId | Input::ExecutorName => {
                 None
             }
@@ -148,6 +156,12 @@ const SLICE: Arg = Arg {
     optional: false,
 };
 
+const ROW: Arg = Arg {
+    name: "key",
+    ty: ArgType::Str(Input::RowKey),
+    optional: false,
+};
+
 const REASON: Arg = Arg {
     name: "reason",
     ty: ArgType::Str(Input::Reason),
@@ -169,13 +183,6 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         returns: Shape::App("ProjectsView"),
         confirm: false,
         about: "Every project with its last card and badges.",
-    },
-    CommandSpec {
-        name: "focus_project",
-        args: &[PROJECT],
-        returns: Shape::App("ProjectsView"),
-        confirm: false,
-        about: "Focuses a project and queues its round first.",
     },
     CommandSpec {
         name: "project_status",
@@ -429,13 +436,6 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         about: "Opens the orchestrator in a visible terminal after the owner's click, without handing over text.",
     },
     CommandSpec {
-        name: "adopt_pick",
-        args: &[],
-        returns: Shape::App("AdoptView"),
-        confirm: true,
-        about: "Picks a folder in a native dialog and reads its init plan.",
-    },
-    CommandSpec {
         name: "adopt_view",
         args: &[],
         returns: Shape::App("AdoptView"),
@@ -555,6 +555,94 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: true,
         about: "Opens the executor's launcher in a visible console after the owner checks and a native confirm, then follows the login with `doctor --check EXE002`.",
     },
+    CommandSpec {
+        name: "app_mode",
+        args: &[],
+        returns: Shape::App("AppMode"),
+        confirm: false,
+        about: "What the window shows: the launcher, a setup flow or the open project.",
+    },
+    CommandSpec {
+        name: "launcher_list",
+        args: &[],
+        returns: Shape::App("LauncherView"),
+        confirm: false,
+        about: "The launcher: every listed or recent project with its state, and what the launcher can do.",
+    },
+    CommandSpec {
+        name: "launcher_open",
+        args: &[ROW],
+        returns: Shape::App("AppMode"),
+        confirm: false,
+        about: "Opens a ready row's project, or starts the setup flow of a row that needs setup.",
+    },
+    CommandSpec {
+        name: "launcher_open_folder",
+        args: &[],
+        returns: Shape::App("AppMode"),
+        confirm: true,
+        about: "Picks a folder in a native dialog, then opens it or starts its setup flow.",
+    },
+    CommandSpec {
+        name: "launcher_create",
+        args: &[Arg {
+            name: "name",
+            ty: ArgType::Str(Input::ProjectName),
+            optional: false,
+        }],
+        returns: Shape::App("AppMode"),
+        confirm: true,
+        about: "Picks a location, creates the named folder and runs git init after a native confirm, then starts its setup flow.",
+    },
+    CommandSpec {
+        name: "launcher_reveal",
+        args: &[ROW],
+        returns: Shape::Nothing,
+        confirm: false,
+        about: "Shows a row's folder in Explorer.",
+    },
+    CommandSpec {
+        name: "launcher_remove",
+        args: &[ROW],
+        returns: Shape::App("LauncherView"),
+        confirm: true,
+        about: "Runs `caster uninstall --scope machine` after a native confirm; the project's files stay.",
+    },
+    CommandSpec {
+        name: "launcher_delete",
+        args: &[ROW],
+        returns: Shape::App("LauncherView"),
+        confirm: true,
+        about: "Removes the project from the list, then moves its folder to the Recycle Bin after one native confirm.",
+    },
+    CommandSpec {
+        name: "project_close",
+        args: &[],
+        returns: Shape::App("AppMode"),
+        confirm: false,
+        about: "Closes the open project and shows the launcher; nothing on disk changes.",
+    },
+    CommandSpec {
+        name: "setup_checks",
+        args: &[],
+        returns: Shape::App("AdoptView"),
+        confirm: false,
+        about: "Runs caster doctor in the setup flow's folder, after setup only.",
+    },
+    CommandSpec {
+        name: "setup_fix",
+        args: &[CHECK],
+        returns: Shape::App("AdoptView"),
+        confirm: true,
+        about: "Runs the closed-table fix for a failing check of the setup flow's folder after a native confirm.",
+    },
+    CommandSpec {
+        name: "setup_open",
+        args: &[],
+        returns: Shape::App("AppMode"),
+        confirm: false,
+        about: "Opens the set-up project once no check fails.",
+    },
 ];
 
 /// The events.
@@ -593,6 +681,11 @@ pub const EVENT_SPECS: &[EventSpec] = &[
         name: "owner:changed",
         payload: Shape::App("OwnerCheck"),
         about: "The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again).",
+    },
+    EventSpec {
+        name: "mode:changed",
+        payload: Shape::App("AppMode"),
+        about: "The window switched between the launcher, a setup flow and the open project.",
     },
     EventSpec {
         name: "app:open-needs",
@@ -678,6 +771,8 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("StartChanged", output::<crate::ipc::types::StartChanged>()),
         ("ExecutorsView", output::<crate::ipc::types::ExecutorsView>()),
         ("ExecutorsChanged", output::<crate::ipc::types::ExecutorsChanged>()),
+        ("AppMode", output::<crate::ipc::types::AppMode>()),
+        ("LauncherView", output::<crate::ipc::types::LauncherView>()),
         ("AdoptStepKind", input::<crate::ipc::types::AdoptStepKind>()),
         ("OwnerLanguage", input::<crate::ipc::types::OwnerLanguage>()),
         ("ExecutorStepKind", input::<crate::ipc::types::ExecutorStepKind>()),

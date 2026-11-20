@@ -264,6 +264,7 @@ tests = [
   "app_refuses_acts_without_launch_proof",
   "app_act_records_app_provenance",
   "adopt_refused_without_owner_check",
+  "launcher_refused_without_owner_check",
   "app_start_refused_without_owner_check",
   "checks_attest_private_records_app_provenance",
 ]

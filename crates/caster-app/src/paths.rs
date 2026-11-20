@@ -90,10 +90,71 @@ impl AppPaths {
         self.root.join("app.log")
     }
 
+    /// `launcher.json`: the recent projects (unfinished setups among them) and the last location of Create (§11.1).
+    pub fn launcher(&self) -> PathBuf {
+        self.root.join("launcher.json")
+    }
+
     /// Every file and dir the app may write, for tests and the smoke's written-file check.
     pub fn all(&self) -> Vec<PathBuf> {
-        vec![self.settings(), self.window(), self.webview2(), self.log()]
+        vec![
+            self.settings(),
+            self.window(),
+            self.webview2(),
+            self.log(),
+            self.launcher(),
+        ]
     }
+}
+
+/// `path` without a verbatim prefix (§11.5): `\\?\C:\x` reads `C:\x` and `\\?\UNC\host\share` reads
+/// `\\host\share`. `std::fs::canonicalize` gives verbatim paths on Windows; Rust simplifies them before it shows or
+/// stores one. Any other verbatim form (`\\?\Volume{…}`) is kept as it is.
+pub fn plain(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Every verbatim prefix in a text (a CLI message, a diff line) taken out, as [`plain`] does for one path.
+pub fn plain_text(text: &str) -> String {
+    if !text.contains(r"\\?\") && !text.contains("//?/") {
+        return text.to_string();
+    }
+    text.replace(r"\\?\UNC\", r"\\")
+        .replace(r"\\?\", "")
+        .replace("//?/UNC/", "//")
+        .replace("//?/", "")
+}
+
+/// The owner's home folder as the system names it (the known-folder API on Windows), for the launcher's refusals.
+pub fn system_home() -> Option<PathBuf> {
+    dirs::home_dir()
+}
+
+/// A folder as the launcher shows it: plain, and `~` in place of `home`.
+pub fn shorten(path: &Path, home: Option<&Path>) -> String {
+    let path = plain(path);
+    if let Some(home) = home.map(plain)
+        && !home.as_os_str().is_empty()
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        let sep = std::path::MAIN_SEPARATOR;
+        return if rest.as_os_str().is_empty() {
+            "~".to_string()
+        } else {
+            format!("~{sep}{}", rest.display())
+        };
+    }
+    path.display().to_string()
 }
 
 /// Every file this process wrote through [`write_atomic`] or [`note_written`], for the smoke report (§6.4).
@@ -154,5 +215,29 @@ mod tests {
         let p = AppPaths::resolve(None, &env(&[(DATA_ENV, "  ")]), &cwd).unwrap();
         assert_eq!(p.source, DataSource::Default, "a blank variable is not set");
         assert!(p.root.ends_with(Path::new("caster").join("app")));
+    }
+
+    #[test]
+    fn plain_paths_lose_their_verbatim_prefix() {
+        assert_eq!(plain(Path::new(r"\\?\C:\work\x")), PathBuf::from(r"C:\work\x"));
+        assert_eq!(
+            plain(Path::new(r"\\?\UNC\host\share\x")),
+            PathBuf::from(r"\\host\share\x")
+        );
+        assert_eq!(plain(Path::new(r"C:\work")), PathBuf::from(r"C:\work"));
+        assert_eq!(
+            plain(Path::new(r"\\?\Volume{abc}\x")),
+            PathBuf::from(r"\\?\Volume{abc}\x")
+        );
+        assert_eq!(
+            plain_text(r"cannot read \\?\C:\a and //?/C:/b"),
+            r"cannot read C:\a and C:/b"
+        );
+        let home = Path::new(r"C:\Users\me");
+        assert_eq!(
+            shorten(Path::new(r"\\?\C:\Users\me\work\x"), Some(home)),
+            format!("~{}work{}x", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR)
+        );
+        assert_eq!(shorten(Path::new(r"D:\x"), Some(home)), r"D:\x");
     }
 }

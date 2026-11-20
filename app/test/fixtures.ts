@@ -2,6 +2,7 @@
 // against one set of data: `crates/caster-app/tests/snapshots/<file>__<name>.snap`, the JSON after the insta header.
 
 import { testIpc, type TestIpc, type Answer } from '../src/lib/ipc';
+import type { LauncherView } from '../src/lib/gen/contracts';
 
 const files = import.meta.glob('../../crates/caster-app/tests/snapshots/*.snap', {
   query: '?raw',
@@ -33,6 +34,12 @@ function forSlice(name: string): Answer {
   };
 }
 
+/** The launcher's list snapshot with a distinct key per row (the snapshot redacts every key to `[key]`). */
+export function launcherList(): LauncherView {
+  const v = snapshot<LauncherView>('list', 'launcher');
+  return { ...v, projects: v.projects.map((p, i) => ({ ...p, key: `p${i}` })) };
+}
+
 /** A test IPC answering every command from the snapshots; `over` replaces some answers. */
 export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
   return testIpc({
@@ -47,8 +54,9 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
     slice_explain: forSlice('slice_explain'),
     review_show: forSlice('review_show'),
     app_info: snapshot('app_info'),
+    app_mode: snapshot('app_mode'),
+    launcher_list: () => launcherList(),
     projects_list: snapshot('projects_list'),
-    focus_project: snapshot('focus_project'),
     project_status: snapshot('project_status'),
     project_refresh: null,
     session_feed: () => snapshot('feed', 'session'),

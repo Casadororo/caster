@@ -12,8 +12,9 @@ use caster_contracts::{CasterError, ErrorCode};
 use caster_op::Ctx;
 use std::path::Path;
 
+/// The fixes with a button (§10.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FixKind {
+pub(crate) enum FixKind {
     Init,
     Setup,
     Gate,
@@ -21,7 +22,7 @@ enum FixKind {
     Attest,
 }
 
-fn fix_kind(fix: &str) -> Option<FixKind> {
+pub(crate) fn fix_kind(fix: &str) -> Option<FixKind> {
     let fix = fix.trim();
     match fix {
         "caster init --plan" => Some(FixKind::Init),
@@ -138,24 +139,9 @@ pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksVi
     owner_gate(core, &ctx)?;
 
     if matches!(kind, FixKind::Gate) {
-        let plan = gate_output(core, &slot.repo, true)?;
-        // The plan's names are CLI text: redacted like every CLI text the app shows (§10.10).
-        let message = format!(
-            "Installs the generated hooks in {}. Hooks: {}. Chained managers: {}. Git LFS: {}.",
-            slot.repo.display(),
-            redact(&plan.hooks.join(", ")),
-            if plan.chained.is_empty() {
-                "none".into()
-            } else {
-                redact(&plan.chained.join(", "))
-            },
-            plan.lfs
-        );
-        if !confirm(core, "Install the hooks", message, "Install the hooks")? {
+        if !gate_fix(core, &slot.repo, &|| owner_gate(core, &ctx))? {
             return Ok(current);
         }
-        owner_gate(core, &ctx)?;
-        gate_output(core, &slot.repo, false)?;
         return checks_run(core, project);
     }
 
@@ -187,19 +173,10 @@ pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksVi
             "Review setup",
         ),
         FixKind::Attest => {
-            let remote = ctx.project()?.config.git.remote.clone();
-            let url = caster_io::gitx::Git::open(&slot.repo)?.remote_url(&remote, false)?;
-            // Credentials in the URL are scrubbed, and the URL and the remote name pass the full secret redaction
-            // like every other text a dialog shows (§10.10).
-            let url = redact(&caster_io::gitx::scrub_urls(url.trim()));
-            (
-                "Attest that the private origin is private",
-                format!(
-                    "Records an app-provenance attestation for remote {} at {url}.",
-                    redact(&remote)
-                ),
-                "Attest",
-            )
+            if !attest_fix(core, &ctx, &slot.repo)? {
+                return Ok(current);
+            }
+            return checks_run(core, project);
         }
         FixKind::Gate | FixKind::Executors => unreachable!(),
     };
@@ -216,15 +193,75 @@ pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksVi
             };
             adopt::project_plan(core, slot.repo.clone(), project, step)?;
         }
-        FixKind::Attest => {
-            let remote = ctx.project()?.config.git.remote.clone();
-            crate::acts::run_act(core, &ctx, "attest-private", serde_json::json!({"remote": remote}))?;
-        }
-        FixKind::Gate | FixKind::Executors => unreachable!(),
+        FixKind::Gate | FixKind::Executors | FixKind::Attest => unreachable!(),
     }
     checks_run(core, project)
 }
 
+/// "Install the hooks…" in `cwd`: the fixed plan, a native confirm, the owner check `recheck` again, then the
+/// install. False when the owner cancelled.
+pub(crate) fn gate_fix(
+    core: &AppCore,
+    cwd: &Path,
+    recheck: &dyn Fn() -> Result<(), CasterError>,
+) -> Result<bool, CasterError> {
+    let plan = gate_output(core, cwd, true)?;
+    // The plan's names are CLI text: redacted like every CLI text the app shows (§10.10).
+    let message = format!(
+        "Installs the generated hooks in {}. Hooks: {}. Chained managers: {}. Git LFS: {}.",
+        crate::paths::plain(cwd).display(),
+        redact(&plan.hooks.join(", ")),
+        if plan.chained.is_empty() {
+            "none".into()
+        } else {
+            redact(&plan.chained.join(", "))
+        },
+        plan.lfs
+    );
+    if !confirm(core, "Install the hooks", message, "Install the hooks")? {
+        return Ok(false);
+    }
+    recheck()?;
+    gate_output(core, cwd, false)?;
+    Ok(true)
+}
+
+/// "Attest…": the owner act `attest-private` for the project's configured remote, in-process with the app's
+/// provenance, after a native confirm that names the remote's URL. False when the owner cancelled.
+pub(crate) fn attest_fix(core: &AppCore, ctx: &Ctx, repo: &Path) -> Result<bool, CasterError> {
+    let remote = ctx.project()?.config.git.remote.clone();
+    let url = caster_io::gitx::Git::open(repo)?.remote_url(&remote, false)?;
+    // Credentials in the URL are scrubbed, and the URL and the remote name pass the full secret redaction like every
+    // other text a dialog shows (§10.10).
+    let url = redact(&caster_io::gitx::scrub_urls(url.trim()));
+    if !confirm(
+        core,
+        "Attest that the private origin is private",
+        format!(
+            "Records an app-provenance attestation for remote {} at {url}.",
+            redact(&remote)
+        ),
+        "Attest",
+    )? {
+        return Ok(false);
+    }
+    owner_gate(core, ctx)?;
+    crate::acts::run_act(core, ctx, "attest-private", serde_json::json!({"remote": remote}))?;
+    Ok(true)
+}
+
+/// The app's context on a folder that setup made a project (the setup flow's Attest): the act's own owner check
+/// runs on it.
+pub(crate) fn folder_ctx(core: &AppCore, folder: &Path) -> Result<Ctx, CasterError> {
+    let mut opts = caster_op::GlobalOpts::default();
+    opts.json = true;
+    opts.project = Some(folder.to_path_buf());
+    opts.config = crate::projects::explicit_user_config(&core.launch, &core.env);
+    let mut ctx = caster::app_context(&opts, core.env.clone())?;
+    ctx.set_surface(caster_op::Surface::App);
+    Ok(ctx)
+}
+
 fn redact(text: &str) -> String {
-    caster_formats::secrets::redact(text)
+    adopt::redact(text)
 }

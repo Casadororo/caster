@@ -17,9 +17,10 @@ const k = (key: string, more: Partial<KeyInput> = {}): KeyInput => ({
 describe('keys', () => {
   it('maps the frame shortcuts', () => {
     expect(action(k('2', { ctrl: true }))).toEqual({ kind: 'screen', index: 2 });
-    expect(action(k('k', { ctrl: true }))).toEqual({ kind: 'switcher' });
-    expect(action(k('ArrowDown', { alt: true }))).toEqual({ kind: 'project', step: 1 });
-    expect(action(k('ArrowUp', { alt: true }))).toEqual({ kind: 'project', step: -1 });
+    // One project at a time (§11.4): no switcher, no previous or next project; Ctrl+Shift+W closes the project.
+    expect(action(k('k', { ctrl: true }))).toBeNull();
+    expect(action(k('ArrowDown', { alt: true }))).toBeNull();
+    expect(action(k('W', { ctrl: true, shift: true }))).toEqual({ kind: 'closeProject' });
     expect(action(k('F5'))).toEqual({ kind: 'refresh' });
     expect(action(k('r', { ctrl: true }))).toEqual({ kind: 'refresh' });
     expect(action(k('L', { ctrl: true, shift: true }))).toEqual({ kind: 'theme' });
@@ -38,7 +39,7 @@ describe('keys', () => {
     }
     // Modified keys and F5 still work there.
     expect(action(k('F5', { inText: true }))).toEqual({ kind: 'refresh' });
-    expect(action(k('k', { ctrl: true, inText: true }))).toEqual({ kind: 'switcher' });
+    expect(action(k('W', { ctrl: true, shift: true, inText: true }))).toEqual({ kind: 'closeProject' });
   });
 });
 

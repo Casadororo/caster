@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-launcher-delete"
+description = "Enables the launcher_delete command without any pre-configured scope."
+commands.allow = ["launcher_delete"]
+
+[[permission]]
+identifier = "deny-launcher-delete"
+description = "Denies the launcher_delete command without any pre-configured scope."
+commands.deny = ["launcher_delete"]

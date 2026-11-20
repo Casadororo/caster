@@ -4,7 +4,7 @@
 
 mod common;
 
-use caster_app::ipc::types::{ConfigState, Theme};
+use caster_app::ipc::types::Theme;
 use caster_app::paths::{AppPaths, DATA_ENV, DataSource};
 use caster_app::projects::LaunchOpts;
 use caster_app::reads;
@@ -37,11 +37,7 @@ fn app_commands_answer_on_the_demo_world() {
     assert_eq!(status.card.project, "demo");
     snap("project_status", &json(&status), scratch);
     snap("projects_list", &json(&reads::projects_list(core)), scratch);
-    snap(
-        "focus_project",
-        &json(&reads::focus_project(core, "demo").unwrap()),
-        scratch,
-    );
+    snap("app_mode", &json(&caster_app::launcher::app_mode(core)), scratch);
     reads::project_refresh(core, Some("demo")).expect("a known project");
     reads::project_refresh(core, None).expect("every project");
     snap("settings_get", &json(&reads::settings_get(core)), scratch);
@@ -108,17 +104,21 @@ fn app_inputs_are_checked_before_anything_else() {
     let core = &app.core;
     for bad in ["", "../demo", "C:/Windows", "demo2", "x".repeat(500).as_str()] {
         assert_eq!(
-            reads::focus_project(core, bad).unwrap_err().code,
+            reads::project_status(core, bad).unwrap_err().code,
             ErrorCode::Usage,
             "{bad:?}"
         );
-        assert_eq!(reads::project_status(core, bad).unwrap_err().code, ErrorCode::Usage);
+        assert_eq!(
+            caster_app::launcher::launcher_open(core, bad).unwrap_err().code,
+            ErrorCode::Usage,
+            "a row key, never a path: {bad:?}"
+        );
         assert_eq!(
             reads::project_refresh(core, Some(bad)).unwrap_err().code,
             ErrorCode::Usage
         );
     }
-    let long = reads::focus_project(core, &"x".repeat(500)).unwrap_err();
+    let long = reads::project_status(core, &"x".repeat(500)).unwrap_err();
     assert!(long.message.len() < 120, "the echoed ID is clipped: {}", long.message);
     for bad in [
         json!({"drafts": {"unknown": "a draft"}}),
@@ -193,59 +193,6 @@ fn walk(dir: &Path) -> Vec<String> {
     }
     out.sort();
     out
-}
-
-#[test]
-fn app_projects_show_missing_and_invalid_configs() {
-    let world = caster_testkit::worlds::status_demo();
-    let s = world.scratch();
-    let missing = s.join("no-config");
-    std::fs::create_dir_all(&missing).unwrap();
-    let invalid = s.join("bad-config");
-    std::fs::create_dir_all(&invalid).unwrap();
-    std::fs::write(invalid.join("caster.toml"), "schema = 1\n[project\nid = \n").unwrap();
-    world.list_projects(&[("nothing", &missing), ("broken", &invalid)]);
-    let launch = LaunchOpts {
-        project_id: Some("demo".into()),
-        ..LaunchOpts::default()
-    };
-    let core = core_for(&world, launch);
-    let ids: Vec<String> = core.slots().iter().map(|s| s.id.clone()).collect();
-    assert_eq!(
-        ids,
-        vec!["broken", "demo", "nothing"],
-        "the user config's projects, by ID"
-    );
-    assert_eq!(core.focused().as_deref(), Some("demo"), "--project focuses");
-
-    let view = reads::projects_list(&core);
-    let by_id = |id: &str| view.projects.iter().find(|p| p.id == id).unwrap();
-    assert_eq!(by_id("nothing").config, ConfigState::Missing);
-    assert_eq!(by_id("nothing").error.as_ref().unwrap().code, ErrorCode::ConfigMissing);
-    assert_eq!(by_id("broken").config, ConfigState::Invalid);
-    assert_eq!(by_id("broken").error.as_ref().unwrap().code, ErrorCode::ConfigInvalid);
-    assert!(by_id("broken").card.is_none());
-    assert_eq!(by_id("demo").config, ConfigState::Ok);
-    assert_eq!(by_id("demo").name, "Demo");
-    assert_eq!(by_id("demo").milestone, "first light");
-    let e = reads::project_status(&core, "broken").unwrap_err();
-    assert_eq!(
-        e.code,
-        ErrorCode::ConfigInvalid,
-        "a project whose config did not load has no status"
-    );
-    // A slice ID's cheap checks come before the project's context: an empty or overlong ID is `USAGE` even there.
-    let long = "G1-S".to_string() + &"1".repeat(500);
-    for bad in ["", long.as_str()] {
-        let e = reads::slice_show(&core, "broken", bad).unwrap_err();
-        assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
-    }
-    snap("projects_list_states", &json(&view), s);
-
-    // `-C` on a listed repository focuses that slot rather than adding one.
-    let core = core_for(&world, launch_c(&world));
-    assert_eq!(core.slots().len(), 3);
-    assert_eq!(core.focused().as_deref(), Some("demo"));
 }
 
 #[test]
@@ -355,21 +302,28 @@ fn app_second_instance_never_acts() {
             .collect()
     };
     let target = |a: &[&str], cwd: &Path| caster_app::second_launch_target(core, &argv(a), cwd);
+    let plain_root = caster_app::paths::plain(&std::fs::canonicalize(root).unwrap());
+    let same =
+        |p: Option<std::path::PathBuf>| p.map(|p| caster_app::paths::plain(&std::fs::canonicalize(&p).unwrap_or(p)));
     assert_eq!(
-        target(&["-C", "."], root).as_deref(),
-        Some("demo"),
+        same(target(&["-C", "."], root)),
+        Some(plain_root.clone()),
         "relative to the second launch"
     );
     let name = root.file_name().unwrap().to_str().unwrap();
-    assert_eq!(target(&["-C", name], root.parent().unwrap()).as_deref(), Some("demo"));
-    let abs = root.to_string_lossy().into_owned();
-    assert_eq!(target(&["-C", &abs], app.world.scratch()).as_deref(), Some("demo"));
-    assert_eq!(target(&["--project", "demo"], root).as_deref(), Some("demo"));
-    let added = target(&["-C", "."], app.world.scratch()).expect("a new -C project is added");
-    assert!(
-        core.slot(&added).is_some_and(|s| s.factory().is_none()),
-        "read-only until restart"
+    assert_eq!(
+        same(target(&["-C", name], root.parent().unwrap())),
+        Some(plain_root.clone())
     );
+    let abs = root.to_string_lossy().into_owned();
+    let named = target(&["-C", &abs], app.world.scratch()).unwrap();
+    assert!(
+        !named.to_string_lossy().starts_with(r"\\?\"),
+        "a plain path: {}",
+        named.display()
+    );
+    assert_eq!(same(Some(named)), Some(plain_root.clone()));
+    assert_eq!(same(target(&["--project", "demo"], root)), Some(plain_root.clone()));
     assert_eq!(
         target(&["--dir", "."], root),
         None,
@@ -380,6 +334,12 @@ fn app_second_instance_never_acts() {
         None,
         "everything else is ignored"
     );
+    // Switching to the project a second launch names opens it; nothing else happens.
+    let mode = caster_app::launcher::open_path(core, &plain_root).unwrap();
+    assert_eq!(mode.project.as_deref(), Some("demo"));
     assert_eq!(stamps(root), project_before, "no ledger act or project file write");
-    assert_eq!(stamps(&core.paths.root), app_data_before, "no app data file write");
+    // Opening a project puts it first in the launcher's recent list; nothing else in the app data dir changes.
+    let mut after = stamps(&core.paths.root);
+    after.retain(|p, _| p != &core.paths.launcher());
+    assert_eq!(after, app_data_before, "no app data file write but the recent list");
 }

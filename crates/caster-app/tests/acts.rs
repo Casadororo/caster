@@ -441,6 +441,7 @@ fn app_owner_acts_refused_under_agent_markers() {
     assert!(t.core.owner().reasons[0].contains("CLAUDECODE"));
 
     // The context's own check refuses too: an app whose start check passed, on an environment with a marker.
+    ensure_listed(&world);
     let paths = caster_app::paths::AppPaths::at(world.scratch().join("app-data"));
     let core = AppCore::new(launch_c(&world), env, paths, &owner_facts()).unwrap();
     core.set_confirm(Arc::new(FakeConfirm::new(Choice::ActOnly)));
@@ -484,15 +485,21 @@ fn app_owner_acts_refused_on_an_invalid_config() {
     let bad = world.scratch().join("bad");
     std::fs::create_dir_all(&bad).unwrap();
     std::fs::write(bad.join("caster.toml"), "[[[ not toml").unwrap();
+    let text = std::fs::read_to_string(&world.user_file).unwrap();
+    let fwd = bad.to_string_lossy().replace('\\', "/");
+    std::fs::write(&world.user_file, format!("{text}\n[projects.bad]\nrepo = '{fwd}'\n")).unwrap();
     let mut launch = launch_c(&world);
     launch.project_dir = Some(bad);
     let paths = caster_app::paths::AppPaths::at(world.scratch().join("app-data"));
     let core = AppCore::new(launch, world.env_facts().with_ancestry(None), paths, &owner_facts()).unwrap();
     core.set_confirm(Arc::new(FakeConfirm::new(Choice::ActOnly)));
-    let id = core.slots()[0].id.clone();
-    let e = acts::act_hold(&core, &id, None).unwrap_err();
-    assert_eq!(e.code, ErrorCode::OwnerOnly, "{e:?}");
-    assert!(e.message.contains("universal rules only"), "{}", e.message);
+    // A project whose config does not load never opens (docs/design/app.md §11.4): no slot, so no act can name it.
+    assert!(core.slots().is_empty(), "a config error never opens");
+    let mode = caster_app::launcher::app_mode(&core);
+    assert!(mode.note.contains("caster.toml"), "{}", mode.note);
+    let e = acts::act_hold(&core, "bad", None).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+    assert!(owner_acts(&world).is_empty());
 }
 
 #[test]

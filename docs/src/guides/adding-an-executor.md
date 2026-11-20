@@ -70,7 +70,7 @@ Log the vendor CLI in with its home pointed at the executor home (for Kimi Code,
 
 ### From the app
 
-The desktop app's Projects screen does steps 1 to 4 from its Executors section, each step behind a native confirm (the smoke is a read): **Allow**, **Configure**, **Clone**, **Install**, **Log in** and **Smoke**. **Log in** opens a terminal window running the launcher in the executor's clone; you log the vendor CLI in there and quit it, while the app asks `caster doctor --check EXE002` every 10 s whether a login exists and then runs the smoke. The app never sees the device code or the tokens. See [The desktop app](app.md).
+The desktop app's Project screen does steps 1 to 4 from its Executors section, each step behind a native confirm (the smoke is a read): **Allow**, **Configure**, **Clone**, **Install**, **Log in** and **Smoke**. **Log in** opens a terminal window running the launcher in the executor's clone; you log the vendor CLI in there and quit it, while the app asks `caster doctor --check EXE002` every 10 s whether a login exists and then runs the smoke. The app never sees the device code or the tokens. See [The desktop app](app.md).
 
 ## 4. Smoke test
 

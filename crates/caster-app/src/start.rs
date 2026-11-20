@@ -19,6 +19,9 @@ pub struct Prepared {
     pub cwd: PathBuf,
     pub paths: AppPaths,
     pub user: UserConfig,
+    /// The user config did not load: the app starts on the launcher with an empty config, and the launcher shows
+    /// this error (§11.1). It is logged too.
+    pub user_error: Option<CasterError>,
 }
 
 /// Why the app cannot start, and its data dir when that was resolved.
@@ -50,11 +53,21 @@ pub fn prepare(launch: &LaunchOpts, env: &EnvFacts, cwd: Option<PathBuf>) -> Res
         .map_err(|error| Box::new(StartFailure { error, paths: None }))?;
     let explicit = explicit_user_config(launch, env);
     match caster_core::config::load_user(explicit.as_deref()) {
-        Ok((user, _)) => Ok(Prepared { cwd, paths, user }),
-        Err(error) => Err(Box::new(StartFailure {
-            error,
-            paths: Some(paths),
-        })),
+        Ok((user, _)) => Ok(Prepared {
+            cwd,
+            paths,
+            user,
+            user_error: None,
+        }),
+        Err(error) => {
+            append_log(&paths, "start", &error);
+            Ok(Prepared {
+                cwd,
+                paths,
+                user: UserConfig::default(),
+                user_error: Some(error),
+            })
+        }
     }
 }
 
@@ -74,9 +87,11 @@ mod tests {
             ..LaunchOpts::default()
         };
         let env = EnvFacts::from_vars(BTreeMap::new(), false, false);
-        let f = prepare(&launch, &env, Some(tmp.path().to_path_buf())).unwrap_err();
-        assert_eq!(f.paths.as_ref().map(|p| p.root.clone()), Some(tmp.path().join("data")));
-        f.log();
+        // A user config that does not load: the app starts on an empty one, with the error kept and logged.
+        let p = prepare(&launch, &env, Some(tmp.path().to_path_buf())).unwrap();
+        assert_eq!(p.paths.root, tmp.path().join("data"));
+        assert!(p.user.projects.is_empty());
+        assert!(p.user_error.is_some());
         let log = std::fs::read_to_string(tmp.path().join("data").join("app.log")).unwrap();
         assert!(log.contains(" start ") && log.lines().count() == 1, "{log}");
 

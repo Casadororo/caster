@@ -285,6 +285,18 @@ impl Watch {
         let Some(watcher) = self.watcher.as_mut() else {
             return;
         };
+        // A project closed since (§11.4): its folders go, and it is polled no more.
+        let open: BTreeSet<String> = core.slots().iter().map(|s| s.id.clone()).collect();
+        self.registered.retain(|id, paths| {
+            let keep = open.contains(id);
+            if !keep {
+                for p in paths.iter() {
+                    let _ = watcher.unwatch(p);
+                }
+            }
+            keep
+        });
+        self.polled.retain(|id| open.contains(id));
         let mut failed = Vec::new();
         for s in core.slots() {
             let Some(t) = crate::feed::targets(core, &s) else {

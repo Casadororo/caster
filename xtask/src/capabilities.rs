@@ -121,6 +121,11 @@ const ENV_ALLOWED: &[(&str, &str, &str)] = &[
         "EnvPolicy::Clear passes kept variables through unread (CR from slice F2)",
     ),
     ("caster-cockpit", "*", PORT_PENDING),
+    (
+        "caster-app",
+        "tests/real_cli.rs",
+        "the real-CLI test reads CASTER_TEST_CLI, the CLI under test (D9, docs/design/app.md §11.7)",
+    ),
 ];
 
 /// The environment readers architecture §2 names. The other [`ENV_ALLOWED`] entries are requests from a slice
@@ -147,6 +152,7 @@ const SPAWN_ALLOWED: &[(&str, &str)] = &[
     ("caster", "src/app.rs"),
     ("caster", "src/cockpit.rs"),
     ("caster-app", "src/adopt.rs"),
+    ("caster-app", "src/shell.rs"),
     ("caster-claude", "src/cli.rs"),
     ("caster-claude", "src/proc.rs"),
     ("caster-claude", "src/quota.rs"),
@@ -165,12 +171,18 @@ const SPAWN_ALLOWED: &[(&str, &str)] = &[
 pub const APP_CRATE: &str = "caster-app";
 
 /// CAP011: where the desktop app may use each sensitive API (docs/design/app.md §4.8), by crate-relative file, with
-/// what the pattern finds. Only the smoke sampler's direct Win32 memory read needs scoped unsafe code.
+/// what the pattern finds. Only the smoke sampler's direct Win32 memory read and the launcher's Recycle Bin call
+/// (`SHFileOperationW`, docs/design/app.md §11.4) need scoped unsafe code.
 const APP_CONFINED: &[(&str, &[&str], &str)] = &[
     (
         r"\bCommand::new\s*\(|\bproc::(run|spawn|output|status)\s*\(",
-        &["src/version.rs", "src/adopt.rs"],
-        "a process started outside src/version.rs and src/adopt.rs",
+        &["src/version.rs", "src/adopt.rs", "src/shell.rs"],
+        "a process started outside src/version.rs, src/adopt.rs and src/shell.rs (Explorer, §11.4)",
+    ),
+    (
+        r"\bSHFileOperation[AW]?\b|\bIFileOperation\b|\bFO_DELETE\b|\bremove_dir_all\s*\(",
+        &["src/shell.rs"],
+        "a folder deleted outside src/shell.rs: the launcher's Delete goes to the Recycle Bin only (§11.4)",
     ),
     (
         r"\b(?:blocking_)?pick_(?:folders?|files?)\b|\bFileDialogBuilder\b",
@@ -214,8 +226,8 @@ const APP_CONFINED: &[(&str, &[&str], &str)] = &[
     ),
     (
         r"\bunsafe\s*(\{|fn\b|impl\b|extern\b)",
-        &["src/smoke.rs"],
-        "unsafe code outside the smoke sampler's direct Win32 memory read",
+        &["src/smoke.rs", "src/shell.rs"],
+        "unsafe code outside the smoke sampler's direct Win32 memory read and the Recycle Bin call",
     ),
 ];
 

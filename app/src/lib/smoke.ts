@@ -1,12 +1,13 @@
 // The `--smoke` self-test (docs/design/app.md §6.4). `watchPage` runs first in main.ts and collects, from the page's
 // start, every error, unhandled rejection and CSP violation. In `--smoke` mode Rust emits `smoke:run` until the page
-// answers; the page then visits every built screen (Projects, Needs you, Session, Work map, Budget, Decisions), waits for its
-// data, counts its `data-testid` landmarks and calls `smoke_report`. Rust adds the page origin and the files the app wrote, writes the report and exits.
+// answers; the page then visits every built screen of the open project (Project, Needs you, Session, Work map, Budget,
+// Decisions), waits for its data, counts its `data-testid` landmarks and calls `smoke_report`; without an open project
+// it reports the launcher. Rust adds the page origin and the files the app wrote, writes the report and exits.
 
 import { get } from 'svelte/store';
 import type { SmokePage, SmokeScreen } from './gen/contracts';
 import * as api from './gen/ipc';
-import { SCREENS, type ScreenId, readErrors, screen, view } from './stores/app';
+import { SCREENS, type ScreenId, mode, readErrors, screen, view } from './stores/app';
 
 /** The longest wait for one screen's data. */
 const SCREEN_WAIT_MS = 20_000;
@@ -45,18 +46,16 @@ async function until(ok: () => boolean, ms: number): Promise<boolean> {
 }
 
 /**
- * Whether a screen shows its data: for Projects, every project's card once a round ran (or the empty state); for
- * the read screens, their reads answered (`data-ready` on the screen).
+ * Whether a screen shows its data: for Project, the open project's overview once a round ran; for the read screens,
+ * their reads answered (`data-ready` on the screen).
  */
 function dataShown(id: ScreenId): boolean {
   const el = document.querySelector(`[data-testid="screen-${id}"]`);
   if (!el) return false;
-  if (id !== 'projects') return el.getAttribute('data-ready') === 'true';
+  if (id !== 'project') return el.getAttribute('data-ready') === 'true';
   const v = get(view);
-  if (v === null) return false;
-  if (v.projects.length === 0) return document.querySelector('[data-testid="projects-empty"]') !== null;
-  const cards = document.querySelectorAll('[data-testid="project-card"]').length;
-  return cards === v.projects.length && v.projects.some((p) => p.card);
+  if (v === null || v.projects.length !== 1) return false;
+  return document.querySelector('[data-testid="project-overview"]') !== null;
 }
 
 /** Visits one screen and describes what it showed. */
@@ -69,17 +68,40 @@ async function visit(id: ScreenId): Promise<SmokeScreen> {
   return {
     name: id,
     landmarks: document.querySelectorAll('[data-testid]').length,
-    cards: document.querySelectorAll('[data-testid="project-card"]').length,
+    cards: document.querySelectorAll('[data-testid="project-overview"]').length,
     ms: Date.now() - t0,
     ok: shown && failedReads.length === 0,
   };
 }
 
-/** Visits every built screen and returns what the page saw. */
+/** The launcher, when no project is open: its list answered. */
+async function visitLauncher(): Promise<SmokeScreen> {
+  const t0 = Date.now();
+  const shown = await until(
+    () => document.querySelector('[data-testid="launcher-row"], [data-testid="launcher-empty"]') !== null,
+    SCREEN_WAIT_MS,
+  );
+  const failedReads = get(readErrors);
+  for (const r of failedReads) errors.push(`launcher: ${r}`);
+  return {
+    name: 'launcher',
+    landmarks: document.querySelectorAll('[data-testid]').length,
+    cards: 0,
+    ms: Date.now() - t0,
+    ok: shown && failedReads.length === 0,
+  };
+}
+
+/** Visits every built screen of the open project (or the launcher) and returns what the page saw. */
 export async function runSmoke(): Promise<SmokePage> {
+  await until(() => get(mode) !== null, SCREEN_WAIT_MS);
   const screens: SmokeScreen[] = [];
+  if (get(mode)?.mode !== 'project') {
+    screens.push(await visitLauncher());
+    return { screens, errors: [...errors], csp_violations: [...violations] };
+  }
   for (const s of SCREENS.filter((x) => x.ready)) screens.push(await visit(s.id));
-  screen.set('projects');
+  screen.set('project');
   return { screens, errors: [...errors], csp_violations: [...violations] };
 }
 

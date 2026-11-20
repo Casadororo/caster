@@ -160,3 +160,11 @@ depends = ["D8b"]
 executor = "claude"
 gate = ""
 touches = []
+
+[[slice]]
+id = "D9"
+title = "Project launcher: one project per window, and a setup flow that works with the real CLI"
+depends = ["D8c"]
+executor = "claude"
+gate = ""
+touches = []

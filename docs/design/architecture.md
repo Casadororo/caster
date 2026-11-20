@@ -1321,7 +1321,7 @@ A leak term in any brief (the static leak terms and `forbidden_terms`) and a sec
 3. Run the gate and append the result to the log.
 4. Run the chained hooks (§16), if any.
 
-The hook never calls `caster`, so humans and executors are verified too.
+The hook never calls `caster`, so humans and executors are verified too. Each gate step runs without the variables git exports to a hook to locate the repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and the rest): the step finds the repository from its own directory. In a linked worktree, such as a lane, `GIT_DIR` is absolute, and a test that ran `git init` in a scratch dir would otherwise re-initialise the main repository (found 2026-11-20). The chained hooks keep git's environment. `caster gate run` applies the same rule to its shell steps (`caster-flow` `GIT_LOCATORS`).
 
 **`.caster/hooks/pre-push`** rejects:
 

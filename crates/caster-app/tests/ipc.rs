@@ -184,8 +184,16 @@ fn app_commands_answer_through_the_ipc() {
     assert_eq!(info, json(&reads::app_info(&core)));
     let view = call("projects_list", json!({})).expect("projects_list answers");
     assert_eq!(view["projects"][0]["id"], "demo");
-    let view = call("focus_project", json!({"project": "demo"})).expect("focus_project answers");
-    assert_eq!(view["focused"], "demo");
+    let mode = call("app_mode", json!({})).expect("app_mode answers");
+    assert_eq!(mode["mode"], "project");
+    assert_eq!(mode["project"], "demo");
+    let list = call("launcher_list", json!({})).expect("launcher_list answers");
+    assert_eq!(list["projects"][0]["state"], "ready");
+    assert_eq!(
+        call("launcher_open", json!({"key": "../demo"})).unwrap_err()["code"],
+        "USAGE",
+        "a row key, never a path"
+    );
     assert_eq!(
         call("project_refresh", json!({})).expect("no project: every project"),
         Value::Null

@@ -1,0 +1,211 @@
+---
+source: tests/launcher.rs
+expression: "redact(&json(value), scratch)"
+---
+{
+  "folder": {
+    "name": "acme-api",
+    "shown": "[scratch]/projects-here/acme-api",
+    "project": null
+  },
+  "steps": [
+    {
+      "step": "git",
+      "state": "done",
+      "note": "git init ran when the project was created",
+      "result": null
+    },
+    {
+      "step": "init",
+      "state": "todo",
+      "note": "5 steps to apply",
+      "result": null
+    },
+    {
+      "step": "setup",
+      "state": "todo",
+      "note": "",
+      "result": null
+    },
+    {
+      "step": "checks",
+      "state": "todo",
+      "note": "",
+      "result": null
+    }
+  ],
+  "plan": {
+    "step": "init",
+    "preset": "rust",
+    "chained": [],
+    "lfs": false,
+    "files": [
+      {
+        "path": "caster.toml",
+        "action": "create",
+        "lines": [
+          {
+            "kind": "del",
+            "text": "--- /dev/null"
+          },
+          {
+            "kind": "add",
+            "text": "+++ b/caster.toml"
+          },
+          {
+            "kind": "hunk",
+            "text": "@@ -0,0 +1,12 @@"
+          },
+          {
+            "kind": "add",
+            "text": "+schema = 1"
+          },
+          {
+            "kind": "add",
+            "text": "+"
+          },
+          {
+            "kind": "add",
+            "text": "+[project]"
+          },
+          {
+            "kind": "add",
+            "text": "+id = \"acme-api\""
+          },
+          {
+            "kind": "add",
+            "text": "+name = \"acme-api\""
+          },
+          {
+            "kind": "add",
+            "text": "+owner_language = \"en\""
+          },
+          {
+            "kind": "add",
+            "text": "+"
+          },
+          {
+            "kind": "add",
+            "text": "+[gate]"
+          },
+          {
+            "kind": "add",
+            "text": "+verify = \"cargo xtask check\""
+          },
+          {
+            "kind": "add",
+            "text": "+"
+          },
+          {
+            "kind": "add",
+            "text": "+[git]"
+          },
+          {
+            "kind": "add",
+            "text": "+integration_branch = \"main\""
+          }
+        ],
+        "hidden_lines": 0
+      },
+      {
+        "path": "CLAUDE.md",
+        "action": "merge",
+        "lines": [
+          {
+            "kind": "del",
+            "text": "--- /dev/null"
+          },
+          {
+            "kind": "add",
+            "text": "+++ b/CLAUDE.md"
+          },
+          {
+            "kind": "hunk",
+            "text": "@@ -0,0 +1,4 @@"
+          },
+          {
+            "kind": "add",
+            "text": "+<!-- >>> caster -->"
+          },
+          {
+            "kind": "add",
+            "text": "+Agents follow the caster rules of this repository."
+          },
+          {
+            "kind": "add",
+            "text": "+<!-- <<< caster -->"
+          }
+        ],
+        "hidden_lines": 0
+      },
+      {
+        "path": ".caster/hooks/pre-commit",
+        "action": "create",
+        "lines": [
+          {
+            "kind": "del",
+            "text": "--- /dev/null"
+          },
+          {
+            "kind": "add",
+            "text": "+++ b/.caster/hooks/pre-commit"
+          },
+          {
+            "kind": "hunk",
+            "text": "@@ -0,0 +1,2 @@"
+          },
+          {
+            "kind": "add",
+            "text": "+#!/bin/sh"
+          },
+          {
+            "kind": "add",
+            "text": "+exec caster gate verify --hook pre-commit"
+          }
+        ],
+        "hidden_lines": 0
+      },
+      {
+        "path": ".gitattributes",
+        "action": "merge",
+        "lines": [
+          {
+            "kind": "del",
+            "text": "--- a/.gitattributes"
+          },
+          {
+            "kind": "add",
+            "text": "+++ b/.gitattributes"
+          },
+          {
+            "kind": "hunk",
+            "text": "@@ -0,0 +1 @@"
+          },
+          {
+            "kind": "add",
+            "text": "+* text=auto eol=lf"
+          }
+        ],
+        "hidden_lines": 0
+      },
+      {
+        "path": "core.hooksPath",
+        "action": "gitconfig",
+        "lines": [
+          {
+            "kind": "add",
+            "text": "+core.hooksPath = .caster/hooks"
+          }
+        ],
+        "hidden_lines": 0
+      }
+    ],
+    "hidden_lines": 0,
+    "summary": "creates 2 files, changes 2 files, sets 1 git config value"
+  },
+  "checks": null,
+  "busy": null,
+  "current": "init",
+  "lang": "en",
+  "ready": false
+}

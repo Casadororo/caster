@@ -1,22 +1,35 @@
 // The app's state on the frontend: what Rust last said, and the UI's own choices (screen, theme, dialogs).
-// Every value comes from a command or an event; nothing here is computed from the disk.
+// Every value comes from a command or an event; nothing here is computed from the disk. The window shows the
+// launcher, a setup flow or one open project (docs/design/app.md §11): `mode` says which.
 
 import { get, writable } from 'svelte/store';
-import type { AppInfo, CasterError, FeedAppended, Notice, ProjectsView, ReadMarks, StatusSnapshot, Theme } from '../gen/contracts';
+import type {
+  AppInfo,
+  AppMode,
+  CasterError,
+  FeedAppended,
+  Notice,
+  ProjectsView,
+  ReadMarks,
+  StatusSnapshot,
+  Theme,
+} from '../gen/contracts';
 import * as api from '../gen/ipc';
 
-export type ScreenId = 'needs' | 'projects' | 'session' | 'work' | 'budget' | 'decisions' | 'settings';
+export type ScreenId = 'needs' | 'project' | 'session' | 'work' | 'budget' | 'decisions' | 'settings';
 
 /** The rail, in the order of Ctrl+1 … Ctrl+6. `ready` screens are built; the others arrive with later versions. */
 export const SCREENS: { id: ScreenId; label: string; ready: boolean }[] = [
   { id: 'needs', label: 'Needs you', ready: true },
-  { id: 'projects', label: 'Projects', ready: true },
+  { id: 'project', label: 'Project', ready: true },
   { id: 'session', label: 'Session', ready: true },
   { id: 'work', label: 'Work map', ready: true },
   { id: 'budget', label: 'Budget', ready: true },
   { id: 'decisions', label: 'Decisions', ready: true },
 ];
 
+/** What the window shows: the launcher, a setup flow or the open project; `null` before the first answer. */
+export const mode = writable<AppMode | null>(null);
 export const info = writable<AppInfo | null>(null);
 export const view = writable<ProjectsView | null>(null);
 /** The focused project's last snapshot. */
@@ -28,9 +41,8 @@ export const readErrors = writable<string[]>([]);
 export const notices = writable<Notice[]>([]);
 /** The latest focused-project feed delta, including whether it replaces the visible page. */
 export const feedEvent = writable<FeedAppended | null>(null);
-export const screen = writable<ScreenId>('projects');
+export const screen = writable<ScreenId>('project');
 export const theme = writable<Theme>('system');
-export const switcherOpen = writable(false);
 export const helpOpen = writable(false);
 /** Bumped by F5: the open screen's reads run again even when the snapshot did not change. */
 export const refreshTick = writable(0);
@@ -39,6 +51,7 @@ const THEMES: Theme[] = ['system', 'dark', 'light'];
 
 /** Back to the start state (tests mount the app several times in one module). */
 export function reset(): void {
+  mode.set(null);
   info.set(null);
   view.set(null);
   status.set(null);
@@ -46,9 +59,8 @@ export function reset(): void {
   readErrors.set([]);
   notices.set([]);
   feedEvent.set(null);
-  screen.set('projects');
+  screen.set('project');
   theme.set('system');
-  switcherOpen.set(false);
   helpOpen.set(false);
   refreshTick.set(0);
 }
@@ -111,35 +123,56 @@ export async function boot(): Promise<void> {
   await api.onAppOpenNeeds(() => screen.set('needs'));
   // The owner check found before an act changed (a CLI of another version): the act buttons follow it.
   await api.onOwnerChanged((c) => info.update((i) => (i ? { ...i, owner: c } : i)));
+  // A second launch, a tray click or a Delete switched what the window shows.
+  await api.onModeChanged((m) => void showMode(m));
   const i = await read('app_info', () => api.appInfo());
   if (i) {
     info.set(i);
     applyTheme(i.settings.theme);
     if (i.open_needs) screen.set('needs');
   }
+  const m = await read('app_mode', () => api.appMode());
+  if (!m) {
+    mode.set({ mode: 'launcher', project: null, setup: null, note: '' });
+    return;
+  }
+  mode.set(m);
+  if (m.mode !== 'project') return;
   const seen = viewEvents;
   const v = await read('projects_list', () => api.projectsList());
   if (v && viewEvents === seen) view.set(v);
   await loadStatus();
 }
 
-/** Focuses a project: Rust queues its round first; its last snapshot shows at once. */
-export async function focus(id: string): Promise<void> {
-  const v = await read('focus_project', () => api.focusProject(id));
-  if (v) {
-    view.set(v);
-    marks.set(null);
+/** Shows what Rust says the window shows; a project that opened loads its view and snapshot. */
+export async function showMode(m: AppMode): Promise<void> {
+  const before = get(mode);
+  mode.set(m);
+  // A switch (the launcher, a setup flow, another project) starts with no read error and no notice of the last view.
+  if (before?.mode !== m.mode || before?.project !== m.project) {
+    readErrors.set([]);
+    notices.set([]);
   }
+  if (m.mode !== 'project') {
+    view.set(null);
+    status.set(null);
+    marks.set(null);
+    feedEvent.set(null);
+    return;
+  }
+  if (before?.mode === 'project' && before.project === m.project && get(view)) return;
+  status.set(null);
+  marks.set(null);
+  screen.set('project');
+  const v = await read('projects_list', () => api.projectsList());
+  if (v) view.set(v);
   await loadStatus();
 }
 
-/** The project before or after the focused one, in card order. */
-export async function step(by: -1 | 1): Promise<void> {
-  const v = get(view);
-  if (!v || v.projects.length === 0) return;
-  const i = v.projects.findIndex((p) => p.id === v.focused);
-  const next = v.projects[(i + by + v.projects.length) % v.projects.length];
-  if (next) await focus(next.id);
+/** Close project (Ctrl+Shift+W): back to the launcher; nothing on disk changes. */
+export async function closeProject(): Promise<void> {
+  const m = await read('project_close', () => api.projectClose());
+  if (m) await showMode(m);
 }
 
 /** Refresh now (F5): a forced round for the focused project, or every project when none is focused. */

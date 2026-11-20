@@ -5,7 +5,9 @@
 //! uses no tokio API but `spawn_blocking` through `tauri::async_runtime`. Every error is a `CasterError`.
 
 use crate::acts;
-use crate::ipc::types::{ActOutcome, AppInfo, HistorySpan, ProjectsView, SendResult, Settings, SmokePage};
+use crate::ipc::types::{
+    ActOutcome, AppInfo, AppMode, HistorySpan, LauncherView, ProjectsView, SendResult, Settings, SmokePage,
+};
 use crate::reads;
 use crate::state::AppCore;
 use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
@@ -40,12 +42,6 @@ pub async fn app_info(core: State<'_, Shared>) -> Result<AppInfo, CasterError> {
 pub async fn projects_list(core: State<'_, Shared>) -> Result<ProjectsView, CasterError> {
     let core = core.inner().clone();
     blocking(move || Ok(reads::projects_list(&core))).await
-}
-
-#[tauri::command]
-pub async fn focus_project(core: State<'_, Shared>, project: String) -> Result<ProjectsView, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || reads::focus_project(&core, &project)).await
 }
 
 #[tauri::command]
@@ -241,12 +237,6 @@ pub async fn session_open_terminal(core: State<'_, Shared>, project: String) -> 
 }
 
 #[tauri::command]
-pub async fn adopt_pick(core: State<'_, Shared>) -> Result<crate::ipc::types::AdoptView, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || crate::adopt::adopt_pick(&core)).await
-}
-
-#[tauri::command]
 pub async fn adopt_view(core: State<'_, Shared>) -> Result<crate::ipc::types::AdoptView, CasterError> {
     let core = core.inner().clone();
     blocking(move || Ok(crate::adopt::adopt_view(&core))).await
@@ -370,4 +360,76 @@ pub async fn executor_login(
 ) -> Result<crate::ipc::types::ExecutorsView, CasterError> {
     let core = core.inner().clone();
     blocking(move || crate::executors::executor_login(&core, &project, &name)).await
+}
+
+#[tauri::command]
+pub async fn app_mode(core: State<'_, Shared>) -> Result<AppMode, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || Ok(crate::launcher::app_mode(&core))).await
+}
+
+#[tauri::command]
+pub async fn launcher_list(core: State<'_, Shared>) -> Result<LauncherView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || Ok(crate::launcher::launcher_view(&core))).await
+}
+
+#[tauri::command]
+pub async fn launcher_open(core: State<'_, Shared>, key: String) -> Result<AppMode, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::launcher::launcher_open(&core, &key)).await
+}
+
+#[tauri::command]
+pub async fn launcher_open_folder(core: State<'_, Shared>) -> Result<AppMode, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::launcher::launcher_open_folder(&core)).await
+}
+
+#[tauri::command]
+pub async fn launcher_create(core: State<'_, Shared>, name: String) -> Result<AppMode, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::launcher::launcher_create(&core, &name)).await
+}
+
+#[tauri::command]
+pub async fn launcher_reveal(core: State<'_, Shared>, key: String) -> Result<(), CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::launcher::launcher_reveal(&core, &key)).await
+}
+
+#[tauri::command]
+pub async fn launcher_remove(core: State<'_, Shared>, key: String) -> Result<LauncherView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::launcher::launcher_remove(&core, &key)).await
+}
+
+#[tauri::command]
+pub async fn launcher_delete(core: State<'_, Shared>, key: String) -> Result<LauncherView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::launcher::launcher_delete(&core, &key)).await
+}
+
+#[tauri::command]
+pub async fn project_close(core: State<'_, Shared>) -> Result<AppMode, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || Ok(crate::launcher::project_close(&core))).await
+}
+
+#[tauri::command]
+pub async fn setup_checks(core: State<'_, Shared>) -> Result<crate::ipc::types::AdoptView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::adopt::setup_checks(&core)).await
+}
+
+#[tauri::command]
+pub async fn setup_fix(core: State<'_, Shared>, check: String) -> Result<crate::ipc::types::AdoptView, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::adopt::setup_fix(&core, &check)).await
+}
+
+#[tauri::command]
+pub async fn setup_open(core: State<'_, Shared>) -> Result<AppMode, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::adopt::setup_open(&core)).await
 }

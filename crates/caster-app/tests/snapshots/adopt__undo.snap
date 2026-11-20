@@ -5,7 +5,7 @@ expression: "redact(&json(value), scratch)"
 {
   "folder": {
     "name": "adopt-me",
-    "shown": "//?/[scratch]/adopt-me",
+    "shown": "[scratch]/adopt-me",
     "project": null
   },
   "steps": [
@@ -18,7 +18,7 @@ expression: "redact(&json(value), scratch)"
     {
       "step": "init",
       "state": "todo",
-      "note": "undone; plan init again to reapply",
+      "note": "undone; read init's plan again to reapply",
       "result": {
         "ok": true,
         "txn": "20261119-abcdef",
@@ -40,15 +40,15 @@ expression: "redact(&json(value), scratch)"
     },
     {
       "step": "checks",
-      "state": "done",
-      "note": "0 checks",
+      "state": "todo",
+      "note": "",
       "result": null
     }
   ],
   "plan": null,
-  "checks": {
-    "at": "[time]",
-    "checks": []
-  },
-  "busy": null
+  "checks": null,
+  "busy": null,
+  "current": "init",
+  "lang": "en",
+  "ready": false
 }
