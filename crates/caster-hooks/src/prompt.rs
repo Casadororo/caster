@@ -337,27 +337,43 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(str::to_string);
+        let engine_step = c.ctx.env.get("CASTER_ENGINE_STEP").map(str::to_string);
         let r = files::lock(ops).and_then(|lock| {
             files::update_sessions(ops, &lock, |f| f.seen(&session, now, source.as_deref(), Some(&cwd)))?;
-            let step = step_token
-                .as_deref()
-                .and_then(|t| files::consume_step_token(ops, &lock, t, now));
-            let mut registered = false;
-            if let Some(step) = step {
+            let src = Source::hook(HookEvent::SessionStart.event_name(), &session, None);
+            let mut ev = SessionRole::default();
+            ev.session_id = session.clone();
+            if let Some(t) = step_token.as_deref() {
+                // A step token never falls back to the up token: a spent or wrong one leaves the session
+                // interactive.
+                let Some(step) = files::consume_step_token(ops, &lock, t, engine_step.as_deref(), now) else {
+                    files::log_error(
+                        ops,
+                        now,
+                        "session-start",
+                        c.role,
+                        "the step token is missing, used, expired or for another step: the session stays interactive",
+                    );
+                    return Ok(false);
+                };
                 files::update_sessions(ops, &lock, |f| f.register_step(&session, &step, now))?;
-            } else if let Some(t) = up_token.as_deref()
+                ev.role = step.role;
+                ev.via = RoleVia::StepToken;
+                ev.step = Some(step.step);
+                ev.slice = Some(step.slice);
+                files::append(ops, &lock, now, &src, Event::SessionRole(ev))?;
+                return Ok(false);
+            }
+            if let Some(t) = up_token.as_deref()
                 && files::consume_up_token(ops, &lock, t, now)
             {
                 files::update_sessions(ops, &lock, |f| f.register_orchestrator(&session, RoleVia::UpToken, now))?;
-                let mut ev = SessionRole::default();
-                ev.session_id = session.clone();
                 ev.role = Role::Orchestrator;
                 ev.via = RoleVia::UpToken;
-                let src = Source::hook(HookEvent::SessionStart.event_name(), &session, None);
                 files::append(ops, &lock, now, &src, Event::SessionRole(ev))?;
-                registered = true;
+                return Ok(true);
             }
-            Ok(registered)
+            Ok(false)
         });
         if files::logged(ops, now, "session-start", c.role, r) == Some(true) {
             orchestrator = true;

@@ -680,7 +680,7 @@ The desktop app adds the provenance `{app:{}}`, written with `src` `{app: true}`
 
 **`merge.refused`** carries `{id, code, paths}`: `merge stage` appends it under the ops lock before it returns `PROTECTED_PATH_TOUCHED`, naming the protected paths the slice changes (app.md §3.10). `owner state` lists, as `protected`, each slice's latest such refusal that no later `allow_protected` act for the slice covers and no later `merged` event ends; the StatusCard's `owner.protected_waiting` names those slices and counts them in `needs_owner`.
 
-**`session.role`** records how a session became the orchestrator: `{role, via: up_token|user_prompt}` (§10.4). It is not an owner act.
+**`session.role`** records how a session got its role: `{role, via: up_token|user_prompt|step_token}`, with `step` and `slice` for an engine step (§10.4, docs/design/engine.md §5). It is not an owner act.
 
 The ledger is append-only. Rotation renames it to `ledger.<yyyy-mm>.jsonl` at 64 MiB, and readers read the rotated files too.
 

@@ -549,6 +549,12 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
                 format!("{e:?} is not one of low, medium, high, xhigh, max"),
             );
         }
+        for (limit, v) in [("max_turns", m.max_turns), ("timeout_min", m.timeout_min)] {
+            if v == 0 {
+                let key = format!("roles.{role}.{limit}");
+                add("CFG011", &key, Error, format!("{key} must be at least 1"));
+            }
+        }
     }
 
     // Lists the method relies on.
@@ -1749,6 +1755,16 @@ static ROWS: &[Row] = &[
         "roles.<role>.escalate",
         Leaf,
         "The model the role escalates to (the merger, on conflict).",
+    ),
+    p(
+        "roles.<role>.max_turns",
+        Leaf,
+        "The most turns of one headless engine step of the role (`--max-turns`); at least 1.",
+    ),
+    p(
+        "roles.<role>.timeout_min",
+        Leaf,
+        "Minutes one headless engine step of the role may run before it is killed; at least 1.",
     ),
     p("owner", Section, "The owner's words and what a hold blocks."),
     p("owner.go_words", Leaf, "Words that lift a hold, added to the locale's."),

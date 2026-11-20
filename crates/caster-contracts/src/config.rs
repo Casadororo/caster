@@ -535,7 +535,11 @@ pub struct RoleModel {
     /// The model to escalate to (the merger on conflict).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub escalate: Option<String>,
+    /// The most turns of one headless step of this role (`--max-turns`, engine §4.3).
+    #[schemars(range(min = 1))]
     pub max_turns: u32,
+    /// The minutes one headless step of this role may run before its process tree is killed (engine §4.3).
+    #[schemars(range(min = 1))]
     pub timeout_min: u32,
 }
 
@@ -572,10 +576,11 @@ pub struct RolesSection {
     pub digest: RoleModel,
 }
 
+/// One `[roles.<role>]` table as written: every key may be omitted.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RoleModelDef {
-    model: String,
+    model: Option<String>,
     effort: Option<String>,
     escalate: Option<String>,
     max_turns: Option<u32>,
@@ -583,42 +588,59 @@ struct RoleModelDef {
 }
 
 impl RoleModelDef {
-    fn into_model(self, max_turns: u32, timeout_min: u32) -> RoleModel {
+    /// The role over its default: omitted limits keep the default limits; a table without `model` keeps the
+    /// default model with its effort and escalation unless it sets them; a table naming a model takes only the
+    /// effort and escalation it gives (they belong to the model chosen).
+    fn into_model(self, default: &RoleModel) -> RoleModel {
+        let own_model = self.model.is_some();
+        let keep = |given: Option<String>, default: &Option<String>| {
+            if own_model {
+                given
+            } else {
+                given.or_else(|| default.clone())
+            }
+        };
         RoleModel {
-            model: self.model,
-            effort: self.effort,
-            escalate: self.escalate,
-            max_turns: self.max_turns.unwrap_or(max_turns),
-            timeout_min: self.timeout_min.unwrap_or(timeout_min),
+            effort: keep(self.effort, &default.effort),
+            escalate: keep(self.escalate, &default.escalate),
+            model: self.model.unwrap_or_else(|| default.model.clone()),
+            max_turns: self.max_turns.unwrap_or(default.max_turns),
+            timeout_min: self.timeout_min.unwrap_or(default.timeout_min),
         }
     }
 }
 
+/// `[roles]` as written: an omitted role is `None` and keeps [`RolesSection::default`]'s.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RolesSectionDef {
-    orchestrator: RoleModelDef,
-    lane: RoleModelDef,
-    fixer: RoleModelDef,
-    reviewer: RoleModelDef,
-    brief_writer: RoleModelDef,
-    merger: RoleModelDef,
-    scribe: RoleModelDef,
-    digest: RoleModelDef,
+    orchestrator: Option<RoleModelDef>,
+    lane: Option<RoleModelDef>,
+    fixer: Option<RoleModelDef>,
+    reviewer: Option<RoleModelDef>,
+    brief_writer: Option<RoleModelDef>,
+    merger: Option<RoleModelDef>,
+    scribe: Option<RoleModelDef>,
+    digest: Option<RoleModelDef>,
 }
 
 impl<'de> Deserialize<'de> for RolesSection {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = RolesSectionDef::deserialize(d)?;
+        let default = RolesSection::default();
+        let role = |given: Option<RoleModelDef>, default: RoleModel| match given {
+            Some(d) => d.into_model(&default),
+            None => default,
+        };
         Ok(Self {
-            orchestrator: raw.orchestrator.into_model(60, 30),
-            lane: raw.lane.into_model(200, 120),
-            fixer: raw.fixer.into_model(60, 30),
-            reviewer: raw.reviewer.into_model(60, 30),
-            brief_writer: raw.brief_writer.into_model(60, 30),
-            merger: raw.merger.into_model(60, 30),
-            scribe: raw.scribe.into_model(60, 30),
-            digest: raw.digest.into_model(60, 30),
+            orchestrator: role(raw.orchestrator, default.orchestrator),
+            lane: role(raw.lane, default.lane),
+            fixer: role(raw.fixer, default.fixer),
+            reviewer: role(raw.reviewer, default.reviewer),
+            brief_writer: role(raw.brief_writer, default.brief_writer),
+            merger: role(raw.merger, default.merger),
+            scribe: role(raw.scribe, default.scribe),
+            digest: role(raw.digest, default.digest),
         })
     }
 }

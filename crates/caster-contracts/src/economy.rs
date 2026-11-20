@@ -4,6 +4,7 @@
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// One quota window of one provider (the cockpit's shape).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -70,6 +71,34 @@ impl TokenUsage {
         self.cache_write += o.cache_write;
         self.cache_read += o.cache_read;
         self.output += o.output;
+    }
+
+    /// A token usage object in any of the common spellings: `input_tokens`/`output_tokens` with
+    /// `cache_read_input_tokens` and `cache_creation_input_tokens`, `prompt_tokens`/`completion_tokens` with
+    /// `prompt_tokens_details.cached_tokens`, or `cached_input_tokens`. `input` is the uncached input. `None` when
+    /// the object has neither an input nor an output count. The one parser of the stream readers (caster-formats)
+    /// and the headless steps (caster-claude).
+    pub fn from_value(v: &Value) -> Option<TokenUsage> {
+        let n = |k: &str| v.get(k).and_then(Value::as_u64);
+        let output = n("output_tokens").or_else(|| n("completion_tokens"));
+        let input = n("input_tokens").or_else(|| n("prompt_tokens"));
+        if output.is_none() && input.is_none() {
+            return None;
+        }
+        let cache_write = n("cache_creation_input_tokens").unwrap_or(0);
+        let explicit_read = n("cache_read_input_tokens");
+        let included_read = n("cached_input_tokens").or_else(|| {
+            v.get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(Value::as_u64)
+        });
+        let input = input.unwrap_or(0);
+        let (input, cache_read) = match (explicit_read, included_read) {
+            (Some(r), _) => (input, r),
+            (None, Some(r)) => (input.saturating_sub(r), r),
+            (None, None) => (input, 0),
+        };
+        Some(TokenUsage::new(input, cache_write, cache_read, output.unwrap_or(0)))
     }
 }
 

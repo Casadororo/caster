@@ -14,9 +14,13 @@
 //! | exit code | `--exit <n>` | `FAKE_EXEC_EXIT` | 0 |
 //! | commit a file in cwd | `--commit <path>` | `FAKE_EXEC_COMMIT` | none |
 //! | sleeping child PID file | `--child-pid-file <path>` | `FAKE_EXEC_CHILD_PID_FILE` | none |
+//! | own PID file | `--pid-file <path>` | `FAKE_EXEC_PID_FILE` | none |
+//! | environment dump file (the stream goes on) | `--env-file <path>` | `FAKE_EXEC_ENV_FILE` | none |
+//! | never read stdin | `--no-stdin` | `FAKE_EXEC_NO_STDIN=1` | off |
 //!
 //! In a script, `{id}`, `{session}`, `{cwd}` and `{prompt}` are replaced (JSON-escaped). `env-dump` prints one JSON object
-//! `{"args": [...], "cwd": "...", "env": {...}}` with the variables sorted by name.
+//! `{"args": [...], "cwd": "...", "env": {...}}` with the variables sorted by name; `--env-file` writes the same
+//! object to a file before the stream.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -37,6 +41,9 @@ struct Opts {
     exit: u8,
     commit: Option<String>,
     child_pid_file: Option<PathBuf>,
+    pid_file: Option<PathBuf>,
+    env_file: Option<PathBuf>,
+    no_stdin: bool,
 }
 
 fn main() -> ExitCode {
@@ -55,20 +62,34 @@ fn main() -> ExitCode {
         std::thread::sleep(Duration::from_secs(60));
         return ExitCode::SUCCESS;
     }
+    if let Some(path) = &opts.pid_file
+        && let Err(e) = std::fs::write(path, std::process::id().to_string())
+    {
+        eprintln!("fake-exec: write {}: {e}", path.display());
+        return ExitCode::from(3);
+    }
     if let Some(path) = &opts.child_pid_file
         && let Err(msg) = spawn_sleeper(path)
     {
         eprintln!("fake-exec: {msg}");
         return ExitCode::from(3);
     }
-    let mut prompt = String::new();
-    let _ = std::io::stdin().read_to_string(&mut prompt);
     let cwd = std::env::current_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
+    let dump = json!({ "args": args.get(1..).unwrap_or_default(), "cwd": cwd, "env": vars });
+    if let Some(path) = &opts.env_file
+        && let Err(e) = std::fs::write(path, dump.to_string())
+    {
+        eprintln!("fake-exec: write {}: {e}", path.display());
+        return ExitCode::from(3);
+    }
+    let mut prompt = String::new();
+    if !opts.no_stdin {
+        let _ = std::io::stdin().read_to_string(&mut prompt);
+    }
     let mut out = std::io::stdout().lock();
     if opts.env_dump {
-        let dump = json!({ "args": args.get(1..).unwrap_or_default(), "cwd": cwd, "env": vars });
         let _ = writeln!(out, "{dump}");
         let _ = out.flush();
         return ExitCode::from(opts.exit);
@@ -142,6 +163,15 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
         .get("FAKE_EXEC_CHILD_PID_FILE")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
+    o.pid_file = vars
+        .get("FAKE_EXEC_PID_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    o.env_file = vars
+        .get("FAKE_EXEC_ENV_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    o.no_stdin = vars.get("FAKE_EXEC_NO_STDIN").is_some_and(|v| v == "1");
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
@@ -160,6 +190,9 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
             }
             "--commit" => o.commit = Some(value("--commit")?),
             "--child-pid-file" => o.child_pid_file = Some(PathBuf::from(value("--child-pid-file")?)),
+            "--pid-file" => o.pid_file = Some(PathBuf::from(value("--pid-file")?)),
+            "--env-file" => o.env_file = Some(PathBuf::from(value("--env-file")?)),
+            "--no-stdin" => o.no_stdin = true,
             // A vendor flag: ignored.
             _ => {}
         }

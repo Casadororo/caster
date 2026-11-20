@@ -1058,15 +1058,17 @@
           ]
         },
         "max_turns": {
+          "description": "The most turns of one headless step of this role (`--max-turns`, engine §4.3).",
           "type": "integer",
           "format": "uint32",
-          "minimum": 0,
+          "minimum": 1,
           "default": 60
         },
         "timeout_min": {
+          "description": "The minutes one headless step of this role may run before its process tree is killed (engine §4.3).",
           "type": "integer",
           "format": "uint32",
-          "minimum": 0,
+          "minimum": 1,
           "default": 30
         }
       },
