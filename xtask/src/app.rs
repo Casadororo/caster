@@ -1211,11 +1211,12 @@ mod tests {
             dir.join("caster_0.1.0_x64-setup.exe")
         );
         assert!(installer_dir(Path::new("r")).ends_with("release/bundle/nsis"));
-        // The size budget needs opt-level "s" (33.1 MB at 3, 22.9 MB at "s", against 24 MB), set in the profile.
+        // The size budget (24 MB) needs full LTO and opt-level "z" since wave 6 (26.0 MB with thin LTO and "s",
+        // 24.5 MB with full LTO and "s", 21.2 MB with full LTO and "z"), set in the profile.
         let manifest =
             std::fs::read_to_string(crate::util::workspace_root().join("crates/caster-app/Cargo.toml")).unwrap();
         assert!(
-            manifest.contains("opt-level = \"s\""),
+            manifest.contains("opt-level = \"z\"") && manifest.contains("lto = true"),
             "crates/caster-app/Cargo.toml [profile.release]"
         );
     }

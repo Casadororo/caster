@@ -45,11 +45,12 @@ custom-protocol = ["tauri/custom-protocol"]
 
 # The root `[profile.release]` does not apply to another workspace, so the app repeats it (app.md §3.1, §5.9).
 [profile.release]
-lto = "thin"
+# Size budget (app.md §5.9, 24 MB): 22.9 MB with "s" and thin LTO at D6a, 33.1 MB at the default 3;
+# wave 6 grew it to 26.0 MB; full LTO gave 24.5 MB, and full LTO with "z" brings it under the budget.
+lto = true
 strip = true
 codegen-units = 1
-# Size budget (app.md §5.9): 22.9 MB with "s", 33.1 MB at the default 3, against 24 MB.
-opt-level = "s"
+opt-level = "z"
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }
