@@ -1,10 +1,10 @@
-//! Project slots (docs/design/app.md §3.3).
+//! Project slots (docs/design/app.md §3.3, §11.4).
 //!
-//! The list is every `[projects.<id>]` of the user config (honouring `--user-config` and `CASTER_CONFIG` as the
-//! cockpit does), plus the `-C <dir>` project when no listed project has that repository. A slot holds the
-//! project's identity, a context factory (the CLI's context for that repository), a `caster_state::Collector`
-//! built with `Collector::new` (the app drives rounds itself, never `spawn`), the last snapshot, what it watches and
-//! its dirty mark (§3.8). The webview names projects by slot ID only.
+//! Only the open project has a slot (wave 7): the launcher lists the user config's `[projects.<id>]` (honouring
+//! `--user-config` and `CASTER_CONFIG` as the cockpit does) without one. A slot holds the project's identity, a
+//! context factory (the CLI's context for that repository), a `caster_state::Collector` built with
+//! `Collector::new` (the app drives rounds itself, never `spawn`), the last snapshot, what it watches and its dirty
+//! mark (§3.8). The webview names the open project by its slot ID only.
 //!
 //! Every slot's context takes one shared caching session source ([`SharedSessions`]): `claude agents --json` is a
 //! Node process and the sessions are machine-wide, so five projects would otherwise spawn it five times a round.
@@ -158,13 +158,6 @@ impl Slot {
         self.factory.as_ref()
     }
 
-    /// A project added by a second launch has no operations or watches until restart.
-    pub fn make_read_only(&mut self) {
-        self.factory = None;
-        self.watch = None;
-        self.marked = None;
-    }
-
     /// The last snapshot, if a round ran.
     pub fn last(&self) -> Option<StatusSnapshot> {
         lock(&self.last).clone()
@@ -238,13 +231,13 @@ impl Slot {
     }
 
     /// The card entry of this slot.
-    pub fn entry(&self, user: &UserConfig) -> ProjectEntry {
+    pub fn entry(&self) -> ProjectEntry {
         let last = self.last();
-        let orchestrator = user.projects.get(&self.id).map(|p| p.orchestrator.as_str());
+        let orchestrator = Some(self.orchestrator.as_str()).filter(|o| !o.trim().is_empty());
         ProjectEntry {
             id: self.id.clone(),
             name: self.name.clone(),
-            repo: self.repo.to_string_lossy().into_owned(),
+            repo: crate::paths::plain(&self.repo).to_string_lossy().into_owned(),
             config: self.config,
             error: self.error.clone(),
             badges: last
@@ -352,13 +345,18 @@ pub fn badges(s: &StatusSnapshot, orchestrator: Option<&str>, repo: &Path) -> Ba
     b
 }
 
-/// The user config and the slots it gives.
+/// The user config and the project a launch names.
 pub struct ProjectList {
     pub user: UserConfig,
     pub user_file: Option<PathBuf>,
+    /// The open project's slot: the project `-C` or `--project` named, when it is listed and its config loads.
     pub slots: Vec<Arc<Slot>>,
-    /// The slot of `-C`, when given.
+    /// The slot of `-C` or `--project`, when it opened.
     pub launch_slot: Option<String>,
+    /// A named folder that needs setup: its setup flow starts on the window's first `app_mode` call.
+    pub pending_setup: Option<PathBuf>,
+    /// Why the named project did not open (a config error, a missing folder, an unknown ID).
+    pub note: String,
     /// The session source every slot's context shares.
     pub sessions: Arc<SharedSessions>,
 }
@@ -372,66 +370,98 @@ pub fn explicit_user_config(launch: &LaunchOpts, env: &EnvFacts) -> Option<PathB
     })
 }
 
-/// Builds every slot: the user config's projects, then the `-C` project when it is not among them.
-pub fn load(launch: &LaunchOpts, env: &EnvFacts) -> Result<ProjectList, CasterError> {
-    let explicit = explicit_user_config(launch, env);
-    let (user, user_file) = caster_core::config::load_user(explicit.as_deref())?;
-    let home = env.home();
-    let sessions = Arc::new(SharedSessions::new(SESSIONS_TTL));
-    let mut slots: Vec<Arc<Slot>> = Vec::new();
-    for (id, p) in &user.projects {
-        let raw = p.repo.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        let repo = expand_home(raw, home.as_deref()).unwrap_or_else(|| PathBuf::from(raw));
-        slots.push(Arc::new(slot(id, &repo, &p.orchestrator, launch, env, &sessions)));
-    }
-    let mut launch_slot = None;
+/// The folder a launch names: `-C <dir>` (made absolute), else the repo of `--project <id>`.
+pub fn launch_folder(launch: &LaunchOpts, user: &UserConfig, env: &EnvFacts) -> Result<Option<PathBuf>, String> {
     if let Some(dir) = &launch.project_dir {
         let dir = if dir.is_absolute() {
             dir.clone()
         } else {
             std::env::current_dir()
-                .map_err(|_| CasterError::new(ErrorCode::Io, "cannot read the current directory"))?
+                .map_err(|_| "cannot read the current directory".to_string())?
                 .join(dir)
         };
-        let fresh = slot("", &dir, "auto", launch, env, &sessions);
-        let listed = slots
-            .iter()
-            .find(|s| same_path(&s.repo, &fresh.repo) || same_path(&s.repo, &dir))
-            .map(|s| s.id.clone());
-        match listed {
-            Some(id) => launch_slot = Some(id),
-            None => {
-                let mut fresh = fresh;
-                if fresh.id.is_empty() {
-                    fresh.id = dir
-                        .file_name()
-                        .map_or_else(|| "project".to_string(), |n| n.to_string_lossy().into_owned());
-                }
-                if fresh.name.is_empty() {
-                    fresh.name.clone_from(&fresh.id);
-                }
-                let mut id = fresh.id.clone();
-                let mut n = 2;
-                while slots.iter().any(|s| s.id == id) {
-                    id = format!("{}-{n}", fresh.id);
-                    n += 1;
-                }
-                fresh.id.clone_from(&id);
-                launch_slot = Some(id);
-                slots.push(Arc::new(fresh));
-            }
-        }
+        return Ok(Some(crate::paths::plain(&std::fs::canonicalize(&dir).unwrap_or(dir))));
     }
-    Ok(ProjectList {
+    if let Some(id) = &launch.project_id {
+        let p = user.projects.get(id).ok_or_else(|| {
+            let shown: String = id.chars().take(64).collect();
+            format!("no project {shown:?} in the user config")
+        })?;
+        let home = env.home();
+        let raw = p.repo.trim();
+        return Ok(Some(crate::paths::plain(
+            &expand_home(raw, home.as_deref()).unwrap_or_else(|| PathBuf::from(raw)),
+        )));
+    }
+    Ok(None)
+}
+
+/// Loads the user config and, when the launch names a project that is listed and whose config loads, its slot
+/// (§11.6). A named folder that needs setup is kept for its setup flow; anything else becomes the launcher's note.
+pub fn load(launch: &LaunchOpts, env: &EnvFacts) -> Result<ProjectList, CasterError> {
+    let explicit = explicit_user_config(launch, env);
+    let (user, user_file) = caster_core::config::load_user(explicit.as_deref())?;
+    let sessions = Arc::new(SharedSessions::new(SESSIONS_TTL));
+    let mut list = ProjectList {
         user,
         user_file,
-        slots,
-        launch_slot,
+        slots: Vec::new(),
+        launch_slot: None,
+        pending_setup: None,
+        note: String::new(),
         sessions,
-    })
+    };
+    let folder = match launch_folder(launch, &list.user, env) {
+        Ok(Some(f)) => f,
+        Ok(None) => return Ok(list),
+        Err(note) => {
+            list.note = note;
+            return Ok(list);
+        }
+    };
+    let home = env.home();
+    let listed = list.user.projects.iter().find_map(|(id, p)| {
+        let raw = p.repo.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let repo = crate::paths::plain(&expand_home(raw, home.as_deref()).unwrap_or_else(|| PathBuf::from(raw)));
+        (same_path(&repo, &folder) || caster_op::is_within(&folder, &repo))
+            .then(|| (id.clone(), repo, p.orchestrator.clone()))
+    });
+    let at = listed
+        .as_ref()
+        .map_or_else(|| folder.clone(), |(_, repo, _)| repo.clone());
+    let c = crate::launcher::classify(&at, listed.is_some());
+    match (c.state, listed) {
+        (crate::ipc::types::RowState::Ready, Some((id, repo, orchestrator))) => {
+            let s = build_slot(&id, &repo, &orchestrator, launch, env, &list.sessions);
+            if s.factory().is_some() {
+                list.launch_slot = Some(s.id.clone());
+                list.slots.push(Arc::new(s));
+            } else {
+                list.note = s.error.map(|e| e.message).unwrap_or_default();
+            }
+        }
+        (crate::ipc::types::RowState::NeedsSetup, _) => list.pending_setup = Some(at),
+        (crate::ipc::types::RowState::ConfigError, _) => {
+            list.note = format!("{}: caster.toml does not load: {}", at.display(), c.detail);
+        }
+        (_, _) => list.note = format!("{} is missing", at.display()),
+    }
+    Ok(list)
+}
+
+/// The slot of a listed project: `id` is its `[projects.<id>]` key, `repo` its folder.
+pub fn build_slot(
+    id: &str,
+    repo: &Path,
+    orchestrator: &str,
+    launch: &LaunchOpts,
+    env: &EnvFacts,
+    sessions: &Arc<SharedSessions>,
+) -> Slot {
+    slot(id, &crate::paths::plain(repo), orchestrator, launch, env, sessions)
 }
 
 /// One slot for repository `repo`, listed under `id` (empty for the `-C` project: its config names it).
@@ -446,7 +476,7 @@ fn slot(
     let mut opts = GlobalOpts::default();
     opts.json = true;
     opts.project = Some(repo.to_path_buf());
-    opts.config = launch.user_config.clone();
+    opts.config = explicit_user_config(launch, env);
     let mut s = Slot {
         id: id.to_string(),
         name: String::new(),
@@ -476,7 +506,7 @@ fn slot(
                     p.config.project.name.clone()
                 };
                 s.milestone.clone_from(&p.config.project.milestone);
-                s.repo.clone_from(&p.main_root);
+                s.repo = crate::paths::plain(&p.main_root);
                 s.watch = Some(Targets::of(p));
                 s.marked = Some((
                     caster_state::paths::project_path(p, &p.config.paths.decisions),
@@ -501,7 +531,7 @@ fn slot(
                 s.config = ConfigState::Missing;
                 s.error = Some(CasterError::new(
                     ErrorCode::ConfigMissing,
-                    format!("no caster.toml in {}", repo.display()),
+                    format!("no caster.toml in {}", crate::paths::plain(repo).display()),
                 ));
             }
         },

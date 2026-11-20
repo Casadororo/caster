@@ -65,7 +65,11 @@ One Claude Code session plans and delegates. It reads a status card of a few lin
 
 ### The owner's app
 
-The desktop app shows the orchestrator's conversation as chat. A message is copied and its terminal opens only after your native confirmation; you paste it and press Enter yourself.
+The desktop app opens on a launcher: your projects with their state, **Create new project** and **Open folder as project**. A new or existing folder goes through a setup flow one step at a time (git, `caster init`, `caster setup`, then the checks), each write behind a native confirm; then the project opens in the window.
+
+<p align="center"><img src="docs/assets/app-launcher.png" width="760" alt="The caster app's launcher: the projects with their state on the left; Create new project, Open folder as project and the owner language on the right"></p>
+
+An open project shows the orchestrator's conversation as chat. A message is copied and its terminal opens only after your native confirmation; you paste it and press Enter yourself.
 
 <p align="center"><img src="docs/assets/app-session.png" width="835" alt="The caster app's Session screen: the orchestrator's conversation as chat, folded tool calls, and a compose box with a confirmed hand-off"></p>
 

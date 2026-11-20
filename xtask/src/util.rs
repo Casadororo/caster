@@ -336,6 +336,24 @@ pub fn human_duration(d: std::time::Duration) -> String {
     }
 }
 
+/// Where a demo repository is built (the smoke's, the screenshots'): `inside`, under the checkout, unless the
+/// checkout is a linked worktree (a lane). caster's trust rule (architecture §4.3) gives a repository nested
+/// anywhere in a linked worktree of a caster project that project's trusted config, so a demo built inside a lane
+/// would run under caster's own `caster.toml` and its lane commits would be refused. In a linked worktree the demo
+/// goes to the system temp dir instead, under a name keyed by the checkout's path and `leaf`.
+pub fn demo_dir(root: &Path, inside: PathBuf, leaf: &str) -> PathBuf {
+    if !root.join(".git").is_file() {
+        return inside;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    root.to_string_lossy().to_lowercase().hash(&mut h);
+    std::env::temp_dir()
+        .join("caster-xtask")
+        .join(format!("{:016x}", h.finish()))
+        .join(leaf)
+}
+
 /// The target dir a cargo build for this workspace writes to: `CARGO_TARGET_DIR` (relative to `root` when
 /// relative), else `<root>/target`.
 pub fn target_dir(root: &Path) -> PathBuf {

@@ -122,6 +122,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Compose drafts by project ID. Secret-matching drafts are held in memory only.
     pub drafts: BTreeMap<String, String>,
+    /// The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2).
+    pub owner_language: OwnerLanguage,
 }
 
 impl Default for Settings {
@@ -131,6 +133,7 @@ impl Default for Settings {
             notifications: false,
             close_to_tray: true,
             drafts: BTreeMap::new(),
+            owner_language: OwnerLanguage::En,
         }
     }
 }
@@ -149,6 +152,9 @@ pub struct SettingsPatch {
     /// Drafts to replace by project ID; an empty draft removes that project's saved text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drafts: Option<BTreeMap<String, String>>,
+    /// The launcher's owner language (`en` or `pt-BR`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_language: Option<OwnerLanguage>,
 }
 
 /// The `feed:appended` event: new items, or a replacement page when the transcript started a new life.
@@ -400,7 +406,7 @@ impl SendResult {
     }
 }
 
-/// The folder currently being adopted and its four steps.
+/// The folder being set up and its steps (§10.2, the setup flow of §11.3): one step is on screen at a time.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -410,6 +416,85 @@ pub struct AdoptView {
     pub plan: Option<PlanView>,
     pub checks: Option<ChecksView>,
     pub busy: Option<String>,
+    /// The step on screen, with its one primary button; `None` when no folder is being set up.
+    pub current: Option<AdoptStepKind>,
+    /// The owner language init's plan was read with (the launcher's choice by default).
+    pub lang: OwnerLanguage,
+    /// The folder is a project of this machine whose config loads: "Open project" is offered.
+    pub ready: bool,
+}
+
+/// What the window shows (§11): the launcher, a setup flow, or one open project.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ModeWord {
+    #[default]
+    Launcher,
+    Setup,
+    Project,
+}
+
+/// `app_mode` and the `mode:changed` event: what the window shows, the open project, and the setup flow.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AppMode {
+    pub mode: ModeWord,
+    /// The open project's ID (project mode only).
+    pub project: Option<String>,
+    /// The setup flow (setup mode only).
+    pub setup: Option<AdoptView>,
+    /// Why a project named at launch did not open (a config error, a missing folder); empty otherwise.
+    pub note: String,
+}
+
+/// A launcher row's state (§11.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RowState {
+    #[default]
+    Ready,
+    /// No `caster.toml`, not listed on this machine, or listed with `caster.toml` missing.
+    NeedsSetup,
+    /// `caster.toml` does not load; `detail` names the file and line.
+    ConfigError,
+    FolderMissing,
+}
+
+/// One project of the launcher: the user config's `[projects.*]` and the app's recent list. `key` is opaque; the
+/// path is for reading only and never sent back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LauncherRow {
+    pub key: String,
+    pub name: String,
+    /// The folder, shortened (`~` for the home folder), never with a `\\?\` prefix.
+    pub shown: String,
+    pub state: RowState,
+    /// Why the row is not ready, in one line.
+    pub detail: String,
+    /// Listed in the user config (`[projects.<id>]`): removing it runs `caster uninstall --scope machine`.
+    pub listed: bool,
+}
+
+/// `launcher_list` (§11.1): the project list and what the right column offers.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct LauncherView {
+    pub version: String,
+    pub caster_cli: Option<String>,
+    /// Owner acts are on and a CLI was found: Create, Open, Remove and Delete are offered.
+    pub acts: bool,
+    /// Why they are not, in one line; empty when they are.
+    pub note: String,
+    pub lang: OwnerLanguage,
+    pub projects: Vec<LauncherRow>,
+    /// The user config file could not be read: its error, shown once.
+    pub error: Option<CasterError>,
 }
 
 /// A picked folder. `shown` is display-only and is never an IPC argument.
@@ -477,6 +562,8 @@ pub struct PlanView {
     pub lfs: bool,
     pub files: Vec<PlanFile>,
     pub hidden_lines: u32,
+    /// The plan in one line ("creates 17 files, changes 2"); the per-file diff sits behind "Show what changes".
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

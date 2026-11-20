@@ -2,7 +2,7 @@
 
 This page adopts caster in an existing repository and plans a first slice. It assumes the binaries are [installed](install.md) and the machine is set up. Every step that writes shows its plan first.
 
-You can do the same adoption from the desktop app's Projects screen: choose **Add a project folder…**, read each text diff, and confirm git init, init and setup in the native dialogs. The app then runs the doctor checks. Until setup is applied, **Undo init…** restores only the init transaction the app applied.
+You can do the same adoption from the desktop app's launcher: **Open folder as project** picks an existing folder, and **Create new project** makes a new one and runs `git init` in it. The setup flow then shows one step at a time: Git (only outside a repository), Adopt (`caster init`, with "Show what changes" for the text diffs), Set up on this machine (`caster setup`), and Check (`caster doctor`, run only after setup). Each step that writes asks first in a native dialog, and a failing check keeps its fix button. When nothing fails, **Open project** opens it. Until setup is applied, **Undo init…** restores only the init transaction the app applied, and **Back to projects** leaves at any step without changing anything. See [the desktop app](../guides/app.md#the-launcher).
 
 ## 1. Initialise the project
 

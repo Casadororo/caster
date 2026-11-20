@@ -105,7 +105,7 @@ describe('Session screen', () => {
     await open();
     const compose = dom.getByTestId('session-compose') as HTMLTextAreaElement;
     await fireEvent.input(compose, { target: { value: 'Keep this draft.' } });
-    screen.set('projects');
+    screen.set('project');
     await settle();
     await new Promise((r) => setTimeout(r, 300));
     expect(ipc.calls.filter((c) => c.cmd === 'settings_set').map((c) => c.args)).toEqual([

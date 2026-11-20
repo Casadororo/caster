@@ -49,7 +49,8 @@ expression: "redact(&json(value), scratch)"
             "hidden_lines": 0
           }
         ],
-        "hidden_lines": 0
+        "hidden_lines": 0,
+        "summary": "changes 1 file"
       },
       "last": null,
       "logged_in": null,

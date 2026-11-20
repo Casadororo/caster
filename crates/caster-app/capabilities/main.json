@@ -9,7 +9,6 @@
     "core:event:allow-unlisten",
     "allow-app-info",
     "allow-projects-list",
-    "allow-focus-project",
     "allow-project-status",
     "allow-project-refresh",
     "allow-settings-get",
@@ -36,7 +35,6 @@
     "allow-session-feed",
     "allow-session-send",
     "allow-session-open-terminal",
-    "allow-adopt-pick",
     "allow-adopt-view",
     "allow-adopt-plan",
     "allow-adopt-apply",
@@ -50,6 +48,18 @@
     "allow-executor-plan",
     "allow-executor-apply",
     "allow-executor-smoke",
-    "allow-executor-login"
+    "allow-executor-login",
+    "allow-app-mode",
+    "allow-launcher-list",
+    "allow-launcher-open",
+    "allow-launcher-open-folder",
+    "allow-launcher-create",
+    "allow-launcher-reveal",
+    "allow-launcher-remove",
+    "allow-launcher-delete",
+    "allow-project-close",
+    "allow-setup-checks",
+    "allow-setup-fix",
+    "allow-setup-open"
   ]
 }

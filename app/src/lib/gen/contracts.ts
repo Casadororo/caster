@@ -65,13 +65,19 @@ export interface AdoptStep {
 
 export type AdoptStepKind = 'git' | 'init' | 'setup' | 'checks';
 
-/** The folder currently being adopted and its four steps. */
+/** The folder being set up and its steps (§10.2, the setup flow of §11.3): one step is on screen at a time. */
 export interface AdoptView {
   folder: FolderView | null;
   steps: AdoptStep[];
   plan: PlanView | null;
   checks: ChecksView | null;
   busy: string | null;
+  /** The step on screen, with its one primary button; `None` when no folder is being set up. */
+  current: AdoptStepKind | null;
+  /** The owner language init's plan was read with (the launcher's choice by default). */
+  lang: OwnerLanguage;
+  /** The folder is a project of this machine whose config loads: "Open project" is offered. */
+  ready: boolean;
 }
 
 /** `app_info`: the app's version, the owner check, the settings and where the user config lives. */
@@ -87,6 +93,17 @@ export interface AppInfo {
   open_needs: boolean;
   /** The user config file the projects come from, when one exists. */
   user_config: string | null;
+}
+
+/** `app_mode` and the `mode:changed` event: what the window shows, the open project, and the setup flow. */
+export interface AppMode {
+  mode: ModeWord;
+  /** The open project's ID (project mode only). */
+  project: string | null;
+  /** The setup flow (setup mode only). */
+  setup: AdoptView | null;
+  /** Why a project named at launch did not open (a config error, a missing folder); empty otherwise. */
+  note: string;
 }
 
 /** `{app: {}}`. */
@@ -473,6 +490,36 @@ export interface LaneReport {
   gate?: string;
 }
 
+/**
+ * One project of the launcher: the user config's `[projects.*]` and the app's recent list. `key` is opaque; the
+ * path is for reading only and never sent back.
+ */
+export interface LauncherRow {
+  key: string;
+  name: string;
+  /** The folder, shortened (`~` for the home folder), never with a `\\?\` prefix. */
+  shown: string;
+  state: RowState;
+  /** Why the row is not ready, in one line. */
+  detail: string;
+  /** Listed in the user config (`[projects.<id>]`): removing it runs `caster uninstall --scope machine`. */
+  listed: boolean;
+}
+
+/** `launcher_list` (§11.1): the project list and what the right column offers. */
+export interface LauncherView {
+  version: string;
+  caster_cli: string | null;
+  /** Owner acts are on and a CLI was found: Create, Open, Remove and Delete are offered. */
+  acts: boolean;
+  /** Why they are not, in one line; empty when they are. */
+  note: string;
+  lang: OwnerLanguage;
+  projects: LauncherRow[];
+  /** The user config file could not be read: its error, shown once. */
+  error: CasterError | null;
+}
+
 /** The score of one lens, on `review.scale`. */
 export interface LensScore {
   name: string;
@@ -480,6 +527,9 @@ export interface LensScore {
 }
 
 export type LineKind = 'add' | 'del' | 'ctx' | 'hunk' | 'meta';
+
+/** What the window shows (§11): the launcher, a setup flow, or one open project. */
+export type ModeWord = 'launcher' | 'setup' | 'project';
 
 /** One ranked action of `next`, `recover` or the StatusCard. */
 export interface NextAction {
@@ -597,6 +647,8 @@ export interface PlanView {
   lfs: boolean;
   files: PlanFile[];
   hidden_lines: number;
+  /** The plan in one line ("creates 17 files, changes 2"); the per-file diff sits behind "Show what changes". */
+  summary: string;
 }
 
 /** One planned slice (`[[slice]]` in `plan.toml`). */
@@ -783,6 +835,9 @@ export interface ReviewShow {
 /** A review's overall verdict. */
 export type ReviewVerdict = 'merge' | 'merge_with_fixes' | 'rework' | 'diagnose';
 
+/** A launcher row's state (§11.1). */
+export type RowState = 'ready' | 'folder_missing' | 'needs_setup' | 'config_error';
+
 /** What runs a piece of work. */
 export type RunKind = 'agent' | 'workflow' | 'executor';
 
@@ -875,6 +930,8 @@ export interface Settings {
   close_to_tray: boolean;
   /** Compose drafts by project ID. Secret-matching drafts are held in memory only. */
   drafts: Record<string, string>;
+  /** The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2). */
+  owner_language: OwnerLanguage;
 }
 
 /** The argument of `settings_set`: the keys to change, each optional. Unknown keys are refused. */
@@ -884,6 +941,8 @@ export interface SettingsPatch {
   close_to_tray?: boolean | null;
   /** Drafts to replace by project ID; an empty draft removes that project's saved text. */
   drafts?: Record<string, string> | null;
+  /** The launcher's owner language (`en` or `pt-BR`). */
+  owner_language?: OwnerLanguage | null;
 }
 
 /** How much a finding matters. */

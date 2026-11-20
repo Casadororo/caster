@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AskList, Budget, ChecksView, DecisionList, ExecutorStepKind, ExecutorsChanged, ExecutorsView, FeedAppended, FeedSequence, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, ExecutorStepKind, ExecutorsChanged, ExecutorsView, FeedAppended, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -12,11 +12,6 @@ export function appInfo(): Promise<AppInfo> {
 /** Every project with its last card and badges. */
 export function projectsList(): Promise<ProjectsView> {
   return ipc().invoke<ProjectsView>('projects_list');
-}
-
-/** Focuses a project and queues its round first. */
-export function focusProject(project: string): Promise<ProjectsView> {
-  return ipc().invoke<ProjectsView>('focus_project', { project });
 }
 
 /** The project's last snapshot, or one computed now. */
@@ -149,11 +144,6 @@ export function sessionOpenTerminal(project: string): Promise<void> {
   return ipc().invoke<void>('session_open_terminal', { project });
 }
 
-/** Picks a folder in a native dialog and reads its init plan. */
-export function adoptPick(): Promise<AdoptView> {
-  return ipc().invoke<AdoptView>('adopt_pick');
-}
-
 /** The folder being adopted, its steps and its current plan. */
 export function adoptView(): Promise<AdoptView> {
   return ipc().invoke<AdoptView>('adopt_view');
@@ -224,6 +214,66 @@ export function executorLogin(project: string, name: string): Promise<ExecutorsV
   return ipc().invoke<ExecutorsView>('executor_login', { project, name });
 }
 
+/** What the window shows: the launcher, a setup flow or the open project. */
+export function appMode(): Promise<AppMode> {
+  return ipc().invoke<AppMode>('app_mode');
+}
+
+/** The launcher: every listed or recent project with its state, and what the launcher can do. */
+export function launcherList(): Promise<LauncherView> {
+  return ipc().invoke<LauncherView>('launcher_list');
+}
+
+/** Opens a ready row's project, or starts the setup flow of a row that needs setup. */
+export function launcherOpen(key: string): Promise<AppMode> {
+  return ipc().invoke<AppMode>('launcher_open', { key });
+}
+
+/** Picks a folder in a native dialog, then opens it or starts its setup flow. */
+export function launcherOpenFolder(): Promise<AppMode> {
+  return ipc().invoke<AppMode>('launcher_open_folder');
+}
+
+/** Picks a location, creates the named folder and runs git init after a native confirm, then starts its setup flow. */
+export function launcherCreate(name: string): Promise<AppMode> {
+  return ipc().invoke<AppMode>('launcher_create', { name });
+}
+
+/** Shows a row's folder in Explorer. */
+export function launcherReveal(key: string): Promise<void> {
+  return ipc().invoke<void>('launcher_reveal', { key });
+}
+
+/** Runs `caster uninstall --scope machine` after a native confirm; the project's files stay. */
+export function launcherRemove(key: string): Promise<LauncherView> {
+  return ipc().invoke<LauncherView>('launcher_remove', { key });
+}
+
+/** Removes the project from the list, then moves its folder to the Recycle Bin after one native confirm. */
+export function launcherDelete(key: string): Promise<LauncherView> {
+  return ipc().invoke<LauncherView>('launcher_delete', { key });
+}
+
+/** Closes the open project and shows the launcher; nothing on disk changes. */
+export function projectClose(): Promise<AppMode> {
+  return ipc().invoke<AppMode>('project_close');
+}
+
+/** Runs caster doctor in the setup flow's folder, after setup only. */
+export function setupChecks(): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('setup_checks');
+}
+
+/** Runs the closed-table fix for a failing check of the setup flow's folder after a native confirm. */
+export function setupFix(check: string): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('setup_fix', { check });
+}
+
+/** Opens the set-up project once no check fails. */
+export function setupOpen(): Promise<AppMode> {
+  return ipc().invoke<AppMode>('setup_open');
+}
+
 /** A project's card changed. */
 export function onProjectsChanged(handler: (payload: ProjectsView) => void): Promise<Unlisten> {
   return ipc().listen<ProjectsView>('projects:changed', handler);
@@ -257,6 +307,11 @@ export function onExecutorsChanged(handler: (payload: ExecutorsChanged) => void)
 /** The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again). */
 export function onOwnerChanged(handler: (payload: OwnerCheck) => void): Promise<Unlisten> {
   return ipc().listen<OwnerCheck>('owner:changed', handler);
+}
+
+/** The window switched between the launcher, a setup flow and the open project. */
+export function onModeChanged(handler: (payload: AppMode) => void): Promise<Unlisten> {
+  return ipc().listen<AppMode>('mode:changed', handler);
 }
 
 /** A toast click asks the existing window to show Needs you. */

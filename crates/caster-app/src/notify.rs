@@ -121,8 +121,10 @@ pub fn show<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>, project:
     let core_click = core.clone();
     let project = project.to_string();
     let _ = app.notification().on_action(move |_| {
-        let _ = crate::reads::focus_project(&core_click, &project);
-        core_click.request_needs();
+        // Only the open project notifies (§11.4); a toast of a project closed since opens nothing.
+        if core_click.focused().as_deref() == Some(project.as_str()) {
+            core_click.request_needs();
+        }
         crate::window::open_main(&for_click, &core_click);
     });
     let result = app.notification().builder().title(toast.title).body(toast.body).show();

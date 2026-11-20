@@ -1,8 +1,8 @@
 <script lang="ts">
-  // The top bar of §2.1: the focused project (opens the switcher), its integration branch, the hold, the
-  // orchestrator session's state, the time of the last snapshot and refresh (F5).
+  // The top bar of §2.1 and §11.4: the open project's name, its integration branch, the hold, the orchestrator
+  // session's state, the time of the last snapshot, refresh (F5) and Close project (Ctrl+Shift+W).
   import { aheadBehind, clock, sha7 } from '../lib/format';
-  import { refresh, status, switcherOpen, view } from '../lib/stores/app';
+  import { closeProject, refresh, status, view } from '../lib/stores/app';
 
   const entry = $derived($view?.projects.find((p) => p.id === $view?.focused) ?? null);
   const card = $derived($status?.card ?? entry?.card ?? null);
@@ -10,15 +10,7 @@
 
 <header class="top" data-testid="top-bar">
   <span class="brand">caster</span>
-  <button
-    class="project"
-    type="button"
-    aria-haspopup="dialog"
-    title="Switch project (Ctrl+K)"
-    onclick={() => switcherOpen.set(true)}
-  >
-    {entry ? entry.name : 'no project'} <span aria-hidden="true">▾</span>
-  </button>
+  <span class="project" data-testid="project-name">{entry ? entry.name : '…'}</span>
   {#if card}
     <span class="fact mono" title="integration branch, head, ahead and behind">
       {card.integration.branch}
@@ -35,6 +27,15 @@
   {/if}
   <button class="refresh" type="button" title="Refresh now (F5)" aria-label="Refresh now" onclick={() => refresh()}>
     ⟳
+  </button>
+  <button
+    class="close"
+    type="button"
+    data-testid="close-project"
+    title="Close project and show the launcher (Ctrl+Shift+W)"
+    onclick={() => closeProject()}
+  >
+    Close project
   </button>
 </header>
 
@@ -55,12 +56,15 @@
     color: var(--bright);
   }
   .project {
-    background: var(--sel);
+    font-weight: 600;
+    color: var(--bright);
+  }
+  .close {
+    background: none;
     border: 1px solid var(--line);
     border-radius: var(--radius);
     padding: 2px 10px;
     cursor: pointer;
-    font-weight: 600;
   }
   .fact {
     color: var(--dim);

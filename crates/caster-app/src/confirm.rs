@@ -159,8 +159,8 @@ pub trait Confirm: Send + Sync {
     /// Shows `req` and returns the owner's choice; blocks until the dialog closes.
     fn ask(&self, req: &ConfirmRequest) -> Choice;
 
-    /// Opens the native folder picker. The picked path is returned only to Rust.
-    fn choose_folder(&self) -> Option<std::path::PathBuf>;
+    /// Opens the native folder picker, in `start` when given. The picked path is returned only to Rust.
+    fn choose_folder(&self, start: Option<&std::path::Path>) -> Option<std::path::PathBuf>;
 }
 
 /// The native dialog, parented to the main window when it exists.
@@ -191,10 +191,13 @@ impl<R: Runtime> Confirm for NativeConfirm<R> {
         choice_from(req, &dialog.blocking_show_with_result())
     }
 
-    fn choose_folder(&self) -> Option<std::path::PathBuf> {
+    fn choose_folder(&self, start: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
         let mut dialog = self.app.dialog().file();
         if let Some(w) = self.app.get_webview_window(MAIN) {
             dialog = dialog.set_parent(&w);
+        }
+        if let Some(dir) = start {
+            dialog = dialog.set_directory(dir);
         }
         match dialog.blocking_pick_folder() {
             Some(tauri_plugin_dialog::FilePath::Path(path)) => Some(path),
@@ -209,6 +212,7 @@ pub struct FakeConfirm {
     shown: Mutex<Vec<ConfirmRequest>>,
     folder: Mutex<Option<std::path::PathBuf>>,
     picks: Mutex<usize>,
+    started_in: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl FakeConfirm {
@@ -218,6 +222,7 @@ impl FakeConfirm {
             shown: Mutex::new(Vec::new()),
             folder: Mutex::new(None),
             picks: Mutex::new(0),
+            started_in: Mutex::new(None),
         }
     }
 
@@ -236,6 +241,11 @@ impl FakeConfirm {
     pub fn pick_count(&self) -> usize {
         *lock(&self.picks)
     }
+
+    /// Where the last pick started.
+    pub fn started_in(&self) -> Option<std::path::PathBuf> {
+        lock(&self.started_in).clone()
+    }
 }
 
 impl Confirm for FakeConfirm {
@@ -249,8 +259,9 @@ impl Confirm for FakeConfirm {
         }
     }
 
-    fn choose_folder(&self) -> Option<std::path::PathBuf> {
+    fn choose_folder(&self, start: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
         *lock(&self.picks) += 1;
+        *lock(&self.started_in) = start.map(std::path::Path::to_path_buf);
         lock(&self.folder).clone()
     }
 }

@@ -125,10 +125,11 @@ fn main() -> ExitCode {
             // The CLI's version is read again before every act: the app and the CLI may be updated apart.
             c.set_cli_probe(Box::new(move || version::caster_cli(&probe_env, exe.as_deref())));
             c.app_exe = std::env::current_exe().ok();
-            c.set_cli(Arc::new(caster_app::adopt::NativeCli::new(
-                c.env.clone(),
-                c.app_exe.clone(),
-            )));
+            // Every CLI call reads the user config this app runs on (§11.5).
+            let config = c.cli_config();
+            c.set_cli(Arc::new(
+                caster_app::adopt::NativeCli::new(c.env.clone(), c.app_exe.clone()).with_config(config),
+            ));
             Arc::new(c)
         }
         Err(e) => {

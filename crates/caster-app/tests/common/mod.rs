@@ -53,8 +53,20 @@ pub fn launch_c(world: &StatusDemo) -> LaunchOpts {
     }
 }
 
-/// The app state for `launch` over `world`.
+/// Lists the world's repository in its user config as `[projects.demo]`, once: a launch opens only a listed
+/// project (docs/design/app.md §11.6).
+pub fn ensure_listed(world: &StatusDemo) {
+    let text = std::fs::read_to_string(&world.user_file).unwrap_or_default();
+    if !text.contains("[projects.demo]") {
+        world.list_projects(&[]);
+    }
+}
+
+/// The app state for `launch` over `world`; a launch that names a project finds the world's repository listed.
 pub fn core_for(world: &StatusDemo, launch: LaunchOpts) -> AppCore {
+    if launch.project_dir.is_some() || launch.project_id.is_some() {
+        ensure_listed(world);
+    }
     let paths = AppPaths::at(world.scratch().join("app-data"));
     AppCore::new(launch, world.env_facts(), paths, &owner_facts()).expect("the app state builds")
 }
@@ -145,9 +157,22 @@ pub fn acts_world() -> StatusDemo {
 /// The app state for acts over `world`: started as `caster-app -C <repo>` after the ancestor walk (none found), with
 /// `facts` as the owner check's facts.
 pub fn act_core(world: &StatusDemo, facts: &OwnerFacts) -> AppCore {
+    ensure_listed(world);
     let paths = AppPaths::at(world.scratch().join("app-data"));
     let env = world.env_facts().with_ancestry(None);
     AppCore::new(launch_c(world), env, paths, facts).expect("the app state builds")
+}
+
+/// The app state of a plain start (`caster-app` from the Start menu): no project named, so the window opens on the
+/// launcher (docs/design/app.md §11.1), with `facts` as the owner check's facts and no agent ancestor.
+pub fn launcher_core(world: &StatusDemo, facts: &OwnerFacts) -> AppCore {
+    let paths = AppPaths::at(world.scratch().join("app-data"));
+    let launch = LaunchOpts {
+        data_dir: Some(world.scratch().join("app-data")),
+        ..LaunchOpts::default()
+    };
+    let env = world.env_facts().with_ancestry(None);
+    AppCore::new(launch, env, paths, facts).expect("the app state builds")
 }
 
 /// A fixed session list.

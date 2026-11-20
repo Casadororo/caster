@@ -26,6 +26,7 @@ pub mod executors;
 pub mod feed;
 pub mod geometry;
 pub mod launch;
+pub mod launcher;
 pub mod notify;
 pub mod owner;
 pub mod paths;
@@ -33,6 +34,7 @@ pub mod projects;
 pub mod reads;
 pub mod send;
 pub mod settings;
+pub mod shell;
 pub mod smoke;
 pub mod start;
 pub mod state;
@@ -47,7 +49,7 @@ pub mod ipc {
     pub mod types;
 }
 
-use crate::ipc::types::{Notice, OwnerCheck, StatusChanged};
+use crate::ipc::types::{AppMode, Notice, OwnerCheck, StatusChanged};
 use crate::state::AppCore;
 use crate::worker::Emit;
 use std::sync::{Arc, Mutex};
@@ -65,7 +67,6 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::projects_list,
-            commands::focus_project,
             commands::project_status,
             commands::project_refresh,
             commands::settings_get,
@@ -92,7 +93,6 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
             commands::session_feed,
             commands::session_send,
             commands::session_open_terminal,
-            commands::adopt_pick,
             commands::adopt_view,
             commands::adopt_plan,
             commands::adopt_apply,
@@ -107,6 +107,18 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
             commands::executor_apply,
             commands::executor_smoke,
             commands::executor_login,
+            commands::app_mode,
+            commands::launcher_list,
+            commands::launcher_open,
+            commands::launcher_open_folder,
+            commands::launcher_create,
+            commands::launcher_reveal,
+            commands::launcher_remove,
+            commands::launcher_delete,
+            commands::project_close,
+            commands::setup_checks,
+            commands::setup_fix,
+            commands::setup_open,
         ])
 }
 
@@ -171,18 +183,35 @@ impl<R: Runtime> Emit for TauriEmit<R> {
     fn owner_changed(&self, c: &OwnerCheck) {
         let _ = self.app.emit_to(window::MAIN, "owner:changed", c);
     }
+
+    fn mode_changed(&self, mode: &AppMode) {
+        let _ = self.app.emit_to(window::MAIN, "mode:changed", mode);
+        tray::update(&self.app, &self.core);
+        if let Some(w) = self.app.get_webview_window(window::MAIN) {
+            window::fit_mode(&w, &self.core, mode.mode == crate::ipc::types::ModeWord::Project);
+        }
+    }
 }
 
-/// The project a second launch names (§3.12): `--project <id>` of a slot, or `-C <dir>` of a slot's repository,
-/// a relative `<dir>` taken from the second launch's own directory `cwd`. Everything else is ignored.
-pub fn second_launch_target(core: &AppCore, argv: &[String], cwd: &std::path::Path) -> Option<String> {
+/// The folder a second launch names (§3.12, §11.6): `-C <dir>`, a relative `<dir>` taken from the second launch's
+/// own directory `cwd`, or the repository of `--project <id>` in the user config. Everything else is ignored.
+pub fn second_launch_target(core: &AppCore, argv: &[String], cwd: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut it = argv.iter().skip(1);
     let mut wanted = None;
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--project" => wanted = it.next().and_then(|id| core.slot(id).map(|s| s.id.clone())),
+            "--project" => {
+                wanted = it.next().and_then(|id| {
+                    let (user, _) = launcher::fresh_user(core).ok()?;
+                    let repo = user.projects.get(id.as_str())?.repo.clone();
+                    launcher::listed_folder(core, &repo)
+                });
+            }
             "-C" => {
-                wanted = it.next().and_then(|dir| core.add_project(&cwd.join(dir)));
+                wanted = it.next().map(|dir| {
+                    let p = cwd.join(dir);
+                    paths::plain(&std::fs::canonicalize(&p).unwrap_or(p))
+                });
             }
             _ => {}
         }
@@ -190,14 +219,22 @@ pub fn second_launch_target(core: &AppCore, argv: &[String], cwd: &std::path::Pa
     wanted
 }
 
-/// What a second launch may do (§3.12): focus the project it names ([`second_launch_target`]) and bring the window
-/// up. A second launch never acts.
+/// What a second launch may do (§3.12, §11.6): switch to the project it names ([`second_launch_target`]), or to
+/// its setup flow, and bring the window up. A second launch never acts; a project that does not open leaves the
+/// window as it was, with the reason on the launcher.
 fn second_launch<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>, argv: &[String], cwd: &str) {
-    if let Some(id) = second_launch_target(core, argv, std::path::Path::new(cwd)) {
-        let _ = reads::focus_project(core, &id);
-        if let Some(emit) = core.emitter() {
-            emit.projects_changed(core);
-        }
+    if let Some(folder) = second_launch_target(core, argv, std::path::Path::new(cwd)) {
+        let core = core.clone();
+        let app = app.clone();
+        // The setup flow may read a plan through the CLI: off the event loop.
+        std::thread::spawn(move || {
+            if let Err(e) = launcher::open_path(&core, &folder) {
+                core.set_launch_note(&adopt::redact(&e.message));
+                core.mode_changed();
+            }
+            window::open_main(&app, &core);
+        });
+        return;
     }
     window::open_main(app, core);
 }
@@ -240,12 +277,16 @@ pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32,
                 }),
                 Box::new(move || quit_handle.exit(0)),
             );
+            // Explorer and the Recycle Bin (§11.4).
+            for_setup.set_shell(Arc::new(shell::NativeShell));
             // The owner's confirm and the hand-off; `--smoke` never runs an act (§6.4).
             for_setup.set_confirm(Arc::new(confirm::NativeConfirm::new(handle.clone())));
             for_setup.set_deliver(Arc::new(send::NativeDeliver::new(handle.clone())));
             for_setup.set_console(Arc::new(console::NativeConsole::new(handle.clone())));
             let emit: Arc<dyn Emit> = Arc::new(TauriEmit::new(handle.clone(), for_setup.clone()));
             for_setup.set_emit(emit.clone());
+            let mode_emit = emit.clone();
+            for_setup.set_mode_hook(Box::new(move |m| mode_emit.mode_changed(m)));
             let tx = worker::start(for_setup.clone(), emit.clone());
             for_setup.set_jobs(tx);
             watch::start(for_setup.clone(), emit);

@@ -1,0 +1,54 @@
+---
+source: tests/launcher.rs
+expression: "redact(&json(value), scratch)"
+---
+{
+  "version": "[version]",
+  "caster_cli": null,
+  "acts": true,
+  "note": "",
+  "lang": "en",
+  "projects": [
+    {
+      "key": "[key]",
+      "name": "unfinished",
+      "shown": "~/unfinished",
+      "state": "needs_setup",
+      "detail": "no caster.toml yet: set it up",
+      "listed": false
+    },
+    {
+      "key": "[key]",
+      "name": "broken",
+      "shown": "~/bad-config",
+      "state": "config_error",
+      "detail": "[scratch]/bad-config/caster.toml:2:9: unclosed table, expected `]`",
+      "listed": true
+    },
+    {
+      "key": "[key]",
+      "name": "Demo",
+      "shown": "~/work",
+      "state": "ready",
+      "detail": "",
+      "listed": true
+    },
+    {
+      "key": "[key]",
+      "name": "gone",
+      "shown": "~/gone",
+      "state": "folder_missing",
+      "detail": "the folder is missing",
+      "listed": true
+    },
+    {
+      "key": "[key]",
+      "name": "nothing",
+      "shown": "~/no-config",
+      "state": "needs_setup",
+      "detail": "listed on this machine, but it has no caster.toml: continue its setup",
+      "listed": true
+    }
+  ],
+  "error": null
+}

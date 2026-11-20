@@ -1,11 +1,11 @@
-// The keyboard map of docs/design/app.md §2.10, as far as the built screens go. Single letters never act inside a
+// The keyboard map of docs/design/app.md §2.10 and §11.4, as far as the built screens go. One project is open at a
+// time: there is no switcher; Ctrl+Shift+W closes the project and shows the launcher. Single letters never act inside a
 // text field; every key that would act on the owner's behalf only opens a confirm (D5a): 1 to 9 pick an option of
 // the focused question, D takes its default, A answers it, S signs off the focused gate, H and G hold and go.
 
 export type Action =
   | { kind: 'screen'; index: number }
-  | { kind: 'switcher' }
-  | { kind: 'project'; step: -1 | 1 }
+  | { kind: 'closeProject' }
   | { kind: 'refresh' }
   | { kind: 'theme' }
   | { kind: 'settings' }
@@ -36,19 +36,15 @@ export function action(k: KeyInput): Action | null {
   const key = k.key;
   if (k.ctrl && !k.alt && !k.meta) {
     if (/^[1-6]$/.test(key) && !k.shift) return { kind: 'screen', index: Number(key) };
-    if (!k.shift && (key === 'k' || key === 'K')) return { kind: 'switcher' };
     if (!k.shift && (key === 'r' || key === 'R')) return { kind: 'refresh' };
     if (k.shift && (key === 'l' || key === 'L')) return { kind: 'theme' };
     if (!k.shift && key === ',') return { kind: 'settings' };
+    if (k.shift && (key === 'w' || key === 'W')) return { kind: 'closeProject' };
     if (!k.shift && (key === 'w' || key === 'W')) return { kind: 'close' };
     if (!k.shift && (key === 'q' || key === 'Q')) return { kind: 'quit' };
     return null;
   }
-  if (k.alt && !k.ctrl && !k.meta) {
-    if (key === 'ArrowUp') return { kind: 'project', step: -1 };
-    if (key === 'ArrowDown') return { kind: 'project', step: 1 };
-    return null;
-  }
+  if (k.alt && !k.ctrl && !k.meta) return null;
   if (k.meta) return null;
   if (key === 'F5') return { kind: 'refresh' };
   if (key === 'Escape') return { kind: 'escape' };
@@ -71,9 +67,8 @@ export function inTextField(t: EventTarget | null): boolean {
 
 /** The shortcut help of §2.10 for the keys that apply. */
 export const HELP: [string, string][] = [
-  ['Ctrl+2', 'Projects'],
-  ['Ctrl+K', 'project switcher (type to filter, Enter to focus)'],
-  ['Alt+Up / Alt+Down', 'previous / next project'],
+  ['Ctrl+2', 'Project'],
+  ['Ctrl+Shift+W', 'close the project and show the launcher'],
   ['F5 or Ctrl+R', 'refresh now'],
   ['Ctrl+Shift+L', 'cycle theme: system, dark, light'],
   ['Ctrl+,', 'settings'],

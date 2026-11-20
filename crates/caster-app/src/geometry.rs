@@ -1,15 +1,19 @@
-//! `window.json` (docs/design/app.md §3.11): the window's position, size, maximised state and the last focused
-//! project. The app saves it itself rather than through the window-state plugin, which writes under the Tauri
+//! `window.json` (docs/design/app.md §3.11): the project view's position, size and maximised state, and the last
+//! open project. The launcher has a fixed compact size, centred, and saves nothing (§11.1). The app saves it itself rather than through the window-state plugin, which writes under the Tauri
 //! identifier's config dir; this keeps every file under [`AppPaths::root`].
 
 use crate::paths::{AppPaths, write_atomic};
 use caster_contracts::CasterError;
 use serde::{Deserialize, Serialize};
 
-/// The smallest window (§2.1).
+/// The smallest project window (§2.1).
 pub const MIN_SIZE: (f64, f64) = (960.0, 600.0);
-/// The first window's size, a designed size (§2.1).
+/// The first project window's size, a designed size (§2.1).
 pub const DEFAULT_SIZE: (f64, f64) = (1280.0, 800.0);
+/// The launcher's size, centred (§11.1).
+pub const LAUNCHER_SIZE: (f64, f64) = (900.0, 600.0);
+/// The smallest launcher (§11.1).
+pub const LAUNCHER_MIN: (f64, f64) = (760.0, 520.0);
 
 /// The saved window state, in logical pixels.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

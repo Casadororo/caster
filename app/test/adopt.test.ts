@@ -12,6 +12,7 @@ describe('adoption plans', () => {
       chained: [],
       lfs: false,
       hidden_lines: 0,
+      summary: 'creates 1 file',
       files: [
         {
           path: '<img src=x onerror=alert(1)>',

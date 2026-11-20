@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-setup-checks"
+description = "Enables the setup_checks command without any pre-configured scope."
+commands.allow = ["setup_checks"]
+
+[[permission]]
+identifier = "deny-setup-checks"
+description = "Denies the setup_checks command without any pre-configured scope."
+commands.deny = ["setup_checks"]

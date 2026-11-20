@@ -49,6 +49,8 @@ pub trait Emit: Send + Sync {
     fn feed_appended(&self, _ev: &FeedAppended) {}
     /// The owner check changed (`owner:changed`, §3.5).
     fn owner_changed(&self, _check: &OwnerCheck) {}
+    /// What the window shows changed: the launcher, a setup flow or a project (`mode:changed`, §11.6).
+    fn mode_changed(&self, _mode: &crate::ipc::types::AppMode) {}
 }
 
 /// An emitter that drops everything (the headless modes).

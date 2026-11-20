@@ -118,7 +118,17 @@ fn app_start_opens_one_console_per_project() {
     assert_eq!(state.state, StartWord::Starting);
     let calls = f.console.calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].argv, [f.caster.to_string_lossy().into_owned(), "up".into()]);
+    // The app runs on the world's user config (`CASTER_CONFIG`): `caster up` reads the same one (§11.5).
+    let config = f.core.cli_config().expect("the world names its user config");
+    assert_eq!(
+        calls[0].argv,
+        [
+            f.caster.to_string_lossy().into_owned(),
+            "up".into(),
+            "--config".into(),
+            caster_app::paths::plain(&config).to_string_lossy().into_owned(),
+        ]
+    );
     assert_eq!(calls[0].cwd, f.core.slot("demo").unwrap().repo);
     assert!(f.confirm.shown()[0].message.contains("The app types nothing"));
     assert!(owner_acts(&f.world).is_empty(), "a start records no app owner act");
@@ -282,7 +292,7 @@ impl caster_app::confirm::Confirm for HeldConfirm {
         self.answer.lock().unwrap().recv().unwrap_or(Choice::Cancel)
     }
 
-    fn choose_folder(&self) -> Option<std::path::PathBuf> {
+    fn choose_folder(&self, _start: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
         None
     }
 }

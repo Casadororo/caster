@@ -65,6 +65,10 @@ export type PerProject = Record<string, unknown>;
 /** The JSON of `caster-app --dump-ipc`: each read command's answer. */
 export interface Dump {
   app_info: unknown;
+  /** What the window shows: the dumped project. */
+  app_mode?: unknown;
+  /** The launcher's list on the dumped machine. */
+  launcher_list?: unknown;
   projects_list: unknown;
   settings_get: unknown;
   project_status: PerProject;
@@ -82,27 +86,34 @@ export interface Dump {
   review_show?: Record<string, PerProject>;
 }
 
-/** A dumped answer: the value, or its `{error}` thrown as the IPC error; missing is `NOT_FOUND`. */
+/**
+ * A dumped answer: the value, or its `{error}` thrown as the IPC error; missing is `NOT_FOUND`. A failed read is an
+ * object with `error` alone: an answer that merely has an `error` field (the launcher's list) is returned.
+ */
 function answered(v: unknown, what: string): unknown {
   if (v === undefined) throw { code: 'NOT_FOUND', category: 'flow', message: `no ${what} in the fixture`, retryable: false };
-  if (v && typeof v === 'object' && 'error' in v) throw (v as { error: unknown }).error;
+  if (v && typeof v === 'object' && 'error' in v && Object.keys(v).length === 1) throw (v as { error: unknown }).error;
   return v;
 }
 
-/** The fixture IPC: answers every read from a dump; `focus_project` moves the focus in its copy. */
-export function fixtureIpc(dump: Dump): TestIpc {
+/**
+ * The fixture IPC: answers every read from a dump. `mode` replaces the dumped `app_mode`, so one dump shows the
+ * launcher, a setup step or the project.
+ */
+export function fixtureIpc(dump: Dump, mode?: unknown): TestIpc {
   const view = structuredClone(dump.projects_list) as { focused?: string | null };
+  const appMode = mode ?? dump.app_mode;
+  const setup = (appMode as { setup?: unknown } | undefined)?.setup;
   const per = (m: PerProject | undefined, cmd: string) => (a: Record<string, unknown>) =>
     answered(m?.[String(a.project)], cmd);
   const bySlice = (m: Record<string, PerProject> | undefined, cmd: string) => (a: Record<string, unknown>) =>
     answered(m?.[String(a.project)]?.[String(a.id)], `${cmd} ${String(a.id)}`);
   return testIpc({
     app_info: dump.app_info,
+    app_mode: () => answered(appMode, 'app_mode'),
+    launcher_list: () => answered(dump.launcher_list, 'launcher_list'),
+    adopt_view: () => answered(setup, 'adopt_view'),
     projects_list: () => view,
-    focus_project: (a: Record<string, unknown>) => {
-      view.focused = String(a.project);
-      return view;
-    },
     project_status: per(dump.project_status, 'project_status'),
     project_refresh: null,
     settings_get: dump.settings_get,

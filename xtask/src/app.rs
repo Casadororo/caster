@@ -562,8 +562,24 @@ fn under(path: &str, dir: &Path) -> bool {
     p == d || p.starts_with(&format!("{d}/"))
 }
 
-/// What is wrong with a smoke run (§6.4): its exit, its origin, CSP violations, page errors, the Projects screen and
-/// its card, and every written file outside `demo` (from the report and from `escaped`). Empty when it passed.
+/// Lists the demo's `acme-api` in the demo's user config (`home/caster-user.toml`), with any `extra` entries
+/// (`(id, folder)`): the app opens only a listed project (docs/design/app.md §11.6). The demo script runs no
+/// `caster setup`, so the entry is written here, in the demo's own config, never the owner's.
+pub fn list_demo_projects(demo: &Path, extra: &[(&str, &Path)]) -> Result<()> {
+    let file = demo.join("home").join("caster-user.toml");
+    let mut text = std::fs::read_to_string(&file).with_context(|| format!("cannot read {}", file.display()))?;
+    let fwd = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let acme = demo.join("acme-api");
+    for (id, folder) in std::iter::once(("acme-api", acme.as_path())).chain(extra.iter().copied()) {
+        if !text.contains(&format!("[projects.{id}]")) {
+            text.push_str(&format!("\n[projects.{id}]\nrepo = '{}'\n", fwd(folder)));
+        }
+    }
+    std::fs::write(&file, text).with_context(|| format!("cannot write {}", file.display()))
+}
+
+/// What is wrong with a smoke run (§6.4): its exit, its origin, CSP violations, page errors, the Project screen and
+/// its overview, and every written file outside `demo` (from the report and from `escaped`). Empty when it passed.
 pub fn smoke_problems(report: &serde_json::Value, demo: &Path, exit_ok: bool, escaped: &[String]) -> Vec<String> {
     let mut v = Vec::new();
     if !exit_ok {
@@ -589,13 +605,15 @@ pub fn smoke_problems(report: &serde_json::Value, demo: &Path, exit_ok: bool, es
     if !errors.is_empty() {
         v.push(format!("page errors: {}", errors.join("; ")));
     }
-    let projects = report["screens"]
+    let project = report["screens"]
         .as_array()
-        .and_then(|a| a.iter().find(|s| s["name"] == "projects"));
-    match projects {
-        None => v.push("the report lists no Projects screen".to_string()),
-        Some(s) if s["ok"] != true || s["cards"].as_u64().unwrap_or(0) == 0 => {
-            v.push(format!("the Projects screen did not show a project card: {s}"));
+        .and_then(|a| a.iter().find(|s| s["name"] == "project"));
+    match project {
+        None => v.push("the report lists no Project screen (the demo project did not open)".to_string()),
+        Some(s) if s["ok"] != true || s["cards"].as_u64().unwrap_or(0) != 1 => {
+            v.push(format!(
+                "the Project screen did not show the open project's overview: {s}"
+            ));
         }
         Some(_) => {}
     }
@@ -679,7 +697,8 @@ fn smoke(root: &Path, node: &Node, measure: bool) -> Result<()> {
         "cargo build -p caster (the demo's CLI)",
     )?;
     let caster = crate::util::workspace_bin(root, "caster").context("the caster binary is not built")?;
-    let demo = root.join(DEMO_DIR);
+    // Under the checkout, or in the temp dir when the checkout is a linked worktree (a lane).
+    let demo = crate::util::demo_dir(root, root.join(DEMO_DIR), "app-demo");
     let bin = root.join("build/app/bin");
     if bin.exists() {
         std::fs::remove_dir_all(&bin).with_context(|| format!("cannot clear {}", bin.display()))?;
@@ -703,6 +722,7 @@ fn smoke(root: &Path, node: &Node, measure: bool) -> Result<()> {
             String::from_utf8_lossy(&o.stderr)
         );
     }
+    list_demo_projects(&demo, &[])?;
     let home = demo.join("home");
     let tmp = demo.join("tmp");
     let report_file = demo.join("smoke-report.json");
@@ -1075,7 +1095,7 @@ mod tests {
     fn app_smoke_checks_origin_csp_screens_and_written_files() {
         let demo = Path::new("C:/repo/build/app/demo");
         let good = serde_json::json!({
-            "screens": [{"name": "projects", "landmarks": 12, "cards": 1, "ms": 300, "ok": true}],
+            "screens": [{"name": "project", "landmarks": 12, "cards": 1, "ms": 300, "ok": true}],
             "errors": [],
             "origin": "http://tauri.localhost",
             "csp_violations": [],
@@ -1095,9 +1115,11 @@ mod tests {
         assert!(one(&with("origin", "http://127.0.0.1:5173".into()), &[]).contains("custom-protocol"));
         assert!(one(&with("csp_violations", serde_json::json!(["style-src inline"])), &[]).contains("1 CSP"));
         assert!(one(&with("errors", serde_json::json!(["TypeError"])), &[]).contains("page errors"));
-        assert!(one(&with("screens", serde_json::json!([])), &[]).contains("no Projects screen"));
-        let no_card = serde_json::json!([{"name": "projects", "landmarks": 5, "cards": 0, "ok": true}]);
-        assert!(one(&with("screens", no_card), &[]).contains("project card"));
+        assert!(one(&with("screens", serde_json::json!([])), &[]).contains("no Project screen"));
+        let no_card = serde_json::json!([{"name": "project", "landmarks": 5, "cards": 0, "ok": true}]);
+        assert!(one(&with("screens", no_card), &[]).contains("overview"));
+        let launcher = serde_json::json!([{"name": "launcher", "landmarks": 5, "cards": 0, "ok": true}]);
+        assert!(one(&with("screens", launcher), &[]).contains("did not open"));
         let outside = with(
             "written",
             serde_json::json!(["C:/Users/x/AppData/Local/caster/app/settings.json"]),

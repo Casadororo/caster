@@ -189,26 +189,15 @@ pub fn app_info(core: &AppCore) -> AppInfo {
         open_needs: core.take_open_needs(),
         user_config: core
             .user_file
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .or_else(|| caster_core::config::user_config_path().map(|p| p.to_string_lossy().into_owned())),
+            .clone()
+            .or_else(caster_core::config::user_config_path)
+            .map(|p| crate::paths::plain(&p).to_string_lossy().into_owned()),
     }
 }
 
 /// `projects_list`.
 pub fn projects_list(core: &AppCore) -> ProjectsView {
     core.projects_view()
-}
-
-/// `focus_project`: focuses the slot and queues its round ahead of the others.
-pub fn focus_project(core: &AppCore, project: &str) -> Result<ProjectsView, CasterError> {
-    let slot = core.require_slot(project)?;
-    core.set_focused(&slot.id);
-    core.enqueue(Job::Round {
-        project: slot.id.clone(),
-        force: false,
-    });
-    Ok(core.projects_view())
 }
 
 /// `project_status`: the slot's last snapshot, else one computed now. A round computed here is announced like the
@@ -349,6 +338,8 @@ pub fn dump(core: &AppCore) -> Value {
         }
     }
     out.insert("app_info".into(), json!(app_info(core)));
+    out.insert("app_mode".into(), json!(core.mode()));
+    out.insert("launcher_list".into(), json!(crate::launcher::launcher_view(core)));
     out.insert("projects_list".into(), json!(projects_list(core)));
     out.insert("settings_get".into(), json!(settings_get(core)));
     for (cmd, m) in per {

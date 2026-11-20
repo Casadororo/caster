@@ -49,12 +49,12 @@ describe('smoke', () => {
     const page = await waitForReport();
     await settle();
     expect(reports).toHaveLength(1);
-    const projects = page.screens?.find((s) => s.name === 'projects');
+    const projects = page.screens?.find((s) => s.name === 'project');
     expect(projects?.ok).toBe(true);
     expect(projects?.cards).toBe(1);
     expect(projects?.landmarks).toBeGreaterThan(3);
     // Every built screen is visited and shows its data (§6.4).
-    expect(page.screens?.map((x) => x.name)).toEqual(['needs', 'projects', 'session', 'work', 'budget', 'decisions']);
+    expect(page.screens?.map((x) => x.name)).toEqual(['needs', 'project', 'session', 'work', 'budget', 'decisions']);
     expect(page.screens?.every((x) => x.ok && (x.landmarks ?? 0) > 0)).toBe(true);
     expect(page.errors).toEqual([]);
     expect(page.csp_violations).toEqual([]);
@@ -97,7 +97,7 @@ describe('smoke', () => {
     ipc.emit('smoke:run', null);
     const page = await waitForReport();
     expect(reports).toHaveLength(1);
-    expect(page.screens?.find((s) => s.name === 'projects')?.ok).toBe(true);
+    expect(page.screens?.find((s) => s.name === 'project')?.ok).toBe(true);
     expect(page.errors).toEqual([]);
   });
 });

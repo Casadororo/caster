@@ -65,7 +65,9 @@ fn app_read_ops_do_not_mark_dirty() {
     for _ in 0..2 {
         reads::app_info(&core);
         reads::projects_list(&core);
-        reads::focus_project(&core, "demo").unwrap();
+        // The launcher's reads (§11): the mode and the list.
+        caster_app::launcher::app_mode(&core);
+        caster_app::launcher::launcher_view(&core);
         reads::project_status(&core, "demo").unwrap();
         reads::project_refresh(&core, None).unwrap();
         reads::settings_get(&core);

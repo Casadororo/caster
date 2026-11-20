@@ -102,6 +102,10 @@ pub enum CliCall {
     /// `doctor --check EXE002`: whether each executor's CLI was logged in (a credential file exists; the CLI
     /// never reads it, and the app reads nothing of the executor home).
     LoginStatus,
+    /// `uninstall --scope machine --plan`: what Remove from list takes away (§11.4).
+    UninstallMachinePlan,
+    /// `uninstall --scope machine --yes`: the inverse of setup; the project's files are untouched.
+    UninstallMachine,
 }
 
 impl CliCall {
@@ -137,7 +141,21 @@ impl CliCall {
             CliCall::ExecutorInstall(n) => words(&["executor", "install", n.as_str(), "--yes", "--json"]),
             CliCall::ExecutorSmoke(n) => words(&["executor", "smoke", n.as_str(), "--json"]),
             CliCall::LoginStatus => words(&["doctor", "--check", "EXE002", "--json"]),
+            CliCall::UninstallMachinePlan => words(&["uninstall", "--scope", "machine", "--plan", "--json"]),
+            CliCall::UninstallMachine => words(&["uninstall", "--scope", "machine", "--yes", "--json"]),
         }
+    }
+
+    /// The whole argument list after the program: [`CliCall::argv`], then `--config <file>` when the app runs on a
+    /// user config other than the default one (§11.5), so the CLI writes and reads the file the app watches. `git
+    /// init` takes no caster flag.
+    pub fn args(&self, config: Option<&Path>) -> Vec<String> {
+        let mut args = self.argv();
+        if let Some(file) = config.filter(|_| !matches!(self, CliCall::GitInit)) {
+            args.push("--config".into());
+            args.push(crate::paths::plain(file).to_string_lossy().into_owned());
+        }
+        args
     }
 
     fn timeout(&self) -> Duration {
@@ -153,7 +171,8 @@ impl CliCall {
             | CliCall::ExecutorInstallPlan(_)
             | CliCall::LoginStatus => 60,
             CliCall::AllowExecutor(_) | CliCall::ExecutorInstall(_) | CliCall::ExecutorSmoke(_) => 120,
-            CliCall::ConfigureExecutor(_) => 300,
+            CliCall::ConfigureExecutor(_) | CliCall::UninstallMachine => 300,
+            CliCall::UninstallMachinePlan => 60,
             CliCall::ExecutorClone(_) => 900,
         })
     }
@@ -188,16 +207,46 @@ impl CliOutput {
 
 pub trait CasterCli: Send + Sync {
     fn run(&self, call: CliCall, cwd: &Path) -> Result<CliOutput, CasterError>;
+
+    /// Whether a CLI is there to run (the launcher hides Create and Open without one).
+    fn available(&self) -> bool {
+        true
+    }
 }
 
 pub struct NativeCli {
     env: EnvFacts,
     exe: Option<PathBuf>,
+    /// The user config the app runs on, when it is not the default one: every caster call gets `--config`.
+    config: Option<PathBuf>,
+    /// Variables added to the children's environment (the real-CLI test's isolated homes); empty in the app.
+    child_env: Vec<(String, std::ffi::OsString)>,
+    /// Variables taken out of the children's environment (the real-CLI test run from a git hook); empty in the app.
+    child_remove: Vec<String>,
 }
 
 impl NativeCli {
     pub fn new(env: EnvFacts, exe: Option<PathBuf>) -> Self {
-        Self { env, exe }
+        Self {
+            env,
+            exe,
+            config: None,
+            child_env: Vec::new(),
+            child_remove: Vec::new(),
+        }
+    }
+
+    /// Passes `--config <file>` to every caster call.
+    pub fn with_config(mut self, config: Option<PathBuf>) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Sets `vars` in every child's environment, after taking `remove` out of it.
+    pub fn with_env(mut self, vars: Vec<(String, std::ffi::OsString)>, remove: &[&str]) -> Self {
+        self.child_env = vars;
+        self.child_remove = remove.iter().map(|k| (*k).to_string()).collect();
+        self
     }
 }
 
@@ -206,6 +255,8 @@ fn run_capped(
     args: &[String],
     cwd: &Path,
     timeout: Duration,
+    vars: &[(String, std::ffi::OsString)],
+    remove: &[String],
 ) -> Result<caster_io::proc::Output, CasterError> {
     if !cwd.is_dir() {
         return Err(CasterError::new(
@@ -220,6 +271,10 @@ fn run_capped(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for k in remove {
+        command.env_remove(k);
+    }
+    command.envs(vars.iter().map(|(k, v)| (k, v)));
     caster_io::proc::hide_window(&mut command);
     let mut child = command
         .spawn()
@@ -314,8 +369,16 @@ impl CasterCli for NativeCli {
                 .to_string_lossy()
                 .into_owned()
         };
-        let args = call.argv();
-        let out = run_capped(&program, &args, cwd, call.timeout()).map_err(redact_error)?;
+        let args = call.args(self.config.as_deref());
+        let out = run_capped(
+            &program,
+            &args,
+            cwd,
+            call.timeout(),
+            &self.child_env,
+            &self.child_remove,
+        )
+        .map_err(redact_error)?;
         if out.timed_out {
             return Ok(CliOutput::error(CasterError::new(
                 ErrorCode::Io,
@@ -367,6 +430,10 @@ impl CasterCli for NativeCli {
             error,
             exit: out.code,
         })
+    }
+
+    fn available(&self) -> bool {
+        crate::version::find_caster(self.exe.as_deref(), crate::version::path_var(&self.env)).is_some()
     }
 }
 
@@ -427,8 +494,9 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or("no error output")
 }
 
+/// A CLI text as the screen shows it: secrets redacted, verbatim path prefixes taken out (§10.3, §11.5).
 pub(crate) fn redact(text: &str) -> String {
-    caster_formats::secrets::redact(text)
+    caster_formats::secrets::redact(&crate::paths::plain_text(text))
 }
 
 pub(crate) fn redact_error(mut error: CasterError) -> CasterError {
@@ -448,6 +516,7 @@ pub(crate) fn redact_error(mut error: CasterError) -> CasterError {
     error
 }
 
+/// The folder being set up (§11.3) and its steps. One folder at a time; its path stays in Rust.
 pub struct Adoption {
     folder: PathBuf,
     project: Option<String>,
@@ -455,6 +524,8 @@ pub struct Adoption {
     init: AdoptStep,
     setup: AdoptStep,
     checks: AdoptStep,
+    /// The step on screen.
+    current: AdoptStepKind,
     shown: Option<ShownPlan>,
     checks_view: Option<ChecksView>,
     init_txn: Option<TransactionId>,
@@ -463,6 +534,8 @@ pub struct Adoption {
     setup_ran: bool,
     lang: OwnerLanguage,
     busy: Option<String>,
+    /// The folder is a listed project whose config loads (computed after the checks).
+    ready: bool,
 }
 
 #[derive(Clone)]
@@ -474,25 +547,32 @@ struct ShownPlan {
 }
 
 impl Adoption {
-    fn new(folder: PathBuf, project: Option<String>) -> Self {
+    fn new(folder: PathBuf, project: Option<String>, lang: OwnerLanguage) -> Self {
         let step = |step| AdoptStep {
             step,
             ..AdoptStep::default()
         };
         Self {
-            folder,
+            folder: crate::paths::plain(&folder),
             project,
             git: step(AdoptStepKind::Git),
             init: step(AdoptStepKind::Init),
             setup: step(AdoptStepKind::Setup),
             checks: step(AdoptStepKind::Checks),
+            current: AdoptStepKind::Git,
             shown: None,
             checks_view: None,
             init_txn: None,
             setup_ran: false,
-            lang: OwnerLanguage::En,
+            lang,
             busy: None,
+            ready: false,
         }
+    }
+
+    /// The folder this flow sets up.
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 
     fn folder_view(&self) -> FolderView {
@@ -518,6 +598,9 @@ impl Adoption {
             plan: self.shown.as_ref().map(|p| p.view.clone()),
             checks: self.checks_view.clone(),
             busy: self.busy.clone(),
+            current: Some(self.current),
+            lang: self.lang,
+            ready: self.ready,
         }
     }
 
@@ -526,7 +609,21 @@ impl Adoption {
             AdoptStepKind::Git => &mut self.git,
             AdoptStepKind::Init => &mut self.init,
             AdoptStepKind::Setup => &mut self.setup,
-            AdoptStepKind::Checks => &mut self.checks,
+            _ => &mut self.checks,
+        }
+    }
+
+    /// Puts `step` on screen; when it is not the Check step, the last checks are dropped, so they run again after
+    /// setup.
+    fn go_to(&mut self, step: AdoptStepKind) {
+        self.current = step;
+        self.shown = None;
+        if step != AdoptStepKind::Checks {
+            self.checks_view = None;
+            self.checks.state = StepState::Todo;
+            self.checks.note.clear();
+            self.checks.result = None;
+            self.ready = false;
         }
     }
 }
@@ -537,7 +634,9 @@ pub fn adopt_view(core: &AppCore) -> AdoptView {
         .map_or_else(AdoptView::default, Adoption::view)
 }
 
-fn folder_check(core: &AppCore, folder: &Path) -> Result<(), CasterError> {
+/// The owner check for a folder that is not a project yet (`owner::setup_refusal`), with the CLI's version read
+/// again: before every dialog and every CLI call of the launcher and the setup flow.
+pub(crate) fn folder_check(core: &AppCore, folder: &Path) -> Result<(), CasterError> {
     let facts = core.recheck_owner();
     owner::setup_refusal(&facts, &core.env, folder, &core.user).map_or(Ok(()), |r| Err(owner::refused(&r)))
 }
@@ -580,10 +679,11 @@ fn show_init(a: &mut Adoption, out: InitOutput, lang: OwnerLanguage) {
         a.init.state = StepState::Skipped;
         a.init.note = "already adopted; setup comes next".into();
         a.setup.state = StepState::Todo;
-        a.shown = None;
+        a.go_to(AdoptStepKind::Setup);
     } else {
+        a.current = AdoptStepKind::Init;
         a.init.state = StepState::Todo;
-        a.init.note = format!("{} file and git config steps", out.plan.steps.len());
+        a.init.note = steps_note(out.plan.steps.len());
         a.shown = Some(ShownPlan {
             step: AdoptStepKind::Init,
             lang,
@@ -593,14 +693,20 @@ fn show_init(a: &mut Adoption, out: InitOutput, lang: OwnerLanguage) {
     }
 }
 
+/// A plan's size on its step: "1 step", "3 steps".
+fn steps_note(n: usize) -> String {
+    format!("{n} step{} to apply", if n == 1 { "" } else { "s" })
+}
+
 fn show_setup(a: &mut Adoption, out: SetupOutput) {
     if out.plan.steps.is_empty() {
         a.setup.state = StepState::Skipped;
         a.setup.note = "already set up on this machine".into();
-        a.shown = None;
+        a.go_to(AdoptStepKind::Checks);
     } else {
+        a.current = AdoptStepKind::Setup;
         a.setup.state = StepState::Todo;
-        a.setup.note = format!("{} file steps", out.plan.steps.len());
+        a.setup.note = steps_note(out.plan.steps.len());
         a.shown = Some(ShownPlan {
             step: AdoptStepKind::Setup,
             lang: a.lang,
@@ -610,74 +716,122 @@ fn show_setup(a: &mut Adoption, out: SetupOutput) {
     }
 }
 
+/// The setup of the open project's folder from its Checks (D8b's "Review init…" and "Run setup…"): the step's plan,
+/// read in the project's main root.
 pub(crate) fn project_plan(
     core: &AppCore,
     folder: PathBuf,
     project: &str,
     step: AdoptStepKind,
 ) -> Result<AdoptView, CasterError> {
-    let mut a = Adoption::new(folder, Some(project.to_string()));
+    let mut a = Adoption::new(folder, Some(project.to_string()), core.settings().owner_language);
     for step in [&mut a.git, &mut a.init, &mut a.setup, &mut a.checks] {
         step.state = StepState::Skipped;
         step.note = "already listed as a project".into();
     }
     a.step_mut(step).state = StepState::Todo;
+    a.current = step;
     *lock(&core.adoption) = Some(a);
     adopt_plan(core, step, None)
 }
 
-pub fn adopt_pick(core: &AppCore) -> Result<AdoptView, CasterError> {
-    let initial = core
-        .launch
-        .project_dir
-        .clone()
-        .unwrap_or_else(|| core.paths.root.clone());
-    folder_check(core, &initial)?;
-    let confirm = core.confirm()?;
-    let folder = {
-        let _dialog = core.confirm_slot().take()?;
-        confirm.choose_folder()
+/// Starts the setup flow of `folder` (§11.3) at the step the folder is at: a `caster.toml` there means "Set up on
+/// this machine"; otherwise init's plan (which writes nothing) says Git or Adopt. `git` is the result of the `git
+/// init` Create ran; a failure shows on the Git step. The caller ran the owner check.
+pub(crate) fn begin(
+    core: &AppCore,
+    folder: PathBuf,
+    git: Option<Result<CliOutput, CasterError>>,
+) -> Result<AdoptView, CasterError> {
+    let lang = core.settings().owner_language;
+    let mut a = Adoption::new(folder, None, lang);
+    let folder = a.folder.clone();
+    let created = git.is_some();
+    let git_failed = match git {
+        Some(Err(e)) => Some(failure(e, None, false)),
+        Some(Ok(out)) => out.error.map(|e| failure(e, out.exit, false)),
+        None => None,
     };
-    let Some(folder) = folder else {
-        return Ok(adopt_view(core));
-    };
-    let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
-    folder_check(core, &folder)?;
-    let project = core
-        .slots()
-        .iter()
-        .find(|s| caster_op::same_path(&s.repo, &folder) || caster_op::is_within(&folder, &s.repo))
-        .map(|s| s.id.clone());
-    if let Some(id) = &project {
-        core.set_focused(id);
-    }
-    let mut a = Adoption::new(folder, project);
-    if a.project.is_some() {
-        for step in [&mut a.git, &mut a.init, &mut a.setup, &mut a.checks] {
-            step.state = StepState::Skipped;
-            step.note = "already listed as a project".into();
-        }
+    if let Some(result) = git_failed {
+        a.git.state = StepState::Failed;
+        a.git.note = "git init failed".into();
+        a.git.result = Some(result);
+        a.current = AdoptStepKind::Git;
         *lock(&core.adoption) = Some(a);
+        core.mode_changed();
         return Ok(adopt_view(core));
+    }
+    if folder.join("caster.toml").is_file() {
+        a.git.state = StepState::Skipped;
+        a.git.note = "a git repository".into();
+        a.init.state = StepState::Skipped;
+        a.init.note = "caster.toml is there: the project is adopted".into();
+        a.setup.state = StepState::Todo;
+        a.go_to(AdoptStepKind::Setup);
+        *lock(&core.adoption) = Some(a);
+        core.mode_changed();
+        return continue_flow(core, &folder);
     }
     a.git.note = "checking the repository".into();
-    match init_output(core, &a.folder, a.lang) {
+    match init_output(core, &folder, lang) {
         Ok(out) => {
-            a.git.state = StepState::Skipped;
-            a.git.note = "already a git repository".into();
-            show_init(&mut a, out, OwnerLanguage::En);
+            if created {
+                a.git.state = StepState::Done;
+                a.git.note = "git init ran when the project was created".into();
+            } else {
+                a.git.state = StepState::Skipped;
+                a.git.note = "already a git repository".into();
+            }
+            show_init(&mut a, out, lang);
         }
         Err(e) if no_repository(&e) => {
-            a.git.note = "not a git repository; initialise it first".into();
+            a.git.note = "not a git repository yet".into();
             a.init.note = "waits for git init".into();
+            a.current = AdoptStepKind::Git;
         }
         Err(e) => {
             a.git.state = StepState::Refused;
             a.git.result = Some(failure(e, None, false));
             a.git.note = "caster init refused this folder".into();
+            a.current = AdoptStepKind::Git;
         }
     }
     *lock(&core.adoption) = Some(a);
+    core.mode_changed();
+    continue_flow(core, &folder)
+}
+
+/// Reads what the step on screen needs and writes nothing: init's or setup's plan when the step has none, and the
+/// checks once setup is done or found done (doctor runs only after setup, §11.3). It stops at a step that waits for
+/// the owner or failed.
+fn continue_flow(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
+    for _ in 0..4 {
+        let next = {
+            let guard = lock(&core.adoption);
+            let Some(a) = guard.as_ref().filter(|a| a.folder == folder) else {
+                return Ok(adopt_view_locked(&guard));
+            };
+            match a.current {
+                AdoptStepKind::Init if a.shown.is_none() && a.init.state == StepState::Todo => {
+                    Some(AdoptStepKind::Init)
+                }
+                AdoptStepKind::Setup if a.shown.is_none() && a.setup.state == StepState::Todo => {
+                    Some(AdoptStepKind::Setup)
+                }
+                AdoptStepKind::Checks if a.checks_view.is_none() && a.checks.result.is_none() => {
+                    Some(AdoptStepKind::Checks)
+                }
+                _ => None,
+            }
+        };
+        match next {
+            Some(AdoptStepKind::Checks) => run_checks_after(core, folder),
+            Some(step) => {
+                adopt_plan(core, step, None)?;
+            }
+            None => break,
+        }
+    }
     Ok(adopt_view(core))
 }
 
@@ -713,27 +867,40 @@ pub fn adopt_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguag
     };
     let init = (step == AdoptStepKind::Init).then(|| init_output(core, &folder, lang));
     let setup = (step == AdoptStepKind::Setup).then(|| setup_output(core, &folder, false));
-    {
+    let follow = {
         let mut guard = lock(&core.adoption);
-        // The panel may have been closed, or another folder picked, during the call: the result is then dropped.
-        if let Some(a) = guard.as_mut().filter(|a| a.folder == folder) {
-            a.busy = None;
-            match (init, setup) {
-                (Some(Ok(out)), _) => show_init(a, out, lang),
-                (Some(Err(e)), _) => {
-                    a.init.state = StepState::Failed;
-                    a.init.result = Some(failure(e, None, false));
-                }
-                (_, Some(Ok(out))) => show_setup(a, out),
-                (_, Some(Err(e))) => {
-                    a.setup.state = StepState::Failed;
-                    a.setup.result = Some(failure(e, None, false));
-                }
-                (None, None) => {}
+        // The flow may have been closed, or another folder picked, during the call: the result is then dropped.
+        let Some(a) = guard.as_mut().filter(|a| a.folder == folder) else {
+            return Ok(adopt_view_locked(&guard));
+        };
+        a.busy = None;
+        a.current = step;
+        match (init, setup) {
+            (Some(Ok(out)), _) => show_init(a, out, lang),
+            (Some(Err(e)), _) => {
+                a.shown = None;
+                a.init.state = StepState::Failed;
+                a.init.result = Some(failure(e, None, false));
             }
+            (_, Some(Ok(out))) => show_setup(a, out),
+            (_, Some(Err(e))) => {
+                a.shown = None;
+                a.setup.state = StepState::Failed;
+                a.setup.result = Some(failure(e, None, false));
+            }
+            (None, None) => {}
         }
+        // A plan that came back empty moved the flow on: read what the next step needs.
+        a.current != step
+    };
+    if follow {
+        return continue_flow(core, &folder);
     }
     Ok(adopt_view(core))
+}
+
+fn adopt_view_locked(guard: &std::sync::MutexGuard<'_, Option<Adoption>>) -> AdoptView {
+    guard.as_ref().map_or_else(AdoptView::default, Adoption::view)
 }
 
 pub(crate) fn same_plan(a: &TxnPlan, b: &TxnPlan) -> bool {
@@ -766,7 +933,37 @@ fn step_word(step: AdoptStepKind) -> &'static str {
     }
 }
 
-/// A plan as the panels show it: every path and diff line redacted, at most 400 lines a file and 4,000 a plan.
+/// A plan in one line: how many files it creates, changes and removes, and its git config values.
+pub(crate) fn plan_summary(plan: &TxnPlan) -> String {
+    let count = |f: &dyn Fn(TxnAction) -> bool| plan.steps.iter().filter(|s| f(s.action)).count();
+    let created = count(&|a| matches!(a, TxnAction::Create));
+    let deleted = count(&|a| matches!(a, TxnAction::Delete));
+    let git = count(&|a| matches!(a, TxnAction::GitConfig));
+    let changed = plan.steps.len().saturating_sub(created + deleted + git);
+    let files = |n: usize| if n == 1 { "file" } else { "files" };
+    let mut parts = Vec::new();
+    if created > 0 {
+        parts.push(format!("creates {created} {}", files(created)));
+    }
+    if changed > 0 {
+        parts.push(format!("changes {changed} {}", files(changed)));
+    }
+    if deleted > 0 {
+        parts.push(format!("removes {deleted} {}", files(deleted)));
+    }
+    if git > 0 {
+        parts.push(format!(
+            "sets {git} git config value{}",
+            if git == 1 { "" } else { "s" }
+        ));
+    }
+    if parts.is_empty() {
+        return "changes nothing".into();
+    }
+    parts.join(", ")
+}
+
+/// A plan as the flow shows it: every path and diff line redacted, at most 400 lines a file and 4,000 a plan.
 pub(crate) fn plan_view(step: &str, plan: &TxnPlan, preset: Option<&str>, chained: &[String], lfs: bool) -> PlanView {
     let mut remaining = PLAN_LINES;
     let mut total_hidden = 0_u32;
@@ -802,6 +999,7 @@ pub(crate) fn plan_view(step: &str, plan: &TxnPlan, preset: Option<&str>, chaine
         lfs,
         files,
         hidden_lines: total_hidden,
+        summary: plan_summary(plan),
     }
 }
 
@@ -842,22 +1040,15 @@ fn applied(result: &TxnResult, undo: bool) -> StepResult {
     }
 }
 
+/// The confirm's line about a plan: what it does, as one transaction.
 fn summary(plan: &TxnPlan) -> String {
-    let creates = plan
-        .steps
-        .iter()
-        .filter(|s| matches!(s.action, TxnAction::Create))
-        .count();
-    format!(
-        "creates {creates} paths and changes {} others; one transaction, Undo restores init before setup",
-        plan.steps.len().saturating_sub(creates)
-    )
+    format!("It {}; one transaction, all or nothing.", plan_summary(plan))
 }
 
 pub(crate) fn confirm_run(core: &AppCore, title: &str, message: String, label: &str) -> Result<bool, CasterError> {
     let confirm = core.confirm()?;
     let _dialog = core.confirm_slot().take()?;
-    Ok(confirm.ask(&ConfirmRequest::run(title, message, label)) == Choice::Run)
+    Ok(confirm.ask(&ConfirmRequest::run(title, crate::paths::plain_text(&message), label)) == Choice::Run)
 }
 
 pub fn adopt_apply(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) -> Result<AdoptView, CasterError> {
@@ -874,8 +1065,7 @@ pub fn adopt_apply(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLangua
     folder_check(core, &folder)?;
     match step {
         AdoptStepKind::Git => apply_git(core, &folder),
-        AdoptStepKind::Init | AdoptStepKind::Setup => apply_plan(core, step, lang),
-        _ => unreachable!(),
+        _ => apply_plan(core, step, lang),
     }
 }
 
@@ -883,12 +1073,14 @@ fn apply_git(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
     let lang = lock(&core.adoption).as_ref().map_or(OwnerLanguage::En, |a| a.lang);
     match init_output(core, folder, lang) {
         Ok(out) => {
-            let mut guard = lock(&core.adoption);
-            let a = guard.as_mut().expect("folder checked");
-            a.git.state = StepState::Skipped;
-            a.git.note = "the folder became a git repository".into();
-            show_init(a, out, lang);
-            return Ok(a.view());
+            {
+                let mut guard = lock(&core.adoption);
+                let a = guard.as_mut().expect("folder checked");
+                a.git.state = StepState::Skipped;
+                a.git.note = "the folder became a git repository".into();
+                show_init(a, out, lang);
+            }
+            return continue_flow(core, folder);
         }
         Err(e) if no_repository(&e) => {}
         Err(e) => return Err(e),
@@ -919,16 +1111,11 @@ fn apply_git(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
             note: "git repository initialised".into(),
             ..StepResult::default()
         });
-        match init_output(core, folder, lang) {
-            Ok(out) => show_init(a, out, lang),
-            Err(e) => {
-                a.init.state = StepState::Failed;
-                a.init.result = Some(failure(e, None, false));
-            }
-        }
+        // Adopt comes next; its plan is read below. No check runs before setup (§11.3).
+        a.init.state = StepState::Todo;
+        a.go_to(AdoptStepKind::Init);
     }
-    run_checks_after(core, folder);
-    Ok(adopt_view(core))
+    continue_flow(core, folder)
 }
 
 fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) -> Result<AdoptView, CasterError> {
@@ -946,8 +1133,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
     let lang = lang.unwrap_or(shown.lang);
     let fresh = match step {
         AdoptStepKind::Init => init_output(core, &folder, lang).map(|o| o.plan),
-        AdoptStepKind::Setup => setup_output(core, &folder, false).map(|o| o.plan),
-        _ => unreachable!(),
+        _ => setup_output(core, &folder, false).map(|o| o.plan),
     }?;
     if !same_plan(&shown.raw, &fresh) {
         let mut guard = lock(&core.adoption);
@@ -972,8 +1158,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
     }
     let (title, label) = match step {
         AdoptStepKind::Init => ("Apply caster init", "Apply init"),
-        AdoptStepKind::Setup => ("Run caster setup", "Run setup"),
-        _ => unreachable!(),
+        _ => ("Run caster setup", "Run setup"),
     };
     let message = format!(
         "Runs `caster {}` in {}. {}",
@@ -996,8 +1181,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
     }
     let answer = match step {
         AdoptStepKind::Init => init_apply_output(core, &folder, lang).map(|o| (o.plan, o.result)),
-        AdoptStepKind::Setup => setup_output(core, &folder, true).map(|o| (o.plan, o.result)),
-        _ => unreachable!(),
+        _ => setup_output(core, &folder, true).map(|o| (o.plan, o.result)),
     };
     {
         let mut guard = lock(&core.adoption);
@@ -1008,6 +1192,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
                 current.state = StepState::Failed;
                 current.result = Some(failure(e, None, false));
                 current.note = "apply failed".into();
+                return Ok(a.view());
             }
             Ok((applied_plan, result)) => {
                 let differs = !same_plan(&shown.raw, &applied_plan);
@@ -1036,12 +1221,17 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
                 } else {
                     "done".into()
                 };
-                a.shown = None;
+                // The next step comes on screen: setup's plan after init, the checks after setup.
+                if step == AdoptStepKind::Init {
+                    a.setup.state = StepState::Todo;
+                    a.go_to(AdoptStepKind::Setup);
+                } else {
+                    a.go_to(AdoptStepKind::Checks);
+                }
             }
         }
     }
-    run_checks_after(core, &folder);
-    Ok(adopt_view(core))
+    continue_flow(core, &folder)
 }
 
 pub fn adopt_undo(core: &AppCore) -> Result<AdoptView, CasterError> {
@@ -1085,40 +1275,172 @@ pub fn adopt_undo(core: &AppCore) -> Result<AdoptView, CasterError> {
     let result = rollback
         .result
         .ok_or_else(|| CasterError::new(ErrorCode::Internal, "the rollback returned no result"))?;
+    a.go_to(AdoptStepKind::Init);
     a.init.state = StepState::Todo;
     a.init.result = Some(applied(&result, true));
-    a.init.note = "undone; plan init again to reapply".into();
+    a.init.note = "undone; read init's plan again to reapply".into();
     a.init_txn = None;
+    a.setup.state = StepState::Todo;
+    a.setup.result = None;
+    a.setup.note.clear();
     Ok(a.view())
 }
 
+/// "Back to projects" (§11.3): forgets the flow. Nothing on disk changes; the folder stays in the launcher's list as
+/// "needs setup".
 pub fn adopt_close(core: &AppCore) -> AdoptView {
     *lock(&core.adoption) = None;
+    core.mode_changed();
     AdoptView::default()
 }
 
+/// Doctor in the folder, after setup: the Check step's list, and whether the project can open.
 fn run_checks_after(core: &AppCore, folder: &Path) {
-    let result = crate::checks::doctor(core, folder);
+    {
+        let mut guard = lock(&core.adoption);
+        if let Some(a) = guard.as_mut().filter(|a| a.folder == folder) {
+            a.busy = Some("running caster doctor…".into());
+        }
+    }
+    let result = folder_check(core, folder).and_then(|()| crate::checks::doctor(core, folder));
+    let ready = ready_to_open(core, folder);
     let mut guard = lock(&core.adoption);
-    let Some(a) = guard.as_mut() else { return };
+    let Some(a) = guard.as_mut().filter(|a| a.folder == folder) else {
+        return;
+    };
+    a.busy = None;
+    a.ready = ready;
     match result {
-        Ok(checks) => {
-            a.checks.state = if checks
+        Ok(mut checks) => {
+            // A fix wired to the folder (§11.3): an executor's steps live in the open project, so they stay text here.
+            for c in &mut checks.checks {
+                if c.button.as_deref() == Some("Executors") {
+                    c.button = None;
+                }
+            }
+            let failing = checks
                 .checks
                 .iter()
-                .any(|c| c.check.status == caster_contracts::adopt::CheckStatus::Fail)
-            {
+                .filter(|c| c.check.status == caster_contracts::adopt::CheckStatus::Fail)
+                .count();
+            a.checks.state = if failing > 0 {
                 StepState::Failed
             } else {
                 StepState::Done
             };
-            a.checks.note = format!("{} checks", checks.checks.len());
+            a.checks.note = if failing > 0 {
+                format!("{failing} of {} checks fail", checks.checks.len())
+            } else {
+                format!("{} checks, none fails", checks.checks.len())
+            };
+            a.checks.result = None;
             a.checks_view = Some(checks);
         }
         Err(e) => {
             a.checks.state = StepState::Failed;
             a.checks.result = Some(failure(e, None, false));
             a.checks.note = "checks did not run".into();
+            a.checks_view = None;
         }
     }
+}
+
+/// Whether the folder is a listed project whose config loads, so "Open project" can open it.
+fn ready_to_open(core: &AppCore, folder: &Path) -> bool {
+    let Ok((user, _)) = crate::launcher::fresh_user(core) else {
+        return false;
+    };
+    crate::launcher::listed_for(core, &user, folder)
+        .is_some_and(|(_, repo)| crate::launcher::classify(&repo, true).state == crate::ipc::types::RowState::Ready)
+}
+
+/// The folder of the flow, or `USAGE`.
+fn flow_folder(core: &AppCore) -> Result<PathBuf, CasterError> {
+    lock(&core.adoption)
+        .as_ref()
+        .map(|a| a.folder.clone())
+        .ok_or_else(|| CasterError::new(ErrorCode::Usage, "no folder is being set up"))
+}
+
+/// `setup_checks`: doctor in the folder again ("Run checks again", or Try again on the Check step), only once setup
+/// is done or was found done.
+pub fn setup_checks(core: &AppCore) -> Result<AdoptView, CasterError> {
+    let folder = flow_folder(core)?;
+    {
+        let mut guard = lock(&core.adoption);
+        let a = guard
+            .as_mut()
+            .ok_or_else(|| CasterError::new(ErrorCode::Usage, "no folder is being set up"))?;
+        if !matches!(a.setup.state, StepState::Done | StepState::Skipped) {
+            return Err(CasterError::new(ErrorCode::Usage, "the checks run after setup"));
+        }
+        a.go_to(AdoptStepKind::Checks);
+        a.checks_view = None;
+        a.checks.result = None;
+    }
+    run_checks_after(core, &folder);
+    Ok(adopt_view(core))
+}
+
+/// `setup_fix`: a failing check's fix button on the Check step (§11.3), wired to the folder being set up. Review
+/// init and Run setup go back to that step and read its plan; Install the hooks plans, confirms and installs in the
+/// folder; Attest records the owner act for the project the folder now is. Then doctor runs again.
+pub fn setup_fix(core: &AppCore, check: &str) -> Result<AdoptView, CasterError> {
+    let folder = flow_folder(core)?;
+    let fix = lock(&core.adoption)
+        .as_ref()
+        .and_then(|a| a.checks_view.as_ref())
+        .and_then(|v| v.checks.iter().find(|c| c.check.id == check))
+        .filter(|c| c.button.is_some())
+        .and_then(|c| c.check.fix.clone())
+        .ok_or_else(|| CasterError::new(ErrorCode::Usage, "this check has no fix button in the last run"))?;
+    folder_check(core, &folder)?;
+    match crate::checks::fix_kind(&fix) {
+        Some(crate::checks::FixKind::Init) => {
+            if let Some(a) = lock(&core.adoption).as_mut() {
+                a.init.state = StepState::Todo;
+                a.go_to(AdoptStepKind::Init);
+            }
+            continue_flow(core, &folder)
+        }
+        Some(crate::checks::FixKind::Setup) => {
+            if let Some(a) = lock(&core.adoption).as_mut() {
+                a.setup.state = StepState::Todo;
+                a.go_to(AdoptStepKind::Setup);
+            }
+            continue_flow(core, &folder)
+        }
+        Some(crate::checks::FixKind::Gate) => {
+            if crate::checks::gate_fix(core, &folder, &|| folder_check(core, &folder))? {
+                setup_checks(core)
+            } else {
+                Ok(adopt_view(core))
+            }
+        }
+        Some(crate::checks::FixKind::Attest) => {
+            let ctx = crate::checks::folder_ctx(core, &folder)?;
+            if crate::checks::attest_fix(core, &ctx, &folder)? {
+                setup_checks(core)
+            } else {
+                Ok(adopt_view(core))
+            }
+        }
+        _ => Err(CasterError::new(
+            ErrorCode::Usage,
+            "this fix has no button in the setup flow",
+        )),
+    }
+}
+
+/// `setup_open` ("Open project"): the folder, now a listed project whose config loads, becomes the open project.
+pub fn setup_open(core: &AppCore) -> Result<crate::ipc::types::AppMode, CasterError> {
+    let folder = flow_folder(core)?;
+    let (user, _) = crate::launcher::fresh_user(core)?;
+    let (id, repo) = crate::launcher::listed_for(core, &user, &folder).ok_or_else(|| {
+        CasterError::new(
+            ErrorCode::Usage,
+            "the folder is not set up on this machine yet: run setup first",
+        )
+    })?;
+    crate::launcher::open_project(core, &user, &id, &repo)
 }

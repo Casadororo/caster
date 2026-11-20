@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 
 const TRAY: &str = "main";
 
@@ -29,40 +29,24 @@ fn clip_tooltip(text: &str) -> String {
     clipped
 }
 
-/// The tray tooltip, including each project's count, clipped to Windows' 127-character limit.
+/// The tray tooltip: the open project and its needs-you count, or that no project is open (§11.4), clipped to
+/// Windows' 127-character limit.
 pub fn tooltip(core: &AppCore) -> String {
     let view = core.projects_view();
-    let total: u32 = view.projects.iter().map(|p| p.badges.needs_you).sum();
-    let projects = view
-        .projects
-        .iter()
-        .map(|p| format!("{} {}", p.name, p.badges.needs_you))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let text = if projects.is_empty() {
-        format!("caster: {total} need you")
-    } else {
-        format!("caster: {total} need you ({projects})")
+    let text = match view.projects.first() {
+        Some(p) => format!("caster: {}: {} need you", p.name, p.badges.needs_you),
+        None => "caster: no project open".to_string(),
     };
     clip_tooltip(&text)
 }
 
-fn menu<R: Runtime>(app: &AppHandle<R>, core: &Arc<AppCore>) -> tauri::Result<Menu<R>> {
-    let mut b = MenuBuilder::new(app);
-    for p in &core.projects_view().projects {
-        let item = MenuItemBuilder::with_id(
-            format!("project:{}", p.id),
-            format!("{} ({})", p.name, p.badges.needs_you),
-        )
-        .build(app)?;
-        b = b.item(&item);
-    }
+fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let open = MenuItemBuilder::with_id("open", "Open").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
-    b.item(&open).item(&quit).build()
+    MenuBuilder::new(app).item(&open).item(&quit).build()
 }
 
-/// Builds the tray. Its callbacks only focus state, quit, or schedule window creation.
+/// Builds the tray. Its callbacks only quit or schedule window creation.
 pub fn build<R: Runtime>(app: &AppHandle<R>, core: &Arc<AppCore>) -> tauri::Result<()> {
     let for_menu = core.clone();
     let for_click = core.clone();
@@ -70,20 +54,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, core: &Arc<AppCore>) -> tauri::Resu
         .icon(icon(0))
         .icon_as_template(false)
         .tooltip(tooltip(core))
-        .menu(&menu(app, core)?)
+        .menu(&menu(app)?)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| {
             let id = event.id().as_ref();
             match id {
                 "open" => crate::window::open_main(app, &for_menu),
                 "quit" => app.exit(0),
-                _ => {
-                    if let Some(project) = id.strip_prefix("project:") {
-                        let _ = crate::reads::focus_project(&for_menu, project);
-                        let _ = app.emit_to(crate::window::MAIN, "projects:changed", for_menu.projects_view());
-                        crate::window::open_main(app, &for_menu);
-                    }
-                }
+                _ => {}
             }
         })
         .on_tray_icon_event(move |app, event| {
@@ -103,15 +81,12 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, core: &Arc<AppCore>) -> tauri::Resu
     Ok(())
 }
 
-/// Updates the icon, tooltip, project menu and taskbar overlay after a round.
+/// Updates the icon, tooltip and taskbar overlay after a round or a switch of project.
 pub fn update<R: Runtime>(app: &AppHandle<R>, core: &Arc<AppCore>) {
     let total = core.projects_view().projects.iter().map(|p| p.badges.needs_you).sum();
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_icon(Some(icon(total)));
         let _ = tray.set_tooltip(Some(tooltip(core)));
-        if let Ok(menu) = menu(app, core) {
-            let _ = tray.set_menu(Some(menu));
-        }
     }
     if let Some(window) = app.get_webview_window(crate::window::MAIN) {
         update_window(&window, total);

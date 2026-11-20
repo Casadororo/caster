@@ -1,0 +1,10 @@
+---
+source: tests/reads.rs
+expression: "redact(v, scratch)"
+---
+{
+  "mode": "project",
+  "project": "demo",
+  "setup": null,
+  "note": ""
+}
