@@ -184,3 +184,11 @@ depends = ["Q4"]
 executor = "claude"
 gate = ""
 touches = []
+
+[[slice]]
+id = "Q6"
+title = "A hidden Start orchestrator says why"
+depends = ["Q5"]
+executor = "claude"
+gate = ""
+touches = []

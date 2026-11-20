@@ -106,6 +106,52 @@ describe('Project', () => {
     expect(screen.getByTestId('session-start-state').textContent).toContain('main is live');
   });
 
+  it('says why Start orchestrator is hidden while owner acts are off', async () => {
+    const info = snapshot<Record<string, unknown>>('app_info');
+    await mount({
+      app_info: {
+        ...info,
+        caster_cli: '0.1.0',
+        owner: { acts: false, reasons: ['started outside `caster app` and the Start menu'], launch: 'other' },
+      },
+    });
+    expect(screen.queryByTestId('session-start')).toBeNull();
+    const why = screen.getByTestId('acts-hidden').textContent ?? '';
+    expect(why).toContain('Owner acts are off, so Start orchestrator');
+    expect(why).toContain('started outside `caster app` and the Start menu');
+    expect(why).toContain('open it from the Start menu');
+  });
+
+  it('gives no reopen hint when only the CLI version is off', async () => {
+    const info = snapshot<Record<string, unknown>>('app_info');
+    await mount({
+      app_info: {
+        ...info,
+        caster_cli: '0.2.0',
+        owner: {
+          acts: false,
+          reasons: ['the caster CLI is 0.2.0 and the app is 0.1.0: their major.minor must match'],
+          launch: 'explorer',
+        },
+      },
+    });
+    const why = screen.getByTestId('acts-hidden').textContent ?? '';
+    expect(why).toContain('0.2.0');
+    expect(why).not.toContain('Start menu');
+  });
+
+  it('shows a failed read of the start state instead of hiding Start orchestrator silently', async () => {
+    await mount({
+      app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
+      session_start_state: () => {
+        throw { code: 'PROVIDER_UNAVAILABLE', category: 'env', message: 'claude sessions did not answer', retryable: true };
+      },
+    });
+    expect(screen.queryByTestId('session-start')).toBeNull();
+    expect(screen.queryByTestId('acts-hidden')).toBeNull();
+    expect(screen.getByTestId('session-start-error').textContent).toContain('claude sessions did not answer');
+  });
+
   it('sends only the open project and closed-table check ID to a fix', async () => {
     const checks = {
       at: '2026-11-19T20:00:00Z',
