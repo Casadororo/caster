@@ -114,6 +114,12 @@ kind = "name"
 name = "claude"
 args = ["stop"]
 
+# caster's hook entry, which only Claude Code runs (R-CLAUDE-01, engine §5).
+[[denied_commands]]
+kind = "name"
+name = "caster"
+args = ["hook"]
+
 [[deny_bash]]
 id = "R-PROJ-1"
 pattern = '^\./scripts/load-test\b'

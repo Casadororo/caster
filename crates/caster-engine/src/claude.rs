@@ -35,6 +35,7 @@ use caster_contracts::ledger::Role;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_hooks::files::StepToken;
 use caster_op::{Ctx, ProjectHandle};
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -46,11 +47,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The message that resumes a step after a stall, a lost process or a stop (engine §4.4).
 pub const CONTINUE: &str = "Continue where you stopped.";
 
-/// The tools a role that writes nothing never gets (engine §3.3: roles outside a worktree).
-const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
-/// The shell, which the brief-writer does not get: it runs in the main checkout, and the engine runs its lint and
-/// its commit.
-const SHELL_TOOLS: &[&str] = &["Bash"];
+/// The brief-writer's tools: it reads in the main checkout, and the engine runs its lint and its commit.
+const BRIEF_WRITER_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
+/// The reviewer's tools: it reads, with a shell the hooks confine to the reviewers' allowlist (R-REV-01).
+const REVIEWER_TOOLS: &[&str] = &["Read", "Grep", "Glob", "Bash"];
+/// The caster MCP read tools a reviewer gets: none, as architecture §9 gives reviewers no caster MCP tool.
+const REVIEWER_MCP_TOOLS: &[&str] = &[];
 
 /// How long a run's thread waits for its process before it gives the run up.
 const PID_WAIT: Duration = Duration::from_secs(20);
@@ -95,19 +97,26 @@ impl ClaudeAgents {
     }
 }
 
-/// The `--allowedTools` of a role: the `tools:` of its plugin agent, without the writing tools for every role
-/// but the lane and the fixer, which write inside their worktree, and without the shell for the brief-writer
-/// (engine §3.3). The reviewer keeps its shell, which the hooks confine to the reviewers' allowlist.
+/// The `--allowedTools` of an engine step's role, an allowlist per role (engine §3.3): the brief-writer reads
+/// (Read, Grep, Glob); the reviewer reads with a shell the hooks confine (Read, Grep, Glob, Bash), plus its caster
+/// MCP read tools, which are none; the lane gets the `tools:` of its plugin agent, as it writes in its worktree.
+/// No other role runs an engine step.
+///
+/// The list also keeps every MCP server but caster's out of a `-p` session: under `--permission-mode dontAsk` a
+/// tool outside `--allowedTools` is refused without a prompt, while the PreToolUse hook passes an MCP tool that is
+/// not caster's for every role (it gates only caster's own, by `McpMeta.roles`).
 pub fn role_tools(role: Role) -> Result<Vec<String>, CasterError> {
-    let name = role
-        .agent_name()
-        .ok_or_else(|| CasterError::new(ErrorCode::Usage, format!("{} is not an agent role", role.as_str())))?;
-    let writes = matches!(role, Role::Lane | Role::Fixer);
-    let shell = role != Role::BriefWriter;
-    Ok(caster_templates::agent_tools(name)?
-        .into_iter()
-        .filter(|t| (writes || !WRITE_TOOLS.contains(&t.as_str())) && (shell || !SHELL_TOOLS.contains(&t.as_str())))
-        .collect())
+    let listed =
+        |tools: &[&[&str]]| -> Vec<String> { tools.iter().flat_map(|t| t.iter()).map(|t| (*t).to_string()).collect() };
+    match role {
+        Role::BriefWriter => Ok(listed(&[BRIEF_WRITER_TOOLS])),
+        Role::Reviewer => Ok(listed(&[REVIEWER_TOOLS, REVIEWER_MCP_TOOLS])),
+        Role::Lane => caster_templates::agent_tools("lane"),
+        other => Err(CasterError::new(
+            ErrorCode::Usage,
+            format!("{} runs no engine step", other.as_str()),
+        )),
+    }
 }
 
 /// The schema of a brief step's structured output.
@@ -120,11 +129,19 @@ pub fn brief_schema() -> Value {
     })
 }
 
-/// The `--json-schema` of a kind: `caster.review/1` for a review, `{brief}` for a brief, none for a build.
+/// The `--json-schema` of a kind: `caster.review/1` for a review, its `sha` required (the engine compares it with
+/// the commit it pinned at the step's start); `{brief}` for a brief; none for a build.
 fn schema_of(kind: StepKind) -> Option<String> {
     match kind {
-        StepKind::Review => caster_contracts::schema::schema(caster_contracts::review::REVIEW_CONTRACT)
-            .and_then(|s| serde_json::to_string(&s).ok()),
+        StepKind::Review => caster_contracts::schema::schema(caster_contracts::review::REVIEW_CONTRACT).and_then(|s| {
+            let mut s = serde_json::to_value(s).ok()?;
+            let required = s.as_object_mut()?.entry("required").or_insert_with(|| json!([]));
+            let list = required.as_array_mut()?;
+            if !list.iter().any(|r| r == "sha") {
+                list.push(json!("sha"));
+            }
+            serde_json::to_string(&s).ok()
+        }),
         StepKind::Brief => Some(brief_schema().to_string()),
         _ => None,
     }
@@ -208,12 +225,40 @@ struct Session {
     tally: Tally,
     /// When the current run began (or began to be followed); `None` between runs.
     run_start: Option<Instant>,
-    /// The current run's step token, removed when the run ends (a session that started consumed it already).
-    token: Option<PathBuf>,
+    /// The current run's step token, removed once the run's SessionStart is past, and when the run ends.
+    token: Option<RunToken>,
     /// The pid the step's record holds.
     reported: Option<u32>,
     /// When the run time was last written to the record.
     checkpoint: Instant,
+}
+
+/// A run's step token, which the run's thread removes as soon as the run's session is registered (its hook
+/// consumed it) or the run's first stream line comes: the SessionStart hook runs before that line, so a token still
+/// there then was not consumed, and the session stays confined (engine §5).
+#[derive(Debug, Clone)]
+struct RunToken {
+    path: PathBuf,
+    ops: PathBuf,
+    step: String,
+    created: DateTime<Utc>,
+}
+
+impl RunToken {
+    /// Removes the token when the run wrote a stream line, or (when `look`) when a step token registered the
+    /// step's session since the token's creation; whether it did.
+    fn settle(&self, control: &StepControl, look: bool) -> bool {
+        let past =
+            control.lines() > 0 || (look && caster_hooks::files::step_registered(&self.ops, &self.step, self.created));
+        if past {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        past
+    }
+
+    fn remove(&self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 impl Session {
@@ -249,12 +294,19 @@ impl Session {
         let nonce = caster_adopt::try_nonce()?;
         let (step, role, worktree) = (self.spec.step.as_str(), self.spec.role, fwd(&self.spec.cwd));
         let session = self.spec.session_id.as_str();
+        let created = ctx.now();
         let token = if resume {
-            StepToken::for_resume(step, role, &self.slice, &worktree, session, ctx.now())
+            StepToken::for_resume(step, role, &self.slice, &worktree, session, created)
         } else {
-            StepToken::for_start(step, role, &self.slice, &worktree, session, ctx.now())
+            StepToken::for_start(step, role, &self.slice, &worktree, session, created)
         };
-        self.token = Some(caster_hooks::files::write_step_token(&self.ops, &nonce, &token)?);
+        let path = caster_hooks::files::write_step_token(&self.ops, &nonce, &token)?;
+        self.token = Some(RunToken {
+            path,
+            ops: self.ops.clone(),
+            step: step.to_string(),
+            created,
+        });
         Ok(nonce)
     }
 
@@ -265,8 +317,9 @@ impl Session {
         let now = Instant::now();
         let (stop, stall, deadline) = (Arc::clone(&self.stop), self.stall, self.deadline(now));
         let watched = control.clone();
+        let token = self.token.clone();
         self.thread = Some(std::thread::spawn(move || {
-            let _ = tx.send(watch(spec, &watched, &stop, stall, deadline));
+            let _ = tx.send(watch(spec, &watched, &stop, (stall, deadline), token));
         }));
         self.control = control;
         self.rx = rx;
@@ -322,7 +375,7 @@ impl Session {
         self.tally.ran = self.ran_now();
         self.run_start = None;
         if let Some(token) = self.token.take() {
-            let _ = std::fs::remove_file(token);
+            token.remove();
         }
         if let Some(t) = self.thread.take()
             && t.is_finished()
@@ -383,8 +436,15 @@ fn kill_known(control: &StepControl) {
     }
 }
 
-/// One run, on its thread: `headless::spawn` on a thread of its own, watched for its pid, a stop and a stall.
-fn watch(mut spec: StepSpec, control: &StepControl, stop: &AtomicBool, stall: Duration, deadline: Instant) -> Run {
+/// One run, on its thread: `headless::spawn` on a thread of its own, watched for its pid, a stop and a stall,
+/// and its step token removed once its SessionStart is past ([`RunToken::settle`]).
+fn watch(
+    mut spec: StepSpec,
+    control: &StepControl,
+    stop: &AtomicBool,
+    (stall, deadline): (Duration, Instant),
+    mut token: Option<RunToken>,
+) -> Run {
     spec.timeout = deadline
         .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(100));
@@ -396,6 +456,7 @@ fn watch(mut spec: StepSpec, control: &StepControl, stop: &AtomicBool, stall: Du
     let stall_ms = u64::try_from(stall.as_millis()).unwrap_or(u64::MAX);
     let pid_until = Instant::now() + PID_WAIT;
     let (mut stalled, mut stopped) = (false, false);
+    let mut looked = Instant::now();
     let outcome = loop {
         match rx.recv_timeout(WATCH) {
             Ok(outcome) => break outcome,
@@ -405,6 +466,15 @@ fn watch(mut spec: StepSpec, control: &StepControl, stop: &AtomicBool, stall: Du
                 return Run::Failed("the step's spawn ended without an outcome; its process tree was killed".into());
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if let Some(t) = &token {
+            let look = looked.elapsed() >= PROC_CHECK;
+            if look {
+                looked = Instant::now();
+            }
+            if t.settle(control, look) {
+                token = None;
+            }
         }
         if control.is_cancelled() {
             continue;
@@ -598,17 +668,27 @@ fn brief_prompt(id: &str, entry: &Value, skeleton: &str) -> String {
     )
 }
 
-/// What a step starts with: its prompt.
-fn prompt_for(ctx: &Ctx, kind: StepKind, id: &str) -> Result<String, CasterError> {
+/// What a step starts with: its prompt, and for a review the review packet's commit, which the step pins.
+fn prompt_for(ctx: &Ctx, kind: StepKind, id: &str) -> Result<(String, Option<String>), CasterError> {
     match kind {
-        StepKind::Build => Ok(op(ctx, "lane.plan", json!({"id": id}))?["prompt"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()),
-        StepKind::Review => Ok(op(ctx, "review.packet", json!({"id": id}))?["prompt"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()),
+        StepKind::Build => Ok((
+            op(ctx, "lane.plan", json!({"id": id}))?["prompt"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            None,
+        )),
+        StepKind::Review => {
+            let packet = op(ctx, "review.packet", json!({"id": id}))?;
+            let sha = packet["sha"].as_str().map(str::trim).unwrap_or_default().to_string();
+            if sha.is_empty() {
+                return Err(CasterError::new(
+                    ErrorCode::Internal,
+                    format!("the review packet of {id} names no commit"),
+                ));
+            }
+            Ok((packet["prompt"].as_str().unwrap_or_default().to_string(), Some(sha)))
+        }
         StepKind::Brief => {
             let file = brief_file(ctx, id)?;
             if !file.is_file() {
@@ -617,7 +697,7 @@ fn prompt_for(ctx: &Ctx, kind: StepKind, id: &str) -> Result<String, CasterError
             let skeleton = std::fs::read_to_string(&file).map_err(|e| {
                 CasterError::new(ErrorCode::Io, format!("cannot read {}: {}", file.display(), e.kind()))
             })?;
-            Ok(brief_prompt(id, &plan_entry(ctx, id), &skeleton))
+            Ok((brief_prompt(id, &plan_entry(ctx, id), &skeleton), None))
         }
         other => Err(CasterError::new(
             ErrorCode::Usage,
@@ -752,9 +832,9 @@ impl ClaudeAgents {
         ))
     }
 
-    /// A review's `id` must be the step's slice and its `sha` the review packet's commit (a 7-digit or longer
-    /// prefix of it counts, and is written in full); either filled in when empty. The engine sets `reviewer`: the
-    /// step's model.
+    /// A review's `id` must be the step's slice (filled in when empty), and its `sha` the review packet's commit
+    /// the step pinned at its start (a 7-digit or longer prefix of it counts, and is written in full): an empty or
+    /// another sha is sent back. The engine sets `reviewer`: the step's model.
     fn apply_review(ctx: &Ctx, rec: &StepRecord, id: &str, r: &StepResult) -> Result<String, Problem> {
         const AGAIN: &str = "Return the corrected caster.review/1 object as your structured output.";
         let Some(mut review) = r.structured_output.clone().filter(Value::is_object) else {
@@ -772,16 +852,28 @@ impl ClaudeAgents {
                 quote(&given_id)
             )));
         }
-        let mut plan = ctx.clone();
-        plan.opts.plan = true;
-        let packet = op(&plan, "review.packet", json!({"id": id}))
-            .map_err(|e| Problem::Fail(format!("review packet: {}: {}", e.code.as_str(), e.message)))?;
-        let packet_sha = packet["sha"].as_str().unwrap_or_default().trim().to_string();
+        let Some(packet_sha) = rec
+            .agent
+            .as_ref()
+            .and_then(|a| a.review_sha.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return Err(Problem::Fail(
+                "the step pinned no review packet commit at its start: its review cannot be checked".into(),
+            ));
+        };
         let given_sha = text(&review, "sha").to_ascii_lowercase();
+        if given_sha.is_empty() {
+            return Err(Problem::Refused(format!(
+                "Your review names no commit; the review packet's commit is {packet_sha}. {AGAIN}"
+            )));
+        }
         let same_commit = given_sha.len() >= 7
             && given_sha.chars().all(|c| c.is_ascii_hexdigit())
             && packet_sha.to_ascii_lowercase().starts_with(&given_sha);
-        if !given_sha.is_empty() && !same_commit {
+        if !same_commit {
             return Err(Problem::Refused(format!(
                 "Your review names commit {}, but the review packet's commit is {packet_sha}. {AGAIN}",
                 quote(&given_sha)
@@ -945,7 +1037,8 @@ impl Agents for ClaudeAgents {
         spec.model = task.model.clone();
         spec.cwd = task.cwd.clone();
         spec.json_schema = schema_of(task.kind);
-        spec.prompt = prompt_for(ctx, task.kind, &slice)?;
+        let (prompt, review_sha) = prompt_for(ctx, task.kind, &slice)?;
+        spec.prompt = prompt;
         spec.contract = Some(write_contract(&p.ops_dir, task.kind)?);
         spec.jsonl = task.stream.clone();
         spec.step = task.step.clone();
@@ -973,6 +1066,7 @@ impl Agents for ClaudeAgents {
         agent.model = task.model.clone();
         agent.session_id = spec.session_id.clone();
         agent.cwd = fwd(&task.cwd);
+        agent.review_sha = review_sha;
         s.reported = pid;
         let agent = Self::agent_of(&agent, pid, s.control.pid_started());
         self.running.insert(task.step.clone(), s);
@@ -1124,23 +1218,45 @@ mod tests {
         assert!(a.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
     }
 
+    /// Engine §3.3: each role's tools are an allowlist, pinned here.
     #[test]
-    fn claude_roles_outside_a_worktree_get_no_write_tools() {
-        let lane = role_tools(Role::Lane).unwrap();
-        assert!(lane.iter().any(|t| t == "Write") && lane.iter().any(|t| t == "Edit"));
+    fn claude_role_tools_are_an_allowlist_per_role() {
         assert_eq!(
             role_tools(Role::BriefWriter).unwrap(),
             ["Read", "Grep", "Glob"],
             "the brief-writer reads only: the engine lints and commits"
         );
-        assert_eq!(role_tools(Role::Reviewer).unwrap(), ["Read", "Grep", "Glob", "Bash"]);
-        assert_eq!(role_tools(Role::Owner).unwrap_err().code, ErrorCode::Usage);
+        assert_eq!(
+            role_tools(Role::Reviewer).unwrap(),
+            ["Read", "Grep", "Glob", "Bash"],
+            "the reviewer reads, with a confined shell, and gets no caster MCP tool"
+        );
+        let mcp = |t: &str| format!("mcp__plugin_caster_team__{t}");
+        let mut lane: Vec<String> = ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch"]
+            .iter()
+            .map(|t| (*t).to_string())
+            .collect();
+        lane.extend(["status", "slice", "slices", "brief_lint", "gate_last"].map(mcp));
+        assert_eq!(role_tools(Role::Lane).unwrap(), lane, "the lane plugin agent's tools");
+        for other in [
+            Role::Owner,
+            Role::Orchestrator,
+            Role::Interactive,
+            Role::Fixer,
+            Role::Merger,
+            Role::Scribe,
+            Role::Digest,
+            Role::Subagent,
+        ] {
+            assert_eq!(role_tools(other).unwrap_err().code, ErrorCode::Usage, "{other:?}");
+        }
     }
 
     #[test]
     fn claude_schemas_are_json_objects() {
         let review: Value = serde_json::from_str(&schema_of(StepKind::Review).unwrap()).unwrap();
         assert_eq!(review["title"], "Review");
+        assert_eq!(review["required"], json!(["sha"]), "the review names its commit");
         let brief: Value = serde_json::from_str(&schema_of(StepKind::Brief).unwrap()).unwrap();
         assert_eq!(brief["required"], json!(["brief"]));
         assert!(schema_of(StepKind::Build).is_none());

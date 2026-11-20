@@ -288,6 +288,33 @@ fn headless_control_sees_each_line_and_cancels_the_tree() {
         last >= before + 500 && last <= now_ms(),
         "the last line came after two 300 ms delays: {last} vs start {before}"
     );
+    assert_eq!(control.lines(), 3, "the run's stream lines");
+
+    // A hook's event lines do not count: the SessionStart hook may still run while they come (engine §5).
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(dir.path(), "success", false, true);
+    let text = std::fs::read_to_string(&script).unwrap();
+    let hook = json!({"type": "system", "subtype": "hook_started", "hook_event": "SessionStart"});
+    std::fs::write(
+        &script,
+        format!(
+            "{hook}
+{hook}
+not json
+{text}"
+        ),
+    )
+    .unwrap();
+    let mut hooked = StepSpec::default();
+    fill(&mut hooked, dir.path(), &script);
+    let control = StepControl::new();
+    assert!(headless::spawn(&hooked, &control).unwrap().result().is_some());
+    assert_eq!(
+        control.lines(),
+        3,
+        "{}",
+        std::fs::read_to_string(&hooked.jsonl).unwrap()
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let (spec, child_file, grandchild_file) = slow_tree_spec(dir.path());

@@ -274,14 +274,21 @@ fn built_by_hand(project: &Project, id: &str, file: &str) -> String {
     sha
 }
 
-/// A review whose `id`, `sha` and `reviewer` the engine fills in.
-fn review_without_ids() -> Value {
+/// A review whose `id` and `reviewer` the engine fills in, naming the lane's HEAD (`{head}`, which the fake
+/// writes), the commit the step pinned.
+fn review_at_head() -> Value {
     let mut r = clean_review();
     let o = r.as_object_mut().unwrap();
     o.remove("id");
-    o.insert("sha".into(), json!(""));
+    o.insert("sha".into(), json!("{head}"));
     o.insert("reviewer".into(), json!(""));
     r
+}
+
+/// A hook's event line, which the CLI may write while the SessionStart hook runs: it is no stream line yet. Its
+/// `note` is the run's stdin, as the fake writes it.
+fn hook_line() -> Value {
+    json!({"type": "system", "subtype": "hook_started", "hook_event": "SessionStart", "note": "{prompt}"})
 }
 
 #[test]
@@ -357,7 +364,7 @@ fn review_step_records_the_structured_review() {
     let queue = Queue::new(&project);
     queue.push(
         "01-review",
-        &[init(), said("Reviewing."), result("Done.", Some(review_without_ids()))],
+        &[init(), said("Reviewing."), result("Done.", Some(review_at_head()))],
         &[],
     );
     let mut engine = engine_for(&project, agents(), &queue);
@@ -380,7 +387,12 @@ fn review_step_records_the_structured_review() {
         review.agent.as_ref().unwrap().cwd,
         fwd(&mech::lane_dir(project.ctx().project().unwrap(), S1))
     );
-    // The structured output went to `review record`, its id, sha and reviewer filled in.
+    // The packet's commit was pinned at the start; the review named it.
+    assert_eq!(
+        review.agent.as_ref().unwrap().review_sha.as_deref(),
+        Some(head.as_str())
+    );
+    // The structured output went to `review record`, its id and reviewer filled in.
     let recorded = ledger(&project, "review.recorded");
     assert_eq!(recorded.len(), 1, "{recorded:#?}");
     assert_eq!(
@@ -493,7 +505,7 @@ fn step_argv_env_and_token_follow_the_role() {
     let queue = Queue::new(&project);
     queue.push(
         "01-review",
-        &[init(), result("Done.", Some(review_without_ids()))],
+        &[hook_line(), init(), result("Done.", Some(review_at_head()))],
         &[
             ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-review"))),
             ("FAKE_EXEC_DELAY_MS", "1500".into()),
@@ -504,9 +516,23 @@ fn step_argv_env_and_token_follow_the_role() {
     tick_until(&mut engine, &project, "the review runs", 60, |_| {
         queue.dump("01-review").is_file()
     });
-    // The run's token, read while the run runs: the fake runs no hook, so nothing consumes it.
+    // The run's token, read while the SessionStart hook would still run (a hook's event line is no stream line):
+    // the fake runs no hook, so nothing consumes it.
     let nonce = nonce_of(&queue.read_dump("01-review"));
     let token = token_of(&project, &nonce);
+    // Engine §5: the first stream line came and the token is still there, so no registration happened: the
+    // engine removes it while the run goes on, and the session stays confined.
+    tick_until(
+        &mut engine,
+        &project,
+        "the first stream line removes the token",
+        60,
+        |_| tokens_left(&project).is_empty(),
+    );
+    assert!(
+        !first(&project, StepKind::Review).unwrap().state.is_final(),
+        "the token went with the first stream line, not with the run's end"
+    );
     tick_until(
         &mut engine,
         &project,
@@ -575,6 +601,7 @@ fn step_argv_env_and_token_follow_the_role() {
     assert_eq!(parts, [8, 4, 4, 4, 12], "{session}");
     let schema: Value = serde_json::from_str(&args[17]).unwrap();
     assert_eq!(schema["title"], "Review");
+    assert_eq!(schema["required"], json!(["sha"]), "the review must name its commit");
     assert!(
         std::fs::read_to_string(files::dir(&ops).join("contracts").join("review.md"))
             .unwrap()
@@ -624,7 +651,7 @@ fn step_argv_env_and_token_follow_the_role() {
 fn bad_output_is_sent_back_once_then_fails() {
     let project = Project::new();
     built_by_hand(&project, S1, FILE);
-    let bad = json!({"verdict": "ship it", "lenses": []});
+    let bad = json!({"sha": "{head}", "verdict": "ship it", "lenses": []});
     let queue = Queue::new(&project);
     queue.push("01-review", &[init(), result("First.", Some(bad.clone()))], &[]);
     queue.push(
@@ -699,9 +726,11 @@ fn a_stall_is_resumed_once_then_fails() {
     project.push();
     let queue = Queue::new(&project);
     for (name, pid) in [("01-build", "01.pid"), ("02-build-resumed", "02.pid")] {
+        // The resume stalls while its SessionStart hook would still run, so its token is still there to read.
+        let first = if name == "01-build" { init() } else { hook_line() };
         queue.push(
             name,
-            &[init(), said("Thinking."), result(REPORT_AT_HEAD, None)],
+            &[first, init(), said("Thinking."), result(REPORT_AT_HEAD, None)],
             &[
                 ("FAKE_EXEC_DELAY_MS", "60000".into()),
                 ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join(pid))),
@@ -935,7 +964,7 @@ fn stop_cancels_and_the_next_start_resumes_the_session() {
 
 /// A review naming `id` and `sha`.
 fn review_with(id: &str, sha: &str) -> Value {
-    let mut r = review_without_ids();
+    let mut r = review_at_head();
     r["id"] = json!(id);
     r["sha"] = json!(sha);
     r
@@ -1014,6 +1043,86 @@ fn a_review_of_another_commit_or_slice_is_sent_back() {
         "{lines:#?}"
     );
     assert!(ledger(&project, "review.recorded").is_empty());
+
+    // A review that names no commit goes back once, then fails the step: the engine never fills it in.
+    let project = Project::new();
+    let head = built_by_hand(&project, S1, FILE);
+    let queue = Queue::new(&project);
+    queue.push("01-review", &[init(), result("First.", Some(review_with(S1, "")))], &[]);
+    queue.push(
+        "02-review-again",
+        &[init(), result("Second.", Some(review_with(S1, " ")))],
+        &[],
+    );
+    let review = run_until_ended(&project, agents(), &queue, StepKind::Review);
+    assert_eq!(review.state, StepState::Failed, "{review:#?}");
+    let error = review.error.clone().unwrap();
+    assert!(
+        error.starts_with(&format!(
+            "the output still fails after it was sent back once: Your review names no commit; the review \
+             packet's commit is {head}."
+        )),
+        "{error}"
+    );
+    assert!(ledger(&project, "review.recorded").is_empty());
+}
+
+/// Engine §5: a run's token goes as soon as a step token registered the run's session (its hook consumed it),
+/// before any stream line.
+#[test]
+fn a_runs_token_goes_once_its_session_is_registered() {
+    let project = Project::new();
+    built_by_hand(&project, S1, FILE);
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-review",
+        &[hook_line(), init(), result("Done.", Some(review_at_head()))],
+        &[
+            ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-review"))),
+            ("FAKE_EXEC_DELAY_MS", "4000".into()),
+        ],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the review runs", 60, |_| {
+        queue.dump("01-review").is_file()
+    });
+    let nonce = nonce_of(&queue.read_dump("01-review"));
+    token_of(&project, &nonce);
+    let review = first(&project, StepKind::Review).unwrap();
+
+    // The registration the run's SessionStart hook writes (the fake runs none).
+    let mut entry = caster_hooks::files::SessionEntry::default();
+    entry.session_id = review.agent.as_ref().unwrap().session_id.clone();
+    entry.role = Role::Reviewer;
+    entry.via = Some(caster_contracts::ledger::RoleVia::StepToken);
+    entry.registered_at = Some(chrono::Utc::now());
+    entry.step = Some(review.step.clone());
+    entry.slice = Some(S1.into());
+    let mut sessions = caster_hooks::files::SessionsFile::default();
+    sessions.sessions.push(entry);
+    std::fs::write(
+        project.ops().join("sessions.json"),
+        serde_json::to_string(&sessions).unwrap(),
+    )
+    .unwrap();
+
+    tick_until(&mut engine, &project, "the registration removes the token", 60, |_| {
+        tokens_left(&project).is_empty()
+    });
+    let lines = stream(&project, &review.step);
+    assert!(
+        !lines.iter().any(|l| l["subtype"] == "init"),
+        "the token went before the first stream line: {lines:#?}"
+    );
+    tick_until(
+        &mut engine,
+        &project,
+        "the review ends",
+        120,
+        ended(&project, StepKind::Review),
+    );
+    assert_eq!(first(&project, StepKind::Review).unwrap().state, StepState::Done);
 }
 
 #[test]

@@ -1599,7 +1599,7 @@ Slice contract: follow lane-contract. Start: `caster lane setup --id <ID>`, `git
 1. `CASTER_SANDBOX` or an executor marker → `executor`. This is guard-only; a Claude hook should not see it.
 2. `agent_type` = `caster:<name>` → that role.
 3. Any other `agent_type` or `agent_id` → `subagent`. It gets the lane restrictions except worktree confinement, which is the conservative choice.
-4. `CASTER_ENGINE_STEP` set (a session the engine started, engine.md §5) → the role that step's one-time token registered for this session, else `digest`, which writes nothing. Never `interactive`, so forging the variable only lowers rights.
+4. `CASTER_ENGINE_STEP` set (a session the engine started, engine.md §5) → the role that step's one-time token registered for this session, else `digest`, which writes nothing. Never `interactive`, so forging the variable only lowers rights; the hook's failure paths, which resolve no role, deny such a session's tool calls as a subagent's (engine.md §5).
 5. `session_id` registered in `<ops>/sessions.json` → its registered role. Registration happens only through a one-time token (the up token for the orchestrator, a step token for an engine step) or an owner-typed `/caster:orchestrate` (§10.4), never because a prompt merely starts with that text in a nested or relayed session.
 6. Otherwise → `interactive`, which gets the universal rules plus R-GIT-01's raw-push denial.
 
@@ -1682,10 +1682,10 @@ pub fn guard_check(g: &GuardSpec, input: &GuardInput) -> Verdict;   // reasons a
 | R-REV-02 | reviewer, digest | reads of `paths.reviews`, `paths.decisions` and the ops dir, through the Read, Grep and Glob tools and through Bash arguments |
 | R-REV-03 | orchestrator | launching `caster:reviewer` with a prompt that is not a recorded review packet (checked in the Agent hook, §10.4) |
 | R-OWN-01 | all agents | `caster hold\|go\|signoff\|up\|ask answer\|allow-protected\|attest-private\|decision add <text>`, and `cockpit` |
-| R-CLAUDE-01 | all agents | `claude` with `-p/--print/--bg/attach/respawn/resume/--continue/rm/stop` |
+| R-CLAUDE-01 | all agents | `claude` with `-p/--print/--bg/attach/respawn/resume/--continue/rm/stop`; `caster hook …`, caster's hook entry, which only Claude Code runs (engine §5) |
 | R-LANE-01 | subagents | `run_in_background: true` ("foreground, timeout ≤ 600000 ms") |
 | R-LANE-04 | lane, fixer, subagent (executor commits that touch protected paths are refused at `merge stage`) | writes to `[guard] protected_paths`, through Edit/Write tools and through Bash write targets (redirections, and the destinations of `cp`, `mv`, `tee`, `rm`, `sed -i`, `touch`, `mkdir`, `ln` as the lexer identifies them) |
-| R-PATH-01 | all | read or write of a credential path or an executor home; writes into the git-common `caster/` dir or the ops dir, including redirections |
+| R-PATH-01 | all | read or write of a credential path or an executor home; for every agent, any read of the engine's step tokens (`@ops/engine/tokens/`, engine §5); writes into the git-common `caster/` dir or the ops dir, including redirections |
 | R-PATH-02 | lane, fixer | writes outside the worktree root |
 | R-PATH-03 | merger | writes outside the integration worktree |
 | R-CTX-01 | orchestrator | `git diff` without `--stat/--name-only/--name-status/--shortstat/--quiet/--exit-code`; `git show` or `log -p` with patches; `cat/type/Get-Content/less/more` of `*.log` or of files above `max_read_lines`, unless piped to `head`, `tail` or `grep` |
@@ -1873,13 +1873,13 @@ One ID is one rule. Groups (`git`, `owner`, `lane`, `review`, `exec` …) are ta
 | R-ACC-01 | Acceptance commands are policy-checked and come from the committed brief | hard | BR009; `check_bash` under the merger's policy; brief read from the integration branch | `brief_lint_br009`, `accept_run_line_policy_checked`, `accept_reads_brief_from_integration` |
 | R-OWN-01 | Agents cannot run owner commands | soft | PreToolUse; Effect::Owner + capabilities; PreToolUse also denies agent launches of the desktop app, directly or through `Start-Process`, `start`, `explorer.exe`, `rundll32` or (encoded) PowerShell, and a script file that names it, read by `BashContext.read_script_file` (UTF-8 up to 256 KiB); a script it cannot read in full as UTF-8 text is refused, and only a native executable run by its path passes (app.md §4.1) | `policy_table_r_own_01`, `owner_ops_refuse_agent_env`, `mcp_has_no_owner_ops` |
 | R-OWN-02 | Owner acts exist only with provenance; the orchestrator role needs the up token or an owner prompt | soft | Provenance-only ledger acts (§10.5); a terminal with no agent marker and no agent host among its ancestors; one-time up token (doctor lists acts); the desktop app: no agent marker, no agent host among its ancestors, a launch proof (`caster app`'s owner check or Explorer), a native confirm per act | `prompt_owner_act_rejects_nested`, `prompt_owner_act_rejects_relay`, `orchestrator_registration_needs_token_or_owner_prompt`, `desktop_owner_check_*`, `owner_act_app_provenance_roundtrip` |
-| R-CLAUDE-01 | Agents never start, attach to or resume Claude sessions | soft | PreToolUse | `policy_table_r_claude_01` |
+| R-CLAUDE-01 | Agents never start, attach to or resume Claude sessions, nor run caster's hooks by hand | soft | PreToolUse | `policy_table_r_claude_01` |
 | R-CTX-01 | The orchestrator's context stays small | soft | StatusCard, `next`, digest agent, R-CTX-01 guard, compact MCP (token budgets in `xtask check`, in caster's commit gate) | `card_under_1500_chars`, `policy_table_r_ctx_01` |
 | R-LANE-01 | Subagents never run background commands | soft | PreToolUse | `policy_table_r_lane_01` |
 | R-LANE-02 | Lanes never edit STATUS or DECISIONS | soft | PreToolUse path policy (merge writes STATUS itself) | `hook_lane_status_edit_denied` |
 | R-LANE-03 | Lanes end with a parseable report | soft | SubagentStop blocks once on a malformed report | `subagent_stop_blocks_malformed_report_once` |
 | R-LANE-04 | Lanes, fixers and executors never change protected paths | hard | PreToolUse path and Bash-target policy; `merge stage` refuses with `PROTECTED_PATH_TOUCHED` unless the owner allows | `policy_table_r_lane_04`, `protected_path_write_denied`, `merge_stage_refuses_protected` |
-| R-PATH-01 | Nobody reads credential paths or executor homes, or writes the ops or gate dirs | soft | PreToolUse; native `permissions.deny` for credential paths | `policy_table_r_path_01` |
+| R-PATH-01 | Nobody reads credential paths or executor homes, no agent reads the engine's step tokens, and nobody writes the ops or gate dirs | soft | PreToolUse; native `permissions.deny` for credential paths | `policy_table_r_path_01` |
 | R-PATH-02 | Lanes and fixers write only inside their worktree | soft | PreToolUse (merge takes only the lane's commits) | `policy_table_r_path_02` |
 | R-PATH-03 | The merger writes only inside the integration worktree | soft | PreToolUse | `policy_table_r_path_03` |
 | R-REV-01 | Reviewers and digests only read, through an allowlist | soft | PreToolUse allowlist | `policy_table_r_rev_01` |

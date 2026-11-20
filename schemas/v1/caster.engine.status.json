@@ -364,6 +364,13 @@
         "cwd": {
           "type": "string",
           "default": ""
+        },
+        "review_sha": {
+          "description": "A review step's: the review packet's commit at the step's start, which its review must name (engine §3.3).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

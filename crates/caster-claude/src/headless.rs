@@ -150,6 +150,9 @@ pub struct StepControl {
     /// The child's start time in Unix seconds, read right after the spawn while this process still holds the
     /// child (so the pid cannot be another process's yet); 0 before, or when the process table cannot be read.
     pub pid_started: Arc<AtomicU64>,
+    /// The stream lines of the current run read so far: complete JSON lines, a hook's event lines aside (the
+    /// SessionStart hook may still run while they come).
+    pub lines: Arc<AtomicU64>,
 }
 
 impl StepControl {
@@ -178,6 +181,12 @@ impl StepControl {
     /// The child's start time (Unix seconds), once it started and could be read.
     pub fn pid_started(&self) -> Option<u64> {
         Some(self.pid_started.load(Ordering::SeqCst)).filter(|p| *p != 0)
+    }
+
+    /// The stream lines of the current run read so far, a hook's event lines aside: once one came, the session's
+    /// SessionStart hook has run (engine §5).
+    pub fn lines(&self) -> u64 {
+        self.lines.load(Ordering::SeqCst)
     }
 }
 
@@ -356,7 +365,7 @@ pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepO
         spec.jsonl.clone(),
         from,
         Arc::clone(&final_result),
-        Arc::clone(&control.last_line_ms),
+        (Arc::clone(&control.last_line_ms), Arc::clone(&control.lines)),
         Arc::clone(&exited),
     );
     let stderr = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -601,21 +610,26 @@ fn feed(mut stdin: ChildStdin, input: Vec<u8>) -> mpsc::Receiver<std::io::Error>
 }
 
 /// Follows the JSONL from byte `from` while the child writes it: every read that brings bytes stamps
-/// `last_line_ms`, and the last `result` message among the complete lines is kept. Once `exited` is set it reads
-/// what is left (a last line without its newline included) and ends.
+/// `last_line_ms`, every complete JSON line but a hook's event line counts in `lines`, and the last `result`
+/// message among the complete lines is kept. Once `exited` is set it reads what is left (a last line without its
+/// newline included) and ends.
 fn follow_stream(
     path: PathBuf,
     from: u64,
     result: Arc<Mutex<Option<Value>>>,
-    last_line_ms: Arc<AtomicU64>,
+    (last_line_ms, lines): (Arc<AtomicU64>, Arc<AtomicU64>),
     exited: Arc<AtomicBool>,
 ) -> mpsc::Receiver<()> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let keep = |line: &[u8]| {
-            if let Ok(v) = serde_json::from_slice::<Value>(line)
-                && v.get("type").and_then(Value::as_str) == Some("result")
-            {
+            let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                return;
+            };
+            if !hook_event(&v) {
+                lines.fetch_add(1, Ordering::SeqCst);
+            }
+            if v.get("type").and_then(Value::as_str) == Some("result") {
                 *result.lock().unwrap_or_else(|p| p.into_inner()) = Some(v);
             }
         };
@@ -651,6 +665,15 @@ fn follow_stream(
         let _ = tx.send(());
     });
     rx
+}
+
+/// Whether a stream line is a hook's event (`{"type":"system","subtype":"hook_..."}`), which the CLI may write
+/// while the hook still runs.
+fn hook_event(v: &Value) -> bool {
+    v.get("type").and_then(Value::as_str) == Some("system")
+        && v.get("subtype")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("hook_"))
 }
 
 /// Keeps the last [`STDERR_TAIL`] bytes of stderr.

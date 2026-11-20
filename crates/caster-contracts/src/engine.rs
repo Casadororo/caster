@@ -164,6 +164,9 @@ pub struct StepAgent {
     /// When that process started, in Unix seconds: with the pid, it tells the same process from a reused pid.
     pub pid_started: Option<u64>,
     pub cwd: String,
+    /// A review step's: the review packet's commit at the step's start, which its review must name (engine §3.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_sha: Option<String>,
 }
 
 /// What an agent step cost, from its final result message.

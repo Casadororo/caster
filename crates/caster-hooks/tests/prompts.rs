@@ -310,9 +310,13 @@ fn write_token_file(
     role: Role,
     expires_in_min: i64,
 ) {
-    token.step = "build".into();
+    if token.step.is_empty() {
+        token.step = "build".into();
+    }
     token.role = role;
-    token.slice = ID.into();
+    if token.slice.is_empty() {
+        token.slice = ID.into();
+    }
     token.worktree = slash(&w.lane);
     token.created = Some(fakes::epoch());
     token.expires = fakes::epoch() + chrono::Duration::minutes(expires_in_min);
@@ -436,13 +440,31 @@ fn step_token_registers_only_the_session_it_names() {
     );
 }
 
+/// A resume's token of `step` (the `build` step when empty), `role` and `slice` (the fixture's slice when empty),
+/// naming the session it resumes.
+fn write_resume_token(w: &World, nonce: &str, step: &str, role: Role, slice: &str, resume_of: &str) {
+    let mut token = caster_hooks::files::StepToken::default();
+    token.step = step.into();
+    token.slice = slice.into();
+    token.resume_of = Some(resume_of.into());
+    write_token_file(w, nonce, token, role, 10);
+}
+
+/// The `build` step's lane session `headless-lane`, registered by its start's token.
+fn start_lane_step(w: &World) {
+    write_step_token(w, "step-start", Role::Lane, 10, "headless-lane");
+    let who = step_session("headless-lane", &w.lane, "step-start");
+    w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
+    assert_eq!(w.sessions().get("headless-lane").unwrap().via, Some(RoleVia::StepToken));
+}
+
 #[test]
 fn a_resume_token_registers_the_resumed_session() {
     let w = World::new();
-    // The resume's fresh token names the session it resumes, and registers the session the hook sees.
-    let mut token = caster_hooks::files::StepToken::default();
-    token.resume_of = Some("headless-lane".into());
-    write_token_file(&w, "step-resume", token, Role::Lane, 10);
+    start_lane_step(&w);
+    // The resume's fresh token names the session it resumes, which the step's start registered, and registers
+    // that session at a resume start.
+    write_resume_token(&w, "step-resume", "", Role::Lane, "", "headless-lane");
     let who = step_session("headless-lane", &w.lane, "step-resume");
     w.run(HookEvent::SessionStart, &who, json!({"source": "resume"}));
     let sessions = w.sessions();
@@ -452,11 +474,129 @@ fn a_resume_token_registers_the_resumed_session() {
         (Role::Lane, Some(RoleVia::StepToken), Some("build"), Some("resume"))
     );
     assert!(!w.ops.join("engine/tokens/step-resume.json").exists());
+    assert_eq!(session_roles(&w).len(), 2, "the start and the resume");
     let ctx = w.ctx_at(&w.lane, &[("CASTER_ENGINE_STEP", "build")]);
     assert_eq!(
         caster_hooks::resolve_role(&ctx, &who.input(HookEvent::PreToolUse, json!({}))),
         Role::Lane
     );
+
+    // A CLI that forks a new session ID at the resume: the new, unregistered session gets the step's role.
+    write_resume_token(&w, "step-fork", "", Role::Lane, "", "headless-lane");
+    let fork = step_session("headless-fork", &w.lane, "step-fork");
+    w.run(HookEvent::SessionStart, &fork, json!({"source": "resume"}));
+    let sessions = w.sessions();
+    let entry = sessions.get("headless-fork").unwrap();
+    assert_eq!((entry.role, entry.via), (Role::Lane, Some(RoleVia::StepToken)));
+}
+
+/// Engine §5: a resume token is no bearer token. A lane that forges a SessionStart with a resume token cannot
+/// register a session for another step, role or slice, cannot demote the orchestrator, and cannot register at a
+/// start that is not a resume.
+#[test]
+fn a_forged_resume_token_registers_nothing() {
+    let w = World::new();
+    start_lane_step(&w);
+    let before = w.sessions();
+    let spent = |nonce: &str| !w.ops.join(format!("engine/tokens/{nonce}.json")).exists();
+    let forge = |nonce: &str, session: &str, step: &str, source: &str| {
+        let who = Who::session(session, &w.lane)
+            .with_env("CASTER_STEP_TOKEN", nonce)
+            .with_env("CASTER_ENGINE_STEP", step);
+        w.run(HookEvent::SessionStart, &who, json!({"source": source}));
+        assert!(spent(nonce), "{nonce}: a refused token is spent");
+    };
+
+    // Another step, role or slice than the resumed session's registration: nothing, for that session or a new one.
+    write_resume_token(&w, "forged-step", "build-2", Role::Lane, "", "headless-lane");
+    forge("forged-step", "headless-lane", "build-2", "resume");
+    write_resume_token(&w, "forged-step-new", "build-2", Role::Lane, "", "headless-lane");
+    forge("forged-step-new", "s-new", "build-2", "resume");
+    write_resume_token(&w, "forged-role", "", Role::Reviewer, "", "headless-lane");
+    forge("forged-role", "headless-lane", "build", "resume");
+    write_resume_token(&w, "forged-role-new", "", Role::Reviewer, "", "headless-lane");
+    forge("forged-role-new", "s-new", "build", "resume");
+    write_resume_token(&w, "forged-slice", "", Role::Lane, "G9-S9", "headless-lane");
+    forge("forged-slice", "headless-lane", "build", "resume");
+
+    // The orchestrator's entry: neither a resume of it nor a valid resume presented by it overwrites it.
+    write_resume_token(&w, "forged-orch", "", Role::Lane, "", ORCH);
+    forge("forged-orch", ORCH, "build", "resume");
+    write_resume_token(&w, "forged-onto-orch", "", Role::Lane, "", "headless-lane");
+    forge("forged-onto-orch", ORCH, "build", "resume");
+
+    // A valid resume token at a start that is not a resume.
+    for source in ["startup", "clear", "compact"] {
+        let nonce = format!("forged-{source}");
+        write_resume_token(&w, &nonce, "", Role::Lane, "", "headless-lane");
+        forge(&nonce, "s-new", "build", source);
+    }
+
+    // Nothing changed but the sightings: the roles, the registrations and the ledger are as they were.
+    let after = w.sessions();
+    for e in &before.sessions {
+        let now = after.get(&e.session_id).unwrap();
+        assert_eq!(
+            (now.role, now.via, now.registered_at, &now.step, &now.slice),
+            (e.role, e.via, e.registered_at, &e.step, &e.slice),
+            "{}",
+            e.session_id
+        );
+    }
+    assert!(after.get("s-new").is_none_or(|e| e.registered_at.is_none()));
+    assert_eq!(after.orchestrator().map(|e| e.session_id.as_str()), Some(ORCH));
+    assert_eq!(session_roles(&w).len(), 1, "only the start registered");
+    assert!(w.hooks_log().contains("the step token is missing"), "{}", w.hooks_log());
+}
+
+/// A start's token never overwrites a session another registration holds either: the orchestrator's, here.
+#[test]
+fn a_start_token_never_overwrites_another_registration() {
+    let w = World::new();
+    write_step_token(&w, "step-onto-orch", Role::Lane, 10, ORCH);
+    let who = step_session(ORCH, &w.lane, "step-onto-orch");
+    w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
+    let sessions = w.sessions();
+    let orch = sessions.get(ORCH).unwrap();
+    assert_eq!((orch.role, orch.via), (Role::Orchestrator, Some(RoleVia::UpToken)));
+    assert!(session_roles(&w).is_empty());
+    assert!(w.hooks_log().contains("registered another way"), "{}", w.hooks_log());
+}
+
+/// Engine §5: no agent reads the step tokens or runs caster's hooks by hand; the owner's session may.
+#[test]
+fn agents_cannot_read_step_tokens_or_run_caster_hooks() {
+    let w = World::new();
+    write_step_token(&w, "step-secret", Role::Lane, 10, "headless-lane");
+    let token = w.ops.join("engine/tokens/step-secret.json");
+    let dir = w.ops.join("engine/tokens");
+    let reviewer = w.agent("reviewer", &w.lane);
+    let engine_lane = step_session("headless-lane", &w.lane, "step-secret");
+    for who in [w.lane_agent(), reviewer, w.orchestrator(), engine_lane] {
+        assert_denied(&w.pre(&who, "Read", json!({"file_path": slash(&token)})), "R-PATH-01");
+        assert_denied(
+            &w.pre(&who, "Glob", json!({"pattern": "*.json", "path": slash(&dir)})),
+            "R-PATH-01",
+        );
+        assert_denied(
+            &w.pre(&who, "Grep", json!({"pattern": "step", "path": slash(&w.ops)})),
+            "R-PATH-01",
+        );
+        assert_denied(&w.bash(&who, &format!("cat {}", slash(&token))), "R-PATH-01");
+        assert_denied(&w.bash(&who, &format!("ls {}", slash(&dir))), "R-PATH-01");
+        assert_denied(&w.bash(&who, "caster hook session-start"), "R-CLAUDE-01");
+        assert_denied(&w.bash(&who, "echo {} | caster -C . hook session-start"), "R-CLAUDE-01");
+    }
+    // The ops dir's other files stay readable to a lane.
+    assert_passed(&w.pre(
+        &w.lane_agent(),
+        "Read",
+        json!({"file_path": slash(&w.ops.join("sessions.json"))}),
+    ));
+    // The owner's interactive session is a person's.
+    assert_passed(&w.pre(&w.interactive(), "Read", json!({"file_path": slash(&token)})));
+    assert_passed(&w.bash(&w.interactive(), "caster hook session-start"));
+    assert!(token.exists());
 }
 
 #[test]

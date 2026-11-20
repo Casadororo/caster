@@ -2,10 +2,12 @@
 
 mod common;
 
-use caster_contracts::hook::{HookEvent, HookInput, PermissionDecision};
+use caster_contracts::hook::{HookEvent, HookInput, HookOutput, PermissionDecision};
 use caster_contracts::state::Stage;
+use caster_op::EnvFacts;
 use common::*;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// The lane prompt `caster lane plan` writes.
@@ -71,35 +73,121 @@ fn hook_panic_denies_for_subagents_and_degrades_for_the_orchestrator() {
     );
 }
 
+/// The environment facts a hook captured, with `CASTER_ENGINE_STEP` when `step` is given.
+fn facts(step: Option<&str>) -> EnvFacts {
+    let vars: BTreeMap<String, String> = step
+        .map(|s| ("CASTER_ENGINE_STEP".to_string(), s.to_string()))
+        .into_iter()
+        .collect();
+    EnvFacts::from_vars(vars, false, false)
+}
+
+fn bash_input(agent: Option<&str>) -> HookInput {
+    let mut v = json!({"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}});
+    if let Some(a) = agent {
+        v["agent_id"] = json!(a);
+    }
+    serde_json::from_value(v).unwrap()
+}
+
 #[test]
 fn hook_failure_without_a_context_follows_the_input() {
-    let input = |agent: Option<&str>| -> HookInput {
-        let mut v = json!({"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}});
-        if let Some(a) = agent {
-            v["agent_id"] = json!(a);
-        }
-        serde_json::from_value(v).unwrap()
-    };
+    let input = bash_input;
+    let plain = facts(None);
     // An agent whose role was never resolved is denied; a session without an agent gets the message.
-    let out = caster_hooks::on_failure(HookEvent::PreToolUse, &input(Some("a1")), None, "no context (IO)");
+    let out = caster_hooks::on_failure(
+        HookEvent::PreToolUse,
+        &input(Some("a1")),
+        None,
+        &plain,
+        "no context (IO)",
+    );
     assert_eq!(decision(&out), Some(PermissionDecision::Deny));
     assert_eq!(
         out.system_message.as_deref(),
         Some("caster guard degraded: no context (IO)")
     );
-    let out = caster_hooks::on_failure(HookEvent::PreToolUse, &input(None), None, "no context (IO)");
+    let out = caster_hooks::on_failure(HookEvent::PreToolUse, &input(None), None, &plain, "no context (IO)");
     assert_eq!(decision(&out), None);
     assert_eq!(
         out.system_message.as_deref(),
         Some("caster guard degraded: no context (IO)")
     );
-    let out = caster_hooks::on_failure(HookEvent::SubagentStop, &input(Some("a1")), None, "x");
+    let out = caster_hooks::on_failure(HookEvent::SubagentStop, &input(Some("a1")), None, &plain, "x");
     assert_eq!(decision(&out), None);
     assert!(out.decision.is_none());
     // A reason that carries a secret is redacted before it is shown or logged.
     let token = format!("{}_{}", "ghp", "Zq7".repeat(12));
-    let out = caster_hooks::on_failure(HookEvent::PreToolUse, &input(None), None, &format!("bad {token}"));
+    let out = caster_hooks::on_failure(
+        HookEvent::PreToolUse,
+        &input(None),
+        None,
+        &plain,
+        &format!("bad {token}"),
+    );
     assert!(!out.system_message.unwrap_or_default().contains(&token));
+}
+
+/// Engine §5: an engine step's session never falls back to the interactive default. Without a context, with a
+/// context whose handler panics, and outside any project, its tool calls are denied and nothing else is granted.
+#[test]
+fn an_engine_step_is_denied_on_the_failure_paths_and_outside_a_project() {
+    let w = World::new();
+    let step = facts(Some("build"));
+
+    // No context (the hook could not build one, or stdin was not JSON): a deny, as for a subagent.
+    let out = caster_hooks::on_failure(HookEvent::PreToolUse, &bash_input(None), None, &step, "no context (IO)");
+    assert_eq!(decision(&out), Some(PermissionDecision::Deny), "{out:?}");
+    assert!(reason(&out).contains("caster could not check this tool call"));
+    let out = caster_hooks::on_failure(HookEvent::SessionStart, &HookInput::default(), None, &step, "x");
+    assert!(out.hook_specific_output.is_none() && out.decision.is_none(), "{out:?}");
+    assert_eq!(out.system_message.as_deref(), Some("caster guard degraded: x"));
+    // A blank step is no step.
+    let out = caster_hooks::on_failure(HookEvent::PreToolUse, &bash_input(None), None, &facts(Some(" ")), "x");
+    assert_eq!(decision(&out), None, "{out:?}");
+
+    // A handler panic in an engine step's session: denied, where the same session without the step is not.
+    std::fs::remove_file(w.ops.join("snapshot.json")).unwrap();
+    w.set_card(CardMode::Panic);
+    let launch = json!({"subagent_type": "caster:lane", "prompt": lane_prompt()});
+    let engine = Who::session("headless-1", w.root()).with_env("CASTER_ENGINE_STEP", "build");
+    let out = w.pre(&engine, "Agent", launch.clone());
+    assert_eq!(decision(&out), Some(PermissionDecision::Deny), "{out:?}");
+    assert!(w.hooks_log().contains("injected card panic"));
+
+    // Outside any project: no role can be resolved, so an engine step's tool call is denied; the other events
+    // and a plain session answer nothing.
+    let outside = w.scratch().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let ctx = w.ctx_at(&outside, &[("CASTER_ENGINE_STEP", "build")]);
+    assert!(ctx.project.is_none(), "the scratch dir is not a project");
+    let who = Who::session("headless-2", &outside);
+    let out = w.run_with(
+        HookEvent::PreToolUse,
+        &ctx,
+        who.input(
+            HookEvent::PreToolUse,
+            json!({"tool_name": "Read", "tool_input": {"file_path": "x"}}),
+        ),
+    );
+    assert_eq!(decision(&out), Some(PermissionDecision::Deny), "{out:?}");
+    assert!(reason(&out).contains("no project for this engine step"), "{out:?}");
+    let out = w.run_with(
+        HookEvent::SessionStart,
+        &ctx,
+        who.input(HookEvent::SessionStart, json!({"source": "startup"})),
+    );
+    assert_eq!(out, HookOutput::default());
+    let plain = w.ctx_at(&outside, &[]);
+    let out = w.run_with(
+        HookEvent::PreToolUse,
+        &plain,
+        who.input(
+            HookEvent::PreToolUse,
+            json!({"tool_name": "Read", "tool_input": {"file_path": "x"}}),
+        ),
+    );
+    assert_eq!(out, HookOutput::default());
 }
 
 /// One PreToolUse invocation of the benchmark: who calls, and the tool input.
