@@ -23,6 +23,7 @@ pub mod context;
 pub mod cost;
 pub mod feed;
 pub mod forks;
+pub mod headless;
 pub mod launch;
 mod ops;
 pub mod orchestrator;

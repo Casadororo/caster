@@ -525,7 +525,7 @@ impl Default for MergeSection {
 }
 
 /// The model of one role.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct RoleModel {
@@ -535,6 +535,14 @@ pub struct RoleModel {
     /// The model to escalate to (the merger on conflict).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub escalate: Option<String>,
+    pub max_turns: u32,
+    pub timeout_min: u32,
+}
+
+impl Default for RoleModel {
+    fn default() -> Self {
+        Self::new("", None)
+    }
 }
 
 impl RoleModel {
@@ -543,12 +551,14 @@ impl RoleModel {
             model: model.into(),
             effort: effort.map(Into::into),
             escalate: None,
+            max_turns: 60,
+            timeout_min: 30,
         }
     }
 }
 
 /// `[roles]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct RolesSection {
@@ -562,13 +572,67 @@ pub struct RolesSection {
     pub digest: RoleModel,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RoleModelDef {
+    model: String,
+    effort: Option<String>,
+    escalate: Option<String>,
+    max_turns: Option<u32>,
+    timeout_min: Option<u32>,
+}
+
+impl RoleModelDef {
+    fn into_model(self, max_turns: u32, timeout_min: u32) -> RoleModel {
+        RoleModel {
+            model: self.model,
+            effort: self.effort,
+            escalate: self.escalate,
+            max_turns: self.max_turns.unwrap_or(max_turns),
+            timeout_min: self.timeout_min.unwrap_or(timeout_min),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RolesSectionDef {
+    orchestrator: RoleModelDef,
+    lane: RoleModelDef,
+    fixer: RoleModelDef,
+    reviewer: RoleModelDef,
+    brief_writer: RoleModelDef,
+    merger: RoleModelDef,
+    scribe: RoleModelDef,
+    digest: RoleModelDef,
+}
+
+impl<'de> Deserialize<'de> for RolesSection {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = RolesSectionDef::deserialize(d)?;
+        Ok(Self {
+            orchestrator: raw.orchestrator.into_model(60, 30),
+            lane: raw.lane.into_model(200, 120),
+            fixer: raw.fixer.into_model(60, 30),
+            reviewer: raw.reviewer.into_model(60, 30),
+            brief_writer: raw.brief_writer.into_model(60, 30),
+            merger: raw.merger.into_model(60, 30),
+            scribe: raw.scribe.into_model(60, 30),
+            digest: raw.digest.into_model(60, 30),
+        })
+    }
+}
+
 impl Default for RolesSection {
     fn default() -> Self {
         let mut merger = RoleModel::new("sonnet", None);
         merger.escalate = Some("opus".into());
+        let mut lane = RoleModel::new("opus", Some("high"));
+        lane.max_turns = 200;
+        lane.timeout_min = 120;
         Self {
             orchestrator: RoleModel::new("opus", Some("high")),
-            lane: RoleModel::new("opus", Some("high")),
+            lane,
             fixer: RoleModel::new("opus", Some("medium")),
             reviewer: RoleModel::new("sonnet", None),
             brief_writer: RoleModel::new("sonnet", None),

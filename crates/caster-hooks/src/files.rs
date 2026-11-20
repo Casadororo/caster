@@ -1,10 +1,10 @@
 //! The ops-dir files the handlers keep and read (architecture §5, §10.4):
 //!
-//! - `sessions.json` ([`SessionsFile`]): every session seen at SessionStart in this project, with its role. At most
-//!   one is the orchestrator, registered by the up token or an owner-typed `/caster:orchestrate`.
+//! - `sessions.json` ([`SessionsFile`]): every session seen at SessionStart, with the role and worktree a token
+//!   registered. At most one is the orchestrator.
 //! - `lanes.json` (`caster.lane.list/1`, [`LaneList`]): Agent and Workflow lanes, and the pending launches the
 //!   Agent hook records, keyed by slice ID until SubagentStart or `caster lane setup --id` completes them.
-//! - `up-token.json`: the one-time token `caster up` writes, `{nonce, created, expires}`; consumed by deletion.
+//! - `up-token.json` and `engine/tokens/<nonce>.json`: one-time registration tokens, consumed by deletion.
 //! - `snapshot.json`: caster-state's cache of `caster.status/1`, read for the launch checks.
 //! - `hooks.log`: one line per handler error, never a payload.
 //!
@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 pub const SESSIONS_FILE: &str = "sessions.json";
 pub const LANES_FILE: &str = "lanes.json";
 pub const UP_TOKEN_FILE: &str = "up-token.json";
+pub const ENGINE_TOKENS_DIR: &str = "engine/tokens";
 pub const SNAPSHOT_FILE: &str = "snapshot.json";
 pub const HOOKS_LOG: &str = "hooks.log";
 
@@ -37,19 +38,37 @@ const LANES_MAX: usize = 300;
 /// How much of the ledger's end the hold and cut readers look at.
 pub(crate) const LEDGER_TAIL: u64 = 256 * 1024;
 
+/// The one-time registration token of an engine step, stored as `engine/tokens/<nonce>.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepToken {
+    pub step: String,
+    pub role: Role,
+    pub slice: String,
+    pub worktree: String,
+    pub expires: DateTime<Utc>,
+}
+
 /// One session seen in this project.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct SessionEntry {
     pub session_id: String,
-    /// `orchestrator` when registered (§10.4), else `interactive`.
+    /// The registered role, else `interactive`.
     pub role: Role,
     /// How the session became the orchestrator.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<RoleVia>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub registered_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     pub first_seen: Option<DateTime<Utc>>,
     pub last_seen: Option<DateTime<Utc>>,
     /// The SessionStart source of the last start: `startup`, `resume`, `clear`, `compact` or `fork`.
@@ -115,6 +134,23 @@ impl SessionsFile {
         e.role = Role::Orchestrator;
         e.via = Some(via);
         e.registered_at = Some(at);
+        e.step = None;
+        e.slice = None;
+        e.worktree = None;
+        e.first_seen.get_or_insert(at);
+        e.last_seen = Some(at);
+        self.prune();
+    }
+
+    /// Registers the role and worktree of an engine step.
+    pub fn register_step(&mut self, session_id: &str, token: &StepToken, at: DateTime<Utc>) {
+        let e = self.entry(session_id);
+        e.role = token.role;
+        e.via = None;
+        e.registered_at = Some(at);
+        e.step = Some(token.step.clone());
+        e.slice = Some(token.slice.clone());
+        e.worktree = Some(token.worktree.clone());
         e.first_seen.get_or_insert(at);
         e.last_seen = Some(at);
         self.prune();
@@ -144,11 +180,25 @@ pub fn read_sessions(ops: &Path) -> SessionsFile {
     opsfs::read_json(&ops.join(SESSIONS_FILE)).unwrap_or_default()
 }
 
-/// Whether a session is the registered orchestrator.
-pub(crate) fn is_orchestrator(ops: &Path, session_id: &str) -> bool {
+/// The role a token registered for this session.
+pub(crate) fn registered_role(ops: &Path, session_id: &str) -> Option<Role> {
     read_sessions(ops)
         .get(session_id)
-        .is_some_and(|s| s.role == Role::Orchestrator)
+        .and_then(|s| (s.registered_at.is_some() && s.role != Role::Interactive).then_some(s.role))
+}
+
+/// The worktree a step token registered for this session.
+pub(crate) fn session_worktree(ops: &Path, session_id: &str) -> Option<PathBuf> {
+    read_sessions(ops).get(session_id).and_then(|s| {
+        if s.registered_at.is_some() {
+            s.worktree
+                .as_deref()
+                .filter(|w| !w.trim().is_empty())
+                .map(PathBuf::from)
+        } else {
+            None
+        }
+    })
 }
 
 /// Changes `sessions.json` under the held lock.
@@ -264,6 +314,29 @@ pub(crate) fn consume_up_token(ops: &Path, _lock: &OpsLock, nonce: &str, now: Da
         return false;
     }
     std::fs::remove_file(&path).is_ok()
+}
+
+/// Consumes a fresh engine step token whose file name matches `nonce`, under the held ops lock.
+pub(crate) fn consume_step_token(ops: &Path, _lock: &OpsLock, nonce: &str, now: DateTime<Utc>) -> Option<StepToken> {
+    let wanted = nonce.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    let path = std::fs::read_dir(ops.join(ENGINE_TOKENS_DIR))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.extension().is_some_and(|e| e == "json")
+                && p.file_stem()
+                    .is_some_and(|stem| constant_eq(stem.to_string_lossy().as_bytes(), wanted.as_bytes()))
+        })?;
+    let token = opsfs::read_json::<StepToken>(&path)?;
+    if now > token.expires || token.role.agent_name().is_none() {
+        return None;
+    }
+    std::fs::remove_file(&path).ok()?;
+    Some(token)
 }
 
 /// Compares two byte strings in time that depends only on their lengths.

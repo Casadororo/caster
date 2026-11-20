@@ -772,6 +772,14 @@ fn project_config_defaults_match_the_architecture() {
         toml::from_str("schema = 1\n[project]\nid = \"x\"\n[gate]\nverify = \"make test\"\n").unwrap();
     assert_eq!(minimal.git, config::GitSection::default());
     assert_eq!(minimal.gate.verify.steps(), ["make test"]);
+    assert_eq!(
+        (minimal.roles.lane.max_turns, minimal.roles.lane.timeout_min),
+        (200, 120)
+    );
+    assert_eq!(
+        (minimal.roles.reviewer.max_turns, minimal.roles.reviewer.timeout_min),
+        (60, 30)
+    );
 
     let toml_text = toml::to_string(&expected).unwrap();
     assert_eq!(toml::from_str::<config::ProjectConfig>(&toml_text).unwrap(), expected);

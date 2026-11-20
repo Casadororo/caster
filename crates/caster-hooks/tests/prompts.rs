@@ -10,6 +10,8 @@ use caster_io::opsfs;
 use caster_op::fakes;
 use common::*;
 use serde_json::json;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 fn prompt(w: &World, who: &Who, text: &str) -> String {
     let out = w.run(HookEvent::UserPrompt, who, json!({"prompt": text}));
@@ -292,6 +294,104 @@ fn orchestrator_registration_needs_token_or_owner_prompt() {
         w.sessions().orchestrator().map(|s| s.session_id.clone()).as_deref(),
         Some("s8")
     );
+}
+
+fn write_step_token(w: &World, nonce: &str, role: Role, expires_in_min: i64) {
+    let mut token = caster_hooks::files::StepToken::default();
+    token.step = "build".into();
+    token.role = role;
+    token.slice = ID.into();
+    token.worktree = slash(&w.lane);
+    token.expires = fakes::epoch() + chrono::Duration::minutes(expires_in_min);
+    opsfs::write_json(&w.ops.join("engine/tokens").join(format!("{nonce}.json")), &token).unwrap();
+}
+
+fn start_step_with_caster(w: &World, who: &Who, nonce: &str) {
+    let path = w.ops.join("engine/tokens").join(format!("{nonce}.json"));
+    let mut token: caster_hooks::files::StepToken = opsfs::read_json(&path).unwrap();
+    token.expires = chrono::Utc::now() + chrono::Duration::minutes(10);
+    opsfs::write_json(&path, &token).unwrap();
+    let config = w.scratch().join("user.toml");
+    std::fs::write(
+        &config,
+        format!("schema = 1\n[ops]\nroot = \"{}\"\n", slash(&w.scratch().join("ops"))),
+    )
+    .unwrap();
+    let input = who.input(HookEvent::SessionStart, json!({"source": "startup"}));
+    let mut child = Command::new(caster_testkit::built_bin("caster"))
+        .args(["hook", "session-start"])
+        .current_dir(&who.cwd)
+        .env_clear()
+        .envs(caster_testkit::system_env())
+        .envs(w.repo.git_env().vars().to_vec())
+        .env("CASTER_CONFIG", &config)
+        .envs(who.env_refs())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&input).unwrap())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn step_token_registers_the_role_once() {
+    let w = World::new();
+    write_step_token(&w, "step-once", Role::Lane, 10);
+    let who = Who::session("headless-lane", &w.lane).with_env("CASTER_STEP_TOKEN", "step-once");
+    start_step_with_caster(&w, &who, "step-once");
+    let sessions = w.sessions();
+    let entry = sessions.get("headless-lane").unwrap();
+    assert_eq!(entry.role, Role::Lane);
+    assert_eq!(entry.step.as_deref(), Some("build"));
+    assert_eq!(entry.slice.as_deref(), Some(ID));
+    assert_eq!(entry.worktree.as_deref(), Some(slash(&w.lane).as_str()));
+    assert!(!w.ops.join("engine/tokens/step-once.json").exists());
+
+    let reused = Who::session("headless-reused", &w.lane).with_env("CASTER_STEP_TOKEN", "step-once");
+    w.run(HookEvent::SessionStart, &reused, json!({"source": "startup"}));
+    assert_eq!(role_of(&w, "headless-reused"), Role::Interactive);
+
+    write_step_token(&w, "step-expired", Role::Reviewer, -1);
+    let expired = Who::session("headless-expired", &w.lane).with_env("CASTER_STEP_TOKEN", "step-expired");
+    w.run(HookEvent::SessionStart, &expired, json!({"source": "startup"}));
+    assert_eq!(role_of(&w, "headless-expired"), Role::Interactive);
+}
+
+#[test]
+fn caster_role_without_a_token_is_interactive() {
+    let w = World::new();
+    let who = Who::session("role-hint", &w.lane).with_env("CASTER_ROLE", "lane");
+    w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
+    assert_eq!(role_of(&w, "role-hint"), Role::Interactive);
+}
+
+#[test]
+fn registered_lane_session_is_confined_to_its_worktree() {
+    let w = World::new();
+    write_step_token(&w, "step-confined", Role::Lane, 10);
+    let who = Who::session("headless-confined", w.root()).with_env("CASTER_STEP_TOKEN", "step-confined");
+    w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
+    assert_denied(
+        &w.pre(
+            &who,
+            "Write",
+            json!({"file_path": w.at_root("src/x.rs"), "content": "x"}),
+        ),
+        "R-PATH-02",
+    );
+    assert_passed(&w.pre(
+        &who,
+        "Write",
+        json!({"file_path": w.at_lane("src/x.rs"), "content": "x"}),
+    ));
 }
 
 #[test]

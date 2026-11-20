@@ -323,17 +323,29 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
         let now = c.now();
         let source = c.input.source.clone();
         let cwd = util::display(&c.cwd);
-        let token = c
+        let up_token = c
             .ctx
             .env
             .get("CASTER_UP_TOKEN")
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(str::to_string);
+        let step_token = c
+            .ctx
+            .env
+            .get("CASTER_STEP_TOKEN")
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
         let r = files::lock(ops).and_then(|lock| {
             files::update_sessions(ops, &lock, |f| f.seen(&session, now, source.as_deref(), Some(&cwd)))?;
+            let step = step_token
+                .as_deref()
+                .and_then(|t| files::consume_step_token(ops, &lock, t, now));
             let mut registered = false;
-            if let Some(t) = token.as_deref()
+            if let Some(step) = step {
+                files::update_sessions(ops, &lock, |f| f.register_step(&session, &step, now))?;
+            } else if let Some(t) = up_token.as_deref()
                 && files::consume_up_token(ops, &lock, t, now)
             {
                 files::update_sessions(ops, &lock, |f| f.register_orchestrator(&session, RoleVia::UpToken, now))?;

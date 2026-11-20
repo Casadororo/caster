@@ -15,7 +15,7 @@
 //!   for the orchestrator and interactive sessions.
 //!
 //! **What the handlers keep** in the ops dir (`<ops.root>/<project.id>/`, see [`files`]): `sessions.json` (the
-//! sessions seen and the registered orchestrator), `lanes.json` (Agent and Workflow lanes and pending launches, as
+//! sessions seen and their registered roles), `lanes.json` (Agent and Workflow lanes and pending launches, as
 //! `caster.lane.list/1`), the ledger, `hooks.log` (errors only, never payloads), and `reviews/<key>.json` for a
 //! reviewer's final message. PreToolUse never spawns git and never reads the whole ledger: it reads
 //! `sessions.json`, `lanes.json`, `snapshot.json` and, on the rare launch path, the ledger's tail.
@@ -117,6 +117,12 @@ impl Call<'_> {
 
     /// The worktree the acting role is confined to, or works in (§10.5).
     pub fn worktree(&self) -> Option<PathBuf> {
+        if matches!(self.role, Role::Lane | Role::Fixer)
+            && let Some(ops) = self.ops()
+            && let Some(worktree) = files::session_worktree(ops, self.session())
+        {
+            return Some(worktree);
+        }
         role::worktree_of(self.role, &self.cwd)
     }
 

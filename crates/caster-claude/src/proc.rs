@@ -142,6 +142,32 @@ pub(crate) fn run(mut cmd: Command, timeout: Duration) -> Result<Finished, RunEr
     })
 }
 
+/// Kills a child and, best effort, the processes it started.
+pub(crate) fn kill_tree(child: &mut std::process::Child) {
+    let pid = child.id().to_string();
+    #[cfg(windows)]
+    let tree = ("taskkill", vec!["/PID", pid.as_str(), "/T", "/F"]);
+    #[cfg(not(windows))]
+    let tree = ("pkill", vec!["-KILL", "-P", pid.as_str()]);
+    let mut cmd = Command::new(tree.0);
+    cmd.args(&tree.1)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hide_window(&mut cmd);
+    if let Ok(mut killer) = cmd.spawn() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match killer.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let _ = killer.kill();
+    }
+    let _ = child.kill();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
