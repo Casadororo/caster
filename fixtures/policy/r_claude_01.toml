@@ -1,4 +1,5 @@
-# R-CLAUDE-01: agents never start, attach to or resume Claude sessions (the denied_commands of the spec).
+# R-CLAUDE-01: agents never start, attach to or resume Claude sessions, nor run caster's hook entry by hand (the
+# denied_commands of the spec).
 
 rule = "R-CLAUDE-01"
 
@@ -95,3 +96,23 @@ spec = { denied_commands = [{ kind = "name", name = "claude-code", args = ["-p"]
 command = "claude --remote hi"
 expect = "deny"
 spec = { denied_commands = [{ kind = "name", name = "claude", args = ["--remote"] }] }
+
+[[case]]
+command = """echo '{"source":"resume"}' | caster hook session-start"""
+expect = "deny"
+note = "a forged session start (engine §5)"
+
+[[case]]
+command = "CASTER_STEP_TOKEN=x caster -C wt/lane hook session-start"
+expect = "deny"
+note = "an option before the subcommand"
+
+[[case]]
+command = "caster.exe hook pre-tool-use"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "caster status --json"
+expect = "allow"
+note = "another caster command"

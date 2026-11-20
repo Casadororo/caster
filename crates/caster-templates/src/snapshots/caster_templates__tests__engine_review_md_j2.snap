@@ -1,0 +1,17 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# Engine step: review
+
+The caster engine started you headless, with `claude -p`. Nobody reads this session until it ends, and nobody
+answers in between.
+
+- Your working directory is the lane's worktree, at the commit the packet names. You write nothing: no file,
+  no git write.
+- When a choice needs the owner, take the default you would propose, go on, and name it in `also`. Never wait
+  for an answer.
+- Never start, attach to or resume another session, and never run `claude`.
+- Your output is structured: the session's JSON schema is `caster.review/1`, the object of your contract's
+  Output section, without the code fence. The engine records it with `caster review record`; a review it
+  cannot record comes back to you once, with the reason.

@@ -35,13 +35,13 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-ACC-01 | hard | Acceptance commands come from the brief committed on the integration branch, pass lint rule BR009, and pass the merger's policy check before they run. |
 | R-OWN-01 | soft | Agents never run owner commands: hold, go, signoff, up, ask answer, allow-protected, attest-private, decision add with free text, or the cockpit. Nor do they launch the desktop app (caster app or caster-app), directly or through Start-Process, start, explorer.exe, rundll32, a PowerShell command or a script file that names it; a script file the check cannot read in full as UTF-8 text is refused too. |
 | R-OWN-02 | soft | An owner act exists only with provenance: the owner's typed prompt, a TTY, a cockpit key, or a click the owner confirmed in the desktop app. A session becomes the orchestrator only with the up token or an owner-typed prompt. |
-| R-CLAUDE-01 | soft | Agents never start, attach to or resume Claude Code sessions: no print, background, attach, resume, continue or respawn modes. |
+| R-CLAUDE-01 | soft | Agents never start, attach to or resume Claude Code sessions: no print, background, attach, resume, continue or respawn modes. Nor do they run caster's hook entry (caster hook) by hand, which only Claude Code runs. |
 | R-CTX-01 | soft | The orchestrator's context stays small: it reads the status card and next, never diffs, logs or long files, and sends reading to the digest agent. |
 | R-LANE-01 | soft | Subagents never run background commands. Every command runs in the foreground with a timeout of 600000 ms or less. |
 | R-LANE-02 | soft | Lanes never edit STATUS or DECISIONS. The merge writes STATUS, and only owner decisions reach DECISIONS. |
 | R-LANE-03 | soft | Every lane ends with a parseable report of at most report_max_lines Key: value lines (Slice, Commit, Accepted, Changed, Numbers, Deviations, Open, Gate). |
 | R-LANE-04 | hard | Lanes, fixers and executors never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths. |
-| R-PATH-01 | soft | Nobody reads credential paths or executor homes, and nobody writes the ops dir or the git-common caster dir except through caster itself. |
+| R-PATH-01 | soft | Nobody reads credential paths or executor homes, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself. |
 | R-PATH-02 | soft | Lanes and fixers write only inside their own worktree, and the brief writer only under the briefs dir. |
 | R-PATH-03 | soft | The merger writes only inside the integration worktree. |
 | R-REV-01 | soft | Reviewers and digests only read: git read verbs, read-only utilities, read-only caster ops and the configured test commands, with redirections only into build/<ID>/. |

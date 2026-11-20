@@ -251,6 +251,51 @@ pub fn plugin_files() -> Result<Vec<(String, String)>, CasterError> {
         .collect()
 }
 
+/// The prefix of the templates of the plugin's agents (`plugin/agents/<name>.md.j2`).
+pub const AGENTS_PREFIX: &str = "plugin/agents/";
+
+/// The prefix of the engine's step contracts (`engine/<kind>.md.j2`, docs/design/engine.md §3.3).
+pub const ENGINE_CONTRACTS_PREFIX: &str = "engine/";
+
+/// The `tools:` of a plugin agent's frontmatter (`plugin/agents/<name>.md.j2`), in order: the tools a headless
+/// step of that role may use (`--allowedTools`, docs/design/engine.md §3.3). `NOT_FOUND` for an agent with no
+/// template; `INTERNAL` for one whose frontmatter lists no tools.
+pub fn agent_tools(name: &str) -> Result<Vec<String>, CasterError> {
+    let file = format!("{AGENTS_PREFIX}{name}.md.j2");
+    let text = source(&file).ok_or_else(|| {
+        CasterError::new(
+            ErrorCode::NotFound,
+            format!("no plugin agent template named {name} ({file})"),
+        )
+    })?;
+    let text = text.replace("\r\n", "\n");
+    let tools: Vec<String> = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split("\n---").next())
+        .and_then(|front| front.lines().find_map(|l| l.strip_prefix("tools:")))
+        .unwrap_or_default()
+        .split(',')
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tools.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::Internal,
+            format!("the frontmatter of {file} lists no tools"),
+        ));
+    }
+    Ok(tools)
+}
+
+/// The contract of an engine step of `kind` (`build`, `review` or `brief`), rendered from
+/// `engine/<kind>.md.j2`.
+pub fn engine_contract(kind: &str) -> Result<String, CasterError> {
+    render(
+        &format!("{ENGINE_CONTRACTS_PREFIX}{kind}.md.j2"),
+        &TemplateCtx::new().with("version", json!(VERSION)),
+    )
+}
+
 /// Quotes a string for POSIX sh as one single-quoted word.
 pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))

@@ -164,6 +164,9 @@ pub struct StepAgent {
     /// When that process started, in Unix seconds: with the pid, it tells the same process from a reused pid.
     pub pid_started: Option<u64>,
     pub cwd: String,
+    /// A review step's: the review packet's commit at the step's start, which its review must name (engine §3.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_sha: Option<String>,
 }
 
 /// What an agent step cost, from its final result message.
@@ -209,6 +212,27 @@ pub struct StepRecord {
     pub recoveries: u32,
     /// A stop cancelled the step while its agent ran: the next start resumes it.
     pub resumable: bool,
+    /// How long the step's agent runs have run, in milliseconds. The role's timeout counts this run time only,
+    /// never the time while no engine ran (engine §4.3).
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub ran_ms: u64,
+    /// The stalls the step resumed: the first is resumed once, a second fails the step (engine §4.4).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub stalls: u32,
+    /// The outputs an op refused that the step sent back to its session: one per step (engine §3.3).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub refused: u32,
+    /// The lint rounds of a brief step's findings sent back to its session: one per step (engine §3.3).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lint_rounds: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One running step in the StatusCard's engine summary.

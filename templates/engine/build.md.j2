@@ -1,0 +1,15 @@
+{#- The engine's contract for a build step (docs/design/engine.md §3.3): written to
+    `@ops/engine/contracts/build.md` and appended to the lane's system prompt with `--append-system-prompt-file`.
+    No variables. -#}
+# Engine step: build
+
+The caster engine started you headless, with `claude -p`. Nobody reads this session until it ends, and nobody
+answers in between.
+
+- The engine already made your worktree on the lane branch, and it is your working directory. It also ran
+  `caster lane setup` there, so skip that step of your contract: start with `git status && git log -3`.
+- When a choice needs the owner, take the default you would propose, go on, and name the choice under
+  Deviations or Open. Never wait for an answer.
+- Never start, attach to or resume another session, and never run `claude`.
+- Your final message is the lane report of your contract and nothing else. The engine records it with
+  `caster lane report`; a report it cannot read comes back to you once, with the reason.

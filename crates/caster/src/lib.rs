@@ -76,7 +76,11 @@ pub fn context_in(dir: &Path, env: EnvFacts) -> Result<Ctx, CasterError> {
 /// whose config is missing or invalid gets a handle with `ConfigSource::Defaults` and the load error in
 /// `project_error`, so the handlers run the universal rules.
 pub fn hook_context(cwd: Option<&Path>) -> Result<Ctx, CasterError> {
-    let env = EnvFacts::detect();
+    hook_context_from(cwd, EnvFacts::detect())
+}
+
+/// [`hook_context`] from environment facts the hook captured at its start.
+pub(crate) fn hook_context_from(cwd: Option<&Path>, env: EnvFacts) -> Result<Ctx, CasterError> {
     let cwd = resolve_cwd(cwd.filter(|c| c.is_dir()))?;
     let mut opts = GlobalOpts::default();
     opts.json = true;

@@ -272,7 +272,7 @@ tests = [
 [[rule]]
 id = "R-CLAUDE-01"
 tags = ["claude", "sessions"]
-text = "Agents never start, attach to or resume Claude Code sessions: no print, background, attach, resume, continue or respawn modes."
+text = "Agents never start, attach to or resume Claude Code sessions: no print, background, attach, resume, continue or respawn modes. Nor do they run caster's hook entry (caster hook) by hand, which only Claude Code runs."
 why = "A session started by an agent escapes the team's hooks, budget and owner, and spends quota nobody planned."
 strength = "soft"
 applies_to = [
@@ -352,7 +352,7 @@ tests = ["policy_table_r_lane_04", "protected_path_write_denied", "merge_stage_r
 [[rule]]
 id = "R-PATH-01"
 tags = ["paths", "credentials"]
-text = "Nobody reads credential paths or executor homes, and nobody writes the ops dir or the git-common caster dir except through caster itself."
+text = "Nobody reads credential paths or executor homes, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself."
 why = "Credentials leak through reads, and hand-written ops or gate records forge the evidence that stages and merges rely on."
 strength = "soft"
 applies_to = ["all"]

@@ -1,0 +1,18 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: "redact(&render_for(name, \"rust\"))"
+---
+# Engine step: brief
+
+The caster engine started you headless, with `claude -p`. Nobody reads this session until it ends, and nobody
+answers in between.
+
+- You write no file and run no `caster brief` command: this step replaces steps 1, 3 and 4 of your contract.
+  Read the code you need to point at, and write the whole brief in your answer.
+- When a choice needs the owner, take the default you would propose, go on, and name it under Out of scope or
+  in the Stop rule. Never wait for an answer.
+- Never start, attach to or resume another session, and never run `claude`.
+- Your output is structured: `{"brief": "<the whole brief>"}`, from its title line `# <ID>: <title>` and the
+  mode comment under it to its last section. The engine writes it to the briefs directory, runs
+  `caster brief lint` and commits it. Lint findings, or an output it cannot use, come back to you once: answer
+  with the whole corrected brief.

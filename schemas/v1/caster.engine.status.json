@@ -218,6 +218,30 @@
           "description": "A stop cancelled the step while its agent ran: the next start resumes it.",
           "type": "boolean",
           "default": false
+        },
+        "ran_ms": {
+          "description": "How long the step's agent runs have run, in milliseconds. The role's timeout counts this run time only,\nnever the time while no engine ran (engine §4.3).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stalls": {
+          "description": "The stalls the step resumed: the first is resumed once, a second fails the step (engine §4.4).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "refused": {
+          "description": "The outputs an op refused that the step sent back to its session: one per step (engine §3.3).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "lint_rounds": {
+          "description": "The lint rounds of a brief step's findings sent back to its session: one per step (engine §3.3).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [
@@ -340,6 +364,13 @@
         "cwd": {
           "type": "string",
           "default": ""
+        },
+        "review_sha": {
+          "description": "A review step's: the review packet's commit at the step's start, which its review must name (engine §3.3).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

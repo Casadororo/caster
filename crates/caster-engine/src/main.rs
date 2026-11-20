@@ -4,7 +4,7 @@
 //! owner act.
 
 use caster_contracts::CasterError;
-use caster_engine::{Agents, Engine, EngineOptions, NoAgents};
+use caster_engine::{Agents, ClaudeAgents, Engine, EngineOptions};
 use caster_op::EnvFacts;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -85,7 +85,7 @@ fn run(args: &[String]) -> Result<(), CasterError> {
         .unwrap_or_default()
         .to_string();
     caster_state::engine::consume_start_token(&p.ops_dir, &token, ctx.now())?;
-    let agents = agents(&env)?;
+    let agents = agents(&ctx)?;
     let factory_env = env.clone();
     let factory: caster_engine::CtxFactory = Box::new(move |d| caster::context_in(d, factory_env.clone()));
     let mut engine = Engine::new(
@@ -104,10 +104,12 @@ fn run(args: &[String]) -> Result<(), CasterError> {
     engine.run()
 }
 
-/// The agents of this build: the scripted fake when a `fake-agents` build is given a script, else none.
-fn agents(env: &EnvFacts) -> Result<Box<dyn Agents>, CasterError> {
+/// The agents of this build: `claude -p` sessions through the user config's `[claude] cli`, or the scripted fake
+/// when a `fake-agents` build is given a script.
+fn agents(ctx: &caster_op::Ctx) -> Result<Box<dyn Agents>, CasterError> {
     #[cfg(feature = "fake-agents")]
-    if let Some(script) = env
+    if let Some(script) = ctx
+        .env
         .get(caster_engine::scripted::FAKE_AGENTS_VAR)
         .filter(|s| !s.trim().is_empty())
     {
@@ -115,6 +117,5 @@ fn agents(env: &EnvFacts) -> Result<Box<dyn Agents>, CasterError> {
             std::path::Path::new(script),
         )?));
     }
-    let _ = env;
-    Ok(Box::new(NoAgents))
+    Ok(Box::new(ClaudeAgents::from_ctx(ctx)))
 }

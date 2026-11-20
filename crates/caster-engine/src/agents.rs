@@ -1,7 +1,7 @@
 //! Agent steps behind a trait (docs/design/engine.md §3.2): the engine decides when a step starts, records it and
-//! follows it; an [`Agents`] implementation runs the model. E1c implements it with `caster_claude::headless`
-//! (one `claude -p` session per step, cancelled through its `StepControl`); E1b ships [`NoAgents`], which runs
-//! none, and the scripted fake of [`crate::scripted`] for tests.
+//! follows it; an [`Agents`] implementation runs the model. [`crate::claude::ClaudeAgents`] (E1c) implements it
+//! with `caster_claude::headless`: one `claude -p` session per step, cancelled through its `StepControl`.
+//! [`NoAgents`] runs none, and the scripted fake of [`crate::scripted`] serves the tests.
 
 use caster_contracts::engine::{StepAgent, StepCost, StepKind, StepRecord};
 use caster_contracts::ledger::Role;
@@ -35,6 +35,10 @@ pub struct AgentTask {
 #[non_exhaustive]
 pub enum AgentPoll {
     Running,
+    /// Still running: the engine records this agent, so a restart checks the right pid. It is a new process of
+    /// the same session (a resume after a stall, or an output sent back), or the pid of a run that was not known
+    /// yet when the run was launched.
+    Relaunched(StepAgent),
     Ended(AgentEnd),
 }
 
@@ -77,6 +81,10 @@ impl AgentEnd {
 /// each running step's recorded agent, then [`Agents::poll`] for the live ones (it follows them again) and
 /// [`Agents::resume`] once for the dead ones (docs/design/engine.md §8). `poll` therefore works from the step
 /// record (its session, pid and stream), not only from what this process started.
+///
+/// `poll` and `cancel` take the record mutably: an implementation keeps the step's tallies there (its run time,
+/// stalls, send-backs and cost), and the engine writes the record whenever a call changed it, so a restart
+/// continues from them.
 pub trait Agents: Send {
     /// Whether this implementation runs agent steps at all. When it does not, the engine starts none: it runs
     /// the mechanical steps only, and makes no lane worktree, since no lane would build in it.
@@ -88,10 +96,10 @@ pub trait Agents: Send {
     fn start(&mut self, ctx: &Ctx, task: &AgentTask) -> Result<StepAgent, CasterError>;
 
     /// How the step is doing; [`AgentPoll::Ended`] once, after which the engine stops polling it.
-    fn poll(&mut self, ctx: &Ctx, step: &StepRecord) -> AgentPoll;
+    fn poll(&mut self, ctx: &Ctx, step: &mut StepRecord) -> AgentPoll;
 
     /// Kills the step's process tree. The step stays resumable: its session is kept.
-    fn cancel(&mut self, step: &StepRecord);
+    fn cancel(&mut self, step: &mut StepRecord);
 
     /// Resumes a stopped or lost step in its session (`claude -p --resume`) and returns its new agent.
     fn resume(&mut self, ctx: &Ctx, step: &StepRecord) -> Result<StepAgent, CasterError>;
@@ -102,7 +110,7 @@ pub trait Agents: Send {
     }
 }
 
-/// The agents of a caster that runs none (before E1c): every start is refused and [`Agents::enabled`] is false.
+/// The agents of a caster that runs none: every start is refused and [`Agents::enabled`] is false.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoAgents;
 
@@ -124,11 +132,11 @@ impl Agents for NoAgents {
         Err(Self::refused())
     }
 
-    fn poll(&mut self, _ctx: &Ctx, _step: &StepRecord) -> AgentPoll {
+    fn poll(&mut self, _ctx: &Ctx, _step: &mut StepRecord) -> AgentPoll {
         AgentPoll::Ended(AgentEnd::failed(Self::refused().message))
     }
 
-    fn cancel(&mut self, _step: &StepRecord) {}
+    fn cancel(&mut self, _step: &mut StepRecord) {}
 
     fn resume(&mut self, _ctx: &Ctx, _step: &StepRecord) -> Result<StepAgent, CasterError> {
         Err(Self::refused())
@@ -137,26 +145,19 @@ impl Agents for NoAgents {
 
 /// When a process started, in Unix seconds; `None` when it does not run (or is a zombie).
 pub fn process_started(pid: u32) -> Option<u64> {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
-    if pid == 0 {
-        return None;
-    }
-    let mut sys = System::new().ok()?;
-    let p = Pid::from_u32(pid);
-    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[p]), true, ProcessRefreshKind::nothing());
-    let proc = sys.process(p)?;
-    if matches!(proc.status(), ProcessStatus::Zombie | ProcessStatus::Dead) {
-        return None;
-    }
-    Some(proc.start_time())
+    caster_claude::headless::process_started(pid)
 }
 
-/// Whether `pid` runs and, when `started` is known, started then (within 2 s): a reused pid is another process.
+/// Whether `pid` runs and started at `started` (within 2 s). A pid whose start time is unknown never matches: it
+/// may be another process's by now, so the engine neither follows nor kills it, and takes the step as dead
+/// (engine §8).
 pub fn process_matches(pid: Option<u32>, started: Option<u64>) -> bool {
-    let Some(at) = pid.and_then(process_started) else {
-        return false;
-    };
-    started.is_none_or(|s| at.abs_diff(s) <= 2)
+    match (pid, started) {
+        (Some(pid), Some(started)) => {
+            caster_claude::headless::ProcessWatch::new(pid, started).is_some_and(|mut w| w.alive())
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -168,7 +169,10 @@ mod tests {
         let me = std::process::id();
         let started = process_started(me).expect("this process runs");
         assert!(process_matches(Some(me), Some(started)));
-        assert!(process_matches(Some(me), None));
+        assert!(
+            !process_matches(Some(me), None),
+            "a pid without its start time never matches"
+        );
         assert!(!process_matches(Some(me), Some(started + 3600)), "a reused pid");
         assert!(!process_matches(None, None));
         assert!(!process_matches(Some(0), None));

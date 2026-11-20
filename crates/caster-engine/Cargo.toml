@@ -25,17 +25,22 @@ fake-agents = []
 
 [dependencies]
 caster.workspace = true
+caster-adopt.workspace = true
+caster-claude.workspace = true
 caster-contracts.workspace = true
+caster-formats.workspace = true
+caster-hooks.workspace = true
 caster-io.workspace = true
 caster-merge.workspace = true
 caster-op.workspace = true
 caster-state.workspace = true
+caster-templates.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sysinfo.workspace = true
 
 [dev-dependencies]
 caster-engine = { path = ".", features = ["fake-agents"] }
 caster-testkit.workspace = true
+sysinfo.workspace = true
 tempfile.workspace = true

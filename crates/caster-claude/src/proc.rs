@@ -158,7 +158,17 @@ pub(crate) fn own_process_group(cmd: &mut Command) {
 /// Kills a child and, best effort, the processes it started: on Windows its tree (`taskkill /T /F`), on Unix its
 /// process group, which [`own_process_group`] gave it.
 pub(crate) fn kill_tree(child: &mut std::process::Child) {
-    let pid = child.id().to_string();
+    kill_pid_tree(child.id());
+    let _ = child.kill();
+}
+
+/// [`kill_tree`] by pid, for a process this one did not start (a step an earlier engine started, docs/design/
+/// engine.md §8): its tree on Windows, its process group on Unix.
+pub(crate) fn kill_pid_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let pid = pid.to_string();
     #[cfg(windows)]
     let tree = ("taskkill", ["/PID".to_string(), pid, "/T".into(), "/F".into()]);
     #[cfg(not(windows))]
@@ -183,7 +193,59 @@ pub(crate) fn kill_tree(child: &mut std::process::Child) {
         let _ = killer.kill();
         let _ = killer.wait();
     }
-    let _ = child.kill();
+}
+
+/// When a process started, in Unix seconds; `None` when it does not run (or is a zombie) or the process table
+/// cannot be read. With the pid it tells one process from a later one that reuses the pid.
+pub fn process_started(pid: u32) -> Option<u64> {
+    ProcessWatch::new(pid, 0)?.started_now()
+}
+
+/// The start time a process recorded at its spawn and its start time now may differ by this much (seconds).
+const START_SKEW_SECS: u64 = 2;
+
+/// A watch on one process, identified by its pid and its start time: one process table, refreshed for that pid
+/// only on each [`ProcessWatch::alive`]. A pid whose start time is unknown never matches (docs/design/engine.md §8).
+#[derive(Debug)]
+pub struct ProcessWatch {
+    sys: sysinfo::System,
+    pid: sysinfo::Pid,
+    started: u64,
+}
+
+impl ProcessWatch {
+    /// A watch on `pid`, which started at `started` (Unix seconds); `None` when the process table cannot be read.
+    pub fn new(pid: u32, started: u64) -> Option<Self> {
+        if pid == 0 {
+            return None;
+        }
+        Some(Self {
+            sys: sysinfo::System::new().ok()?,
+            pid: sysinfo::Pid::from_u32(pid),
+            started,
+        })
+    }
+
+    /// The process's start time now, when it runs.
+    fn started_now(&mut self) -> Option<u64> {
+        use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate};
+        self.sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[self.pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let p = self.sys.process(self.pid)?;
+        (!matches!(p.status(), ProcessStatus::Zombie | ProcessStatus::Dead)).then(|| p.start_time())
+    }
+
+    /// Whether the watched process still runs: its pid runs and started when it was recorded.
+    pub fn alive(&mut self) -> bool {
+        let started = self.started;
+        started != 0
+            && self
+                .started_now()
+                .is_some_and(|at| at.abs_diff(started) <= START_SKEW_SECS)
+    }
 }
 
 #[cfg(test)]

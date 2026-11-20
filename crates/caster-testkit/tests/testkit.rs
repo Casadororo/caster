@@ -177,6 +177,62 @@ fn fake_exec_commits_a_file_in_its_clone() {
 }
 
 #[test]
+fn fake_exec_plays_a_queue_of_runs_in_turn() {
+    let repo = FixtureRepo::new("main");
+    let queue = repo.scratch().join("queue");
+    std::fs::create_dir_all(&queue).unwrap();
+    std::fs::write(queue.join("01-first.jsonl"), "{\"run\":1,\"head\":\"{head}\"}\n").unwrap();
+    std::fs::write(
+        queue.join("01-first.env"),
+        "FAKE_EXEC_COMMIT=src/a.txt\nFAKE_EXEC_COMMIT_MESSAGE=G1-S1: add a\\n\\nCaster-Slice: G1-S1\n",
+    )
+    .unwrap();
+    std::fs::write(queue.join("02-second.jsonl"), "{\"run\":2,\"prompt\":\"{prompt}\"}\n").unwrap();
+    let call = |args: &[&str], stdin: &str| {
+        let mut cmd = fake_exec();
+        repo.git_env().apply(&mut cmd);
+        let mut child = cmd
+            .args(args)
+            .current_dir(repo.root())
+            .env("FAKE_EXEC_QUEUE", &queue)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let run = |stdin: &str| call(&["-p", "--output-format", "stream-json"], stdin);
+    // A call that is not a session run plays as if there were no queue, and takes nothing from it.
+    let other = call(&["agents", "--json"], "");
+    assert!(other.status.success());
+    assert_eq!(lines(&other)[0]["type"], "system", "the built-in run");
+    assert!(queue.join("01-first.jsonl").is_file());
+    let first = run("");
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let head = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    assert_eq!(
+        lines(&first)[0]["head"],
+        head.as_str(),
+        "{{head}} is HEAD after the commit"
+    );
+    assert_eq!(repo.subject("HEAD"), "G1-S1: add a");
+    assert!(repo.git(&["log", "-1", "--format=%B"]).contains("Caster-Slice: G1-S1"));
+    let second = run("go on");
+    assert_eq!(lines(&second)[0], serde_json::json!({"run": 2, "prompt": "go on"}));
+    assert_eq!(
+        repo.subject("HEAD"),
+        "G1-S1: add a",
+        "the first run's settings were its own"
+    );
+    assert!(queue.join("01-first.jsonl.taken").is_file() && queue.join("02-second.jsonl.taken").is_file());
+    let empty = run("");
+    assert_eq!(empty.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("is empty"));
+}
+
+#[test]
 fn built_bin_finds_fake_exec() {
     let p = caster_testkit::built_bin("fake-exec");
     assert!(p.is_file(), "{}", p.display());

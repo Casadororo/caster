@@ -311,10 +311,10 @@ impl Agents for Probe {
         self.seen.lock().unwrap().push(files::read_step(&self.ops, &task.step));
         Err(CasterError::new(ErrorCode::ProviderUnavailable, "probe"))
     }
-    fn poll(&mut self, _ctx: &Ctx, _step: &StepRecord) -> AgentPoll {
+    fn poll(&mut self, _ctx: &Ctx, _step: &mut StepRecord) -> AgentPoll {
         AgentPoll::Running
     }
-    fn cancel(&mut self, _step: &StepRecord) {}
+    fn cancel(&mut self, _step: &mut StepRecord) {}
     fn resume(&mut self, _ctx: &Ctx, _step: &StepRecord) -> Result<StepAgent, CasterError> {
         Err(CasterError::new(ErrorCode::ProviderUnavailable, "probe"))
     }
