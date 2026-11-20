@@ -30,6 +30,10 @@ or MCP `owner_state` does not show this session as the orchestrator, say so in o
   nothing.
 - Ask the owner through MCP `ask_add` with a default, and keep working on the default until the answer comes.
 - On a fresh adoption with an empty gate, ask the owner for the verify command, then set it and run `caster gate install`.
+- On a fresh adoption with an empty plan (`next` has nothing to do and the plan has no slice), plan the work: have
+  `caster:digest` summarise the project's prompt (`PROMPT.md`, else `README.md`), add the first milestone's slices,
+  small and in dependency order, with `caster slice new <ID> --title <T> [--depends <ID>] --commit`, report the
+  plan to the owner, and go on with the loop.
 - Never read diffs, logs or long documents here: hand each one to `caster:digest`.
 - Never make an owner act, and never relay one: hold, go, sign-off, answers and allowances are typed by the
   owner.
