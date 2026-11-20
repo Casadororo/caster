@@ -130,3 +130,78 @@ pub fn open_terminal(cli: &str, job_short: &str, cwd: &Path) -> Result<Child, Ca
     }
     crate::cli::spawn_console(&argv, cwd, CREATE_NEW_CONSOLE)
 }
+
+/// Validates the fixed argv of a general-purpose app console. The program is never a shell, and a Claude program
+/// is refused so `open_terminal` remains the only console helper that can attach to Claude.
+pub fn check_console_argv(argv: &[String]) -> Result<(), CasterError> {
+    let Some(program) = argv.first() else {
+        return Err(CasterError::new(ErrorCode::Usage, "open console: nothing to start"));
+    };
+    // The file name after either separator, without every extension (`claude.exe`, `claude.cmd`,
+    // `claude.exe.cmd`) and without the trailing dots and spaces Windows ignores.
+    let file = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let name = file
+        .trim_end_matches(['.', ' '])
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end();
+    if name == "claude" {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "open console: a claude program is refused; use open_terminal for an owner-requested attach",
+        ));
+    }
+    Ok(())
+}
+
+/// Opens `argv` directly in a new visible console in `cwd`, without a shell and without writing to its stdin.
+pub fn open_console(argv: &[String], cwd: &Path) -> Result<Child, CasterError> {
+    check_console_argv(argv)?;
+    if !cwd.is_dir() {
+        return Err(CasterError::new(
+            ErrorCode::NotFound,
+            "open console: the working directory does not exist",
+        ));
+    }
+    if passes_own_handles(own_handles()) {
+        return Err(CasterError::new(
+            ErrorCode::ProviderUnavailable,
+            format!(
+                "open console: this process has standard handles of its own; run `{}` in a terminal",
+                argv.join(" ")
+            ),
+        ));
+    }
+    crate::cli::spawn_console(argv, cwd, CREATE_NEW_CONSOLE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_console_refuses_claude() {
+        for program in [
+            "claude",
+            "claude.exe",
+            "CLAUDE.CMD",
+            r"C:\tools\claude.exe",
+            "C:/tools/Claude",
+            "claude.exe.cmd",
+            "claude. ",
+        ] {
+            let argv = vec![program.to_string(), "up".to_string()];
+            let e = open_console(&argv, Path::new(".")).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Usage, "{program}");
+        }
+        assert!(check_console_argv(&["caster".into(), "up".into()]).is_ok());
+        assert!(check_console_argv(&[r"C:\claude\caster.exe".into(), "up".into()]).is_ok());
+        assert!(check_console_argv(&["claude-tools.exe".into()]).is_ok());
+        assert_eq!(check_console_argv(&[]).unwrap_err().code, ErrorCode::Usage);
+    }
+}

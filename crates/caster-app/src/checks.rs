@@ -1,13 +1,50 @@
-//! Doctor checks shown as redacted text (docs/design/app.md §10.6). D8a has no fix buttons.
+//! Doctor checks and the closed fix-button table (docs/design/app.md §10.6).
 
 use crate::adopt::{self, CliCall};
-use crate::ipc::types::{CheckView, ChecksView};
+use crate::confirm::{Choice, ConfirmRequest};
+use crate::ipc::types::{AdoptStepKind, CheckView, ChecksView};
 use crate::owner;
 use crate::projects::lock;
 use crate::state::AppCore;
 use caster_contracts::adopt::{CheckStatus, DoctorReport};
+use caster_contracts::flow::GateInstallOutput;
 use caster_contracts::{CasterError, ErrorCode};
+use caster_op::Ctx;
 use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FixKind {
+    Init,
+    Setup,
+    Gate,
+    Executors,
+    Attest,
+}
+
+fn fix_kind(fix: &str) -> Option<FixKind> {
+    let fix = fix.trim();
+    match fix {
+        "caster init --plan" => Some(FixKind::Init),
+        "caster setup --yes" => Some(FixKind::Setup),
+        "caster gate install" => Some(FixKind::Gate),
+        _ if fix.starts_with("caster attest-private --remote ") => Some(FixKind::Attest),
+        _ if fix.starts_with("caster executor clone ") || fix.starts_with("caster executor install ") => {
+            Some(FixKind::Executors)
+        }
+        _ => None,
+    }
+}
+
+fn button(fix: Option<&str>) -> Option<String> {
+    let label = match fix_kind(fix?)? {
+        FixKind::Init => "Review init…",
+        FixKind::Setup => "Run setup…",
+        FixKind::Gate => "Install the hooks…",
+        FixKind::Executors => "Executors",
+        FixKind::Attest => "Attest…",
+    };
+    Some(label.into())
+}
 
 pub(crate) fn doctor(core: &AppCore, cwd: &Path) -> Result<ChecksView, CasterError> {
     let out = adopt::run(core, CliCall::Doctor, cwd)?;
@@ -31,7 +68,8 @@ pub(crate) fn doctor(core: &AppCore, cwd: &Path) -> Result<ChecksView, CasterErr
             check.message = redact(&check.message);
             check.evidence = check.evidence.iter().map(|e| redact(e)).take(5).collect();
             check.fix = check.fix.as_ref().map(|f| redact(f));
-            CheckView { check, button: None }
+            let button = button(check.fix.as_deref());
+            CheckView { check, button }
         })
         .collect();
     Ok(ChecksView {
@@ -40,21 +78,142 @@ pub(crate) fn doctor(core: &AppCore, cwd: &Path) -> Result<ChecksView, CasterErr
     })
 }
 
-pub fn checks_run(core: &AppCore, project: &str) -> Result<ChecksView, CasterError> {
+fn project_ctx(core: &AppCore, project: &str) -> Result<(std::sync::Arc<crate::projects::Slot>, Ctx), CasterError> {
     let slot = core.require_slot(project)?;
     let factory = slot.factory().cloned().ok_or_else(|| {
         slot.error
             .clone()
             .unwrap_or_else(|| CasterError::new(ErrorCode::ConfigInvalid, "the project's config did not load"))
     })?;
-    let ctx = factory()?;
+    Ok((slot, factory()?))
+}
+
+fn owner_gate(core: &AppCore, ctx: &Ctx) -> Result<(), CasterError> {
     let facts = core.recheck_owner();
-    if let Some(reason) = owner::act_refusal(&facts, &ctx) {
-        return Err(owner::refused(&reason));
-    }
+    owner::act_refusal(&facts, ctx).map_or(Ok(()), |reason| Err(owner::refused(&reason)))
+}
+
+pub fn checks_run(core: &AppCore, project: &str) -> Result<ChecksView, CasterError> {
+    let (slot, ctx) = project_ctx(core, project)?;
+    owner_gate(core, &ctx)?;
     let checks = doctor(core, &slot.repo)?;
     lock(&core.checks).insert(project.to_string(), checks.clone());
     Ok(checks)
+}
+
+fn confirm(core: &AppCore, title: &str, message: String, label: &str) -> Result<bool, CasterError> {
+    let dialog = core.confirm()?;
+    let _slot = core.confirm_slot().take()?;
+    Ok(dialog.ask(&ConfirmRequest::run(title, message, label)) == Choice::Run)
+}
+
+fn gate_output(core: &AppCore, cwd: &Path, plan: bool) -> Result<GateInstallOutput, CasterError> {
+    let call = if plan {
+        CliCall::GateInstallPlan
+    } else {
+        CliCall::GateInstall
+    };
+    let out = adopt::run(core, call, cwd)?;
+    if let Some(e) = out.error {
+        return Err(adopt::redact_error(e));
+    }
+    serde_json::from_value(out.data)
+        .map_err(|_| CasterError::new(ErrorCode::Internal, "invalid caster.gate.install/1 data"))
+}
+
+pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksView, CasterError> {
+    let current = lock(&core.checks)
+        .get(project)
+        .cloned()
+        .ok_or_else(|| CasterError::new(ErrorCode::Usage, "run the project's checks first"))?;
+    let found = current
+        .checks
+        .iter()
+        .find(|c| c.check.id == check)
+        .ok_or_else(|| CasterError::new(ErrorCode::Usage, "the check is not in the project's last run"))?;
+    let kind = fix_kind(found.check.fix.as_deref().unwrap_or(""))
+        .filter(|_| found.button.is_some())
+        .ok_or_else(|| CasterError::new(ErrorCode::Usage, "this check has no fix button"))?;
+    let (slot, ctx) = project_ctx(core, project)?;
+    owner_gate(core, &ctx)?;
+
+    if matches!(kind, FixKind::Gate) {
+        let plan = gate_output(core, &slot.repo, true)?;
+        // The plan's names are CLI text: redacted like every CLI text the app shows (§10.10).
+        let message = format!(
+            "Installs the generated hooks in {}. Hooks: {}. Chained managers: {}. Git LFS: {}.",
+            slot.repo.display(),
+            redact(&plan.hooks.join(", ")),
+            if plan.chained.is_empty() {
+                "none".into()
+            } else {
+                redact(&plan.chained.join(", "))
+            },
+            plan.lfs
+        );
+        if !confirm(core, "Install the hooks", message, "Install the hooks")? {
+            return Ok(current);
+        }
+        owner_gate(core, &ctx)?;
+        gate_output(core, &slot.repo, false)?;
+        return checks_run(core, project);
+    }
+
+    let (title, message, label) = match kind {
+        FixKind::Init => (
+            "Review caster init",
+            format!(
+                "Reads caster init's plan in {}; nothing is applied by this button.",
+                slot.repo.display()
+            ),
+            "Review init",
+        ),
+        FixKind::Setup => (
+            "Review caster setup",
+            format!(
+                "Reads caster setup's plan in {}; nothing is applied by this button.",
+                slot.repo.display()
+            ),
+            "Review setup",
+        ),
+        FixKind::Executors => (
+            "Open executor steps",
+            "Opens the executor's steps in this project; no executor command runs.".into(),
+            "Executors",
+        ),
+        FixKind::Attest => {
+            let remote = ctx.project()?.config.git.remote.clone();
+            let url = caster_io::gitx::Git::open(&slot.repo)?.remote_url(&remote, false)?;
+            let url = caster_io::gitx::scrub_urls(url.trim());
+            (
+                "Attest that the private origin is private",
+                format!("Records an app-provenance attestation for remote {remote} at {url}."),
+                "Attest",
+            )
+        }
+        FixKind::Gate => unreachable!(),
+    };
+    if !confirm(core, title, message, label)? {
+        return Ok(current);
+    }
+    owner_gate(core, &ctx)?;
+    match kind {
+        FixKind::Init | FixKind::Setup => {
+            let step = if kind == FixKind::Init {
+                AdoptStepKind::Init
+            } else {
+                AdoptStepKind::Setup
+            };
+            adopt::project_plan(core, slot.repo.clone(), project, step)?;
+        }
+        FixKind::Attest => {
+            let remote = ctx.project()?.config.git.remote.clone();
+            crate::acts::run_act(core, &ctx, "attest-private", serde_json::json!({"remote": remote}))?;
+        }
+        FixKind::Executors => {}
+        FixKind::Gate => unreachable!(),
+    }
+    checks_run(core, project)
 }
 
 fn redact(text: &str) -> String {

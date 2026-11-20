@@ -133,10 +133,32 @@ describe('Session screen', () => {
     expect(compose.value).toBe('Draft for other.');
   });
 
-  it('offers no composer when there is no live orchestrator', async () => {
+  it('starts an orchestrator from the empty state and offers no composer until it is live', async () => {
     const empty: SessionFeed = { ...fixture(), session: { ...fixture().session, short_id: '', live: false }, items: [] };
-    await open({ session_feed: empty });
-    expect(dom.getByTestId('session-none').textContent).toContain('caster up');
+    await open({
+      app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
+      session_feed: empty,
+      session_start: snapshot('starting', 'start'),
+    });
+    expect(dom.getByTestId('session-none').textContent).toContain('No live orchestrator');
+    expect((dom.getByTestId('session-compose') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(dom.queryByTestId('session-terminal')).toBeNull();
+    await fireEvent.click(dom.getByTestId('session-start'));
+    await settle();
+    expect(ipc.calls.filter((c) => c.cmd === 'session_start').map((c) => c.args)).toEqual([{ project: 'demo' }]);
+    expect(dom.queryByTestId('session-start')).toBeNull();
+    expect(dom.getByTestId('session-start-state').textContent).toContain('Starting');
+  });
+
+  it('keeps the transcript of an orchestrator that is no longer live, and offers Start above it', async () => {
+    const ended: SessionFeed = { ...fixture(), session: { ...fixture().session, live: false } };
+    await open({
+      app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
+      session_feed: ended,
+    });
+    expect(dom.getByTestId('session-none').textContent).toContain('No live orchestrator');
+    expect(dom.getByTestId('session-start')).toBeTruthy();
+    expect(dom.getAllByTestId('feed-item').length).toBeGreaterThan(10);
     expect((dom.getByTestId('session-compose') as HTMLTextAreaElement).disabled).toBe(true);
     expect(dom.queryByTestId('session-terminal')).toBeNull();
   });

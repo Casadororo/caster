@@ -42,6 +42,9 @@
     "allow-adopt-apply",
     "allow-adopt-undo",
     "allow-adopt-close",
-    "allow-checks-run"
+    "allow-checks-run",
+    "allow-checks-fix",
+    "allow-session-start",
+    "allow-session-start-state"
   ]
 }

@@ -3,7 +3,7 @@
   import Overview from '../components/Overview.svelte';
   import AdoptPanel from '../components/AdoptPanel.svelte';
   import ChecksList from '../components/ChecksList.svelte';
-  import type { AdoptStepKind, AdoptView, ChecksView, OwnerLanguage } from '../lib/gen/contracts';
+  import type { AdoptStepKind, AdoptView, ChecksView, OwnerLanguage, StartState } from '../lib/gen/contracts';
   import * as api from '../lib/gen/ipc';
   import { focus, info, status, view } from '../lib/stores/app';
 
@@ -12,8 +12,33 @@
   const canAdopt = $derived(Boolean($info?.owner.acts && $info.caster_cli));
   let adopt: AdoptView | null = $state(null);
   let checks: ChecksView | null = $state(null);
+  let start: StartState | null = $state(null);
   let busy = $state(false);
   let actionError = $state('');
+
+  $effect(() => {
+    const id = $view?.focused;
+    start = null;
+    if (!id) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    // A project whose config did not load has no start state: the poll then shows nothing and offers no Start.
+    const load = () => api.sessionStartState(id).then((state) => {
+      if (active) start = state;
+    }).catch(() => {
+      if (active) start = null;
+    });
+    void load();
+    void api.onStartChanged((ev) => {
+      if (active && ev.project === id) start = ev.state;
+    }).then((off) => (unlisten = off));
+    const timer = setInterval(load, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      unlisten?.();
+    };
+  });
 
   function errorText(e: unknown): string {
     return e && typeof e === 'object' && 'message' in e ? String(e.message) : String(e);
@@ -56,6 +81,26 @@
     const project = $view?.focused;
     if (project) await run(() => api.checksRun(project), (v) => (checks = v));
   }
+
+  async function fixCheck(check: string, button: string): Promise<void> {
+    const project = $view?.focused;
+    if (!project) return;
+    await run(() => api.checksFix(project, check), (v) => {
+      checks = v;
+      if (adopt) adopt = { ...adopt, checks: v };
+    });
+    if (button === 'Review init…' || button === 'Run setup…') {
+      const view = await api.adoptView();
+      if (view.folder) adopt = view;
+    } else if (button === 'Executors') {
+      document.getElementById('executors')?.scrollIntoView();
+    }
+  }
+
+  async function startOrchestrator(): Promise<void> {
+    const project = $view?.focused;
+    if (project) await run(() => api.sessionStart(project), (v) => (start = v));
+  }
 </script>
 
 <section class="projects" data-testid="screen-projects" aria-labelledby="projects-title">
@@ -87,20 +132,37 @@
       {#each projects as p (p.id)}
         <div role="listitem">
           <ProjectCard entry={p} focused={p.id === $view.focused} onopen={(id) => focus(id)} />
+          {#if p.id === $view.focused && !p.badges.session && canAdopt && (start?.state === 'none' || start?.state === 'failed')}
+            <button type="button" class="start" data-testid="session-start" onclick={startOrchestrator} disabled={busy}>
+              Start orchestrator…
+            </button>
+          {/if}
+          {#if p.id === $view.focused && start && start.state !== 'none'}
+            <p class="start-note" data-testid="session-start-state">{start.note}</p>
+          {/if}
         </div>
       {/each}
     </div>
   {/if}
 
   {#if adopt}
-    <AdoptPanel view={adopt} {busy} onplan={plan} onapply={apply} onundo={undo} onclose={close} />
+    <!-- A fix acts on the focused project's last run: none for a folder that is not that project. -->
+    <AdoptPanel
+      view={adopt}
+      {busy}
+      onplan={plan}
+      onapply={apply}
+      onundo={undo}
+      onclose={close}
+      onfix={adopt.folder?.project && adopt.folder.project === $view?.focused ? fixCheck : undefined}
+    />
   {:else if focusedCard}
     <Overview card={focusedCard} />
     {#if $view?.focused}
       <section aria-label="Project checks">
         <h2>Checks</h2>
         {#if canAdopt}<button type="button" data-testid="checks-run" onclick={runChecks} disabled={busy}>Run checks</button>{/if}
-        <ChecksList {checks} />
+        <ChecksList {checks} {busy} onfix={fixCheck} />
       </section>
     {/if}
   {/if}

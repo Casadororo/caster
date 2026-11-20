@@ -38,6 +38,8 @@ pub enum Input {
     Date,
     /// A configured owner gate.
     Gate,
+    /// A check ID from the project's last doctor run.
+    CheckId,
     /// An answer to a question: free text of at most 2,000 characters, secret-linted.
     Answer,
     /// A hold, go or sign-off reason: free text of at most 200 characters, secret-linted.
@@ -55,6 +57,7 @@ impl Input {
             Input::SliceId => "slice_id",
             Input::Date => "date",
             Input::Gate => "gate",
+            Input::CheckId => "check_id",
             Input::Answer => "answer",
             Input::Reason => "reason",
             Input::Note => "note",
@@ -69,7 +72,7 @@ impl Input {
             Input::Reason => Some(crate::acts::REASON_MAX),
             Input::Note => Some(crate::acts::NOTE_MAX),
             Input::Message => Some(crate::acts::MESSAGE_MAX),
-            Input::ProjectId | Input::SliceId | Input::Date | Input::Gate => None,
+            Input::ProjectId | Input::SliceId | Input::Date | Input::Gate | Input::CheckId => None,
         }
     }
 }
@@ -113,6 +116,12 @@ pub struct EventSpec {
 const PROJECT: Arg = Arg {
     name: "project",
     ty: ArgType::Str(Input::ProjectId),
+    optional: false,
+};
+
+const CHECK: Arg = Arg {
+    name: "check",
+    ty: ArgType::Str(Input::CheckId),
     optional: false,
 };
 
@@ -473,6 +482,27 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: false,
         about: "Runs caster doctor in the project's main root and returns redacted findings.",
     },
+    CommandSpec {
+        name: "checks_fix",
+        args: &[PROJECT, CHECK],
+        returns: Shape::App("ChecksView"),
+        confirm: true,
+        about: "Runs the closed-table fix for a check from the project's last run after a native confirm.",
+    },
+    CommandSpec {
+        name: "session_start",
+        args: &[PROJECT],
+        returns: Shape::App("StartState"),
+        confirm: true,
+        about: "Opens a visible console running caster up after the owner checks and native confirm.",
+    },
+    CommandSpec {
+        name: "session_start_state",
+        args: &[PROJECT],
+        returns: Shape::App("StartState"),
+        confirm: false,
+        about: "The project's orchestrator start state and console exit status.",
+    },
 ];
 
 /// The events.
@@ -496,6 +526,11 @@ pub const EVENT_SPECS: &[EventSpec] = &[
         name: "app:notice",
         payload: Shape::App("Notice"),
         about: "A background job failed or a refresh was skipped.",
+    },
+    EventSpec {
+        name: "start:changed",
+        payload: Shape::App("StartChanged"),
+        about: "A project's orchestrator start state changed.",
     },
     EventSpec {
         name: "owner:changed",
@@ -582,6 +617,8 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("ActOutcomeQueueNote", output::<ActOutcome<QueueNote>>()),
         ("AdoptView", output::<crate::ipc::types::AdoptView>()),
         ("ChecksView", output::<crate::ipc::types::ChecksView>()),
+        ("StartState", output::<crate::ipc::types::StartState>()),
+        ("StartChanged", output::<crate::ipc::types::StartChanged>()),
         ("AdoptStepKind", input::<crate::ipc::types::AdoptStepKind>()),
         ("OwnerLanguage", input::<crate::ipc::types::OwnerLanguage>()),
     ]

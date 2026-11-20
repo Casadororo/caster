@@ -10,6 +10,7 @@
     onapply,
     onundo,
     onclose,
+    onfix,
   }: {
     view: AdoptView;
     busy: boolean;
@@ -17,6 +18,7 @@
     onapply: (step: AdoptStepKind, lang: OwnerLanguage) => void;
     onundo: () => void;
     onclose: () => void;
+    onfix?: (check: string, button: string) => void;
   } = $props();
 
   let lang: OwnerLanguage = $state('en');
@@ -80,13 +82,13 @@
     {/if}
   {/if}
 
-  {#if init?.state === 'done' && init.result?.txn && setup?.state !== 'done'}
+  {#if init?.state === 'done' && init.result?.txn && setup?.state !== 'done' && setup?.state !== 'failed'}
     <button type="button" data-testid="adopt-undo" onclick={onundo} disabled={busy}>Undo init…</button>
   {/if}
   {#if setup?.state === 'done'}
     <p class="dim">Setup has no Undo. To remove it, run <code>caster uninstall --scope machine</code> in a terminal.</p>
   {/if}
-  <ChecksList checks={view.checks} />
+  <ChecksList checks={view.checks} {busy} {onfix} />
 </section>
 
 <style>

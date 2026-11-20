@@ -43,7 +43,15 @@ const NAME_MAX: usize = 64;
 const SHOWN_MAX: usize = 1500;
 
 /// The registry ops the app may run for the owner: each `Effect::Owner`, except the queue note's `Effect::Ops`.
-pub const ACT_OPS: &[&str] = &["hold", "go", "signoff", "ask.answer", "allow-protected", "queue.note"];
+pub const ACT_OPS: &[&str] = &[
+    "hold",
+    "go",
+    "signoff",
+    "ask.answer",
+    "allow-protected",
+    "attest-private",
+    "queue.note",
+];
 
 /// The language of a nudge: the project's `owner_language` when it is pt-BR, else English (§3.10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

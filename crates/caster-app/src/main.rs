@@ -124,9 +124,10 @@ fn main() -> ExitCode {
             c.smoke = matches!(mode, Mode::Smoke(_));
             // The CLI's version is read again before every act: the app and the CLI may be updated apart.
             c.set_cli_probe(Box::new(move || version::caster_cli(&probe_env, exe.as_deref())));
+            c.app_exe = std::env::current_exe().ok();
             c.set_cli(Arc::new(caster_app::adopt::NativeCli::new(
                 c.env.clone(),
-                std::env::current_exe().ok(),
+                c.app_exe.clone(),
             )));
             Arc::new(c)
         }

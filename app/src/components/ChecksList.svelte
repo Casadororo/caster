@@ -1,7 +1,11 @@
 <script lang="ts">
   import type { ChecksView } from '../lib/gen/contracts';
 
-  let { checks }: { checks: ChecksView | null } = $props();
+  let {
+    checks,
+    busy = false,
+    onfix,
+  }: { checks: ChecksView | null; busy?: boolean; onfix?: (check: string, button: string) => void } = $props();
   const visible = $derived((checks?.checks ?? []).filter((c) => c.check.status === 'fail' || c.check.status === 'warn'));
   const folded = $derived((checks?.checks ?? []).filter((c) => c.check.status === 'pass' || c.check.status === 'skip'));
 </script>
@@ -21,6 +25,11 @@
           </ul>
         {/if}
         {#if item.check.fix}<p>Fix: <code>{item.check.fix}</code></p>{/if}
+        {#if item.button && onfix}
+          <button type="button" data-testid="checks-fix" disabled={busy} onclick={() => onfix(item.check.id, item.button!)}>
+            {item.button}
+          </button>
+        {/if}
       </article>
     {/each}
     {#if folded.length}<p class="dim">{folded.length} checks passed or skipped.</p>{/if}

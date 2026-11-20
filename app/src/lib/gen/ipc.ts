@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AskList, Budget, ChecksView, DecisionList, FeedAppended, FeedSequence, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AskList, Budget, ChecksView, DecisionList, FeedAppended, FeedSequence, HistorySpan, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -184,6 +184,21 @@ export function checksRun(project: string): Promise<ChecksView> {
   return ipc().invoke<ChecksView>('checks_run', { project });
 }
 
+/** Runs the closed-table fix for a check from the project's last run after a native confirm. */
+export function checksFix(project: string, check: string): Promise<ChecksView> {
+  return ipc().invoke<ChecksView>('checks_fix', { project, check });
+}
+
+/** Opens a visible console running caster up after the owner checks and native confirm. */
+export function sessionStart(project: string): Promise<StartState> {
+  return ipc().invoke<StartState>('session_start', { project });
+}
+
+/** The project's orchestrator start state and console exit status. */
+export function sessionStartState(project: string): Promise<StartState> {
+  return ipc().invoke<StartState>('session_start_state', { project });
+}
+
 /** A project's card changed. */
 export function onProjectsChanged(handler: (payload: ProjectsView) => void): Promise<Unlisten> {
   return ipc().listen<ProjectsView>('projects:changed', handler);
@@ -202,6 +217,11 @@ export function onFeedAppended(handler: (payload: FeedAppended) => void): Promis
 /** A background job failed or a refresh was skipped. */
 export function onAppNotice(handler: (payload: Notice) => void): Promise<Unlisten> {
   return ipc().listen<Notice>('app:notice', handler);
+}
+
+/** A project's orchestrator start state changed. */
+export function onStartChanged(handler: (payload: StartChanged) => void): Promise<Unlisten> {
+  return ipc().listen<StartChanged>('start:changed', handler);
 }
 
 /** The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again). */

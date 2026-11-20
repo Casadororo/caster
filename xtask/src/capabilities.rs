@@ -146,6 +146,7 @@ const OUTBOUND_EXEMPT: &[&str] = &["caster-testkit", "xtask"];
 const SPAWN_ALLOWED: &[(&str, &str)] = &[
     ("caster", "src/app.rs"),
     ("caster", "src/cockpit.rs"),
+    ("caster-app", "src/adopt.rs"),
     ("caster-claude", "src/cli.rs"),
     ("caster-claude", "src/proc.rs"),
     ("caster-claude", "src/quota.rs"),
@@ -172,7 +173,7 @@ const APP_CONFINED: &[(&str, &[&str], &str)] = &[
         "a process started outside src/version.rs and src/adopt.rs",
     ),
     (
-        r"\bblocking_pick_folder\b|\bFileDialogBuilder\b",
+        r"\b(?:blocking_)?pick_(?:folders?|files?)\b|\bFileDialogBuilder\b",
         &["src/confirm.rs"],
         "a folder picker outside src/confirm.rs (§10.4)",
     ),
@@ -195,6 +196,16 @@ const APP_CONFINED: &[(&str, &[&str], &str)] = &[
         r"\bopen_terminal\b",
         &["src/send.rs", "src/commands.rs"],
         "a terminal opened outside src/send.rs and its command (§3.9)",
+    ),
+    (
+        r"\bopen_console\b",
+        &["src/console.rs"],
+        "a general console opened outside src/console.rs (§10.7)",
+    ),
+    (
+        r#"--bg|--print|"-p"|--resume|--continue|\brespawn\b"#,
+        &[],
+        "a Claude session-control flag in the app's shipped sources (§10.7)",
     ),
     (
         r"(?i)\bnotification\b|tauri_plugin_notification",
@@ -922,6 +933,7 @@ mod tests {
              fn g() { unsafe { x() } }\n\
              fn h(app: &App) { app.notification().builder(); }\n\
              fn i() { let _ = FileDialogBuilder::new(); }\n\
+             fn j() { dialog.pick_folder(); dialog.pick_file(); }\n\
              // dirs::data_local_dir() in a comment is fine\n\
              #[cfg(test)]\n\
              mod tests { fn t() { let _ = dirs::home_dir(); } }\n",
@@ -951,11 +963,70 @@ mod tests {
         let lib = |l: usize| ("lib.rs".to_string(), l);
         assert_eq!(
             lines,
-            [lib(1), lib(2), lib(3), lib(4), lib(5), lib(6), lib(7), lib(8), lib(9)],
+            [
+                lib(1),
+                lib(2),
+                lib(3),
+                lib(4),
+                lib(5),
+                lib(6),
+                lib(7),
+                lib(8),
+                lib(9),
+                lib(10),
+            ],
             "{found:#?}"
         );
         assert!(found.iter().all(|x| x.rule == "CAP011"));
         // The repository's own app keeps every rule.
+        let ws = crate::util::workspace_root();
+        assert_eq!(app_findings(&ws, &members(&ws).unwrap()).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn app_has_no_claude_session_flags() {
+        let dir = fixture(&[(
+            "caster-app",
+            "",
+            "fn a() { argv(\"--bg\"); }\n\
+             fn b() { argv(\"--print\"); }\n\
+             fn c() { argv(\"-p\"); }\n\
+             fn d() { argv(\"--resume\"); }\n\
+             fn e() { argv(\"--continue\"); }\n\
+             fn f() { argv(\"respawn\"); }\n\
+             fn g() { caster_claude::attach::open_console(&argv, cwd); }\n\
+             fn h() { argv(\"up\"); argv(\"--plan\"); argv(\"--json\"); }\n",
+        )]);
+        let root = dir.path();
+        // `open_console` is allowed in src/console.rs only; the flags are allowed nowhere, that file included.
+        std::fs::write(
+            root.join("crates/caster-app/src/console.rs"),
+            "fn o() { caster_claude::attach::open_console(&a, c); }\nfn p() { argv(\"--bg\"); }\n",
+        )
+        .unwrap();
+        let found = app_findings(root, &members(root).unwrap()).unwrap();
+        let mut lines: Vec<(String, usize)> = found
+            .iter()
+            .map(|x| (x.path.rsplit('/').next().unwrap().to_string(), x.line))
+            .collect();
+        lines.sort();
+        let at = |f: &str, l: usize| (f.to_string(), l);
+        assert_eq!(
+            lines,
+            [
+                at("console.rs", 2),
+                at("lib.rs", 1),
+                at("lib.rs", 2),
+                at("lib.rs", 3),
+                at("lib.rs", 4),
+                at("lib.rs", 5),
+                at("lib.rs", 6),
+                at("lib.rs", 7),
+            ],
+            "{found:#?}"
+        );
+        assert!(found.iter().all(|x| x.rule == "CAP011"));
+        // The repository's own app has none of them.
         let ws = crate::util::workspace_root();
         assert_eq!(app_findings(&ws, &members(&ws).unwrap()).unwrap(), Vec::new());
     }

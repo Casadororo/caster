@@ -114,6 +114,8 @@ fn adopt_argv_is_fixed() {
             vec!["rollback", "20261119-abcdef", "--yes", "--json"],
         ),
         (CliCall::Doctor, vec!["doctor", "--json"]),
+        (CliCall::GateInstallPlan, vec!["gate", "install", "--plan", "--json"]),
+        (CliCall::GateInstall, vec!["gate", "install", "--json"]),
     ];
     for (call, want) in cases {
         assert_eq!(call.argv(), want, "{call:?}");
@@ -186,16 +188,90 @@ fn adopt_refused_without_owner_check() {
     assert_eq!(e.code, ErrorCode::OwnerOnly);
     assert_eq!(cli.calls().len(), 0);
     assert_eq!(confirm.pick_count(), 0, "refused before the picker");
+
+    let world = status_demo();
+    let mut facts = owner_facts();
+    facts.cli_version = Some(caster_app::version::APP_VERSION.into());
+    let core = act_core(&world, &facts);
+    let invalid = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let probe = invalid.clone();
+    core.set_cli_probe(Box::new(move || {
+        Some(if probe.load(std::sync::atomic::Ordering::SeqCst) {
+            "different".into()
+        } else {
+            caster_app::version::APP_VERSION.into()
+        })
+    }));
+    let diff = "+[project]\n";
+    let folder = world.scratch().join("owner-adopt");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = std::fs::canonicalize(folder).unwrap();
+    let cli = Arc::new(FakeCli::new([
+        init(diff),
+        init(diff),
+        init_applied("20261119-abcdef", diff),
+        doctor(),
+    ]));
+    let confirm = Arc::new(FakeConfirm::with_folder(Choice::Run, folder));
+    core.set_cli(cli.clone());
+    core.set_confirm(confirm.clone());
+    adopt::adopt_pick(&core).unwrap();
+    adopt::adopt_apply(&core, AdoptStepKind::Init, None).unwrap();
+    invalid.store(true, std::sync::atomic::Ordering::SeqCst);
+    let before = cli.calls().len();
+    for result in [
+        adopt::adopt_plan(&core, AdoptStepKind::Init, None),
+        adopt::adopt_apply(&core, AdoptStepKind::Init, None),
+        adopt::adopt_undo(&core),
+    ] {
+        assert_eq!(result.unwrap_err().code, ErrorCode::OwnerOnly);
+    }
+    assert_eq!(cli.calls().len(), before);
+    assert_eq!(confirm.shown().len(), 1);
+
+    let world = status_demo();
+    let core = act_core(&world, &facts);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let probe = calls.clone();
+    core.set_cli_probe(Box::new(move || {
+        let n = probe.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(if n < 3 {
+            caster_app::version::APP_VERSION.into()
+        } else {
+            "different".into()
+        })
+    }));
+    let cli = Arc::new(FakeCli::new([init(diff), init(diff)]));
+    let folder = world.scratch().join("second-owner-check");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = std::fs::canonicalize(folder).unwrap();
+    let confirm = Arc::new(FakeConfirm::with_folder(Choice::Run, folder));
+    core.set_cli(cli.clone());
+    core.set_confirm(confirm.clone());
+    adopt::adopt_pick(&core).unwrap();
+    let e = adopt::adopt_apply(&core, AdoptStepKind::Init, None).unwrap_err();
+    assert_eq!(e.code, ErrorCode::OwnerOnly, "the check after the confirm refused");
+    assert_eq!(confirm.shown().len(), 1, "refused after the dialog, not before it");
+    assert!(!cli.calls().iter().any(|c| matches!(c.call, CliCall::InitApply(_))));
 }
 
 #[test]
 fn adopt_apply_refuses_a_changed_plan() {
-    let (app, cli, confirm, _) = fixture(Choice::Run, [init("+old = true\n"), init("+new = true\n")]);
+    let mut initial = InitOutput::default();
+    initial.preset = "rust".into();
+    initial.chained = vec!["husky".into()];
+    initial.lfs = true;
+    initial.plan = plan("+old = true\n");
+    let (app, cli, confirm, _) = fixture(Choice::Run, [output(initial), init("+new = true\n")]);
     adopt::adopt_pick(&app.core).unwrap();
     let view = adopt::adopt_apply(&app.core, AdoptStepKind::Init, None).unwrap();
     assert_eq!(view.steps[1].state, StepState::Refused);
     assert!(view.steps[1].note.contains("folder changed"));
-    assert_eq!(view.plan.unwrap().files[0].lines.last().unwrap().text, "+new = true");
+    let changed = view.plan.unwrap();
+    assert_eq!(changed.files[0].lines.last().unwrap().text, "+new = true");
+    assert_eq!(changed.preset.as_deref(), Some("rust"));
+    assert_eq!(changed.chained, ["husky"]);
+    assert!(changed.lfs);
     assert!(!cli.calls().iter().any(|c| matches!(c.call, CliCall::InitApply(_))));
     assert_eq!(confirm.shown().len(), 0, "a changed plan never reaches the confirm");
 }
@@ -208,7 +284,9 @@ fn adopt_reports_a_failed_transaction() {
         [
             init(diff),
             init(diff),
-            Ok(CliOutput::error(CasterError::new(ErrorCode::TxnFailed, "write failed"))),
+            Ok(CliOutput::error(
+                CasterError::new(ErrorCode::TxnFailed, "write failed").with_run("caster init --yes"),
+            )),
             doctor(),
         ],
     );
@@ -216,7 +294,10 @@ fn adopt_reports_a_failed_transaction() {
     let view = adopt::adopt_apply(&app.core, AdoptStepKind::Init, None).unwrap();
     let result = view.steps[1].result.as_ref().unwrap();
     assert_eq!(result.error.as_ref().unwrap().code, ErrorCode::TxnFailed);
-    assert_eq!(result.note, "nothing was changed");
+    assert_eq!(
+        result.note,
+        "nothing was changed; run `caster init --yes` in a terminal"
+    );
     assert_eq!(view.steps[1].state, StepState::Failed);
 }
 
@@ -227,6 +308,26 @@ fn adopt_output_is_redacted() {
     let (app, _, _, _) = fixture(Choice::Run, [init(&diff)]);
     let view = adopt::adopt_pick(&app.core).unwrap();
     let text = serde_json::to_string(&view).unwrap();
+    assert!(!text.contains(&secret));
+    assert!(text.contains("[redacted:"));
+
+    let error = CasterError::new(ErrorCode::Io, format!("could not write {secret}"))
+        .with_run(&format!("caster repair --token {secret}"));
+    let (app, _, _, _) = fixture(Choice::Run, [Err(error)]);
+    let view = adopt::adopt_pick(&app.core).unwrap();
+    let text = serde_json::to_string(&view).unwrap();
+    assert!(!text.contains(&secret));
+    assert!(text.contains("[redacted:"));
+
+    let world = status_demo();
+    let core = act_core(&world, &owner_facts());
+    let mut check = CheckResult::new("CFG001", "CFG", CheckStatus::Fail, format!("token {secret}"));
+    check.evidence = vec![secret.clone()];
+    check.fix = Some(format!("caster config --token {secret}"));
+    let mut report = DoctorReport::default();
+    report.checks = vec![check];
+    core.set_cli(Arc::new(FakeCli::new([output(report)])));
+    let text = serde_json::to_string(&caster_app::checks::checks_run(&core, "demo").unwrap()).unwrap();
     assert!(!text.contains(&secret));
     assert!(text.contains("[redacted:"));
 }
@@ -295,6 +396,122 @@ fn adopt_picker_path_stays_in_rust() {
     assert_eq!(adopt::adopt_view(&app.core).folder, view.folder);
     assert!(adopt::adopt_close(&app.core).folder.is_none());
     assert_eq!(cli.calls().len(), 1, "view and close need no path and no CLI call");
+    let adopt_commands: Vec<_> = caster_app::ipc::manifest::COMMAND_SPECS
+        .iter()
+        .filter(|c| c.name.starts_with("adopt_"))
+        .collect();
+    assert!(
+        adopt_commands
+            .iter()
+            .find(|c| c.name == "adopt_pick")
+            .unwrap()
+            .args
+            .is_empty()
+    );
+    assert!(
+        adopt_commands
+            .iter()
+            .flat_map(|c| c.args)
+            .all(|a| !matches!(a.name, "path" | "folder" | "cwd"))
+    );
+    // No argument of the adoption, checks or start commands can carry a path: each is a project ID, a check ID or
+    // one of the app's closed enums.
+    use caster_app::ipc::manifest::{ArgType, Input};
+    let closed = caster_app::ipc::manifest::COMMAND_SPECS.iter().filter(|c| {
+        c.name.starts_with("adopt_") || c.name.starts_with("checks_") || c.name.starts_with("session_start")
+    });
+    for command in closed {
+        for arg in command.args {
+            assert!(
+                matches!(
+                    arg.ty,
+                    ArgType::Str(Input::ProjectId | Input::CheckId) | ArgType::App("AdoptStepKind" | "OwnerLanguage")
+                ),
+                "{}: {} {:?}",
+                command.name,
+                arg.name,
+                arg.ty
+            );
+        }
+    }
+}
+
+#[test]
+fn adopt_pick_matches_a_folder_inside_a_project() {
+    let mut app = App::new();
+    app.core.env = app.core.env.clone().with_ancestry(None);
+    let folder = app.world.root().join("nested");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = std::fs::canonicalize(folder).unwrap();
+    let cli = Arc::new(FakeCli::default());
+    app.core.set_cli(cli.clone());
+    app.core
+        .set_confirm(Arc::new(FakeConfirm::with_folder(Choice::Run, folder)));
+    let view = adopt::adopt_pick(&app.core).unwrap();
+    assert_eq!(view.folder.unwrap().project.as_deref(), Some("demo"));
+    assert!(cli.calls().is_empty());
+}
+
+#[test]
+fn adopt_plan_view_is_available_while_the_cli_runs() {
+    struct BlockingCli {
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl adopt::CasterCli for BlockingCli {
+        fn run(&self, _: CliCall, _: &Path) -> Result<CliOutput, CasterError> {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            init("+[project]\n")
+        }
+    }
+    let (app, _, _, _) = fixture(Choice::Run, [init("+[project]\n")]);
+    let core = Arc::new(app.core);
+    adopt::adopt_pick(&core).unwrap();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    core.set_cli(Arc::new(BlockingCli {
+        entered: entered_tx,
+        release: std::sync::Mutex::new(release_rx),
+    }));
+    let worker = {
+        let core = core.clone();
+        std::thread::spawn(move || adopt::adopt_plan(&core, AdoptStepKind::Init, None))
+    };
+    entered_rx.recv().unwrap();
+    assert!(adopt::adopt_view(&core).busy.is_some());
+    release_tx.send(()).unwrap();
+    assert!(worker.join().unwrap().unwrap().busy.is_none());
+}
+
+#[test]
+fn adopt_undo_is_blocked_after_a_failed_setup() {
+    let diff = "+[project]\n";
+    let (app, cli, _, _) = fixture(
+        Choice::Run,
+        [
+            init(diff),
+            init(diff),
+            init_applied("20261119-abcdef", diff),
+            doctor(),
+            setup_plan(),
+            setup_plan(),
+            Ok(CliOutput::error(CasterError::new(ErrorCode::Io, "setup failed"))),
+            doctor(),
+            setup_plan(),
+        ],
+    );
+    adopt::adopt_pick(&app.core).unwrap();
+    adopt::adopt_apply(&app.core, AdoptStepKind::Init, None).unwrap();
+    adopt::adopt_plan(&app.core, AdoptStepKind::Setup, None).unwrap();
+    adopt::adopt_apply(&app.core, AdoptStepKind::Setup, None).unwrap();
+    let before = cli.calls().len();
+    assert_eq!(adopt::adopt_undo(&app.core).unwrap_err().code, ErrorCode::Usage);
+    assert_eq!(cli.calls().len(), before);
+    // A later setup plan resets the step, and Undo init stays blocked: setup has run.
+    adopt::adopt_plan(&app.core, AdoptStepKind::Setup, None).unwrap();
+    assert_eq!(adopt::adopt_undo(&app.core).unwrap_err().code, ErrorCode::Usage);
+    assert_eq!(cli.calls().len(), before + 1);
 }
 
 #[test]
@@ -376,5 +593,115 @@ fn adopt_commands_answer_through_the_ipc() {
         !cli.calls()
             .iter()
             .any(|c| matches!(c.call, CliCall::InitApply(_) | CliCall::Rollback(_)))
+    );
+}
+
+#[test]
+fn checks_fix_buttons_are_a_closed_table() {
+    let world = status_demo();
+    let core = act_core(&world, &owner_facts());
+    let fixes = [
+        ("CFG001", "caster init --plan", Some("Review init…")),
+        ("CFG002", "caster setup --yes", Some("Run setup…")),
+        ("GIT001", "caster gate install", Some("Install the hooks…")),
+        ("EXE001", "caster executor clone kimi", Some("Executors")),
+        ("EXE002", "caster executor install kimi", Some("Executors")),
+        ("GIT006", "caster attest-private --remote origin", Some("Attest…")),
+        ("CFG003", "caster config explain gate", None),
+        ("CFG004", "caster init --plan --force", None),
+    ];
+    let mut report = DoctorReport::default();
+    report.checks = fixes
+        .into_iter()
+        .map(|(id, fix, _)| {
+            let mut check = CheckResult::new(id, "TEST", CheckStatus::Warn, "fix available");
+            check.fix = Some(fix.into());
+            check
+        })
+        .collect();
+    core.set_cli(Arc::new(FakeCli::new([output(report)])));
+    let view = caster_app::checks::checks_run(&core, "demo").unwrap();
+    let actual: Vec<_> = view
+        .checks
+        .iter()
+        .map(|c| (c.check.id.as_str(), c.button.as_deref()))
+        .collect();
+    let expected: Vec<_> = fixes.into_iter().map(|(id, _, button)| (id, button)).collect();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        caster_app::checks::checks_fix(&core, "demo", "CFG003")
+            .unwrap_err()
+            .code,
+        ErrorCode::Usage
+    );
+    assert_eq!(
+        caster_app::checks::checks_fix(&core, "demo", "UNKNOWN")
+            .unwrap_err()
+            .code,
+        ErrorCode::Usage
+    );
+}
+
+#[test]
+fn checks_attest_private_records_app_provenance() {
+    let world = status_demo();
+    let core = act_core(&world, &owner_facts());
+    let confirm = Arc::new(FakeConfirm::new(Choice::Run));
+    core.set_confirm(confirm.clone());
+    let mut check = CheckResult::new("GIT006", "GIT", CheckStatus::Warn, "attest the private origin");
+    check.fix = Some("caster attest-private --remote a-name-the-webview-cannot-use".into());
+    let mut report = DoctorReport::default();
+    report.checks = vec![check];
+    let cli = Arc::new(FakeCli::new([output(report), doctor()]));
+    core.set_cli(cli);
+    caster_app::checks::checks_run(&core, "demo").unwrap();
+    caster_app::checks::checks_fix(&core, "demo", "GIT006").unwrap();
+    let acts = owner_acts(&world);
+    assert_eq!(acts.len(), 1);
+    let text = serde_json::to_string(&acts[0]).unwrap();
+    assert!(text.contains("\"app\":{}"), "{text}");
+    assert!(text.contains("attest_private"), "{text}");
+    assert!(
+        !text.contains("a-name-the-webview-cannot-use"),
+        "the configured remote, never the fix text's: {text}"
+    );
+    let shown = confirm.shown();
+    assert_eq!(shown.len(), 1);
+    assert!(
+        !shown[0].message.contains("a-name-the-webview-cannot-use"),
+        "{}",
+        shown[0].message
+    );
+}
+
+#[test]
+fn checks_gate_fix_uses_fixed_plan_then_apply() {
+    let world = status_demo();
+    let core = act_core(&world, &owner_facts());
+    core.set_confirm(Arc::new(FakeConfirm::new(Choice::Run)));
+    let mut check = CheckResult::new("GIT001", "GIT", CheckStatus::Warn, "install hooks");
+    check.fix = Some("caster gate install".into());
+    let mut report = DoctorReport::default();
+    report.checks = vec![check];
+    let mut gate = caster_contracts::flow::GateInstallOutput::default();
+    gate.hooks = vec!["pre-commit".into()];
+    gate.ok = true;
+    let cli = Arc::new(FakeCli::new([
+        output(report),
+        output(gate.clone()),
+        output(gate),
+        doctor(),
+    ]));
+    core.set_cli(cli.clone());
+    caster_app::checks::checks_run(&core, "demo").unwrap();
+    caster_app::checks::checks_fix(&core, "demo", "GIT001").unwrap();
+    assert_eq!(
+        cli.calls().iter().map(|c| c.call.clone()).collect::<Vec<_>>(),
+        [
+            CliCall::Doctor,
+            CliCall::GateInstallPlan,
+            CliCall::GateInstall,
+            CliCall::Doctor
+        ]
     );
 }

@@ -744,6 +744,72 @@
         "app": "ChecksView"
       },
       "confirm": false
+    },
+    {
+      "name": "checks_fix",
+      "about": "Runs the closed-table fix for a check from the project's last run after a native confirm.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "check",
+          "ts": "check",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "check_id"
+          }
+        }
+      ],
+      "returns": {
+        "app": "ChecksView"
+      },
+      "confirm": true
+    },
+    {
+      "name": "session_start",
+      "about": "Opens a visible console running caster up after the owner checks and native confirm.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        }
+      ],
+      "returns": {
+        "app": "StartState"
+      },
+      "confirm": true
+    },
+    {
+      "name": "session_start_state",
+      "about": "The project's orchestrator start state and console exit status.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        }
+      ],
+      "returns": {
+        "app": "StartState"
+      },
+      "confirm": false
     }
   ],
   "events": [
@@ -773,6 +839,13 @@
       "about": "A background job failed or a refresh was skipped.",
       "payload": {
         "app": "Notice"
+      }
+    },
+    {
+      "name": "start:changed",
+      "about": "A project's orchestrator start state changed.",
+      "payload": {
+        "app": "StartChanged"
       }
     },
     {
@@ -6025,7 +6098,7 @@
               }
             },
             "button": {
-              "description": "D8b's fix buttons; every D8a fix remains text.",
+              "description": "D8b's fix buttons; every other fix remains text.",
               "type": [
                 "string",
                 "null"
@@ -6134,7 +6207,7 @@
               }
             },
             "button": {
-              "description": "D8b's fix buttons; every D8a fix remains text.",
+              "description": "D8b's fix buttons; every other fix remains text.",
               "type": [
                 "string",
                 "null"
@@ -6201,6 +6274,141 @@
             "skip",
             "warn",
             "fail"
+          ]
+        }
+      }
+    },
+    "StartState": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "StartState",
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/StartWord",
+          "default": "none"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "since": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "exit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "default": null
+        },
+        "note": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "state",
+        "session",
+        "since",
+        "exit",
+        "note"
+      ],
+      "$defs": {
+        "StartWord": {
+          "type": "string",
+          "enum": [
+            "none",
+            "starting",
+            "running",
+            "failed"
+          ]
+        }
+      }
+    },
+    "StartChanged": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "StartChanged",
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "default": ""
+        },
+        "state": {
+          "$ref": "#/$defs/StartState",
+          "default": {
+            "state": "none",
+            "session": null,
+            "since": null,
+            "exit": null,
+            "note": ""
+          }
+        }
+      },
+      "required": [
+        "project",
+        "state"
+      ],
+      "$defs": {
+        "StartState": {
+          "type": "object",
+          "properties": {
+            "state": {
+              "$ref": "#/$defs/StartWord",
+              "default": "none"
+            },
+            "session": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "since": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time",
+              "default": null
+            },
+            "exit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32",
+              "default": null
+            },
+            "note": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "state",
+            "session",
+            "since",
+            "exit",
+            "note"
+          ]
+        },
+        "StartWord": {
+          "type": "string",
+          "enum": [
+            "none",
+            "starting",
+            "running",
+            "failed"
           ]
         }
       }

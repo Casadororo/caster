@@ -28,6 +28,8 @@ pub const OTHERS_EVERY: Duration = Duration::from_secs(300);
 pub const QUOTA_MIN: Duration = Duration::from_secs(60);
 /// How often the worker wakes to check its timers when no job comes.
 const TICK: Duration = Duration::from_secs(1);
+/// How often the worker follows the orchestrator starts in flight (§10.7: the session cache every 5 s).
+const START_EVERY: Duration = Duration::from_secs(5);
 
 /// A job for the worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +130,7 @@ fn run(core: &AppCore, emit: &dyn Emit, rx: &Receiver<Job>) {
     let mut queue = Queue::default();
     let quota_every = core.quota_period();
     let mut last_quota: Option<Instant> = None;
+    let mut last_start = Instant::now();
     loop {
         // Gather what arrived; wait for the next tick only when nothing is pending.
         let wait = if queue.is_empty() { TICK } else { Duration::ZERO };
@@ -154,6 +157,10 @@ fn run(core: &AppCore, emit: &dyn Emit, rx: &Receiver<Job>) {
                     force: false,
                 });
             }
+        }
+        if last_start.elapsed() >= START_EVERY {
+            last_start = Instant::now();
+            let _ = catch_unwind(AssertUnwindSafe(|| crate::console::follow(core)));
         }
         if let Some(every) = quota_every
             && last_quota.is_none_or(|t| t.elapsed() >= every)
