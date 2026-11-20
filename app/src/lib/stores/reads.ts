@@ -1,16 +1,4 @@
-// The read screens' data (docs/design/app.md §2.2, §2.5 to §2.7): one cell per registry read, for the focused project.
-//
-// No read loops (§3.8): a cell re-reads only when the part of the snapshot its data depends on changed (its key),
-// when the focused project changed, or on F5; never on every `status:changed`. Screens call `sync()` when they open
-// and whenever the snapshot or the F5 counter changes, and the cell decides whether a read is due, so each round
-// costs at most one read per open screen. The decisions and the queue are in no snapshot field: their keys are the
-// read marks of `status:changed`, which Rust announces when the decisions file or the queue folder changed.
-//
-// A reply counts only while it is the cell's latest read: a slower reply to an older key (a span or a day the owner
-// has since left) is dropped. A failed read forgets its key, so the next round or screen visit reads again rather
-// than leaving the screen on "Loading…" until F5.
-
-import { get, writable, type Writable } from 'svelte/store';
+import { createStore, type StoreApi } from 'zustand/vanilla';
 import type {
   AskList,
   Budget,
@@ -25,33 +13,29 @@ import type {
   StatusSnapshot,
 } from '../gen/contracts';
 import * as api from '../gen/ipc';
-import { marks, read, refreshTick, status, view } from './app';
+import { read, useAppStore } from './app';
 
-/** One read of the focused project. */
 export interface Cell<T> {
-  value: Writable<T | null>;
-  /** Reads when the key, the project or the F5 counter changed since the last read (or always with `force`). */
+  value: StoreApi<T | null>;
   sync(force?: boolean): Promise<void>;
-  /** Forgets the value and the key (tests and project switches). */
   reset(): void;
 }
 
-/** What a snapshot says about the stages of the slices: changes when any slice moves. */
 export function stagesKey(s: StatusSnapshot): string {
   return s.slices.map((r) => `${r.id}:${r.stage}:${r.flags.join('+')}`).join(',');
 }
 
 function cell<T>(op: string, key: (s: StatusSnapshot | null) => string, fetch: (project: string) => Promise<T>): Cell<T> {
-  const value = writable<T | null>(null);
+  const value = createStore<T | null>()(() => null);
   let last: string | null = null;
-  /** Bumped by every read and by `reset`: a reply whose number is no longer current is stale. */
   let seq = 0;
   return {
     value,
     async sync(force = false) {
-      const project = get(view)?.focused ?? null;
+      const state = useAppStore.getState();
+      const project = state.view?.focused ?? null;
       if (!project) return;
-      const k = `${project}|${get(refreshTick)}|${key(get(status))}`;
+      const k = `${project}|${state.refreshTick}|${key(state.status)}`;
       if (!force && k === last) return;
       last = k;
       const mine = ++seq;
@@ -61,91 +45,65 @@ function cell<T>(op: string, key: (s: StatusSnapshot | null) => string, fetch: (
         last = null;
         return;
       }
-      if (get(view)?.focused === project) value.set(v);
+      if (useAppStore.getState().view?.focused === project) value.setState(v, true);
     },
     reset() {
       last = null;
       seq += 1;
-      value.set(null);
+      value.setState(null, true);
     },
   };
 }
 
-/** The hold, the gates and the protected requests: they follow the owner summary and the slice stages. */
 export const ownerState = cell<OwnerState>(
   'owner_state',
   (s) => (s ? JSON.stringify([s.card.hold, s.card.owner, stagesKey(s)]) : ''),
   (p) => api.ownerState(p),
 );
-
-/** The open questions: they follow the snapshot's questions. */
 export const questions = cell<AskList>(
   'questions',
   (s) => (s ? JSON.stringify([s.card.owner.open_questions, s.questions.map((q) => [q.n, q.answer])]) : ''),
   (p) => api.questions(p),
 );
-
-/** The budget: it follows the card's budget and the quota readings. */
 export const budget = cell<Budget>(
   'budget',
   (s) => (s ? JSON.stringify([s.card.budget, s.usage]) : ''),
   (p) => api.budget(p),
 );
-
-/** The quota history span the Budget screen shows. */
-export const span = writable<'90m' | '24h' | '7d'>('24h');
-
-/** The quota readings and their history: they follow the readings and the span. */
+export const span = createStore<'90m' | '24h' | '7d'>()(() => '24h');
 export const quota = cell<QuotaOutput>(
   'quota',
-  (s) => `${get(span)}|${s ? JSON.stringify(s.usage) : ''}`,
-  (p) => api.quota(p, get(span)),
+  (s) => `${span.getState()}|${s ? JSON.stringify(s.usage) : ''}`,
+  (p) => api.quota(p, span.getState()),
 );
-
-/** The decisions: they follow the decisions file's read mark. */
 export const decisions = cell<DecisionList>(
   'decisions',
-  () => get(marks)?.decisions ?? '',
+  () => useAppStore.getState().marks?.decisions ?? '',
   (p) => api.decisions(p),
 );
-
-/** The queue day the Decisions screen shows (`null`: today). */
-export const queueDate = writable<string | null>(null);
-
-/** A day's queue: read when the screen opens, on F5, when the day changes and when the queue folder's mark moved. */
+export const queueDate = createStore<string | null>()(() => null);
 export const queue = cell<QueueShow>(
   'queue_show',
-  () => `${get(queueDate) ?? 'today'}|${get(marks)?.queue ?? ''}`,
-  (p) => api.queueShow(p, get(queueDate) ?? undefined),
+  () => `${queueDate.getState() ?? 'today'}|${useAppStore.getState().marks?.queue ?? ''}`,
+  (p) => api.queueShow(p, queueDate.getState() ?? undefined),
 );
-
-/** The ranked next actions: they follow the head, the stages, the owner summary and the hold. */
 export const nextActions = cell<NextOutput>(
   'next_actions',
   (s) => (s ? JSON.stringify([s.card.integration.head, stagesKey(s), s.card.owner, s.card.hold]) : ''),
   (p) => api.nextActions(p),
 );
+export const selected = createStore<string | null>()(() => null);
 
-/** The slice the Work map's drawer shows. */
-export const selected = writable<string | null>(null);
-
-/** The selected slice's row as the snapshot has it: the drawer re-reads when it changes. */
 function rowKey(s: StatusSnapshot | null): string {
-  const id = get(selected);
+  const id = selected.getState();
   const row = s?.slices.find((r) => r.id === id);
   return `${id}|${row ? `${row.stage}:${row.flags.join('+')}:${row.updated ?? ''}:${row.lane ?? ''}` : ''}`;
 }
 
-/** The drawer's slice: its evidence, review and brief. */
-export const sliceDetail = cell<SliceDetail>('slice_show', rowKey, (p) => api.sliceShow(p, get(selected) ?? ''));
+export const sliceDetail = cell<SliceDetail>('slice_show', rowKey, (p) => api.sliceShow(p, selected.getState() ?? ''));
+export const sliceExplain = cell<StageExplain>('slice_explain', rowKey, (p) => api.sliceExplain(p, selected.getState() ?? ''));
+export const reviewShow = cell<ReviewShow>('review_show', rowKey, (p) => api.reviewShow(p, selected.getState() ?? ''));
 
-/** On demand: the evidence chain behind the stage. */
-export const sliceExplain = cell<StageExplain>('slice_explain', rowKey, (p) => api.sliceExplain(p, get(selected) ?? ''));
-
-/** On demand: the slice's review. */
-export const reviewShow = cell<ReviewShow>('review_show', rowKey, (p) => api.reviewShow(p, get(selected) ?? ''));
-
-/** Every cell, for a reset. */
 const ALL: Cell<unknown>[] = [
   ownerState,
   questions,
@@ -159,10 +117,9 @@ const ALL: Cell<unknown>[] = [
   reviewShow,
 ] as Cell<unknown>[];
 
-/** Back to the start state. */
 export function resetReads(): void {
   for (const c of ALL) c.reset();
-  span.set('24h');
-  queueDate.set(null);
-  selected.set(null);
+  span.setState('24h');
+  queueDate.setState(null);
+  selected.setState(null);
 }

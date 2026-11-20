@@ -73,7 +73,7 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
   });
 }
 
-/** Lets pending promises and Svelte's updates settle. */
+/** Lets pending promises and React's updates settle. */
 export async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
 }

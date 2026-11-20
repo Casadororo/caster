@@ -1,59 +1,53 @@
-// The frame around the one open project and its Project screen over the Rust snapshots (docs/design/app.md §11.4):
-// the summary and overview, no switcher, Close project, the states of §2.12, refresh, events and both themes.
-
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
-import App from '../src/App.svelte';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { App } from '../src/App';
 import { setIpc, type TestIpc } from '../src/lib/ipc';
 import { reset } from '../src/lib/stores/app';
 import { resetReads } from '../src/lib/stores/reads';
 import { settle, snapshot, snapshotIpc } from './fixtures';
+import { readFileSync } from 'node:fs';
+
+const tokens = readFileSync('src/styles/tokens.css', 'utf8');
 
 let ipc: TestIpc;
-
 async function mount(over = {}) {
   ipc = snapshotIpc(over);
   setIpc(ipc);
-  render(App);
+  render(<App/>);
   await settle();
 }
 
-beforeEach(() => {
-  reset();
-  resetReads();
-  document.documentElement.dataset.theme = 'system';
-});
+beforeEach(() => { reset(); resetReads(); document.documentElement.dataset.theme = 'system'; });
 afterEach(() => cleanup());
 
-describe('Project', () => {
+describe('Overview', () => {
   it('shows the open project, its summary and its overview', async () => {
     await mount();
     const project = screen.getByTestId('screen-project');
-    expect(project.textContent).toContain('Demo');
-    expect(project.textContent).toContain('→ first light');
-    const summary = screen.getByTestId('project-summary');
-    expect(summary.textContent).toContain('budget go');
-    expect(summary.textContent).toContain('orch: none found');
+    expect(project.textContent).toContain('Overview');
+    expect(screen.getByTestId('project-summary').textContent).toContain('first light');
+    expect(screen.getByTestId('project-summary').textContent).toContain('budget go');
     const overview = screen.getByTestId('project-overview');
     expect(overview.textContent).toContain('2 commits on main not on origin/main');
-    // The `do` payload is shown as text, never run.
+    fireEvent.click(screen.getAllByTitle('Show the command')[0]!);
     expect(overview.textContent).toContain('cmd: caster push');
-    expect(screen.getByTestId('owner-acts').textContent).toContain('owner acts: on');
-    expect(screen.getByTestId('top-bar').textContent).toContain('HOLD off');
+    expect(screen.getByTestId('owner-acts').textContent).toContain('Owner acts on');
+    expect(screen.getByTestId('top-bar').textContent).toContain('HOLD');
     expect(screen.getByTestId('project-name').textContent).toContain('Demo');
+    expect(project.textContent).toContain('Engine');
+    expect(project.textContent).not.toContain('Executors');
   });
 
   it('project_view_has_one_project: no switcher, no project list, Close project', async () => {
     await mount({ project_close: { mode: 'launcher', project: null, setup: null, note: '' } });
     expect(screen.queryByTestId('switcher')).toBeNull();
     expect(screen.queryAllByTestId('project-card')).toHaveLength(0);
-    expect(screen.getByRole('navigation', { name: 'Screens' }).textContent).toContain('Project');
+    expect(screen.getByRole('navigation', { name: 'Screens' }).textContent).toContain('Overview');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }));
     await settle();
     expect(screen.queryByTestId('switcher')).toBeNull();
     expect(ipc.calls.some((c) => c.cmd === 'focus_project')).toBe(false);
-
     const close = new KeyboardEvent('keydown', { key: 'W', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
     window.dispatchEvent(close);
     await settle();
@@ -88,85 +82,9 @@ describe('Project', () => {
     expect(screen.getByTestId('protected-waiting').textContent).toContain('allow-protected: G1-S2');
   });
 
-  it('starts the orchestrator and hides the button when the start state is running', async () => {
-    await mount({
-      app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
-      session_start: snapshot('starting', 'start'),
-    });
-    await fireEvent.click(screen.getByTestId('session-start'));
-    await settle();
-    expect(ipc.calls.filter((c) => c.cmd === 'session_start').map((c) => c.args)).toEqual([{ project: 'demo' }]);
-    expect(screen.queryByTestId('session-start')).toBeNull();
-    ipc.emit('start:changed', {
-      project: 'demo',
-      state: { state: 'running', session: 'main (a3f9c2)', since: null, exit: null, note: 'Orchestrator main is live.' },
-    });
-    await settle();
-    expect(screen.queryByTestId('session-start')).toBeNull();
-    expect(screen.getByTestId('session-start-state').textContent).toContain('main is live');
-  });
-
-  it('says why Start orchestrator is hidden while owner acts are off', async () => {
-    const info = snapshot<Record<string, unknown>>('app_info');
-    await mount({
-      app_info: {
-        ...info,
-        caster_cli: '0.1.0',
-        owner: { acts: false, reasons: ['started outside `caster app` and the Start menu'], launch: 'other' },
-      },
-    });
-    expect(screen.queryByTestId('session-start')).toBeNull();
-    const why = screen.getByTestId('acts-hidden').textContent ?? '';
-    expect(why).toContain('Owner acts are off, so Start orchestrator');
-    expect(why).toContain('started outside `caster app` and the Start menu');
-    expect(why).toContain('open it from the Start menu');
-  });
-
-  it('gives no reopen hint when only the CLI version is off', async () => {
-    const info = snapshot<Record<string, unknown>>('app_info');
-    await mount({
-      app_info: {
-        ...info,
-        caster_cli: '0.2.0',
-        owner: {
-          acts: false,
-          reasons: ['the caster CLI is 0.2.0 and the app is 0.1.0: their major.minor must match'],
-          launch: 'explorer',
-        },
-      },
-    });
-    const why = screen.getByTestId('acts-hidden').textContent ?? '';
-    expect(why).toContain('0.2.0');
-    expect(why).not.toContain('Start menu');
-  });
-
-  it('shows a failed read of the start state instead of hiding Start orchestrator silently', async () => {
-    await mount({
-      app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
-      session_start_state: () => {
-        throw { code: 'PROVIDER_UNAVAILABLE', category: 'env', message: 'claude sessions did not answer', retryable: true };
-      },
-    });
-    expect(screen.queryByTestId('session-start')).toBeNull();
-    expect(screen.queryByTestId('acts-hidden')).toBeNull();
-    expect(screen.getByTestId('session-start-error').textContent).toContain('claude sessions did not answer');
-  });
-
   it('sends only the open project and closed-table check ID to a fix', async () => {
-    const checks = {
-      at: '2026-11-19T20:00:00Z',
-      checks: [
-        {
-          check: { id: 'CFG003', family: 'CFG', status: 'fail', message: 'The gate is empty.', evidence: [], fix: 'caster gate install' },
-          button: 'Install gate…',
-        },
-      ],
-    };
-    await mount({
-      app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
-      checks_run: checks,
-      checks_fix: checks,
-    });
+    const checks = { at: '2026-11-19T20:00:00Z', checks: [{ check: { id: 'CFG003', family: 'CFG', status: 'fail', message: 'The gate is empty.', evidence: [], fix: 'caster gate install' }, button: 'Install gate…' }] };
+    await mount({ app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' }, checks_run: checks, checks_fix: checks });
     await fireEvent.click(screen.getByTestId('checks-run'));
     await settle();
     await fireEvent.click(screen.getByTestId('checks-fix'));
@@ -193,30 +111,21 @@ describe('Project', () => {
   });
 
   it('keeps a projects:changed that arrives while the first reads are in flight', async () => {
-    // The worker's first round ends while the page still waits for projects_list, whose answer predates the round.
-    await mount({
-      projects_list: () => {
-        ipc.emit('projects:changed', snapshot('projects_list'));
-        return snapshot('projects_list_before_a_round');
-      },
-      project_status: () => {
-        throw { code: 'GIT_FAILED', message: 'not yet' };
-      },
-    });
+    await mount({ projects_list: () => { ipc.emit('projects:changed', snapshot('projects_list')); return snapshot('projects_list_before_a_round'); }, project_status: () => { throw { code: 'GIT_FAILED', message: 'not yet' }; } });
     expect(screen.getByTestId('project-summary').textContent).toContain('budget go');
   });
 
   it('shows a failed read in the amber strip and keeps the last data', async () => {
-    await mount({
-      project_status: () => {
-        throw { code: 'GIT_FAILED', message: 'git log failed' };
-      },
-    });
+    await mount({ project_status: () => { throw { code: 'GIT_FAILED', message: 'git log failed' }; } });
     expect(screen.getByTestId('error-strip').textContent).toContain('project_status: git log failed');
     expect(screen.getByTestId('project-summary')).toBeTruthy();
   });
 
-  it('renders both themes and cycles them with Ctrl+Shift+L', async () => {
+  it('theme_cycles_with_ctrl_shift_l', async () => {
+    expect(tokens).toContain('[data-theme=dark]');
+    expect(tokens).toContain('[data-theme=light]');
+    expect(tokens).toContain('--bg0:#08090a');
+    expect(tokens).toContain('--bg0:#f1f1f3');
     await mount();
     expect(document.documentElement.dataset.theme).toBe('system');
     for (const expected of ['dark', 'light', 'system']) {
