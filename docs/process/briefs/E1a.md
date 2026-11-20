@@ -45,6 +45,7 @@ run: cargo test -p caster-exec --locked
 run: cargo test -p caster-hooks --locked
 run: cargo test -p caster-contracts --locked
 run: cargo run -q -p xtask --locked -- check
+entry: the caster binary's `hook session-start` with `CASTER_STEP_TOKEN` registers the step's role, and a scripted fake `claude` driven by `headless::spawn` writes the step jsonl and returns the parsed result
 ```
 
 ## Out of scope
