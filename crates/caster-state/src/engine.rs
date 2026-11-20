@@ -234,6 +234,39 @@ pub fn write_start_token(ops: &Path, token: &StartToken) -> Result<(), CasterErr
     opsfs::write_json(&start_token_path(ops), token)
 }
 
+/// Claims a start for `engine start`, under the ops lock: refused with `RUN_ACTIVE` while a live engine holds the
+/// lock or another start's token is still fresh; otherwise `token` is written. An expired token is replaced.
+pub fn claim_start(ops: &Path, env: &EnvFacts, token: &StartToken, now: DateTime<Utc>) -> Result<(), CasterError> {
+    create_dir(&dir(ops))?;
+    let _lock = opsfs::lock(ops)?;
+    if let Some(l) = live_lock(ops, env) {
+        return Err(CasterError::new(
+            ErrorCode::RunActive,
+            format!("the engine is already running (pid {})", l.pid),
+        )
+        .with_run("caster engine status"));
+    }
+    if let Some(other) = opsfs::read_json::<StartToken>(&start_token_path(ops))
+        && other.expires.is_some_and(|e| now <= e)
+    {
+        let until = other
+            .expires
+            .map(|e| e.format("%H:%M:%S UTC").to_string())
+            .unwrap_or_default();
+        return Err(CasterError::new(
+            ErrorCode::RunActive,
+            format!("an engine start is in progress (its token is valid until {until})"),
+        )
+        .with_run("caster engine status"));
+    }
+    opsfs::write_json(&start_token_path(ops), token)
+}
+
+/// Removes the start token (a start that failed or timed out).
+pub fn drop_start_token(ops: &Path) {
+    let _ = std::fs::remove_file(start_token_path(ops));
+}
+
 /// Consumes the start token under the ops lock: the file is deleted whatever the verdict, and the nonce must match
 /// (compared in constant time) a token that is not expired and not from the future (60 s of skew).
 pub fn consume_start_token(ops: &Path, nonce: &str, now: DateTime<Utc>) -> Result<(), CasterError> {
@@ -332,5 +365,28 @@ mod tests {
         write_start_token(ops, &StartToken::new("b2".repeat(16), now)).unwrap();
         let late = now + Duration::seconds(START_TOKEN_TTL_SECS + 1);
         assert!(consume_start_token(ops, &"b2".repeat(16), late).is_err(), "expired");
+    }
+
+    #[test]
+    fn engine_start_claim_refuses_a_second_start_while_a_token_is_fresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path();
+        let env = EnvFacts::from_vars(Default::default(), false, false);
+        let now = Utc::now();
+        claim_start(ops, &env, &StartToken::new("c3".repeat(16), now), now).unwrap();
+        let err = claim_start(ops, &env, &StartToken::new("d4".repeat(16), now), now).unwrap_err();
+        assert_eq!(err.code, ErrorCode::RunActive);
+        assert!(
+            err.message.contains("an engine start is in progress"),
+            "{}",
+            err.message
+        );
+        let kept: StartToken = opsfs::read_json(&start_token_path(ops)).unwrap();
+        assert_eq!(kept.nonce, "c3".repeat(16), "the first start's token stays");
+        // Once the token expired, a new start replaces it.
+        let late = now + Duration::seconds(START_TOKEN_TTL_SECS + 1);
+        claim_start(ops, &env, &StartToken::new("e5".repeat(16), late), late).unwrap();
+        drop_start_token(ops);
+        assert!(!start_token_path(ops).exists());
     }
 }

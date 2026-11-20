@@ -510,6 +510,7 @@ dependencies = [
  "caster-contracts",
  "caster-engine",
  "caster-io",
+ "caster-merge",
  "caster-op",
  "caster-state",
  "caster-testkit",

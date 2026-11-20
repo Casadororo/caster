@@ -155,3 +155,25 @@ fn engine_start_refuses_in_an_agent_shell_and_on_an_unborn_branch() {
     assert!(!caster_state::engine::start_token_path(&ops).exists());
     assert!(!caster_state::engine::log_path(&ops).exists(), "no engine was spawned");
 }
+
+#[test]
+fn engine_start_refuses_while_another_start_is_in_progress() {
+    let w = adopted();
+    let ops = w.ops();
+    let c = ctx(&w, &[]);
+    assert!(c.caps.owner_act);
+    // Another `engine start` wrote its token a moment ago and waits for its engine.
+    let token = caster_state::engine::StartToken::new("ab".repeat(16), c.now());
+    caster_state::engine::write_start_token(&ops, &token).unwrap();
+    let err = registry().run_json(&c, "engine.start", json!({})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::RunActive, "{}", err.message);
+    assert!(
+        err.message.contains("an engine start is in progress"),
+        "{}",
+        err.message
+    );
+    let kept: caster_state::engine::StartToken =
+        serde_json::from_str(&std::fs::read_to_string(caster_state::engine::start_token_path(&ops)).unwrap()).unwrap();
+    assert_eq!(kept.nonce, "ab".repeat(16), "the other start's token stays");
+    assert!(!caster_state::engine::log_path(&ops).exists(), "no engine was spawned");
+}

@@ -4,7 +4,7 @@
 use caster_contracts::flow::{LaneSetupOutput, MergeResult, MergeStage, PushResult};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::proc::{EnvPolicy, Output, RunOpts};
-use caster_op::{Ctx, ProjectHandle, Registry};
+use caster_op::{Ctx, ProjectHandle, Registry, is_within, same_path};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
@@ -41,9 +41,48 @@ pub fn worktrees_dir(p: &ProjectHandle) -> PathBuf {
     out
 }
 
-/// A slice's lane worktree: `<worktrees>/<ID>`.
+/// A slice's lane worktree: `<worktrees>/<ID>`, unchecked (see [`checked_lane_dir`]).
 pub fn lane_dir(p: &ProjectHandle, id: &str) -> PathBuf {
     worktrees_dir(p).join(id)
+}
+
+/// Whether a slice ID can name a lane dir: not empty, and exactly one plain path component (no separator, no `.`
+/// or `..`, no drive or root), so `<worktrees>/<ID>` is a direct child of the worktrees dir.
+pub fn lane_id_ok(id: &str) -> bool {
+    let mut parts = Path::new(id).components();
+    !id.trim().is_empty()
+        && id.trim() == id
+        && !id.contains(['/', '\\', ':'])
+        && matches!(parts.next(), Some(Component::Normal(c)) if c == std::ffi::OsStr::new(id))
+        && parts.next().is_none()
+}
+
+/// A slice's lane worktree, checked: the ID must pass [`lane_id_ok`], the dir must be a direct child of the
+/// worktrees dir (never that dir itself), and it must not hold the main checkout.
+pub fn checked_lane_dir(p: &ProjectHandle, id: &str) -> Result<PathBuf, CasterError> {
+    if !lane_id_ok(id) {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            format!("{id:?} cannot name a lane dir: a slice ID must be one plain path component"),
+        ));
+    }
+    let base = worktrees_dir(p);
+    let dir = base.join(id);
+    if dir.parent() != Some(base.as_path()) || same_path(&dir, &base) || is_within(&p.main_root, &dir) {
+        return Err(CasterError::new(
+            ErrorCode::ConfigInvalid,
+            format!(
+                "the lane dir {} is not a dir of its own under [engine] worktrees ({})",
+                fwd(&dir),
+                fwd(&base)
+            ),
+        ));
+    }
+    Ok(dir)
+}
+
+fn fwd(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
 }
 
 /// Runs an op through the registry and reads its data as `T`.
@@ -91,12 +130,18 @@ pub(crate) fn git_ok(ctx: &Ctx, dir: &Path, args: &[&str]) -> Result<String, Cas
     ))
 }
 
+/// Whether the slice's `lane/<ID>` branch exists in the repository of `root`.
+pub fn branch_exists(ctx: &Ctx, root: &Path, id: &str) -> bool {
+    let branch = format!("refs/heads/{}", lane_branch(id));
+    git(ctx, root, &["rev-parse", "--verify", "--quiet", &branch]).is_ok_and(|o| o.success())
+}
+
 fn sha7(s: &str) -> &str {
     &s[..s.len().min(7)]
 }
 
 /// `push`: the op, with its gate pass, attested private origin and non-agent caller checks.
-pub(crate) fn push(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
+pub fn push(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
     let r: PushResult = op(reg, ctx, "push", json!({}))?;
     Ok(if r.pushed {
         format!("pushed {}..{} to {}/{}", sha7(&r.from), sha7(&r.to), r.remote, r.branch)
@@ -105,11 +150,36 @@ pub(crate) fn push(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
     })
 }
 
-/// A clean merge: `merge stage`, and `merge finish` when no finding is decided `fix`. Anything else aborts the
-/// stage, so the main checkout is left as it was: a merge with FIX items or a conflict is a fix step's (E3).
-pub(crate) fn merge(reg: &Registry, ctx: &Ctx, id: &str, title: &str) -> Result<String, CasterError> {
+/// A clean merge: `merge stage`, and `merge finish` when no finding is decided `fix`. A merge already staged (the
+/// owner's, or one left behind) fails the step untouched: the engine never finishes nor aborts a stage it did not
+/// make. A stage this step made is aborted on anything else, so the main checkout is left as it was: a merge with
+/// FIX items or a conflict is a fix step's (E3).
+pub fn merge(reg: &Registry, ctx: &Ctx, id: &str, title: &str) -> Result<String, CasterError> {
+    let p = ctx.project()?;
+    if id.trim().is_empty() {
+        return Err(CasterError::new(ErrorCode::Usage, "a merge step needs a slice"));
+    }
+    if let Some(held) = caster_merge::merge::read_lock(&p.ops_dir)? {
+        let who = if held.id.trim().is_empty() {
+            "a slice"
+        } else {
+            held.id.as_str()
+        };
+        return Err(CasterError::new(
+            ErrorCode::RunActive,
+            format!("a merge of {who} is already staged; finish or abort it"),
+        ));
+    }
+    // No merge was staged before: a merge lock for `id` from here on is this step's own stage.
+    let ops = p.ops_dir.clone();
     let abort = || {
-        let _ = reg.run_json(ctx, "merge.abort", json!({ "id": id }));
+        let ours = caster_merge::merge::read_lock(&ops)
+            .ok()
+            .flatten()
+            .is_some_and(|l| l.id == id);
+        if ours {
+            let _ = reg.run_json(ctx, "merge.abort", json!({ "id": id }));
+        }
     };
     let staged: MergeStage = match op(reg, ctx, "merge.stage", json!({ "id": id })) {
         Ok(s) => s,
@@ -145,10 +215,10 @@ pub(crate) fn merge(reg: &Registry, ctx: &Ctx, id: &str, title: &str) -> Result<
 
 /// A lane's worktree on launch: `git worktree add <worktrees>/<ID> -b lane/<ID> <integration>` (or the branch's
 /// existing worktree, after an earlier attempt), then `lane setup --id <ID>`. Returns the worktree.
-pub(crate) fn worktree(reg: &Registry, ctx: &Ctx, id: &str) -> Result<(PathBuf, String), CasterError> {
+pub fn worktree(reg: &Registry, ctx: &Ctx, id: &str) -> Result<(PathBuf, String), CasterError> {
     let p = ctx.project()?;
     let root = p.main_root.clone();
-    let dir = lane_dir(p, id);
+    let dir = checked_lane_dir(p, id)?;
     let branch = lane_branch(id);
     let base = p.config.git.integration_branch.trim().to_string();
     let dir_text = dir.to_string_lossy().replace('\\', "/");
@@ -193,28 +263,63 @@ pub(crate) fn worktree(reg: &Registry, ctx: &Ctx, id: &str) -> Result<(PathBuf, 
     ))
 }
 
+/// Whether `dir` is a checkout of its own on `branch` (its top level is `dir` itself, its HEAD the branch).
+fn is_lane_checkout(ctx: &Ctx, dir: &Path, branch: &str) -> bool {
+    let top = git(ctx, dir, &["rev-parse", "--show-toplevel"]);
+    let head = git(ctx, dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    match (top, head) {
+        (Ok(t), Ok(h)) => {
+            t.success() && h.success() && same_path(Path::new(t.stdout.trim()), dir) && h.stdout.trim() == branch
+        }
+        _ => false,
+    }
+}
+
+/// The last non-empty line of a git error.
+fn last_line(text: &str) -> String {
+    text.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("failed")
+        .trim()
+        .to_string()
+}
+
 /// After `merged`: the lane's worktree, its branch and its scratch dir (`paths.scratch` for the ID, when that
-/// path names the ID) removed.
-pub(crate) fn cleanup(ctx: &Ctx, id: &str) -> Result<String, CasterError> {
+/// path names the ID inside the main checkout) removed. Only the engine's own lane dir is touched
+/// ([`checked_lane_dir`]): it is deleted when `git worktree remove --force` removed the worktree and left files
+/// behind, or when git refused but the dir is the checkout of `lane/<ID>`; anything else fails the step.
+pub fn cleanup(ctx: &Ctx, id: &str) -> Result<String, CasterError> {
     let p = ctx.project()?;
     let root = p.main_root.clone();
-    let dir = lane_dir(p, id);
+    let dir = checked_lane_dir(p, id)?;
     let branch = lane_branch(id);
     let mut removed: Vec<String> = Vec::new();
+    let remove_all = |dir: &Path, text: &str| {
+        std::fs::remove_dir_all(dir)
+            .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot remove {text}: {}", e.kind())))
+    };
     if dir.exists() {
-        let text = dir.to_string_lossy().replace('\\', "/");
+        let text = fwd(&dir);
         let gone = git(ctx, &root, &["worktree", "remove", "--force", &text])?;
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir).map_err(|e| {
-                CasterError::new(
-                    ErrorCode::Io,
-                    format!("cannot remove {text}: {} ({})", e.kind(), gone.stderr.trim()),
-                )
-            })?;
+        if gone.success() {
+            if dir.exists() {
+                remove_all(&dir, &text)?;
+            }
+        } else if is_lane_checkout(ctx, &dir, &branch) {
+            remove_all(&dir, &text)?;
+        } else {
+            return Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!(
+                    "cannot remove {text}: git worktree remove: {}; it is not the checkout of {branch}, so it stays",
+                    last_line(&gone.stderr)
+                ),
+            ));
         }
         removed.push(text);
     }
-    let _ = git(ctx, &root, &["worktree", "prune"]);
+    git_ok(ctx, &root, &["worktree", "prune"])?;
     let known = git(
         ctx,
         &root,

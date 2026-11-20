@@ -7,7 +7,7 @@ use caster_contracts::ErrorCode;
 use caster_contracts::economy::Verdict;
 use caster_contracts::engine::{EngineLock, EngineWord, StepAgent, StepKind, StepRecord, StepState};
 use caster_contracts::ledger::Role;
-use caster_contracts::state::{ActionKind, NextAction};
+use caster_contracts::state::ActionKind;
 use caster_engine::scripted::{Call, Outcome, Script, ScriptStep, ScriptedAgents};
 use caster_engine::{Engine, mech, plan, store};
 use caster_op::EnvFacts;
@@ -90,14 +90,6 @@ fn engine_lock_is_exclusive_and_a_stale_lock_is_taken_over() {
     assert!(note.unwrap().contains("unreadable"));
 }
 
-fn action(kind: ActionKind, id: Option<&str>, why: &str) -> NextAction {
-    let mut a = NextAction::default();
-    a.kind = kind;
-    a.id = id.map(str::to_string);
-    a.why = why.to_string();
-    a
-}
-
 fn running_agent(step: &str, kind: StepKind, slice: &str) -> StepRecord {
     let mut r = StepRecord::default();
     r.step = step.into();
@@ -126,7 +118,7 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
         action(ActionKind::Review, Some("F"), "built"),
         action(ActionKind::Brief, Some("E"), "planned"),
     ];
-    let p = plan(&view, &[], &cfg, true, 2);
+    let p = plan(&view, &[], &cfg, true, 2, &[]);
     assert_eq!(
         kinds_of(&p),
         [
@@ -139,19 +131,19 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     // A running agent step takes a slot; a slice with a review under way gets no second one.
     let busy = [running_agent("x", StepKind::Review, "C")];
     assert_eq!(
-        kinds_of(&plan(&view, &busy, &cfg, true, 2)),
+        kinds_of(&plan(&view, &busy, &cfg, true, 2, &[])),
         [(StepKind::Review, Some("D".into()))]
     );
     let mut wide = cfg.clone();
     wide.engine.max_agents = 4;
-    assert_eq!(plan(&view, &[], &wide, true, 2).starts.len(), 4);
+    assert_eq!(plan(&view, &[], &wide, true, 2, &[]).starts.len(), 4);
 
     // An owner hold starts nothing, mechanical steps included.
     let mut held = view.clone();
     held.actions.insert(0, action(ActionKind::Push, None, "1 commit"));
     held.hold.active = true;
     held.hold.reason = Some("lunch".into());
-    let p = plan(&held, &[], &cfg, true, 2);
+    let p = plan(&held, &[], &cfg, true, 2, &[]);
     assert!(p.starts.is_empty());
     assert_eq!(p.state, EngineWord::Held);
     assert!(p.reason.contains("lunch"), "{}", p.reason);
@@ -159,11 +151,14 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     // A budget hold starts no agent step; the mechanical push still runs, and ends the plan.
     let mut budget = view.clone();
     budget.verdict = Verdict::Hold;
-    assert!(plan(&budget, &[], &cfg, true, 2).starts.is_empty());
+    assert!(plan(&budget, &[], &cfg, true, 2, &[]).starts.is_empty());
     budget.actions.push(action(ActionKind::Push, None, "1 commit"));
-    let p = plan(&budget, &[], &cfg, true, 2);
+    let p = plan(&budget, &[], &cfg, true, 2, &[]);
     assert_eq!(kinds_of(&p), [(StepKind::Push, None)]);
     assert_eq!(p.state, EngineWord::Held);
+    // Without agents too, the reason stays the budget hold's.
+    let p = plan(&budget, &[], &cfg, false, 2, &[]);
+    assert!(p.reason.contains("the budget verdict is hold"), "{}", p.reason);
 
     // A slow verdict starts no step of an opus role: the lane's launch waits, the sonnet reviewer's review goes.
     let mut slow = TickView::default();
@@ -174,11 +169,11 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     ];
     assert!(cfg.roles.lane.model.contains("opus") && !cfg.roles.reviewer.model.contains("opus"));
     assert_eq!(
-        kinds_of(&plan(&slow, &[], &cfg, true, 2)),
+        kinds_of(&plan(&slow, &[], &cfg, true, 2, &[])),
         [(StepKind::Review, Some("C".into()))]
     );
     slow.verdict = Verdict::Go;
-    let p = plan(&slow, &[], &cfg, true, 2);
+    let p = plan(&slow, &[], &cfg, true, 2, &[]);
     assert_eq!(
         kinds_of(&p),
         [(StepKind::Build, Some("A".into()))],
@@ -187,13 +182,13 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     assert!(p.starts[0].launch);
 
     // Without agents, only mechanical steps; an action two steps already served is left to the owner.
-    assert!(plan(&view, &[], &cfg, false, 2).starts.is_empty());
+    assert!(plan(&view, &[], &cfg, false, 2, &[]).starts.is_empty());
     let mut failed = running_agent("y", StepKind::Review, "C");
     failed.state = StepState::Failed;
     failed.action = "built".into();
     let twice = [failed.clone(), failed];
     assert_eq!(
-        kinds_of(&plan(&view, &twice, &cfg, true, 2)),
+        kinds_of(&plan(&view, &twice, &cfg, true, 2, &[])),
         [
             (StepKind::Review, Some("D".into())),
             (StepKind::Review, Some("F".into()))
@@ -240,47 +235,6 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     assert_eq!(files::read_state(&project.ops()).unwrap().state, EngineWord::Held);
     assert_eq!(files::read_steps(&project.ops()).len(), before);
     engine.shutdown("test over").unwrap();
-}
-
-/// A slice reviewed clean on its lane branch, without the engine: worktree, `lane setup`, `lane commit`,
-/// `lane report`, `review record`.
-fn reviewed_by_hand(project: &Project, id: &str, file: &str) {
-    project.briefed(id, &format!("Add {file}"), file);
-    project.push();
-    let ctx = project.ctx();
-    let lane = mech::lane_dir(ctx.project().unwrap(), id);
-    let lane_text = fwd(&lane);
-    std::fs::create_dir_all(lane.parent().unwrap()).unwrap();
-    project.git(&[
-        "worktree",
-        "add",
-        "-q",
-        "-b",
-        &mech::lane_branch(id),
-        &lane_text,
-        "main",
-    ]);
-    project.op("lane.setup", json!({"dir": lane_text, "id": id}));
-    std::fs::create_dir_all(lane.join(file).parent().unwrap()).unwrap();
-    std::fs::write(lane.join(file), "hello\n").unwrap();
-    let mut here = project.ctx();
-    here.cwd = lane.clone();
-    let committed = caster::registry()
-        .run_json(
-            &here,
-            "lane.commit",
-            json!({"id": id, "summary": format!("add {file}")}),
-        )
-        .unwrap()
-        .json;
-    let sha = committed["sha"].as_str().unwrap().to_string();
-    let report = project.ops().join(format!("{id}.report.md"));
-    std::fs::write(&report, REPORT.replace("{id}", id).replace("{sha7}", &sha[..7])).unwrap();
-    project.op("lane.report", json!({"id": id, "file": report}));
-    let review = clean_review().to_string().replace("{id}", id).replace("{head}", &sha);
-    let file = project.ops().join(format!("{id}.review.md"));
-    std::fs::write(&file, format!("```json\n{review}\n```\n")).unwrap();
-    project.op("review.record", json!({"id": id, "file": file}));
 }
 
 fn step_states(project: &Project) -> Vec<(StepKind, StepState, Option<String>)> {

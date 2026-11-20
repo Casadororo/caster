@@ -183,7 +183,7 @@ pub fn card(ctx: &Ctx) -> Result<StatusCard, CasterError> {
 }
 
 /// What one engine tick reads (docs/design/engine.md §2): every ranked action of `next`, the budget verdict, the
-/// owner's hold and the slices' titles.
+/// owner's hold, the slices' titles and the merged slices.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
 pub struct TickView {
@@ -192,6 +192,8 @@ pub struct TickView {
     pub hold: caster_contracts::state::HoldState,
     /// Each known slice's title, by ID.
     pub titles: BTreeMap<String, String>,
+    /// The slices at `merged` or later, whose lanes the engine may clean up.
+    pub merged: Vec<String>,
 }
 
 /// The engine's view of the project now; writes `snapshot.json` like `next`.
@@ -206,6 +208,20 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
             .slices
             .iter()
             .map(|r| (r.id.clone(), r.title.clone()))
+            .collect(),
+        merged: c
+            .snapshot
+            .slices
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.stage,
+                    caster_contracts::state::Stage::Merged
+                        | caster_contracts::state::Stage::Pushed
+                        | caster_contracts::state::Stage::SignedOff
+                )
+            })
+            .map(|r| r.id.clone())
             .collect(),
         actions: c.actions,
     })

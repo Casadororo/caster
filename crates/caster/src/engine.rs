@@ -4,12 +4,14 @@
 //!   holds the lock and on an integration branch with no commits, then finds the `caster-engine` binary the way
 //!   `caster cockpit` finds its own (next to this executable, else on `PATH`), writes a one-time start token and
 //!   starts `caster-engine run --project <id>` detached, in the main checkout, with the owner's environment plus
-//!   `CASTER_ENGINE=1` and the token's nonce. It returns once the engine holds its lock.
+//!   `CASTER_ENGINE=1` and the token's nonce. It returns once the engine holds its lock; an engine that does not
+//!   take it within [`START_WAIT`] is killed. The token is claimed under the ops lock, so a second start is
+//!   refused while one is in progress.
 //! - `engine stop` is an owner act: it asks the engine to stop (`@ops/engine/stop.json`) and waits for the lock to
 //!   go. The engine cancels its running agent steps, which stay resumable.
 //! - `engine status` reads the lock, `state.json` and the step records.
 
-use caster_contracts::engine::{EngineStartOutput, EngineStatus, EngineStopOutput, StepRecord};
+use caster_contracts::engine::{EngineLock, EngineStartOutput, EngineStatus, EngineStopOutput, StepRecord};
 use caster_contracts::input::{EngineStartInput, EngineStatusInput, EngineStopInput};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::proc::{EnvPolicy, RunOpts};
@@ -171,9 +173,18 @@ fn start(ctx: &Ctx) -> Result<EngineStartOutput, CasterError> {
     if ctx.plan_only() {
         return Ok(out);
     }
+    let nonce = caster_adopt::try_nonce()?;
+    // Under the ops lock: no live engine, no other start in progress; then this start's token.
+    files::claim_start(
+        &ops,
+        &ctx.env,
+        &files::StartToken::new(nonce.clone(), ctx.now()),
+        ctx.now(),
+    )?;
     let exe = std::env::current_exe().ok();
     let path = ctx.env.get("PATH").map(std::ffi::OsString::from);
     let Some(bin) = find_engine(exe.as_deref(), path.as_deref()) else {
+        files::drop_start_token(&ops);
         return Err(CasterError::new(
             ErrorCode::NotFound,
             format!(
@@ -183,8 +194,6 @@ fn start(ctx: &Ctx) -> Result<EngineStartOutput, CasterError> {
         ));
     };
     files::clear_stop(&ops);
-    let nonce = caster_adopt::try_nonce()?;
-    files::write_start_token(&ops, &files::StartToken::new(nonce.clone(), ctx.now()))?;
     let opts = RunOpts {
         cwd: Some(p.main_root.clone()),
         timeout: None,
@@ -200,37 +209,83 @@ fn start(ctx: &Ctx) -> Result<EngineStartOutput, CasterError> {
     let pid = match spawned {
         Ok(pid) => pid,
         Err(e) => {
-            let _ = std::fs::remove_file(files::start_token_path(&ops));
+            files::drop_start_token(&ops);
             return Err(e);
         }
     };
-    let deadline = Instant::now() + START_WAIT;
+    let held = wait_for_lock(&ops, &ctx.env, pid, START_WAIT)?;
+    out.pid = pid;
+    out.started_at = held.started_at;
+    Ok(out)
+}
+
+/// Waits up to `wait` for the engine `pid` to hold its lock; returns the lock. An engine that exits
+/// first fails the start with its log's last lines; one that does not take its lock in time is killed (with the
+/// processes it started) and fails it with `LOCK_TIMEOUT`. Either way the start token goes.
+fn wait_for_lock(ops: &Path, env: &EnvFacts, pid: u32, wait: Duration) -> Result<EngineLock, CasterError> {
+    let log = files::log_path(ops);
+    let deadline = Instant::now() + wait;
     loop {
-        if let Some(l) = files::read_lock(&ops)
+        if let Some(l) = files::read_lock(ops)
             && l.pid == pid
         {
-            out.pid = pid;
-            out.started_at = l.started_at;
-            return Ok(out);
+            return Ok(l);
         }
         if !caster_io::proc::pid_alive(pid) {
-            let _ = std::fs::remove_file(files::start_token_path(&ops));
-            let tail = log_tail(&files::log_path(&ops), 6);
+            files::drop_start_token(ops);
+            let tail = log_tail(&log, 6);
             return Err(CasterError::new(
                 ErrorCode::Internal,
                 format!("the engine (pid {pid}) exited before it took its lock{tail}"),
             ));
         }
         if Instant::now() >= deadline {
+            kill_tree(env, pid);
+            files::drop_start_token(ops);
+            let state = if caster_io::proc::pid_alive(pid) {
+                "it could not be stopped"
+            } else {
+                "it was stopped"
+            };
             return Err(CasterError::new(
                 ErrorCode::LockTimeout,
                 format!(
-                    "the engine (pid {pid}) did not take its lock within {} s; see {}",
-                    START_WAIT.as_secs(),
-                    out.log
+                    "the engine (pid {pid}) did not take its lock within {} s, and {state}; see {}",
+                    wait.as_secs(),
+                    log.to_string_lossy().replace('\\', "/")
                 ),
             ));
         }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Kills a process and, best effort, the processes it started: on Windows its tree (`taskkill /T /F`), on Unix
+/// its process group, which a detached child leads (`caster_io::proc::spawn_detached`). Waits up to 5 s for it to
+/// end.
+fn kill_tree(env: &EnvFacts, pid: u32) {
+    let pid_text = pid.to_string();
+    let group = format!("-{pid}");
+    let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+        ("taskkill", vec!["/PID", &pid_text, "/T", "/F"])
+    } else {
+        ("kill", vec!["-KILL", "--", &group])
+    };
+    let opts = RunOpts {
+        cwd: None,
+        timeout: Some(Duration::from_secs(10)),
+        env: EnvPolicy::Clear {
+            keep: Vec::new(),
+            set: env.vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        },
+        stdin: None,
+    };
+    let _ = caster_io::proc::run(program, &args, &opts);
+    if !cfg!(windows) && caster_io::proc::pid_alive(pid) {
+        let _ = caster_io::proc::run("kill", &["-KILL", &pid_text], &opts);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while caster_io::proc::pid_alive(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -365,6 +420,39 @@ mod tests {
         assert_eq!(find_engine(Some(&exe), Some(&path)), Some(on_path.join(engine_file())));
         std::fs::write(beside.join(engine_file()), b"").unwrap();
         assert_eq!(find_engine(Some(&exe), Some(&path)), Some(beside.join(engine_file())));
+    }
+
+    #[test]
+    fn engine_start_kills_an_engine_that_does_not_take_its_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path().join("ops");
+        files::write_start_token(&ops, &files::StartToken::default()).unwrap();
+        // A process that runs for 30 s and never takes the lock.
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "30", "127.0.0.1"])
+        } else {
+            ("sleep", &["30"])
+        };
+        let vars: std::collections::BTreeMap<String, String> = caster_testkit::system_env()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
+            .collect();
+        let opts = RunOpts {
+            cwd: None,
+            timeout: None,
+            env: EnvPolicy::Clear {
+                keep: Vec::new(),
+                set: vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            },
+            stdin: None,
+        };
+        let pid = caster_io::proc::spawn_detached(program, args, &opts, &files::log_path(&ops)).unwrap();
+        let env = EnvFacts::from_vars(vars, false, false);
+        let err = wait_for_lock(&ops, &env, pid, Duration::from_millis(300)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::LockTimeout, "{}", err.message);
+        assert!(err.message.contains("it was stopped"), "{}", err.message);
+        assert!(!caster_io::proc::pid_alive(pid), "the process is killed");
+        assert!(!files::start_token_path(&ops).exists(), "the token goes");
     }
 
     #[test]

@@ -27,6 +27,7 @@ fake-agents = []
 caster.workspace = true
 caster-contracts.workspace = true
 caster-io.workspace = true
+caster-merge.workspace = true
 caster-op.workspace = true
 caster-state.workspace = true
 chrono.workspace = true

@@ -7,8 +7,9 @@
 
 use caster_contracts::CasterError;
 use caster_contracts::engine::StepKind;
+use caster_contracts::state::{ActionKind, NextAction};
 use caster_engine::scripted::{Script, ScriptStep};
-use caster_engine::{Agents, CtxFactory, Engine, EngineOptions};
+use caster_engine::{Agents, CtxFactory, Engine, EngineOptions, mech};
 use caster_op::{Capabilities, Ctx, EnvFacts};
 use caster_testkit::FixtureRepo;
 use serde_json::{Value, json};
@@ -91,6 +92,56 @@ pub fn build_and_review(id: &str, file: &str) -> Script {
         steps: vec![build, review],
         ..Script::default()
     }
+}
+
+/// An action of `next`.
+pub fn action(kind: ActionKind, id: Option<&str>, why: &str) -> NextAction {
+    let mut a = NextAction::default();
+    a.kind = kind;
+    a.id = id.map(str::to_string);
+    a.why = why.to_string();
+    a
+}
+
+/// A slice reviewed clean on its lane branch, without the engine: worktree, `lane setup`, `lane commit`,
+/// `lane report`, `review record`.
+pub fn reviewed_by_hand(project: &Project, id: &str, file: &str) {
+    project.briefed(id, &format!("Add {file}"), file);
+    project.push();
+    let ctx = project.ctx();
+    let lane = mech::lane_dir(ctx.project().unwrap(), id);
+    let lane_text = fwd(&lane);
+    std::fs::create_dir_all(lane.parent().unwrap()).unwrap();
+    project.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        &mech::lane_branch(id),
+        &lane_text,
+        "main",
+    ]);
+    project.op("lane.setup", json!({"dir": lane_text, "id": id}));
+    std::fs::create_dir_all(lane.join(file).parent().unwrap()).unwrap();
+    std::fs::write(lane.join(file), "hello\n").unwrap();
+    let mut here = project.ctx();
+    here.cwd = lane.clone();
+    let committed = caster::registry()
+        .run_json(
+            &here,
+            "lane.commit",
+            json!({"id": id, "summary": format!("add {file}")}),
+        )
+        .unwrap()
+        .json;
+    let sha = committed["sha"].as_str().unwrap().to_string();
+    let report = project.ops().join(format!("{id}.report.md"));
+    std::fs::write(&report, REPORT.replace("{id}", id).replace("{sha7}", &sha[..7])).unwrap();
+    project.op("lane.report", json!({"id": id, "file": report}));
+    let review = clean_review().to_string().replace("{id}", id).replace("{head}", &sha);
+    let file = project.ops().join(format!("{id}.review.md"));
+    std::fs::write(&file, format!("```json\n{review}\n```\n")).unwrap();
+    project.op("review.record", json!({"id": id, "file": file}));
 }
 
 /// An adopted project and its machine.

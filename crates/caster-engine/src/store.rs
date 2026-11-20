@@ -108,15 +108,19 @@ pub fn write_step(ops: &Path, rec: &StepRecord) -> Result<(), CasterError> {
     opsfs::write_json(&files::step_path(ops, &rec.step), &r)
 }
 
-/// A new step's ID: `<YYYYMMDD>-<seq>-<kind>[-<slice>]`, its sequence one more than any step's so far.
+/// A new step's ID: `<YYYYMMDD>-<seq>-<kind>[-<slice>]`, its sequence one more than the day's highest so far
+/// (engine §3).
 pub fn next_step_id(ops: &Path, now: DateTime<Utc>, kind: StepKind, slice: Option<&str>) -> String {
+    let day = now.format("%Y%m%d").to_string();
     let seq = files::read_steps(ops)
         .iter()
-        .map(|s| files::step_order(&s.step).1)
+        .map(|s| files::step_order(&s.step))
+        .filter(|(date, _, _)| *date == day)
+        .map(|(_, seq, _)| seq)
         .max()
         .unwrap_or(0)
         + 1;
-    let mut id = format!("{}-{seq:04}-{}", now.format("%Y%m%d"), kind.as_str());
+    let mut id = format!("{day}-{seq:04}-{}", kind.as_str());
     if let Some(s) = slice.filter(|s| !s.is_empty()) {
         id.push('-');
         id.push_str(&safe(s));

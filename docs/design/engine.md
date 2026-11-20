@@ -36,6 +36,8 @@ Until 0.1, the orchestrator is a Claude Code session. `caster up` starts `claude
 - **The app** starts it, stops it and shows it (§9). It never runs the loop itself.
 - **As built in E1b.**
   - The three ops live in the `caster` lib (`crates/caster/src/engine.rs`), since `caster-engine` depends on that lib and not the reverse. `engine start` (`Effect::Owner`, refused on an unborn integration branch) spawns `caster-engine run --project <ID>` detached, found beside `caster` and then on `PATH`, with `CASTER_ENGINE=1` and a single-use start token (`@ops/engine/start-token.json`, 2 minutes, its nonce in `CASTER_ENGINE_TOKEN`), so the loop runs only after the owner act. `caster-engine run` is the binary's own command, not a `caster` subcommand.
+  - `engine start` claims the start under the ops lock. It is refused (`RUN_ACTIVE`) while a live engine holds the lock or another start's token is still fresh. An engine that does not take its lock within 20 s is killed with its process tree, its token is deleted, and the start fails with `LOCK_TIMEOUT`.
+  - The app starts the engine in-process through the registry, so nothing waits on a pipe. A caller that reads `caster engine start` through a pipe on Windows waits for the pipe's end, which comes only when the engine ends: the detached engine inherits the caller's inheritable handles (fact V14, `caster_io::proc::spawn_detached`). From a script, redirect the output to a file.
   - `engine stop` writes `@ops/engine/stop.json` and waits (`--wait S`, default 30 s) for the lock to go: the loop checks the request every 100 ms, cancels its agent steps and releases the lock. There is no file watcher yet: the tick polls every 2 s.
   - The lock is taken create-new under the ops lock. A lock whose pid is dead on this host is taken over with a note on `engine.started`. A lock from another host is never taken over, because its pid cannot be checked here.
   - `engine status` lists the step records, newest first. It says `interrupted` when `state.json` reports a running engine but no live engine holds the lock. The StatusCard carries the same summary as `engine`.
@@ -64,8 +66,10 @@ An agent step streams to `steps/<step>.jsonl`.
   - `agent.pid_started`: the process's start time, for the liveness check of §8.
 - Lane branches are `lane/<ID>`, and `lane/*` joins the default `git.lane_branch_globs` as an agent lane.
 - The worktrees go under `[engine] worktrees` (default `../{project}-lanes`, relative to the main root). A worktree that already holds the branch is reused, and an existing branch is checked out without `-b`.
-- A merge with a FIX item left aborts its stage and fails with `REVIEW_UNDECIDED`, because decide steps come in E3. A clean merge is followed in the same tick by the cleanup.
-- The cleanup removes the worktree (with its per-slice target dirs inside it) and the branch, prunes, and removes the `{id}` scratch dir only.
+- A merge step never stages over a merge already staged (the owner's, or one left behind). It fails with "a merge of <ID> is already staged; finish or abort it" and leaves that stage as it was. It aborts only a stage it made itself: on a FIX item left (`REVIEW_UNDECIDED`, because decide steps come in E3), a conflict or a failed finish. A clean merge of a slice is followed in the same tick by the cleanup; a merge without a slice has none.
+- The cleanup removes the worktree (with its per-slice target dirs inside it) and the branch, prunes, and removes the `{id}` scratch dir only. It touches only the engine's own lane dir: the slice ID must be one plain path component, and the dir must be a direct child of `[engine] worktrees` that does not hold the main checkout. Git errors fail the step. The dir is deleted only when `git worktree remove --force` succeeded and left files behind, or when the dir is itself the checkout of `lane/<ID>`. Anything else fails the step and the dir stays.
+- Each tick plans at most one cleanup, before the ranked actions, for a merged slice the engine launched whose lane dir or `lane/<ID>` branch is still there and whose last cleanup is not done. That cleanup does not end the tick's plan. Every cleanup serves one action (its `why` is fixed), so a failing cleanup counts toward the failures-in-a-row rule of §6.
+- An agent step's record is written (running, no agent) before `Agents::start` is called, then rewritten with its agent.
 - E1b's binary runs `NoAgents`, so it runs mechanical steps only. Agent steps run behind the `Agents` trait (start, poll, cancel, resume, alive), and E1c supplies `claude -p`.
 - The scripted fake (`caster_engine::scripted`) compiles only under `cfg(test)` or the `fake-agents` feature. Only the crate's own dev-dependency enables that feature, so `cargo install` and `xtask dist` never build it.
 
@@ -185,7 +189,8 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
   - `lane.max_parallel` stays with `next`, which offers no launch beyond it;
   - a slice with a running step gets no second one;
   - a mechanical step, or a launch (its worktree, then the build), is the last start of its tick;
-  - an action whose steps ended twice (`EngineOptions::max_attempts`) is left to the owner.
+  - an action (one kind, slice and `why`) whose attempts failed twice in a row (`EngineOptions::max_attempts`) is left to the owner. A done or cancelled attempt resets the count, so an action that comes back after it succeeded, such as a push of the same number of commits, runs again. A launch's worktree that worked belongs to the attempt of its build. The tick's reason, shown by `engine status`, says "left to the owner: <kind> <slice>: failed twice (<last error>)";
+  - an owner hold or a budget hold keeps its reason when the caster runs no agent steps.
 
 ## 7. Owner questions
 
@@ -207,6 +212,8 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
   - "Alive" means that the pid runs and its start time matches the record within 2 s. Without a recorded start time, a running pid counts as alive.
   - A step a stop cancelled (`resumable`) is resumed on the next start without counting as a recovery.
   - A step whose process was lost is resumed once (`recoveries` 1). If it is lost again, the step fails.
+  - An agent step found running with no agent was written but never handed to its agent. It starts again, as the same step and attempt and without counting a recovery. A build or a review needs its lane's worktree to start again (never the main checkout); without it, or without agents, the step fails. The same rule applies when one starts: only a brief runs in the main checkout, and a build or review without its worktree fails with "no worktree for lane <ID>".
+  - A stop records `engine.stopped` even when `state.json` cannot be written.
   - A mechanical step found running fails ("the engine stopped during this mechanical step"). Its op either completed or rolled back, and the next tick's `next` derives what is left.
   - The acceptance test starts the engine through the registry with the owner's capabilities, since the built binary refuses the owner act without a terminal (which it asserts). It then reads `caster engine status` through the built binary.
 

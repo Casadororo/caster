@@ -1,6 +1,6 @@
 #!/bin/sh
-# Installs caster, caster-cockpit and caster-guard. caster is private and distributed from source only: this
-# script installs from this clone, from the binaries that `cargo xtask dist` wrote, or from the private remote
+# Installs caster, caster-cockpit, caster-engine and caster-guard. caster is private and distributed from source only:
+# this script installs from this clone, from the binaries that `cargo xtask dist` wrote, or from the private remote
 # with the git credentials you already use. It downloads no release, and nothing comes from crates.io or a site.
 #
 # Usage: sh scripts/install.sh [--dist DIR | --git URL [--branch B | --tag T | --rev R]] [--root DIR] [--plan]
@@ -99,7 +99,7 @@ install_dist() {
   done
   [ -n "$found" ] || fail "$dist holds no build for $target"
   name="$(basename "$found")"
-  for bin in caster caster-cockpit caster-guard; do
+  for bin in caster caster-cockpit caster-engine caster-guard; do
     file="$name/$bin$ext"
     expected="$(awk -v f="$file" '$2 == f { print $1 }' "$sums")"
     [ -n "$expected" ] || fail "sha256sums.txt has no entry for $file"
@@ -112,7 +112,7 @@ install_dist() {
   done
   bin_dir="${root:-${HOME:?HOME is not set}/.local}/bin"
   run mkdir -p "$bin_dir"
-  for bin in caster caster-cockpit caster-guard; do
+  for bin in caster caster-cockpit caster-engine caster-guard; do
     run cp "$dist/$name/$bin$ext" "$bin_dir/$bin$ext"
     run chmod 0755 "$bin_dir/$bin$ext"
   done
@@ -161,9 +161,9 @@ else
     export CARGO_NET_GIT_FETCH_WITH_CLI=true
     $plan && echo "export CARGO_NET_GIT_FETCH_WITH_CLI=true"
   fi
-  for pkg in caster caster-cockpit caster-guard; do
+  for pkg in caster caster-cockpit caster-engine caster-guard; do
     install_package "$pkg"
   done
-  $plan || echo "install: caster, caster-cockpit and caster-guard installed${root:+ in $root/bin}"
+  $plan || echo "install: caster, caster-cockpit, caster-engine and caster-guard installed${root:+ in $root/bin}"
 fi
 $plan || echo "install: next, in a project: caster setup, then caster doctor"
