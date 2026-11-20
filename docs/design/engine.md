@@ -171,6 +171,8 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
 
 ## 9. The app
 
+The screens are drawn in design A with React (docs/design/ui.md); this section says what they show.
+
 - **Project.** An Engine panel replaces Start orchestrator. It shows:
   - the engine's state: stopped, running, held, waiting for you, or limited until HH:MM;
   - Start and Stop: owner acts, each behind a native confirm;
@@ -197,6 +199,7 @@ These are the hexbore findings of 2026-11-20.
 - `caster up`, `up-token.json` and the orchestrator registration by token or by `/caster:orchestrate`.
 - `plugin/skills/orchestrate`.
 - The merger agent.
+- **The cockpit** (slice E8): the `caster-cockpit` crate, `caster cockpit`, its docs, fixtures and screenshots. Owner, 2026-11-20: "cockpit morre, seguimos apenas com o caster em desktop".
 - **Secondary executors** (slice E7): the `caster-exec` and `caster-guard` crates; the `kimi`, `codex` and `generic` adapters; `caster run` and the `executor` ops; the `[executors]` config, the machine entries and `setup --executor`; the EXE doctor checks; the `launch_executor` and executor `check_run` actions of `next`; the executor brief mode and BR008's executor lint; the Kimi quota reader; the app's Executors panel; R-EXEC rules, methodology chapter 13, `guides/adding-an-executor.md` and the security page's executor sections.
 - The app's Start orchestrator, "Answer and tell" and the nudge.
 - `next`, `status` and the other read tools become readable from an interactive session, so the owner can still ask Claude Code about the project.
@@ -224,9 +227,11 @@ These are the hexbore findings of 2026-11-20.
 | E1b | `caster-engine`: lock, state, step store, tick, recovery; the mechanical steps of §3.1; brief, build and review steps; `caster engine start, stop, run, status`. Fake `claude` only. | E1a |
 | E2 | Questions: `step` on questions, `waiting_owner`, resume with answers, `release` and Send answers; Answer without tell. | E1b |
 | E3 | The plan and decide steps (new `planner` and `decider` agents, JSON schemas); fix steps replace the merger; usage-limit backoff. | E1b |
-| E4 | The app: the Engine panel, Agents, Needs you, Resume engine. | E2 |
-| E7 | Remove the secondary executors (§11). | E1a |
-| E5 | Adoption (§10); the orchestrator session's removals of §11; docs, methodology, CHANGELOG; version 0.2.0. | E3, E4, E7 |
+| U0, U1, U2 | The app in React and design A, with the debug package (docs/design/ui.md §6). | |
+| E4 | The app: the Engine panel, Agents, Needs you, Resume engine. | E2, U2 |
+| E7a-E7e | Remove the secondary executors (§11), in five steps that each keep the workspace building: the app's Rust side, caster-exec, caster-guard, the contract surface, then templates, plugin and docs. | E1a, U2 |
+| E8 | Remove the cockpit (§11). | |
+| E5 | Adoption (§10); the orchestrator session's removals of §11; docs, methodology, CHANGELOG; version 0.2.0. | E3, E4, E7e, E8 |
 | E6 | Real-path acceptance on hexbore from scratch, through the app only, with real `claude -p` (owner go): §4 and §5 facts confirmed live. | E5 |
 
 ## 14. Facts E6 confirms live
