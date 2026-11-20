@@ -99,8 +99,8 @@ caster/
     caster-testkit/       dev-only: FixtureRepo, canary vendor server, fake-exec bin
     caster/               lib (registry() + context()) and bin `caster`
     cockpit/               bin `caster-cockpit`
-    caster-engine/        lib and bin `caster-engine`: the engine's loop, step store and mechanical steps
-                          (docs/design/engine.md); started detached by `caster engine start`
+    caster-engine/        lib and bin `caster-engine`: the engine's loop, step store, mechanical steps and
+                          `claude -p` agent steps (docs/design/engine.md); started detached by `caster engine start`
     caster-app/           bin `caster-app`, the desktop app (Tauri 2): a cargo workspace of its own, outside the
                           root one (docs/design/app.md §3.1)
   app/                    the desktop app's frontend (Svelte 5, Vite, TypeScript)

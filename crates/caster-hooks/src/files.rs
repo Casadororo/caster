@@ -63,6 +63,18 @@ pub struct StepToken {
 }
 
 impl StepToken {
+    /// The token of one step, created `now` and valid for its full lifetime (10 minutes).
+    pub fn for_step(step: &str, role: Role, slice: &str, worktree: &str, now: DateTime<Utc>) -> Self {
+        Self {
+            step: step.to_string(),
+            role,
+            slice: slice.to_string(),
+            worktree: worktree.to_string(),
+            created: Some(now),
+            expires: now + Duration::minutes(STEP_TOKEN_MINUTES),
+        }
+    }
+
     /// Whether the token can register a session at `now`: an agent role, a step, created no later than the skew
     /// allows, not expired, and expiring no further ahead than its lifetime and the skew.
     fn fresh(&self, now: DateTime<Utc>) -> bool {
@@ -382,6 +394,33 @@ pub(crate) fn consume_step_token(
     consumed
 }
 
+/// The minimum length of a step token's nonce: 32 hex digits, 128 bits from the caller's CSPRNG.
+const STEP_NONCE_MIN: usize = 32;
+
+/// Writes the one-time token of an engine step (engine §5) as `engine/tokens/<nonce>.json`, under the ops lock,
+/// before the engine spawns the step's session with `CASTER_STEP_TOKEN=<nonce>`; returns the file. The nonce is
+/// the caller's (at least 32 ASCII letters or digits, so it is one plain file name); a token that already holds
+/// that name is refused rather than replaced. [`consume_step_token`] deletes it at the session's start.
+pub fn write_step_token(ops: &Path, nonce: &str, token: &StepToken) -> Result<PathBuf, CasterError> {
+    if nonce.len() < STEP_NONCE_MIN || !nonce.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(CasterError::new(
+            caster_contracts::ErrorCode::Usage,
+            "a step token's nonce is 32 or more ASCII letters or digits",
+        ));
+    }
+    let dir = ops.join(ENGINE_TOKENS_DIR);
+    let path = dir.join(format!("{nonce}.json"));
+    let _lock = opsfs::lock(ops)?;
+    if path.exists() {
+        return Err(CasterError::new(
+            caster_contracts::ErrorCode::Internal,
+            "a step token with this nonce exists already",
+        ));
+    }
+    opsfs::write_json(&path, token)?;
+    Ok(path)
+}
+
 /// Compares two byte strings in time that depends only on their lengths.
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -612,6 +651,38 @@ mod tests {
         assert!(consume("n0nce-ok", Some("build"), 11).is_none(), "a token works once");
         assert!(!path("n0nce-expired").exists() && !path("n0nce-junk").exists());
         assert!(path("n0nce-other").exists());
+    }
+
+    #[test]
+    fn step_token_writer_makes_what_the_hook_consumes_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path();
+        let nonce = "0123456789abcdef0123456789ABCDEF";
+        let tok = StepToken::for_step("20260101-0001-build-G1-S1", Role::Lane, "G1-S1", "C:/w/G1-S1", t(0));
+        assert_eq!((tok.created, tok.expires), (Some(t(0)), t(10)));
+        let path = write_step_token(ops, nonce, &tok).unwrap();
+        assert_eq!(path, ops.join(ENGINE_TOKENS_DIR).join(format!("{nonce}.json")));
+        assert_eq!(
+            write_step_token(ops, nonce, &tok).unwrap_err().code,
+            caster_contracts::ErrorCode::Internal,
+            "an existing token is never replaced"
+        );
+        for bad in [
+            "short",
+            "../../up-token-0123456789abcdef0123456789",
+            "0123456789abcdef0123456789abcdef.x",
+        ] {
+            assert_eq!(
+                write_step_token(ops, bad, &tok).unwrap_err().code,
+                caster_contracts::ErrorCode::Usage,
+                "{bad}"
+            );
+        }
+        let l = lock(ops).unwrap();
+        let got = consume_step_token(ops, &l, nonce, Some("20260101-0001-build-G1-S1"), t(1)).unwrap();
+        assert_eq!(got, tok);
+        assert!(!path.exists());
+        assert!(consume_step_token(ops, &l, nonce, Some("20260101-0001-build-G1-S1"), t(1)).is_none());
     }
 
     #[test]

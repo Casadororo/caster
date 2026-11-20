@@ -13,14 +13,25 @@
 //! | delay between lines | `--delay-ms <n>` | `FAKE_EXEC_DELAY_MS` | 0 |
 //! | exit code | `--exit <n>` | `FAKE_EXEC_EXIT` | 0 |
 //! | commit a file in cwd | `--commit <path>` | `FAKE_EXEC_COMMIT` | none |
+//! | that commit's message | none | `FAKE_EXEC_COMMIT_MESSAGE` | `fake-exec: add file` |
+//! | a queue of runs | none | `FAKE_EXEC_QUEUE` (a directory) | none |
 //! | sleeping child PID file | `--child-pid-file <path>` | `FAKE_EXEC_CHILD_PID_FILE` | none |
 //! | own PID file | `--pid-file <path>` | `FAKE_EXEC_PID_FILE` | none |
 //! | environment dump file (the stream goes on) | `--env-file <path>` | `FAKE_EXEC_ENV_FILE` | none |
 //! | never read stdin | `--no-stdin` | `FAKE_EXEC_NO_STDIN=1` | off |
 //!
-//! In a script, `{id}`, `{session}`, `{cwd}` and `{prompt}` are replaced (JSON-escaped). `env-dump` prints one JSON object
+//! In a script, `{id}`, `{session}`, `{cwd}`, `{prompt}` and `{head}` (the cwd's `HEAD` after the commit, empty
+//! outside a repository) are replaced (JSON-escaped). `env-dump` prints one JSON object
 //! `{"args": [...], "cwd": "...", "env": {...}}` with the variables sorted by name; `--env-file` writes the same
 //! object to a file before the stream.
+//!
+//! **A queue** plays different runs in turn, for a caller that starts the fake several times with one
+//! environment (an engine's steps and their resumes). Each run takes the first `*.jsonl` file of the
+//! `FAKE_EXEC_QUEUE` directory, by name, and renames it to `*.jsonl.taken`: that file is its script. A file
+//! `<name>.env` beside it (`NAME=value` lines; `\n` in a value is a newline) sets `FAKE_EXEC_*` variables for that
+//! run only. A run that finds the queue empty fails with exit code 2. Only a session run (`-p` or `--print` among
+//! the arguments) takes from the queue: another call of the same CLI (`claude agents --json`, which the status
+//! collector makes) plays as if there were no queue.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -40,6 +51,7 @@ struct Opts {
     delay_ms: u64,
     exit: u8,
     commit: Option<String>,
+    commit_message: Option<String>,
     child_pid_file: Option<PathBuf>,
     pid_file: Option<PathBuf>,
     env_file: Option<PathBuf>,
@@ -48,9 +60,23 @@ struct Opts {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    let vars: BTreeMap<String, String> = std::env::vars_os()
+    let mut vars: BTreeMap<String, String> = std::env::vars_os()
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .collect();
+    let session_run = args.iter().skip(1).any(|a| a == "-p" || a == "--print");
+    if let Some(dir) = vars
+        .get("FAKE_EXEC_QUEUE")
+        .filter(|v| session_run && !v.is_empty())
+        .cloned()
+    {
+        match take_from_queue(Path::new(&dir)) {
+            Ok(set) => vars.extend(set),
+            Err(msg) => {
+                eprintln!("fake-exec: {msg}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     let opts = match parse(&args, &vars) {
         Ok(o) => o,
         Err(msg) => {
@@ -95,11 +121,19 @@ fn main() -> ExitCode {
         return ExitCode::from(opts.exit);
     }
     if let Some(path) = &opts.commit
-        && let Err(msg) = commit_file(path)
+        && let Err(msg) = commit_file(path, opts.commit_message.as_deref())
     {
         eprintln!("fake-exec: {msg}");
         return ExitCode::from(3);
     }
+    let head = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
     let lines = match &opts.script {
         Some(path) => match std::fs::read_to_string(path) {
             Ok(text) => text
@@ -119,7 +153,7 @@ fn main() -> ExitCode {
         if n > 0 && opts.delay_ms > 0 {
             std::thread::sleep(Duration::from_millis(opts.delay_ms));
         }
-        let line = substitute(line, id, &cwd, &prompt);
+        let line = substitute(line, id, &cwd, &prompt).replace("{head}", &head);
         if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
             // The reader went away; a vendor CLI would stop too.
             return ExitCode::from(opts.exit);
@@ -159,6 +193,7 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
             .map_err(|_| format!("FAKE_EXEC_EXIT is not an exit code: {v:?}"))?;
     }
     o.commit = vars.get("FAKE_EXEC_COMMIT").filter(|v| !v.is_empty()).cloned();
+    o.commit_message = vars.get("FAKE_EXEC_COMMIT_MESSAGE").filter(|v| !v.is_empty()).cloned();
     o.child_pid_file = vars
         .get("FAKE_EXEC_CHILD_PID_FILE")
         .filter(|v| !v.is_empty())
@@ -198,6 +233,36 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
         }
     }
     Ok(o)
+}
+
+/// Takes the next run of a queue: the first `*.jsonl` by name, renamed to `*.jsonl.taken` (a rename that fails
+/// means another run took it first: the next file is tried). Returns the variables of the run: its script, and
+/// those of its `.env` file.
+fn take_from_queue(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read the queue {}: {e}", dir.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    names.sort();
+    for script in names {
+        let taken = script.with_extension("jsonl.taken");
+        if std::fs::rename(&script, &taken).is_err() {
+            continue;
+        }
+        let mut set = BTreeMap::new();
+        set.insert("FAKE_EXEC_SCRIPT".to_string(), taken.to_string_lossy().into_owned());
+        if let Ok(text) = std::fs::read_to_string(script.with_extension("env")) {
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                if let Some((k, v)) = line.split_once('=') {
+                    set.insert(k.trim().to_string(), v.replace("\\n", "\n"));
+                }
+            }
+        }
+        return Ok(set);
+    }
+    Err(format!("the queue {} is empty", dir.display()))
 }
 
 fn spawn_sleeper(path: &Path) -> Result<(), String> {
@@ -250,7 +315,7 @@ fn builtin_script() -> Vec<String> {
 }
 
 /// Writes `path` (relative to cwd) and commits it with git, as an executor finishing its work would.
-fn commit_file(path: &str) -> Result<(), String> {
+fn commit_file(path: &str, message: Option<&str>) -> Result<(), String> {
     let p = std::path::Path::new(path);
     if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
@@ -258,7 +323,7 @@ fn commit_file(path: &str) -> Result<(), String> {
     std::fs::write(p, "written by fake-exec\n").map_err(|e| format!("write {path}: {e}"))?;
     for args in [
         vec!["add", "--", path],
-        vec!["commit", "-q", "-m", "fake-exec: add file"],
+        vec!["commit", "-q", "-m", message.unwrap_or("fake-exec: add file")],
     ] {
         let out = Command::new("git")
             .args(&args)

@@ -91,7 +91,7 @@ fn step_for(kind: ActionKind) -> Option<(StepKind, bool)> {
 }
 
 /// The `[roles]` entry of an agent step's role.
-fn role_model(cfg: &ProjectConfig, role: Role) -> &RoleModel {
+pub(crate) fn role_model(cfg: &ProjectConfig, role: Role) -> &RoleModel {
     match role {
         Role::Reviewer => &cfg.roles.reviewer,
         Role::BriefWriter => &cfg.roles.brief_writer,
@@ -615,10 +615,14 @@ impl Engine {
             .into_iter()
             .filter(|s| s.state == StepState::Running && s.agent.is_some())
         {
-            let AgentPoll::Ended(end) = self.agents.poll(ctx, &rec) else {
-                continue;
-            };
-            self.ended(&mut rec, end, ctx.now());
+            match self.agents.poll(ctx, &rec) {
+                AgentPoll::Ended(end) => self.ended(&mut rec, end, ctx.now()),
+                AgentPoll::Relaunched(agent) => {
+                    rec.agent = Some(agent);
+                    self.persist(&rec);
+                }
+                _ => {}
+            }
         }
     }
 
@@ -834,6 +838,7 @@ impl Engine {
         ev.slice = rec.slice.clone();
         ev.state = rec.state;
         ev.error = rec.error.clone();
+        ev.cost = rec.cost.clone();
         self.note(store::record(&self.ops, Event::StepEnded(ev)));
     }
 

@@ -298,6 +298,7 @@ fn headless_control_sees_each_line_and_cancels_the_tree() {
     };
     let (child, grandchild) = (read_pid(&child_file), read_pid(&grandchild_file));
     assert!(alive(grandchild));
+    assert_eq!(control.pid(), Some(child), "the control knows the child's pid");
     control.cancel();
     let started = Instant::now();
     let outcome = running.join().unwrap().unwrap();

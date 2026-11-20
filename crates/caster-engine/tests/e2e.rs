@@ -1,8 +1,12 @@
-//! The `entry:` acceptance of brief E1b, end to end: `caster engine start` launches the detached `caster-engine`
-//! (this package's binary, built with the `fake-agents` feature its tests enable), which runs a briefed slice
-//! through scripted fake agents (the build, then the review), merges it mechanically and pushes it to the
-//! fixture's local bare origin, whose privacy the setup attested; `caster engine status` reads it back through
-//! the built `caster` binary.
+//! The `entry:` acceptances of briefs E1b and E1c, end to end: `caster engine start` launches the detached
+//! `caster-engine` (this package's binary, built with the `fake-agents` feature its tests enable).
+//!
+//! - E1b: the engine runs a briefed slice through scripted fake agents (the build, then the review), merges it
+//!   mechanically and pushes it to the fixture's local bare origin, whose privacy the setup attested; `caster
+//!   engine status` reads it back through the built `caster` binary.
+//! - E1c: the engine runs its agent steps as `claude -p` sessions through `ClaudeAgents`, whose `claude` is the
+//!   `fake-exec` binary (the user config's `[claude] cli`) playing a queue of runs: it briefs a planned slice,
+//!   builds it, reviews it, merges it and pushes it.
 //!
 //! `engine start` is an owner act: the built binary refuses it here (no terminal, and an agent may be the
 //! ancestor), which the test asserts; the start itself then runs in-process through `caster::registry()` with
@@ -216,4 +220,188 @@ fn engine_start_launches_a_lane_merges_and_pushes_end_to_end() {
     ] {
         assert!(kinds.iter().any(|x| x == k), "{k} in {kinds:?}");
     }
+}
+
+/// A run of the fake `claude`: its stream lines, written as `<name>.jsonl` in the queue, and its settings.
+fn queue_run(queue: &Path, name: &str, lines: &[Value], env: &[(&str, String)]) {
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(queue.join(format!("{name}.jsonl")), text.join("\n") + "\n").unwrap();
+    let env: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    std::fs::write(queue.join(format!("{name}.env")), env.join("\n")).unwrap();
+}
+
+/// A run that ends with `text` as its final message and `structured` as its structured output.
+fn fake_run(text: &str, structured: Option<Value>) -> Vec<Value> {
+    let mut result = json!({
+        "type": "result", "subtype": "success", "is_error": false, "session_id": "{session}", "num_turns": 2,
+        "result": text, "total_cost_usd": 0.1, "usage": {"input_tokens": 100, "output_tokens": 20}
+    });
+    if let Some(s) = structured {
+        result["structured_output"] = s;
+    }
+    vec![
+        json!({"type": "system", "subtype": "init", "session_id": "{session}", "cwd": "{cwd}"}),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Working."}]}}),
+        result,
+    ]
+}
+
+#[test]
+fn engine_start_briefs_builds_reviews_merges_and_pushes_through_claude_p() {
+    let project = Project::new();
+    project.plan_slice(SLICE, "Add the greeting");
+    project.push();
+    let ops = project.ops();
+
+    // The fake `claude` is the user config's `[claude] cli`: no real `claude` can start.
+    let fake = fwd(&caster_testkit::built_bin("fake-exec"));
+    let user = std::fs::read_to_string(&project.user_file).unwrap();
+    assert!(user.contains("cli = 'caster-test-no-claude'"), "{user}");
+    std::fs::write(
+        &project.user_file,
+        user.replace("cli = 'caster-test-no-claude'", &format!("cli = '{fake}'")),
+    )
+    .unwrap();
+    let queue = project.repo.scratch().join("queue");
+    std::fs::create_dir_all(&queue).unwrap();
+    queue_run(
+        &queue,
+        "01-brief",
+        &fake_run(
+            "The brief is written.",
+            Some(json!({"brief": brief(SLICE, "Add the greeting", FILE)})),
+        ),
+        &[],
+    );
+    let report = "Slice: G1-S1\nCommit: {head}\nAccepted: yes\nChanged: src/greeting.txt (+1 -0)\n\
+                  Numbers: 1 check\nDeviations: none\nOpen: none\nGate: passed full 0m01s";
+    queue_run(
+        &queue,
+        "02-build",
+        &fake_run(report, None),
+        &[
+            ("FAKE_EXEC_COMMIT", FILE.to_string()),
+            ("FAKE_EXEC_COMMIT_MESSAGE", format!("{SLICE}: add the greeting")),
+        ],
+    );
+    let review: Value = serde_json::from_str(&clean_review().to_string().replace("{id}", SLICE)).unwrap();
+    queue_run(&queue, "03-review", &fake_run("Reviewed.", Some(review)), &[]);
+
+    // The engine binary on the world's PATH, as a copy: a leftover process never locks the build's output.
+    let bin = project.repo.scratch().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_caster-engine"),
+        bin.join(caster::engine::engine_file()),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone()).chain(std::env::split_paths(project.vars().get("PATH").unwrap())),
+    )
+    .unwrap()
+    .to_string_lossy()
+    .into_owned();
+    let queue_text = fwd(&queue);
+    let extra = [("PATH", path.as_str()), ("FAKE_EXEC_QUEUE", queue_text.as_str())];
+
+    // The owner's start, in-process, as in the E1b entry.
+    let mut ctx = caster::context_in(project.root(), project.env_with(&extra)).unwrap();
+    ctx.caps = Capabilities::all();
+    let reg = caster::registry();
+    let started: EngineStartOutput = serde_json::from_value(
+        reg.run_json(&ctx, "engine.start", json!({}))
+            .unwrap_or_else(|e| panic!("engine start: {e:?}\n{}", log_tail(&ops)))
+            .json,
+    )
+    .unwrap();
+    let _guard = StopGuard {
+        ops: ops.clone(),
+        pid: started.pid,
+    };
+
+    // The slice is briefed, launched, built, reviewed, merged and pushed: the origin's main holds the greeting.
+    let origin = fwd(project.repo.origin());
+    let deadline = Instant::now() + Duration::from_secs(240);
+    let kinds = |state: StepState| -> Vec<StepKind> {
+        files::read_steps(&ops)
+            .iter()
+            .filter(|s| s.state == state)
+            .map(|s| s.kind)
+            .collect()
+    };
+    loop {
+        let head = project.git(&["rev-parse", "HEAD"]);
+        let pushed = project
+            .repo
+            .git(&["--git-dir", &origin, "rev-parse", "refs/heads/main"])
+            .trim()
+            .to_string();
+        let merged = files::read_steps(&ops)
+            .iter()
+            .any(|s| s.kind == StepKind::Merge && s.state == StepState::Done);
+        if merged && pushed == head && kinds(StepState::Running).is_empty() {
+            break;
+        }
+        assert!(
+            files::live_lock(&ops, &project.env_with(&[])).is_some(),
+            "the engine ended early:\n{}",
+            log_tail(&ops)
+        );
+        assert!(
+            Instant::now() < deadline,
+            "no merge and push in 240 s: {:#?}\n{}",
+            files::read_steps(&ops)
+                .iter()
+                .map(|s| (s.kind, s.state, s.error.clone()))
+                .collect::<Vec<_>>(),
+            log_tail(&ops)
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let failed: Vec<_> = files::read_steps(&ops)
+        .into_iter()
+        .filter(|s| s.state != StepState::Done)
+        .map(|s| (s.kind, s.state, s.error))
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    let done = kinds(StepState::Done);
+    for k in [
+        StepKind::Brief,
+        StepKind::Worktree,
+        StepKind::Build,
+        StepKind::Review,
+        StepKind::Merge,
+        StepKind::Cleanup,
+        StepKind::Push,
+    ] {
+        assert!(done.contains(&k), "{k:?} in {done:?}");
+    }
+    assert!(
+        project
+            .repo
+            .git(&["--git-dir", &origin, "show", &format!("refs/heads/main:{FILE}")])
+            .contains("written by fake-exec")
+    );
+    // Every run of the queue was played, each as one step's session.
+    let left: Vec<_> = std::fs::read_dir(&queue)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let kinds = project.kinds();
+    for k in ["engine.started", "lane.reported", "review.recorded", "merged", "pushed"] {
+        assert!(kinds.iter().any(|x| x == k), "{k} in {kinds:?}");
+    }
+    let costs: Vec<Value> = std::fs::read_to_string(ops.join("ledger.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|l| l["kind"] == "step.ended" && l.get("cost").is_some())
+        .collect();
+    assert_eq!(costs.len(), 3, "brief, build and review cost: {costs:#?}");
+
+    // The owner's stop.
+    let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 60})).unwrap().json;
+    assert_eq!(stopped["stopped"], json!(true));
 }

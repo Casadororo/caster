@@ -1,5 +1,9 @@
 //! Short `claude -p` sessions for engine steps (docs/design/engine.md §4): the command, the environment, the
-//! spawn with the prompt on stdin, the stream copied to the step's JSONL, and the final `result` message.
+//! spawn with the prompt on stdin, the stream written straight to the step's JSONL, and the final `result`
+//! message.
+//!
+//! The child's stdout is the JSONL file itself, not a pipe: a step outlives an engine that ends, and the next
+//! engine follows it by its pid and reads its `result` line from the JSONL ([`final_result`], engine §8).
 
 use crate::cli::{self, Call};
 use caster_contracts::economy::TokenUsage;
@@ -9,10 +13,10 @@ use caster_op::EnvFacts;
 use serde_json::Value;
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +28,7 @@ const POLL: Duration = Duration::from_millis(10);
 /// it something else than its role, and the others are set per step (§4.2, §4.4).
 const NOT_INHERITED: &[&str] = &[
     "CASTER_UP_TOKEN",
+    "CASTER_ENGINE_TOKEN",
     "CASTER_SANDBOX",
     "CASTER_STEP_TOKEN",
     "CASTER_ROLE",
@@ -50,7 +55,10 @@ pub struct StepSpec {
     /// `--max-turns`, at least 1.
     pub max_turns: u32,
     pub timeout: Duration,
-    pub json_schema: Option<PathBuf>,
+    /// The JSON Schema of the structured output (`--json-schema`), as JSON text. It goes on the command line
+    /// inline, on one line: the CLI takes the schema itself, not a file.
+    pub json_schema: Option<String>,
+    /// The contract appended to the system prompt (`--append-system-prompt-file`).
     pub contract: Option<PathBuf>,
     /// `--allowedTools`; a step without tools is refused.
     pub allowed_tools: Vec<String>,
@@ -127,14 +135,16 @@ pub struct Resume {
     pub interrupted_turn: bool,
 }
 
-/// The engine's handle on a running step (§4.4): when its last stream line came, and a way to stop it. Clones
-/// share the handle.
+/// The engine's handle on a running step (§4.4): its process, when its last stream line came, and a way to stop
+/// it. Clones share the handle.
 #[derive(Debug, Clone, Default)]
 pub struct StepControl {
     /// Set it to stop the step: its process tree is killed and [`spawn`] returns [`StepOutcome::Cancelled`].
     pub cancel: Arc<AtomicBool>,
     /// Unix milliseconds of the last stdout line, or of the start before the first line; 0 before the start.
     pub last_line_ms: Arc<AtomicU64>,
+    /// The child's pid once it started; 0 before.
+    pub pid: Arc<AtomicU32>,
 }
 
 impl StepControl {
@@ -153,6 +163,11 @@ impl StepControl {
 
     pub fn last_line_ms(&self) -> u64 {
         self.last_line_ms.load(Ordering::SeqCst)
+    }
+
+    /// The child's pid, once it started.
+    pub fn pid(&self) -> Option<u32> {
+        Some(self.pid.load(Ordering::SeqCst)).filter(|p| *p != 0)
     }
 }
 
@@ -226,9 +241,9 @@ pub fn argv(spec: &StepSpec) -> Vec<String> {
         "--max-turns".into(),
         spec.max_turns.to_string(),
     ];
-    if let Some(path) = &spec.json_schema {
+    if let Some(schema) = &spec.json_schema {
         out.push("--json-schema".into());
-        out.push(path.to_string_lossy().into_owned());
+        out.push(one_line_json(schema));
     }
     if let Some(path) = &spec.contract {
         out.push("--append-system-prompt-file".into());
@@ -238,9 +253,10 @@ pub fn argv(spec: &StepSpec) -> Vec<String> {
 }
 
 /// The full resume command of the step's session (§4.4), including the CLI program. The message is not in it: it
-/// goes on stdin.
+/// goes on stdin. The model and the JSON schema are given again (the CLI does not document that a resume keeps
+/// them); the contract is not, since the session recorded its system prompt.
 pub fn resume_argv(spec: &StepSpec) -> Vec<String> {
-    vec![
+    let mut out = vec![
         program(&spec.cli),
         "-p".into(),
         "--resume".into(),
@@ -248,13 +264,29 @@ pub fn resume_argv(spec: &StepSpec) -> Vec<String> {
         "--output-format".into(),
         "stream-json".into(),
         "--verbose".into(),
+    ];
+    if !spec.model.trim().is_empty() {
+        out.push("--model".into());
+        out.push(spec.model.clone());
+    }
+    out.extend([
         "--permission-mode".into(),
         "dontAsk".into(),
         "--allowedTools".into(),
         spec.allowed_tools.join(","),
         "--max-turns".into(),
         spec.max_turns.to_string(),
-    ]
+    ]);
+    if let Some(schema) = &spec.json_schema {
+        out.push("--json-schema".into());
+        out.push(one_line_json(schema));
+    }
+    out
+}
+
+/// A JSON text on one line (a schema that does not parse is refused before the spawn, [`check`]).
+fn one_line_json(text: &str) -> String {
+    serde_json::from_str::<Value>(text).map_or_else(|_| text.trim().to_string(), |v| v.to_string())
 }
 
 /// The exact child environment (§4.2): the step's starting environment without the variables of
@@ -281,9 +313,10 @@ pub fn environment(spec: &StepSpec) -> BTreeMap<String, String> {
     env
 }
 
-/// Spawns a step (or its resume), copies every stdout line to its JSONL, and returns how it ended. The prompt (or
-/// the resume message) is written on stdin by a thread of its own, so the timeout holds even for a child that
-/// never reads it. The timeout and `control.cancel` kill the whole process tree.
+/// Spawns a step (or its resume) with its stdout on its JSONL, and returns how it ended. The prompt (or the resume
+/// message) is written on stdin by a thread of its own, so the timeout holds even for a child that never reads it.
+/// A thread follows the JSONL while the child writes it: each new line stamps `control.last_line_ms`, and the last
+/// `result` message is the outcome. The timeout and `control.cancel` kill the whole process tree.
 pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepOutcome, CasterError> {
     let spec = spec.borrow();
     check(spec)?;
@@ -291,7 +324,11 @@ pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepO
         return Ok(StepOutcome::Cancelled);
     }
     let file = open_jsonl(&spec.jsonl, spec.resume.is_some())?;
-    let mut child = start(spec)?;
+    // A resume appends: only the lines after the stream's current end are this run's.
+    let from = file.metadata().map_or(0, |m| m.len());
+    let mut child = start(spec, &file)?;
+    drop(file);
+    control.pid.store(child.id(), Ordering::SeqCst);
     let deadline = Instant::now() + spec.timeout;
     control.last_line_ms.store(unix_ms(), Ordering::SeqCst);
     let input = match &spec.resume {
@@ -301,15 +338,14 @@ pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepO
     let input_failed = child.stdin.take().map(|stdin| feed(stdin, input.into_bytes()));
 
     let final_result = Arc::new(Mutex::new(None::<Value>));
-    let out_done = match child.stdout.take() {
-        Some(stdout) => copy_stream(
-            stdout,
-            file,
-            Arc::clone(&final_result),
-            Arc::clone(&control.last_line_ms),
-        ),
-        None => done_now(),
-    };
+    let exited = Arc::new(AtomicBool::new(false));
+    let out_done = follow_stream(
+        spec.jsonl.clone(),
+        from,
+        Arc::clone(&final_result),
+        Arc::clone(&control.last_line_ms),
+        Arc::clone(&exited),
+    );
     let stderr = Arc::new(Mutex::new(Vec::<u8>::new()));
     let err_done = match child.stderr.take() {
         Some(pipe) => keep_tail(pipe, Arc::clone(&stderr)),
@@ -319,6 +355,7 @@ pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepO
     let ended = loop {
         if let Some(e) = input_failed.as_ref().and_then(|rx| rx.try_recv().ok()) {
             stop(&mut child);
+            exited.store(true, Ordering::SeqCst);
             return Err(error(
                 ErrorCode::Io,
                 format!("headless step: cannot write the prompt: {e}"),
@@ -337,6 +374,7 @@ pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepO
             Ok(None) => std::thread::sleep(POLL),
             Err(e) => {
                 stop(&mut child);
+                exited.store(true, Ordering::SeqCst);
                 return Err(error(
                     ErrorCode::Internal,
                     format!("headless step: cannot wait for claude: {e}"),
@@ -344,6 +382,7 @@ pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepO
             }
         }
     };
+    exited.store(true, Ordering::SeqCst);
     let _ = out_done.recv_timeout(DRAIN_AFTER_EXIT);
     let _ = err_done.recv_timeout(DRAIN_AFTER_EXIT);
     let status = match ended {
@@ -374,6 +413,33 @@ pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepO
     })?;
     result.exit_code = status.code();
     Ok(StepOutcome::Finished(Box::new(result)))
+}
+
+/// The result of the last run in a step's JSONL: the last `result` message after the last `system`/`init` line
+/// (each run starts with one), or after none when there is no init line; `None` when the last run has not ended
+/// with a result (it still runs, or was cut). This is how the engine reads a step it did not spawn (engine §8).
+/// The exit code of such a run is unknown: the result is taken as the run's end, with exit code 0.
+pub fn final_result(jsonl: &Path) -> Option<StepResult> {
+    let text = std::fs::read(jsonl).ok()?;
+    let mut last = None;
+    for line in String::from_utf8_lossy(&text).lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        match v.get("type").and_then(Value::as_str) {
+            Some("system") if v.get("subtype").and_then(Value::as_str) == Some("init") => last = None,
+            Some("result") => last = Some(v),
+            _ => {}
+        }
+    }
+    let mut result = parse_result(&last?)?;
+    result.exit_code = Some(0);
+    Some(result)
+}
+
+/// Kills a step's process tree by pid: a step that an earlier engine process started (engine §8).
+pub fn kill_tree(pid: u32) {
+    crate::proc::kill_pid_tree(pid);
 }
 
 /// Parses one final `result` stream message.
@@ -408,6 +474,16 @@ fn check(spec: &StepSpec) -> Result<(), CasterError> {
     if spec.resume.is_some() && spec.session_id.trim().is_empty() {
         return Err(error(ErrorCode::Usage, "headless resume: no session ID to resume"));
     }
+    if spec
+        .json_schema
+        .as_deref()
+        .is_some_and(|s| !serde_json::from_str::<Value>(s).is_ok_and(|v| v.is_object()))
+    {
+        return Err(error(
+            ErrorCode::Usage,
+            "headless step: the JSON schema is not a JSON object",
+        ));
+    }
     if !spec.cwd.is_dir() {
         return Err(error(
             ErrorCode::NotFound,
@@ -438,18 +514,25 @@ fn open_jsonl(path: &Path, append: bool) -> Result<std::fs::File, CasterError> {
         .map_err(|e| error(ErrorCode::Io, format!("cannot write {}: {}", path.display(), e.kind())))
 }
 
-/// Starts the child with exactly [`environment`], in a process group of its own on Unix.
-fn start(spec: &StepSpec) -> Result<Child, CasterError> {
+/// Starts the child with exactly [`environment`], its stdout on the step's JSONL, in a process group of its own on
+/// Unix.
+fn start(spec: &StepSpec, jsonl: &std::fs::File) -> Result<Child, CasterError> {
     let full = argv(spec);
     let args: Vec<&str> = full[1..].iter().map(String::as_str).collect();
     let env = environment(spec);
     for candidate in cli::candidates(&full[0]) {
         let call = Call::new(&args).cwd(Some(&spec.cwd));
+        let out = jsonl.try_clone().map_err(|e| {
+            error(
+                ErrorCode::Io,
+                format!("cannot write {}: {}", spec.jsonl.display(), e.kind()),
+            )
+        })?;
         let mut cmd = cli::command(&candidate, &call);
         cmd.env_clear()
             .envs(&env)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::from(out))
             .stderr(Stdio::piped());
         crate::proc::hide_window(&mut cmd);
         crate::proc::own_process_group(&mut cmd);
@@ -484,37 +567,53 @@ fn feed(mut stdin: ChildStdin, input: Vec<u8>) -> mpsc::Receiver<std::io::Error>
     rx
 }
 
-/// Copies stdout line by line to the JSONL, keeps the last `result` message and stamps each line's time.
-fn copy_stream(
-    stdout: impl Read + Send + 'static,
-    mut file: std::fs::File,
+/// Follows the JSONL from byte `from` while the child writes it: every read that brings bytes stamps
+/// `last_line_ms`, and the last `result` message among the complete lines is kept. Once `exited` is set it reads
+/// what is left (a last line without its newline included) and ends.
+fn follow_stream(
+    path: PathBuf,
+    from: u64,
     result: Arc<Mutex<Option<Value>>>,
     last_line_ms: Arc<AtomicU64>,
+    exited: Arc<AtomicBool>,
 ) -> mpsc::Receiver<()> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-            last_line_ms.store(unix_ms(), Ordering::SeqCst);
-            let line = String::from_utf8_lossy(&buf);
-            let line = line.trim_end_matches(['\n', '\r']);
-            if line.trim().is_empty() {
-                continue;
-            }
-            if writeln!(file, "{line}").and_then(|()| file.flush()).is_err() {
-                break;
-            }
-            if let Ok(v) = serde_json::from_str::<Value>(line)
+        let keep = |line: &[u8]| {
+            if let Ok(v) = serde_json::from_slice::<Value>(line)
                 && v.get("type").and_then(Value::as_str) == Some("result")
             {
                 *result.lock().unwrap_or_else(|p| p.into_inner()) = Some(v);
             }
+        };
+        let mut pending: Vec<u8> = Vec::new();
+        let mut file = None;
+        loop {
+            let last = exited.load(Ordering::SeqCst);
+            if file.is_none()
+                && let Ok(mut f) = std::fs::File::open(&path)
+                && f.seek(SeekFrom::Start(from)).is_ok()
+            {
+                file = Some(f);
+            }
+            if let Some(f) = file.as_mut() {
+                let mut chunk = Vec::new();
+                if f.read_to_end(&mut chunk).is_ok() && !chunk.is_empty() {
+                    last_line_ms.store(unix_ms(), Ordering::SeqCst);
+                    pending.extend_from_slice(&chunk);
+                    while let Some(at) = pending.iter().position(|b| *b == b'\n') {
+                        let line: Vec<u8> = pending.drain(..=at).collect();
+                        keep(&line);
+                    }
+                }
+            }
+            if last {
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+        if !pending.is_empty() {
+            keep(&pending);
         }
         let _ = tx.send(());
     });
@@ -589,7 +688,12 @@ mod tests {
             session_id: "11111111-1111-1111-1111-111111111111".into(),
             cwd: PathBuf::from("worktree"),
             max_turns: 60,
-            json_schema: Some(PathBuf::from("schema.json")),
+            json_schema: Some(
+                "{
+  \"type\": \"object\"
+}"
+                .into(),
+            ),
             contract: Some(PathBuf::from("contract.md")),
             allowed_tools: vec!["Read".into(), "Bash".into()],
             ..StepSpec::default()
@@ -620,7 +724,7 @@ mod tests {
                 "--max-turns",
                 "60",
                 "--json-schema",
-                "schema.json",
+                r#"{"type":"object"}"#,
                 "--append-system-prompt-file",
                 "contract.md",
             ]
@@ -643,6 +747,7 @@ mod tests {
             ("ANTHROPIC_AUTH_TOKEN", "two"),
             ("PATH", "bin"),
             ("CASTER_UP_TOKEN", "up-nonce"),
+            ("CASTER_ENGINE_TOKEN", "start-nonce"),
             ("CASTER_SANDBOX", "1"),
             ("CASTER_STEP_TOKEN", "inherited-nonce"),
             ("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1"),
@@ -656,6 +761,7 @@ mod tests {
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
             "CASTER_UP_TOKEN",
+            "CASTER_ENGINE_TOKEN",
             "CASTER_SANDBOX",
             "CLAUDE_CODE_RESUME_INTERRUPTED_TURN",
         ] {
@@ -693,12 +799,16 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--model",
+                "sonnet",
                 "--permission-mode",
                 "dontAsk",
                 "--allowedTools",
                 "Read,Bash",
                 "--max-turns",
                 "60",
+                "--json-schema",
+                r#"{"type":"object"}"#,
             ]
         );
         assert_eq!(argv(&resumed), args, "the spawn of a resume uses resume_argv");
@@ -730,6 +840,36 @@ mod tests {
         spec.max_turns = 0;
         let err = spawn(&spec, &StepControl::new()).unwrap_err();
         assert!(err.message.contains("max_turns"), "{}", err.message);
+        spec.max_turns = 1;
+        spec.json_schema = Some("schema.json".into());
+        let err = spawn(&spec, &StepControl::new()).unwrap_err();
+        assert!(err.message.contains("JSON schema"), "{}", err.message);
+    }
+
+    #[test]
+    fn headless_final_result_is_the_last_runs_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("step.jsonl");
+        let init = json!({"type": "system", "subtype": "init", "session_id": "s"}).to_string();
+        let result = |text: &str| {
+            json!({"type": "result", "subtype": "success", "is_error": false, "session_id": "s", "result": text})
+                .to_string()
+        };
+        assert!(final_result(&path).is_none(), "no stream yet");
+        std::fs::write(&path, format!("{init}\n{}\n", result("first"))).unwrap();
+        let r = final_result(&path).unwrap();
+        assert_eq!((r.result.as_str(), r.exit_code), ("first", Some(0)));
+        // A resumed run that has not ended yet has no result: the first run's does not count for it.
+        std::fs::write(&path, format!("{init}\n{}\n{init}\nnot json\n", result("first"))).unwrap();
+        assert!(final_result(&path).is_none());
+        std::fs::write(
+            &path,
+            format!("{init}\n{}\n{init}\n{}", result("first"), result("second")),
+        )
+        .unwrap();
+        assert_eq!(final_result(&path).unwrap().result, "second");
+        std::fs::write(&path, result("no init")).unwrap();
+        assert_eq!(final_result(&path).unwrap().result, "no init");
     }
 
     #[test]

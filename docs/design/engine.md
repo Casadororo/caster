@@ -131,6 +131,24 @@ The engine runs no shell command that a model wrote. Everything a model decides 
   - Past `roles.<role>.timeout_min`, the step fails as timed out.
   - Usage limits are E3.
 - **Cost.** The result's `total_cost_usd` and `usage` become the step's `cost` and go on its `step.ended` line.
+- **As built in E1c.**
+  - `caster_engine::claude::ClaudeAgents` runs the user config's `[claude] cli`. A `fake-agents` build still takes the scripted fake when `CASTER_ENGINE_FAKE_AGENTS` names a script.
+  - **`--json-schema` is inline.** The CLI reference (read 2026-11-20) takes the schema itself, not a file. `StepSpec.json_schema` is the schema's JSON text, passed on one line; `spawn` refuses one that is not a JSON object.
+  - **A resume repeats `--model` and `--json-schema`.** The CLI does not document that a resume keeps them. It does document that a session records its system prompt, so the contract is not given again.
+  - **The stream is a file, not a pipe.** The child's stdout is the step's JSONL, and a thread follows the file: each new line stamps `last_line_ms`, and the last `result` message is the outcome. A step therefore outlives an engine that ends, and the next engine follows it by its pid (`StepControl.pid`, new) and reads its result with `headless::final_result`: the last `result` line after the last `system`/`init` line.
+  - **A followed step** is watched by its pid. Its stall is a JSONL that stops growing, and a stop, a stall or the timeout kill its tree by pid (`headless::kill_tree`). A lost step whose JSONL already ends with its result is applied rather than run again; it still counts as its one recovery.
+  - **A new process, a new agent.** `AgentPoll::Relaunched` hands the engine the agent of a resume inside a step (after a stall or a send-back), so the record holds the live pid. The session the result reports replaces the picked UUID for later resumes and on the record.
+  - **The output checks are the ops'.** A build's final message is checked by `lane report`'s parser, a review by `review record` (`caster.review/1` and `[review]`), a brief by the presence of its `brief` text. A refusal coded `REPORT_INVALID`, `REVIEW_INVALID`, `BRIEF_LINT`, `SECRET_DETECTED` or `USAGE` goes back once; any other error fails the step. A brief's lint findings have their own single round, so a brief can go back twice: once for a malformed output and once for lint.
+  - **The engine fills a review's `id`, `sha` and `reviewer`** when they are empty: the slice, the packet's commit and the role's model.
+  - **The brief's prompt** is its plan entry (`depends`, `touches`, `gate`, from `slice show`) and the text of its working copy: the skeleton `brief new` wrote, or what an earlier attempt left. `brief commit`'s summary is the plan's title.
+  - **The contracts** (`templates/engine/{build,review,brief}.md.j2`, rendered by `caster_templates::engine_contract`) tell the agent to go on with a default and name the choice in its final output. `ask_add` is an orchestrator-only MCP tool until E2 opens it to the step roles (§7).
+  - **Tools.** `caster_templates::agent_tools` reads a plugin agent's `tools:`. Every role but the lane and the fixer loses `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. The reviewer runs in the lane's worktree and writes nothing.
+  - **The step token** is written by `caster_hooks::files::write_step_token` under the ops lock, as `engine/tokens/<nonce>.json`. The nonce is 32 hex digits from the operating system's CSPRNG (`caster_adopt::try_nonce`), and an existing token is never replaced. The token's `worktree` is the step's cwd (the main checkout for a brief). It is deleted when the spawn fails. The session UUID is a version 4 UUID from the same source.
+  - **The timeout** runs from the step's start, across its resumes; a followed step counts from its record's `started_at`. `ClaudeAgents.stall` and `.timeout` override `lane.stall_min` and `roles.<role>.timeout_min` for tests.
+  - **A run that ends without a result line** fails the step.
+  - **Cost.** The runs of a step add up. `input` counts cache writes, and `step.ended` gains `cost` (`caster.ledger/1`).
+  - **Environment.** `CASTER_ENGINE_TOKEN` joins the variables a step never inherits. `CASTER_ENGINE=1` reaches the step, so its shell is an agent's. `[engine] claude_auth` and `cargo_jobs` (§4.2) are not config keys yet: steps use the subscription and 2 cargo jobs.
+  - **Tests** run `fake-exec` as `claude`. Its new queue mode (`FAKE_EXEC_QUEUE`) plays a different scripted run on each spawn, with per-run settings, `{head}` and a commit message.
 
 ## 4. Starting Claude
 

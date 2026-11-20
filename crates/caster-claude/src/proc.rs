@@ -158,7 +158,17 @@ pub(crate) fn own_process_group(cmd: &mut Command) {
 /// Kills a child and, best effort, the processes it started: on Windows its tree (`taskkill /T /F`), on Unix its
 /// process group, which [`own_process_group`] gave it.
 pub(crate) fn kill_tree(child: &mut std::process::Child) {
-    let pid = child.id().to_string();
+    kill_pid_tree(child.id());
+    let _ = child.kill();
+}
+
+/// [`kill_tree`] by pid, for a process this one did not start (a step an earlier engine started, docs/design/
+/// engine.md §8): its tree on Windows, its process group on Unix.
+pub(crate) fn kill_pid_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let pid = pid.to_string();
     #[cfg(windows)]
     let tree = ("taskkill", ["/PID".to_string(), pid, "/T".into(), "/F".into()]);
     #[cfg(not(windows))]
@@ -183,7 +193,6 @@ pub(crate) fn kill_tree(child: &mut std::process::Child) {
         let _ = killer.kill();
         let _ = killer.wait();
     }
-    let _ = child.kill();
 }
 
 #[cfg(test)]

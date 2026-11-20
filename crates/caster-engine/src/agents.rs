@@ -1,7 +1,7 @@
 //! Agent steps behind a trait (docs/design/engine.md §3.2): the engine decides when a step starts, records it and
-//! follows it; an [`Agents`] implementation runs the model. E1c implements it with `caster_claude::headless`
-//! (one `claude -p` session per step, cancelled through its `StepControl`); E1b ships [`NoAgents`], which runs
-//! none, and the scripted fake of [`crate::scripted`] for tests.
+//! follows it; an [`Agents`] implementation runs the model. [`crate::claude::ClaudeAgents`] (E1c) implements it
+//! with `caster_claude::headless`: one `claude -p` session per step, cancelled through its `StepControl`.
+//! [`NoAgents`] runs none, and the scripted fake of [`crate::scripted`] serves the tests.
 
 use caster_contracts::engine::{StepAgent, StepCost, StepKind, StepRecord};
 use caster_contracts::ledger::Role;
@@ -35,6 +35,9 @@ pub struct AgentTask {
 #[non_exhaustive]
 pub enum AgentPoll {
     Running,
+    /// Still running, in a new process of the same session (a resume after a stall, or an output sent back):
+    /// the engine records this agent, so a restart checks the right pid.
+    Relaunched(StepAgent),
     Ended(AgentEnd),
 }
 
@@ -102,7 +105,7 @@ pub trait Agents: Send {
     }
 }
 
-/// The agents of a caster that runs none (before E1c): every start is refused and [`Agents::enabled`] is false.
+/// The agents of a caster that runs none: every start is refused and [`Agents::enabled`] is false.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoAgents;
 

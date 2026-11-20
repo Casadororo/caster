@@ -507,12 +507,16 @@ name = "caster-engine"
 version = "0.1.0"
 dependencies = [
  "caster",
+ "caster-adopt",
+ "caster-claude",
  "caster-contracts",
  "caster-engine",
+ "caster-hooks",
  "caster-io",
  "caster-merge",
  "caster-op",
  "caster-state",
+ "caster-templates",
  "caster-testkit",
  "chrono",
  "serde",

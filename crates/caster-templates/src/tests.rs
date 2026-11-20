@@ -436,6 +436,45 @@ fn templates_lane_contract_modes() {
 }
 
 #[test]
+fn templates_agent_tools_come_from_the_frontmatter() {
+    let lane = agent_tools("lane").unwrap();
+    assert_eq!(lane[..5], ["Bash", "Read", "Edit", "Write", "Grep"]);
+    assert!(
+        lane.contains(&"mcp__plugin_caster_team__brief_lint".to_string()),
+        "{lane:?}"
+    );
+    assert_eq!(agent_tools("reviewer").unwrap(), ["Read", "Grep", "Glob", "Bash"]);
+    assert_eq!(
+        agent_tools("brief-writer").unwrap(),
+        ["Read", "Grep", "Glob", "Bash", "Write"]
+    );
+    assert_eq!(agent_tools("planner").unwrap_err().code, ErrorCode::NotFound);
+}
+
+#[test]
+fn templates_engine_contracts_name_the_final_output() {
+    assert_eq!(
+        list(ENGINE_CONTRACTS_PREFIX),
+        ["engine/brief.md.j2", "engine/build.md.j2", "engine/review.md.j2"]
+    );
+    for (kind, output) in [
+        ("build", "caster lane report"),
+        ("review", "caster review record"),
+        ("brief", "caster brief lint"),
+    ] {
+        let text = engine_contract(kind).unwrap();
+        assert!(text.starts_with(&format!("# Engine step: {kind}\n")), "{text}");
+        assert!(text.contains("headless") && text.contains(output), "{kind}: {text}");
+        assert!(text.contains("never run `claude`"), "{kind}");
+        for banned in ["git push", "SendMessage", "run_in_background"] {
+            assert!(!text.contains(banned), "{kind} names {banned}");
+        }
+    }
+    assert!(engine_contract("build").unwrap().contains("ran\n  `caster lane setup`"));
+    assert_eq!(engine_contract("plan").unwrap_err().code, ErrorCode::NotFound);
+}
+
+#[test]
 fn templates_settings_fragment_is_json() {
     let plain: Value = serde_json::from_str(&render_for("settings.fragment.json", "rust")).unwrap();
     let deny = plain["permissions"]["deny"].as_array().unwrap();

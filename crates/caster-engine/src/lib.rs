@@ -8,11 +8,12 @@
 //!
 //! - [`Engine`]: the lock, the loop, the tick, recovery and the stop;
 //! - [`plan`]: what a tick may start (engine §6);
-//! - [`Agents`]: the agent side, which E1c implements with `caster_claude::headless`;
+//! - [`Agents`]: the agent side; [`ClaudeAgents`] runs its steps as `claude -p` sessions (`caster_claude::headless`);
 //! - [`mech`]: the mechanical steps;
 //! - [`store`]: what the engine writes.
 
 pub mod agents;
+pub mod claude;
 mod engine;
 pub mod mech;
 #[cfg(any(test, feature = "fake-agents"))]
@@ -20,4 +21,5 @@ pub mod scripted;
 pub mod store;
 
 pub use agents::{AgentEnd, AgentPoll, AgentTask, Agents, NoAgents, process_matches, process_started};
+pub use claude::ClaudeAgents;
 pub use engine::{CtxFactory, Engine, EngineOptions, Plan, Start, VERSION, plan, wrong_project};

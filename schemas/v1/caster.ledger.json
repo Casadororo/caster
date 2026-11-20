@@ -1647,6 +1647,42 @@
         }
       ]
     },
+    "StepCost": {
+      "description": "What an agent step cost, from its final result message.",
+      "type": "object",
+      "properties": {
+        "usd_estimate": {
+          "description": "Claude Code's estimate (`total_cost_usd`), not a bill.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "input": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "output": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cache_read": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "usd_estimate",
+        "input",
+        "output",
+        "cache_read"
+      ]
+    },
     "StepEnded": {
       "description": "`step.ended`: an engine step ended (done, failed or cancelled).",
       "type": "object",
@@ -1675,6 +1711,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "cost": {
+          "description": "What an agent step cost, from its sessions' result messages (engine §3.3).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepCost"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },

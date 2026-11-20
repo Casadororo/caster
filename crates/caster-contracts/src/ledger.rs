@@ -672,7 +672,7 @@ pub struct StepStarted {
 }
 
 /// `step.ended`: an engine step ended (done, failed or cancelled).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct StepEnded {
@@ -683,6 +683,9 @@ pub struct StepEnded {
     pub state: crate::engine::StepState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What an agent step cost, from its sessions' result messages (engine §3.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::engine::StepCost>,
 }
 
 /// What happened to a transaction.
