@@ -22,8 +22,34 @@ pub trait Shell: Send + Sync {
 }
 
 /// The real shell: Explorer and the Recycle Bin.
-#[derive(Debug, Default)]
-pub struct NativeShell;
+#[derive(Debug, Clone)]
+pub struct NativeShell {
+    /// Explorer by its full path, never a name looked up on `PATH` or in the working directory.
+    explorer: PathBuf,
+}
+
+impl NativeShell {
+    /// Explorer is `%SystemRoot%\explorer.exe`, `SystemRoot` read from the app's environment facts
+    /// (`C:\Windows` when it is unset). Elsewhere the desktop's opener, `/usr/bin/xdg-open`.
+    pub fn new(env: &caster_op::EnvFacts) -> Self {
+        let explorer = if cfg!(windows) {
+            let root = env
+                .get("SystemRoot")
+                .map(str::trim)
+                .filter(|r| !r.is_empty() && Path::new(r).is_absolute())
+                .unwrap_or(r"C:\Windows");
+            Path::new(root).join("explorer.exe")
+        } else {
+            PathBuf::from("/usr/bin/xdg-open")
+        };
+        Self { explorer }
+    }
+
+    /// The program Show in Explorer starts.
+    pub fn explorer(&self) -> &Path {
+        &self.explorer
+    }
+}
 
 impl Shell for NativeShell {
     fn reveal(&self, folder: &Path) -> Result<(), CasterError> {
@@ -33,13 +59,17 @@ impl Shell for NativeShell {
                 format!("{} is missing", crate::paths::plain(folder).display()),
             ));
         }
-        let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
         // Explorer exits on its own once the window shows; the child is not waited for.
-        std::process::Command::new(program)
+        std::process::Command::new(&self.explorer)
             .arg(crate::paths::plain(folder))
             .spawn()
             .map(drop)
-            .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot open {program}: {}", e.kind())))
+            .map_err(|e| {
+                CasterError::new(
+                    ErrorCode::Io,
+                    format!("cannot open {}: {}", self.explorer.display(), e.kind()),
+                )
+            })
     }
 
     fn recycle(&self, folder: &Path) -> Result<(), CasterError> {
@@ -132,5 +162,36 @@ impl Shell for FakeShell {
     fn recycle(&self, folder: &Path) -> Result<(), CasterError> {
         lock(&self.recycled).push(folder.to_path_buf());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn explorer_is_started_by_its_full_path() {
+        let env = |vars: &[(&str, &str)]| {
+            caster_op::EnvFacts::from_vars(
+                vars.iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect::<BTreeMap<_, _>>(),
+                false,
+                false,
+            )
+        };
+        let shell = NativeShell::new(&env(&[("SystemRoot", r"D:\Win")]));
+        assert!(shell.explorer().is_absolute() || !cfg!(windows));
+        if cfg!(windows) {
+            assert_eq!(shell.explorer(), Path::new(r"D:\Win\explorer.exe"));
+            // Unset or relative: the default Windows folder, never a bare name.
+            for vars in [&[][..], &[("SystemRoot", "Windows")][..]] {
+                assert_eq!(
+                    NativeShell::new(&env(vars)).explorer(),
+                    Path::new(r"C:\Windows\explorer.exe")
+                );
+            }
+        }
     }
 }

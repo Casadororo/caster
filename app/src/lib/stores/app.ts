@@ -148,6 +148,11 @@ export async function boot(): Promise<void> {
 export async function showMode(m: AppMode): Promise<void> {
   const before = get(mode);
   mode.set(m);
+  // A switch (the launcher, a setup flow, another project) starts with no read error and no notice of the last view.
+  if (before?.mode !== m.mode || before?.project !== m.project) {
+    readErrors.set([]);
+    notices.set([]);
+  }
   if (m.mode !== 'project') {
     view.set(null);
     status.set(null);

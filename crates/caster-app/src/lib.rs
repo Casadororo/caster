@@ -148,9 +148,19 @@ impl<R: Runtime> Emit for TauriEmit<R> {
             .get_webview_window(window::MAIN)
             .and_then(|w| w.is_focused().ok())
             .unwrap_or(false);
+        // Only the open project notifies (§11.4): the tracker forgets the others, and a round of a project closed
+        // since makes no toast.
+        let open = core.focused();
+        self.notifications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keep_only(open.as_deref());
         for slot in core.slots() {
+            if open.as_deref() != Some(slot.id.as_str()) {
+                continue;
+            }
             let Some(snapshot) = slot.last() else { continue };
-            let focused = window_focused && core.focused().as_deref() == Some(&slot.id);
+            let focused = window_focused;
             let toast = self
                 .notifications
                 .lock()
@@ -193,8 +203,9 @@ impl<R: Runtime> Emit for TauriEmit<R> {
     }
 }
 
-/// The folder a second launch names (§3.12, §11.6): `-C <dir>`, a relative `<dir>` taken from the second launch's
-/// own directory `cwd`, or the repository of `--project <id>` in the user config. Everything else is ignored.
+/// The folder a second launch names (§3.12, §11.6): the repository `-C <dir>` is in (a relative `<dir>` taken from
+/// the second launch's own directory `cwd`), or the repository of `--project <id>` in the user config. Everything
+/// else is ignored.
 pub fn second_launch_target(core: &AppCore, argv: &[String], cwd: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut it = argv.iter().skip(1);
     let mut wanted = None;
@@ -210,7 +221,7 @@ pub fn second_launch_target(core: &AppCore, argv: &[String], cwd: &std::path::Pa
             "-C" => {
                 wanted = it.next().map(|dir| {
                     let p = cwd.join(dir);
-                    paths::plain(&std::fs::canonicalize(&p).unwrap_or(p))
+                    launcher::launch_root(&std::fs::canonicalize(&p).unwrap_or(p))
                 });
             }
             _ => {}
@@ -278,7 +289,7 @@ pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32,
                 Box::new(move || quit_handle.exit(0)),
             );
             // Explorer and the Recycle Bin (§11.4).
-            for_setup.set_shell(Arc::new(shell::NativeShell));
+            for_setup.set_shell(Arc::new(shell::NativeShell::new(&for_setup.env)));
             // The owner's confirm and the hand-off; `--smoke` never runs an act (§6.4).
             for_setup.set_confirm(Arc::new(confirm::NativeConfirm::new(handle.clone())));
             for_setup.set_deliver(Arc::new(send::NativeDeliver::new(handle.clone())));

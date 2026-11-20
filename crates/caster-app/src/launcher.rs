@@ -75,19 +75,22 @@ pub struct Recent {
     pub projects: Vec<RecentEntry>,
 }
 
-/// One recent project: its folder, its name and when the app last opened it or started its setup.
+/// One recent project: its folder, its name, when the app last opened it or started its setup, and whether the
+/// app made the folder (Create), which Delete accepts as the project's own folder (§11.4).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecentEntry {
     pub folder: PathBuf,
     pub name: String,
     pub opened: Option<DateTime<Utc>>,
+    pub created: bool,
 }
 
 impl Recent {
-    /// Puts `folder` first, named `name`, opened now.
+    /// Puts `folder` first, named `name`, opened now; whether the app created it is kept.
     pub fn touch(&mut self, folder: &Path, name: &str) {
         let folder = plain(folder);
+        let created = self.created(&folder);
         self.projects.retain(|e| !caster_op::same_path(&e.folder, &folder));
         self.projects.insert(
             0,
@@ -95,9 +98,28 @@ impl Recent {
                 folder,
                 name: name.to_string(),
                 opened: Some(chrono::SubsecRound::trunc_subsecs(Utc::now(), 0)),
+                created,
             },
         );
         self.projects.truncate(RECENT_MAX);
+    }
+
+    /// Records that the app made `folder` (Create), after [`Recent::touch`].
+    pub fn mark_created(&mut self, folder: &Path) {
+        if let Some(e) = self
+            .projects
+            .iter_mut()
+            .find(|e| caster_op::same_path(&e.folder, folder))
+        {
+            e.created = true;
+        }
+    }
+
+    /// Whether the app made `folder` through Create.
+    pub fn created(&self, folder: &Path) -> bool {
+        self.projects
+            .iter()
+            .any(|e| e.created && caster_op::same_path(&e.folder, folder))
     }
 
     /// Forgets `folder`.
@@ -237,12 +259,22 @@ pub(crate) fn listed_folder(core: &AppCore, repo: &str) -> Option<PathBuf> {
     ))
 }
 
-/// The listed project that holds `folder` (the same folder, or a folder inside it): its ID and its folder.
+/// The listed project whose folder is `folder` itself: its ID and its folder. A folder inside a listed project is
+/// not that project (§11.2): it gets its own repository and setup, never the enclosing project's.
 pub(crate) fn listed_for(core: &AppCore, user: &UserConfig, folder: &Path) -> Option<(String, PathBuf)> {
     user.projects.iter().find_map(|(id, p)| {
         let repo = listed_folder(core, &p.repo)?;
-        (caster_op::same_path(&repo, folder) || caster_op::is_within(folder, &repo)).then(|| (id.clone(), repo))
+        caster_op::same_path(&repo, folder).then(|| (id.clone(), repo))
     })
+}
+
+/// The folder a launch's `-C <dir>` names (§11.6): the repository `dir` is in, as the CLI's `-C` finds it (`dir`
+/// itself when it holds `.git`, else the nearest folder above it that does), or `dir` outside any repository.
+pub fn launch_root(dir: &Path) -> PathBuf {
+    let dir = plain(dir);
+    dir.ancestors()
+        .find(|d| d.join(".git").exists())
+        .map_or_else(|| dir.clone(), Path::to_path_buf)
 }
 
 /// Every row: the listed projects, then the recent ones that are not listed, newest first, then by name.
@@ -379,6 +411,10 @@ pub fn open_path(core: &AppCore, folder: &Path) -> Result<AppMode, CasterError> 
             adopt::folder_check(core, &folder)?;
             let name = c.name.clone().unwrap_or_else(|| folder_name(&folder));
             remember(core, &folder, &name);
+            // A second launch while a project is open switches the window to this setup flow (§11.6).
+            if core.mode().mode == crate::ipc::types::ModeWord::Project {
+                core.close_project();
+            }
             adopt::begin(core, folder, None)?;
             Ok(core.mode())
         }
@@ -481,6 +517,7 @@ pub fn launcher_create(core: &AppCore, name: &str) -> Result<AppMode, CasterErro
     if let Err(e) = update(core, |r| {
         r.last_location = Some(location.clone());
         r.touch(&folder, name.as_str());
+        r.mark_created(&folder);
     }) {
         core.log_error("launcher", &e);
     }
@@ -590,8 +627,9 @@ pub fn launcher_remove(core: &AppCore, key: &str) -> Result<LauncherView, Caster
 }
 
 /// Why `folder` may not go to the Recycle Bin (§11.4), or `None`: a drive root, the home folder or one above it, a
-/// folder that holds another project of the list, and a folder that is not its project's root (inside another
-/// repository or project).
+/// folder that holds another project of the list, a folder that is not its project's root (inside another
+/// repository or project), and a folder that is not a project's own: it holds no `.git` and no `caster.toml`, and
+/// the app did not make it through Create (a `Documents` opened as a folder, say).
 pub(crate) fn unsafe_to_delete(core: &AppCore, folder: &Path, rows: &[Row]) -> Option<String> {
     let folder = plain(folder);
     if folder.parent().is_none() {
@@ -622,6 +660,14 @@ pub(crate) fn unsafe_to_delete(core: &AppCore, folder: &Path, rows: &[Row]) -> O
             "{} is not a project's root: it is inside {}",
             folder.display(),
             outer.display()
+        ));
+    }
+    let own =
+        folder.join(".git").exists() || folder.join("caster.toml").is_file() || load(&core.paths).created(&folder);
+    if !own {
+        return Some(format!(
+            "{} holds no .git and no caster.toml, and the app did not create it: it is not a project's own folder",
+            folder.display()
         ));
     }
     None

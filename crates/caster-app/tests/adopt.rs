@@ -559,8 +559,9 @@ fn adopt_picker_path_stays_in_rust() {
     }
 }
 
+/// A folder inside a listed project is not that project (§11.2): it gets its own repository and setup.
 #[test]
-fn adopt_open_folder_inside_a_project_opens_it() {
+fn adopt_open_folder_inside_a_project_starts_its_own_setup() {
     let world = status_demo();
     ensure_listed(&world);
     let core = launcher_core(&world, &owner_facts());
@@ -571,9 +572,16 @@ fn adopt_open_folder_inside_a_project_opens_it() {
     core.set_cli(cli.clone());
     core.set_confirm(Arc::new(FakeConfirm::with_folder(Choice::Run, folder)));
     let mode = launcher::launcher_open_folder(&core).unwrap();
-    assert_eq!(mode.mode, ModeWord::Project);
-    assert_eq!(mode.project.as_deref(), Some("demo"));
-    assert!(cli.calls().is_empty());
+    assert_eq!(mode.mode, ModeWord::Setup, "never the enclosing project");
+    assert!(core.slots().is_empty());
+    let view = mode.setup.unwrap();
+    assert_eq!(view.current, Some(AdoptStepKind::Git));
+    assert!(
+        view.steps[0].note.contains("inside the repository at"),
+        "{:?}",
+        view.steps[0]
+    );
+    assert!(cli.calls().is_empty(), "no plan in the enclosing repository");
 }
 
 #[test]

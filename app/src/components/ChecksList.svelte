@@ -1,11 +1,19 @@
 <script lang="ts">
   import type { ChecksView } from '../lib/gen/contracts';
 
+  // `later`: a failing check with no fix button here shows as a warning (the setup flow's Check step once the project
+  // can open: the orchestrator or a terminal handles it, §11.3).
   let {
     checks,
     busy = false,
     onfix,
-  }: { checks: ChecksView | null; busy?: boolean; onfix?: (check: string, button: string) => void } = $props();
+    later = false,
+  }: {
+    checks: ChecksView | null;
+    busy?: boolean;
+    onfix?: (check: string, button: string) => void;
+    later?: boolean;
+  } = $props();
   const visible = $derived((checks?.checks ?? []).filter((c) => c.check.status === 'fail' || c.check.status === 'warn'));
   const folded = $derived((checks?.checks ?? []).filter((c) => c.check.status === 'pass' || c.check.status === 'skip'));
 </script>
@@ -16,7 +24,7 @@
   {:else}
     <p class="dim">Last run {checks.at}</p>
     {#each visible as item (item.check.id)}
-      <article class={item.check.status}>
+      <article class={later && item.check.status === 'fail' && !(item.button && onfix) ? 'warn' : item.check.status}>
         <strong>{item.check.status.toUpperCase()} {item.check.id}</strong>
         <p>{item.check.message}</p>
         {#if item.check.evidence.length}

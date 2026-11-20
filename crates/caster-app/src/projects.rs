@@ -380,7 +380,10 @@ pub fn launch_folder(launch: &LaunchOpts, user: &UserConfig, env: &EnvFacts) -> 
                 .map_err(|_| "cannot read the current directory".to_string())?
                 .join(dir)
         };
-        return Ok(Some(crate::paths::plain(&std::fs::canonicalize(&dir).unwrap_or(dir))));
+        // The repository the folder is in, as the CLI's `-C` finds it (§11.6).
+        return Ok(Some(crate::launcher::launch_root(
+            &std::fs::canonicalize(&dir).unwrap_or(dir),
+        )));
     }
     if let Some(id) = &launch.project_id {
         let p = user.projects.get(id).ok_or_else(|| {
@@ -400,7 +403,9 @@ pub fn launch_folder(launch: &LaunchOpts, user: &UserConfig, env: &EnvFacts) -> 
 /// (§11.6). A named folder that needs setup is kept for its setup flow; anything else becomes the launcher's note.
 pub fn load(launch: &LaunchOpts, env: &EnvFacts) -> Result<ProjectList, CasterError> {
     let explicit = explicit_user_config(launch, env);
-    let (user, user_file) = caster_core::config::load_user(explicit.as_deref())?;
+    // A user config that does not load starts the app on the launcher with no project; the launcher reads the file
+    // again and shows its error (§11.1).
+    let (user, user_file) = caster_core::config::load_user(explicit.as_deref()).unwrap_or_default();
     let sessions = Arc::new(SharedSessions::new(SESSIONS_TTL));
     let mut list = ProjectList {
         user,

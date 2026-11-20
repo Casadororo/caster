@@ -6,7 +6,10 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import App from '../src/App.svelte';
 import SetupFlow from '../src/components/SetupFlow.svelte';
 import { fixtureIpc, setIpc, type TestIpc } from '../src/lib/ipc';
-import { reset } from '../src/lib/stores/app';
+import { get } from 'svelte/store';
+import { notices, readErrors, reset, showMode } from '../src/lib/stores/app';
+import Mark from '../src/components/Mark.svelte';
+import icon from '../../crates/caster-app/icons/icon.svg?raw';
 import { resetReads } from '../src/lib/stores/reads';
 import type { AdoptStep, AdoptView } from '../src/lib/gen/contracts';
 import { launcherList, settle, snapshot, snapshotIpc } from './fixtures';
@@ -44,7 +47,8 @@ describe('launcher', () => {
     expect(rows[1]!.textContent).toContain('unclosed table');
     expect(rows[3]!.textContent).toContain('folder missing');
     expect(document.body.textContent).not.toContain('\\\\?\\');
-    expect(screen.getByTestId('launcher-version').textContent).toBe('[version]');
+    expect(screen.getByTestId('launcher-version').textContent).toBe('Version [version]');
+    expect(screen.getByTestId('app-mark')).toBeTruthy();
     expect(screen.getByTestId('launcher-create')).toBeTruthy();
     expect(screen.getByTestId('launcher-open')).toBeTruthy();
     expect(screen.getByLabelText('Owner language')).toBeTruthy();
@@ -141,6 +145,25 @@ describe('launcher', () => {
     await expect(failed.invoke('launcher_list')).rejects.toMatchObject({ code: 'IO' });
   });
 
+  it('draws the mark with the shapes of the app icon', () => {
+    const { container } = render(Mark);
+    const shapes = (svg: Element) =>
+      [...svg.querySelectorAll('rect, path, circle')].map((e) =>
+        [...e.attributes].map((a) => `${a.name}=${a.value}`).sort().join(' '),
+      );
+    const file = new DOMParser().parseFromString(icon, 'image/svg+xml').documentElement;
+    expect(shapes(container.querySelector('svg')!)).toEqual(shapes(file));
+  });
+
+  it('clears read errors and notices when the window switches', async () => {
+    setIpc(snapshotIpc());
+    readErrors.set(['project_status: git log failed']);
+    notices.set([{ level: 'warn', text: 'demo: a read failed' }]);
+    await showMode({ mode: 'launcher', project: null, setup: null, note: '' });
+    expect(get(readErrors)).toEqual([]);
+    expect(get(notices)).toEqual([]);
+  });
+
   it('saves the owner language', async () => {
     await mount();
     await fireEvent.change(screen.getByLabelText('Owner language'), { target: { value: 'pt-BR' } });
@@ -179,6 +202,23 @@ describe('setup flow', () => {
       ),
     ],
     [
+      'failing checks, the project is listed',
+      flow(
+        'checks',
+        { git: 'done', init: 'done', setup: 'done', checks: 'failed' },
+        {
+          checks: {
+            at: '2026-11-20T00:00:00Z',
+            checks: [
+              { check: fail, button: 'Install the hooks…' },
+              { check: { ...fail, id: 'CFG003', message: 'the gate is empty', fix: 'caster gate install' }, button: null },
+            ],
+          } as AdoptView['checks'],
+          ready: true,
+        },
+      ),
+    ],
+    [
       'checks pass',
       flow('checks', { git: 'done', init: 'done', setup: 'done', checks: 'done' }, {
         checks: { at: '2026-11-20T00:00:00Z', checks: [] } as unknown as AdoptView['checks'],
@@ -205,7 +245,15 @@ describe('setup flow', () => {
       unmount();
       return text;
     });
-    expect(labels).toEqual(['Initialise git…', 'Apply…', 'Run setup…', 'Try again', 'Run checks again', 'Open project']);
+    expect(labels).toEqual([
+      'Initialise git…',
+      'Apply…',
+      'Run setup…',
+      'Try again',
+      'Run checks again',
+      'Open project',
+      'Open project',
+    ]);
   });
 
   it('shows the plan summary and the diff behind "Show what changes"', async () => {
@@ -218,8 +266,30 @@ describe('setup flow', () => {
     expect(screen.getByTestId('adopt-plan').textContent).toContain('caster.toml');
   });
 
+  it('offers Open project once the project is listed, with the failures it leaves as warnings', () => {
+    setIpc(snapshotIpc());
+    render(SetupFlow, { view: cases[5]![1] });
+    expect(screen.getByTestId('setup-primary').textContent?.trim()).toBe('Open project');
+    expect(screen.getByTestId('setup-checks-again')).toBeTruthy();
+    expect(screen.getByTestId('setup-later').textContent).toContain('the orchestrator or a terminal handles it');
+    // The check with a fix button keeps it; the one without shows as a warning.
+    expect(screen.getAllByTestId('checks-fix')).toHaveLength(1);
+    expect(screen.getByTestId('checks').querySelectorAll('article.warn')).toHaveLength(1);
+  });
+
+  it('says when the folder is inside another repository', () => {
+    setIpc(snapshotIpc());
+    const view = flow('git', { git: 'todo' });
+    view.steps = view.steps.map((s) =>
+      s.step === 'git' ? { ...s, note: 'this folder is inside the repository at D:/work/mono; caster needs its own repository here' } : s,
+    );
+    render(SetupFlow, { view });
+    expect(screen.getByTestId('setup-git-note').textContent).toContain('inside the repository at D:/work/mono');
+    expect(screen.getByTestId('setup-primary').textContent?.trim()).toBe('Initialise git…');
+  });
+
   it('runs the failing check fix on the folder and opens the project', async () => {
-    const ready = cases[5]![1];
+    const ready = cases[6]![1];
     ipc = snapshotIpc({
       setup_fix: ready,
       setup_open: { mode: 'project', project: 'demo', setup: null, note: '' },

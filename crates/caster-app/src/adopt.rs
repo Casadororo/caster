@@ -643,6 +643,41 @@ pub(crate) fn folder_check(core: &AppCore, folder: &Path) -> Result<(), CasterEr
 
 use crate::owner;
 
+/// A step of a flow that "Back to projects" (or a switch to a project) closed meanwhile.
+fn flow_closed() -> CasterError {
+    CasterError::new(ErrorCode::Usage, "the setup flow was closed")
+}
+
+/// The repository that holds `folder` when it is not the folder's own (§11.2): the nearest folder above it with a
+/// `.git`, while `folder` has none. `caster init` and `setup` walk up to that repository, so the folder needs its own
+/// repository first; the Git step says so.
+pub(crate) fn enclosing_repository(folder: &Path) -> Option<PathBuf> {
+    if folder.join(".git").exists() {
+        return None;
+    }
+    folder
+        .ancestors()
+        .skip(1)
+        .find(|d| d.join(".git").exists())
+        .map(crate::paths::plain)
+}
+
+/// The Git step's note for a folder inside another repository.
+fn nested_note(outer: &Path) -> String {
+    format!(
+        "this folder is inside the repository at {}; caster needs its own repository here",
+        outer.display()
+    )
+}
+
+/// `USAGE` for a plan or an apply in a folder inside another repository: git comes first.
+fn nested_refusal(outer: &Path) -> CasterError {
+    CasterError::new(
+        ErrorCode::Usage,
+        format!("{}: initialise git in this folder first", nested_note(outer)),
+    )
+}
+
 fn no_repository(error: &CasterError) -> bool {
     error.code == ErrorCode::NotFound
         && error.remediation.as_ref().and_then(|r| r.command.as_deref()) == Some("git init")
@@ -761,6 +796,15 @@ pub(crate) fn begin(
         core.mode_changed();
         return Ok(adopt_view(core));
     }
+    if let Some(outer) = enclosing_repository(&folder) {
+        // `caster init` would walk up and adopt the enclosing repository: the folder gets its own first.
+        a.git.note = nested_note(&outer);
+        a.init.note = "waits for git init".into();
+        a.current = AdoptStepKind::Git;
+        *lock(&core.adoption) = Some(a);
+        core.mode_changed();
+        return Ok(adopt_view(core));
+    }
     if folder.join("caster.toml").is_file() {
         a.git.state = StepState::Skipped;
         a.git.note = "a git repository".into();
@@ -844,6 +888,9 @@ pub fn adopt_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguag
         .map(|a| a.folder.clone())
         .ok_or_else(|| CasterError::new(ErrorCode::Usage, "pick a folder first"))?;
     folder_check(core, &folder)?;
+    if let Some(outer) = enclosing_repository(&folder) {
+        return Err(nested_refusal(&outer));
+    }
     // Marked busy under the lock, which is then released for the CLI call so `adopt_view` shows `busy`; the
     // one-call-at-a-time rule stays `run`'s global call lock, and a second plan while busy is refused here.
     let lang = {
@@ -1071,33 +1118,41 @@ pub fn adopt_apply(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLangua
 
 fn apply_git(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
     let lang = lock(&core.adoption).as_ref().map_or(OwnerLanguage::En, |a| a.lang);
-    match init_output(core, folder, lang) {
-        Ok(out) => {
-            {
-                let mut guard = lock(&core.adoption);
-                let a = guard.as_mut().expect("folder checked");
-                a.git.state = StepState::Skipped;
-                a.git.note = "the folder became a git repository".into();
-                show_init(a, out, lang);
+    // Inside another repository, init's plan would succeed there: the folder needs its own repository (§11.2).
+    let outer = enclosing_repository(folder);
+    if outer.is_none() {
+        match init_output(core, folder, lang) {
+            Ok(out) => {
+                {
+                    let mut guard = lock(&core.adoption);
+                    let a = guard.as_mut().ok_or_else(flow_closed)?;
+                    a.git.state = StepState::Skipped;
+                    a.git.note = "the folder became a git repository".into();
+                    show_init(a, out, lang);
+                }
+                return continue_flow(core, folder);
             }
-            return continue_flow(core, folder);
+            Err(e) if no_repository(&e) => {}
+            Err(e) => return Err(e),
         }
-        Err(e) if no_repository(&e) => {}
-        Err(e) => return Err(e),
     }
-    if !confirm_run(
-        core,
-        "Initialise repository",
-        format!("Runs `git init` in {}. Creates git's metadata only.", folder.display()),
-        "Initialise",
-    )? {
+    let message = match &outer {
+        Some(outer) => format!(
+            "Runs `git init` in {}. This folder is inside the repository at {}; caster needs its own repository here, so the folder gets its own git metadata. Nothing in {} changes.",
+            folder.display(),
+            outer.display(),
+            outer.display()
+        ),
+        None => format!("Runs `git init` in {}. Creates git's metadata only.", folder.display()),
+    };
+    if !confirm_run(core, "Initialise repository", message, "Initialise")? {
         return Ok(adopt_view(core));
     }
     folder_check(core, folder)?;
     let out = run(core, CliCall::GitInit, folder)?;
     {
         let mut guard = lock(&core.adoption);
-        let a = guard.as_mut().expect("folder checked");
+        let a = guard.as_mut().ok_or_else(flow_closed)?;
         if let Some(e) = out.error {
             a.git.state = StepState::Failed;
             a.git.result = Some(failure(e, out.exit, false));
@@ -1121,9 +1176,12 @@ fn apply_git(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
 fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) -> Result<AdoptView, CasterError> {
     let (folder, shown) = {
         let guard = lock(&core.adoption);
-        let a = guard.as_ref().expect("folder checked");
+        let a = guard.as_ref().ok_or_else(flow_closed)?;
         (a.folder.clone(), a.shown.clone())
     };
+    if let Some(outer) = enclosing_repository(&folder) {
+        return Err(nested_refusal(&outer));
+    }
     let Some(shown) = shown.filter(|p| p.step == step) else {
         return Err(CasterError::new(
             ErrorCode::Usage,
@@ -1137,7 +1195,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
     }?;
     if !same_plan(&shown.raw, &fresh) {
         let mut guard = lock(&core.adoption);
-        let a = guard.as_mut().expect("folder checked");
+        let a = guard.as_mut().ok_or_else(flow_closed)?;
         a.shown = Some(ShownPlan {
             step,
             lang,
@@ -1185,7 +1243,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
     };
     {
         let mut guard = lock(&core.adoption);
-        let a = guard.as_mut().expect("folder checked");
+        let a = guard.as_mut().ok_or_else(flow_closed)?;
         match answer {
             Err(e) => {
                 let current = a.step_mut(step);
@@ -1264,7 +1322,7 @@ pub fn adopt_undo(core: &AppCore) -> Result<AdoptView, CasterError> {
     folder_check(core, &folder)?;
     let out = run(core, CliCall::Rollback(txn), &folder)?;
     let mut guard = lock(&core.adoption);
-    let a = guard.as_mut().expect("folder checked");
+    let a = guard.as_mut().ok_or_else(flow_closed)?;
     if let Some(e) = out.error {
         a.init.state = StepState::Failed;
         a.init.result = Some(failure(e, out.exit, true));

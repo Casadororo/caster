@@ -151,6 +151,7 @@ fn recent(core: &AppCore, folders: &[(&Path, &str)]) {
                 folder: f.to_path_buf(),
                 name: (*n).into(),
                 opened: Some(at),
+                created: false,
             })
             .collect(),
     };
@@ -692,9 +693,9 @@ fn delete_moves_to_recycle_bin_after_confirm() {
     assert!(shown[0].message.contains("Nothing is deleted permanently"));
     assert!(core.slots().is_empty(), "the deleted project closed");
 
-    // An unfinished setup: no uninstall, the folder to the Recycle Bin, the row gone.
+    // An unfinished setup (git init ran): no uninstall, the folder to the Recycle Bin, the row gone.
     let scrap = world.scratch().join("scrap");
-    std::fs::create_dir_all(&scrap).unwrap();
+    std::fs::create_dir_all(scrap.join(".git")).unwrap();
     recent(&core, &[(&scrap, "scrap")]);
     let before = cli.calls().len();
     let view = launcher::launcher_delete(&core, &row_key(&core, "scrap")).unwrap();
@@ -764,4 +765,114 @@ fn project_view_has_one_project() {
     assert!(core.slots().is_empty());
     assert_eq!(caster_app::tray::tooltip(&core), "caster: no project open");
     assert!(core.focused().is_none());
+}
+
+#[test]
+fn open_folder_inside_a_repository_starts_at_git() {
+    // A folder inside the demo repository: `caster init` would adopt the repository above it, so the flow asks for
+    // the folder's own repository first and reads no plan.
+    let world = status_demo();
+    let folder = world.root().join("tools").join("game");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (core, cli, confirm) = start(&world, Choice::Cancel, Some(&folder));
+    let mode = launcher::launcher_open_folder(&core).unwrap();
+    assert_eq!(mode.mode, ModeWord::Setup, "never the enclosing project");
+    let view = mode.setup.unwrap();
+    assert_eq!(view.current, Some(AdoptStepKind::Git));
+    assert!(
+        view.steps[0].note.contains("inside the repository at"),
+        "{:?}",
+        view.steps[0]
+    );
+    assert!(
+        cli.calls().is_empty(),
+        "no plan before the folder has its own repository"
+    );
+    let e = caster_app::adopt::adopt_plan(&core, AdoptStepKind::Init, None).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    // Initialise git… says why, and Cancel runs nothing.
+    caster_app::adopt::adopt_apply(&core, AdoptStepKind::Git, None).unwrap();
+    let shown = confirm.shown();
+    assert_eq!(shown.len(), 1);
+    assert!(
+        shown[0].message.contains("caster needs its own repository here"),
+        "{}",
+        shown[0].message
+    );
+    assert!(cli.calls().is_empty());
+}
+
+#[test]
+fn second_launch_switches_from_a_project_to_a_setup_flow() {
+    let world = status_demo();
+    let core = act_core(&world, &owner_facts());
+    assert_eq!(core.mode().mode, ModeWord::Project);
+    let cli = Arc::new(FakeCli::new([no_repo()]));
+    core.set_cli(cli.clone());
+    core.set_confirm(Arc::new(FakeConfirm::new(Choice::Cancel)));
+    let fresh = world.scratch().join("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let argv = vec!["caster-app".to_string(), "-C".to_string(), "fresh".to_string()];
+    let target = caster_app::second_launch_target(&core, &argv, world.scratch()).expect("-C names a folder");
+    assert!(caster_op::same_path(&target, &fresh), "{}", target.display());
+    let mode = launcher::open_path(&core, &target).unwrap();
+    assert_eq!(mode.mode, ModeWord::Setup, "the window switches to the setup flow");
+    assert!(core.slots().is_empty(), "the open project closed");
+    assert!(core.focused().is_none());
+    assert_eq!(core.mode().mode, ModeWord::Setup);
+}
+
+#[test]
+fn delete_refuses_a_folder_that_is_not_a_projects_own() {
+    // A folder opened as a project (Documents, say), with no .git and no caster.toml: Delete refuses it.
+    let world = status_demo();
+    let documents = world.scratch().join("Documents");
+    std::fs::create_dir_all(documents.join("notes")).unwrap();
+    let (core, cli, confirm) = start(&world, Choice::Run, Some(&documents));
+    cli.push(no_repo());
+    launcher::launcher_open_folder(&core).unwrap();
+    caster_app::adopt::adopt_close(&core);
+    let shell = Arc::new(FakeShell::default());
+    core.set_shell(shell.clone());
+    let before = confirm.shown().len();
+    let e = launcher::launcher_delete(&core, &row_key(&core, "Documents")).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+    assert!(e.message.contains("not a project's own folder"), "{}", e.message);
+    assert_eq!(confirm.shown().len(), before, "refused before any dialog");
+    assert!(shell.recycled().is_empty());
+    assert!(documents.join("notes").is_dir());
+
+    // A folder the app created through Create is the project's own, even before git init left its `.git`.
+    let made = world.scratch().join("made");
+    std::fs::create_dir_all(&made).unwrap();
+    let (core, cli, _) = start(&world, Choice::Run, Some(&made));
+    let shell = Arc::new(FakeShell::default());
+    core.set_shell(shell.clone());
+    cli.push(Ok(CliOutput::data(Value::Null)));
+    cli.push(no_repo());
+    launcher::launcher_create(&core, "game").unwrap();
+    let game = made.join("game");
+    assert!(game.is_dir() && !game.join(".git").exists());
+    caster_app::adopt::adopt_close(&core);
+    launcher::launcher_delete(&core, &row_key(&core, "game")).unwrap();
+    assert_eq!(shell.recycled().len(), 1);
+    assert!(caster_op::same_path(&shell.recycled()[0], &game));
+}
+
+#[test]
+fn launcher_shows_a_malformed_user_config() {
+    let world = status_demo();
+    std::fs::write(&world.user_file, "schema = 1\n[projects.demo\nrepo = 'x'\n").unwrap();
+    let core = launcher_core(&world, &owner_facts());
+    assert_eq!(
+        launcher::app_mode(&core).mode,
+        ModeWord::Launcher,
+        "the app starts on the launcher"
+    );
+    let view = launcher::launcher_view(&core);
+    assert!(view.projects.is_empty());
+    let e = view.error.expect("the user config's error is shown");
+    let file = world.user_file.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(e.message.contains(&file), "names the file: {}", e.message);
+    assert!(e.message.contains(":2:"), "names the line: {}", e.message);
 }

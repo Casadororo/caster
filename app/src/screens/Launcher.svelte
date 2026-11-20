@@ -6,6 +6,7 @@
   import type { LauncherRow, LauncherView, OwnerLanguage } from '../lib/gen/contracts';
   import * as api from '../lib/gen/ipc';
   import { showMode } from '../lib/stores/app';
+  import Mark from '../components/Mark.svelte';
 
   let { note = '' }: { note?: string } = $props();
 
@@ -78,16 +79,16 @@
     <h1 id="launcher-projects">Projects</h1>
     {#if note}<p class="note" role="status" data-testid="launcher-note">{note}</p>{/if}
     {#if list === null}
-      <p class="dim">Loading…</p>
+      <p class="dim pad">Loading…</p>
     {:else if list.projects.length === 0}
-      <p class="dim" data-testid="launcher-empty">No project yet. Create one, or open a folder as a project.</p>
+      <p class="dim pad" data-testid="launcher-empty">No project yet. Create one, or open a folder as a project.</p>
     {:else}
       <ul role="list">
         {#each list.projects as row (row.key)}
-          <li class="row" data-testid="launcher-row" data-state={row.state}>
+          <li class="row" class:selected={menu === row.key} data-testid="launcher-row" data-state={row.state}>
             <button type="button" class="open" onclick={() => open(row)} disabled={busy} title={row.shown}>
               <span class="name">{row.name}</span>
-              <span class="path mono">{row.shown}</span>
+              <span class="path">{row.shown}</span>
               {#if row.state !== 'ready'}
                 <span class={`state ${row.state}`}>{STATE_TEXT[row.state] ?? row.state}</span>
                 {#if row.detail}<span class="detail">{row.detail}</span>{/if}
@@ -119,45 +120,65 @@
     {/if}
   </section>
 
-  <aside class="side">
-    <div class="mark">
-      <span class="brand">caster</span>
-      <span class="dim mono" data-testid="launcher-version">{list?.version ?? ''}</span>
-    </div>
-    {#if list && !list.acts}
-      <p class="dim" data-testid="launcher-off">{list.note}</p>
-    {:else if list}
-      <form
-        class="block"
-        onsubmit={(e) => {
-          e.preventDefault();
-          if (nameOk) void create();
-        }}
-      >
-        <h2>Create new project</h2>
-        <p class="hint">Create a new folder and make it a caster project.</p>
-        <label for="launcher-name">Name</label>
-        <div class="line">
-          <input id="launcher-name" bind:value={name} maxlength="64" autocomplete="off" spellcheck="false" />
-          <button type="submit" class="primary" data-testid="launcher-create" disabled={busy || !nameOk}>Create</button>
+  <section class="side" aria-label="caster">
+    <div class="center">
+      <Mark size={72} />
+      <p class="brand">caster</p>
+      <p class="version" data-testid="launcher-version">{list ? `Version ${list.version}` : ''}</p>
+
+      <div class="panel">
+        {#if list && !list.acts}
+          <div class="item">
+            <p class="off" data-testid="launcher-off">{list.note}</p>
+          </div>
+        {:else if list}
+          <form
+            class="item"
+            onsubmit={(e) => {
+              e.preventDefault();
+              if (nameOk) void create();
+            }}
+          >
+            <div class="text">
+              <h2>Create new project</h2>
+              <p class="desc">Create a new folder and make it a caster project.</p>
+              <label class="name-field">
+                <span class="visually-hidden">Name</span>
+                <input
+                  id="launcher-name"
+                  placeholder="Name"
+                  bind:value={name}
+                  maxlength="64"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </label>
+              <p class="hint">Letters, digits, <code>.</code> <code>_</code> <code>-</code>; you pick the location next.</p>
+            </div>
+            <button type="submit" class="primary" data-testid="launcher-create" disabled={busy || !nameOk}>Create</button>
+          </form>
+          <div class="item">
+            <div class="text">
+              <h2>Open folder as project</h2>
+              <p class="desc">Choose an existing folder; caster sets it up when needed.</p>
+            </div>
+            <button type="button" class="primary" data-testid="launcher-open" onclick={openFolder} disabled={busy}>Open</button>
+          </div>
+        {/if}
+        <div class="item">
+          <div class="text">
+            <h2><label for="launcher-lang">Owner language</label></h2>
+            <p class="desc">The language of caster's nudges in a new project.</p>
+          </div>
+          <select id="launcher-lang" bind:value={lang} onchange={setLang}>
+            <option value="en">English</option>
+            <option value="pt-BR">Português (Brasil)</option>
+          </select>
         </div>
-        <p class="hint">Letters, digits, <code>.</code> <code>_</code> <code>-</code>; you pick the location next.</p>
-      </form>
-      <div class="block">
-        <h2>Open folder as project</h2>
-        <p class="hint">Choose an existing folder; caster sets it up when needed.</p>
-        <button type="button" data-testid="launcher-open" onclick={openFolder} disabled={busy}>Open</button>
       </div>
-    {/if}
-    <div class="block">
-      <label for="launcher-lang">Owner language</label>
-      <select id="launcher-lang" bind:value={lang} onchange={setLang}>
-        <option value="en">English</option>
-        <option value="pt-BR">Português (Brasil)</option>
-      </select>
+      {#if error}<p class="error" role="alert" data-testid="launcher-error">{error}</p>{/if}
     </div>
-    {#if error}<p class="error" role="alert" data-testid="launcher-error">{error}</p>{/if}
-  </aside>
+  </section>
 </div>
 
 <style>
@@ -166,21 +187,23 @@
     height: 100%;
   }
   .list {
-    flex: 1;
-    min-width: 0;
+    width: 290px;
+    flex: none;
     overflow: auto;
-    padding: 14px 16px;
+    padding: 14px 8px;
+    background: var(--raise);
     border-right: 1px solid var(--line);
   }
   h1 {
-    font-size: 15px;
-    margin: 0 0 10px;
-    color: var(--bright);
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--dim);
+    margin: 0 8px 8px;
   }
-  h2 {
-    font-size: 13px;
-    margin: 0 0 6px;
-    color: var(--bright);
+  .pad {
+    margin: 0 8px;
   }
   ul {
     list-style: none;
@@ -190,7 +213,11 @@
   .row {
     display: flex;
     align-items: stretch;
-    border-bottom: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+  .row:hover,
+  .row.selected {
+    background: var(--sel);
   }
   .open {
     flex: 1;
@@ -199,35 +226,40 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 2px;
-    padding: 8px 6px;
+    padding: 7px 8px;
     background: none;
     border: 0;
+    border-radius: var(--radius);
     text-align: left;
     cursor: pointer;
-  }
-  .open:hover {
-    background: var(--sel);
   }
   .name {
     font-weight: 600;
     color: var(--bright);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .path {
+    font-family: var(--mono);
     color: var(--dim);
-    font-size: 12px;
+    font-size: 11px;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .state {
-    font-size: 12px;
+    font-size: 11px;
     border-radius: 999px;
-    padding: 0 8px;
+    padding: 0 7px;
+    margin-top: 2px;
     border: 1px solid var(--line);
   }
   .state.needs_setup {
     color: var(--you);
+    border-color: var(--you);
   }
   .state.config_error,
   .state.folder_missing {
@@ -235,7 +267,7 @@
     border-color: var(--red);
   }
   .detail {
-    font-size: 12px;
+    font-size: 11px;
     color: var(--dim);
   }
   .menu {
@@ -245,9 +277,20 @@
     height: 100%;
     background: none;
     border: 0;
-    padding: 0 10px;
+    border-radius: var(--radius);
+    padding: 0 9px;
     cursor: pointer;
     font-size: 16px;
+    color: var(--dim);
+    visibility: hidden;
+  }
+  .row:hover .dots,
+  .row:focus-within .dots,
+  .row.selected .dots {
+    visibility: visible;
+  }
+  .dots:hover {
+    color: var(--bright);
   }
   .items {
     position: absolute;
@@ -260,12 +303,13 @@
     background: var(--raise);
     border: 1px solid var(--line);
     border-radius: var(--radius);
+    padding: 4px 0;
   }
   .items button {
     background: none;
     border: 0;
     text-align: left;
-    padding: 6px 10px;
+    padding: 6px 12px;
     cursor: pointer;
   }
   .items button:hover {
@@ -275,54 +319,100 @@
     color: var(--red);
   }
   .side {
-    width: 300px;
-    padding: 14px 16px;
+    flex: 1;
+    min-width: 0;
+    overflow: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .center {
+    width: 100%;
+    max-width: 440px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    background: var(--raise);
-  }
-  .mark {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
+    align-items: center;
   }
   .brand {
+    font-size: 26px;
     font-weight: 700;
-    font-size: 20px;
     color: var(--bright);
+    margin: 10px 0 0;
   }
-  .block {
+  .version {
+    color: var(--dim);
+    margin: 2px 0 18px;
+    min-height: 1.4em;
+  }
+  .panel {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--raise);
+  }
+  .item {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 14px;
+    margin: 0;
   }
-  .line {
-    display: flex;
-    gap: 6px;
+  .item + .item {
+    border-top: 1px solid var(--line);
   }
-  .line input {
+  .text {
     flex: 1;
     min-width: 0;
   }
-  .primary {
+  h2 {
+    font-size: 14px;
     font-weight: 600;
+    margin: 0;
+    color: var(--bright);
   }
-  .hint {
+  .desc {
+    margin: 2px 0 0;
     font-size: 12px;
     color: var(--dim);
+  }
+  .name-field input {
+    width: 100%;
+    margin-top: 8px;
+    padding: 4px 8px;
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  .hint {
+    font-size: 11px;
+    color: var(--faint);
+    margin: 4px 0 0;
+  }
+  select {
+    font: inherit;
+    padding: 3px 6px;
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--text);
+  }
+  .off {
     margin: 0;
+    color: var(--amber);
   }
   .note {
     color: var(--amber);
+    margin: 0 8px 8px;
   }
   .dim {
     color: var(--dim);
   }
-  .mono {
-    font-family: var(--mono);
-  }
   .error {
     color: var(--red);
+    margin: 12px 0 0;
+    align-self: stretch;
   }
 </style>

@@ -72,12 +72,12 @@ fn caster_app_launch_handshake_runs_end_to_end() {
     assert!(out.contains("ECHO:Confirmed { accepted: true }"), "{out}");
     assert!(!data.exists(), "a launch that starts writes nothing");
 
-    // A user config that does not load: the echo says why (`caster app` prints it and exits 1), and app.log under
-    // the data dir names the failure.
+    // A user config that does not load: the app still starts, on the launcher, which shows the error (§11.1);
+    // app.log under the data dir names it.
     let bad = tmp.path().join("bad.toml");
     std::fs::write(&bad, "[[[bad").unwrap();
     let out = launch_as_caster(&caster, &data, &bad);
-    assert!(out.contains("ECHO:Failed { message: "), "{out}");
+    assert!(out.contains("ECHO:Confirmed { accepted: true }"), "{out}");
     let log = std::fs::read_to_string(data.join("app.log")).expect("app.log");
     assert!(log.contains(" start "), "{log}");
 }

@@ -122,12 +122,27 @@ fn reached(step: &str) {
     eprintln!("real_cli_create_to_open: reached {step}");
 }
 
-#[test]
-fn real_cli_create_to_open() {
-    let Some(cli) = test_cli() else {
-        eprintln!("real_cli_create_to_open: CASTER_TEST_CLI is not set; the real-CLI chain did not run");
-        return;
-    };
+/// The scratch machine of a real-CLI test: its dirs, the user config, the app core on the CLI under test, and the
+/// confirm whose folder picker answers `pick`.
+struct Rig {
+    _tmp: tempfile::TempDir,
+    scratch: PathBuf,
+    projects: PathBuf,
+    config: PathBuf,
+    git: caster_op::fakes::GitTestEnv,
+    core: AppCore,
+    confirm: Arc<FakeConfirm>,
+}
+
+impl Rig {
+    /// Points the folder picker at `folder`; every dialog answers Run.
+    fn pick(&mut self, folder: &Path) {
+        self.confirm = Arc::new(FakeConfirm::with_folder(Choice::Run, folder.to_path_buf()));
+        self.core.set_confirm(self.confirm.clone());
+    }
+}
+
+fn rig(cli: &Path) -> Rig {
     let tmp = tempfile::Builder::new().prefix("caster-real-cli").tempdir().unwrap();
     let scratch = plain(&std::fs::canonicalize(tmp.path()).unwrap());
     let dir = |d: &str| {
@@ -192,6 +207,33 @@ fn real_cli_create_to_open() {
     core.set_cli(Arc::new(native));
     let confirm = Arc::new(FakeConfirm::with_folder(Choice::Run, projects.clone()));
     core.set_confirm(confirm.clone());
+
+    Rig {
+        _tmp: tmp,
+        scratch,
+        projects,
+        config,
+        git,
+        core,
+        confirm,
+    }
+}
+
+#[test]
+fn real_cli_create_to_open() {
+    let Some(cli) = test_cli() else {
+        eprintln!("real_cli_create_to_open: CASTER_TEST_CLI is not set; the real-CLI chain did not run");
+        return;
+    };
+    let Rig {
+        _tmp,
+        scratch,
+        projects,
+        config,
+        core,
+        confirm,
+        ..
+    } = rig(&cli);
 
     // Create: the folder, git init, then Adopt's plan.
     let mode = launcher::launcher_create(&core, "acme").unwrap();
@@ -281,4 +323,91 @@ fn real_cli_create_to_open() {
     let shown = confirm.shown();
     assert_eq!(shown.len(), 3, "Create, Apply init, Run setup: {shown:?}");
     assert!(shown.iter().all(|r| !r.message.contains("\\\\?\\")));
+}
+
+/// Owner path (b): Open on a folder holding only `PROMPT.md`, outside any repository. The real CLI answers init's
+/// plan with `NOT_FOUND` and the `git init` remedy, so the flow stops at Git; Initialise git… then reads Adopt's plan.
+#[test]
+fn real_cli_open_folder_without_git() {
+    let Some(cli) = test_cli() else {
+        eprintln!("real_cli_open_folder_without_git: CASTER_TEST_CLI is not set; it did not run");
+        return;
+    };
+    let mut rig = rig(&cli);
+    let folder = rig.projects.join("prompt-only");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("PROMPT.md"), "# A co-op game\n").unwrap();
+    rig.pick(&folder);
+
+    let mode = launcher::launcher_open_folder(&rig.core).unwrap();
+    assert_eq!(mode.mode, ModeWord::Setup);
+    let view = mode.setup.expect("the setup flow");
+    assert_eq!(view.current, Some(AdoptStepKind::Git), "{:?}", view.steps);
+    assert_eq!(view.steps[0].state, StepState::Todo);
+    assert!(
+        view.steps[0].note.contains("not a git repository"),
+        "{:?}",
+        view.steps[0]
+    );
+    assert!(!folder.join(".git").exists(), "nothing written before the confirm");
+
+    let view = adopt::adopt_apply(&rig.core, AdoptStepKind::Git, None).unwrap();
+    assert!(folder.join(".git").is_dir(), "git init ran in the folder");
+    assert_eq!(view.steps[0].state, StepState::Done, "{:?}", view.steps[0]);
+    assert_eq!(view.current, Some(AdoptStepKind::Init), "{:?}", view.steps[1]);
+    let plan = view.plan.expect("init's plan");
+    assert!(plan.files.iter().any(|f| f.path == "caster.toml"), "{:?}", plan.files);
+    assert!(!folder.join("caster.toml").exists(), "a plan writes nothing");
+    let shown = rig.confirm.shown();
+    assert_eq!(shown.len(), 1, "one confirm, for git init: {shown:?}");
+    assert!(
+        shown[0].message.contains("Creates git's metadata only"),
+        "{:?}",
+        shown[0]
+    );
+}
+
+/// A folder inside another repository gets its own (§11.2): the Git step names the enclosing repository, no plan
+/// runs before git init, and init's plan is then the folder's, with nothing written in the enclosing repository.
+#[test]
+fn real_cli_open_folder_inside_a_repository() {
+    let Some(cli) = test_cli() else {
+        eprintln!("real_cli_open_folder_inside_a_repository: CASTER_TEST_CLI is not set; it did not run");
+        return;
+    };
+    let mut rig = rig(&cli);
+    let outer = rig.projects.join("monorepo");
+    std::fs::create_dir_all(&outer).unwrap();
+    let st = rig.git.git(&outer).args(["init", "-q"]).status().unwrap();
+    assert!(st.success());
+    let folder = outer.join("tools").join("game");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("PROMPT.md"), "# A co-op game\n").unwrap();
+    rig.pick(&folder);
+
+    let mode = launcher::launcher_open_folder(&rig.core).unwrap();
+    let view = mode.setup.expect("the setup flow");
+    assert_eq!(view.current, Some(AdoptStepKind::Git), "{:?}", view.steps);
+    let note = &view.steps[0].note;
+    assert!(
+        note.contains("inside the repository at") && note.contains(&*outer.to_string_lossy()),
+        "{note}"
+    );
+    let refused = adopt::adopt_plan(&rig.core, AdoptStepKind::Init, None).unwrap_err();
+    assert_eq!(refused.code, caster_contracts::ErrorCode::Usage, "{refused:?}");
+
+    let view = adopt::adopt_apply(&rig.core, AdoptStepKind::Git, None).unwrap();
+    let shown = rig.confirm.shown();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].message.contains("inside the repository at"), "{:?}", shown[0]);
+    assert!(folder.join(".git").is_dir(), "the folder has its own repository");
+    assert_eq!(view.current, Some(AdoptStepKind::Init), "{:?}", view.steps[1]);
+    let plan = view.plan.expect("init's plan, in the folder");
+    assert!(plan.files.iter().any(|f| f.path == "caster.toml"), "{:?}", plan.files);
+    assert!(
+        plan.files.iter().all(|f| !f.path.starts_with("tools/")),
+        "paths are the folder's own, not the enclosing repository's: {:?}",
+        plan.files
+    );
+    assert!(!outer.join("caster.toml").exists() && !folder.join("caster.toml").exists());
 }

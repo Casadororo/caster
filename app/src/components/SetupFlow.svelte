@@ -1,9 +1,10 @@
 <script lang="ts">
   // The setup flow (§11.3): one step at a time, each with one primary button. 1 Folder; 2 Git (only outside a
-  // repository); 3 Adopt (init's plan summary, the owner language, Apply…, the per-file diff behind "Show what
-  // changes"); 4 Set up on this machine; 5 Check (doctor runs only here, after setup; failing checks keep their fix
-  // buttons; Open project once nothing fails). A failing step shows its error and Try again; "Back to projects"
-  // changes nothing.
+  // repository, or inside another one); 3 Adopt (init's plan summary, the owner language, Apply…, the per-file diff
+  // behind "Show what changes"); 4 Set up on this machine; 5 Check (doctor runs only here, after setup; failing checks
+  // keep their fix buttons; once the project is listed, Open project is always offered, and the failures with no
+  // button here are warnings the orchestrator or a terminal handles). A failing step shows its error and Try again;
+  // "Back to projects" changes nothing.
   import type { AdoptStep, AdoptStepKind, AdoptView, OwnerLanguage } from '../lib/gen/contracts';
   import * as api from '../lib/gen/ipc';
   import { showMode } from '../lib/stores/app';
@@ -36,7 +37,15 @@
   const failed = $derived(
     here ? ['failed', 'refused'].includes(here.state) && (current !== 'checks' || Boolean(here.result?.error)) : false,
   );
-  const failing = $derived((view.checks?.checks ?? []).filter((c) => c.check.status === 'fail').length);
+  const failingChecks = $derived((view.checks?.checks ?? []).filter((c) => c.check.status === 'fail'));
+  const failing = $derived(failingChecks.length);
+  // Failures with no fix button here: once the project can open, the orchestrator or a terminal handles them.
+  const later = $derived(failingChecks.filter((c) => !c.button).length);
+  const laterText = $derived(
+    `${later === 1 ? 'One failing check has' : `${later} failing checks have`} no button here: ` +
+      `the orchestrator or a terminal handles ${later === 1 ? 'it' : 'them'} once the project is open.`,
+  );
+  const nested = $derived((stepOf('git')?.note ?? '').includes('inside the repository at'));
   const planFor = $derived(view.plan && view.plan.step === current ? view.plan : null);
   const done = (kind: AdoptStepKind | 'folder') =>
     kind === 'folder' || ['done', 'skipped'].includes(stepOf(kind)?.state ?? '');
@@ -136,7 +145,11 @@
       <button type="button" class="primary" data-testid="setup-primary" onclick={tryAgain} disabled={busy}>Try again</button>
     {:else if current === 'git'}
       <h2>Git</h2>
-      <p>{view.folder?.name} is not a git repository yet. caster keeps its rules in the repository.</p>
+      {#if nested}
+        <p data-testid="setup-git-note">{`${view.folder?.name ?? 'This folder'}: ${stepOf('git')?.note ?? ''}.`}</p>
+      {:else}
+        <p>{view.folder?.name} is not a git repository yet. caster keeps its rules in the repository.</p>
+      {/if}
       <button type="button" class="primary" data-testid="setup-primary" onclick={initialise} disabled={busy}>
         Initialise git…
       </button>
@@ -191,13 +204,23 @@
       <h2>Check</h2>
       {#if view.checks}
         <p data-testid="setup-summary">
-          {failing === 0 ? 'No check fails.' : `${failing} ${failing === 1 ? 'check fails' : 'checks fail'}: fix it, then run the checks again.`}
+          {failing === 0
+            ? 'No check fails.'
+            : view.ready
+              ? `${failing} ${failing === 1 ? 'check fails' : 'checks fail'}. The project can open now.`
+              : `${failing} ${failing === 1 ? 'check fails' : 'checks fail'}: fix it, then run the checks again.`}
         </p>
       {/if}
-      <ChecksList checks={view.checks} {busy} onfix={(check) => fix(check)} />
-      {#if view.ready && failing === 0}
+      <ChecksList checks={view.checks} {busy} onfix={(check) => fix(check)} later={view.ready} />
+      {#if view.ready && later > 0}
+        <p class="later" data-testid="setup-later">{laterText}</p>
+      {/if}
+      {#if view.ready}
         <button type="button" class="primary" data-testid="setup-primary" onclick={openProject} disabled={busy}>
           Open project
+        </button>
+        <button type="button" class="secondary" data-testid="setup-checks-again" onclick={checksAgain} disabled={busy}>
+          Run checks again
         </button>
       {:else}
         <button type="button" class="primary" data-testid="setup-primary" onclick={checksAgain} disabled={busy}>
@@ -271,9 +294,12 @@
     border-top: 1px solid var(--line);
     padding-top: 8px;
   }
-  .primary {
-    font-weight: 600;
+  .primary,
+  .secondary {
     margin: 8px 8px 8px 0;
+  }
+  .later {
+    color: var(--amber);
   }
   .link {
     background: none;
