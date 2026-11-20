@@ -2,7 +2,7 @@ import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules', 'test/svelte', 'src/lib/gen'] },
+  { ignores: ['dist', 'node_modules', 'test-results', 'src/lib/gen'] },
   ...tseslint.configs.recommended,
   {
     files: ['src/**/*.{ts,tsx}', 'test/**/*.{ts,tsx}', 'fixture/**/*.{ts,tsx}', 'vite.config.ts'],

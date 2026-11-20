@@ -9,14 +9,12 @@ import { Logo } from './Mark';
 import { PlanDiff } from './PlanDiff';
 import { ChecksList } from './ChecksList';
 
-const STEPS: { kind: AdoptStepKind | 'folder' | 'commit' | 'private'; label: string }[] = [
+const STEPS: { kind: AdoptStepKind | 'folder'; label: string }[] = [
   { kind: 'folder', label: 'Folder' },
   { kind: 'git', label: 'Git' },
   { kind: 'init', label: 'Adopt' },
   { kind: 'setup', label: 'Set up on this machine' },
   { kind: 'checks', label: 'Check' },
-  { kind: 'commit', label: 'Commit the adoption' },
-  { kind: 'private', label: 'Private origin (optional)' },
 ];
 
 function errorText(e: unknown): string {
@@ -27,7 +25,7 @@ function PlanSummary({ plan }: { plan: PlanView }) {
   const creates = plan.files.filter((f) => f.action === 'create').length;
   const changes = plan.files.filter((f) => f.action !== 'create' && f.action !== 'gitconfig').length;
   const configs = plan.files.filter((f) => f.action === 'gitconfig').length;
-  return <div className="box diff"><div className="diff-h"><b>What changes</b><span className="t3" style={{ fontSize: 12 }}>{plan.files.length} changes · one transaction</span><span className="dstat"><span className="a">+{creates} new</span><span className="m">~{changes} edited</span><span className="c">{configs} git config</span></span></div>
+  return <div className="box diff"><div className="diff-h"><b>What changes</b><span className="t3 fs-12">{plan.files.length} changes · one transaction</span><span className="dstat"><span className="a">+{creates} new</span><span className="m">~{changes} edited</span><span className="c">{configs} git config</span></span></div>
     {plan.files.map((file) => {
       const op = file.action === 'create' ? 'create' : file.action === 'gitconfig' ? 'config' : 'change';
       const fill = Math.min(5, Math.max(1, Math.ceil(file.lines.length / 5)));
@@ -109,10 +107,10 @@ export function SetupFlow({ view: initial }: { view: AdoptView }) {
   const title = current === 'git' ? 'Initialise a git repository' : current === 'init' ? `Adopt ${view.folder?.name} as a caster project` : current === 'setup' ? 'Set up on this machine' : 'Check the project';
   return <div className="setup" data-testid="setup-flow">
     {info && !info.owner.acts && <Banner icon="lock" acts><b>Owner buttons are off:</b> {info.owner.reasons.join(' · ')}</Banner>}
-    <header className="su-top"><Button ghost small data-testid="setup-back" onClick={() => void back()} disabled={busy}><Icon name="arrowl" size={14}/>Back to projects</Button><span className="vsep"/><Logo size={20}/><b>Set up {view.folder?.name}</b><code style={{ fontSize: 11 }}>{view.folder?.shown}</code><span className="sp"/><span className="t3" style={{ fontSize: 12 }}>Step {currentIndex + 1} of {STEPS.length}</span></header>
-    <div className="su-body"><div className="su-grid"><aside><div className="lbl" style={{ margin: '6px 0 16px' }}>Setup</div><ol className="su-steps">{STEPS.map((s, i) => {
+    <header className="su-top"><Button ghost small data-testid="setup-back" onClick={() => void back()} disabled={busy}><Icon name="arrowl" size={14}/>Back to projects</Button><span className="vsep"/><Logo size={20}/><b>Set up {view.folder?.name}</b><code className="fs-11">{view.folder?.shown}</code><span className="sp"/><span className="t3 fs-12">Step {currentIndex + 1} of {STEPS.length}</span></header>
+    <div className="su-body"><div className="su-grid"><aside><div className="lbl setup-label">Setup</div><ol className="su-steps">{STEPS.map((s, i) => {
       const state = s.kind === current ? 'current' : (s.kind === 'folder' || s.kind === 'git' || s.kind === 'init' || s.kind === 'setup' || s.kind === 'checks') && done(s.kind) ? 'done' : 'todo';
-      return <li className={`su-step ${state}`} aria-current={s.kind === current ? 'step' : undefined} key={s.kind}><span className="su-node">{state === 'done' ? <Icon name="check" size={12}/> : i + 1}</span><div><div className="su-sn">{s.label}</div><div className="su-sd">{(s.kind === 'git' || s.kind === 'init' || s.kind === 'setup' || s.kind === 'checks') ? stepOf(s.kind)?.note : s.kind === 'folder' ? view.folder?.shown : 'Available with the E5 adoption flow'}</div></div></li>;
+      return <li className={`su-step ${state}`} aria-current={s.kind === current ? 'step' : undefined} key={s.kind}><span className="su-node">{state === 'done' ? <Icon name="check" size={12}/> : i + 1}</span><div><div className="su-sn">{s.label}</div><div className="su-sd">{s.kind === 'folder' ? view.folder?.shown : stepOf(s.kind)?.note}</div></div></li>;
     })}</ol></aside>
       <section className="su-main"><div className="su-card" data-testid={`setup-step-${current}`}><div className="kick">Step {currentIndex + 1} · {STEPS[currentIndex]?.label}</div><h1>{title}</h1>
         {view.busy && <p role="status">{view.busy}</p>}

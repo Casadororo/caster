@@ -115,6 +115,9 @@ kbd{display:inline-block;min-width:17px;height:17px;padding:0 4px;border:1px sol
 .empty{display:flex;align-items:center;gap:14px;padding:22px 20px;border:1px dashed var(--line2);border-radius:12px;color:var(--t2);margin-bottom:28px}
 .empty .ei{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;background:var(--ok-soft);color:var(--ok)}
 .error-panel pre{white-space:pre-wrap;overflow:auto;max-height:240px;color:var(--t3)}
+.svg-icon{flex:none;display:block}.min-w-0{min-width:0}.fs-11{font-size:11px}.fs-12{font-size:12px}.fs-14{font-size:14px}.ok-text{color:var(--ok)}
+.help-box{margin:10vh auto;padding:20px;max-width:520px}.error-box{padding:16px}
+.empty-title{color:var(--t1)}.empty-copy{font-size:12.5px}
 .notices{padding:6px 12px;border-top:1px solid var(--line);color:var(--acc-t)}
 @media (max-width:1180px){.crumb .path{display:none}.tchip .mst{display:none}}
 @media (max-width:1120px){.shell{grid-template-columns:200px minmax(0,1fr)}.tchip .hide-n{display:none}}

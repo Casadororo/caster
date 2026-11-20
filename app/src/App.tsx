@@ -3,46 +3,55 @@ import * as api from './lib/gen/ipc';
 import { action, inTextField } from './lib/keys';
 import { pressActKey } from './lib/acts';
 import { boot, closeProject, cycleTheme, refresh, SCREENS, useAppStore } from './lib/stores/app';
+import { selected } from './lib/stores/reads';
 import { AppFrame } from './components/AppFrame';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Help } from './components/Help';
-import { EmptyState } from './components/ds/EmptyState';
+import { CommandPalette } from './components/ds/CommandPalette';
 import { Launcher } from './screens/Launcher';
 import { Overview } from './screens/Overview';
+import { NeedsYou } from './screens/NeedsYou';
+import { Session } from './screens/Session';
+import { WorkMap } from './screens/WorkMap';
+import { Budget } from './screens/Budget';
+import { Decisions } from './screens/Decisions';
+import { Settings } from './screens/Settings';
 import { SetupFlow } from './components/SetupFlow';
-
-function PendingScreen({ name }: { name: string }) {
-  return <div className="page" data-ready="true" data-testid={`screen-${name.toLowerCase().replaceAll(' ', '-')}`}><div className="phead"><div><h1>{name}</h1><div className="sub">This screen is part of the React port.</div></div></div><EmptyState title={`${name} arrives in U2`}>U1 includes the frame, Launcher, Setup and Overview. U2 continues this port.</EmptyState></div>;
-}
 
 export function App() {
   const mode = useAppStore((s) => s.mode);
   const screen = useAppStore((s) => s.screen);
   const helpOpen = useAppStore((s) => s.helpOpen);
+  const paletteOpen = useAppStore((s) => s.paletteOpen);
 
   useEffect(() => { void boot(); }, []);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      const inProject = useAppStore.getState().mode?.mode === 'project';
+      if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (inProject) useAppStore.setState((s) => ({ paletteOpen: !s.paletteOpen, helpOpen: false }));
+        return;
+      }
       const a = action({ key: e.key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, inText: inTextField(e.target) });
       if (!a) return;
-      const inProject = useAppStore.getState().mode?.mode === 'project';
       switch (a.kind) {
         case 'refresh': e.preventDefault(); if (inProject) void refresh(); break;
         case 'screen': {
           e.preventDefault();
           const s = SCREENS[a.index - 1];
-          if (inProject && s?.ready) useAppStore.setState({ screen: s.id });
+          if (inProject && s?.ready) useAppStore.setState({ screen: s.id, paletteOpen: false });
           break;
         }
         case 'closeProject': e.preventDefault(); if (inProject) void closeProject(); break;
         case 'theme': e.preventDefault(); void cycleTheme(); break;
-        case 'settings': e.preventDefault(); if (inProject) useAppStore.setState({ screen: 'settings' }); break;
+        case 'settings': e.preventDefault(); if (inProject) useAppStore.setState({ screen: 'settings', paletteOpen: false }); break;
         case 'close': e.preventDefault(); void api.windowClose(); break;
         case 'quit': e.preventDefault(); void api.appQuit(); break;
-        case 'help': e.preventDefault(); if (inProject) useAppStore.setState({ helpOpen: true }); break;
-        case 'escape': useAppStore.setState({ helpOpen: false }); break;
-        case 'act': if (inProject && useAppStore.getState().screen === 'needs' && !useAppStore.getState().helpOpen) { e.preventDefault(); pressActKey(a.key); } break;
+        case 'help': e.preventDefault(); if (inProject) useAppStore.setState({ helpOpen: true, paletteOpen: false }); break;
+        case 'escape': selected.setState(null); useAppStore.setState({ helpOpen: false, paletteOpen: false }); break;
+        case 'act': if (inProject && useAppStore.getState().screen === 'needs' && !useAppStore.getState().helpOpen && !useAppStore.getState().paletteOpen) { e.preventDefault(); pressActKey(a.key); } break;
         default: break;
       }
     }
@@ -55,8 +64,8 @@ export function App() {
   else if (mode.mode === 'launcher') content = <ErrorBoundary><Launcher note={mode.note}/></ErrorBoundary>;
   else if (mode.mode === 'setup' && mode.setup) content = <ErrorBoundary><SetupFlow view={mode.setup}/></ErrorBoundary>;
   else {
-    const names: Record<string, string> = { needs: 'Needs you', session: 'Session', work: 'Work map', budget: 'Budget', decisions: 'Decisions', settings: 'Settings' };
-    content = <AppFrame><ErrorBoundary key={screen}>{screen === 'project' ? <Overview/> : <PendingScreen name={names[screen] ?? screen}/>}</ErrorBoundary></AppFrame>;
+    const pages: Record<string, React.ReactNode> = { project: <Overview/>, needs: <NeedsYou/>, session: <Session/>, work: <WorkMap/>, budget: <Budget/>, decisions: <Decisions/>, settings: <Settings/> };
+    content = <AppFrame><ErrorBoundary key={screen}>{pages[screen] ?? <Overview/>}</ErrorBoundary></AppFrame>;
   }
-  return <>{content}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>}</>;
+  return <>{content}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>} {paletteOpen && mode?.mode === 'project' && <CommandPalette onClose={() => useAppStore.setState({ paletteOpen: false })}/>}</>;
 }

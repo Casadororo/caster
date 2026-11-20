@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { clock } from '../lib/format';
 import { useAppStore } from '../lib/stores/app';
 import { Banner } from './ds/Banner';
 import { Sidebar } from './Sidebar';
@@ -15,7 +16,7 @@ export function AppFrame({ children }: { children: ReactNode }) {
     <div className="panel">
       <TopBar/>
       {info && !info.owner.acts && <Banner icon="lock" acts><b>Owner buttons are off:</b> {info.owner.reasons.join(' · ')}</Banner>}
-      {hold?.active && <Banner><b>HOLD is on</b> since {hold.since ?? 'the last snapshot'}{hold.reason ? ` · ${hold.reason}` : ''}. Nothing new starts.</Banner>}
+      {hold?.active && <Banner><b>HOLD is on</b> since {clock(hold.since) || 'the last snapshot'}{hold.reason ? ` · ${hold.reason}` : ''}. Nothing new starts.</Banner>}
       {[...(status?.errors ?? []), ...readErrors].map((line, i) => <div className="gban" role="status" data-testid="error-strip" key={`${line}-${i}`}><div className="msg">{line}</div></div>)}
       <main className="main">{children}</main>
       {notices.length > 0 && <div className="notices" role="log" aria-label="Notices">{notices.map((n, i) => <div key={i}>{n.text}</div>)}</div>}

@@ -35,6 +35,7 @@ export interface AppState {
   screen: ScreenId;
   theme: Theme;
   helpOpen: boolean;
+  paletteOpen: boolean;
   refreshTick: number;
 }
 
@@ -50,6 +51,7 @@ const initial: AppState = {
   screen: 'project',
   theme: 'system',
   helpOpen: false,
+  paletteOpen: false,
   refreshTick: 0,
 };
 

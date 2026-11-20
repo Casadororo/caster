@@ -4,6 +4,7 @@ import '../src/styles/ds.css';
 import '../src/styles/launcher.css';
 import '../src/styles/setup.css';
 import '../src/styles/overview.css';
+import '../src/styles/screens.css';
 import dump from 'caster-fixture-dump';
 import { App } from '../src/App';
 import { fixtureIpc, setIpc } from '../src/lib/ipc';

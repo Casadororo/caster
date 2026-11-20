@@ -26,8 +26,10 @@
 .nx-act{display:flex;gap:4px;align-items:center}
 .nx-cmd{grid-column:3 / -1;margin:8px 0 2px}
 .cmd{border:1px solid var(--line);background:var(--bg1);border-radius:8px;padding:9px 10px 9px 12px;white-space:pre-wrap;font:12px var(--mono)}
-.run-row{padding:11px 14px 0;border-top:1px solid var(--line)}
+.hold-value{color:var(--acc-t)}.head-sha{font-size:12px;font-weight:400}
+.run-row{padding:11px 14px 0;border:0;border-top:1px solid var(--line);background:transparent;color:inherit;font:inherit;cursor:pointer;width:100%;text-align:left}
 .run-row:first-child{border-top:0}
+.run-row:hover{background:var(--hover)}
 .run-top{display:flex;align-items:center;gap:9px;min-width:0}
 .run-top .tt{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .run-top .ex{margin-left:auto;color:var(--t3);font-size:12px;white-space:nowrap;display:flex;align-items:center;gap:6px}

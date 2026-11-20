@@ -67,6 +67,7 @@ export function inTextField(t: EventTarget | null): boolean {
 
 /** The shortcut help of §2.10 for the keys that apply. */
 export const HELP: [string, string][] = [
+  ['Ctrl+K', 'search screens, slices and actions'],
   ['Ctrl+2', 'Project'],
   ['Ctrl+Shift+W', 'close the project and show the launcher'],
   ['F5 or Ctrl+R', 'refresh now'],

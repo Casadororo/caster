@@ -36,10 +36,6 @@ function message(e: unknown): string {
   return String(e);
 }
 
-function toldText(t: SendResult | null): string {
-  return t ? ` ${t.note}` : '';
-}
-
 interface Outcome {
   cancelled: boolean;
   told: SendResult | null;
@@ -53,7 +49,7 @@ export async function act(what: string, f: () => Promise<Outcome>): Promise<bool
       actResult.setState({ level: 'info', text: `${what}: cancelled, nothing was written.` });
       return false;
     }
-    actResult.setState({ level: 'ok', text: `${what}: recorded.${toldText(out.told)}` });
+    actResult.setState({ level: 'ok', text: `${what}: recorded.` });
     await Promise.all([ownerState.sync(true), questions.sync(true), queue.sync(true)]);
     return true;
   } catch (e) {

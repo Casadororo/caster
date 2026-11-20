@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
 import type { LauncherRow, LauncherView, OwnerLanguage } from '../lib/gen/contracts';
 import * as api from '../lib/gen/ipc';
 import { showMode } from '../lib/stores/app';
@@ -95,15 +95,15 @@ export function Launcher({ note = '' }: { note?: string }) {
       {note && <p className="launcher-note" role="status" data-testid="launcher-note">{note}</p>}
       <div className="l-panel">
         <label className="l-search"><Icon name="search" size={17}/><input aria-label="Search projects" placeholder="Search projects, or type a name to create one" value={query} autoComplete="off" spellCheck={false} onChange={(e) => { setQuery(e.target.value); setSelected(0); }} onKeyDown={searchKey}/></label>
-        <div className="l-sec"><div className="l-sec-h">Recent projects<span className="sp"/><span style={{ textTransform: 'none', letterSpacing: 0, fontWeight: 400 }}>{projects.length} on this machine</span></div>
-          {list === null && <p className="t3" style={{ padding: 10 }}>Loading…</p>}
-          {list?.projects.length === 0 && <p className="t3" style={{ padding: 10 }} data-testid="launcher-empty">No project yet. Create one, or open a folder as a project.</p>}
-          {list && list.projects.length > 0 && projects.length === 0 && <p className="t3" style={{ padding: 10 }}>No project matches “{query}”.</p>}
+        <div className="l-sec"><div className="l-sec-h">Recent projects<span className="sp"/><span className="l-count">{projects.length} on this machine</span></div>
+          {list === null && <p className="t3 l-empty">Loading…</p>}
+          {list?.projects.length === 0 && <p className="t3 l-empty" data-testid="launcher-empty">No project yet. Create one, or open a folder as a project.</p>}
+          {list && list.projects.length > 0 && projects.length === 0 && <p className="t3 l-empty">No project matches “{query}”.</p>}
           {projects.map((row, i) => {
             const badge = stateBadge[row.state];
-            return <div className={`l-row ${row.state}${selected === i ? ' sel' : ''}`} data-testid="launcher-row" data-state={row.state} key={row.key} style={{ '--pc': colors[i % colors.length] } as CSSProperties} onClick={() => void open(row)}>
+            return <div className={`l-row ${row.state}${selected === i ? ' sel' : ''}`} data-testid="launcher-row" data-state={row.state} key={row.key} ref={(el) => { if (el) el.style.setProperty('--pc', colors[i % colors.length] ?? '#f0b54a'); }} onClick={() => void open(row)}>
               <div className="l-av">{row.name.charAt(0).toUpperCase()}<span className={`sd ${row.state}`}/></div>
-              <div style={{ minWidth: 0 }}><div className="l-n">{row.name}{badge && <Badge tone={badge[1]}>{badge[0]}</Badge>}</div><div className="l-s"><span className="mono">{row.shown}</span><span className="ds">·</span>{row.detail || row.state}</div></div>
+              <div className="min-w-0"><div className="l-n">{row.name}{badge && <Badge tone={badge[1]}>{badge[0]}</Badge>}</div><div className="l-s"><span className="mono">{row.shown}</span><span className="ds">·</span>{row.detail || row.state}</div></div>
               <div className="l-r"><Kbd>↵</Kbd><Button ghost small className="icon" aria-label={`Actions for ${row.name}`} aria-haspopup="menu" aria-expanded={menu === row.key} onClick={(e) => { e.stopPropagation(); setMenu(menu === row.key ? null : row.key); }}><Icon name="dots" size={14}/></Button></div>
               {menu === row.key && <div className="l-menu" role="menu" data-testid="row-menu" onClick={(e) => e.stopPropagation()}>
                 <Button ghost small role="menuitem" onClick={() => void open(row)}>Open</Button>
@@ -115,7 +115,7 @@ export function Launcher({ note = '' }: { note?: string }) {
           })}
         </div>
         {q && !exact && <div className="l-sec"><div className={`l-row act${selected === projects.length ? ' sel' : ''}`} onClick={() => void create(query.trim())}><div className="l-av ghost"><Icon name="plus" size={15}/></div><div><div className="l-n">Create project “{query.trim()}”</div><div className="l-s">A new folder, made into a caster project; you pick the location next</div></div></div></div>}
-        <div className="l-sec" style={{ borderTop: '1px solid var(--line)' }}><div className="l-sec-h">Start</div>
+        <div className="l-sec start"><div className="l-sec-h">Start</div>
           {list?.acts && <><div className="l-row act"><div className="l-av ghost"><Icon name="folderplus" size={15}/></div><div><div className="l-n">Create new project…</div><div className="l-s">A new folder made into a caster project</div></div><div className="l-r"><Kbd>Ctrl</Kbd><Kbd>N</Kbd></div></div>
             <form className="l-create" onSubmit={(e) => { e.preventDefault(); if (nameOk) void create(); }}><input className="inp" aria-label="Name" placeholder="Project name" value={name} maxLength={64} autoComplete="off" spellCheck={false} onChange={(e) => setName(e.target.value)}/><Button primary small type="submit" data-testid="launcher-create" disabled={busy || !nameOk}>Create…</Button></form><div className="l-create h">Letters, digits, . _ -; you pick the location next.</div>
             <div className="l-row act" onClick={() => void openFolder()}><div className="l-av ghost"><Icon name="folder" size={15}/></div><div><div className="l-n">Open folder as project…</div><div className="l-s">Choose an existing folder; caster sets it up when needed</div></div><div className="l-r"><Button ghost small data-testid="launcher-open" disabled={busy}>Open…</Button></div></div>

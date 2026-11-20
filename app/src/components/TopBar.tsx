@@ -32,8 +32,8 @@ export function TopBar() {
   return <header className="topbar" data-testid="top-bar">
     <div className="crumb"><span className="pav">{entry?.name.charAt(0) ?? '…'}</span><span data-testid="project-name">{entry?.name ?? '…'}</span><span className="path">{entry?.repo}</span></div>
     {card && <>
-      <button className="tchip" type="button" title="Milestone progress" onClick={() => useAppStore.setState({ screen: 'work' })}><Icon name="flag" size={13}/><b>{entry?.milestone || 'No milestone'}</b>{total > 0 && <><span className="msbar"><i style={{ width: `${merged / total * 100}%` }}/></span><span className="num">{merged}/{total}</span></>}</button>
-      <span className="tchip" title="Integration branch"><Icon name="branch" size={13}/><b>{card.integration.branch}</b><span className="mono t3" style={{ fontSize: 11 }}>{sha7(card.integration.head)}</span>{card.integration.ahead ? <span className="ahead">↑{card.integration.ahead}</span> : <span className="t3">in sync</span>}</span>
+      <button className="tchip" type="button" title="Milestone progress" onClick={() => useAppStore.setState({ screen: 'work' })}><Icon name="flag" size={13}/><b>{entry?.milestone || 'No milestone'}</b>{total > 0 && <><span className="msbar"><i ref={(el) => { if (el) el.style.width = `${merged / total * 100}%`; }}/></span><span className="num">{merged}/{total}</span></>}</button>
+      <span className="tchip" title="Integration branch"><Icon name="branch" size={13}/><b>{card.integration.branch}</b><span className="mono t3 fs-11">{sha7(card.integration.head)}</span>{card.integration.ahead ? <span className="ahead">↑{card.integration.ahead}</span> : <span className="t3">in sync</span>}</span>
     </>}
     <span className="sp"/>
     <span className="tchip live"><span className={`pulse${running ? '' : ' off'}`}/><b>Engine</b><span className="hide-n">{running ? 'running' : 'stopped'}</span></span>

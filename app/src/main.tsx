@@ -4,6 +4,7 @@ import './styles/ds.css';
 import './styles/launcher.css';
 import './styles/setup.css';
 import './styles/overview.css';
+import './styles/screens.css';
 import { App } from './App';
 import { installDemoFixture } from '../fixture/demo';
 import { realIpc, setIpc } from './lib/ipc';

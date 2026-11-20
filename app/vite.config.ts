@@ -76,7 +76,6 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: 'jsdom',
       include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],
-      exclude: ['test/svelte/**'],
     },
   };
 });

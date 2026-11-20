@@ -143,6 +143,6 @@ describe('Overview', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }));
     await settle();
     expect(screen.getByTestId('help').textContent).toContain('Ctrl+Shift+W');
-    expect(screen.getByTestId('help').textContent).not.toContain('Ctrl+K');
+    expect(screen.getByTestId('help').textContent).toContain('Ctrl+K');
   });
 });

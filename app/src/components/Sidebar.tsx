@@ -26,7 +26,7 @@ export function Sidebar() {
 
   return <aside className="side">
     <div className="brand"><Logo/><b>caster</b><span className="ver">{info?.version}</span></div>
-    <button className="jump" type="button" title="Command palette arrives in U2"><Icon name="search" size={14}/><span>Jump to…</span><Kbd>Ctrl</Kbd><Kbd>K</Kbd></button>
+    <button className="jump" type="button" title="Command palette (Ctrl+K)" onClick={() => useAppStore.setState({ paletteOpen: true, helpOpen: false })}><Icon name="search" size={14}/><span>Jump to…</span><Kbd>Ctrl</Kbd><Kbd>K</Kbd></button>
     <div className="nav-label">Project</div>
     <nav className="nav" aria-label="Screens">{[...SCREENS].sort((a, b) => a.id === 'project' ? -1 : b.id === 'project' ? 1 : 0).map((s) => <a key={s.id} href={`#/${s.id}`} className={screen === s.id ? 'on' : ''} aria-current={screen === s.id ? 'page' : undefined} title={`${s.label} (Ctrl+${SCREENS.findIndex((x) => x.id === s.id) + 1})`} onClick={(e) => { e.preventDefault(); useAppStore.setState({ screen: s.id }); }}><Icon name={icons[s.id] ?? 'dots'}/><span>{s.label}</span>{counter(s.id)}</a>)}</nav>
     <div className="nav-label">App</div>

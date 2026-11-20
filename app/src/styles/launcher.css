@@ -9,6 +9,7 @@
 .l-search input{flex:1;border:0;background:transparent;color:var(--t1);font:15px var(--font);outline:none;min-width:0}
 .l-sec{padding:8px 8px 4px}
 .l-sec-h{display:flex;align-items:center;font:600 10.5px/1 var(--font);letter-spacing:.075em;text-transform:uppercase;color:var(--t3);padding:8px 10px 8px}
+.l-count{text-transform:none;letter-spacing:0;font-weight:400}.l-empty{padding:10px}.l-sec.start{border-top:1px solid var(--line)}
 .l-row{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:12px;align-items:center;padding:8px 10px;border-radius:9px;cursor:pointer;min-height:54px;position:relative}
 .l-row:hover{background:var(--hover)}
 .l-row.sel{background:var(--active)}

@@ -18,6 +18,5 @@
     "jsx": "react-jsx",
     "types": ["vite/client", "node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx", "fixture/**/*.ts", "fixture/**/*.tsx", "vite.config.ts", "eslint.config.js"],
-  "exclude": ["test/svelte"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx", "e2e/**/*.ts", "fixture/**/*.ts", "fixture/**/*.tsx", "vite.config.ts", "playwright.config.ts", "eslint.config.js"]
 }
