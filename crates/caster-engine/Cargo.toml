@@ -1,0 +1,41 @@
+[package]
+name = "caster-engine"
+description = "The engine: caster's orchestrator process, its steps and its scheduling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "caster_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "caster-engine"
+path = "src/main.rs"
+
+[features]
+# The scripted fake `Agents` for tests (docs/design/engine.md §13, E1b): `caster-engine run` uses it when
+# CASTER_ENGINE_FAKE_AGENTS names a script. Never enabled in a release build; the dev-dependency on this crate
+# below turns it on for this crate's own tests.
+fake-agents = []
+
+[dependencies]
+caster.workspace = true
+caster-contracts.workspace = true
+caster-io.workspace = true
+caster-merge.workspace = true
+caster-op.workspace = true
+caster-state.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+
+[dev-dependencies]
+caster-engine = { path = ".", features = ["fake-agents"] }
+caster-testkit.workspace = true
+tempfile.workspace = true

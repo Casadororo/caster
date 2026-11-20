@@ -99,6 +99,8 @@ caster/
     caster-testkit/       dev-only: FixtureRepo, canary vendor server, fake-exec bin
     caster/               lib (registry() + context()) and bin `caster`
     cockpit/               bin `caster-cockpit`
+    caster-engine/        lib and bin `caster-engine`: the engine's loop, step store and mechanical steps
+                          (docs/design/engine.md); started detached by `caster engine start`
     caster-app/           bin `caster-app`, the desktop app (Tauri 2): a cargo workspace of its own, outside the
                           root one (docs/design/app.md §3.1)
   app/                    the desktop app's frontend (Svelte 5, Vite, TypeScript)
@@ -125,6 +127,7 @@ caster/
 | 2 | core, io, formats, templates, testkit, claude, guard | tiers 0 and 1 (claude: contracts and op; guard: policy) |
 | 3 | exec, state, flow, merge, adopt, doctor, hooks, cli, mcp | tiers 0 to 2 (cli and mcp: contracts and op only); never another tier-3 crate |
 | 4 | caster (lib and bin), cockpit, xtask | anything below |
+| 4 | caster-engine (lib and bin) | anything below, including the `caster` lib, like the cockpit |
 | 4 | caster-app (the desktop app, outside the root workspace) | anything below, including the `caster` lib, like the cockpit |
 
 **The desktop app** (`crates/caster-app`, docs/design/app.md) is tier 4 but not a member of the root workspace: the root `Cargo.toml` excludes it, and it has its own `[workspace]`, `Cargo.lock` (seeded from the root lock, with every shared pin kept: `app_lock_matches_root_pins`) and `deny.toml`. Tauri runs on tokio, which the root workspace forbids; keeping the app outside keeps the root lock tokio-free and keeps the commit gate and `cargo test --workspace` from compiling Tauri. The app's `deny.toml` allows tokio only below Tauri's crates. `xtask capabilities` checks the app as an extra member: the tier rules and CAP006 as for every crate, and CAP011 confines each sensitive API to one file (process spawns to `src/version.rs`, `WebviewWindowBuilder` to `src/window.rs`, data locations to `src/paths.rs`, the clipboard and `open_terminal` to `src/send.rs`, notifications to `src/notify.rs`, no `unsafe`). Its checks run in `cargo xtask app check` and in the `app-*` steps of `cargo xtask ci`.
@@ -260,7 +263,8 @@ The templates compile into parse regexes, with each placeholder becoming a captu
 
 - Lane branches are recognised by `git.lane_branch_globs`. Each glob carries a kind, from the Claude Code defaults:
   - `worktree-agent-*` is an `agent` lane;
-  - `worktree-wf_*` is a `workflow` lane.
+  - `worktree-wf_*` is a `workflow` lane;
+  - `lane/*`, the engine's lanes (engine.md §3.1), is an `agent` lane.
 - Executor branches are `<executor>/<ID>` in the executor's clone. They are fetched into the primary as `refs/caster/<executor>/<ID>`.
 
 ### 3.5 Files in the project
@@ -316,7 +320,8 @@ protected = ["main", "release/*"]
 push_refs = ["main"]
 hooks_path = ".caster/hooks"
 hooks_chain = []                 # previous hook dirs found by init, run after caster's hooks (§16)
-lane_branch_globs = [{ glob = "worktree-agent-*", kind = "agent" }, { glob = "worktree-wf_*", kind = "workflow" }]
+lane_branch_globs = [{ glob = "worktree-agent-*", kind = "agent" }, { glob = "worktree-wf_*", kind = "workflow" },
+  { glob = "lane/*", kind = "agent" }]
 
 [guard]
 # Paths no lane, fixer or executor may change; a lane commit touching one
@@ -404,6 +409,10 @@ hold_blocks = ["lane", "brief-writer", "executor"]
 context_guard = "deny"                     # deny | warn | off
 max_read_lines = 200
 snapshot_max_age_min = 10                  # an older snapshot.json is recomputed before a launch check
+
+[engine]                                   # the engine (engine.md §2, §6)
+max_agents = 2                             # the most agent steps running at once
+worktrees = "../{project}-lanes"           # the lanes' worktrees, relative to the main checkout
 
 [policy]                                   # added to the built-in rules (§11)
 deny_bash = []                             # none by default; example below
@@ -910,7 +919,7 @@ pub mod fakes;   // FixedClock, FakeSessions, FakeQuota, FakeTranscripts, FakePl
 **Capabilities.**
 
 - `owner_act` is false whenever any of these holds:
-  - any agent marker is set (`CLAUDECODE`, `CASTER_AGENT_SHELL`, `CASTER_SANDBOX`, or an executor marker);
+  - any agent marker is set (`CLAUDECODE`, `CASTER_AGENT_SHELL`, `CASTER_SANDBOX`, `CASTER_ENGINE` (the engine, engine.md §5), or an executor marker);
   - stdin is not a TTY;
   - stdout is not a TTY.
 - In a sandbox, or when cwd is under a configured executor clone, `read_claude_data`, `network` and `owner_act` are all false.
@@ -1219,6 +1228,9 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | `rollback <TXN>` | `--yes`, `--list` | M | `caster.rollback/1` | | 4 |
 | `doctor` | `--check ID… --rules --fix-plan` | R | `caster.doctor/1` | `doctor` (admin) | 10 |
 | `up` | `--name N` | W | `caster.up/1` (through `SessionLauncher`) | | 6 |
+| `engine start` | `--plan` | W | `caster.engine.start/1` (starts the detached `caster-engine`, docs/design/engine.md §2) | | 4,5,6 |
+| `engine stop` | `--wait S` | W | `caster.engine.stop/1` | | 6 |
+| `engine status` | `--limit N` | R | `caster.engine.status/1` | | |
 | `config show\|get K\|validate\|paths\|explain K\|migrate` | `--effective`, `--plan` | R/P | `caster.config.*/1` | | 10 |
 | `schema list\|show N\|dump DIR` | | R | `caster.schema.*/1` | | 4 |
 | `report` | `--out FILE` | R | `caster.report/1` | | |

@@ -56,6 +56,8 @@ pub const TIERS: &[(&str, u8)] = &[
     ("caster-mcp", 3),
     ("caster", 4),
     ("caster-cockpit", 4),
+    // The engine: the `caster` lib's ops in a loop (docs/design/engine.md §2).
+    ("caster-engine", 4),
     // The desktop app: its own cargo workspace, outside the root one (docs/design/app.md §3.1).
     ("caster-app", 4),
     ("xtask", 4),
@@ -324,10 +326,12 @@ pub fn tier_findings(ms: &[Member]) -> Vec<Finding> {
                 (Some((_, allowed)), _) => allowed.contains(&dep.as_str()),
                 (None, Some(t)) => match own {
                     3 => t < 3 && dep != "caster-testkit",
-                    // Tier 4 takes anything below it; the cockpit and the desktop app also take the caster lib.
+                    // Tier 4 takes anything below it; the cockpit, the engine and the desktop app also take the
+                    // caster lib.
                     4 => {
                         (t < 4 && dep != "caster-testkit")
-                            || (matches!(m.name.as_str(), "caster-cockpit" | "caster-app") && dep == "caster")
+                            || (matches!(m.name.as_str(), "caster-cockpit" | "caster-engine" | "caster-app")
+                                && dep == "caster")
                     }
                     _ => t < own,
                 },

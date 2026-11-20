@@ -36,6 +36,8 @@ pub struct ProjectConfig {
     pub owner: OwnerSection,
     pub owner_gates: Vec<OwnerGate>,
     pub orchestrator: OrchestratorSection,
+    /// The engine (docs/design/engine.md §2, §6).
+    pub engine: EngineSection,
     pub policy: PolicySection,
     pub measure: MeasureSection,
     /// Executors this project allows, by name. None by default.
@@ -66,6 +68,7 @@ impl Default for ProjectConfig {
             owner: OwnerSection::default(),
             owner_gates: Vec::new(),
             orchestrator: OrchestratorSection::default(),
+            engine: EngineSection::default(),
             policy: PolicySection::default(),
             measure: MeasureSection::default(),
             executors: BTreeMap::new(),
@@ -224,6 +227,8 @@ impl Default for GitSection {
             lane_branch_globs: vec![
                 LaneBranchGlob::new("worktree-agent-*", LaneKind::Agent),
                 LaneBranchGlob::new("worktree-wf_*", LaneKind::Workflow),
+                // The engine's lanes (engine §3.1).
+                LaneBranchGlob::new("lane/*", LaneKind::Agent),
             ],
         }
     }
@@ -722,6 +727,27 @@ impl Default for OrchestratorSection {
             context_guard: ContextGuard::Deny,
             max_read_lines: 200,
             snapshot_max_age_min: 10,
+        }
+    }
+}
+
+/// `[engine]` (docs/design/engine.md §2, §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EngineSection {
+    /// The most agent steps (`claude -p` sessions) running at once.
+    #[schemars(range(min = 1))]
+    pub max_agents: u32,
+    /// Where the engine makes the lanes' worktrees, relative to the main checkout; `{project}` is the project ID.
+    pub worktrees: String,
+}
+
+impl Default for EngineSection {
+    fn default() -> Self {
+        Self {
+            max_agents: 2,
+            worktrees: "../{project}-lanes".into(),
         }
     }
 }

@@ -1801,6 +1801,21 @@ static ROWS: &[Row] = &[
         Leaf,
         "An older snapshot.json is recomputed before a launch check.",
     ),
+    p(
+        "engine",
+        Section,
+        "The engine: how many agents it runs and where it makes lanes.",
+    ),
+    p(
+        "engine.max_agents",
+        Leaf,
+        "The most agent steps (headless Claude sessions) the engine runs at once.",
+    ),
+    p(
+        "engine.worktrees",
+        Leaf,
+        "Where the engine makes lane worktrees, relative to the main checkout; {project} is the project ID.",
+    ),
     p("policy", Section, "Project rules added to the built-in policy."),
     p(
         "policy.deny_bash",

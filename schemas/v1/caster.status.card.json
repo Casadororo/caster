@@ -86,6 +86,17 @@
         "type": "string"
       },
       "default": []
+    },
+    "engine": {
+      "description": "The engine and its running steps, when the project has run one (docs/design/engine.md §2). Omitted\notherwise.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EngineSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "additionalProperties": false,
@@ -491,6 +502,180 @@
           ]
         }
       }
+    },
+    "EngineSummary": {
+      "description": "The engine in the StatusCard (`caster status`): its state and its running steps.",
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/EngineWord",
+          "default": "stopped"
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        },
+        "live": {
+          "description": "Whether an engine holds the lock now.",
+          "type": "boolean",
+          "default": false
+        },
+        "running": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EngineStepItem"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "state",
+        "reason",
+        "live",
+        "running"
+      ]
+    },
+    "EngineWord": {
+      "description": "The engine's state word (engine §9).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "stopped",
+            "running"
+          ]
+        },
+        {
+          "description": "An owner hold or a budget hold: no new step starts.",
+          "type": "string",
+          "const": "held"
+        },
+        {
+          "description": "Every step left waits on the owner's answers (E2).",
+          "type": "string",
+          "const": "waiting"
+        },
+        {
+          "description": "A usage limit: no agent step starts until the reset (E3).",
+          "type": "string",
+          "const": "limited"
+        }
+      ]
+    },
+    "EngineStepItem": {
+      "description": "One running step in the StatusCard's engine summary.",
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "$ref": "#/$defs/StepKind",
+          "default": "push"
+        },
+        "slice": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "age_min": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "step",
+        "kind",
+        "slice",
+        "role",
+        "age_min"
+      ]
+    },
+    "StepKind": {
+      "description": "What a step does (engine §3).",
+      "oneOf": [
+        {
+          "description": "Mechanical: the `push` op.",
+          "type": "string",
+          "const": "push"
+        },
+        {
+          "description": "Mechanical: a clean merge, `merge stage` then `merge finish`.",
+          "type": "string",
+          "const": "merge"
+        },
+        {
+          "description": "Mechanical: a lane's worktree on `lane/<ID>` and `lane setup`.",
+          "type": "string",
+          "const": "worktree"
+        },
+        {
+          "description": "Mechanical: after `merged`, the lane's worktree, branch and scratch dir removed.",
+          "type": "string",
+          "const": "cleanup"
+        },
+        {
+          "description": "An agent step: the brief-writer writes the brief.",
+          "type": "string",
+          "const": "brief"
+        },
+        {
+          "description": "An agent step: the lane builds the slice in its worktree.",
+          "type": "string",
+          "const": "build"
+        },
+        {
+          "description": "An agent step: the reviewer reviews the lane.",
+          "type": "string",
+          "const": "review"
+        }
+      ]
+    },
+    "Role": {
+      "description": "A role in a caster project (architecture §3.1, §10.5).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "owner",
+            "orchestrator",
+            "lane",
+            "reviewer",
+            "fixer",
+            "brief_writer",
+            "merger",
+            "scribe",
+            "digest",
+            "executor"
+          ]
+        },
+        {
+          "description": "Any other subagent: the lane restrictions except worktree confinement.",
+          "type": "string",
+          "const": "subagent"
+        },
+        {
+          "description": "A session that is none of the above.",
+          "type": "string",
+          "const": "interactive"
+        }
+      ]
     }
   }
 }

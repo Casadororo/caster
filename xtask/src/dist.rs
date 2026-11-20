@@ -1,8 +1,8 @@
 //! `xtask dist`: the release binaries, built on this machine (architecture §18). caster is private and
 //! distributed from source; `dist` uploads nothing anywhere. It
 //!
-//! 1. builds `caster` and `caster-cockpit` in release (`cargo build --release --locked -p caster -p
-//!    caster-cockpit --bins`);
+//! 1. builds `caster`, `caster-cockpit` and `caster-engine` in release (`cargo build --release --locked -p caster
+//!    -p caster-cockpit -p caster-engine --bins`);
 //! 2. builds `caster-guard` alone, in release, with the home, cargo home and checkout paths remapped (the build
 //!    of `xtask guard-scan`, in `<target>/guard-scan`; architecture §2, feature unification);
 //! 3. scans those binaries as guard-scan does: the guard for every leak term (GS001), `caster` for the
@@ -19,7 +19,7 @@
 //!    (`--no-smoke` skips it).
 //!
 //! `sh scripts/install.sh --dist build/dist` (or `./scripts/install.ps1 -Dist build\dist`) checks the sums and
-//! installs the three CLI binaries; the app is installed by running the installer, by copying `caster-app.exe`
+//! installs the CLI binaries; the app is installed by running the installer, by copying `caster-app.exe`
 //! beside `caster.exe`, or with `cargo xtask install --app`. `build/` is gitignored.
 
 use crate::util::{EXIT_FINDINGS, Finding, cargo, fail, output, report, root_or_default, sh_program, target_dir};
@@ -33,7 +33,7 @@ pub const DIST_DIR: &str = "build/dist";
 /// The checksum file in the output dir.
 pub const SUMS: &str = "sha256sums.txt";
 /// The binaries of a release, by package (each package's binary has its name).
-pub const BINARIES: &[&str] = &["caster", "caster-cockpit", "caster-guard"];
+pub const BINARIES: &[&str] = &["caster", "caster-cockpit", "caster-engine", "caster-guard"];
 /// The portable app exe's budget in bytes (docs/design/app.md §5.9: 24 MB or less).
 pub const PORTABLE_MAX: u64 = 24_000_000;
 /// The installer's budget in bytes (app.md §5.9: 10 MB or less).
@@ -149,7 +149,7 @@ pub fn write_dist(out: &Path, name: &str, binaries: &[PathBuf]) -> Result<Vec<Di
     Ok(files)
 }
 
-/// Builds `caster` and `caster-cockpit` in release, in one invocation, and returns their paths.
+/// Builds `caster`, `caster-cockpit` and `caster-engine` in release, in one invocation, and returns their paths.
 fn build_release(root: &Path) -> Result<Vec<PathBuf>> {
     let mut cmd = cargo();
     cmd.current_dir(root).args([
@@ -160,12 +160,17 @@ fn build_release(root: &Path) -> Result<Vec<PathBuf>> {
         "caster",
         "-p",
         "caster-cockpit",
+        "-p",
+        "caster-engine",
         "--bins",
     ]);
-    println!("dist: building caster and caster-cockpit (release)");
-    output(&mut cmd, "cargo build --release -p caster -p caster-cockpit")?;
+    println!("dist: building caster, caster-cockpit and caster-engine (release)");
+    output(
+        &mut cmd,
+        "cargo build --release -p caster -p caster-cockpit -p caster-engine",
+    )?;
     let release = target_dir(root).join("release");
-    Ok(BINARIES[..2]
+    Ok(BINARIES[..BINARIES.len() - 1]
         .iter()
         .map(|b| release.join(format!("{b}{}", std::env::consts::EXE_SUFFIX)))
         .collect())
@@ -379,6 +384,7 @@ mod tests {
             [
                 format!("{name}/caster{exe}"),
                 format!("{name}/caster-cockpit{exe}"),
+                format!("{name}/caster-engine{exe}"),
                 format!("{name}/caster-guard{exe}")
             ]
         );
@@ -390,7 +396,7 @@ mod tests {
         }
         let sums = std::fs::read_to_string(out.join(SUMS)).unwrap();
         let lines: Vec<&str> = sums.lines().collect();
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 4);
         let mut by_path = files.clone();
         by_path.sort_by(|a, b| a.rel.cmp(&b.rel));
         for (line, f) in lines.iter().zip(&by_path) {
@@ -428,7 +434,7 @@ mod tests {
             assert!(out.join(&name).join(&file).is_file(), "{file}");
             assert!(sums.lines().any(|l| l.ends_with(&format!("  {name}/{file}"))), "{sums}");
         }
-        assert_eq!(sums.lines().count(), 5);
+        assert_eq!(sums.lines().count(), BINARIES.len() + 2);
 
         // The budgets: at the limit passes, one byte over fails, each with its own limit.
         let p = Path::new("caster-app.exe");

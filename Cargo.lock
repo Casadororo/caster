@@ -503,6 +503,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "caster-engine"
+version = "0.1.0"
+dependencies = [
+ "caster",
+ "caster-contracts",
+ "caster-engine",
+ "caster-io",
+ "caster-merge",
+ "caster-op",
+ "caster-state",
+ "caster-testkit",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+]
+
+[[package]]
 name = "caster-exec"
 version = "0.1.0"
 dependencies = [

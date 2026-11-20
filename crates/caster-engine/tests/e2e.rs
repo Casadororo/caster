@@ -1,0 +1,219 @@
+//! The `entry:` acceptance of brief E1b, end to end: `caster engine start` launches the detached `caster-engine`
+//! (this package's binary, built with the `fake-agents` feature its tests enable), which runs a briefed slice
+//! through scripted fake agents (the build, then the review), merges it mechanically and pushes it to the
+//! fixture's local bare origin, whose privacy the setup attested; `caster engine status` reads it back through
+//! the built `caster` binary.
+//!
+//! `engine start` is an owner act: the built binary refuses it here (no terminal, and an agent may be the
+//! ancestor), which the test asserts; the start itself then runs in-process through `caster::registry()` with
+//! the owner's capabilities, as `caster up` tests do. Every wait has a deadline, and a guard stops (or kills)
+//! the engine whatever happens, so the test never hangs the gate nor leaves a process behind.
+
+mod common;
+
+use caster_contracts::engine::{EngineStartOutput, EngineStatus, EngineWord, StepKind, StepState};
+use caster_engine::scripted::FAKE_AGENTS_VAR;
+use caster_op::Capabilities;
+use caster_state::engine as files;
+use common::*;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const SLICE: &str = "G1-S1";
+const FILE: &str = "src/greeting.txt";
+
+/// Stops the engine when the test ends, passed or not: the owner's stop request, then a kill after 30 s.
+struct StopGuard {
+    ops: PathBuf,
+    pid: u32,
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        let _ = files::request_stop(&self.ops, chrono::Utc::now());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while files::lock_path(&self.ops).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if caster_engine::process_started(self.pid).is_some() && files::lock_path(&self.ops).exists() {
+            let pid = self.pid.to_string();
+            let _ = if cfg!(windows) {
+                Command::new("taskkill").args(["/F", "/T", "/PID", &pid]).output()
+            } else {
+                Command::new("kill").args(["-9", &pid]).output()
+            };
+        }
+    }
+}
+
+/// `caster <args> --json` through the built binary, in the project's environment; the envelope.
+fn caster(project: &Project, vars: &[(String, String)], args: &[&str]) -> (Option<i32>, Value) {
+    let out = Command::new(caster_testkit::built_bin("caster"))
+        .args(args)
+        .arg("--json")
+        .current_dir(project.root())
+        .env_clear()
+        .envs(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(Stdio::null())
+        .output()
+        .expect("caster runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let env: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("{e}: {stdout}\n{}", String::from_utf8_lossy(&out.stderr)));
+    (out.status.code(), env)
+}
+
+fn log_tail(ops: &Path) -> String {
+    let text = std::fs::read_to_string(files::log_path(ops)).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(30)..].join("\n")
+}
+
+#[test]
+fn engine_start_launches_a_lane_merges_and_pushes_end_to_end() {
+    let project = Project::new();
+    project.briefed(SLICE, "Add the greeting", FILE);
+    project.push();
+    let ops = project.ops();
+
+    // The engine binary on the world's PATH, as a copy: a leftover process never locks the build's output.
+    let bin = project.repo.scratch().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_caster-engine"),
+        bin.join(caster::engine::engine_file()),
+    )
+    .unwrap();
+    let agents = project.repo.scratch().join("agents.json");
+    std::fs::write(
+        &agents,
+        serde_json::to_string_pretty(&build_and_review(SLICE, FILE)).unwrap(),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone()).chain(std::env::split_paths(project.vars().get("PATH").unwrap())),
+    )
+    .unwrap()
+    .to_string_lossy()
+    .into_owned();
+    let agents_text = fwd(&agents);
+    let extra = [("PATH", path.as_str()), (FAKE_AGENTS_VAR, agents_text.as_str())];
+    let mut vars: Vec<(String, String)> = project.vars().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    vars.retain(|(k, _)| !k.eq_ignore_ascii_case("PATH"));
+    vars.push(("PATH".into(), path.clone()));
+
+    // Through the binary, `engine start` is refused: it is an owner act and nothing here is the owner's terminal.
+    let (code, env) = caster(&project, &vars, &["engine", "start"]);
+    assert_eq!(env["ok"], false, "{env:#}");
+    assert_eq!(env["error"]["code"], "OWNER_ONLY", "{env:#}");
+    assert_ne!(code, Some(0));
+    assert!(!files::lock_path(&ops).exists());
+
+    // The owner's start, in-process.
+    let mut ctx = caster::context_in(project.root(), project.env_with(&extra)).unwrap();
+    ctx.caps = Capabilities::all();
+    let reg = caster::registry();
+    let started: EngineStartOutput = serde_json::from_value(
+        reg.run_json(&ctx, "engine.start", json!({}))
+            .unwrap_or_else(|e| panic!("engine start: {e:?}\n{}", log_tail(&ops)))
+            .json,
+    )
+    .unwrap();
+    let _guard = StopGuard {
+        ops: ops.clone(),
+        pid: started.pid,
+    };
+    assert!(started.pid > 0 && started.pid != std::process::id());
+    assert_eq!(started.project, PROJECT);
+    assert_eq!(files::read_lock(&ops).unwrap().pid, started.pid);
+
+    // A second start while it runs is refused.
+    let again = reg.run_json(&ctx, "engine.start", json!({})).unwrap_err();
+    assert_eq!(again.code, caster_contracts::ErrorCode::RunActive, "{}", again.message);
+
+    // The slice is launched, built, reviewed, merged and pushed: the origin's main holds the greeting.
+    let origin = fwd(project.repo.origin());
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        let head = project.git(&["rev-parse", "HEAD"]);
+        let pushed = project
+            .repo
+            .git(&["--git-dir", &origin, "rev-parse", "refs/heads/main"])
+            .trim()
+            .to_string();
+        let done = files::read_steps(&ops)
+            .iter()
+            .any(|s| s.kind == StepKind::Push && s.state == StepState::Done);
+        if done && pushed == head && project.root().join(FILE).is_file() {
+            break;
+        }
+        assert!(
+            files::live_lock(&ops, &project.env_with(&[])).is_some(),
+            "the engine ended early:\n{}",
+            log_tail(&ops)
+        );
+        assert!(
+            Instant::now() < deadline,
+            "no push in 180 s: {:#?}\n{}",
+            files::read_steps(&ops)
+                .iter()
+                .map(|s| (s.kind, s.state, s.error.clone()))
+                .collect::<Vec<_>>(),
+            log_tail(&ops)
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let lane = caster_engine::mech::lane_dir(project.ctx().project().unwrap(), SLICE);
+    assert!(!lane.exists(), "the lane's worktree is removed after the merge");
+    assert_eq!(
+        project.repo.git(&["show", &format!("refs/heads/main:{FILE}")]).trim(),
+        "hello"
+    );
+
+    // `caster engine status`, through the binary: the engine runs, and every step is done.
+    let (code, env) = caster(&project, &vars, &["engine", "status"]);
+    assert_eq!((code, &env["ok"]), (Some(0), &json!(true)), "{env:#}");
+    let status: EngineStatus = serde_json::from_value(env["data"].clone()).unwrap();
+    assert!(status.live, "{status:#?}");
+    assert_eq!(status.pid, Some(started.pid));
+    assert_eq!(status.state, EngineWord::Running, "{status:#?}");
+    let mut kinds: Vec<(StepKind, StepState)> = status.steps.iter().map(|s| (s.kind, s.state)).collect();
+    kinds.reverse();
+    assert_eq!(
+        kinds,
+        [
+            (StepKind::Worktree, StepState::Done),
+            (StepKind::Build, StepState::Done),
+            (StepKind::Review, StepState::Done),
+            (StepKind::Merge, StepState::Done),
+            (StepKind::Cleanup, StepState::Done),
+            (StepKind::Push, StepState::Done),
+        ],
+        "{status:#?}"
+    );
+
+    // The owner's stop: the engine ends and releases its lock.
+    let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 60})).unwrap().json;
+    assert_eq!(
+        (stopped["was_running"].clone(), stopped["stopped"].clone()),
+        (json!(true), json!(true))
+    );
+    assert!(!files::lock_path(&ops).exists());
+    let (_, env) = caster(&project, &vars, &["engine", "status"]);
+    assert_eq!(env["data"]["state"], "stopped", "{env:#}");
+    assert_eq!(env["data"]["live"], false);
+    let kinds = project.kinds();
+    for k in [
+        "engine.started",
+        "lane.started",
+        "lane.reported",
+        "review.recorded",
+        "merged",
+        "pushed",
+        "engine.stopped",
+    ] {
+        assert!(kinds.iter().any(|x| x == k), "{k} in {kinds:?}");
+    }
+}

@@ -126,6 +126,10 @@
               {
                 "glob": "worktree-wf_*",
                 "kind": "workflow"
+              },
+              {
+                "glob": "lane/*",
+                "kind": "agent"
               }
             ]
           }
@@ -329,6 +333,14 @@
             "snapshot_max_age_min": 10
           }
         },
+        "engine": {
+          "description": "The engine (docs/design/engine.md §2, §6).",
+          "$ref": "#/$defs/EngineSection",
+          "default": {
+            "max_agents": 2,
+            "worktrees": "../{project}-lanes"
+          }
+        },
         "policy": {
           "$ref": "#/$defs/PolicySection",
           "default": {
@@ -392,6 +404,7 @@
         "owner",
         "owner_gates",
         "orchestrator",
+        "engine",
         "policy",
         "measure",
         "executors",
@@ -499,6 +512,10 @@
             {
               "glob": "worktree-wf_*",
               "kind": "workflow"
+            },
+            {
+              "glob": "lane/*",
+              "kind": "agent"
             }
           ]
         }
@@ -1170,6 +1187,28 @@
         "deny",
         "warn",
         "off"
+      ]
+    },
+    "EngineSection": {
+      "description": "`[engine]` (docs/design/engine.md §2, §6).",
+      "type": "object",
+      "properties": {
+        "max_agents": {
+          "description": "The most agent steps (`claude -p` sessions) running at once.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "default": 2
+        },
+        "worktrees": {
+          "description": "Where the engine makes the lanes' worktrees, relative to the main checkout; `{project}` is the project ID.",
+          "type": "string",
+          "default": "../{project}-lanes"
+        }
+      },
+      "required": [
+        "max_agents",
+        "worktrees"
       ]
     },
     "PolicySection": {
