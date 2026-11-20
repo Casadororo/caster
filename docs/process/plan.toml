@@ -168,3 +168,11 @@ depends = ["D8c"]
 executor = "claude"
 gate = ""
 touches = []
+
+[[slice]]
+id = "Q4"
+title = "Fixes from the hexbore acceptance: a disabled plugin, a branch with no commits, the launcher's path"
+depends = ["D9"]
+executor = "claude"
+gate = ""
+touches = []

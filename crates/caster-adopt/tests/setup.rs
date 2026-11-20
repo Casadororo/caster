@@ -124,6 +124,31 @@ fn adopt_setup_rerun_is_quiet_when_current() {
 }
 
 #[test]
+fn adopt_setup_reinstalls_a_disabled_plugin() {
+    // Installed for this project at the current version, but disabled: its local settings were lost (a folder
+    // deleted and made again at the same path). Setup reinstalls it, which enables it; no update is needed.
+    let mut disabled = installed(&plugin_version());
+    disabled.enabled = false;
+    let w = adopted(FakePlugins::new().with_installed(vec![disabled]));
+    w.setup(PluginMode::Local, false).unwrap();
+    let names: Vec<&str> = w
+        .plugins
+        .calls()
+        .iter()
+        .map(|c| match c {
+            PluginCall::Installed => "installed",
+            PluginCall::Update { .. } => "update",
+            PluginCall::Uninstall { .. } => "uninstall",
+            PluginCall::Install { .. } => "install",
+            _ => "other",
+        })
+        .collect();
+    assert!(!names.contains(&"update"), "{names:?}");
+    let at = names.iter().position(|n| *n == "uninstall").expect("a reinstall");
+    assert_eq!(names[at + 1], "install", "{names:?}");
+}
+
+#[test]
 fn adopt_setup_reinstalls_on_a_tree_hash_change() {
     let w = adopted(FakePlugins::new().with_installed(vec![installed("0.1.0+00000000")]));
     w.setup(PluginMode::Local, false).unwrap();
