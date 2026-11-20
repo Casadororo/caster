@@ -176,3 +176,11 @@ depends = ["D9"]
 executor = "claude"
 gate = ""
 touches = []
+
+[[slice]]
+id = "Q5"
+title = "The orchestrator plans a fresh project from its prompt"
+depends = ["Q4"]
+executor = "claude"
+gate = ""
+touches = []

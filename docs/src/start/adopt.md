@@ -63,3 +63,5 @@ caster next
 `slice new` adds the slice to `docs/process/plan.toml` and, with `--commit`, commits it; `brief new` writes the skeleton of `docs/process/briefs/T1.md`. A brief is 400 words of prose or fewer, with an executable acceptance block; `caster brief lint T1` says what is missing. The orchestrator normally has `caster:brief-writer` write it.
 
 From here, [your first slice](../guides/first-slice.md) takes T1 through a lane, a review, a merge and a push, and [the orchestrator as a background job](../guides/orchestrator-as-background-job.md) hands the loop to Claude Code.
+
+You can also leave the planning to the orchestrator. On a fresh adoption with an empty plan, a session started with `caster up` first asks for the gate's verify command, with a default. It then has `caster:digest` summarise the project's prompt (`PROMPT.md`, else `README.md`), adds the first milestone's slices with `caster slice new --commit`, reports the plan to you, and goes on with the loop.
