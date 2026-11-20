@@ -787,3 +787,17 @@ fn executor_commands_answer_through_the_ipc() {
     assert_eq!(cancelled["steps"]["kimi"]["login_open"], false);
     assert!(console.calls().is_empty());
 }
+
+#[test]
+fn executor_clone_and_home_must_not_contain_each_other() {
+    // The app's placement check matches caster-exec's: a home inside the clone is refused before any dialog.
+    let f = fixture(Stage::Installed, Choice::Run, []);
+    let text = std::fs::read_to_string(&f.world.user_file).unwrap();
+    let nested = f.clone.join("home");
+    std::fs::write(&f.world.user_file, text.replace(&fwd(&f.home), &fwd(&nested))).unwrap();
+    assert_eq!(
+        executors::launcher(&f.core, "demo", "kimi").unwrap_err().code,
+        ErrorCode::ConfigInvalid
+    );
+    assert!(f.confirm.shown().is_empty() && f.console.calls().is_empty());
+}

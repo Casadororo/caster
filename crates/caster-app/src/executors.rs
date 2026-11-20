@@ -191,6 +191,12 @@ fn machine(ctx: &Ctx, name: &str) -> Result<Machine, CasterError> {
             }
         }
     }
+    if caster_op::is_within(&m.clone, &m.home) || caster_op::is_within(&m.home, &m.clone) {
+        return Err(CasterError::new(
+            ErrorCode::ConfigInvalid,
+            format!("executor {name}: the clone and the home must not contain each other; fix its entry by hand"),
+        ));
+    }
     Ok(m)
 }
 
