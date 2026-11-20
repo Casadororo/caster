@@ -18,6 +18,7 @@ pub mod report;
 pub mod review;
 pub mod secrets;
 pub mod status;
+pub mod stream;
 
 use caster_contracts::{CasterError, ErrorCode};
 

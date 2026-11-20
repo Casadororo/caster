@@ -772,9 +772,83 @@ fn project_config_defaults_match_the_architecture() {
         toml::from_str("schema = 1\n[project]\nid = \"x\"\n[gate]\nverify = \"make test\"\n").unwrap();
     assert_eq!(minimal.git, config::GitSection::default());
     assert_eq!(minimal.gate.verify.steps(), ["make test"]);
+    assert_eq!(
+        (minimal.roles.lane.max_turns, minimal.roles.lane.timeout_min),
+        (200, 120)
+    );
+    assert_eq!(
+        (minimal.roles.reviewer.max_turns, minimal.roles.reviewer.timeout_min),
+        (60, 30)
+    );
 
     let toml_text = toml::to_string(&expected).unwrap();
     assert_eq!(toml::from_str::<config::ProjectConfig>(&toml_text).unwrap(), expected);
+}
+
+#[test]
+fn token_usage_reads_every_spelling() {
+    use economy::TokenUsage;
+    let read = |v: Value| TokenUsage::from_value(&v);
+    assert_eq!(
+        read(
+            json!({"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 40,
+                    "cache_creation_input_tokens": 7})
+        ),
+        Some(TokenUsage::new(100, 7, 40, 20))
+    );
+    assert_eq!(
+        read(json!({"prompt_tokens": 100, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 30}})),
+        Some(TokenUsage::new(70, 0, 30, 5))
+    );
+    assert_eq!(
+        read(json!({"input_tokens": 50, "cached_input_tokens": 60, "output_tokens": 1})),
+        Some(TokenUsage::new(0, 0, 60, 1))
+    );
+    assert_eq!(read(json!({"cache_read_input_tokens": 9})), None);
+}
+
+#[test]
+fn partial_roles_table_keeps_the_other_roles_defaults() {
+    let base = "schema = 1\n[project]\nid = \"x\"\n[gate]\nverify = \"make test\"\n";
+    let parse = |roles: &str| -> config::RolesSection {
+        toml::from_str::<config::ProjectConfig>(&format!("{base}{roles}"))
+            .unwrap()
+            .roles
+    };
+    let defaults = config::RolesSection::default();
+
+    let roles = parse("[roles.reviewer]\nmodel = \"haiku\"\n");
+    let mut expected = defaults.clone();
+    expected.reviewer.model = "haiku".into();
+    assert_eq!(roles, expected, "only the reviewer's model changes");
+    assert_eq!(
+        (roles.lane.model.as_str(), roles.lane.effort.as_deref()),
+        ("opus", Some("high"))
+    );
+    assert_eq!((roles.lane.max_turns, roles.lane.timeout_min), (200, 120));
+    assert_eq!(roles.merger.escalate.as_deref(), Some("opus"));
+
+    // A role table without `model` keeps the default model, effort and escalation; omitted limits keep theirs.
+    let roles = parse("[roles.lane]\nmax_turns = 300\n[roles.merger]\ntimeout_min = 45\n");
+    assert_eq!(
+        (roles.lane.model.as_str(), roles.lane.effort.as_deref()),
+        ("opus", Some("high"))
+    );
+    assert_eq!((roles.lane.max_turns, roles.lane.timeout_min), (300, 120));
+    assert_eq!(
+        (roles.merger.model.as_str(), roles.merger.escalate.as_deref()),
+        ("sonnet", Some("opus"))
+    );
+    assert_eq!((roles.merger.max_turns, roles.merger.timeout_min), (60, 45));
+    assert_eq!(roles.reviewer, defaults.reviewer);
+
+    // A table naming a model takes only the effort it gives.
+    let roles = parse("[roles.fixer]\nmodel = \"sonnet\"\n");
+    assert_eq!(
+        (roles.fixer.model.as_str(), roles.fixer.effort.as_deref()),
+        ("sonnet", None)
+    );
+    assert_eq!((roles.fixer.max_turns, roles.fixer.timeout_min), (60, 30));
 }
 
 #[test]

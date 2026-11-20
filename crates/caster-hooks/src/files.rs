@@ -1,10 +1,10 @@
 //! The ops-dir files the handlers keep and read (architecture §5, §10.4):
 //!
-//! - `sessions.json` ([`SessionsFile`]): every session seen at SessionStart in this project, with its role. At most
-//!   one is the orchestrator, registered by the up token or an owner-typed `/caster:orchestrate`.
+//! - `sessions.json` ([`SessionsFile`]): every session seen at SessionStart, with the role and worktree a token
+//!   registered. At most one is the orchestrator.
 //! - `lanes.json` (`caster.lane.list/1`, [`LaneList`]): Agent and Workflow lanes, and the pending launches the
 //!   Agent hook records, keyed by slice ID until SubagentStart or `caster lane setup --id` completes them.
-//! - `up-token.json`: the one-time token `caster up` writes, `{nonce, created, expires}`; consumed by deletion.
+//! - `up-token.json` and `engine/tokens/<nonce>.json`: one-time registration tokens, consumed by deletion.
 //! - `snapshot.json`: caster-state's cache of `caster.status/1`, read for the launch checks.
 //! - `hooks.log`: one line per handler error, never a payload.
 //!
@@ -25,17 +25,55 @@ use std::path::{Path, PathBuf};
 pub const SESSIONS_FILE: &str = "sessions.json";
 pub const LANES_FILE: &str = "lanes.json";
 pub const UP_TOKEN_FILE: &str = "up-token.json";
+pub const ENGINE_TOKENS_DIR: &str = "engine/tokens";
 pub const SNAPSHOT_FILE: &str = "snapshot.json";
 pub const HOOKS_LOG: &str = "hooks.log";
 
 /// `hooks.log` is renamed to `hooks.log.1` beyond this size.
 const HOOKS_LOG_MAX: u64 = 1024 * 1024;
-/// The most sessions `sessions.json` keeps (the oldest seen go first; the orchestrator stays).
+/// The most sessions `sessions.json` keeps (the oldest seen go first; the orchestrator and fresh registrations
+/// stay).
 const SESSIONS_MAX: usize = 200;
+/// How long a session an engine step token registered is never pruned: longer than any default role timeout
+/// (the lane's 120 minutes), so a running step keeps its role however many sessions start meanwhile.
+const REGISTERED_KEEP_HOURS: i64 = 24;
+/// How long an engine step token is valid after its creation (engine §5).
+const STEP_TOKEN_MINUTES: i64 = 10;
+/// The clock skew a token's `created` and `expires` may show against this machine.
+const TOKEN_SKEW_SECONDS: i64 = 60;
 /// The most lanes `lanes.json` keeps (finished lanes go first, oldest first).
 const LANES_MAX: usize = 300;
 /// How much of the ledger's end the hold and cut readers look at.
 pub(crate) const LEDGER_TAIL: u64 = 256 * 1024;
+
+/// The one-time registration token of an engine step, stored as `engine/tokens/<nonce>.json`. It is valid for
+/// the step named `step` (the session's `CASTER_ENGINE_STEP`), for an agent role only, from `created` until
+/// `expires`, at most 10 minutes ahead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepToken {
+    pub step: String,
+    pub role: Role,
+    pub slice: String,
+    pub worktree: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<DateTime<Utc>>,
+    pub expires: DateTime<Utc>,
+}
+
+impl StepToken {
+    /// Whether the token can register a session at `now`: an agent role, a step, created no later than the skew
+    /// allows, not expired, and expiring no further ahead than its lifetime and the skew.
+    fn fresh(&self, now: DateTime<Utc>) -> bool {
+        let skew = Duration::seconds(TOKEN_SKEW_SECONDS);
+        self.role.agent_name().is_some()
+            && !self.step.trim().is_empty()
+            && self.created.is_none_or(|c| c <= now + skew)
+            && now <= self.expires
+            && self.expires <= now + Duration::minutes(STEP_TOKEN_MINUTES) + skew
+    }
+}
 
 /// One session seen in this project.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,13 +81,19 @@ pub(crate) const LEDGER_TAIL: u64 = 256 * 1024;
 #[non_exhaustive]
 pub struct SessionEntry {
     pub session_id: String,
-    /// `orchestrator` when registered (§10.4), else `interactive`.
+    /// The registered role, else `interactive`.
     pub role: Role,
-    /// How the session became the orchestrator.
+    /// How the session got its registered role.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<RoleVia>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub registered_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     pub first_seen: Option<DateTime<Utc>>,
     pub last_seen: Option<DateTime<Utc>>,
     /// The SessionStart source of the last start: `startup`, `resume`, `clear`, `compact` or `fork`.
@@ -100,7 +144,7 @@ impl SessionsFile {
         if let Some(c) = cwd.map(str::trim).filter(|c| !c.is_empty()) {
             e.cwd = Some(c.to_string());
         }
-        self.prune();
+        self.prune(at);
     }
 
     /// Registers a session as the orchestrator; any other orchestrator becomes interactive (one orchestrator).
@@ -115,18 +159,42 @@ impl SessionsFile {
         e.role = Role::Orchestrator;
         e.via = Some(via);
         e.registered_at = Some(at);
+        e.step = None;
+        e.slice = None;
+        e.worktree = None;
         e.first_seen.get_or_insert(at);
         e.last_seen = Some(at);
-        self.prune();
+        self.prune(at);
     }
 
-    fn prune(&mut self) {
+    /// Registers the role and worktree of an engine step.
+    pub fn register_step(&mut self, session_id: &str, token: &StepToken, at: DateTime<Utc>) {
+        let e = self.entry(session_id);
+        e.role = token.role;
+        e.via = Some(RoleVia::StepToken);
+        e.registered_at = Some(at);
+        e.step = Some(token.step.clone());
+        e.slice = Some(token.slice.clone());
+        e.worktree = Some(token.worktree.clone());
+        e.first_seen.get_or_insert(at);
+        e.last_seen = Some(at);
+        self.prune(at);
+    }
+
+    /// Drops the oldest seen sessions beyond [`SESSIONS_MAX`]. It never drops the orchestrator, nor a session a token
+    /// registered less than [`REGISTERED_KEEP_HOURS`] ago: a step's role must outlive the step.
+    fn prune(&mut self, now: DateTime<Utc>) {
+        let keep = Duration::hours(REGISTERED_KEEP_HOURS);
+        let kept = |s: &SessionEntry| {
+            s.role == Role::Orchestrator
+                || (s.role != Role::Interactive && s.registered_at.is_some_and(|at| now - at < keep))
+        };
         while self.sessions.len() > SESSIONS_MAX {
             let oldest = self
                 .sessions
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| s.role != Role::Orchestrator)
+                .filter(|(_, s)| !kept(s))
                 .min_by_key(|(_, s)| s.last_seen)
                 .map(|(i, _)| i);
             match oldest {
@@ -144,11 +212,25 @@ pub fn read_sessions(ops: &Path) -> SessionsFile {
     opsfs::read_json(&ops.join(SESSIONS_FILE)).unwrap_or_default()
 }
 
-/// Whether a session is the registered orchestrator.
-pub(crate) fn is_orchestrator(ops: &Path, session_id: &str) -> bool {
+/// The role a token registered for this session.
+pub(crate) fn registered_role(ops: &Path, session_id: &str) -> Option<Role> {
     read_sessions(ops)
         .get(session_id)
-        .is_some_and(|s| s.role == Role::Orchestrator)
+        .and_then(|s| (s.registered_at.is_some() && s.role != Role::Interactive).then_some(s.role))
+}
+
+/// The worktree a step token registered for this session.
+pub(crate) fn session_worktree(ops: &Path, session_id: &str) -> Option<PathBuf> {
+    read_sessions(ops).get(session_id).and_then(|s| {
+        if s.registered_at.is_some() {
+            s.worktree
+                .as_deref()
+                .filter(|w| !w.trim().is_empty())
+                .map(PathBuf::from)
+        } else {
+            None
+        }
+    })
 }
 
 /// Changes `sessions.json` under the held lock.
@@ -264,6 +346,40 @@ pub(crate) fn consume_up_token(ops: &Path, _lock: &OpsLock, nonce: &str, now: Da
         return false;
     }
     std::fs::remove_file(&path).is_ok()
+}
+
+/// Consumes the engine step token whose file name is `nonce`, under the held ops lock. It registers only when it
+/// is fresh ([`StepToken::fresh`]) and names `step`, the session's `CASTER_ENGINE_STEP`. The named token is
+/// deleted whatever its verdict, so it works once; every other token that is expired or invalid is deleted too.
+pub(crate) fn consume_step_token(
+    ops: &Path,
+    _lock: &OpsLock,
+    nonce: &str,
+    step: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<StepToken> {
+    let wanted = nonce.trim();
+    let step = step.map(str::trim).unwrap_or_default();
+    let entries = std::fs::read_dir(ops.join(ENGINE_TOKENS_DIR)).ok()?;
+    let mut consumed = None;
+    for path in entries.flatten().map(|e| e.path()) {
+        if !path.extension().is_some_and(|e| e == "json") {
+            continue;
+        }
+        let token = opsfs::read_json::<StepToken>(&path).filter(|t| t.fresh(now));
+        let named = !wanted.is_empty()
+            && path
+                .file_stem()
+                .is_some_and(|stem| constant_eq(stem.to_string_lossy().as_bytes(), wanted.as_bytes()));
+        if named {
+            if std::fs::remove_file(&path).is_ok() && consumed.is_none() {
+                consumed = token.filter(|t| t.step.trim() == step);
+            }
+        } else if token.is_none() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    consumed
 }
 
 /// Compares two byte strings in time that depends only on their lengths.
@@ -408,6 +524,94 @@ mod tests {
         assert_eq!(f.get("s1").unwrap().role, Role::Interactive);
         assert_eq!(f.orchestrator().unwrap().session_id, "s2");
         assert_eq!(f.get("s2").unwrap().via, Some(RoleVia::UserPrompt));
+    }
+
+    #[test]
+    fn prune_keeps_the_orchestrator_and_fresh_registrations() {
+        let mut f = SessionsFile::default();
+        f.register_orchestrator("orch", RoleVia::UpToken, t(0));
+        let tok = step_token("build", Role::Lane, 0, 10);
+        f.register_step("lane-old", &tok, t(0) - Duration::hours(REGISTERED_KEEP_HOURS + 1));
+        f.register_step("lane-step", &tok, t(1));
+        for i in 0..250 {
+            f.seen(&format!("s{i}"), t(2 + i), Some("startup"), None);
+        }
+        assert_eq!(f.sessions.len(), SESSIONS_MAX);
+        assert_eq!(f.get("orch").unwrap().role, Role::Orchestrator);
+        let step = f
+            .get("lane-step")
+            .expect("a running step's registration is never pruned");
+        assert_eq!((step.role, step.via), (Role::Lane, Some(RoleVia::StepToken)));
+        assert!(
+            f.get("lane-old").is_none(),
+            "a registration older than a day goes like any session"
+        );
+        assert!(f.get("s0").is_none() && f.get("s249").is_some());
+    }
+
+    fn step_token(step: &str, role: Role, created: i64, expires: i64) -> StepToken {
+        StepToken {
+            step: step.into(),
+            role,
+            slice: "G1-S1".into(),
+            worktree: "wt".into(),
+            created: Some(t(created)),
+            expires: t(expires),
+        }
+    }
+
+    #[test]
+    fn step_token_is_bound_to_its_step_role_and_lifetime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path();
+        let l = lock(ops).unwrap();
+        let path = |nonce: &str| ops.join(ENGINE_TOKENS_DIR).join(format!("{nonce}.json"));
+        let write = |nonce: &str, tok: &StepToken| opsfs::write_json(&path(nonce), tok).unwrap();
+        let consume = |nonce: &str, step: Option<&str>, now: i64| consume_step_token(ops, &l, nonce, step, t(now));
+
+        // Forged nonces register nothing and leave a valid token in place.
+        write("n0nce-good", &step_token("build", Role::Lane, 0, 10));
+        for forged in ["n0nce-gooe", "n0nce-goo", "../up-token", "n0nce-good.json", " ", ""] {
+            assert!(consume(forged, Some("build"), 1).is_none(), "{forged:?}");
+        }
+        assert!(path("n0nce-good").exists());
+        // The wrong step (or none) registers nothing, and spends the token.
+        assert!(consume("n0nce-good", Some("review"), 1).is_none());
+        assert!(!path("n0nce-good").exists());
+        assert!(
+            consume("n0nce-good", Some("build"), 1).is_none(),
+            "a spent token works never"
+        );
+        write("n0nce-nostep", &step_token("build", Role::Lane, 0, 10));
+        assert!(consume("n0nce-nostep", None, 1).is_none());
+        // A token naming the orchestrator or an interactive session never registers.
+        for (nonce, role) in [("n0nce-orch", Role::Orchestrator), ("n0nce-int", Role::Interactive)] {
+            write(nonce, &step_token("build", role, 0, 10));
+            assert!(consume(nonce, Some("build"), 1).is_none(), "{role:?}");
+            assert!(!path(nonce).exists(), "an invalid token is deleted");
+        }
+        // An expiry beyond ten minutes and the skew, or a creation in the future: refused.
+        write("n0nce-far", &step_token("build", Role::Lane, 0, 60));
+        assert!(consume("n0nce-far", Some("build"), 1).is_none(), "far-future expiry");
+        write("n0nce-ahead", &step_token("build", Role::Lane, 5, 10));
+        assert!(
+            consume("n0nce-ahead", Some("build"), 1).is_none(),
+            "created in the future"
+        );
+
+        // A valid token registers once; the sweep deletes the expired and invalid tokens and keeps valid ones.
+        write("n0nce-expired", &step_token("build", Role::Lane, 0, 10));
+        write("n0nce-other", &step_token("review", Role::Reviewer, 9, 19));
+        std::fs::write(path("n0nce-junk"), "{not json").unwrap();
+        write("n0nce-ok", &step_token("build", Role::Lane, 9, 19));
+        let tok = consume("n0nce-ok", Some("build"), 11).expect("a fresh token for its step registers");
+        assert_eq!(
+            (tok.role, tok.step.as_str(), tok.slice.as_str()),
+            (Role::Lane, "build", "G1-S1")
+        );
+        assert!(consume("n0nce-ok", Some("build"), 11).is_none(), "a token works once");
+        assert!(!path("n0nce-expired").exists() && !path("n0nce-junk").exists());
+        assert!(path("n0nce-other").exists());
     }
 
     #[test]

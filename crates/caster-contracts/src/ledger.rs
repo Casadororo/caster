@@ -301,7 +301,8 @@ impl Event {
     }
 }
 
-/// How a session became the orchestrator. Not an owner act.
+/// How a session got its role: the orchestrator by the up token or an owner prompt, an engine step's role by
+/// its step token (engine §5). Not an owner act.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -309,6 +310,7 @@ pub enum RoleVia {
     #[default]
     UpToken,
     UserPrompt,
+    StepToken,
 }
 
 /// `session.role`.
@@ -319,6 +321,12 @@ pub struct SessionRole {
     pub session_id: String,
     pub role: Role,
     pub via: RoleVia,
+    /// The engine step a step token registered (`via: step_token` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// The slice of that step (`via: step_token` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slice: Option<String>,
 }
 
 /// `lane.started`: a lane subagent started (the ID may come later, from `lane setup --id`).

@@ -586,6 +586,8 @@ fn explain_resolves_patterns_and_files() {
     let d = explain("roles.lane.model").unwrap();
     assert_eq!((d.file, d.default.clone()), (ConfigFile::Project, json!("opus")));
     assert_eq!(explain("roles.reviewer.effort").unwrap().default, Value::Null, "unset");
+    assert_eq!(explain("roles.lane.max_turns").unwrap().default, json!(200));
+    assert_eq!(explain("roles.reviewer.timeout_min").unwrap().default, json!(30));
     assert!(explain("roles.janitor.model").is_none(), "no such role");
     assert_eq!(explain("executors[2].clone").unwrap().file, ConfigFile::User);
     assert_eq!(explain("executors[2].clone").unwrap().key, "executors[].clone");
@@ -666,6 +668,8 @@ fn validate_reports_each_family() {
     gate.covers = vec!["G1-*".into()];
     c.owner_gates = vec![gate.clone(), gate];
     c.roles.lane.effort = Some("huge".into());
+    c.roles.reviewer.max_turns = 0;
+    c.roles.lane.timeout_min = 0;
     let mut rule = DenyBashRule::default();
     rule.pattern = "[".into();
     c.policy.deny_bash = vec![rule];
@@ -689,6 +693,8 @@ fn validate_reports_each_family() {
         ("CFG014", "paths.scratch"),
         ("CFG015", "owner_gates[1].name"),
         ("CFG016", "roles.lane.effort"),
+        ("CFG011", "roles.reviewer.max_turns"),
+        ("CFG011", "roles.lane.timeout_min"),
         ("CFG017", "brief.sections"),
     ] {
         assert!(f.contains(&(want.0.into(), want.1.into())), "missing {want:?} in {f:?}");
@@ -709,7 +715,7 @@ fn validate_reports_each_family() {
 #[test]
 fn unknown_keys_and_lint() {
     let raw: toml::Table = "schema = 1\n[project]\nid = \"d\"\n[gate]\nverfy = \"x\"\n[roles.lane]\nmodle = \"o\"\n\
-                            [[owner_gates]]\nnme = \"g\"\n[executors.e1]\nenabled = true\nclone = \"x\"\n[extra]\na = 1\n"
+                            max_turns = 300\ntimeout_min = 90\n[[owner_gates]]\nnme = \"g\"\n[executors.e1]\nenabled = true\nclone = \"x\"\n[extra]\na = 1\n"
         .parse()
         .unwrap();
     let f = unknown_keys(&raw, ConfigFile::Project);

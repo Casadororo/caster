@@ -142,6 +142,50 @@ pub(crate) fn run(mut cmd: Command, timeout: Duration) -> Result<Finished, RunEr
     })
 }
 
+/// Starts the child in a process group of its own on Unix (the group's ID is the child's PID), so [`kill_tree`]
+/// kills the group: every process the child started that did not leave it. Windows needs nothing: `taskkill /T`
+/// follows the parent links.
+pub(crate) fn own_process_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+/// Kills a child and, best effort, the processes it started: on Windows its tree (`taskkill /T /F`), on Unix its
+/// process group, which [`own_process_group`] gave it.
+pub(crate) fn kill_tree(child: &mut std::process::Child) {
+    let pid = child.id().to_string();
+    #[cfg(windows)]
+    let tree = ("taskkill", ["/PID".to_string(), pid, "/T".into(), "/F".into()]);
+    #[cfg(not(windows))]
+    let tree = (
+        "kill",
+        ["-s".to_string(), "KILL".into(), "--".into(), format!("-{pid}")],
+    );
+    let mut cmd = Command::new(tree.0);
+    cmd.args(&tree.1)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hide_window(&mut cmd);
+    if let Ok(mut killer) = cmd.spawn() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match killer.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let _ = killer.kill();
+        let _ = killer.wait();
+    }
+    let _ = child.kill();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

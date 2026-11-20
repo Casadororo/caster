@@ -7,21 +7,26 @@
 //!
 //! | Setting | Argument | Variable | Default |
 //! |---|---|---|---|
-//! | mode | `env-dump` (any position), or a binary name ending in `env-dump` | `FAKE_EXEC_MODE=env-dump\|stream` | `stream` |
+//! | mode | `env-dump` or `sleep`, or a binary name ending in `env-dump` | `FAKE_EXEC_MODE=env-dump\|stream\|sleep` | `stream` |
 //! | script | `--script <file>` (one JSON line per line) | `FAKE_EXEC_SCRIPT` | a built-in run |
 //! | slice ID for `{id}` | `--id <ID>` | `FAKE_EXEC_ID` | `S1` |
 //! | delay between lines | `--delay-ms <n>` | `FAKE_EXEC_DELAY_MS` | 0 |
 //! | exit code | `--exit <n>` | `FAKE_EXEC_EXIT` | 0 |
 //! | commit a file in cwd | `--commit <path>` | `FAKE_EXEC_COMMIT` | none |
+//! | sleeping child PID file | `--child-pid-file <path>` | `FAKE_EXEC_CHILD_PID_FILE` | none |
+//! | own PID file | `--pid-file <path>` | `FAKE_EXEC_PID_FILE` | none |
+//! | environment dump file (the stream goes on) | `--env-file <path>` | `FAKE_EXEC_ENV_FILE` | none |
+//! | never read stdin | `--no-stdin` | `FAKE_EXEC_NO_STDIN=1` | off |
 //!
-//! In a script, `{id}`, `{session}` and `{cwd}` are replaced (JSON-escaped). `env-dump` prints one JSON object
-//! `{"args": [...], "cwd": "...", "env": {...}}` with the variables sorted by name.
+//! In a script, `{id}`, `{session}`, `{cwd}` and `{prompt}` are replaced (JSON-escaped). `env-dump` prints one JSON object
+//! `{"args": [...], "cwd": "...", "env": {...}}` with the variables sorted by name; `--env-file` writes the same
+//! object to a file before the stream.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::PathBuf;
-use std::process::{Command, ExitCode};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 const SESSION: &str = "fake-session-0001";
@@ -29,11 +34,16 @@ const SESSION: &str = "fake-session-0001";
 #[derive(Debug, Default)]
 struct Opts {
     env_dump: bool,
+    sleep: bool,
     script: Option<PathBuf>,
     id: Option<String>,
     delay_ms: u64,
     exit: u8,
     commit: Option<String>,
+    child_pid_file: Option<PathBuf>,
+    pid_file: Option<PathBuf>,
+    env_file: Option<PathBuf>,
+    no_stdin: bool,
 }
 
 fn main() -> ExitCode {
@@ -48,12 +58,38 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if opts.sleep {
+        std::thread::sleep(Duration::from_secs(60));
+        return ExitCode::SUCCESS;
+    }
+    if let Some(path) = &opts.pid_file
+        && let Err(e) = std::fs::write(path, std::process::id().to_string())
+    {
+        eprintln!("fake-exec: write {}: {e}", path.display());
+        return ExitCode::from(3);
+    }
+    if let Some(path) = &opts.child_pid_file
+        && let Err(msg) = spawn_sleeper(path)
+    {
+        eprintln!("fake-exec: {msg}");
+        return ExitCode::from(3);
+    }
     let cwd = std::env::current_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
+    let dump = json!({ "args": args.get(1..).unwrap_or_default(), "cwd": cwd, "env": vars });
+    if let Some(path) = &opts.env_file
+        && let Err(e) = std::fs::write(path, dump.to_string())
+    {
+        eprintln!("fake-exec: write {}: {e}", path.display());
+        return ExitCode::from(3);
+    }
+    let mut prompt = String::new();
+    if !opts.no_stdin {
+        let _ = std::io::stdin().read_to_string(&mut prompt);
+    }
     let mut out = std::io::stdout().lock();
     if opts.env_dump {
-        let dump = json!({ "args": args.get(1..).unwrap_or_default(), "cwd": cwd, "env": vars });
         let _ = writeln!(out, "{dump}");
         let _ = out.flush();
         return ExitCode::from(opts.exit);
@@ -83,7 +119,7 @@ fn main() -> ExitCode {
         if n > 0 && opts.delay_ms > 0 {
             std::thread::sleep(Duration::from_millis(opts.delay_ms));
         }
-        let line = substitute(line, id, &cwd);
+        let line = substitute(line, id, &cwd, &prompt);
         if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
             // The reader went away; a vendor CLI would stop too.
             return ExitCode::from(opts.exit);
@@ -103,6 +139,7 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
     };
     match vars.get("FAKE_EXEC_MODE").map(String::as_str) {
         Some("env-dump") => o.env_dump = true,
+        Some("sleep") => o.sleep = true,
         Some("stream") | Some("") | None => {}
         Some(other) => return Err(format!("unknown FAKE_EXEC_MODE {other:?}")),
     }
@@ -122,11 +159,25 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
             .map_err(|_| format!("FAKE_EXEC_EXIT is not an exit code: {v:?}"))?;
     }
     o.commit = vars.get("FAKE_EXEC_COMMIT").filter(|v| !v.is_empty()).cloned();
+    o.child_pid_file = vars
+        .get("FAKE_EXEC_CHILD_PID_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    o.pid_file = vars
+        .get("FAKE_EXEC_PID_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    o.env_file = vars
+        .get("FAKE_EXEC_ENV_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    o.no_stdin = vars.get("FAKE_EXEC_NO_STDIN").is_some_and(|v| v == "1");
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
         match a.as_str() {
             "env-dump" => o.env_dump = true,
+            "sleep" => o.sleep = true,
             "--script" => o.script = Some(PathBuf::from(value("--script")?)),
             "--id" => o.id = Some(value("--id")?),
             "--delay-ms" => {
@@ -138,6 +189,10 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
                 o.exit = v.parse().map_err(|_| format!("--exit is not an exit code: {v:?}"))?;
             }
             "--commit" => o.commit = Some(value("--commit")?),
+            "--child-pid-file" => o.child_pid_file = Some(PathBuf::from(value("--child-pid-file")?)),
+            "--pid-file" => o.pid_file = Some(PathBuf::from(value("--pid-file")?)),
+            "--env-file" => o.env_file = Some(PathBuf::from(value("--env-file")?)),
+            "--no-stdin" => o.no_stdin = true,
             // A vendor flag: ignored.
             _ => {}
         }
@@ -145,8 +200,20 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
     Ok(o)
 }
 
-/// Replaces `{id}`, `{session}` and `{cwd}` with JSON-escaped values (without the quotes).
-fn substitute(line: &str, id: &str, cwd: &str) -> String {
+fn spawn_sleeper(path: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("find fake-exec: {e}"))?;
+    let child = Command::new(exe)
+        .arg("sleep")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("spawn sleeping child: {e}"))?;
+    std::fs::write(path, child.id().to_string()).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// Replaces `{id}`, `{session}`, `{cwd}` and `{prompt}` with JSON-escaped values (without the quotes).
+fn substitute(line: &str, id: &str, cwd: &str, prompt: &str) -> String {
     let esc = |s: &str| {
         let quoted = Value::String(s.to_string()).to_string();
         quoted[1..quoted.len() - 1].to_string()
@@ -154,6 +221,7 @@ fn substitute(line: &str, id: &str, cwd: &str) -> String {
     line.replace("{id}", &esc(id))
         .replace("{session}", &esc(SESSION))
         .replace("{cwd}", &esc(cwd))
+        .replace("{prompt}", &esc(prompt))
 }
 
 /// A short, neutral run: init, a text turn, one tool call and its result, a final report, the result line.

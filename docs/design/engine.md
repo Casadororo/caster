@@ -100,12 +100,14 @@ claude -p --output-format stream-json --verbose
 
 ### 4.2 Environment
 
-- The step starts from the engine's environment.
+- The step starts from the engine's environment (`StepSpec::from_env` with the engine's `EnvFacts`), and the child gets exactly the result (`env_clear`, then the variables).
+- It always loses `CASTER_UP_TOKEN` and `CASTER_SANDBOX`, and an inherited `CASTER_STEP_TOKEN` or `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`.
 - It loses `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, unless `[engine] claude_auth = "inherit"`. The default, `"subscription"`, bills the owner's plan: the unmodified binary on the owner's own machine for the owner's own projects, which is ordinary use under Claude Code's legal page. A caster given to others would need an API key.
 - It gains:
   - `CASTER_ROLE=<role>` and `CASTER_ENGINE_STEP=<step>`;
-  - `CASTER_STEP_TOKEN=<nonce>` (§5);
-  - `CARGO_BUILD_JOBS=<engine.cargo_jobs>`, default 2: the owner's machine is shared with his games.
+  - `CASTER_STEP_TOKEN=<nonce>` (§5), for a start only;
+  - `CARGO_BUILD_JOBS=<engine.cargo_jobs>`, default 2: the owner's machine is shared with his games;
+  - for a resume after a cut turn, `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` (§4.4).
 
 ### 4.3 Limits
 
@@ -114,7 +116,9 @@ claude -p --output-format stream-json --verbose
 
 ### 4.4 Stalls and cuts
 
-- **A stall** is no stream line for `lane.stall_min`. The engine kills the process tree and resumes once: `claude -p --resume <session> "<continue line>"` with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A second stall fails the step and flags the slice.
+- **A stall** is no stream line for `lane.stall_min`. The engine kills the process tree and resumes once: `claude -p --resume <session>` with the continue line on stdin and `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A second stall fails the step and flags the slice.
+  - `headless::spawn` takes a `StepControl`: every stdout line stamps `last_line_ms`, and `cancel` kills the process tree and ends the step as `Cancelled` (a timeout ends it as `TimedOut`).
+  - A resume (`StepSpec::resumed`) runs `claude -p --resume <session> --output-format stream-json --verbose --permission-mode dontAsk --allowedTools <tools> --max-turns <n>`, sends its message on stdin (a Windows `.cmd` shim breaks a multi-line argument), and appends to the step's JSONL.
 - **A usage limit.** A result or stream text "hit your … limit", or an API error status 429, sets the engine's state to `limited` until the reset that the quota reader gives (`caster-claude/src/quota.rs`). No agent step starts while it is limited, and the cut step resumes after the reset.
   - The `-p` form of a limit hit is not documented. E6 confirms it live.
 
@@ -122,8 +126,11 @@ claude -p --output-format stream-json --verbose
 
 A `claude -p` session is not a subagent of a session, so role resolution would read it as interactive: policy fails open and nothing confines it to its worktree (`crates/caster-hooks/src/role.rs:31`). The engine registers each session it starts:
 
-- **Before the spawn**, the engine writes a one-time step token: `@ops/engine/tokens/<nonce>.json` with `{step, role, slice, worktree, expires}`.
-- **The SessionStart hook** consumes `CASTER_STEP_TOKEN` under the ops lock, as it consumes `CASTER_UP_TOKEN` today: single use, valid 10 minutes, constant-time compare. It then records `session_id → {role, step, slice, worktree}` in `sessions.json`.
+- **Before the spawn**, the engine writes a one-time step token: `@ops/engine/tokens/<nonce>.json` with `{step, role, slice, worktree, created, expires}`.
+- **The SessionStart hook** consumes `CASTER_STEP_TOKEN` under the ops lock, as it consumes `CASTER_UP_TOKEN` today: single use, valid 10 minutes, constant-time compare. It then records `session_id → {role, step, slice, worktree}` in `sessions.json` and a `session.role` ledger line via `step_token`.
+  - The token registers only an agent role, only for the step in the session's `CASTER_ENGINE_STEP`, and only when `created` is not ahead of the clock and `expires` is at most 10 minutes ahead (60 s of skew each). The named token is deleted whatever the verdict; expired or invalid tokens are deleted on the way.
+  - A session that presents `CASTER_STEP_TOKEN` never falls back to `CASTER_UP_TOKEN`: a spent or wrong step token leaves it interactive.
+  - `sessions.json` never prunes a session registered in the last 24 hours, however many sessions start meanwhile: a running step keeps its role.
 - **Role resolution gains one rule, before "interactive":** a session registered by the engine has its registered role. `CASTER_ROLE` alone grants nothing, because an environment variable is forgeable.
 - **The registered roles are confined like subagent roles.**
   - A lane or fixer writes only inside its worktree.

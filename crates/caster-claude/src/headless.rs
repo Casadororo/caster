@@ -1,0 +1,754 @@
+//! Short `claude -p` sessions for engine steps (docs/design/engine.md §4): the command, the environment, the
+//! spawn with the prompt on stdin, the stream copied to the step's JSONL, and the final `result` message.
+
+use crate::cli::{self, Call};
+use caster_contracts::economy::TokenUsage;
+use caster_contracts::ledger::Role;
+use caster_contracts::{CasterError, ErrorCode};
+use caster_op::EnvFacts;
+use serde_json::Value;
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+const STDERR_TAIL: usize = 8192;
+const POLL: Duration = Duration::from_millis(10);
+
+/// Variables a step never inherits from the engine's environment: the up token and the sandbox marker would make
+/// it something else than its role, and the others are set per step (§4.2, §4.4).
+const NOT_INHERITED: &[&str] = &[
+    "CASTER_UP_TOKEN",
+    "CASTER_SANDBOX",
+    "CASTER_STEP_TOKEN",
+    "CASTER_ROLE",
+    "CASTER_ENGINE_STEP",
+    "CARGO_BUILD_JOBS",
+    "CLAUDE_CODE_RESUME_INTERRUPTED_TURN",
+];
+
+/// The API credentials a step loses unless `[engine] claude_auth = "inherit"` (§4.2).
+const AUTH_VARS: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+/// One engine step to run in a headless Claude session.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StepSpec {
+    /// The `claude` program; empty means `claude`.
+    pub cli: String,
+    pub role: Role,
+    pub model: String,
+    pub session_id: String,
+    pub cwd: PathBuf,
+    /// The prompt, sent on stdin.
+    pub prompt: String,
+    /// `--max-turns`, at least 1.
+    pub max_turns: u32,
+    pub timeout: Duration,
+    pub json_schema: Option<PathBuf>,
+    pub contract: Option<PathBuf>,
+    /// `--allowedTools`; a step without tools is refused.
+    pub allowed_tools: Vec<String>,
+    /// Where the stream goes: created for a start, appended to for a resume.
+    pub jsonl: PathBuf,
+    /// The environment the step starts from: the engine's ([`StepSpec::from_env`]). The child gets exactly
+    /// [`environment`], never this process's environment by inheritance.
+    pub env: BTreeMap<String, String>,
+    pub step: String,
+    /// The one-time step token (§5); empty for a resume of a registered session.
+    pub step_token: String,
+    pub cargo_jobs: u32,
+    pub inherit_auth: bool,
+    /// Set for a follow-up message to the session ([`StepSpec::resumed`]).
+    pub resume: Option<Resume>,
+}
+
+impl Default for StepSpec {
+    fn default() -> Self {
+        Self {
+            cli: "claude".into(),
+            role: Role::Lane,
+            model: String::new(),
+            session_id: String::new(),
+            cwd: PathBuf::new(),
+            prompt: String::new(),
+            max_turns: 0,
+            timeout: Duration::from_secs(120 * 60),
+            json_schema: None,
+            contract: None,
+            allowed_tools: Vec::new(),
+            jsonl: PathBuf::from("step.jsonl"),
+            env: BTreeMap::new(),
+            step: String::new(),
+            step_token: String::new(),
+            cargo_jobs: 2,
+            inherit_auth: false,
+            resume: None,
+        }
+    }
+}
+
+impl StepSpec {
+    /// A step whose environment starts from the engine's (§4.2): every variable of `env`, which the engine
+    /// captures once with `EnvFacts::detect` (the only reader of the process environment, architecture §2).
+    pub fn from_env(env: &EnvFacts) -> Self {
+        Self {
+            env: env.vars.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// The same step resumed with `message` (`claude -p --resume`, §4.4). The session is registered already,
+    /// so the resume carries no step token; `interrupted_turn` marks a resume after the engine cut a turn.
+    pub fn resumed(&self, message: impl Into<String>, interrupted_turn: bool) -> Self {
+        let mut spec = self.clone();
+        spec.step_token.clear();
+        spec.resume = Some(Resume {
+            message: message.into(),
+            interrupted_turn,
+        });
+        spec
+    }
+}
+
+/// A follow-up message to a step's session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Resume {
+    /// The message, sent on stdin: a Windows `.cmd` shim breaks a multi-line argument.
+    pub message: String,
+    /// The resume continues a turn the engine cut (a stall): the child gets
+    /// `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`.
+    pub interrupted_turn: bool,
+}
+
+/// The engine's handle on a running step (§4.4): when its last stream line came, and a way to stop it. Clones
+/// share the handle.
+#[derive(Debug, Clone, Default)]
+pub struct StepControl {
+    /// Set it to stop the step: its process tree is killed and [`spawn`] returns [`StepOutcome::Cancelled`].
+    pub cancel: Arc<AtomicBool>,
+    /// Unix milliseconds of the last stdout line, or of the start before the first line; 0 before the start.
+    pub last_line_ms: Arc<AtomicU64>,
+}
+
+impl StepControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks the running step to stop.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    pub fn last_line_ms(&self) -> u64 {
+        self.last_line_ms.load(Ordering::SeqCst)
+    }
+}
+
+/// How a spawned step ended.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum StepOutcome {
+    /// The step ended with a `result` message, which may still report a failure: see [`StepResult::ok`].
+    Finished(Box<StepResult>),
+    /// The step ran past its timeout and its process tree was killed (§4.3): the step fails.
+    TimedOut,
+    /// [`StepControl::cancel`] was set and the process tree was killed (a stall, §4.4, or a stop).
+    Cancelled,
+}
+
+impl StepOutcome {
+    /// The result message, when the step finished.
+    pub fn result(&self) -> Option<&StepResult> {
+        match self {
+            Self::Finished(r) => Some(r),
+            _ => None,
+        }
+    }
+}
+
+/// The final `result` message of a headless step.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct StepResult {
+    pub session_id: String,
+    pub subtype: String,
+    pub is_error: bool,
+    pub num_turns: u64,
+    pub total_cost_usd: f64,
+    pub usage: Option<TokenUsage>,
+    pub result: String,
+    pub structured_output: Option<Value>,
+    pub exit_code: Option<i32>,
+}
+
+impl StepResult {
+    /// Whether the step succeeded: subtype `success`, not `is_error`, and exit code 0. The engine checks this
+    /// before it uses `result` or `structured_output`; any other result fails the step (or cuts it, for a usage
+    /// limit, §4.4).
+    pub fn ok(&self) -> bool {
+        self.subtype == "success" && !self.is_error && self.exit_code == Some(0)
+    }
+}
+
+/// The full command of `spec`, including the CLI program: [`resume_argv`] for a resume, else the start of §4.1.
+pub fn argv(spec: &StepSpec) -> Vec<String> {
+    if spec.resume.is_some() {
+        return resume_argv(spec);
+    }
+    let mut out = vec![
+        program(&spec.cli),
+        "-p".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--verbose".into(),
+        "--session-id".into(),
+        spec.session_id.clone(),
+        "--agent".into(),
+        format!("caster:{}", spec.role.agent_name().unwrap_or(spec.role.as_str())),
+        "--model".into(),
+        spec.model.clone(),
+        "--permission-mode".into(),
+        "dontAsk".into(),
+        "--allowedTools".into(),
+        spec.allowed_tools.join(","),
+        "--max-turns".into(),
+        spec.max_turns.to_string(),
+    ];
+    if let Some(path) = &spec.json_schema {
+        out.push("--json-schema".into());
+        out.push(path.to_string_lossy().into_owned());
+    }
+    if let Some(path) = &spec.contract {
+        out.push("--append-system-prompt-file".into());
+        out.push(path.to_string_lossy().into_owned());
+    }
+    out
+}
+
+/// The full resume command of the step's session (§4.4), including the CLI program. The message is not in it: it
+/// goes on stdin.
+pub fn resume_argv(spec: &StepSpec) -> Vec<String> {
+    vec![
+        program(&spec.cli),
+        "-p".into(),
+        "--resume".into(),
+        spec.session_id.clone(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--verbose".into(),
+        "--permission-mode".into(),
+        "dontAsk".into(),
+        "--allowedTools".into(),
+        spec.allowed_tools.join(","),
+        "--max-turns".into(),
+        spec.max_turns.to_string(),
+    ]
+}
+
+/// The exact child environment (§4.2): the step's starting environment without the variables of
+/// [`NOT_INHERITED`] and, unless inheritance was requested, the API credentials; then the step's own variables.
+/// On Windows names compare without case, as the OS compares them.
+pub fn environment(spec: &StepSpec) -> BTreeMap<String, String> {
+    let mut env = spec.env.clone();
+    env.retain(|name, _| {
+        !NOT_INHERITED.iter().any(|d| same_name(name, d))
+            && (spec.inherit_auth || !AUTH_VARS.iter().any(|d| same_name(name, d)))
+    });
+    env.insert("CASTER_ROLE".into(), spec.role.as_str().into());
+    env.insert("CASTER_ENGINE_STEP".into(), spec.step.clone());
+    if !spec.step_token.trim().is_empty() {
+        env.insert("CASTER_STEP_TOKEN".into(), spec.step_token.clone());
+    }
+    env.insert(
+        "CARGO_BUILD_JOBS".into(),
+        if spec.cargo_jobs == 0 { 2 } else { spec.cargo_jobs }.to_string(),
+    );
+    if spec.resume.as_ref().is_some_and(|r| r.interrupted_turn) {
+        env.insert("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into());
+    }
+    env
+}
+
+/// Spawns a step (or its resume), copies every stdout line to its JSONL, and returns how it ended. The prompt (or
+/// the resume message) is written on stdin by a thread of its own, so the timeout holds even for a child that
+/// never reads it. The timeout and `control.cancel` kill the whole process tree.
+pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepOutcome, CasterError> {
+    let spec = spec.borrow();
+    check(spec)?;
+    if control.is_cancelled() {
+        return Ok(StepOutcome::Cancelled);
+    }
+    let file = open_jsonl(&spec.jsonl, spec.resume.is_some())?;
+    let mut child = start(spec)?;
+    let deadline = Instant::now() + spec.timeout;
+    control.last_line_ms.store(unix_ms(), Ordering::SeqCst);
+    let input = match &spec.resume {
+        Some(r) => r.message.clone(),
+        None => spec.prompt.clone(),
+    };
+    let input_failed = child.stdin.take().map(|stdin| feed(stdin, input.into_bytes()));
+
+    let final_result = Arc::new(Mutex::new(None::<Value>));
+    let out_done = match child.stdout.take() {
+        Some(stdout) => copy_stream(
+            stdout,
+            file,
+            Arc::clone(&final_result),
+            Arc::clone(&control.last_line_ms),
+        ),
+        None => done_now(),
+    };
+    let stderr = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let err_done = match child.stderr.take() {
+        Some(pipe) => keep_tail(pipe, Arc::clone(&stderr)),
+        None => done_now(),
+    };
+
+    let ended = loop {
+        if let Some(e) = input_failed.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            stop(&mut child);
+            return Err(error(
+                ErrorCode::Io,
+                format!("headless step: cannot write the prompt: {e}"),
+            ));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if control.is_cancelled() => {
+                stop(&mut child);
+                break Err(StepOutcome::Cancelled);
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                stop(&mut child);
+                break Err(StepOutcome::TimedOut);
+            }
+            Ok(None) => std::thread::sleep(POLL),
+            Err(e) => {
+                stop(&mut child);
+                return Err(error(
+                    ErrorCode::Internal,
+                    format!("headless step: cannot wait for claude: {e}"),
+                ));
+            }
+        }
+    };
+    let _ = out_done.recv_timeout(DRAIN_AFTER_EXIT);
+    let _ = err_done.recv_timeout(DRAIN_AFTER_EXIT);
+    let status = match ended {
+        Ok(status) => status,
+        Err(outcome) => return Ok(outcome),
+    };
+    let value = final_result
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+        .ok_or_else(|| {
+            let tail = stderr.lock().unwrap_or_else(|p| p.into_inner());
+            let detail = crate::util::one_line(String::from_utf8_lossy(&tail).trim(), 200);
+            error(
+                ErrorCode::ExecutorFailed,
+                if detail.is_empty() {
+                    "headless step ended without a result message".into()
+                } else {
+                    format!("headless step ended without a result message: {detail}")
+                },
+            )
+        })?;
+    let mut result = parse_result(&value).ok_or_else(|| {
+        error(
+            ErrorCode::ExecutorFailed,
+            "headless step ended with an invalid result message",
+        )
+    })?;
+    result.exit_code = status.code();
+    Ok(StepOutcome::Finished(Box::new(result)))
+}
+
+/// Parses one final `result` stream message.
+pub fn parse_result(v: &Value) -> Option<StepResult> {
+    if v.get("type").and_then(Value::as_str) != Some("result") {
+        return None;
+    }
+    Some(StepResult {
+        session_id: v.get("session_id").and_then(Value::as_str).unwrap_or_default().into(),
+        subtype: v.get("subtype").and_then(Value::as_str).unwrap_or_default().into(),
+        is_error: v.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+        num_turns: v.get("num_turns").and_then(Value::as_u64).unwrap_or(0),
+        total_cost_usd: v.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0),
+        usage: v.get("usage").and_then(TokenUsage::from_value),
+        result: v.get("result").and_then(Value::as_str).unwrap_or_default().into(),
+        structured_output: v.get("structured_output").cloned(),
+        exit_code: None,
+    })
+}
+
+/// Refuses a step that cannot run as designed, before anything starts.
+fn check(spec: &StepSpec) -> Result<(), CasterError> {
+    if spec.allowed_tools.iter().all(|t| t.trim().is_empty()) {
+        return Err(error(
+            ErrorCode::Usage,
+            "headless step: no allowed tools (--allowedTools would be empty); give the role's tools",
+        ));
+    }
+    if spec.max_turns == 0 {
+        return Err(error(ErrorCode::Usage, "headless step: max_turns must be at least 1"));
+    }
+    if spec.resume.is_some() && spec.session_id.trim().is_empty() {
+        return Err(error(ErrorCode::Usage, "headless resume: no session ID to resume"));
+    }
+    if !spec.cwd.is_dir() {
+        return Err(error(
+            ErrorCode::NotFound,
+            "headless step: the working directory does not exist",
+        ));
+    }
+    Ok(())
+}
+
+/// The step's JSONL: created for a start, appended to for a resume (the stream of the same session).
+fn open_jsonl(path: &Path, append: bool) -> Result<std::fs::File, CasterError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            error(
+                ErrorCode::Io,
+                format!("cannot create {}: {}", parent.display(), e.kind()),
+            )
+        })?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    if append {
+        options.create(true).append(true);
+    } else {
+        options.create(true).write(true).truncate(true);
+    }
+    options
+        .open(path)
+        .map_err(|e| error(ErrorCode::Io, format!("cannot write {}: {}", path.display(), e.kind())))
+}
+
+/// Starts the child with exactly [`environment`], in a process group of its own on Unix.
+fn start(spec: &StepSpec) -> Result<Child, CasterError> {
+    let full = argv(spec);
+    let args: Vec<&str> = full[1..].iter().map(String::as_str).collect();
+    let env = environment(spec);
+    for candidate in cli::candidates(&full[0]) {
+        let call = Call::new(&args).cwd(Some(&spec.cwd));
+        let mut cmd = cli::command(&candidate, &call);
+        cmd.env_clear()
+            .envs(&env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::proc::hide_window(&mut cmd);
+        crate::proc::own_process_group(&mut cmd);
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(error(
+                    ErrorCode::ProviderUnavailable,
+                    format!("headless step: claude could not be started: {e}"),
+                ));
+            }
+        }
+    }
+    Err(error(
+        ErrorCode::ProviderUnavailable,
+        "headless step: the claude CLI could not be started (is it installed and on PATH?)",
+    ))
+}
+
+/// Writes `input` to the child's stdin on a thread and closes it. A broken pipe (the child exited or closed its
+/// stdin) is the child's choice and is ignored; any other write error is sent on the returned channel.
+fn feed(mut stdin: ChildStdin, input: Vec<u8>) -> mpsc::Receiver<std::io::Error> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        if let Err(e) = stdin.write_all(&input).and_then(|()| stdin.flush())
+            && e.kind() != ErrorKind::BrokenPipe
+        {
+            let _ = tx.send(e);
+        }
+    });
+    rx
+}
+
+/// Copies stdout line by line to the JSONL, keeps the last `result` message and stamps each line's time.
+fn copy_stream(
+    stdout: impl Read + Send + 'static,
+    mut file: std::fs::File,
+    result: Arc<Mutex<Option<Value>>>,
+    last_line_ms: Arc<AtomicU64>,
+) -> mpsc::Receiver<()> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            last_line_ms.store(unix_ms(), Ordering::SeqCst);
+            let line = String::from_utf8_lossy(&buf);
+            let line = line.trim_end_matches(['\n', '\r']);
+            if line.trim().is_empty() {
+                continue;
+            }
+            if writeln!(file, "{line}").and_then(|()| file.flush()).is_err() {
+                break;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(line)
+                && v.get("type").and_then(Value::as_str) == Some("result")
+            {
+                *result.lock().unwrap_or_else(|p| p.into_inner()) = Some(v);
+            }
+        }
+        let _ = tx.send(());
+    });
+    rx
+}
+
+/// Keeps the last [`STDERR_TAIL`] bytes of stderr.
+fn keep_tail(mut pipe: impl Read + Send + 'static, tail: Arc<Mutex<Vec<u8>>>) -> mpsc::Receiver<()> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut tail = tail.lock().unwrap_or_else(|p| p.into_inner());
+                    tail.extend_from_slice(&chunk[..n]);
+                    let excess = tail.len().saturating_sub(STDERR_TAIL);
+                    tail.drain(..excess);
+                }
+            }
+        }
+        let _ = tx.send(());
+    });
+    rx
+}
+
+fn done_now() -> mpsc::Receiver<()> {
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(());
+    rx
+}
+
+/// Kills the child's process tree and reaps the child.
+fn stop(child: &mut Child) {
+    crate::proc::kill_tree(child);
+    let _ = child.wait();
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+fn program(cli: &str) -> String {
+    let cli = cli.trim();
+    if cli.is_empty() { "claude".into() } else { cli.into() }
+}
+
+fn error(code: ErrorCode, message: impl Into<String>) -> CasterError {
+    CasterError::new(code, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn spec() -> StepSpec {
+        StepSpec {
+            role: Role::Reviewer,
+            model: "sonnet".into(),
+            session_id: "11111111-1111-1111-1111-111111111111".into(),
+            cwd: PathBuf::from("worktree"),
+            max_turns: 60,
+            json_schema: Some(PathBuf::from("schema.json")),
+            contract: Some(PathBuf::from("contract.md")),
+            allowed_tools: vec!["Read".into(), "Bash".into()],
+            ..StepSpec::default()
+        }
+    }
+
+    #[test]
+    fn headless_argv_is_the_designed_command() {
+        let args = argv(&spec());
+        assert_eq!(
+            args,
+            [
+                "claude",
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--session-id",
+                "11111111-1111-1111-1111-111111111111",
+                "--agent",
+                "caster:reviewer",
+                "--model",
+                "sonnet",
+                "--permission-mode",
+                "dontAsk",
+                "--allowedTools",
+                "Read,Bash",
+                "--max-turns",
+                "60",
+                "--json-schema",
+                "schema.json",
+                "--append-system-prompt-file",
+                "contract.md",
+            ]
+        );
+        let lane = argv(&StepSpec {
+            role: Role::Lane,
+            json_schema: None,
+            contract: None,
+            ..spec()
+        });
+        assert!(!lane.iter().any(|a| a == "--json-schema"));
+        assert!(lane.contains(&"caster:lane".into()));
+    }
+
+    #[test]
+    fn headless_env_drops_api_keys_unless_inherit() {
+        let mut spec = spec();
+        for (k, v) in [
+            ("ANTHROPIC_API_KEY", "one"),
+            ("ANTHROPIC_AUTH_TOKEN", "two"),
+            ("PATH", "bin"),
+            ("CASTER_UP_TOKEN", "up-nonce"),
+            ("CASTER_SANDBOX", "1"),
+            ("CASTER_STEP_TOKEN", "inherited-nonce"),
+            ("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1"),
+        ] {
+            spec.env.insert(k.into(), v.into());
+        }
+        spec.step = "review".into();
+        spec.step_token = "nonce".into();
+        let env = environment(&spec);
+        for gone in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CASTER_UP_TOKEN",
+            "CASTER_SANDBOX",
+            "CLAUDE_CODE_RESUME_INTERRUPTED_TURN",
+        ] {
+            assert!(!env.contains_key(gone), "{gone}");
+        }
+        assert_eq!(env.get("PATH").map(String::as_str), Some("bin"));
+        assert_eq!(env.get("CASTER_ROLE").map(String::as_str), Some("reviewer"));
+        assert_eq!(env.get("CASTER_ENGINE_STEP").map(String::as_str), Some("review"));
+        assert_eq!(env.get("CASTER_STEP_TOKEN").map(String::as_str), Some("nonce"));
+        assert_eq!(env.get("CARGO_BUILD_JOBS").map(String::as_str), Some("2"));
+        spec.inherit_auth = true;
+        let env = environment(&spec);
+        assert_eq!(env.get("ANTHROPIC_API_KEY").map(String::as_str), Some("one"));
+        assert_eq!(env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("two"));
+        assert!(!env.contains_key("CASTER_UP_TOKEN"), "inherit is for credentials only");
+        spec.step_token.clear();
+        assert!(
+            !environment(&spec).contains_key("CASTER_STEP_TOKEN"),
+            "no token: none inherited"
+        );
+    }
+
+    #[test]
+    fn headless_resume_argv_carries_the_session_and_message() {
+        let message = "Continue after the stall.\nThe build was half done.";
+        let resumed = spec().resumed(message, true);
+        let args = resume_argv(&resumed);
+        assert_eq!(
+            args,
+            [
+                "claude",
+                "-p",
+                "--resume",
+                "11111111-1111-1111-1111-111111111111",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-mode",
+                "dontAsk",
+                "--allowedTools",
+                "Read,Bash",
+                "--max-turns",
+                "60",
+            ]
+        );
+        assert_eq!(argv(&resumed), args, "the spawn of a resume uses resume_argv");
+        assert!(!args.iter().any(|a| a.contains("stall")), "the message goes on stdin");
+        assert_eq!(resumed.resume.as_ref().map(|r| r.message.as_str()), Some(message));
+        let env = environment(&resumed);
+        assert_eq!(
+            env.get("CLAUDE_CODE_RESUME_INTERRUPTED_TURN").map(String::as_str),
+            Some("1")
+        );
+        assert!(!env.contains_key("CASTER_STEP_TOKEN"), "a resume carries no step token");
+        let answered = spec().resumed("Here is the answer.", false);
+        assert!(!environment(&answered).contains_key("CLAUDE_CODE_RESUME_INTERRUPTED_TURN"));
+    }
+
+    #[test]
+    fn headless_spawn_refuses_a_step_without_tools_or_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = spec();
+        spec.cwd = dir.path().to_path_buf();
+        spec.jsonl = dir.path().join("step.jsonl");
+        spec.allowed_tools = Vec::new();
+        let err = spawn(&spec, &StepControl::new()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Usage);
+        assert!(err.message.contains("allowed tools"), "{}", err.message);
+        spec.allowed_tools = vec![" ".into()];
+        assert_eq!(spawn(&spec, &StepControl::new()).unwrap_err().code, ErrorCode::Usage);
+        spec.allowed_tools = vec!["Read".into()];
+        spec.max_turns = 0;
+        let err = spawn(&spec, &StepControl::new()).unwrap_err();
+        assert!(err.message.contains("max_turns"), "{}", err.message);
+    }
+
+    #[test]
+    fn step_result_ok_needs_success_no_error_and_exit_zero() {
+        let mut v = json!({"type": "result", "subtype": "success", "is_error": false, "session_id": "s"});
+        let mut r = parse_result(&v).unwrap();
+        assert!(!r.ok(), "no exit code yet");
+        r.exit_code = Some(0);
+        assert!(r.ok());
+        r.exit_code = Some(1);
+        assert!(!r.ok());
+        v["is_error"] = json!(true);
+        let mut r = parse_result(&v).unwrap();
+        r.exit_code = Some(0);
+        assert!(!r.ok());
+        v["is_error"] = json!(false);
+        v["subtype"] = json!("error_max_turns");
+        let mut r = parse_result(&v).unwrap();
+        r.exit_code = Some(0);
+        assert!(!r.ok());
+    }
+}

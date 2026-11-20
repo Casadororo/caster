@@ -3,12 +3,11 @@
 //! 1. `CASTER_SANDBOX` or an executor marker → `executor` (guard-only; a Claude hook should not see it);
 //! 2. `agent_type` = `caster:<name>` → that role;
 //! 3. any other `agent_type` or `agent_id` → `subagent` (the lane restrictions except worktree confinement);
-//! 4. `session_id` registered in `<ops>/sessions.json` as orchestrator → `orchestrator`;
+//! 4. `session_id` registered in `<ops>/sessions.json` → its registered role;
 //! 5. otherwise → `interactive`.
 //!
-//! The orchestrator registration (step 4) happens only through the up token or an owner-typed
-//! `/caster:orchestrate` (§10.4); a prompt that merely starts with that text in a nested or relayed session
-//! registers nothing.
+//! Registration happens only through a one-time token or an owner-typed `/caster:orchestrate`; `CASTER_ROLE`
+//! alone and a prompt that merely starts with that text in a nested or relayed session register nothing.
 
 use crate::files;
 use crate::util;
@@ -39,9 +38,9 @@ pub fn resolve_role(ctx: &Ctx, input: &HookInput) -> Role {
     let session = input.session_id.trim();
     if !session.is_empty()
         && let Some(ops) = ctx.project.as_ref().and_then(util::ops_dir)
-        && files::is_orchestrator(ops, session)
+        && let Some(role) = files::registered_role(ops, session)
     {
-        return Role::Orchestrator;
+        return role;
     }
     Role::Interactive
 }

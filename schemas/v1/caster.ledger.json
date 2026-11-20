@@ -388,11 +388,12 @@
       ]
     },
     "RoleVia": {
-      "description": "How a session became the orchestrator. Not an owner act.",
+      "description": "How a session got its role: the orchestrator by the up token or an owner prompt, an engine step's role by\nits step token (engine §5). Not an owner act.",
       "type": "string",
       "enum": [
         "up_token",
-        "user_prompt"
+        "user_prompt",
+        "step_token"
       ]
     },
     "SessionRole": {
@@ -410,6 +411,20 @@
         "via": {
           "$ref": "#/$defs/RoleVia",
           "default": "up_token"
+        },
+        "step": {
+          "description": "The engine step a step token registered (`via: step_token` only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slice": {
+          "description": "The slice of that step (`via: step_token` only).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

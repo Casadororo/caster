@@ -258,31 +258,47 @@
           "default": {
             "orchestrator": {
               "model": "opus",
-              "effort": "high"
+              "effort": "high",
+              "max_turns": 60,
+              "timeout_min": 30
             },
             "lane": {
               "model": "opus",
-              "effort": "high"
+              "effort": "high",
+              "max_turns": 200,
+              "timeout_min": 120
             },
             "fixer": {
               "model": "opus",
-              "effort": "medium"
+              "effort": "medium",
+              "max_turns": 60,
+              "timeout_min": 30
             },
             "reviewer": {
-              "model": "sonnet"
+              "model": "sonnet",
+              "max_turns": 60,
+              "timeout_min": 30
             },
             "brief_writer": {
-              "model": "sonnet"
+              "model": "sonnet",
+              "max_turns": 60,
+              "timeout_min": 30
             },
             "merger": {
               "model": "sonnet",
-              "escalate": "opus"
+              "escalate": "opus",
+              "max_turns": 60,
+              "timeout_min": 30
             },
             "scribe": {
-              "model": "haiku"
+              "model": "haiku",
+              "max_turns": 60,
+              "timeout_min": 30
             },
             "digest": {
-              "model": "haiku"
+              "model": "haiku",
+              "max_turns": 60,
+              "timeout_min": 30
             }
           }
         },
@@ -944,52 +960,68 @@
           "$ref": "#/$defs/RoleModel",
           "default": {
             "model": "opus",
-            "effort": "high"
+            "effort": "high",
+            "max_turns": 60,
+            "timeout_min": 30
           }
         },
         "lane": {
           "$ref": "#/$defs/RoleModel",
           "default": {
             "model": "opus",
-            "effort": "high"
+            "effort": "high",
+            "max_turns": 200,
+            "timeout_min": 120
           }
         },
         "fixer": {
           "$ref": "#/$defs/RoleModel",
           "default": {
             "model": "opus",
-            "effort": "medium"
+            "effort": "medium",
+            "max_turns": 60,
+            "timeout_min": 30
           }
         },
         "reviewer": {
           "$ref": "#/$defs/RoleModel",
           "default": {
-            "model": "sonnet"
+            "model": "sonnet",
+            "max_turns": 60,
+            "timeout_min": 30
           }
         },
         "brief_writer": {
           "$ref": "#/$defs/RoleModel",
           "default": {
-            "model": "sonnet"
+            "model": "sonnet",
+            "max_turns": 60,
+            "timeout_min": 30
           }
         },
         "merger": {
           "$ref": "#/$defs/RoleModel",
           "default": {
             "model": "sonnet",
-            "escalate": "opus"
+            "escalate": "opus",
+            "max_turns": 60,
+            "timeout_min": 30
           }
         },
         "scribe": {
           "$ref": "#/$defs/RoleModel",
           "default": {
-            "model": "haiku"
+            "model": "haiku",
+            "max_turns": 60,
+            "timeout_min": 30
           }
         },
         "digest": {
           "$ref": "#/$defs/RoleModel",
           "default": {
-            "model": "haiku"
+            "model": "haiku",
+            "max_turns": 60,
+            "timeout_min": 30
           }
         }
       },
@@ -1024,10 +1056,26 @@
             "string",
             "null"
           ]
+        },
+        "max_turns": {
+          "description": "The most turns of one headless step of this role (`--max-turns`, engine §4.3).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "default": 60
+        },
+        "timeout_min": {
+          "description": "The minutes one headless step of this role may run before its process tree is killed (engine §4.3).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "default": 30
         }
       },
       "required": [
-        "model"
+        "model",
+        "max_turns",
+        "timeout_min"
       ]
     },
     "OwnerSection": {
