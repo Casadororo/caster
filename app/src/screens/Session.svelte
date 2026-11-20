@@ -2,6 +2,7 @@
   // The orchestrator as chat (§2.4): paged live feed, safe Markdown, folded tools and a confirmed hand-off composer.
   import { onDestroy, tick, untrack } from 'svelte';
   import Markdown from '../components/Markdown.svelte';
+  import ActsOff from '../components/ActsOff.svelte';
   import * as api from '../lib/gen/ipc';
   import type { FeedItem, SendResult, SessionFeed, StartState } from '../lib/gen/contracts';
   import { clock } from '../lib/format';
@@ -246,6 +247,7 @@
           {#if canStart && (start === null || start.state === 'none' || start.state === 'failed')}
             <button type="button" data-testid="session-start" onclick={beginStart}>Start orchestrator…</button>
           {/if}
+          <ActsOff what="Start orchestrator and Send" />
         </div>
       {/if}
       <!-- A session that was found but is not live keeps its transcript below the start. -->

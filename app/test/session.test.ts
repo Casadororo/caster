@@ -150,6 +150,22 @@ describe('Session screen', () => {
     expect(dom.getByTestId('session-start-state').textContent).toContain('Starting');
   });
 
+  it('says why Start orchestrator is hidden while owner acts are off', async () => {
+    const empty: SessionFeed = { ...fixture(), session: { ...fixture().session, short_id: '', live: false }, items: [] };
+    await open({
+      app_info: {
+        ...snapshot<Record<string, unknown>>('app_info'),
+        caster_cli: '0.1.0',
+        owner: { acts: false, reasons: ['agent markers in the environment: CLAUDECODE'], launch: 'caster app' },
+      },
+      session_feed: empty,
+    });
+    expect(dom.queryByTestId('session-start')).toBeNull();
+    const why = dom.getByTestId('acts-hidden').textContent ?? '';
+    expect(why).toContain('CLAUDECODE');
+    expect(why).toContain('a terminal that no agent started');
+  });
+
   it('keeps the transcript of an orchestrator that is no longer live, and offers Start above it', async () => {
     const ended: SessionFeed = { ...fixture(), session: { ...fixture().session, live: false } };
     await open({

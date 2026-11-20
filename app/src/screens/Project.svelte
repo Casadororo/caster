@@ -6,6 +6,7 @@
   import ChecksList from '../components/ChecksList.svelte';
   import PlanDiff from '../components/PlanDiff.svelte';
   import ExecutorsPanel from '../components/ExecutorsPanel.svelte';
+  import ActsOff from '../components/ActsOff.svelte';
   import type { AdoptView, ChecksView, ExecutorStepKind, ExecutorsView, StartState } from '../lib/gen/contracts';
   import * as api from '../lib/gen/ipc';
   import { minutes, pct } from '../lib/format';
@@ -17,6 +18,8 @@
   let plan: AdoptView | null = $state(null);
   let checks: ChecksView | null = $state(null);
   let start: StartState | null = $state(null);
+  // A failed read of the start state: shown, so Start orchestrator never disappears without a reason.
+  let startError = $state('');
   let executors: ExecutorsView | null = $state(null);
   let busy = $state(false);
   let actionError = $state('');
@@ -24,6 +27,7 @@
   $effect(() => {
     const id = $view?.focused;
     start = null;
+    startError = '';
     if (!id) return;
     let active = true;
     let unlisten: (() => void) | undefined;
@@ -31,10 +35,14 @@
       api
         .sessionStartState(id)
         .then((state) => {
-          if (active) start = state;
+          if (!active) return;
+          start = state;
+          startError = '';
         })
-        .catch(() => {
-          if (active) start = null;
+        .catch((e) => {
+          if (!active) return;
+          start = null;
+          startError = errorText(e);
         });
     void load();
     void api
@@ -180,11 +188,10 @@
     {#if start && start.state !== 'none'}
       <p class="dim" data-testid="session-start-state">{start.note}</p>
     {/if}
-    {#if !$info?.caster_cli}
-      <p class="dim">Checks and executor steps need a caster CLI beside the app or on PATH.</p>
-    {:else if !$info?.owner.acts}
-      <p class="dim">Checks and executor steps are read-only while owner acts are off.</p>
+    {#if canAct && !entry.badges.session && startError}
+      <p class="error" data-testid="session-start-error">The orchestrator's state did not read: {startError}</p>
     {/if}
+    <ActsOff what="Start orchestrator, checks and executor steps" />
     {#if actionError}<p class="error" role="alert">{actionError}</p>{/if}
 
     {#if card}
