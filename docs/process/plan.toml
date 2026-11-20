@@ -228,7 +228,7 @@ touches = []
 [[slice]]
 id = "E4"
 title = "The app: Engine panel, Agents, Needs you, Resume engine"
-depends = ["E2"]
+depends = ["E2", "U2"]
 executor = "claude"
 gate = ""
 touches = []
@@ -236,7 +236,7 @@ touches = []
 [[slice]]
 id = "E5"
 title = "Adoption asks the gate and commits; remove caster up and the orchestrator session; 0.2.0"
-depends = ["E3", "E4", "E7"]
+depends = ["E3", "E4", "E7e", "E8"]
 executor = "claude"
 gate = ""
 touches = []
@@ -250,9 +250,73 @@ gate = ""
 touches = []
 
 [[slice]]
-id = "E7"
-title = "Remove the secondary executors: Claude only"
-depends = ["E1a"]
+id = "U0"
+title = "The debug package's Rust side: ipc.log, diagnostics, DevTools setting, Copy diagnostics"
+depends = []
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "U1"
+title = "React and design A: scaffold, design system, stores, browser mode, frame, Launcher, Setup, Overview"
+depends = []
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "U2"
+title = "React and design A: the other screens, Diagnostics, Playwright, screenshots; Svelte removed"
+depends = ["U0", "U1"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E7a"
+title = "Remove the executors from the app's Rust side"
+depends = ["U2"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E7b"
+title = "Remove caster-exec and fake-exec"
+depends = ["E1a", "E7a"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E7c"
+title = "Remove caster-guard"
+depends = ["E7b"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E7d"
+title = "Remove the executor contract surface"
+depends = ["E7c", "E8"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E7e"
+title = "Remove executors from templates, plugin, rules and docs"
+depends = ["E7d"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E8"
+title = "Remove the cockpit"
+depends = []
 executor = "claude"
 gate = ""
 touches = []
