@@ -203,7 +203,7 @@ touches = []
 
 [[slice]]
 id = "E1b"
-title = "The engine: lock, state, steps, tick, recovery, mechanical steps, brief, build and review"
+title = "The engine: crate, loop, step store, scheduling and mechanical steps"
 depends = ["E1a"]
 executor = "claude"
 gate = ""
@@ -212,7 +212,7 @@ touches = []
 [[slice]]
 id = "E2"
 title = "Owner questions in the engine: waiting steps, resume with answers, Send answers"
-depends = ["E1b"]
+depends = ["E1c"]
 executor = "claude"
 gate = ""
 touches = []
@@ -220,7 +220,7 @@ touches = []
 [[slice]]
 id = "E3"
 title = "Plan, decide and fix steps; usage-limit backoff"
-depends = ["E1b"]
+depends = ["E1c"]
 executor = "claude"
 gate = ""
 touches = []
@@ -267,8 +267,8 @@ touches = []
 
 [[slice]]
 id = "U2"
-title = "React and design A: the other screens, Diagnostics, Playwright, screenshots; Svelte removed"
-depends = ["U0", "U1"]
+title = "React and design A: the other screens, Playwright, screenshots; Svelte removed"
+depends = ["U1"]
 executor = "claude"
 gate = ""
 touches = []
@@ -317,6 +317,22 @@ touches = []
 id = "E8"
 title = "Remove the cockpit"
 depends = []
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E1c"
+title = "The engine's agent steps: brief, build and review through headless Claude"
+depends = ["E1b"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "U3"
+title = "Diagnostics screen, F12 and Copy diagnostics in the React app"
+depends = ["U0", "U2"]
 executor = "claude"
 gate = ""
 touches = []

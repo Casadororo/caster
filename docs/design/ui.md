@@ -107,7 +107,8 @@ Status: accepted by the owner, 2026-11-20. This document replaces the front-end 
 |---|---|---|
 | U0 | The debug package's Rust side: `ipc.log`, the `diagnostics` command, the `devtools` feature and its setting, Copy diagnostics. It merges on its own; the old front end ignores the new commands. | |
 | U1 | The React scaffold; the DS (tokens, base styles, `src/components/ds/`); the stores; browser mode with the demo fixture; error boundaries; the frame; Launcher, Setup, Overview; their tests ported. | |
-| U2 | Needs you, Work map, Budget, Decisions, the slice drawer, Settings, Diagnostics, the command palette; the remaining tests; Playwright; the screenshot step on the React app; Svelte removed. | U0, U1 |
+| U2 | Needs you, Work map, Budget, Decisions, the slice drawer, Settings, a read-only Session, the command palette; the remaining tests; Playwright; the screenshot step on the React app; Svelte removed. | U1 |
+| U3 | The Diagnostics screen, F12 and Copy diagnostics, on U0's commands. | U0, U2 |
 | E4 | The Engine panel and Agents (engine.md §9), drawn in design A. | E2, U2 |
 
 - U1 and U2 are built one after the other on the branch `ui/react`, and merge to `foundation` together. Until then, `foundation` keeps the Svelte app, so `app check`, `app smoke` and `screenshots --check` keep passing.

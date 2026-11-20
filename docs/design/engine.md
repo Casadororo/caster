@@ -231,9 +231,10 @@ These are the hexbore findings of 2026-11-20.
 | Slice | What | Depends |
 |---|---|---|
 | E1a | `caster-claude::headless` (spawn, stream, result, kill, resume); the stream parser moved to `caster-formats`; engine step tokens and the hook rule of §5; `RoleModel` gains `max_turns` and `timeout_min`. Tests with a scripted fake `claude`. | |
-| E1b | `caster-engine`: lock, state, step store, tick, recovery; the mechanical steps of §3.1; brief, build and review steps; `caster engine start, stop, run, status`. Fake `claude` only. | E1a |
-| E2 | Questions: `step` on questions, `waiting_owner`, resume with answers, `release` and Send answers; Answer without tell. | E1b |
-| E3 | The plan and decide steps (new `planner` and `decider` agents, JSON schemas); fix steps replace the merger; usage-limit backoff. | E1b |
+| E1b | `caster-engine`: lock, state, step store, tick, recovery; the mechanical steps of §3.1; `caster engine start, stop, run, status`; agent steps behind a trait, with a scripted fake. | E1a |
+| E1c | The agent steps brief, build and review through `caster_claude::headless`: step tokens, prompts and contracts, JSON schemas, applying their outputs through ops; stalls and resume. Fake `claude` only. | E1b |
+| E2 | Questions: `step` on questions, `waiting_owner`, resume with answers, `release` and Send answers; Answer without tell. | E1c |
+| E3 | The plan and decide steps (new `planner` and `decider` agents, JSON schemas); fix steps replace the merger; usage-limit backoff. | E1c |
 | U0, U1, U2 | The app in React and design A, with the debug package (docs/design/ui.md §6). | |
 | E4 | The app: the Engine panel, Agents, Needs you, Resume engine. | E2, U2 |
 | E7a-E7e | Remove the secondary executors (§11), in five steps that each keep the workspace building: the app's Rust side, caster-exec, caster-guard, the contract surface, then templates, plugin and docs. | E1a, U2 |
