@@ -52,7 +52,7 @@ entry: the engine, started through the registry with the owner's capabilities on
 
 ## Coordination
 After E1b.
-touches: crates/caster-engine/**, crates/caster-claude/**, crates/caster-hooks/**, crates/caster-templates/**, templates/engine/**, crates/caster/**, crates/caster-contracts/**, schemas/**, docs/design/**, docs/process/**, CHANGELOG.md, Cargo.lock
+touches: crates/caster-engine/**, crates/caster-claude/**, crates/caster-hooks/**, crates/caster-templates/**, crates/caster-testkit/**, templates/engine/**, crates/caster/**, crates/caster-contracts/**, schemas/**, docs/design/**, docs/process/**, CHANGELOG.md, Cargo.lock
 
 ## Stop rule
 Time box 5 hours.
