@@ -7,7 +7,8 @@ parts below the engine:
   max turns, timeout, optional JSON schema and contract file), spawn with the prompt on stdin and the environment
   of §4.2, stream stdout line by line to a jsonl, parse the final `result` message into a `StepResult`, kill the
   process tree on timeout, and build the `--resume <session>` argv for a follow-up message.
-- The stream-json parser moves from `caster-exec/src/stream.rs` to `caster-formats`; caster-exec keeps its behaviour.
+- The stream-json parser moves from `caster-exec/src/stream.rs` to `caster-formats`; caster-exec keeps its behaviour
+  until E7 removes it.
 - Engine step tokens (§5): a token file under `@ops/engine/tokens/`, consumed once by SessionStart from
   `CASTER_STEP_TOKEN`, which registers the session with its role, step, slice and worktree in `sessions.json`.
   Role resolution gives a registered session its role, before "interactive". `CASTER_ROLE` alone grants nothing.

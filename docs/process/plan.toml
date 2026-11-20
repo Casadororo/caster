@@ -219,7 +219,7 @@ touches = []
 
 [[slice]]
 id = "E3"
-title = "Plan, decide and fix steps; executors in the loop; usage-limit backoff"
+title = "Plan, decide and fix steps; usage-limit backoff"
 depends = ["E1b"]
 executor = "claude"
 gate = ""
@@ -236,7 +236,7 @@ touches = []
 [[slice]]
 id = "E5"
 title = "Adoption asks the gate and commits; remove caster up and the orchestrator session; 0.2.0"
-depends = ["E3", "E4"]
+depends = ["E3", "E4", "E7"]
 executor = "claude"
 gate = ""
 touches = []
@@ -245,6 +245,14 @@ touches = []
 id = "E6"
 title = "Real-path acceptance: hexbore from scratch through the app with the engine"
 depends = ["E5"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E7"
+title = "Remove the secondary executors: Claude only"
+depends = ["E1a"]
 executor = "claude"
 gate = ""
 touches = []

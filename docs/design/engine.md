@@ -11,11 +11,13 @@ Until 0.1, the orchestrator is a Claude Code session. `caster up` starts `claude
 - **A background session cannot edit the main checkout.** Claude Code confines background sessions to worktrees. The orchestrator could not set `gate.verify` or make the adoption commit on a branch with no commits, and asked the owner to edit `caster.toml` by hand.
 - **The app watches a conversation.** The owner gains little over Claude Code itself. Owner, 2026-11-20: "caster é o orquestrador, ele gerencia todos os agentes, todas as tasks e steps, e para oq ele precisa que seja raciocínio ele tem um agente para fazer o trabalho".
 
-**Decision.** A caster process, the engine, runs the loop. It does mechanical steps itself and starts an agent only for a step that needs reasoning. Agents are short `claude -p` sessions with a closed prompt, or executor runs. No Claude session orchestrates.
+**Decision.** A caster process, the engine, runs the loop. It does mechanical steps itself and starts an agent only for a step that needs reasoning. Agents are short `claude -p` sessions with a closed prompt. No Claude session orchestrates.
+
+**Decision, same day: Claude only.** Secondary executors (Kimi, Codex, generic) leave caster in 0.2. Owner: "não vi vantagem dele sobre o claude, mesmo custo, mas o claude é melhor". The engine starts only `claude`. Slice E7 removes the executors (§11).
 
 ## 2. Shape
 
-- **The crate.** `caster-engine` is a tier-4 crate and binary (`caster-engine.exe`), like the cockpit. It depends on the `caster` lib and runs ops in-process through the registry, so the engine and the CLI share every rule. It needs `caster-state` (`next`, the collector), `caster-flow`, `caster-merge` and `caster-exec`, all tier 3. Only tier 4 may depend on several of them (architecture §1, the tier table).
+- **The crate.** `caster-engine` is a tier-4 crate and binary (`caster-engine.exe`), like the cockpit. It depends on the `caster` lib and runs ops in-process through the registry, so the engine and the CLI share every rule. It needs `caster-state` (`next`, the collector), `caster-flow` and `caster-merge`, all tier 3. Only tier 4 may depend on several of them (architecture §1, the tier table).
 - **One engine per project.** It runs as a detached process that outlives the app's window.
   - `caster engine start` and `caster engine stop` are owner acts. Like `caster up` today, they are refused in an agent shell, a sandbox or a confined process.
   - `caster engine run` is the foreground loop that `start` launches.
@@ -59,7 +61,6 @@ An agent step streams to `steps/<step>.jsonl`.
 | after a review | `review record <ID> --stdin` with the reviewer's JSON |
 | after a decide step | `decide` once per finding |
 | after a build or fix step | `lane report --stdin` with the lane's final report |
-| after an executor run | `executor fetch <exec> <ID>` (today an implicit step of the executor skill) |
 | `check_run`, `check_stalled` | the engine watches its own children: pid, stream activity (§4.4) |
 | after `merged` | remove the lane's worktree, its branch and its target dirs |
 
@@ -78,7 +79,6 @@ The engine runs no shell command that a model wrote. Everything a model decides 
 
 - **Agents outside a worktree never write.** The plan, brief, review and decide steps return `structured_output` (`--json-schema`), and the engine applies it. Only build and fix steps write, and only inside their worktree.
 - **The merger agent goes away.** A merge with FIX items or a conflict becomes a fix step in the lane's worktree: merge the integration branch into the lane, apply the FIX items, pass the gate. The engine then merges mechanically. No agent edits the main checkout, which is why Claude Code's worktree rule for background sessions no longer matters.
-- **Executor steps** are `caster run <ID> --executor <n>`, in-process and unchanged (`crates/caster-exec/src/run.rs:463`). A fetch step, review, decide and merge follow, as for a lane.
 
 ## 4. Starting Claude
 
@@ -95,7 +95,7 @@ claude -p --output-format stream-json --verbose
 
 - The prompt goes on stdin.
 - The cwd is the step's cwd.
-- stdout streams to the step's jsonl. The stream parser moves from `caster-exec/src/stream.rs` to `caster-formats`, so the executor runner and `headless` share it.
+- stdout streams to the step's jsonl. The stream parser moves from `caster-exec/src/stream.rs` to `caster-formats`, before E7 removes caster-exec.
 - The final `result` message gives the session ID, `subtype`, `is_error`, `num_turns`, `total_cost_usd` (an estimate) and `usage`.
 
 ### 4.2 Environment
@@ -140,12 +140,11 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
 - **Order.** The ranking of `next`, unchanged: push, merge, decide, review, resume, checks, launches, briefs, questions. The plan step comes before briefs when the plan has no slice.
 - **Concurrency.**
   - `[engine] max_agents` (default 2) counts running `claude` steps.
-  - Executor runs count apart, one per executor, as today.
   - `lane.max_parallel` still caps lanes.
   - Mechanical steps run one at a time, under the ops lock where their op takes it.
 - **The budget verdict.**
   - `go`: as ranked.
-  - `slow`: executor routes first, and no new lane on an opus role.
+  - `slow`: no new step on an opus role; sonnet and haiku steps go on.
   - `hold`: no new agent step.
   - Running steps finish their turn in every case.
 - **Hold and go.**
@@ -191,13 +190,14 @@ These are the hexbore findings of 2026-11-20.
   - The generic preset offers a bootstrap command that passes until the project's build exists, and the owner can edit it.
   - `init` writes it.
 - **A new last setup step, "Commit the adoption":** one commit of the adoption's files on the integration branch, through the gate, after a native confirm. The engine refuses to start on a branch with no commits.
-- **An optional step, "Private origin":** add a remote and attest that it is private. Until there is one, there is no push, and no executor (an executor clones from the origin).
+- **An optional step, "Private origin":** add a remote and attest that it is private. Until there is one, there is no push.
 
 ## 11. What goes away in 0.2
 
 - `caster up`, `up-token.json` and the orchestrator registration by token or by `/caster:orchestrate`.
 - `plugin/skills/orchestrate`.
 - The merger agent.
+- **Secondary executors** (slice E7): the `caster-exec` and `caster-guard` crates; the `kimi`, `codex` and `generic` adapters; `caster run` and the `executor` ops; the `[executors]` config, the machine entries and `setup --executor`; the EXE doctor checks; the `launch_executor` and executor `check_run` actions of `next`; the executor brief mode and BR008's executor lint; the Kimi quota reader; the app's Executors panel; R-EXEC rules, methodology chapter 13, `guides/adding-an-executor.md` and the security page's executor sections.
 - The app's Start orchestrator, "Answer and tell" and the nudge.
 - `next`, `status` and the other read tools become readable from an interactive session, so the owner can still ask Claude Code about the project.
 - The methodology's chapters on the orchestrator session describe the engine instead.
@@ -212,7 +212,7 @@ These are the hexbore findings of 2026-11-20.
 - **New:**
   - The engine is a long-running process on the owner's account, started only by an owner act.
   - It records every step.
-  - It spawns only `claude`, through `caster-claude`, and executors, through `caster-exec`.
+  - It spawns only `claude`, through `caster-claude`.
   - Agents outside worktrees write nothing (§3.2).
   - Headless sessions are registered and confined (§5).
 
@@ -223,10 +223,11 @@ These are the hexbore findings of 2026-11-20.
 | E1a | `caster-claude::headless` (spawn, stream, result, kill, resume); the stream parser moved to `caster-formats`; engine step tokens and the hook rule of §5; `RoleModel` gains `max_turns` and `timeout_min`. Tests with a scripted fake `claude`. | |
 | E1b | `caster-engine`: lock, state, step store, tick, recovery; the mechanical steps of §3.1; brief, build and review steps; `caster engine start, stop, run, status`. Fake `claude` only. | E1a |
 | E2 | Questions: `step` on questions, `waiting_owner`, resume with answers, `release` and Send answers; Answer without tell. | E1b |
-| E3 | The plan and decide steps (new `planner` and `decider` agents, JSON schemas); fix steps replace the merger; executor steps in the loop; usage-limit backoff. | E1b |
+| E3 | The plan and decide steps (new `planner` and `decider` agents, JSON schemas); fix steps replace the merger; usage-limit backoff. | E1b |
 | E4 | The app: the Engine panel, Agents, Needs you, Resume engine. | E2 |
-| E5 | Adoption (§10); the removals of §11; docs, methodology, CHANGELOG; version 0.2.0. | E3, E4 |
-| E6 | Real-path acceptance on hexbore from scratch, through the app only, with real `claude -p` and Kimi (owner go): §4 and §5 facts confirmed live. | E5 |
+| E7 | Remove the secondary executors (§11). | E1a |
+| E5 | Adoption (§10); the orchestrator session's removals of §11; docs, methodology, CHANGELOG; version 0.2.0. | E3, E4, E7 |
+| E6 | Real-path acceptance on hexbore from scratch, through the app only, with real `claude -p` (owner go): §4 and §5 facts confirmed live. | E5 |
 
 ## 14. Facts E6 confirms live
 
