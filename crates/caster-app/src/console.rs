@@ -1,5 +1,6 @@
-//! Visible consoles for owner-confirmed commands (docs/design/app.md §10.7). The closed command enum builds argv in
-//! Rust; the native implementation opens it directly and never writes to the child. Tests use [`RecordingConsole`].
+//! Visible consoles for owner-confirmed commands (docs/design/app.md §10.7, §10.8). The closed command enum builds
+//! argv in Rust; the native implementation opens it directly and never writes to the child. Tests use
+//! [`RecordingConsole`].
 
 use crate::ipc::types::{StartState, StartWord};
 use crate::projects::lock;
@@ -12,20 +13,76 @@ use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The launcher `caster executor install` wrote for an executor: `<home>/caster/launch.cmd` (`launch.sh` off
+/// Windows), the vendor CLI with the run's environment. Built only by [`crate::executors`] from the project's
+/// context (the executor home of its machine entry), never from the webview; the app neither reads nor writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launcher(PathBuf);
+
+impl Launcher {
+    /// `caster_exec::paths::caster_dir(home)` joined with `caster_exec::launcher_name()`: the same two names, which
+    /// the app cannot import (it does not depend on caster-exec).
+    pub(crate) fn in_home(home: &Path) -> Self {
+        let name = if cfg!(windows) { "launch.cmd" } else { "launch.sh" };
+        Self(home.join("caster").join(name))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleCommand {
+    /// `<caster> up` in the project's main root (D8b).
     Up,
+    /// The executor's launcher, with no argument, in its clone (D8c): the owner logs the vendor CLI in there.
+    ExecutorLogin(Launcher),
 }
 
 impl ConsoleCommand {
-    pub fn argv(self, env: &EnvFacts, exe: Option<&Path>) -> Result<Vec<String>, CasterError> {
+    pub fn argv(&self, env: &EnvFacts, exe: Option<&Path>) -> Result<Vec<String>, CasterError> {
         match self {
             ConsoleCommand::Up => {
                 let caster = crate::version::find_caster(exe, crate::version::path_var(env))
                     .ok_or_else(|| CasterError::new(ErrorCode::NotFound, "no caster CLI beside the app or on PATH"))?;
                 Ok(vec![caster.to_string_lossy().into_owned(), "up".into()])
             }
+            ConsoleCommand::ExecutorLogin(launcher) => Ok(vec![launcher.0.to_string_lossy().into_owned()]),
         }
+    }
+}
+
+/// The projects whose orchestrator start is being checked and confirmed (D8b's one start per project): a start of
+/// one project never waits for another's.
+#[derive(Debug, Default)]
+pub struct StartLocks(Mutex<std::collections::BTreeSet<String>>);
+
+/// Held for one project's start; dropping it frees that project.
+pub struct StartLock<'a> {
+    locks: &'a StartLocks,
+    project: String,
+}
+
+impl Drop for StartLock<'_> {
+    fn drop(&mut self) {
+        lock(&self.locks.0).remove(&self.project);
+    }
+}
+
+impl StartLocks {
+    /// Takes `project`, or refuses while a start of that project is being checked or confirmed.
+    pub fn take(&self, project: &str) -> Result<StartLock<'_>, CasterError> {
+        if !lock(&self.0).insert(project.to_string()) {
+            return Err(CasterError::new(
+                ErrorCode::LockTimeout,
+                "an orchestrator start of this project is being confirmed",
+            ));
+        }
+        Ok(StartLock {
+            locks: self,
+            project: project.to_string(),
+        })
     }
 }
 
@@ -49,6 +106,8 @@ impl ConsoleChild for Child {
 pub trait Console: Send + Sync {
     fn open(&self, argv: &[String], cwd: &Path) -> Result<Box<dyn ConsoleChild>, CasterError>;
     fn changed(&self, _ev: &crate::ipc::types::StartChanged) {}
+    /// `executors:changed`, from the login polling (§10.9).
+    fn executors_changed(&self, _ev: &crate::ipc::types::ExecutorsChanged) {}
 }
 
 pub struct NativeConsole<R: tauri::Runtime> {
@@ -70,6 +129,11 @@ impl<R: tauri::Runtime> Console for NativeConsole<R> {
         use tauri::Emitter;
         let _ = self.app.emit_to(crate::window::MAIN, "start:changed", ev);
     }
+
+    fn executors_changed(&self, ev: &crate::ipc::types::ExecutorsChanged) {
+        use tauri::Emitter;
+        let _ = self.app.emit_to(crate::window::MAIN, "executors:changed", ev);
+    }
 }
 
 pub(crate) struct Start {
@@ -90,6 +154,7 @@ pub struct RecordingConsole {
     exits: Mutex<VecDeque<i32>>,
     children: Mutex<Vec<Arc<Mutex<Option<i32>>>>>,
     events: Mutex<Vec<crate::ipc::types::StartChanged>>,
+    executor_events: Mutex<Vec<crate::ipc::types::ExecutorsChanged>>,
 }
 
 impl RecordingConsole {
@@ -107,6 +172,11 @@ impl RecordingConsole {
     /// Every `start:changed` event so far.
     pub fn events(&self) -> Vec<crate::ipc::types::StartChanged> {
         lock(&self.events).clone()
+    }
+
+    /// Every `executors:changed` event so far.
+    pub fn executor_events(&self) -> Vec<crate::ipc::types::ExecutorsChanged> {
+        lock(&self.executor_events).clone()
     }
 
     pub fn exit(&self, index: usize, code: i32) {
@@ -141,6 +211,10 @@ impl Console for RecordingConsole {
 
     fn changed(&self, ev: &crate::ipc::types::StartChanged) {
         lock(&self.events).push(ev.clone());
+    }
+
+    fn executors_changed(&self, ev: &crate::ipc::types::ExecutorsChanged) {
+        lock(&self.executor_events).push(ev.clone());
     }
 }
 
@@ -302,11 +376,9 @@ pub fn session_start_state(core: &AppCore, project: &str) -> Result<StartState, 
 }
 
 pub fn session_start(core: &AppCore, project: &str) -> Result<StartState, CasterError> {
-    let _one = core
-        .start_call
-        .try_lock()
-        .map_err(|_| CasterError::new(ErrorCode::LockTimeout, "another orchestrator start is being confirmed"))?;
     let (slot, ctx) = project_ctx(core, project)?;
+    // One start per project between its checks and its console; another project's start does not wait for it.
+    let _one = core.start_calls.take(&slot.id)?;
     let facts = core.recheck_owner();
     if let Some(reason) = crate::owner::act_refusal(&facts, &ctx) {
         return Err(crate::owner::refused(&reason));
@@ -391,4 +463,20 @@ pub fn session_start(core: &AppCore, project: &str) -> Result<StartState, Caster
     );
     emit(core, project, &state);
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_locks_are_per_project() {
+        let locks = StartLocks::default();
+        let a = locks.take("a").expect("the first start of a");
+        assert_eq!(locks.take("a").err().map(|e| e.code), Some(ErrorCode::LockTimeout));
+        let b = locks.take("b").expect("a start of b does not wait for a's");
+        drop(a);
+        assert!(locks.take("a").is_ok(), "free again once a's start ended");
+        drop(b);
+    }
 }

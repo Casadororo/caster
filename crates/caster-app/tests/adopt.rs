@@ -705,3 +705,34 @@ fn checks_gate_fix_uses_fixed_plan_then_apply() {
         ]
     );
 }
+
+#[test]
+fn checks_attest_dialog_redacts_the_remote() {
+    let world = status_demo();
+    let secret = format!("ghp_{}", "C".repeat(36));
+    let url = format!("https://bob:hunter2@example.com/acme/{secret}/repo.git");
+    let out = world
+        .repo
+        .git_command()
+        .args(["config", "remote.origin.url", &url])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let core = act_core(&world, &owner_facts());
+    let confirm = Arc::new(FakeConfirm::new(Choice::Cancel));
+    core.set_confirm(confirm.clone());
+    let mut check = CheckResult::new("GIT006", "GIT", CheckStatus::Warn, "attest the private origin");
+    check.fix = Some("caster attest-private --remote origin".into());
+    let mut report = DoctorReport::default();
+    report.checks = vec![check];
+    core.set_cli(Arc::new(FakeCli::new([output(report)])));
+    caster_app::checks::checks_run(&core, "demo").unwrap();
+    caster_app::checks::checks_fix(&core, "demo", "GIT006").unwrap();
+    let shown = confirm.shown();
+    assert_eq!(shown.len(), 1);
+    let message = &shown[0].message;
+    assert!(message.contains("example.com"), "{message}");
+    assert!(!message.contains(&secret), "the full redaction: {message}");
+    assert!(!message.contains("hunter2"), "the URL's credentials: {message}");
+    assert!(owner_acts(&world).is_empty(), "cancelled: nothing recorded");
+}

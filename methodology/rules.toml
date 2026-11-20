@@ -39,6 +39,7 @@ enforced_by = ["xtask:capabilities", "xtask:guard-scan"]
 tests = [
   "claude_quota_canary_absent",
   "claude_quota_host_pinned",
+  "executor_login_polls_status_only",
   "http_client_refuses_redirect",
   "kimi_quota_canary_absent",
   "kimi_quota_host_pinned",

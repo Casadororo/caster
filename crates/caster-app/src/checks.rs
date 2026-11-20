@@ -159,6 +159,16 @@ pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksVi
         return checks_run(core, project);
     }
 
+    if matches!(kind, FixKind::Executors) {
+        // The executor's real step (D8c): the clone with its own confirm, or the install plan to review; the name is
+        // the one the fix names, kept in Rust, and must be an executor `executor.list` shows for the project.
+        let fix = found.check.fix.clone().unwrap_or_default();
+        if !crate::executors::fix(core, project, &fix)? {
+            return Ok(current);
+        }
+        return checks_run(core, project);
+    }
+
     let (title, message, label) = match kind {
         FixKind::Init => (
             "Review caster init",
@@ -176,22 +186,22 @@ pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksVi
             ),
             "Review setup",
         ),
-        FixKind::Executors => (
-            "Open executor steps",
-            "Opens the executor's steps in this project; no executor command runs.".into(),
-            "Executors",
-        ),
         FixKind::Attest => {
             let remote = ctx.project()?.config.git.remote.clone();
             let url = caster_io::gitx::Git::open(&slot.repo)?.remote_url(&remote, false)?;
-            let url = caster_io::gitx::scrub_urls(url.trim());
+            // Credentials in the URL are scrubbed, and the URL and the remote name pass the full secret redaction
+            // like every other text a dialog shows (§10.10).
+            let url = redact(&caster_io::gitx::scrub_urls(url.trim()));
             (
                 "Attest that the private origin is private",
-                format!("Records an app-provenance attestation for remote {remote} at {url}."),
+                format!(
+                    "Records an app-provenance attestation for remote {} at {url}.",
+                    redact(&remote)
+                ),
                 "Attest",
             )
         }
-        FixKind::Gate => unreachable!(),
+        FixKind::Gate | FixKind::Executors => unreachable!(),
     };
     if !confirm(core, title, message, label)? {
         return Ok(current);
@@ -210,8 +220,7 @@ pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksVi
             let remote = ctx.project()?.config.git.remote.clone();
             crate::acts::run_act(core, &ctx, "attest-private", serde_json::json!({"remote": remote}))?;
         }
-        FixKind::Executors => {}
-        FixKind::Gate => unreachable!(),
+        FixKind::Gate | FixKind::Executors => unreachable!(),
     }
     checks_run(core, project)
 }

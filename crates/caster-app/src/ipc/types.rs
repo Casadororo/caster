@@ -569,3 +569,52 @@ pub struct StartChanged {
     pub project: String,
     pub state: StartState,
 }
+
+/// An executor step that has a plan or a confirm (docs/design/app.md §10.8): `allow` adds `[executors.<N>]` to
+/// `caster.toml`, `configure` its machine entry, `clone` its sandboxed clone, `install` the guard in its home.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ExecutorStepKind {
+    #[default]
+    Allow,
+    Configure,
+    Clone,
+    Install,
+}
+
+/// A project's Executors section (§10.8): the registry read `executor.list` (its paths for reading only, never
+/// sent back), the preset kinds not listed yet, and each listed executor's steps.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorsView {
+    pub list: caster_contracts::exec::ExecutorList,
+    /// The preset kinds "Add an executor…" offers.
+    pub add: Vec<String>,
+    pub steps: BTreeMap<String, ExecutorSteps>,
+}
+
+/// One executor's steps: the one offered now, its plan or last result, and its login and smoke.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorSteps {
+    /// `allow`, `configure`, `clone`, `install`, `login` or `smoke`: the first step whose state does not hold.
+    pub offered: Option<String>,
+    pub plan: Option<PlanView>,
+    pub last: Option<StepResult>,
+    /// "logged in: yes or no", from `caster doctor --check EXE002` or the smoke; unknown until one ran.
+    pub logged_in: Option<bool>,
+    /// A login console the app opened is still open, and the app follows it.
+    pub login_open: bool,
+    pub smoke: Option<caster_contracts::exec::SmokeResult>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ExecutorsChanged {
+    pub project: String,
+    pub view: ExecutorsView,
+}

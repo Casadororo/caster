@@ -1214,7 +1214,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | Command | Flags | E | Data contract | MCP | Exit |
 |---|---|---|---|---|---|
 | `init` | `--preset auto\|rust\|node\|python\|go\|dotnet\|generic --lang L --id ID --executor N… --hooks chain\|refuse --plan --yes` | P | `caster.init/1` (TxnPlan/Result) | | 5 |
-| `setup` | `--plugin local\|github\|none --economy --plan --yes` | M | `caster.setup/1` | | 5,7 |
+| `setup` | `--plugin local\|github\|none --economy --executor N… --plan --yes` | M | `caster.setup/1` | | 5,7 |
 | `uninstall` | `--scope project\|machine --plan --yes` | M | `caster.uninstall/1` | | |
 | `rollback <TXN>` | `--yes`, `--list` | M | `caster.rollback/1` | | 4 |
 | `doctor` | `--check ID… --rules --fix-plan` | R | `caster.doctor/1` | `doctor` (admin) | 10 |
@@ -1941,6 +1941,7 @@ It then **chains** instead of replacing: the previous hook directory is recorded
 **`setup`** is also a transaction, covering:
 
 - the user config and the ops dir;
+- with `--executor N` (repeatable, a preset kind the project allows), one `[[executors]]` entry per name: `kind` and `cli` the name, `project` the project's ID, `clone = "<parent of the main root>/<id>-<N>"`, `home = "~/.<N>-<id>"`, `quota = true`. An existing entry is kept and the plan says so; a `generic` kind or a name the project does not allow is `USAGE`. The entry goes into setup's record, so `uninstall --scope machine` removes it while it is unchanged;
 - the plugin (§10.1);
 - an optional economy profile: autocompact windows and disabled unused connectors, at project scope.
 

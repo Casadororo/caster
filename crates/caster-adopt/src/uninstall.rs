@@ -10,8 +10,8 @@
 //!   settings file init created and that holds nothing else is deleted, so init then uninstall leaves the
 //!   settings byte-identical;
 //! - a git config key goes back to its earlier value while it still holds the value init set;
-//! - the user config's `[projects.<id>]` entry, the plugin installation and the plugin calls setup made go with
-//!   `--scope machine`; the materialised marketplace (its files and its registration) stays while another
+//! - the user config's `[projects.<id>]` entry, the `[[executors]]` entries `setup --executor` added (each while
+//!   it is unchanged), the plugin installation and the plugin calls setup made go with `--scope machine`; the materialised marketplace (its files and its registration) stays while another
 //!   project on this machine still uses it, and the last project out takes it along, whichever setup added it.
 //!
 //! The git config keys it unsets are steps of the transaction (`Txn::git_config_unset`), so `caster rollback
@@ -145,12 +145,28 @@ fn plan_removals(
             let Some(cur) = f.content.clone() else {
                 continue;
             };
-            if step.project_entry.is_some() {
+            if step.project_entry.is_some() || !step.executors.is_empty() {
                 f.user_config = true;
-                let id = step.project_entry.clone().unwrap_or_default();
-                match remove_project_entry(&cur, &id, step.project_repo.as_deref()) {
-                    Some(next) => f.content = Some(next),
-                    None => f.kept = Some(format!("[projects.{id}] changed since setup; left in place")),
+                let mut next = cur;
+                for e in &step.executors {
+                    match remove_executor_entry(&next, e) {
+                        Some(rest) => next = rest,
+                        None => plan.refused.push(refused(
+                            &shown(&path),
+                            TxnAction::Delete,
+                            &format!(
+                                "[[executors]] {} of project {} changed since setup; left in place",
+                                e.name, e.project
+                            ),
+                        )),
+                    }
+                }
+                match &step.project_entry {
+                    Some(id) => match remove_project_entry(&next, id, step.project_repo.as_deref()) {
+                        Some(rest) => f.content = Some(rest),
+                        None => f.kept = Some(format!("[projects.{id}] changed since setup; left in place")),
+                    },
+                    None => f.content = Some(next),
                 }
                 continue;
             }
@@ -231,6 +247,39 @@ fn remove_project_entry(bytes: &[u8], id: &str, repo: Option<&str>) -> Option<Ve
     projects.remove(id);
     if projects.is_empty() {
         doc.remove("projects");
+    }
+    Some(doc.to_string().into_bytes())
+}
+
+/// The user config without the `[[executors]]` entry setup recorded, while it holds exactly the keys and values
+/// setup wrote; `None` when it changed since. An entry already gone leaves the text as it is.
+fn remove_executor_entry(bytes: &[u8], rec: &crate::record::ExecutorRec) -> Option<Vec<u8>> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    let Some(list) = doc.get_mut("executors").and_then(|x| x.as_array_of_tables_mut()) else {
+        return Some(bytes.to_vec());
+    };
+    let str_of = |t: &toml_edit::Table, k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let Some(index) = list.iter().position(|t| {
+        str_of(t, "name").as_deref() == Some(rec.name.as_str())
+            && str_of(t, "project").as_deref() == Some(rec.project.as_str())
+    }) else {
+        return Some(bytes.to_vec());
+    };
+    let t = list.get(index)?;
+    let keys: Vec<&str> = t.iter().map(|(k, _)| k).collect();
+    let unchanged = keys.len() == 7
+        && str_of(t, "kind").as_deref() == Some(rec.kind.as_str())
+        && str_of(t, "clone").as_deref() == Some(rec.clone.as_str())
+        && str_of(t, "home").as_deref() == Some(rec.home.as_str())
+        && str_of(t, "cli").as_deref() == Some(rec.cli.as_str())
+        && t.get("quota").and_then(|v| v.as_bool()) == Some(rec.quota);
+    if !unchanged {
+        return None;
+    }
+    list.remove(index);
+    if list.is_empty() {
+        doc.remove("executors");
     }
     Some(doc.to_string().into_bytes())
 }

@@ -52,7 +52,10 @@ pub struct AppCore {
     pub(crate) adoption: Mutex<Option<crate::adopt::Adoption>>,
     pub(crate) checks: Mutex<std::collections::BTreeMap<String, crate::ipc::types::ChecksView>>,
     pub(crate) starts: Mutex<std::collections::BTreeMap<String, crate::console::Start>>,
-    pub(crate) start_call: Mutex<()>,
+    /// The projects whose orchestrator start is between its checks and its console: one at a time per project.
+    pub(crate) start_calls: crate::console::StartLocks,
+    /// Each project's executor steps, keyed by project then executor name (§10.8).
+    pub(crate) executors: Mutex<std::collections::BTreeMap<String, crate::executors::Executors>>,
     pub app_exe: Option<PathBuf>,
     pub(crate) console: Mutex<Option<Arc<dyn crate::console::Console>>>,
     /// The owner's confirm: the native dialog in the window, a scripted one in tests; absent in the headless modes.
@@ -114,7 +117,8 @@ impl AppCore {
             adoption: Mutex::new(None),
             checks: Mutex::new(std::collections::BTreeMap::new()),
             starts: Mutex::new(std::collections::BTreeMap::new()),
-            start_call: Mutex::new(()),
+            start_calls: crate::console::StartLocks::default(),
+            executors: Mutex::new(std::collections::BTreeMap::new()),
             app_exe: None,
             console: Mutex::new(None),
             confirm: Mutex::new(None),

@@ -30,7 +30,16 @@ hide = []                      # extra paths hidden from its sparse checkout
 
 ## 2. Say where it lives on this machine
 
-Add an entry to the user config (`caster config paths` shows the file):
+For a preset kind, `caster setup --executor` writes the machine entry:
+
+```sh
+caster setup --executor kimi --plan
+caster setup --executor kimi --yes
+```
+
+It adds one `[[executors]]` entry with the defaults below (`--executor` is repeatable), keeps an entry that is already there for the project, and refuses a name the project does not allow (remedy: step 1) or a `generic` kind, whose command template needs a hand edit. The entry is part of setup's transaction and record, so `caster uninstall --scope machine` removes it while it is unchanged. The defaults: the clone beside the main checkout as `<project id>-<N>`, the home `~/.<N>-<project id>`, the kind's own command, the quota read on.
+
+To choose other places, or for a `generic` executor, add the entry by hand (`caster config paths` shows the file):
 
 ```toml
 [[executors]]
@@ -58,6 +67,10 @@ caster executor install kimi --yes
 `executor install` writes into the executor home, outside the clone: a copy of `caster-guard`, a guard policy whose only writable root is the clone, the PATH shim with the `tools` links, a minimal home directory, and a managed block in the vendor's config that calls the guard before every tool use. Everything it writes passes the leak lint first.
 
 Log the vendor CLI in with its home pointed at the executor home (for Kimi Code, the `KIMI_CODE_HOME` variable), so its credentials never touch your own home. caster records where that home is and never reads credentials there, except through the adapter's quota reader.
+
+### From the app
+
+The desktop app's Projects screen does steps 1 to 4 from its Executors section, each step behind a native confirm (the smoke is a read): **Allow**, **Configure**, **Clone**, **Install**, **Log in** and **Smoke**. **Log in** opens a terminal window running the launcher in the executor's clone; you log the vendor CLI in there and quit it, while the app asks `caster doctor --check EXE002` every 10 s whether a login exists and then runs the smoke. The app never sees the device code or the tokens. See [The desktop app](app.md).
 
 ## 4. Smoke test
 

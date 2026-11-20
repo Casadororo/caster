@@ -3,7 +3,16 @@
   import Overview from '../components/Overview.svelte';
   import AdoptPanel from '../components/AdoptPanel.svelte';
   import ChecksList from '../components/ChecksList.svelte';
-  import type { AdoptStepKind, AdoptView, ChecksView, OwnerLanguage, StartState } from '../lib/gen/contracts';
+  import ExecutorsPanel from '../components/ExecutorsPanel.svelte';
+  import type {
+    AdoptStepKind,
+    AdoptView,
+    ChecksView,
+    ExecutorStepKind,
+    ExecutorsView,
+    OwnerLanguage,
+    StartState,
+  } from '../lib/gen/contracts';
   import * as api from '../lib/gen/ipc';
   import { focus, info, status, view } from '../lib/stores/app';
 
@@ -13,6 +22,7 @@
   let adopt: AdoptView | null = $state(null);
   let checks: ChecksView | null = $state(null);
   let start: StartState | null = $state(null);
+  let executors: ExecutorsView | null = $state(null);
   let busy = $state(false);
   let actionError = $state('');
 
@@ -36,6 +46,32 @@
     return () => {
       active = false;
       clearInterval(timer);
+      unlisten?.();
+    };
+  });
+
+  // The focused project's executors (§10.8): read when it is focused, and followed while a login runs.
+  $effect(() => {
+    const id = $view?.focused;
+    executors = null;
+    if (!id) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    api
+      .executorsList(id)
+      .then((v) => {
+        if (active) executors = v;
+      })
+      .catch(() => {
+        if (active) executors = null;
+      });
+    void api
+      .onExecutorsChanged((ev) => {
+        if (active && ev.project === id) executors = ev.view;
+      })
+      .then((off) => (unlisten = off));
+    return () => {
+      active = false;
       unlisten?.();
     };
   });
@@ -93,8 +129,30 @@
       const view = await api.adoptView();
       if (view.folder) adopt = view;
     } else if (button === 'Executors') {
-      document.getElementById('executors')?.scrollIntoView();
+      // The fix ran the executor's own step (its clone, or its install plan): show it in the Executors section.
+      await run(() => api.executorsList(project), (v) => (executors = v));
+      document.getElementById('executors')?.scrollIntoView?.();
     }
+  }
+
+  async function executorPlan(name: string, step: ExecutorStepKind): Promise<void> {
+    const project = $view?.focused;
+    if (project) await run(() => api.executorPlan(project, name, step), (v) => (executors = v));
+  }
+
+  async function executorApply(name: string, step: ExecutorStepKind): Promise<void> {
+    const project = $view?.focused;
+    if (project) await run(() => api.executorApply(project, name, step), (v) => (executors = v));
+  }
+
+  async function executorSmoke(name: string): Promise<void> {
+    const project = $view?.focused;
+    if (project) await run(() => api.executorSmoke(project, name), (v) => (executors = v));
+  }
+
+  async function executorLogin(name: string): Promise<void> {
+    const project = $view?.focused;
+    if (project) await run(() => api.executorLogin(project, name), (v) => (executors = v));
   }
 
   async function startOrchestrator(): Promise<void> {
@@ -164,6 +222,15 @@
         {#if canAdopt}<button type="button" data-testid="checks-run" onclick={runChecks} disabled={busy}>Run checks</button>{/if}
         <ChecksList {checks} {busy} onfix={fixCheck} />
       </section>
+      <ExecutorsPanel
+        view={executors}
+        canAct={canAdopt}
+        {busy}
+        onplan={executorPlan}
+        onapply={executorApply}
+        onsmoke={executorSmoke}
+        onlogin={executorLogin}
+      />
     {/if}
   {/if}
 </section>

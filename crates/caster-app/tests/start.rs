@@ -269,3 +269,60 @@ fn app_start_commands_answer_through_the_ipc() {
     assert_eq!(call("session_start").unwrap()["state"], "none");
     assert!(f.console.calls().is_empty());
 }
+
+/// A confirm that holds its dialog open until the test answers it.
+struct HeldConfirm {
+    entered: std::sync::mpsc::Sender<()>,
+    answer: std::sync::Mutex<std::sync::mpsc::Receiver<Choice>>,
+}
+
+impl caster_app::confirm::Confirm for HeldConfirm {
+    fn ask(&self, _req: &caster_app::confirm::ConfirmRequest) -> Choice {
+        let _ = self.entered.send(());
+        self.answer.lock().unwrap().recv().unwrap_or(Choice::Cancel)
+    }
+
+    fn choose_folder(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
+#[test]
+fn app_start_refused_while_its_confirm_is_open() {
+    let f = fixture(Choice::Run, false);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (answer_tx, answer_rx) = std::sync::mpsc::channel();
+    f.core.set_confirm(Arc::new(HeldConfirm {
+        entered: entered_tx,
+        answer: std::sync::Mutex::new(answer_rx),
+    }));
+    let console = f.console.clone();
+    let core = Arc::new(f.core);
+    let first = {
+        let core = core.clone();
+        std::thread::spawn(move || console::session_start(&core, "demo"))
+    };
+    entered_rx.recv().unwrap();
+    // The first start's dialog is open: a second start of the same project is refused before anything else.
+    let e = console::session_start(&core, "demo").unwrap_err();
+    assert_eq!(e.code, ErrorCode::LockTimeout);
+    assert!(
+        e.message.contains("start of this project is being confirmed"),
+        "{}",
+        e.message
+    );
+    assert!(console.calls().is_empty(), "no console while the dialog is open");
+    answer_tx.send(Choice::Run).unwrap();
+    assert_eq!(first.join().unwrap().unwrap().state, StartWord::Starting);
+    assert_eq!(
+        console.calls().len(),
+        1,
+        "one console: the first start's, and no second"
+    );
+    assert_eq!(
+        console::session_start(&core, "demo").unwrap_err().code,
+        ErrorCode::RunActive,
+        "and once it opened, the start in flight refuses another"
+    );
+    assert_eq!(console.calls().len(), 1);
+}

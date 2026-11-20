@@ -326,3 +326,173 @@ fn adopt_setup_records_its_files_before_a_failing_plugin_call() {
     assert!(!market.exists());
     assert!(!w.user_file.exists());
 }
+
+/// An adopted project (rust preset) that allows `kimi`.
+fn allowing_kimi() -> World {
+    let w = World::with_plugins(FakePlugins::new());
+    let mut input = InitInput::default();
+    input.preset = PresetArg::Rust;
+    input.executors = vec!["kimi".into()];
+    w.init_with(&w.ctx(), input).expect("init applies");
+    w
+}
+
+fn setup_executors(
+    w: &World,
+    names: &[&str],
+) -> Result<caster_contracts::adopt::SetupOutput, caster_contracts::CasterError> {
+    let mut input = SetupInput::default();
+    input.plugin = PluginMode::None;
+    input.executors = names.iter().map(|n| (*n).to_string()).collect();
+    SetupOp::run(&w.ctx(), input).map(|o| o.0)
+}
+
+fn executor_tables(w: &World) -> Vec<toml::Table> {
+    let user: toml::Table = std::fs::read_to_string(&w.user_file).unwrap().parse().unwrap();
+    user.get("executors")
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().map(|t| t.as_table().unwrap().clone()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn setup_adds_executor_entry_once() {
+    let w = allowing_kimi();
+    let first = setup_executors(&w, &["kimi"]).unwrap();
+    assert!(first.result.is_some());
+    let second = setup_executors(&w, &["kimi", "kimi"]).unwrap();
+    assert!(second.result.is_none(), "nothing more to write");
+    assert_eq!(
+        plan_lines(&second.plan),
+        [format!(
+            "replace {} (refused)",
+            w.user_file.to_string_lossy().replace('\\', "/")
+        )],
+        "the plan says the entry is kept"
+    );
+    assert!(
+        second.plan.steps[0]
+            .diff
+            .contains("[[executors]] kimi for project work is already in the user config; kept as it is")
+    );
+
+    let tables = executor_tables(&w);
+    assert_eq!(tables.len(), 1, "{tables:?}");
+    let e = &tables[0];
+    assert_eq!(e["name"].as_str(), Some("kimi"));
+    assert_eq!(e["kind"].as_str(), Some("kimi"));
+    assert_eq!(e["project"].as_str(), Some("work"));
+    assert_eq!(e["cli"].as_str(), Some("kimi"));
+    assert_eq!(e["quota"].as_bool(), Some(true));
+    assert_eq!(e["home"].as_str(), Some("~/.kimi-work"));
+    let parent = w.root().parent().unwrap();
+    assert_eq!(
+        e["clone"].as_str(),
+        Some(parent.join("work-kimi").to_string_lossy().replace('\\', "/").as_str()),
+        "the clone sits beside the main root"
+    );
+    assert_eq!(e.len(), 7, "nothing else is set: {e:?}");
+
+    // An entry the owner wrote by hand (no project: it serves every project) is kept as it is.
+    let w = allowing_kimi();
+    std::fs::create_dir_all(w.user_file.parent().unwrap()).unwrap();
+    let mine =
+        "schema = 1\n\n[[executors]]\nname = \"kimi\"\nkind = \"kimi\"\nclone = \"C:/x/clone\"\nhome = \"~/.kimi-x\"\n";
+    std::fs::write(&w.user_file, mine).unwrap();
+    let out = setup_executors(&w, &["kimi"]).unwrap();
+    assert!(out.plan.steps.iter().any(|s| s.diff.contains("kept as it is")));
+    let tables = executor_tables(&w);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0]["clone"].as_str(), Some("C:/x/clone"));
+}
+
+#[test]
+fn setup_executor_needs_project_allowance() {
+    // The project does not allow kimi: refused, with init's remedy, and nothing written.
+    let w = adopted(FakePlugins::new());
+    let e = setup_executors(&w, &["kimi"]).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert_eq!(
+        e.remediation.as_ref().and_then(|r| r.command.as_deref()),
+        Some("caster init --executor kimi")
+    );
+    assert!(!w.user_file.exists());
+
+    // A generic name is refused even when the project allows it: its command needs a hand edit.
+    let w = World::with_plugins(FakePlugins::new());
+    let mut input = InitInput::default();
+    input.preset = PresetArg::Rust;
+    input.executors = vec!["aider".into()];
+    w.init_with(&w.ctx(), input).unwrap();
+    for name in ["aider", "generic"] {
+        let e = setup_executors(&w, &[name]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{name}");
+        assert!(
+            e.message.contains("a generic executor needs its command"),
+            "{}",
+            e.message
+        );
+    }
+    assert!(!w.user_file.exists());
+
+    // Plan mode shows the entry and writes nothing.
+    let w = allowing_kimi();
+    let mut r = Registry::new();
+    caster_adopt::register(&mut r);
+    let mut ctx = w.ctx();
+    ctx.opts.plan = true;
+    let rendered = r
+        .run_json(&ctx, "setup", json!({"plugin": "none", "executors": ["kimi"]}))
+        .unwrap();
+    assert!(rendered.json["result"].is_null());
+    let diff = rendered.json["plan"]["steps"][0]["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("+[[executors]]") && diff.contains("+name = \"kimi\""),
+        "{diff}"
+    );
+    assert!(!w.user_file.exists());
+}
+
+#[test]
+fn uninstall_removes_setup_executor_entry() {
+    // Setup with the executor on the owner's user config, then uninstall: the owner's text is back.
+    let w = allowing_kimi();
+    std::fs::create_dir_all(w.user_file.parent().unwrap()).unwrap();
+    let mine = "schema = 1\n\n[quota]\nclaude = false\n";
+    std::fs::write(&w.user_file, mine).unwrap();
+    setup_executors(&w, &["kimi"]).unwrap();
+    assert_eq!(executor_tables(&w).len(), 1);
+    let out = w.uninstall(UninstallScope::Machine).unwrap();
+    assert!(out.result.is_some());
+    assert_eq!(std::fs::read_to_string(&w.user_file).unwrap(), mine);
+
+    // A project set up first, then its executor in a second setup: uninstall removes both entries, and the user
+    // config setup created goes whole.
+    let w = allowing_kimi();
+    setup_executors(&w, &[]).unwrap();
+    setup_executors(&w, &["kimi"]).unwrap();
+    assert_eq!(executor_tables(&w).len(), 1);
+    w.uninstall(UninstallScope::Machine).unwrap();
+    assert!(!w.user_file.exists());
+
+    // An entry changed since setup is left in place, and the plan says so.
+    let w = allowing_kimi();
+    std::fs::create_dir_all(w.user_file.parent().unwrap()).unwrap();
+    std::fs::write(&w.user_file, mine).unwrap();
+    setup_executors(&w, &["kimi"]).unwrap();
+    let text = std::fs::read_to_string(&w.user_file).unwrap();
+    std::fs::write(&w.user_file, text.replace("cli = \"kimi\"", "cli = \"kimi-beta\"")).unwrap();
+    let out = w.uninstall(UninstallScope::Machine).unwrap();
+    assert!(
+        out.plan.steps.iter().any(|s| s
+            .diff
+            .contains("[[executors]] kimi of project work changed since setup; left in place")),
+        "{:?}",
+        plan_lines(&out.plan)
+    );
+    let tables = executor_tables(&w);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0]["cli"].as_str(), Some("kimi-beta"));
+    let user: toml::Table = std::fs::read_to_string(&w.user_file).unwrap().parse().unwrap();
+    assert!(user.get("projects").is_none(), "the project entry still goes");
+}

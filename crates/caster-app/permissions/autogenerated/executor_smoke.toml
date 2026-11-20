@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-executor-smoke"
+description = "Enables the executor_smoke command without any pre-configured scope."
+commands.allow = ["executor_smoke"]
+
+[[permission]]
+identifier = "deny-executor-smoke"
+description = "Denies the executor_smoke command without any pre-configured scope."
+commands.deny = ["executor_smoke"]
