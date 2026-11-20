@@ -250,6 +250,50 @@ impl NativeCli {
     }
 }
 
+/// Variables that point git at another repository or inject config, as caster-exec's list. No child the app starts
+/// inherits them: git exports an absolute `GIT_DIR` to a hook run in a linked worktree, and a `git init` started
+/// under it (an app test inside the commit gate) re-initialises the hook's own repository instead of the folder.
+pub(crate) const GIT_REDIRECTS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_QUARANTINE_PATH",
+];
+
+/// The child's command: `program args` in `cwd`, without [`GIT_REDIRECTS`] and `remove`, then with `vars`.
+fn child_command(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    vars: &[(String, std::ffi::OsString)],
+    remove: &[String],
+) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for k in GIT_REDIRECTS.iter().copied().chain(remove.iter().map(String::as_str)) {
+        command.env_remove(k);
+    }
+    command.envs(vars.iter().map(|(k, v)| (k, v)));
+    command
+}
+
 fn run_capped(
     program: &str,
     args: &[String],
@@ -264,17 +308,7 @@ fn run_capped(
             format!("cannot start {program}: no directory {}", cwd.display()),
         ));
     }
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for k in remove {
-        command.env_remove(k);
-    }
-    command.envs(vars.iter().map(|(k, v)| (k, v)));
+    let mut command = child_command(program, args, cwd, vars, remove);
     caster_io::proc::hide_window(&mut command);
     let mut child = command
         .spawn()
@@ -1501,4 +1535,28 @@ pub fn setup_open(core: &AppCore) -> Result<crate::ipc::types::AppMode, CasterEr
         )
     })?;
     crate::launcher::open_project(core, &user, &id, &repo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_command_drops_git_redirects() {
+        let vars = [("CASTER_X".to_string(), std::ffi::OsString::from("1"))];
+        let cmd = child_command("git", &["init".into()], Path::new("."), &vars, &["EXTRA".into()]);
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for k in GIT_REDIRECTS.iter().copied().chain(["EXTRA"]) {
+            assert!(envs.contains(&(k.to_string(), None)), "{k} is not removed: {envs:?}");
+        }
+        assert!(envs.contains(&("CASTER_X".to_string(), Some("1".to_string()))));
+    }
 }
