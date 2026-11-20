@@ -10,6 +10,7 @@
 //! - [`plan`]: what a tick may start (engine §6);
 //! - [`Agents`]: the agent side; [`ClaudeAgents`] runs its steps as `claude -p` sessions (`caster_claude::headless`);
 //! - [`mech`]: the mechanical steps;
+//! - [`sessions`]: the Claude sessions the engine reads, at most once a minute;
 //! - [`store`]: what the engine writes.
 
 pub mod agents;
@@ -18,6 +19,7 @@ mod engine;
 pub mod mech;
 #[cfg(any(test, feature = "fake-agents"))]
 pub mod scripted;
+pub mod sessions;
 pub mod store;
 
 pub use agents::{AgentEnd, AgentPoll, AgentTask, Agents, NoAgents, process_matches, process_started};

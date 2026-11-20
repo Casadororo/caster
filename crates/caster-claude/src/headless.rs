@@ -68,7 +68,8 @@ pub struct StepSpec {
     /// [`environment`], never this process's environment by inheritance.
     pub env: BTreeMap<String, String>,
     pub step: String,
-    /// The one-time step token (§5); empty for a resume of a registered session.
+    /// The one-time step token (§5). Every run carries a fresh one: a start's names the session it starts, a
+    /// resume's the session it resumes.
     pub step_token: String,
     pub cargo_jobs: u32,
     pub inherit_auth: bool,
@@ -111,8 +112,9 @@ impl StepSpec {
         }
     }
 
-    /// The same step resumed with `message` (`claude -p --resume`, §4.4). The session is registered already,
-    /// so the resume carries no step token; `interrupted_turn` marks a resume after the engine cut a turn.
+    /// The same step resumed with `message` (`claude -p --resume`, §4.4). The start's step token is dropped: the
+    /// caller writes a fresh one for the resume (§5) and sets it; `interrupted_turn` marks a resume after the
+    /// engine cut a turn.
     pub fn resumed(&self, message: impl Into<String>, interrupted_turn: bool) -> Self {
         let mut spec = self.clone();
         spec.step_token.clear();
@@ -145,6 +147,9 @@ pub struct StepControl {
     pub last_line_ms: Arc<AtomicU64>,
     /// The child's pid once it started; 0 before.
     pub pid: Arc<AtomicU32>,
+    /// The child's start time in Unix seconds, read right after the spawn while this process still holds the
+    /// child (so the pid cannot be another process's yet); 0 before, or when the process table cannot be read.
+    pub pid_started: Arc<AtomicU64>,
 }
 
 impl StepControl {
@@ -168,6 +173,11 @@ impl StepControl {
     /// The child's pid, once it started.
     pub fn pid(&self) -> Option<u32> {
         Some(self.pid.load(Ordering::SeqCst)).filter(|p| *p != 0)
+    }
+
+    /// The child's start time (Unix seconds), once it started and could be read.
+    pub fn pid_started(&self) -> Option<u64> {
+        Some(self.pid_started.load(Ordering::SeqCst)).filter(|p| *p != 0)
     }
 }
 
@@ -328,6 +338,9 @@ pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepO
     let from = file.metadata().map_or(0, |m| m.len());
     let mut child = start(spec, &file)?;
     drop(file);
+    // The start time first: a reader that sees the pid sees its start time too.
+    let started = crate::proc::process_started(child.id()).unwrap_or(0);
+    control.pid_started.store(started, Ordering::SeqCst);
     control.pid.store(child.id(), Ordering::SeqCst);
     let deadline = Instant::now() + spec.timeout;
     control.last_line_ms.store(unix_ms(), Ordering::SeqCst);
@@ -415,10 +428,26 @@ pub fn spawn(spec: impl Borrow<StepSpec>, control: &StepControl) -> Result<StepO
     Ok(StepOutcome::Finished(Box::new(result)))
 }
 
-/// The result of the last run in a step's JSONL: the last `result` message after the last `system`/`init` line
-/// (each run starts with one), or after none when there is no init line; `None` when the last run has not ended
-/// with a result (it still runs, or was cut). This is how the engine reads a step it did not spawn (engine §8).
-/// The exit code of such a run is unknown: the result is taken as the run's end, with exit code 0.
+/// The line [`mark_resume`] appends: a run boundary of the engine's, not Claude's.
+const RESUME_MARK: &str = r#"{"type":"caster","subtype":"resume"}"#;
+
+/// Appends a run boundary to a step's JSONL before a resume of its session (engine §8): [`final_result`] then
+/// reads nothing of the earlier runs, even when the resume ends before its own first line.
+pub fn mark_resume(jsonl: &Path) -> Result<(), CasterError> {
+    use std::io::Write;
+    let mut file = open_jsonl(jsonl, true)?;
+    // A stream cut in the middle of a line still gets the mark on a line of its own.
+    let cut = std::fs::read(jsonl).is_ok_and(|t| !t.is_empty() && !t.ends_with(b"\n"));
+    let line = format!("{}{RESUME_MARK}\n", if cut { "\n" } else { "" });
+    file.write_all(line.as_bytes())
+        .map_err(|e| error(ErrorCode::Io, format!("cannot write {}: {}", jsonl.display(), e.kind())))
+}
+
+/// The result of the last run in a step's JSONL: the last `result` message after the last run boundary (a
+/// `system`/`init` line, with which each run starts, or a [`mark_resume`] line), or after none when there is no
+/// boundary; `None` when the last run has not ended with a result (it still runs, or was cut). This is how the
+/// engine reads a step it did not spawn (engine §8). The exit code of such a run is unknown: the result is taken
+/// as the run's end, with exit code 0.
 pub fn final_result(jsonl: &Path) -> Option<StepResult> {
     let text = std::fs::read(jsonl).ok()?;
     let mut last = None;
@@ -428,6 +457,7 @@ pub fn final_result(jsonl: &Path) -> Option<StepResult> {
         };
         match v.get("type").and_then(Value::as_str) {
             Some("system") if v.get("subtype").and_then(Value::as_str) == Some("init") => last = None,
+            Some("caster") if v.get("subtype").and_then(Value::as_str) == Some("resume") => last = None,
             Some("result") => last = Some(v),
             _ => {}
         }
@@ -437,7 +467,10 @@ pub fn final_result(jsonl: &Path) -> Option<StepResult> {
     Some(result)
 }
 
-/// Kills a step's process tree by pid: a step that an earlier engine process started (engine §8).
+pub use crate::proc::{ProcessWatch, process_started};
+
+/// Kills a step's process tree by pid: a step that an earlier engine process started (engine §8). The caller has
+/// checked the pid with its recorded start time ([`ProcessWatch`]): a pid alone may be another process's.
 pub fn kill_tree(pid: u32) {
     crate::proc::kill_pid_tree(pid);
 }
@@ -819,7 +852,10 @@ mod tests {
             env.get("CLAUDE_CODE_RESUME_INTERRUPTED_TURN").map(String::as_str),
             Some("1")
         );
-        assert!(!env.contains_key("CASTER_STEP_TOKEN"), "a resume carries no step token");
+        assert!(
+            !env.contains_key("CASTER_STEP_TOKEN"),
+            "a resume drops the start's token: the engine sets a fresh one"
+        );
         let answered = spec().resumed("Here is the answer.", false);
         assert!(!environment(&answered).contains_key("CLAUDE_CODE_RESUME_INTERRUPTED_TURN"));
     }
@@ -870,6 +906,17 @@ mod tests {
         assert_eq!(final_result(&path).unwrap().result, "second");
         std::fs::write(&path, result("no init")).unwrap();
         assert_eq!(final_result(&path).unwrap().result, "no init");
+        // A resume the engine marked has no result before its own: even when it never wrote a line.
+        std::fs::write(&path, format!("{init}\n{}", result("first"))).unwrap();
+        mark_resume(&path).unwrap();
+        assert!(final_result(&path).is_none(), "the mark is a run boundary");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.ends_with("\n{\"type\":\"caster\",\"subtype\":\"resume\"}\n"),
+            "{text}"
+        );
+        std::fs::write(&path, format!("{text}{}\n", result("resumed"))).unwrap();
+        assert_eq!(final_result(&path).unwrap().result, "resumed");
     }
 
     #[test]

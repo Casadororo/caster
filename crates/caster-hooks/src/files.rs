@@ -46,9 +46,12 @@ const LANES_MAX: usize = 300;
 /// How much of the ledger's end the hold and cut readers look at.
 pub(crate) const LEDGER_TAIL: u64 = 256 * 1024;
 
-/// The one-time registration token of an engine step, stored as `engine/tokens/<nonce>.json`. It is valid for
-/// the step named `step` (the session's `CASTER_ENGINE_STEP`), for an agent role only, from `created` until
-/// `expires`, at most 10 minutes ahead.
+/// The one-time registration token of one run of an engine step, stored as `engine/tokens/<nonce>.json`
+/// (engine §5). It is valid for the step named `step` (the session's `CASTER_ENGINE_STEP`), for an agent role
+/// only, from `created` until `expires`, at most 10 minutes ahead. Every run carries a fresh one, bound to its
+/// session: a start's names the session ID the engine picked (`session_id`) and registers that session only; a
+/// resume's names the session it resumes (`resume_of`) and registers the session the hook sees. A token that
+/// names neither, or both, registers nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
@@ -57,21 +60,74 @@ pub struct StepToken {
     pub role: Role,
     pub slice: String,
     pub worktree: String,
+    /// A start's token: the only session it registers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// A resume's token: the session the run resumes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_of: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<DateTime<Utc>>,
     pub expires: DateTime<Utc>,
 }
 
 impl StepToken {
-    /// The token of one step, created `now` and valid for its full lifetime (10 minutes).
-    pub fn for_step(step: &str, role: Role, slice: &str, worktree: &str, now: DateTime<Utc>) -> Self {
+    fn new(step: &str, role: Role, slice: &str, worktree: &str, now: DateTime<Utc>) -> Self {
         Self {
             step: step.to_string(),
             role,
             slice: slice.to_string(),
             worktree: worktree.to_string(),
+            session_id: None,
+            resume_of: None,
             created: Some(now),
             expires: now + Duration::minutes(STEP_TOKEN_MINUTES),
+        }
+    }
+
+    /// The token of a step's start in the session `session_id`, created `now` and valid for its full lifetime
+    /// (10 minutes).
+    pub fn for_start(
+        step: &str,
+        role: Role,
+        slice: &str,
+        worktree: &str,
+        session_id: &str,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let mut t = Self::new(step, role, slice, worktree, now);
+        t.session_id = Some(session_id.to_string());
+        t
+    }
+
+    /// The token of a resume of the session `resume_of`, created `now` and valid for its full lifetime.
+    pub fn for_resume(
+        step: &str,
+        role: Role,
+        slice: &str,
+        worktree: &str,
+        resume_of: &str,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let mut t = Self::new(step, role, slice, worktree, now);
+        t.resume_of = Some(resume_of.to_string());
+        t
+    }
+
+    /// Whether the token may register `session`: a start's only the session it names, a resume's the session the
+    /// hook sees; a token naming neither or both, none.
+    fn binds(&self, session: &str) -> bool {
+        let session = session.trim();
+        let named = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        match (named(&self.session_id), named(&self.resume_of)) {
+            (Some(id), None) => !session.is_empty() && constant_eq(id.as_bytes(), session.as_bytes()),
+            (None, Some(_)) => !session.is_empty(),
+            _ => false,
         }
     }
 
@@ -224,6 +280,18 @@ pub fn read_sessions(ops: &Path) -> SessionsFile {
     opsfs::read_json(&ops.join(SESSIONS_FILE)).unwrap_or_default()
 }
 
+/// The role a step token registered for this session, for the engine step `step` (the session's
+/// `CASTER_ENGINE_STEP`); `None` for a session registered otherwise, or for another step.
+pub(crate) fn step_role(ops: &Path, session_id: &str, step: &str) -> Option<Role> {
+    read_sessions(ops).get(session_id).and_then(|s| {
+        let valid = s.registered_at.is_some()
+            && s.via == Some(RoleVia::StepToken)
+            && s.role.agent_name().is_some()
+            && s.step.as_deref().map(str::trim) == Some(step.trim());
+        valid.then_some(s.role)
+    })
+}
+
 /// The role a token registered for this session.
 pub(crate) fn registered_role(ops: &Path, session_id: &str) -> Option<Role> {
     read_sessions(ops)
@@ -361,13 +429,15 @@ pub(crate) fn consume_up_token(ops: &Path, _lock: &OpsLock, nonce: &str, now: Da
 }
 
 /// Consumes the engine step token whose file name is `nonce`, under the held ops lock. It registers only when it
-/// is fresh ([`StepToken::fresh`]) and names `step`, the session's `CASTER_ENGINE_STEP`. The named token is
-/// deleted whatever its verdict, so it works once; every other token that is expired or invalid is deleted too.
+/// is fresh ([`StepToken::fresh`]), names `step`, the session's `CASTER_ENGINE_STEP`, and binds `session`, the
+/// hook input's session ([`StepToken::binds`]). The named token is deleted whatever its verdict, so it works
+/// once; every other token that is expired or invalid is deleted too.
 pub(crate) fn consume_step_token(
     ops: &Path,
     _lock: &OpsLock,
     nonce: &str,
     step: Option<&str>,
+    session: &str,
     now: DateTime<Utc>,
 ) -> Option<StepToken> {
     let wanted = nonce.trim();
@@ -385,7 +455,7 @@ pub(crate) fn consume_step_token(
                 .is_some_and(|stem| constant_eq(stem.to_string_lossy().as_bytes(), wanted.as_bytes()));
         if named {
             if std::fs::remove_file(&path).is_ok() && consumed.is_none() {
-                consumed = token.filter(|t| t.step.trim() == step);
+                consumed = token.filter(|t| t.step.trim() == step && t.binds(session));
             }
         } else if token.is_none() {
             let _ = std::fs::remove_file(&path);
@@ -594,10 +664,15 @@ mod tests {
             role,
             slice: "G1-S1".into(),
             worktree: "wt".into(),
+            session_id: Some(SESSION.into()),
+            resume_of: None,
             created: Some(t(created)),
             expires: t(expires),
         }
     }
+
+    /// The session the tokens of these tests start.
+    const SESSION: &str = "s-picked";
 
     #[test]
     fn step_token_is_bound_to_its_step_role_and_lifetime() {
@@ -606,7 +681,8 @@ mod tests {
         let l = lock(ops).unwrap();
         let path = |nonce: &str| ops.join(ENGINE_TOKENS_DIR).join(format!("{nonce}.json"));
         let write = |nonce: &str, tok: &StepToken| opsfs::write_json(&path(nonce), tok).unwrap();
-        let consume = |nonce: &str, step: Option<&str>, now: i64| consume_step_token(ops, &l, nonce, step, t(now));
+        let consume =
+            |nonce: &str, step: Option<&str>, now: i64| consume_step_token(ops, &l, nonce, step, SESSION, t(now));
 
         // Forged nonces register nothing and leave a valid token in place.
         write("n0nce-good", &step_token("build", Role::Lane, 0, 10));
@@ -658,8 +734,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ops = tmp.path();
         let nonce = "0123456789abcdef0123456789ABCDEF";
-        let tok = StepToken::for_step("20260101-0001-build-G1-S1", Role::Lane, "G1-S1", "C:/w/G1-S1", t(0));
+        let step = "20260101-0001-build-G1-S1";
+        let tok = StepToken::for_start(step, Role::Lane, "G1-S1", "C:/w/G1-S1", SESSION, t(0));
         assert_eq!((tok.created, tok.expires), (Some(t(0)), t(10)));
+        assert_eq!(
+            (tok.session_id.as_deref(), tok.resume_of.as_deref()),
+            (Some(SESSION), None)
+        );
         let path = write_step_token(ops, nonce, &tok).unwrap();
         assert_eq!(path, ops.join(ENGINE_TOKENS_DIR).join(format!("{nonce}.json")));
         assert_eq!(
@@ -679,10 +760,47 @@ mod tests {
             );
         }
         let l = lock(ops).unwrap();
-        let got = consume_step_token(ops, &l, nonce, Some("20260101-0001-build-G1-S1"), t(1)).unwrap();
+        let got = consume_step_token(ops, &l, nonce, Some(step), SESSION, t(1)).unwrap();
         assert_eq!(got, tok);
         assert!(!path.exists());
-        assert!(consume_step_token(ops, &l, nonce, Some("20260101-0001-build-G1-S1"), t(1)).is_none());
+        assert!(consume_step_token(ops, &l, nonce, Some(step), SESSION, t(1)).is_none());
+    }
+
+    #[test]
+    fn step_token_registers_only_its_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path();
+        let step = "20260101-0001-build-G1-S1";
+        let nonce = |n: u32| format!("{n:032}");
+        let write = |n: u32, tok: &StepToken| {
+            write_step_token(ops, &nonce(n), tok).unwrap();
+        };
+        let start = StepToken::for_start(step, Role::Lane, "G1-S1", "wt", SESSION, t(0));
+        let resume = StepToken::for_resume(step, Role::Lane, "G1-S1", "wt", SESSION, t(0));
+        write(1, &start);
+        write(2, &start);
+        write(3, &resume);
+        write(4, &resume);
+        let mut bare = start.clone();
+        bare.session_id = None;
+        write(5, &bare);
+        let mut both = start.clone();
+        both.resume_of = Some(SESSION.into());
+        write(6, &both);
+        let l = lock(ops).unwrap();
+        let consume = |n: u32, session: &str| consume_step_token(ops, &l, &nonce(n), Some(step), session, t(1));
+
+        // A start's token registers the session it names, and no other; another session spends it.
+        assert!(consume(1, "s-other").is_none());
+        assert!(!ops.join(ENGINE_TOKENS_DIR).join(format!("{}.json", nonce(1))).exists());
+        assert_eq!(consume(2, SESSION), Some(start));
+        // A resume's token registers the session the hook sees, for the same step, role, slice and worktree.
+        assert_eq!(resume.resume_of.as_deref(), Some(SESSION));
+        assert_eq!(consume(3, "s-seen-at-resume"), Some(resume));
+        assert!(consume(4, "").is_none(), "no session, no registration");
+        // A token that names no session, or both kinds, registers nothing.
+        assert!(consume(5, SESSION).is_none());
+        assert!(consume(6, SESSION).is_none());
     }
 
     #[test]

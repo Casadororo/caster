@@ -345,14 +345,15 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
             ev.session_id = session.clone();
             if let Some(t) = step_token.as_deref() {
                 // A step token never falls back to the up token: a spent or wrong one leaves the session
-                // interactive.
-                let Some(step) = files::consume_step_token(ops, &lock, t, engine_step.as_deref(), now) else {
+                // unregistered, which its `CASTER_ENGINE_STEP` confines (`role::resolve_role`).
+                let Some(step) = files::consume_step_token(ops, &lock, t, engine_step.as_deref(), &session, now)
+                else {
                     files::log_error(
                         ops,
                         now,
                         "session-start",
                         c.role,
-                        "the step token is missing, used, expired or for another step: the session stays interactive",
+                        "the step token is missing, used, expired, or for another step or session: the session stays                          unregistered, confined as an unregistered engine step",
                     );
                     return Ok(false);
                 };

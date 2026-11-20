@@ -511,6 +511,7 @@ dependencies = [
  "caster-claude",
  "caster-contracts",
  "caster-engine",
+ "caster-formats",
  "caster-hooks",
  "caster-io",
  "caster-merge",

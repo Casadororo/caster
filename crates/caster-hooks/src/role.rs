@@ -3,8 +3,10 @@
 //! 1. `CASTER_SANDBOX` or an executor marker → `executor` (guard-only; a Claude hook should not see it);
 //! 2. `agent_type` = `caster:<name>` → that role;
 //! 3. any other `agent_type` or `agent_id` → `subagent` (the lane restrictions except worktree confinement);
-//! 4. `session_id` registered in `<ops>/sessions.json` → its registered role;
-//! 5. otherwise → `interactive`.
+//! 4. `CASTER_ENGINE_STEP` set (an engine step's session, engine §5) → the role its step token registered for
+//!    that step, else [`CONFINED`]: never `interactive`, so forging the variable can only lower rights;
+//! 5. `session_id` registered in `<ops>/sessions.json` → its registered role;
+//! 6. otherwise → `interactive`.
 //!
 //! Registration happens only through a one-time token or an owner-typed `/caster:orchestrate`; `CASTER_ROLE`
 //! alone and a prompt that merely starts with that text in a nested or relayed session register nothing.
@@ -19,6 +21,10 @@ use std::path::{Path, PathBuf};
 
 /// The plugin prefix of caster's agent types (`caster:lane`).
 pub(crate) const AGENT_PREFIX: &str = "caster:";
+
+/// The role of an engine step's session that no valid step token registered: the digest, which reads through
+/// the reviewers' allowlist and writes nothing (R-REV-01, R-REV-02), and gets no caster MCP tool.
+pub const CONFINED: Role = Role::Digest;
 
 /// The role of a caster agent type (`caster:lane` → lane); `None` for anything else.
 pub(crate) fn caster_agent(agent_type: &str) -> Option<Role> {
@@ -36,8 +42,21 @@ pub fn resolve_role(ctx: &Ctx, input: &HookInput) -> Role {
         return from_input;
     }
     let session = input.session_id.trim();
+    let ops = ctx.project.as_ref().and_then(util::ops_dir);
+    if let Some(step) = ctx
+        .env
+        .get("CASTER_ENGINE_STEP")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        // Fail closed: only the registration of this step's token counts, never the interactive default.
+        return ops
+            .filter(|_| !session.is_empty())
+            .and_then(|ops| files::step_role(ops, session, step))
+            .unwrap_or(CONFINED);
+    }
     if !session.is_empty()
-        && let Some(ops) = ctx.project.as_ref().and_then(util::ops_dir)
+        && let Some(ops) = ops
         && let Some(role) = files::registered_role(ops, session)
     {
         return role;

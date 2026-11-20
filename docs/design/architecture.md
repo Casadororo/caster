@@ -413,6 +413,8 @@ snapshot_max_age_min = 10                  # an older snapshot.json is recompute
 [engine]                                   # the engine (engine.md §2, §6)
 max_agents = 2                             # the most agent steps running at once
 worktrees = "../{project}-lanes"           # the lanes' worktrees, relative to the main checkout
+claude_auth = "subscription"               # subscription | inherit: whether steps keep ANTHROPIC_API_KEY
+cargo_jobs = 2                             # CARGO_BUILD_JOBS of every agent step
 
 [policy]                                   # added to the built-in rules (§11)
 deny_bash = []                             # none by default; example below
@@ -1597,8 +1599,9 @@ Slice contract: follow lane-contract. Start: `caster lane setup --id <ID>`, `git
 1. `CASTER_SANDBOX` or an executor marker → `executor`. This is guard-only; a Claude hook should not see it.
 2. `agent_type` = `caster:<name>` → that role.
 3. Any other `agent_type` or `agent_id` → `subagent`. It gets the lane restrictions except worktree confinement, which is the conservative choice.
-4. `session_id` registered in `<ops>/sessions.json` as orchestrator → `orchestrator`. Registration happens only through the up token or an owner-typed `/caster:orchestrate` (§10.4), never because a prompt merely starts with that text in a nested or relayed session.
-5. Otherwise → `interactive`, which gets the universal rules plus R-GIT-01's raw-push denial.
+4. `CASTER_ENGINE_STEP` set (a session the engine started, engine.md §5) → the role that step's one-time token registered for this session, else `digest`, which writes nothing. Never `interactive`, so forging the variable only lowers rights.
+5. `session_id` registered in `<ops>/sessions.json` → its registered role. Registration happens only through a one-time token (the up token for the orchestrator, a step token for an engine step) or an owner-typed `/caster:orchestrate` (§10.4), never because a prompt merely starts with that text in a nested or relayed session.
+6. Otherwise → `interactive`, which gets the universal rules plus R-GIT-01's raw-push denial.
 
 The resolved role is also published as a matrix: `methodology/rules.toml` lists, for each rule, the roles it applies to and its strength (§15).
 

@@ -242,7 +242,7 @@ impl Agents for ScriptedAgents {
         Ok(self.agent(task.role, &task.model, &task.step, &cwd))
     }
 
-    fn poll(&mut self, ctx: &Ctx, step: &StepRecord) -> AgentPoll {
+    fn poll(&mut self, ctx: &Ctx, step: &mut StepRecord) -> AgentPoll {
         self.log(Call::Poll {
             step: step.step.clone(),
         });
@@ -274,7 +274,7 @@ impl Agents for ScriptedAgents {
         }
     }
 
-    fn cancel(&mut self, step: &StepRecord) {
+    fn cancel(&mut self, step: &mut StepRecord) {
         self.log(Call::Cancel {
             step: step.step.clone(),
         });

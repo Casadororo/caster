@@ -741,6 +741,11 @@ pub struct EngineSection {
     pub max_agents: u32,
     /// Where the engine makes the lanes' worktrees, relative to the main checkout; `{project}` is the project ID.
     pub worktrees: String,
+    /// How an agent step's session authenticates (engine §4.2).
+    pub claude_auth: ClaudeAuth,
+    /// `CARGO_BUILD_JOBS` of an agent step (engine §4.2).
+    #[schemars(range(min = 1))]
+    pub cargo_jobs: u32,
 }
 
 impl Default for EngineSection {
@@ -748,8 +753,22 @@ impl Default for EngineSection {
         Self {
             max_agents: 2,
             worktrees: "../{project}-lanes".into(),
+            claude_auth: ClaudeAuth::Subscription,
+            cargo_jobs: 2,
         }
     }
+}
+
+/// `[engine] claude_auth`: what an agent step's `claude` authenticates with (engine §4.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClaudeAuth {
+    /// The owner's subscription: the step loses `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`.
+    #[default]
+    Subscription,
+    /// The step keeps the API credentials of the engine's environment.
+    Inherit,
 }
 
 /// A project-specific Bash rule (`R-PROJ-*`).

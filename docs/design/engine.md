@@ -136,18 +136,26 @@ The engine runs no shell command that a model wrote. Everything a model decides 
   - **`--json-schema` is inline.** The CLI reference (read 2026-11-20) takes the schema itself, not a file. `StepSpec.json_schema` is the schema's JSON text, passed on one line; `spawn` refuses one that is not a JSON object.
   - **A resume repeats `--model` and `--json-schema`.** The CLI does not document that a resume keeps them. It does document that a session records its system prompt, so the contract is not given again.
   - **The stream is a file, not a pipe.** The child's stdout is the step's JSONL, and a thread follows the file: each new line stamps `last_line_ms`, and the last `result` message is the outcome. A step therefore outlives an engine that ends, and the next engine follows it by its pid (`StepControl.pid`, new) and reads its result with `headless::final_result`: the last `result` line after the last `system`/`init` line.
-  - **A followed step** is watched by its pid. Its stall is a JSONL that stops growing, and a stop, a stall or the timeout kill its tree by pid (`headless::kill_tree`). A lost step whose JSONL already ends with its result is applied rather than run again; it still counts as its one recovery.
-  - **A new process, a new agent.** `AgentPoll::Relaunched` hands the engine the agent of a resume inside a step (after a stall or a send-back), so the record holds the live pid. The session the result reports replaces the picked UUID for later resumes and on the record.
+  - **A pid is a process only with its start time.** `headless::spawn` reads the child's start time right after the spawn, while it still holds the child, so the pid cannot be another process's yet (`StepControl.pid_started`), and the agent records both. A pid without its start time never matches (`process_matches`): the engine neither follows nor kills it, and takes its step as dead, so recovery applies the JSONL's result or resumes.
+  - **A followed step** is watched by its pid and start time, through one process table refreshed for that pid only, once a second (`headless::ProcessWatch`). Its stall is a JSONL that stops growing, and a stop, a stall or the timeout kill its tree by pid (`headless::kill_tree`) when the watch still sees it. A lost step whose JSONL already ends with its result is applied rather than run again; it still counts as its one recovery.
+  - **The engine's thread waits at most 1 s for a run's pid.** The run's own thread waits up to 20 s and then fails the run. A pid that comes later reaches the record at a later poll. `AgentPoll::Relaunched` hands the engine the agent of a resume inside a step (after a stall or a send-back), or a pid it did not know yet, so the record holds the live pid. The session the result reports replaces the picked UUID for later resumes and on the record.
+  - **A resume marks the stream.** Before every resume the engine appends `{"type":"caster","subtype":"resume"}` to the step's JSONL (`headless::mark_resume`), and `final_result` reads only what follows the last mark or `init` line. A resume cut before its first line therefore never hands back the result of the run before it.
+  - **`Agents::poll` and `Agents::cancel` take the step record mutably.** `ClaudeAgents` keeps the step's tallies there, and the engine writes the record whenever a poll changed it, besides `Relaunched` and the end.
   - **The output checks are the ops'.** A build's final message is checked by `lane report`'s parser, a review by `review record` (`caster.review/1` and `[review]`), a brief by the presence of its `brief` text. A refusal coded `REPORT_INVALID`, `REVIEW_INVALID`, `BRIEF_LINT`, `SECRET_DETECTED` or `USAGE` goes back once; any other error fails the step. A brief's lint findings have their own single round, so a brief can go back twice: once for a malformed output and once for lint.
-  - **The engine fills a review's `id`, `sha` and `reviewer`** when they are empty: the slice, the packet's commit and the role's model.
+  - **A review's `id` and `sha` are checked against the review packet.** An empty one is filled in: the slice, and the packet's commit. Another slice, or another commit, goes back once with the reason and then fails the step. A `sha` of 7 or more hex digits that starts the packet's commit counts as it and is written in full. The engine always sets `reviewer`, to the step's model, whatever the model wrote there.
   - **The brief's prompt** is its plan entry (`depends`, `touches`, `gate`, from `slice show`) and the text of its working copy: the skeleton `brief new` wrote, or what an earlier attempt left. `brief commit`'s summary is the plan's title.
   - **The contracts** (`templates/engine/{build,review,brief}.md.j2`, rendered by `caster_templates::engine_contract`) tell the agent to go on with a default and name the choice in its final output. `ask_add` is an orchestrator-only MCP tool until E2 opens it to the step roles (§7).
-  - **Tools.** `caster_templates::agent_tools` reads a plugin agent's `tools:`. Every role but the lane and the fixer loses `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. The reviewer runs in the lane's worktree and writes nothing.
-  - **The step token** is written by `caster_hooks::files::write_step_token` under the ops lock, as `engine/tokens/<nonce>.json`. The nonce is 32 hex digits from the operating system's CSPRNG (`caster_adopt::try_nonce`), and an existing token is never replaced. The token's `worktree` is the step's cwd (the main checkout for a brief). It is deleted when the spawn fails. The session UUID is a version 4 UUID from the same source.
-  - **The timeout** runs from the step's start, across its resumes; a followed step counts from its record's `started_at`. `ClaudeAgents.stall` and `.timeout` override `lane.stall_min` and `roles.<role>.timeout_min` for tests.
+  - **Tools.** `caster_templates::agent_tools` reads a plugin agent's `tools:`. Every role but the lane and the fixer loses `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. The reviewer runs in the lane's worktree, writes nothing, and keeps `Bash`, which the hooks confine to the reviewers' allowlist (R-REV-01) once its step token registered it. The brief-writer runs in the main checkout and gets `Read`, `Grep` and `Glob` only: the engine writes, lints and commits its brief.
+  - **Every run has its step token** (§5), written by `caster_hooks::files::write_step_token` under the ops lock as `engine/tokens/<nonce>.json`: the start's names the session UUID the engine picked (`session_id`), and each resume's names the session it resumes (`resume_of`). The nonce is 32 hex digits from the operating system's CSPRNG (`caster_adopt::try_nonce`), and an existing token is never replaced. The token's `worktree` is the step's cwd (the main checkout for a brief). A run's token is removed when the run ends, so a start that fails leaves none; a run that started a session consumed it already. The session UUID is a version 4 UUID from the same source.
+  - **The timeout counts run time.** `ran_ms` on the step record adds up the step's runs: each run's time is added when it ends or a stop cuts it, and written every 30 s while it runs. The run clock starts again at a resume or a follow, so the time while no engine ran never counts. `ClaudeAgents.stall` and `.timeout` override `lane.stall_min` and `roles.<role>.timeout_min` for tests.
+  - **"Once" is once per step.** The step record keeps `stalls`, `refused`, `lint_rounds` and the summed `cost`, and a session rebuilt after a restart starts from them: a step sent back before a restart fails on its next refusal after it.
   - **A run that ends without a result line** fails the step.
   - **Cost.** The runs of a step add up. `input` counts cache writes, and `step.ended` gains `cost` (`caster.ledger/1`).
-  - **Environment.** `CASTER_ENGINE_TOKEN` joins the variables a step never inherits. `CASTER_ENGINE=1` reaches the step, so its shell is an agent's. `[engine] claude_auth` and `cargo_jobs` (§4.2) are not config keys yet: steps use the subscription and 2 cargo jobs.
+  - **Model text is redacted.** Text a model wrote that reaches an error, the step record or the ledger (a quoted result, a refused output, a review's verdict) goes through `caster_formats::secrets::redact` first. A start that fails says why in a fixed sentence, never with the run's output.
+  - **A run's thread that dies** before its spawn returns cancels the run and kills its tree when its pid still names it, then fails the run.
+  - **Environment.** `CASTER_ENGINE_TOKEN` joins the variables a step never inherits. `CASTER_ENGINE=1` reaches the step, so its shell is an agent's. `[engine] claude_auth` (`"subscription"`, the default, or `"inherit"`) and `[engine] cargo_jobs` (default 2) are config keys, read into `StepSpec.inherit_auth` and `StepSpec.cargo_jobs` (§4.2).
+  - **Claude sessions are read once a minute.** Each tick computes the status, which lists Claude's sessions through `claude agents --json`, a process. Every context the engine builds reads them through `caster_engine::sessions::CachedSessions`, which spawns that read at most once per 60 s and keeps a failed read as long. A read never blocks a tick for more than its own timeout (20 s). The verdict still reads live quotas, through their own cache (`[quota] refresh_secs`).
+  - **A slice with a step under way gets no second one, of any kind** (§6). E1b's check looked only at the same kind, so a build whose report went back to its session, after it had committed, could get a review of its half-done lane meanwhile.
   - **Tests** run `fake-exec` as `claude`. Its new queue mode (`FAKE_EXEC_QUEUE`) plays a different scripted run on each spawn, with per-run settings, `{head}` and a commit message.
 
 ## 4. Starting Claude
@@ -171,18 +179,18 @@ claude -p --output-format stream-json --verbose
 ### 4.2 Environment
 
 - The step starts from the engine's environment (`StepSpec::from_env` with the engine's `EnvFacts`), and the child gets exactly the result (`env_clear`, then the variables).
-- It always loses `CASTER_UP_TOKEN` and `CASTER_SANDBOX`, and an inherited `CASTER_STEP_TOKEN` or `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`.
+- It always loses `CASTER_UP_TOKEN`, `CASTER_ENGINE_TOKEN` and `CASTER_SANDBOX`, and an inherited `CASTER_STEP_TOKEN` or `CLAUDE_CODE_RESUME_INTERRUPTED_TURN`.
 - It loses `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, unless `[engine] claude_auth = "inherit"`. The default, `"subscription"`, bills the owner's plan: the unmodified binary on the owner's own machine for the owner's own projects, which is ordinary use under Claude Code's legal page. A caster given to others would need an API key.
 - It gains:
   - `CASTER_ROLE=<role>` and `CASTER_ENGINE_STEP=<step>`;
-  - `CASTER_STEP_TOKEN=<nonce>` (§5), for a start only;
+  - `CASTER_STEP_TOKEN=<nonce>` (§5): a fresh one-time token for every run, a start or a resume;
   - `CARGO_BUILD_JOBS=<engine.cargo_jobs>`, default 2: the owner's machine is shared with his games;
   - for a resume after a cut turn, `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1` (§4.4).
 
 ### 4.3 Limits
 
 - `roles.<role>.max_turns` and `roles.<role>.timeout_min` are new `RoleModel` fields, with defaults per role. Lane: 200 turns, 120 min. Reviewer: 60 turns, 30 min.
-- A step past its timeout is killed (process tree) and fails.
+- A step past its timeout is killed (process tree) and fails. The timeout counts the step's run time across its runs (`ran_ms`, §3.3), not the time while no engine ran.
 
 ### 4.4 Stalls and cuts
 
@@ -196,12 +204,13 @@ claude -p --output-format stream-json --verbose
 
 A `claude -p` session is not a subagent of a session, so role resolution would read it as interactive: policy fails open and nothing confines it to its worktree (`crates/caster-hooks/src/role.rs:31`). The engine registers each session it starts:
 
-- **Before the spawn**, the engine writes a one-time step token: `@ops/engine/tokens/<nonce>.json` with `{step, role, slice, worktree, created, expires}`.
+- **Before every run**, a start or a resume, the engine writes a fresh one-time step token: `@ops/engine/tokens/<nonce>.json` with `{step, role, slice, worktree, session_id | resume_of, created, expires}`. A start's token names the session UUID the engine picked (`session_id`); a resume's names the session it resumes (`resume_of`). A run's unused token is removed when the run ends.
 - **The SessionStart hook** consumes `CASTER_STEP_TOKEN` under the ops lock, as it consumes `CASTER_UP_TOKEN` today: single use, valid 10 minutes, constant-time compare. It then records `session_id → {role, step, slice, worktree}` in `sessions.json` and a `session.role` ledger line via `step_token`.
   - The token registers only an agent role, only for the step in the session's `CASTER_ENGINE_STEP`, and only when `created` is not ahead of the clock and `expires` is at most 10 minutes ahead (60 s of skew each). The named token is deleted whatever the verdict; expired or invalid tokens are deleted on the way.
-  - A session that presents `CASTER_STEP_TOKEN` never falls back to `CASTER_UP_TOKEN`: a spent or wrong step token leaves it interactive.
-  - `sessions.json` never prunes a session registered in the last 24 hours, however many sessions start meanwhile: a running step keeps its role.
-- **Role resolution gains one rule, before "interactive":** a session registered by the engine has its registered role. `CASTER_ROLE` alone grants nothing, because an environment variable is forgeable.
+  - A start's token registers only the session it names: another session presenting it registers nothing and spends it. A resume's token registers the session the hook sees, for the same step, role, slice and worktree, so a resume keeps its role even when the CLI reports another session ID than the one picked. A token naming neither registers nothing.
+  - A session that presents `CASTER_STEP_TOKEN` never falls back to `CASTER_UP_TOKEN`: a spent or wrong step token leaves it unregistered.
+  - `sessions.json` never prunes a session registered in the last 24 hours, however many sessions start meanwhile: a running step keeps its role, and each run registers its session again.
+- **Role resolution gains one rule, before the registered roles and "interactive":** a session whose environment has `CASTER_ENGINE_STEP` has the role its step token registered for that step, and otherwise the confined role `digest`, which reads through the reviewers' allowlist and writes nothing (`caster_hooks::CONFINED`). It never resolves to interactive, so forging the variable can only lower rights. `CASTER_ROLE` alone grants nothing, because an environment variable is forgeable.
 - **The registered roles are confined like subagent roles.**
   - A lane or fixer writes only inside its worktree.
   - A reviewer, planner, decider or brief-writer writes nothing.
@@ -255,7 +264,7 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
 - **After a reboot** the owner starts the engine again. The app offers "Resume engine" when `state.json` says it was running. Worktrees and lanes survive.
 - **`caster recover`** reads engine steps as it reads lanes today.
 - **As built in E1b.**
-  - "Alive" means that the pid runs and its start time matches the record within 2 s. Without a recorded start time, a running pid counts as alive.
+  - "Alive" means that the pid runs and its start time matches the record within 2 s. Without a recorded start time, a running pid counts as alive. (Since E1c it never does: a pid without its start time may be another process's, §3.3.)
   - A step a stop cancelled (`resumable`) is resumed on the next start without counting as a recovery.
   - A step whose process was lost is resumed once (`recoveries` 1). If it is lost again, the step fails.
   - An agent step found running with no agent was written but never handed to its agent. It starts again, as the same step and attempt and without counting a recovery. A build or a review needs its lane's worktree to start again (never the main checkout); without it, or without agents, the step fails. The same rule applies when one starts: only a brief runs in the main checkout, and a build or review without its worktree fails with "no worktree for lane <ID>".

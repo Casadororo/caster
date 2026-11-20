@@ -35,7 +35,7 @@ mod spec;
 mod util;
 
 pub use pre_tool::take_engine_time;
-pub use role::{actor_of, resolve_role};
+pub use role::{CONFINED, actor_of, resolve_role};
 pub use spec::{OWNER_COMMANDS, SESSION_FLAGS, builtin_secret_paths};
 
 use caster_contracts::hook::{HookEvent, HookInput, HookOutput, PreToolUseOutput};

@@ -12,6 +12,7 @@
 //! 5. writes `state.json`.
 
 use crate::agents::{AgentEnd, AgentPoll, AgentTask, Agents};
+use crate::sessions::{CachedSessions, SESSIONS_TTL, SessionsMemo};
 use crate::{mech, store};
 use caster_contracts::config::{ProjectConfig, RoleModel};
 use caster_contracts::economy::Verdict;
@@ -24,6 +25,7 @@ use caster_state::TickView;
 use caster_state::engine as files;
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The caster version the engine records in its lock and its `engine.started` line.
@@ -104,16 +106,20 @@ fn is_opus(model: &str) -> bool {
     model.to_ascii_lowercase().contains("opus")
 }
 
-/// Whether a step of this kind (a launch counts its worktree too) is under way for the slice.
+/// Whether a step is under way for the slice: any step of the slice, since a slice with a running step gets no
+/// second one (a build whose report went back to its session must not get a review meanwhile). For an action
+/// without a slice (a push), a step of this kind (a launch counts its worktree too).
 fn busy(steps: &[StepRecord], kind: StepKind, launch: bool, slice: Option<&str>) -> bool {
     steps.iter().any(|s| {
-        let same_kind = s.kind == kind || (launch && s.kind == StepKind::Worktree);
-        same_kind
-            && s.slice.as_deref() == slice
-            && matches!(
-                s.state,
-                StepState::Queued | StepState::Running | StepState::WaitingOwner
-            )
+        let under_way = matches!(
+            s.state,
+            StepState::Queued | StepState::Running | StepState::WaitingOwner
+        );
+        let same = match slice {
+            Some(_) => s.slice.as_deref() == slice,
+            None => s.slice.is_none() && (s.kind == kind || (launch && s.kind == StepKind::Worktree)),
+        };
+        under_way && same
     })
 }
 
@@ -324,6 +330,8 @@ pub struct Engine {
     started_at: Option<DateTime<Utc>>,
     word: EngineWord,
     reason: String,
+    /// The Claude sessions every context of this engine reads, cached ([`crate::sessions`]).
+    sessions: Arc<Mutex<SessionsMemo>>,
 }
 
 impl Engine {
@@ -340,11 +348,13 @@ impl Engine {
             started_at: None,
             word: EngineWord::Stopped,
             reason: String::new(),
+            sessions: Arc::new(Mutex::new(SessionsMemo::default())),
         }
     }
 
+    /// A context of the project, its Claude sessions read at most once per [`SESSIONS_TTL`].
     fn ctx(&self) -> Result<Ctx, CasterError> {
-        (self.ctx_for)(&self.root)
+        (self.ctx_for)(&self.root).map(|ctx| CachedSessions::wrap(ctx, &self.sessions, SESSIONS_TTL))
     }
 
     /// The state word and its reason now.
@@ -447,7 +457,7 @@ impl Engine {
             .into_iter()
             .filter(|s| s.state == StepState::Running && s.agent.is_some())
         {
-            self.agents.cancel(&rec);
+            self.agents.cancel(&mut rec);
             rec.state = StepState::Cancelled;
             rec.resumable = true;
             rec.ended_at = Some(now);
@@ -615,12 +625,15 @@ impl Engine {
             .into_iter()
             .filter(|s| s.state == StepState::Running && s.agent.is_some())
         {
-            match self.agents.poll(ctx, &rec) {
+            let before = rec.clone();
+            match self.agents.poll(ctx, &mut rec) {
                 AgentPoll::Ended(end) => self.ended(&mut rec, end, ctx.now()),
                 AgentPoll::Relaunched(agent) => {
                     rec.agent = Some(agent);
                     self.persist(&rec);
                 }
+                // The agents may have updated the step's tallies (run time, stalls, send-backs, cost).
+                _ if rec != before => self.persist(&rec),
                 _ => {}
             }
         }

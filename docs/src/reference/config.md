@@ -199,6 +199,8 @@ snapshot_max_age_min = 10
 [engine]
 max_agents = 2
 worktrees = "../{project}-lanes"
+claude_auth = "subscription"
+cargo_jobs = 2
 
 [policy]
 deny_bash = []

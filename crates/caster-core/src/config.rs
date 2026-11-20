@@ -1804,7 +1804,7 @@ static ROWS: &[Row] = &[
     p(
         "engine",
         Section,
-        "The engine: how many agents it runs and where it makes lanes.",
+        "The engine: how many agents it runs, where it makes lanes, and what its agents get.",
     ),
     p(
         "engine.max_agents",
@@ -1815,6 +1815,16 @@ static ROWS: &[Row] = &[
         "engine.worktrees",
         Leaf,
         "Where the engine makes lane worktrees, relative to the main checkout; {project} is the project ID.",
+    ),
+    p(
+        "engine.claude_auth",
+        Leaf,
+        "How agent steps sign in: subscription (no ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN) or inherit.",
+    ),
+    p(
+        "engine.cargo_jobs",
+        Leaf,
+        "CARGO_BUILD_JOBS of every agent step: the cargo jobs one step runs at once.",
     ),
     p("policy", Section, "Project rules added to the built-in policy."),
     p(

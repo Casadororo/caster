@@ -338,7 +338,9 @@
           "$ref": "#/$defs/EngineSection",
           "default": {
             "max_agents": 2,
-            "worktrees": "../{project}-lanes"
+            "worktrees": "../{project}-lanes",
+            "claude_auth": "subscription",
+            "cargo_jobs": 2
           }
         },
         "policy": {
@@ -1204,11 +1206,40 @@
           "description": "Where the engine makes the lanes' worktrees, relative to the main checkout; `{project}` is the project ID.",
           "type": "string",
           "default": "../{project}-lanes"
+        },
+        "claude_auth": {
+          "description": "How an agent step's session authenticates (engine §4.2).",
+          "$ref": "#/$defs/ClaudeAuth",
+          "default": "subscription"
+        },
+        "cargo_jobs": {
+          "description": "`CARGO_BUILD_JOBS` of an agent step (engine §4.2).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "default": 2
         }
       },
       "required": [
         "max_agents",
-        "worktrees"
+        "worktrees",
+        "claude_auth",
+        "cargo_jobs"
+      ]
+    },
+    "ClaudeAuth": {
+      "description": "`[engine] claude_auth`: what an agent step's `claude` authenticates with (engine §4.2).",
+      "oneOf": [
+        {
+          "description": "The owner's subscription: the step loses `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`.",
+          "type": "string",
+          "const": "subscription"
+        },
+        {
+          "description": "The step keeps the API credentials of the engine's environment.",
+          "type": "string",
+          "const": "inherit"
+        }
       ]
     },
     "PolicySection": {

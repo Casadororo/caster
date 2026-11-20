@@ -296,8 +296,20 @@ fn orchestrator_registration_needs_token_or_owner_prompt() {
     );
 }
 
-fn write_step_token(w: &World, nonce: &str, role: Role, expires_in_min: i64) {
+/// A start's step token of the `build` step for `session`.
+fn write_step_token(w: &World, nonce: &str, role: Role, expires_in_min: i64, session: &str) {
     let mut token = caster_hooks::files::StepToken::default();
+    token.session_id = Some(session.into());
+    write_token_file(w, nonce, token, role, expires_in_min);
+}
+
+fn write_token_file(
+    w: &World,
+    nonce: &str,
+    mut token: caster_hooks::files::StepToken,
+    role: Role,
+    expires_in_min: i64,
+) {
     token.step = "build".into();
     token.role = role;
     token.slice = ID.into();
@@ -364,7 +376,7 @@ fn session_roles(w: &World) -> Vec<SessionRole> {
 #[test]
 fn step_token_registers_the_role_once() {
     let w = World::new();
-    write_step_token(&w, "step-once", Role::Lane, 10);
+    write_step_token(&w, "step-once", Role::Lane, 10, "headless-lane");
     let who = step_session("headless-lane", &w.lane, "step-once");
     start_step_with_caster(&w, &who, "step-once");
     let sessions = w.sessions();
@@ -393,7 +405,7 @@ fn step_token_registers_the_role_once() {
     w.run(HookEvent::SessionStart, &reused, json!({"source": "startup"}));
     assert_eq!(role_of(&w, "headless-reused"), Role::Interactive);
 
-    write_step_token(&w, "step-expired", Role::Reviewer, -1);
+    write_step_token(&w, "step-expired", Role::Reviewer, -1, "headless-expired");
     let expired = step_session("headless-expired", &w.lane, "step-expired");
     w.run(HookEvent::SessionStart, &expired, json!({"source": "startup"}));
     assert_eq!(role_of(&w, "headless-expired"), Role::Interactive);
@@ -401,10 +413,99 @@ fn step_token_registers_the_role_once() {
 }
 
 #[test]
+fn step_token_registers_only_the_session_it_names() {
+    let w = World::new();
+    // A start's token presented by another session registers nothing, and is spent.
+    write_step_token(&w, "step-for-picked", Role::Lane, 10, "picked-session");
+    let other = step_session("other-session", &w.lane, "step-for-picked");
+    w.run(HookEvent::SessionStart, &other, json!({"source": "startup"}));
+    assert!(
+        w.sessions()
+            .get("other-session")
+            .is_none_or(|s| s.registered_at.is_none())
+    );
+    assert!(!w.ops.join("engine/tokens/step-for-picked.json").exists());
+    assert!(session_roles(&w).is_empty());
+    let picked = step_session("picked-session", &w.lane, "step-for-picked");
+    w.run(HookEvent::SessionStart, &picked, json!({"source": "startup"}));
+    assert!(
+        w.sessions()
+            .get("picked-session")
+            .is_none_or(|s| s.registered_at.is_none()),
+        "the spent token registers nobody afterwards"
+    );
+}
+
+#[test]
+fn a_resume_token_registers_the_resumed_session() {
+    let w = World::new();
+    // The resume's fresh token names the session it resumes, and registers the session the hook sees.
+    let mut token = caster_hooks::files::StepToken::default();
+    token.resume_of = Some("headless-lane".into());
+    write_token_file(&w, "step-resume", token, Role::Lane, 10);
+    let who = step_session("headless-lane", &w.lane, "step-resume");
+    w.run(HookEvent::SessionStart, &who, json!({"source": "resume"}));
+    let sessions = w.sessions();
+    let entry = sessions.get("headless-lane").unwrap();
+    assert_eq!(
+        (entry.role, entry.via, entry.step.as_deref(), entry.source.as_deref()),
+        (Role::Lane, Some(RoleVia::StepToken), Some("build"), Some("resume"))
+    );
+    assert!(!w.ops.join("engine/tokens/step-resume.json").exists());
+    let ctx = w.ctx_at(&w.lane, &[("CASTER_ENGINE_STEP", "build")]);
+    assert_eq!(
+        caster_hooks::resolve_role(&ctx, &who.input(HookEvent::PreToolUse, json!({}))),
+        Role::Lane
+    );
+}
+
+#[test]
+fn an_engine_step_session_without_a_registration_is_confined() {
+    let w = World::new();
+    let input = |session: &str| Who::session(session, &w.lane).input(HookEvent::PreToolUse, json!({}));
+    let role = |session: &str, step: Option<&str>| {
+        let extra: Vec<(&str, &str)> = step.map(|s| ("CASTER_ENGINE_STEP", s)).into_iter().collect();
+        caster_hooks::resolve_role(&w.ctx_at(&w.lane, &extra), &input(session))
+    };
+    // Unregistered: interactive without the variable, the confined role with it.
+    assert_eq!(role("forged", None), Role::Interactive);
+    assert_eq!(role("forged", Some("build")), caster_hooks::CONFINED);
+    assert_eq!(caster_hooks::CONFINED, Role::Digest);
+    // The orchestrator forging the variable only loses rights.
+    assert_eq!(role(ORCH, None), Role::Orchestrator);
+    assert_eq!(role(ORCH, Some("build")), caster_hooks::CONFINED);
+    // A registered step session keeps its role for its own step only.
+    write_step_token(&w, "step-own", Role::Lane, 10, "headless-own");
+    let own = step_session("headless-own", &w.lane, "step-own");
+    w.run(HookEvent::SessionStart, &own, json!({"source": "startup"}));
+    assert_eq!(role("headless-own", Some("build")), Role::Lane);
+    assert_eq!(role("headless-own", Some("review")), caster_hooks::CONFINED);
+
+    // The confined session writes nothing, even in the lane's worktree, and reads no review.
+    let forged = Who::session("forged", &w.lane).with_env("CASTER_ENGINE_STEP", "build");
+    assert_denied(
+        &w.pre(
+            &forged,
+            "Write",
+            json!({"file_path": w.at_lane("src/x.rs"), "content": "x"}),
+        ),
+        "R-REV-01",
+    );
+    assert_denied(&w.bash(&forged, "rm -rf src"), "R-REV-01");
+    // Without the variable the same unregistered session is the owner's interactive one.
+    let plain = Who::session("forged", &w.lane);
+    assert_passed(&w.pre(
+        &plain,
+        "Write",
+        json!({"file_path": w.at_lane("src/x.rs"), "content": "x"}),
+    ));
+}
+
+#[test]
 fn step_token_never_falls_back_to_the_up_token() {
     let w = World::new();
     write_token(&w, "n0nce-up", 10);
-    write_step_token(&w, "step-stale", Role::Lane, -1);
+    write_step_token(&w, "step-stale", Role::Lane, -1, "headless-stale");
     let who = step_session("headless-stale", &w.lane, "step-stale").with_env("CASTER_UP_TOKEN", "n0nce-up");
     let out = w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
     assert!(!context(&out).contains("orchestrator"), "{out:?}");
@@ -430,7 +531,7 @@ fn caster_role_without_a_token_is_interactive() {
 #[test]
 fn registered_lane_session_is_confined_to_its_worktree() {
     let w = World::new();
-    write_step_token(&w, "step-confined", Role::Lane, 10);
+    write_step_token(&w, "step-confined", Role::Lane, 10, "headless-confined");
     let who = step_session("headless-confined", w.root(), "step-confined");
     w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
     assert_denied(

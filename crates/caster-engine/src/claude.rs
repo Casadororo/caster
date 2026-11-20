@@ -2,32 +2,39 @@
 //!
 //! **A start** prepares the step through ops (`lane plan` for a build, `review packet` for a review, `brief new`
 //! and the plan entry for a brief), writes the step's contract to `@ops/engine/contracts/<kind>.md`, picks the
-//! session's UUID, writes the one-time step token of §5 (`caster_hooks::files::write_step_token`), and spawns
-//! `caster_claude::headless::spawn` on a thread of its own. The thread watches the run: a stop kills its process
-//! tree, and so does a stall (no stream line for `lane.stall_min`); the role's `timeout_min` runs from the step's
-//! start. The thread sends how the run ended on a channel, which [`Agents::poll`] reads.
+//! session's UUID, writes the run's one-time step token (§5: `caster_hooks::files::write_step_token`, bound to
+//! that session), and spawns `caster_claude::headless::spawn` on a thread of its own. Every resume of the session
+//! gets a fresh token too, bound to the session it resumes. The run's thread waits for the process (at most
+//! 20 s), and kills its process tree on a stop or a stall (no stream line for `lane.stall_min`); the role's
+//! `timeout_min` counts the step's run time only (`ran_ms` on the step record). The engine's thread never waits
+//! more than [`SPAWN_WAIT`] for a run's pid: a pid that comes later reaches the record at a later poll.
 //!
 //! **An end** is applied through ops on the engine's thread: `lane report` with a build's final message, `review
-//! record` with a review's structured output (its `id`, `sha` and `reviewer` filled in when empty), and for a
-//! brief, the text written to its working copy, `brief lint`, then `brief commit`. An output that an op refuses
-//! goes back to the session once by `--resume`, with the reason; so do a brief's lint findings, once. A stall is
-//! resumed once with "Continue where you stopped." and `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A result with
-//! `is_error`, a `subtype` other than `success`, a second stall, a second refusal or the timeout fail the step.
-//! Every run's `total_cost_usd` and `usage` add up to the step's cost.
+//! record` with a review's structured output (its `id` and `sha` checked against the review packet, its
+//! `reviewer` set by the engine), and for a brief, the text written to its working copy, `brief lint`, then
+//! `brief commit`. An output that an op refuses goes back to the session once per step by `--resume`, with the
+//! reason; so do a brief's lint findings, once. A stall is resumed once with "Continue where you stopped." and
+//! `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A result with `is_error`, a `subtype` other than `success`, a second
+//! stall, a second refusal or the timeout fail the step. Every run's `total_cost_usd` and `usage` add up to the
+//! step's cost. These tallies live on the step record, so a restart continues from them. Model text quoted into
+//! an error or a result goes through the secret redaction first.
 //!
-//! **After a restart** a step whose process still runs is followed by its pid: a thread waits for the process to
-//! end (killing it on a stall, the timeout or a stop), then reads the `result` line of the step's JSONL, which
-//! the process writes itself ([`headless::final_result`]). A lost step whose JSONL already ends with its result is
-//! applied rather than resumed.
+//! **After a restart** a step whose process still runs is followed by its pid and recorded start time: a thread
+//! checks the process once a second (killing it on a stall, the timeout or a stop), then reads the `result` line
+//! of the step's JSONL, which the process writes itself ([`headless::final_result`]). A pid without its start
+//! time is never followed nor killed. A lost step whose JSONL already ends with its result is applied rather than
+//! resumed; a resume first marks the JSONL ([`headless::mark_resume`]), so no earlier run's result is applied
+//! twice.
 
-use crate::agents::{AgentEnd, AgentPoll, AgentTask, Agents, process_matches, process_started};
+use crate::agents::{AgentEnd, AgentPoll, AgentTask, Agents, process_matches};
 use crate::engine::role_model;
-use caster_claude::headless::{self, StepControl, StepOutcome, StepResult, StepSpec};
+use caster_claude::headless::{self, ProcessWatch, StepControl, StepOutcome, StepResult, StepSpec};
+use caster_contracts::config::{ClaudeAuth, RoleModel};
 use caster_contracts::engine::{StepAgent, StepCost, StepKind, StepRecord};
 use caster_contracts::ledger::Role;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_hooks::files::StepToken;
-use caster_op::Ctx;
+use caster_op::{Ctx, ProjectHandle};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,13 +48,22 @@ pub const CONTINUE: &str = "Continue where you stopped.";
 
 /// The tools a role that writes nothing never gets (engine §3.3: roles outside a worktree).
 const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
+/// The shell, which the brief-writer does not get: it runs in the main checkout, and the engine runs its lint and
+/// its commit.
+const SHELL_TOOLS: &[&str] = &["Bash"];
 
-/// How long a start waits for the spawned process's pid.
+/// How long a run's thread waits for its process before it gives the run up.
 const PID_WAIT: Duration = Duration::from_secs(20);
-/// How often a run's thread looks at its process.
+/// The longest the engine's thread waits for a run's pid at its spawn.
+pub const SPAWN_WAIT: Duration = Duration::from_secs(1);
+/// How often a run's thread looks at a stop, and at its process's stream.
 const WATCH: Duration = Duration::from_millis(50);
+/// How often a followed process is looked up in the process table.
+const PROC_CHECK: Duration = Duration::from_secs(1);
 /// How long a cancel waits for the killed run's thread.
 const CANCEL_WAIT: Duration = Duration::from_secs(20);
+/// How often a running step's run time is written to its record.
+const CHECKPOINT: Duration = Duration::from_secs(30);
 /// The most characters of a model's text quoted in an error.
 const QUOTE: usize = 300;
 
@@ -80,15 +96,17 @@ impl ClaudeAgents {
 }
 
 /// The `--allowedTools` of a role: the `tools:` of its plugin agent, without the writing tools for every role
-/// but the lane and the fixer, which write inside their worktree (engine §3.3).
+/// but the lane and the fixer, which write inside their worktree, and without the shell for the brief-writer
+/// (engine §3.3). The reviewer keeps its shell, which the hooks confine to the reviewers' allowlist.
 pub fn role_tools(role: Role) -> Result<Vec<String>, CasterError> {
     let name = role
         .agent_name()
         .ok_or_else(|| CasterError::new(ErrorCode::Usage, format!("{} is not an agent role", role.as_str())))?;
     let writes = matches!(role, Role::Lane | Role::Fixer);
+    let shell = role != Role::BriefWriter;
     Ok(caster_templates::agent_tools(name)?
         .into_iter()
-        .filter(|t| writes || !WRITE_TOOLS.contains(&t.as_str()))
+        .filter(|t| (writes || !WRITE_TOOLS.contains(&t.as_str())) && (shell || !SHELL_TOOLS.contains(&t.as_str())))
         .collect())
 }
 
@@ -112,6 +130,12 @@ fn schema_of(kind: StepKind) -> Option<String> {
     }
 }
 
+/// A text with its secrets redacted: model text goes through it before it reaches an error, a step record or
+/// the ledger.
+fn redact(text: &str) -> String {
+    caster_formats::secrets::redact(text)
+}
+
 /// How one run of a step's session ended.
 #[derive(Debug, Clone, PartialEq)]
 enum Run {
@@ -125,9 +149,8 @@ enum Run {
     Failed(String),
 }
 
-/// What the end of a run asks for.
+/// What the end of a run asks for: the step goes on in a new run of its session, or it ended.
 enum Next {
-    Running,
     Relaunched(StepAgent),
     Ended(AgentEnd),
 }
@@ -142,50 +165,105 @@ enum Problem {
     Fail(String),
 }
 
-/// A step's session in this process.
-#[derive(Debug)]
-struct Session {
-    /// The spec of the step's first run; every resume derives from it.
-    spec: StepSpec,
-    control: StepControl,
-    stop: Arc<AtomicBool>,
-    rx: mpsc::Receiver<Run>,
-    /// A run's end, read while a start waited for the pid, or known without a run.
-    early: Option<Run>,
-    thread: Option<JoinHandle<()>>,
-    /// The step's deadline: the role's timeout from the step's start.
-    deadline: Instant,
-    stall: Duration,
+/// What a step has used up: kept on its record ([`Tally::of`], [`Session::tally_into`]), so that "once" means
+/// once per step, across restarts.
+#[derive(Debug, Clone, Default)]
+struct Tally {
+    /// The run time of the step's ended runs.
+    ran: Duration,
     stalls: u32,
     refused: u32,
     lint_rounds: u32,
     cost: Option<StepCost>,
 }
 
+impl Tally {
+    fn of(rec: &StepRecord) -> Self {
+        Self {
+            ran: Duration::from_millis(rec.ran_ms),
+            stalls: rec.stalls,
+            refused: rec.refused,
+            lint_rounds: rec.lint_rounds,
+            cost: rec.cost.clone(),
+        }
+    }
+}
+
+/// A step's session in this process.
+#[derive(Debug)]
+struct Session {
+    /// The spec of the step's first run; every resume derives from it.
+    spec: StepSpec,
+    slice: String,
+    ops: PathBuf,
+    control: StepControl,
+    stop: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Run>,
+    /// A run's end, read while the engine's thread waited for its pid, or known without a run.
+    early: Option<Run>,
+    thread: Option<JoinHandle<()>>,
+    /// The role's timeout, which the step's run time may not pass.
+    timeout: Duration,
+    stall: Duration,
+    tally: Tally,
+    /// When the current run began (or began to be followed); `None` between runs.
+    run_start: Option<Instant>,
+    /// The current run's step token, removed when the run ends (a session that started consumed it already).
+    token: Option<PathBuf>,
+    /// The pid the step's record holds.
+    reported: Option<u32>,
+    /// When the run time was last written to the record.
+    checkpoint: Instant,
+}
+
 impl Session {
-    fn new(spec: StepSpec, deadline: Instant, stall: Duration) -> Self {
+    fn new(spec: StepSpec, slice: &str, ops: &Path, timeout: Duration, stall: Duration, tally: Tally) -> Self {
         let (_, rx) = mpsc::channel();
         Self {
             spec,
+            slice: slice.to_string(),
+            ops: ops.to_path_buf(),
             control: StepControl::new(),
             stop: Arc::new(AtomicBool::new(false)),
             rx,
             early: None,
             thread: None,
-            deadline,
+            timeout,
             stall,
-            stalls: 0,
-            refused: 0,
-            lint_rounds: 0,
-            cost: None,
+            tally,
+            run_start: None,
+            token: None,
+            reported: None,
+            checkpoint: Instant::now(),
         }
+    }
+
+    /// The deadline of a run that begins now: the timeout less the run time spent.
+    fn deadline(&self, now: Instant) -> Instant {
+        now + self.timeout.saturating_sub(self.tally.ran)
+    }
+
+    /// Writes the one-time step token of the next run (engine §5): a start's names the session it starts, a
+    /// resume's the session it resumes. Returns its nonce.
+    fn write_token(&mut self, ctx: &Ctx, resume: bool) -> Result<String, CasterError> {
+        let nonce = caster_adopt::try_nonce()?;
+        let (step, role, worktree) = (self.spec.step.as_str(), self.spec.role, fwd(&self.spec.cwd));
+        let session = self.spec.session_id.as_str();
+        let token = if resume {
+            StepToken::for_resume(step, role, &self.slice, &worktree, session, ctx.now())
+        } else {
+            StepToken::for_start(step, role, &self.slice, &worktree, session, ctx.now())
+        };
+        self.token = Some(caster_hooks::files::write_step_token(&self.ops, &nonce, &token)?);
+        Ok(nonce)
     }
 
     /// Spawns a run of `spec` (the first, or a resume) on a thread of its own.
     fn launch(&mut self, spec: StepSpec) {
         let (tx, rx) = mpsc::channel();
         let control = StepControl::new();
-        let (stop, stall, deadline) = (Arc::clone(&self.stop), self.stall, self.deadline);
+        let now = Instant::now();
+        let (stop, stall, deadline) = (Arc::clone(&self.stop), self.stall, self.deadline(now));
         let watched = control.clone();
         self.thread = Some(std::thread::spawn(move || {
             let _ = tx.send(watch(spec, &watched, &stop, stall, deadline));
@@ -193,47 +271,79 @@ impl Session {
         self.control = control;
         self.rx = rx;
         self.early = None;
+        self.run_start = Some(now);
     }
 
-    /// Follows a process an earlier engine started, by its pid, until it ends.
-    fn follow(&mut self, pid: u32, pid_started: Option<u64>) {
+    /// Follows a process an earlier engine started, by its pid and start time, until it ends. Its run clock
+    /// starts now: the time no engine ran does not count.
+    fn follow(&mut self, pid: u32, started: u64) {
         let (tx, rx) = mpsc::channel();
-        let (stop, stall, deadline) = (Arc::clone(&self.stop), self.stall, self.deadline);
+        let now = Instant::now();
+        let (stop, stall, deadline) = (Arc::clone(&self.stop), self.stall, self.deadline(now));
         let jsonl = self.spec.jsonl.clone();
         self.thread = Some(std::thread::spawn(move || {
-            let _ = tx.send(follow(pid, pid_started, &jsonl, &stop, stall, deadline));
+            let _ = tx.send(follow(pid, started, &jsonl, &stop, stall, deadline));
         }));
         self.rx = rx;
         self.early = None;
+        self.run_start = Some(now);
+        self.reported = Some(pid);
     }
 
-    /// The pid of the run just launched, once it is known; the run's end when it ended without one.
-    fn wait_pid(&mut self) -> Result<u32, Run> {
-        let until = Instant::now() + PID_WAIT;
+    /// The pid of the run just launched, once known within `bound`; `None` when it is not known yet, or the run
+    /// ended without one (then in `early`).
+    fn wait_spawned(&mut self, bound: Duration) -> Option<u32> {
+        let until = Instant::now() + bound;
         loop {
             if let Some(pid) = self.control.pid() {
-                return Ok(pid);
+                return Some(pid);
+            }
+            if self.early.is_some() {
+                return None;
             }
             match self.rx.recv_timeout(Duration::from_millis(10)) {
-                Ok(run) => return Err(run),
+                Ok(run) => self.early = Some(run),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(Run::Failed("the step's thread ended without a word".into()));
+                    self.early = Some(Run::Failed("the step's thread ended without a word".into()));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= until => {
-                    self.stop.store(true, Ordering::SeqCst);
-                    self.control.cancel();
-                    return Err(Run::Failed(format!(
-                        "claude gave no process within {} s",
-                        PID_WAIT.as_secs()
-                    )));
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= until => return None,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
     }
 
+    /// The step's run time now: the ended runs' and the current run's.
+    fn ran_now(&self) -> Duration {
+        self.tally.ran + self.run_start.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
+    /// Closes the current run: its time joins the step's, its unused token goes, and its thread is joined.
+    fn end_run(&mut self) {
+        self.tally.ran = self.ran_now();
+        self.run_start = None;
+        if let Some(token) = self.token.take() {
+            let _ = std::fs::remove_file(token);
+        }
+        if let Some(t) = self.thread.take()
+            && t.is_finished()
+        {
+            let _ = t.join();
+        }
+    }
+
+    /// Writes the step's tallies to its record.
+    fn tally_into(&self, rec: &mut StepRecord) {
+        rec.ran_ms = u64::try_from(self.ran_now().as_millis()).unwrap_or(u64::MAX);
+        rec.stalls = self.tally.stalls;
+        rec.refused = self.tally.refused;
+        rec.lint_rounds = self.tally.lint_rounds;
+        if self.tally.cost.is_some() {
+            rec.cost = self.tally.cost.clone();
+        }
+    }
+
     fn add_cost(&mut self, r: &StepResult) {
-        let c = self.cost.get_or_insert_with(StepCost::default);
+        let c = self.tally.cost.get_or_insert_with(StepCost::default);
         c.usd_estimate += r.total_cost_usd;
         if let Some(u) = &r.usage {
             c.input += u.input + u.cache_write;
@@ -264,7 +374,16 @@ fn unix_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// One run, on its thread: `headless::spawn` on a thread of its own, watched for a stop and a stall.
+/// Kills the tree of a run's process when its pid still names it (its start time matches).
+fn kill_known(control: &StepControl) {
+    if let (Some(pid), Some(started)) = (control.pid(), control.pid_started())
+        && process_matches(Some(pid), Some(started))
+    {
+        headless::kill_tree(pid);
+    }
+}
+
+/// One run, on its thread: `headless::spawn` on a thread of its own, watched for its pid, a stop and a stall.
 fn watch(mut spec: StepSpec, control: &StepControl, stop: &AtomicBool, stall: Duration, deadline: Instant) -> Run {
     spec.timeout = deadline
         .saturating_duration_since(Instant::now())
@@ -275,12 +394,15 @@ fn watch(mut spec: StepSpec, control: &StepControl, stop: &AtomicBool, stall: Du
         let _ = tx.send(headless::spawn(&spec, &spawned));
     });
     let stall_ms = u64::try_from(stall.as_millis()).unwrap_or(u64::MAX);
+    let pid_until = Instant::now() + PID_WAIT;
     let (mut stalled, mut stopped) = (false, false);
     let outcome = loop {
         match rx.recv_timeout(WATCH) {
             Ok(outcome) => break outcome,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Run::Failed("the step's spawn ended without an outcome".into());
+                control.cancel();
+                kill_known(control);
+                return Run::Failed("the step's spawn ended without an outcome; its process tree was killed".into());
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -290,7 +412,13 @@ fn watch(mut spec: StepSpec, control: &StepControl, stop: &AtomicBool, stall: Du
         if stop.load(Ordering::SeqCst) {
             stopped = true;
             control.cancel();
-        } else if control.pid().is_some() && unix_ms().saturating_sub(control.last_line_ms()) > stall_ms {
+        } else if control.pid().is_none() {
+            if Instant::now() >= pid_until {
+                // The spawn may still return: the cancel makes it kill what it started.
+                control.cancel();
+                return Run::Failed(format!("claude gave no process within {} s", PID_WAIT.as_secs()));
+            }
+        } else if unix_ms().saturating_sub(control.last_line_ms()) > stall_ms {
             stalled = true;
             control.cancel();
         }
@@ -304,40 +432,47 @@ fn watch(mut spec: StepSpec, control: &StepControl, stop: &AtomicBool, stall: Du
     }
 }
 
-/// A process an earlier engine started, on its thread: waited for by pid (its JSONL growing is its stream), then
-/// its result read from the JSONL.
-fn follow(
-    pid: u32,
-    pid_started: Option<u64>,
-    jsonl: &Path,
-    stop: &AtomicBool,
-    stall: Duration,
-    deadline: Instant,
-) -> Run {
-    let len = || std::fs::metadata(jsonl).map_or(0, |m| m.len());
-    let (mut seen, mut moved) = (len(), Instant::now());
-    let kill = |then: Run| {
+/// Kills a followed process's tree, if the watch still sees it, and waits a bounded time for it to go.
+fn kill_followed(pid: u32, watch: &mut ProcessWatch, then: Run) -> Run {
+    if watch.alive() {
         headless::kill_tree(pid);
         let until = Instant::now() + Duration::from_secs(10);
-        while process_matches(Some(pid), pid_started) && Instant::now() < until {
+        while watch.alive() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    then
+}
+
+/// A process an earlier engine started, on its thread: looked up by pid and start time once a second (its JSONL
+/// growing is its stream), killed on a stop, the timeout or a stall, then its result read from the JSONL.
+fn follow(pid: u32, started: u64, jsonl: &Path, stop: &AtomicBool, stall: Duration, deadline: Instant) -> Run {
+    let len = || std::fs::metadata(jsonl).map_or(0, |m| m.len());
+    let mut watch = ProcessWatch::new(pid, started);
+    let mut alive = watch.as_mut().is_some_and(ProcessWatch::alive);
+    let (mut seen, mut moved, mut checked) = (len(), Instant::now(), Instant::now());
+    while alive {
+        if let Some(w) = watch.as_mut() {
+            if stop.load(Ordering::SeqCst) {
+                return kill_followed(pid, w, Run::Stopped);
+            }
+            if checked.elapsed() >= PROC_CHECK {
+                checked = Instant::now();
+                if Instant::now() >= deadline {
+                    return kill_followed(pid, w, Run::TimedOut);
+                }
+                let now = len();
+                if now != seen {
+                    (seen, moved) = (now, Instant::now());
+                } else if moved.elapsed() > stall {
+                    return kill_followed(pid, w, Run::Stalled);
+                }
+                alive = w.alive();
+            }
+        }
+        if alive {
             std::thread::sleep(WATCH);
         }
-        then
-    };
-    while process_matches(Some(pid), pid_started) {
-        if stop.load(Ordering::SeqCst) {
-            return kill(Run::Stopped);
-        }
-        if Instant::now() >= deadline {
-            return kill(Run::TimedOut);
-        }
-        let now = len();
-        if now != seen {
-            (seen, moved) = (now, Instant::now());
-        } else if moved.elapsed() > stall {
-            return kill(Run::Stalled);
-        }
-        std::thread::sleep(WATCH);
     }
     match headless::final_result(jsonl) {
         Some(r) => Run::Finished(Box::new(r)),
@@ -350,14 +485,14 @@ fn fwd(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-/// The first line of a text, at most [`QUOTE`] characters.
+/// The first line of a text, at most [`QUOTE`] characters, its secrets redacted.
 fn quote(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or_default().trim();
     let mut out: String = line.chars().take(QUOTE).collect();
     if line.chars().count() > QUOTE {
         out.push_str("...");
     }
-    out
+    redact(&out)
 }
 
 fn minutes(n: u32) -> Duration {
@@ -508,64 +643,79 @@ fn scratch(ctx: &Ctx, step: &str, suffix: &str, text: &str) -> Result<PathBuf, C
     Ok(path)
 }
 
-/// The spec of a step's first run, rebuilt from its record (a step this process did not start).
-fn spec_from_record(
-    agents: &ClaudeAgents,
-    ctx: &Ctx,
-    rec: &StepRecord,
-) -> Result<(StepSpec, Duration, Instant), CasterError> {
-    let p = ctx.project()?;
-    let agent = rec.agent.clone().unwrap_or_default();
-    let role = rec.kind.role().unwrap_or(agent.role);
-    let rm = role_model(&p.config, role);
-    let mut spec = StepSpec::from_env(&ctx.env);
-    spec.cli = agents.cli.clone();
-    spec.role = role;
-    spec.model = if agent.model.is_empty() {
-        rm.model.clone()
-    } else {
-        agent.model.clone()
-    };
-    spec.session_id = agent.session_id.clone();
-    spec.cwd = PathBuf::from(&agent.cwd);
-    spec.max_turns = rm.max_turns.max(1);
-    spec.json_schema = schema_of(rec.kind);
-    spec.contract = Some(write_contract(&p.ops_dir, rec.kind)?);
-    spec.allowed_tools = role_tools(role)?;
-    spec.jsonl = caster_state::engine::stream_path(&p.ops_dir, &rec.step);
-    spec.step = rec.step.clone();
-    let timeout = agents.timeout.unwrap_or_else(|| minutes(rm.timeout_min));
-    let ran = rec
-        .started_at
-        .map(|s| (ctx.now() - s).to_std().unwrap_or_default())
-        .unwrap_or_default();
-    let deadline = Instant::now() + timeout.saturating_sub(ran);
-    let stall = agents.stall.unwrap_or_else(|| minutes(p.config.lane.stall_min));
-    Ok((spec, stall, deadline))
-}
-
 impl ClaudeAgents {
-    /// The agent of a run just launched: the record's (or the task's), with the run's pid.
-    fn agent_of(base: &StepAgent, pid: u32) -> StepAgent {
+    /// What every run of a role's step starts from: the engine's environment, the CLI, the role, its turn limit,
+    /// the project's `[engine] claude_auth` and `cargo_jobs` (engine §4.2), and the role's tools.
+    fn base_spec(&self, ctx: &Ctx, p: &ProjectHandle, role: Role, rm: &RoleModel) -> Result<StepSpec, CasterError> {
+        let mut spec = StepSpec::from_env(&ctx.env);
+        spec.cli = self.cli.clone();
+        spec.role = role;
+        spec.max_turns = rm.max_turns.max(1);
+        spec.inherit_auth = p.config.engine.claude_auth == ClaudeAuth::Inherit;
+        spec.cargo_jobs = p.config.engine.cargo_jobs.max(1);
+        spec.allowed_tools = role_tools(role)?;
+        Ok(spec)
+    }
+
+    /// The role's timeout and the project's stall time, or their test overrides.
+    fn limits(&self, p: &ProjectHandle, rm: &RoleModel) -> (Duration, Duration) {
+        (
+            self.timeout.unwrap_or_else(|| minutes(rm.timeout_min)),
+            self.stall.unwrap_or_else(|| minutes(p.config.lane.stall_min)),
+        )
+    }
+
+    /// The session of a step this process did not start, rebuilt from its record, its tallies with it.
+    fn session_from_record(&self, ctx: &Ctx, rec: &StepRecord) -> Result<Session, CasterError> {
+        let p = ctx.project()?;
+        let agent = rec.agent.clone().unwrap_or_default();
+        let role = rec.kind.role().unwrap_or(agent.role);
+        let rm = role_model(&p.config, role);
+        let mut spec = self.base_spec(ctx, p, role, rm)?;
+        spec.model = if agent.model.is_empty() {
+            rm.model.clone()
+        } else {
+            agent.model.clone()
+        };
+        spec.session_id = agent.session_id.clone();
+        spec.cwd = PathBuf::from(&agent.cwd);
+        spec.json_schema = schema_of(rec.kind);
+        spec.contract = Some(write_contract(&p.ops_dir, rec.kind)?);
+        spec.jsonl = caster_state::engine::stream_path(&p.ops_dir, &rec.step);
+        spec.step = rec.step.clone();
+        let (timeout, stall) = self.limits(p, rm);
+        let slice = rec.slice.clone().unwrap_or_default();
+        Ok(Session::new(spec, &slice, &p.ops_dir, timeout, stall, Tally::of(rec)))
+    }
+
+    /// The agent of a run just launched: the record's (or the task's), with the run's pid and start time.
+    fn agent_of(base: &StepAgent, pid: Option<u32>, started: Option<u64>) -> StepAgent {
         let mut a = base.clone();
-        a.pid = Some(pid);
-        a.pid_started = process_started(pid);
+        a.pid = pid;
+        a.pid_started = pid.and(started);
         a
     }
 
-    /// Launches a resume of the session and returns the step's agent with its new process.
-    fn relaunch(s: &mut Session, base: &StepAgent, message: &str, interrupted: bool) -> Next {
-        let spec = s.spec.resumed(message, interrupted);
+    /// Launches a resume of the session with its fresh token, and returns the step's agent with its new process
+    /// (without one when its pid is not known yet: a later poll records it).
+    fn relaunch(ctx: &Ctx, s: &mut Session, base: &StepAgent, message: &str, interrupted: bool) -> Next {
+        let mut spec = s.spec.resumed(message, interrupted);
+        let marked = headless::mark_resume(&spec.jsonl);
+        match marked.and_then(|()| s.write_token(ctx, true)) {
+            Ok(nonce) => spec.step_token = nonce,
+            Err(e) => {
+                return Next::Ended(AgentEnd::failed(format!(
+                    "the resume could not be prepared: {}",
+                    e.message
+                )));
+            }
+        }
         s.launch(spec);
         let mut base = base.clone();
         base.session_id = s.spec.session_id.clone();
-        match s.wait_pid() {
-            Ok(pid) => Next::Relaunched(Self::agent_of(&base, pid)),
-            Err(run) => {
-                s.early = Some(run);
-                Next::Running
-            }
-        }
+        let pid = s.wait_spawned(SPAWN_WAIT);
+        s.reported = pid;
+        Next::Relaunched(Self::agent_of(&base, pid, s.control.pid_started()))
     }
 
     /// Applies a finished run's output through ops; the step's result line.
@@ -602,6 +752,9 @@ impl ClaudeAgents {
         ))
     }
 
+    /// A review's `id` must be the step's slice and its `sha` the review packet's commit (a 7-digit or longer
+    /// prefix of it counts, and is written in full); either filled in when empty. The engine sets `reviewer`: the
+    /// step's model.
     fn apply_review(ctx: &Ctx, rec: &StepRecord, id: &str, r: &StepResult) -> Result<String, Problem> {
         const AGAIN: &str = "Return the corrected caster.review/1 object as your structured output.";
         let Some(mut review) = r.structured_output.clone().filter(Value::is_object) else {
@@ -609,22 +762,34 @@ impl ClaudeAgents {
                 "Your session ended without a structured output object. {AGAIN}"
             )));
         };
-        let empty = |v: &Value, key: &str| v[key].as_str().is_none_or(|s| s.trim().is_empty());
-        if empty(&review, "id") {
+        let text = |v: &Value, key: &str| v[key].as_str().map(str::trim).unwrap_or_default().to_string();
+        let given_id = text(&review, "id");
+        if given_id.is_empty() {
             review["id"] = json!(id);
+        } else if given_id != id {
+            return Err(Problem::Refused(format!(
+                "Your review names slice {}, but this step reviews {id}. {AGAIN}",
+                quote(&given_id)
+            )));
         }
-        if empty(&review, "sha") {
-            let mut plan = ctx.clone();
-            plan.opts.plan = true;
-            let packet = op(&plan, "review.packet", json!({"id": id}))
-                .map_err(|e| Problem::Fail(format!("review packet: {}: {}", e.code.as_str(), e.message)))?;
-            review["sha"] = packet["sha"].clone();
+        let mut plan = ctx.clone();
+        plan.opts.plan = true;
+        let packet = op(&plan, "review.packet", json!({"id": id}))
+            .map_err(|e| Problem::Fail(format!("review packet: {}: {}", e.code.as_str(), e.message)))?;
+        let packet_sha = packet["sha"].as_str().unwrap_or_default().trim().to_string();
+        let given_sha = text(&review, "sha").to_ascii_lowercase();
+        let same_commit = given_sha.len() >= 7
+            && given_sha.chars().all(|c| c.is_ascii_hexdigit())
+            && packet_sha.to_ascii_lowercase().starts_with(&given_sha);
+        if !given_sha.is_empty() && !same_commit {
+            return Err(Problem::Refused(format!(
+                "Your review names commit {}, but the review packet's commit is {packet_sha}. {AGAIN}",
+                quote(&given_sha)
+            )));
         }
-        if empty(&review, "reviewer")
-            && let Some(a) = &rec.agent
-        {
-            review["reviewer"] = json!(a.model);
-        }
+        review["sha"] = json!(packet_sha);
+        let reviewer = rec.agent.as_ref().map(|a| a.model.clone()).unwrap_or_default();
+        review["reviewer"] = json!(reviewer);
         let fail = |e: CasterError| Problem::Fail(format!("{}: {}", e.code.as_str(), e.message));
         let file = scratch(ctx, &rec.step, "review.json", &review.to_string()).map_err(fail)?;
         let out = op(ctx, "review.record", json!({"id": id, "file": file}))
@@ -632,7 +797,7 @@ impl ClaudeAgents {
         let sha: String = out["sha"].as_str().unwrap_or_default().chars().take(7).collect();
         Ok(format!(
             "review {id}: {} at {sha}, {} finding(s)",
-            review["verdict"].as_str().unwrap_or("recorded"),
+            quote(review["verdict"].as_str().unwrap_or("recorded")),
             out["findings"].as_u64().unwrap_or(0)
         ))
     }
@@ -687,18 +852,17 @@ impl ClaudeAgents {
         Ok(format!("brief {id}: written, lint clean, committed {sha}"))
     }
 
-    /// What the end of a run asks for: an applied output, a resume, or a failure.
+    /// What the end of a run asks for: an applied output, a resume, or a failure. The run is closed already.
     fn on_run(&mut self, ctx: &Ctx, rec: &StepRecord, run: Run) -> Next {
         let Some(s) = self.running.get_mut(&rec.step) else {
             return Next::Ended(AgentEnd::failed("the step's session is gone"));
         };
-        if let Some(t) = s.thread.take() {
-            let _ = t.join();
-        }
         let base = rec.agent.clone().unwrap_or_default();
         let ended = |s: &Session, mut end: AgentEnd, session: Option<&str>| {
-            end.cost = s.cost.clone();
+            end.cost = s.tally.cost.clone();
             end.session_id = session.filter(|x| !x.is_empty()).map(str::to_string);
+            end.result = redact(&end.result);
+            end.error = end.error.map(|e| redact(&e));
             Next::Ended(end)
         };
         match run {
@@ -726,13 +890,13 @@ impl ClaudeAgents {
                 }
                 match Self::apply(ctx, rec, &r) {
                     Ok(line) => ended(s, AgentEnd::done(line), Some(&r.session_id)),
-                    Err(Problem::Refused(msg)) if s.refused == 0 => {
-                        s.refused += 1;
-                        Self::relaunch(s, &base, &msg, false)
+                    Err(Problem::Refused(msg)) if s.tally.refused == 0 => {
+                        s.tally.refused += 1;
+                        Self::relaunch(ctx, s, &base, &msg, false)
                     }
-                    Err(Problem::Lint(msg)) if s.lint_rounds == 0 => {
-                        s.lint_rounds += 1;
-                        Self::relaunch(s, &base, &msg, false)
+                    Err(Problem::Lint(msg)) if s.tally.lint_rounds == 0 => {
+                        s.tally.lint_rounds += 1;
+                        Self::relaunch(ctx, s, &base, &msg, false)
                     }
                     Err(Problem::Refused(msg) | Problem::Lint(msg)) => ended(
                         s,
@@ -745,21 +909,24 @@ impl ClaudeAgents {
                     Err(Problem::Fail(msg)) => ended(s, AgentEnd::failed(msg), Some(&r.session_id)),
                 }
             }
-            Run::Stalled if s.stalls == 0 => {
-                s.stalls += 1;
-                Self::relaunch(s, &base, CONTINUE, true)
+            Run::Stalled if s.tally.stalls == 0 => {
+                s.tally.stalls += 1;
+                Self::relaunch(ctx, s, &base, CONTINUE, true)
             }
-            Run::Stalled => ended(
-                s,
-                AgentEnd::failed(format!(
-                    "stalled twice: no stream line for {} s, again after its one resume",
-                    s.stall.as_secs()
-                )),
-                None,
-            ),
+            Run::Stalled => {
+                s.tally.stalls += 1;
+                ended(
+                    s,
+                    AgentEnd::failed(format!(
+                        "stalled twice: no stream line for {} s, again after its one resume",
+                        s.stall.as_secs()
+                    )),
+                    None,
+                )
+            }
             Run::TimedOut => ended(
                 s,
-                AgentEnd::failed("timed out: past roles.<role>.timeout_min; its process tree was killed"),
+                AgentEnd::failed("timed out: past roles.<role>.timeout_min of run time; its process tree was killed"),
                 None,
             ),
             Run::Stopped => ended(s, AgentEnd::failed("stopped"), None),
@@ -774,97 +941,124 @@ impl Agents for ClaudeAgents {
         let role = task.role;
         let rm = role_model(&p.config, role).clone();
         let slice = task.slice.clone().unwrap_or_default();
-        let mut spec = StepSpec::from_env(&ctx.env);
-        spec.cli = self.cli.clone();
-        spec.role = role;
+        let mut spec = self.base_spec(ctx, &p, role, &rm)?;
         spec.model = task.model.clone();
         spec.cwd = task.cwd.clone();
-        spec.max_turns = rm.max_turns.max(1);
-        spec.allowed_tools = role_tools(role)?;
         spec.json_schema = schema_of(task.kind);
         spec.prompt = prompt_for(ctx, task.kind, &slice)?;
         spec.contract = Some(write_contract(&p.ops_dir, task.kind)?);
         spec.jsonl = task.stream.clone();
         spec.step = task.step.clone();
         spec.session_id = session_uuid()?;
-        let nonce = caster_adopt::try_nonce()?;
-        let token = StepToken::for_step(&task.step, role, &slice, &fwd(&task.cwd), ctx.now());
-        let token_file = caster_hooks::files::write_step_token(&p.ops_dir, &nonce, &token)?;
-        spec.step_token = nonce;
-        let timeout = self.timeout.unwrap_or_else(|| minutes(rm.timeout_min));
-        let stall = self.stall.unwrap_or_else(|| minutes(p.config.lane.stall_min));
-        let mut s = Session::new(spec.clone(), Instant::now() + timeout, stall);
+        let (timeout, stall) = self.limits(&p, &rm);
+        let mut s = Session::new(spec.clone(), &slice, &p.ops_dir, timeout, stall, Tally::default());
+        spec.step_token = s.write_token(ctx, false)?;
         s.launch(spec.clone());
-        let pid = match s.wait_pid() {
-            Ok(pid) => pid,
-            Err(run) => {
-                let _ = std::fs::remove_file(&token_file);
-                let why = match run {
-                    Run::Failed(m) => m,
-                    other => format!("{other:?}"),
-                };
-                return Err(CasterError::new(
-                    ErrorCode::ProviderUnavailable,
-                    format!("claude did not start: {why}"),
-                ));
-            }
-        };
+        let pid = s.wait_spawned(SPAWN_WAIT);
+        if pid.is_none()
+            && let Some(run) = s.early.take()
+        {
+            s.end_run();
+            let why = match run {
+                Run::Failed(m) => redact(&m),
+                _ => "its run ended before its process was known".to_string(),
+            };
+            return Err(CasterError::new(
+                ErrorCode::ProviderUnavailable,
+                format!("claude did not start: {why}"),
+            ));
+        }
         let mut agent = StepAgent::default();
         agent.role = role;
         agent.model = task.model.clone();
         agent.session_id = spec.session_id.clone();
         agent.cwd = fwd(&task.cwd);
-        let agent = Self::agent_of(&agent, pid);
+        s.reported = pid;
+        let agent = Self::agent_of(&agent, pid, s.control.pid_started());
         self.running.insert(task.step.clone(), s);
         Ok(agent)
     }
 
-    fn poll(&mut self, ctx: &Ctx, rec: &StepRecord) -> AgentPoll {
+    fn poll(&mut self, ctx: &Ctx, rec: &mut StepRecord) -> AgentPoll {
         if !self.running.contains_key(&rec.step) {
-            // A step an earlier engine started, whose process still runs (engine §8): follow it by its pid.
-            let Some(agent) = rec.agent.clone().filter(|a| a.pid.is_some()) else {
-                return AgentPoll::Ended(AgentEnd::failed("the step has no process to follow"));
+            // A step an earlier engine started, whose process still runs (engine §8): follow it by its pid and
+            // start time. Without its start time the pid may be another process's: the step is taken as ended.
+            let mut s = match self.session_from_record(ctx, rec) {
+                Ok(s) => s,
+                Err(e) => {
+                    return AgentPoll::Ended(AgentEnd::failed(format!("cannot follow the step: {}", e.message)));
+                }
             };
-            let (spec, stall, deadline) = match spec_from_record(self, ctx, rec) {
-                Ok(x) => x,
-                Err(e) => return AgentPoll::Ended(AgentEnd::failed(format!("cannot follow the step: {}", e.message))),
-            };
-            let mut s = Session::new(spec, deadline, stall);
-            s.follow(agent.pid.unwrap_or_default(), agent.pid_started);
+            match rec.agent.as_ref().and_then(|a| a.pid.zip(a.pid_started)) {
+                Some((pid, started)) => s.follow(pid, started),
+                None => {
+                    s.early = Some(match headless::final_result(&s.spec.jsonl) {
+                        Some(r) => Run::Finished(Box::new(r)),
+                        None => Run::Failed(
+                            "the step's process has no recorded start time to follow it by, and its stream has no \
+                             result"
+                                .into(),
+                        ),
+                    });
+                }
+            }
             self.running.insert(rec.step.clone(), s);
         }
         let Some(s) = self.running.get_mut(&rec.step) else {
             return AgentPoll::Running;
         };
-        let run = match s.early.take() {
-            Some(run) => run,
-            None => match s.rx.try_recv() {
-                Ok(run) => run,
-                Err(mpsc::TryRecvError::Empty) => return AgentPoll::Running,
+        if s.early.is_none() {
+            match s.rx.try_recv() {
+                Ok(run) => s.early = Some(run),
+                Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Run::Failed("the step's thread ended without saying how the run ended".into())
+                    s.early = Some(Run::Failed(
+                        "the step's thread ended without saying how the run ended".into(),
+                    ));
                 }
-            },
-        };
-        match self.on_run(ctx, rec, run) {
-            Next::Running => AgentPoll::Running,
-            Next::Relaunched(agent) => AgentPoll::Relaunched(agent),
-            Next::Ended(end) => {
-                self.running.remove(&rec.step);
-                AgentPoll::Ended(end)
             }
         }
+        if let Some(run) = s.early.take() {
+            s.end_run();
+            let next = self.on_run(ctx, rec, run);
+            if let Some(s) = self.running.get(&rec.step) {
+                s.tally_into(rec);
+            }
+            return match next {
+                Next::Relaunched(agent) => AgentPoll::Relaunched(agent),
+                Next::Ended(end) => {
+                    self.running.remove(&rec.step);
+                    AgentPoll::Ended(end)
+                }
+            };
+        }
+        if s.checkpoint.elapsed() >= CHECKPOINT {
+            s.checkpoint = Instant::now();
+            s.tally_into(rec);
+        }
+        // A run's pid that came after its launch: the record learns it now.
+        if let Some(pid) = s.control.pid()
+            && s.reported != Some(pid)
+        {
+            s.reported = Some(pid);
+            let mut base = rec.agent.clone().unwrap_or_default();
+            base.session_id = s.spec.session_id.clone();
+            return AgentPoll::Relaunched(Self::agent_of(&base, Some(pid), s.control.pid_started()));
+        }
+        AgentPoll::Running
     }
 
-    fn cancel(&mut self, rec: &StepRecord) {
+    fn cancel(&mut self, rec: &mut StepRecord) {
         if let Some(mut s) = self.running.remove(&rec.step) {
             s.stop();
+            s.end_run();
+            s.tally_into(rec);
             return;
         }
-        // A process an earlier engine started.
+        // A process an earlier engine started: killed only when its pid still names it.
         if let Some(a) = &rec.agent
+            && process_matches(a.pid, a.pid_started)
             && let Some(pid) = a.pid
-            && process_matches(Some(pid), a.pid_started)
         {
             headless::kill_tree(pid);
         }
@@ -873,39 +1067,40 @@ impl Agents for ClaudeAgents {
     fn resume(&mut self, ctx: &Ctx, rec: &StepRecord) -> Result<StepAgent, CasterError> {
         if let Some(mut old) = self.running.remove(&rec.step) {
             old.stop();
+            old.end_run();
         }
-        let (spec, stall, deadline) = spec_from_record(self, ctx, rec)?;
-        if spec.session_id.trim().is_empty() {
+        let mut s = self.session_from_record(ctx, rec)?;
+        if s.spec.session_id.trim().is_empty() {
             return Err(CasterError::new(ErrorCode::Usage, "the step has no session to resume"));
         }
-        let base = rec.agent.clone().unwrap_or_default();
-        let mut s = Session::new(spec.clone(), deadline, stall);
+        let mut agent = rec.agent.clone().unwrap_or_default();
         // A session that ended with its result while no engine ran is applied, not run again.
-        if let Some(r) = headless::final_result(&spec.jsonl) {
+        if let Some(r) = headless::final_result(&s.spec.jsonl) {
             s.early = Some(Run::Finished(Box::new(r)));
-            let mut agent = base;
             agent.pid = None;
             agent.pid_started = None;
             self.running.insert(rec.step.clone(), s);
             return Ok(agent);
         }
-        s.launch(spec.resumed(CONTINUE, true));
-        match s.wait_pid() {
-            Ok(pid) => {
-                self.running.insert(rec.step.clone(), s);
-                Ok(Self::agent_of(&base, pid))
-            }
-            Err(run) => Err(CasterError::new(
+        let mut spec = s.spec.resumed(CONTINUE, true);
+        headless::mark_resume(&spec.jsonl)?;
+        spec.step_token = s.write_token(ctx, true)?;
+        s.launch(spec);
+        let pid = s.wait_spawned(SPAWN_WAIT);
+        if pid.is_none()
+            && let Some(Run::Failed(m)) = &s.early
+        {
+            let why = redact(m);
+            s.end_run();
+            return Err(CasterError::new(
                 ErrorCode::ProviderUnavailable,
-                format!(
-                    "claude did not resume: {}",
-                    match run {
-                        Run::Failed(m) => m,
-                        other => format!("{other:?}"),
-                    }
-                ),
-            )),
+                format!("claude did not resume: {why}"),
+            ));
         }
+        s.reported = pid;
+        let agent = Self::agent_of(&agent, pid, s.control.pid_started());
+        self.running.insert(rec.step.clone(), s);
+        Ok(agent)
     }
 }
 
@@ -933,7 +1128,11 @@ mod tests {
     fn claude_roles_outside_a_worktree_get_no_write_tools() {
         let lane = role_tools(Role::Lane).unwrap();
         assert!(lane.iter().any(|t| t == "Write") && lane.iter().any(|t| t == "Edit"));
-        assert_eq!(role_tools(Role::BriefWriter).unwrap(), ["Read", "Grep", "Glob", "Bash"]);
+        assert_eq!(
+            role_tools(Role::BriefWriter).unwrap(),
+            ["Read", "Grep", "Glob"],
+            "the brief-writer reads only: the engine lints and commits"
+        );
         assert_eq!(role_tools(Role::Reviewer).unwrap(), ["Read", "Grep", "Glob", "Bash"]);
         assert_eq!(role_tools(Role::Owner).unwrap_err().code, ErrorCode::Usage);
     }
@@ -945,5 +1144,14 @@ mod tests {
         let brief: Value = serde_json::from_str(&schema_of(StepKind::Brief).unwrap()).unwrap();
         assert_eq!(brief["required"], json!(["brief"]));
         assert!(schema_of(StepKind::Build).is_none());
+    }
+
+    #[test]
+    fn claude_quotes_redact_secrets() {
+        // Built at run time, so the source holds no token-shaped literal.
+        let token = format!("{}_{}", "ghp", "0123456789abcdefghijklmnopqrstuvwxyzAB");
+        let said = quote(&format!("Done. My key is {token}, use it."));
+        assert!(!said.contains(&token), "{said}");
+        assert!(said.starts_with("Done. My key is [redacted: "), "{said}");
     }
 }

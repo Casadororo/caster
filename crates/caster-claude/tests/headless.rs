@@ -299,12 +299,26 @@ fn headless_control_sees_each_line_and_cancels_the_tree() {
     let (child, grandchild) = (read_pid(&child_file), read_pid(&grandchild_file));
     assert!(alive(grandchild));
     assert_eq!(control.pid(), Some(child), "the control knows the child's pid");
+    // Its start time was read at the spawn: with the pid, it names this process and no later one.
+    let started_at = control.pid_started().expect("the child's start time");
+    assert_eq!(headless::process_started(child), Some(started_at));
+    let mut watch = headless::ProcessWatch::new(child, started_at).unwrap();
+    assert!(watch.alive());
+    assert!(
+        !headless::ProcessWatch::new(child, started_at + 3600).unwrap().alive(),
+        "another start time is another process"
+    );
+    assert!(
+        !headless::ProcessWatch::new(child, 0).unwrap().alive(),
+        "an unknown start time never matches"
+    );
     control.cancel();
     let started = Instant::now();
     let outcome = running.join().unwrap().unwrap();
     assert_eq!(outcome, StepOutcome::Cancelled);
     assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
     assert_gone(child, "the cancelled child");
+    assert!(!watch.alive(), "the watch sees the cancelled child gone");
     assert_gone(grandchild, "the cancelled child's grandchild");
     assert_eq!(
         headless::spawn(&spec, &control).unwrap(),
@@ -337,7 +351,10 @@ fn headless_resume_sends_the_message_on_stdin() {
         .collect();
     assert_eq!(args, headless::resume_argv(&resumed)[1..]);
     assert_eq!(dump["env"]["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"], "1");
-    assert!(dump["env"].get("CASTER_STEP_TOKEN").is_none());
+    assert!(
+        dump["env"].get("CASTER_STEP_TOKEN").is_none(),
+        "the start's token is not reused: the engine writes a fresh one for a resume"
+    );
     assert_eq!(
         jsonl_lines(&spec.jsonl).len(),
         6,
