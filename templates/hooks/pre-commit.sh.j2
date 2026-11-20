@@ -13,11 +13,22 @@ caster_verify_sha8={{ gate.verify_sha8|sh_quote }}
 caster_log_dir="$caster_common/caster"
 caster_log="$caster_log_dir/gate.log"
 
+# Runs one gate step without the variables git exports to a hook to locate the repository: the step finds the
+# repository from its own directory. In a linked worktree GIT_DIR is absolute, so a step that starts git elsewhere
+# (a test's `git init` in a scratch dir) would otherwise act on this repository.
+caster_step() {
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX GIT_QUARANTINE_PATH
+    sh -c "$1"
+  )
+}
+
 caster_full() {
 {% set steps = ([gate.verify] if gate.verify is string else gate.verify)|select|list %}
 {% if steps %}
 {% for step in steps %}
-  sh -c {{ step|sh_quote }} || return $?
+  caster_step {{ step|sh_quote }} || return $?
 {% endfor %}
   return 0
 {% else %}
@@ -28,7 +39,7 @@ caster_full() {
 {% if gate.fast %}
 
 caster_fast() {
-  sh -c {{ gate.fast|sh_quote }}
+  caster_step {{ gate.fast|sh_quote }}
 }
 {% endif %}
 

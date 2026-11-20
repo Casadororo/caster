@@ -56,16 +56,27 @@ caster_chain() {
 caster_log_dir="$caster_common/caster"
 caster_log="$caster_log_dir/gate.log"
 
+# Runs one gate step without the variables git exports to a hook to locate the repository: the step finds the
+# repository from its own directory. In a linked worktree GIT_DIR is absolute, so a step that starts git elsewhere
+# (a test's `git init` in a scratch dir) would otherwise act on this repository.
+caster_step() {
+  (
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX GIT_QUARANTINE_PATH
+    sh -c "$1"
+  )
+}
+
 caster_full() {
-  sh -c 'cargo fmt --all -- --check' || return $?
-  sh -c 'cargo clippy --workspace --all-targets --locked -- -D warnings' || return $?
-  sh -c 'cargo test --workspace --locked --features caster-claude/canary-endpoint,caster-exec/canary-endpoint' || return $?
-  sh -c 'cargo run -q -p xtask --locked -- check' || return $?
+  caster_step 'cargo fmt --all -- --check' || return $?
+  caster_step 'cargo clippy --workspace --all-targets --locked -- -D warnings' || return $?
+  caster_step 'cargo test --workspace --locked --features caster-claude/canary-endpoint,caster-exec/canary-endpoint' || return $?
+  caster_step 'cargo run -q -p xtask --locked -- check' || return $?
   return 0
 }
 
 caster_fast() {
-  sh -c 'cargo run -q -p xtask --locked -- genericity --staged'
+  caster_step 'cargo run -q -p xtask --locked -- genericity --staged'
 }
 
 caster_tree=$(git write-tree) || exit 1
