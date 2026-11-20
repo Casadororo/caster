@@ -192,3 +192,59 @@ depends = ["Q5"]
 executor = "claude"
 gate = ""
 touches = []
+
+[[slice]]
+id = "E1a"
+title = "Headless Claude steps: spawn, stream, result, and registered roles"
+depends = []
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E1b"
+title = "The engine: lock, state, steps, tick, recovery, mechanical steps, brief, build and review"
+depends = ["E1a"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E2"
+title = "Owner questions in the engine: waiting steps, resume with answers, Send answers"
+depends = ["E1b"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E3"
+title = "Plan, decide and fix steps; executors in the loop; usage-limit backoff"
+depends = ["E1b"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E4"
+title = "The app: Engine panel, Agents, Needs you, Resume engine"
+depends = ["E2"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E5"
+title = "Adoption asks the gate and commits; remove caster up and the orchestrator session; 0.2.0"
+depends = ["E3", "E4"]
+executor = "claude"
+gate = ""
+touches = []
+
+[[slice]]
+id = "E6"
+title = "Real-path acceptance: hexbore from scratch through the app with the engine"
+depends = ["E5"]
+executor = "claude"
+gate = ""
+touches = []
