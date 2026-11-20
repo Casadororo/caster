@@ -1,0 +1,239 @@
+# The engine: caster is the orchestrator (wave 8, release 0.2)
+
+Status: proposed, 2026-11-20. This document designs wave 8. architecture.md and app.md stay the reference for what they cover; where this document changes them, the slice that builds the change updates them.
+
+## 1. Why
+
+Until 0.1, the orchestrator is a Claude Code session. `caster up` starts `claude --bg "/caster:orchestrate <nonce>"` (`crates/caster-adopt/src/up.rs:50`), and the orchestrate skill loops: MCP `status`, MCP `next`, do the top action's `do` payload, repeat. The owner's first real adoption (hexbore, 2026-11-20) showed what that costs:
+
+- **The loop is mechanical but runs on model tokens.** In the origin project the orchestrator session was about two thirds of the Claude spend.
+- **An answer reaches the session by paste or polling.** The owner answers in the app, then pastes a nudge into the session ("Answer and tell") or waits for the session to poll. The owner rejected the paste.
+- **A background session cannot edit the main checkout.** Claude Code confines background sessions to worktrees. The orchestrator could not set `gate.verify` or make the adoption commit on a branch with no commits, and asked the owner to edit `caster.toml` by hand.
+- **The app watches a conversation.** The owner gains little over Claude Code itself. Owner, 2026-11-20: "caster é o orquestrador, ele gerencia todos os agentes, todas as tasks e steps, e para oq ele precisa que seja raciocínio ele tem um agente para fazer o trabalho".
+
+**Decision.** A caster process, the engine, runs the loop. It does mechanical steps itself and starts an agent only for a step that needs reasoning. Agents are short `claude -p` sessions with a closed prompt. No Claude session orchestrates.
+
+**Decision, same day: Claude only.** Secondary executors (Kimi, Codex, generic) leave caster in 0.2. Owner: "não vi vantagem dele sobre o claude, mesmo custo, mas o claude é melhor". The engine starts only `claude`. Slice E7 removes the executors (§11).
+
+## 2. Shape
+
+- **The crate.** `caster-engine` is a tier-4 crate and binary (`caster-engine.exe`), like the cockpit. It depends on the `caster` lib and runs ops in-process through the registry, so the engine and the CLI share every rule. It needs `caster-state` (`next`, the collector), `caster-flow` and `caster-merge`, all tier 3. Only tier 4 may depend on several of them (architecture §1, the tier table).
+- **One engine per project.** It runs as a detached process that outlives the app's window.
+  - `caster engine start` and `caster engine stop` are owner acts. Like `caster up` today, they are refused in an agent shell, a sandbox or a confined process.
+  - `caster engine run` is the foreground loop that `start` launches.
+  - `caster engine status` reads the engine's state.
+- **Its files.** It keeps everything under `@ops/engine/`:
+  - `engine.lock`: `{pid, started_at, host, version}`, taken with the same create-new-and-check-pid rule as `runs/<exec>/<ID>.lock`;
+  - `state.json`: the engine's state word, its reason, the running steps and the time of the last tick;
+  - `steps/`: one record per step (§3).
+  - The ledger gets `engine.started`, `engine.stopped`, `step.started` and `step.ended`.
+- **The tick.** It runs every 2 s, and sooner on a file event: the same watcher rules as the app's `watch.rs`. Each tick:
+  1. read the hold, the budget verdict and the questions;
+  2. compute `next` (`caster_state::next`);
+  3. reconcile the running steps;
+  4. start what may start (§6);
+  5. write `state.json`.
+- **The app** starts it, stops it and shows it (§9). It never runs the loop itself.
+
+## 3. Steps
+
+A step is one unit of the engine's work. Its record is `@ops/engine/steps/<step>.json`, where `<step>` is `<date>-<seq>-<kind>-<slice>`. Fields:
+- `kind`, `slice`, `attempt`;
+- `state`: queued, running, waiting_owner, done, failed or cancelled;
+- `started_at`, `ended_at`;
+- `agent`: `{role, model, session_id, pid, cwd}`, absent for a mechanical step;
+- `questions`: the `Q<n>` it asked;
+- `result`: a summary of at most 10 lines;
+- `cost`: `{usd_estimate, input, output, cache_read}`;
+- `error`.
+
+An agent step streams to `steps/<step>.jsonl`.
+
+### 3.1 Mechanical steps: no model
+
+| What | The engine runs |
+|---|---|
+| `push` | the `push` op: gate pass, attested private origin, non-agent caller, as today |
+| a clean merge (`merge`, no FIX item left) | `merge stage`, then `merge finish`: acceptance, gate, STATUS line, `merged` |
+| a lane's worktree | `git worktree add <worktrees>/<ID> -b lane/<ID> <base>`, then `lane setup --id <ID>` |
+| after the brief step | write the brief the agent returned, `brief lint`, `brief commit` |
+| after the plan step | `slice new <ID> --title … [--depends …] --commit`, once per planned slice |
+| after a review | `review record <ID> --stdin` with the reviewer's JSON |
+| after a decide step | `decide` once per finding |
+| after a build or fix step | `lane report --stdin` with the lane's final report |
+| `check_run`, `check_stalled` | the engine watches its own children: pid, stream activity (§4.4) |
+| after `merged` | remove the lane's worktree, its branch and its target dirs |
+
+The engine runs no shell command that a model wrote. Everything a model decides runs inside that model's session, under caster's hooks, or comes back as structured output that the engine validates and applies through an op.
+
+### 3.2 Agent steps: `claude -p`
+
+| Step | Role (plugin agent) | cwd | Writes files | Returns |
+|---|---|---|---|---|
+| plan | `planner` (new, sonnet) | main root | no | JSON: the first milestone's slices, in dependency order |
+| brief | `brief-writer` | main root | no | the brief's text (the engine writes and lints it; findings go back by `--resume`) |
+| build | `lane` | its worktree | yes, in the worktree only | the lane report |
+| review | `reviewer` | the lane's worktree | no | `caster.review/1` JSON |
+| decide | `decider` (new, sonnet) | main root | no | one decision per finding |
+| fix | `fixer` | the lane's worktree | yes, in the worktree only | the lane report |
+
+- **Agents outside a worktree never write.** The plan, brief, review and decide steps return `structured_output` (`--json-schema`), and the engine applies it. Only build and fix steps write, and only inside their worktree.
+- **The merger agent goes away.** A merge with FIX items or a conflict becomes a fix step in the lane's worktree: merge the integration branch into the lane, apply the FIX items, pass the gate. The engine then merges mechanically. No agent edits the main checkout, which is why Claude Code's worktree rule for background sessions no longer matters.
+
+## 4. Starting Claude
+
+### 4.1 The command
+
+`caster-claude` stays the only crate that spawns `claude` (architecture §1). It gains `headless::spawn(StepSpec)`:
+
+```
+claude -p --output-format stream-json --verbose
+       --session-id <uuid> --agent caster:<role> --model <roles.<role>.model>
+       --permission-mode dontAsk --allowedTools <the role's tools> --max-turns <roles.<role>.max_turns>
+       [--json-schema <file>] --append-system-prompt-file <the step's contract>
+```
+
+- The prompt goes on stdin.
+- The cwd is the step's cwd.
+- stdout streams to the step's jsonl. The stream parser moves from `caster-exec/src/stream.rs` to `caster-formats`, before E7 removes caster-exec.
+- The final `result` message gives the session ID, `subtype`, `is_error`, `num_turns`, `total_cost_usd` (an estimate) and `usage`.
+
+### 4.2 Environment
+
+- The step starts from the engine's environment.
+- It loses `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, unless `[engine] claude_auth = "inherit"`. The default, `"subscription"`, bills the owner's plan: the unmodified binary on the owner's own machine for the owner's own projects, which is ordinary use under Claude Code's legal page. A caster given to others would need an API key.
+- It gains:
+  - `CASTER_ROLE=<role>` and `CASTER_ENGINE_STEP=<step>`;
+  - `CASTER_STEP_TOKEN=<nonce>` (§5);
+  - `CARGO_BUILD_JOBS=<engine.cargo_jobs>`, default 2: the owner's machine is shared with his games.
+
+### 4.3 Limits
+
+- `roles.<role>.max_turns` and `roles.<role>.timeout_min` are new `RoleModel` fields, with defaults per role. Lane: 200 turns, 120 min. Reviewer: 60 turns, 30 min.
+- A step past its timeout is killed (process tree) and fails.
+
+### 4.4 Stalls and cuts
+
+- **A stall** is no stream line for `lane.stall_min`. The engine kills the process tree and resumes once: `claude -p --resume <session> "<continue line>"` with `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A second stall fails the step and flags the slice.
+- **A usage limit.** A result or stream text "hit your … limit", or an API error status 429, sets the engine's state to `limited` until the reset that the quota reader gives (`caster-claude/src/quota.rs`). No agent step starts while it is limited, and the cut step resumes after the reset.
+  - The `-p` form of a limit hit is not documented. E6 confirms it live.
+
+## 5. Roles for headless sessions
+
+A `claude -p` session is not a subagent of a session, so role resolution would read it as interactive: policy fails open and nothing confines it to its worktree (`crates/caster-hooks/src/role.rs:31`). The engine registers each session it starts:
+
+- **Before the spawn**, the engine writes a one-time step token: `@ops/engine/tokens/<nonce>.json` with `{step, role, slice, worktree, expires}`.
+- **The SessionStart hook** consumes `CASTER_STEP_TOKEN` under the ops lock, as it consumes `CASTER_UP_TOKEN` today: single use, valid 10 minutes, constant-time compare. It then records `session_id → {role, step, slice, worktree}` in `sessions.json`.
+- **Role resolution gains one rule, before "interactive":** a session registered by the engine has its registered role. `CASTER_ROLE` alone grants nothing, because an environment variable is forgeable.
+- **The registered roles are confined like subagent roles.**
+  - A lane or fixer writes only inside its worktree.
+  - A reviewer, planner, decider or brief-writer writes nothing.
+  - R-CLAUDE-01 forbids every role to run `claude`.
+  - No role makes an owner act: its Bash children carry `CLAUDECODE=1`.
+- **The engine is not an agent.**
+  - It starts only through an owner act.
+  - It runs with `CASTER_ENGINE=1`, and every owner-act op refuses under that marker.
+  - It never answers, holds, signs off or allows a protected path.
+
+## 6. Scheduling and budget
+
+- **Order.** The ranking of `next`, unchanged: push, merge, decide, review, resume, checks, launches, briefs, questions. The plan step comes before briefs when the plan has no slice.
+- **Concurrency.**
+  - `[engine] max_agents` (default 2) counts running `claude` steps.
+  - `lane.max_parallel` still caps lanes.
+  - Mechanical steps run one at a time, under the ops lock where their op takes it.
+- **The budget verdict.**
+  - `go`: as ranked.
+  - `slow`: no new step on an opus role; sonnet and haiku steps go on.
+  - `hold`: no new agent step.
+  - Running steps finish their turn in every case.
+- **Hold and go.**
+  - An owner hold stops new steps.
+  - `go` resumes.
+  - Stop (owner act) kills the running agents and leaves their steps resumable.
+
+## 7. Owner questions
+
+- **How an agent asks.** It asks through MCP `ask_add` with a default and `blocks`. The question records the asking step (new field `step`).
+- **A step that can go on with the default** does so, as today.
+- **A step that cannot** ends its turn with the line `Status: waiting on Q<n>[, Q<m>]`. The step becomes `waiting_owner`, the slices it blocks do not launch, and everything else keeps running.
+- **When every question of a waiting step is answered,** the engine resumes it with one message: `claude -p --resume <session> "The owner answered: Q3: … Q4: …"`. Nobody pastes anything.
+- **Send answers** (owner act `release`, a button on Needs you) resumes the waiting steps now. An unanswered question takes its default, and the message says so.
+- **Answer only records.** "Answer and tell", the nudge and the clipboard hand-off are removed (`crates/caster-app/src/acts.rs:90`).
+
+## 8. Recovery
+
+- **The engine starts and finds running steps.**
+  - The pid is alive and its start time matches: the engine follows its jsonl again.
+  - The pid is gone: the engine resumes once with `--resume <session>`, then fails the step.
+- **After a reboot** the owner starts the engine again. The app offers "Resume engine" when `state.json` says it was running. Worktrees and lanes survive.
+- **`caster recover`** reads engine steps as it reads lanes today.
+
+## 9. The app
+
+- **Project.** An Engine panel replaces Start orchestrator. It shows:
+  - the engine's state: stopped, running, held, waiting for you, or limited until HH:MM;
+  - Start and Stop: owner acts, each behind a native confirm;
+  - the running steps: kind, slice, role, model, elapsed time, cost so far, and the last line;
+  - the next actions.
+- **Agents** replaces Session.
+  - It lists the steps, running first, each with its live stream rendered like today's chat feed. There is no compose box.
+  - For a finished or waiting step, "Open in terminal" runs `claude --resume <session>` in a console, so the owner can talk to that agent.
+- **Needs you.** Answer records the answer. When a step waits on questions, "Send answers" appears. Hold and go are unchanged.
+
+## 10. Adoption
+
+These are the hexbore findings of 2026-11-20.
+
+- **The Adopt step asks for the gate's verify command.**
+  - A preset fills it in.
+  - The generic preset offers a bootstrap command that passes until the project's build exists, and the owner can edit it.
+  - `init` writes it.
+- **A new last setup step, "Commit the adoption":** one commit of the adoption's files on the integration branch, through the gate, after a native confirm. The engine refuses to start on a branch with no commits.
+- **An optional step, "Private origin":** add a remote and attest that it is private. Until there is one, there is no push.
+
+## 11. What goes away in 0.2
+
+- `caster up`, `up-token.json` and the orchestrator registration by token or by `/caster:orchestrate`.
+- `plugin/skills/orchestrate`.
+- The merger agent.
+- **Secondary executors** (slice E7): the `caster-exec` and `caster-guard` crates; the `kimi`, `codex` and `generic` adapters; `caster run` and the `executor` ops; the `[executors]` config, the machine entries and `setup --executor`; the EXE doctor checks; the `launch_executor` and executor `check_run` actions of `next`; the executor brief mode and BR008's executor lint; the Kimi quota reader; the app's Executors panel; R-EXEC rules, methodology chapter 13, `guides/adding-an-executor.md` and the security page's executor sections.
+- The app's Start orchestrator, "Answer and tell" and the nudge.
+- `next`, `status` and the other read tools become readable from an interactive session, so the owner can still ask Claude Code about the project.
+- The methodology's chapters on the orchestrator session describe the engine instead.
+
+## 12. Safety
+
+- **Unchanged:**
+  - lanes are confined and reviews are blind;
+  - a protected path needs `allow-protected`;
+  - a push needs the gate's pass and an attested private origin;
+  - owner acts come only from the owner, in the app or a terminal.
+- **New:**
+  - The engine is a long-running process on the owner's account, started only by an owner act.
+  - It records every step.
+  - It spawns only `claude`, through `caster-claude`.
+  - Agents outside worktrees write nothing (§3.2).
+  - Headless sessions are registered and confined (§5).
+
+## 13. Slices
+
+| Slice | What | Depends |
+|---|---|---|
+| E1a | `caster-claude::headless` (spawn, stream, result, kill, resume); the stream parser moved to `caster-formats`; engine step tokens and the hook rule of §5; `RoleModel` gains `max_turns` and `timeout_min`. Tests with a scripted fake `claude`. | |
+| E1b | `caster-engine`: lock, state, step store, tick, recovery; the mechanical steps of §3.1; brief, build and review steps; `caster engine start, stop, run, status`. Fake `claude` only. | E1a |
+| E2 | Questions: `step` on questions, `waiting_owner`, resume with answers, `release` and Send answers; Answer without tell. | E1b |
+| E3 | The plan and decide steps (new `planner` and `decider` agents, JSON schemas); fix steps replace the merger; usage-limit backoff. | E1b |
+| E4 | The app: the Engine panel, Agents, Needs you, Resume engine. | E2 |
+| E7 | Remove the secondary executors (§11). | E1a |
+| E5 | Adoption (§10); the orchestrator session's removals of §11; docs, methodology, CHANGELOG; version 0.2.0. | E3, E4, E7 |
+| E6 | Real-path acceptance on hexbore from scratch, through the app only, with real `claude -p` (owner go): §4 and §5 facts confirmed live. | E5 |
+
+## 14. Facts E6 confirms live
+
+- The hook input of a `claude -p --agent caster:<role>` session, and whether `agent_type` is present.
+- A usage-limit hit in `-p`: exit code, `subtype`, text.
+- `--resume` of a finished `-p` session with a new prompt.
+- Plugin hooks firing in `-p` inside a worktree.
+- `--permission-mode dontAsk` with `--allowedTools` for Bash.
+- `--json-schema` and `structured_output` with an `--agent`.
