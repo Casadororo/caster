@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EngineStopOutput",
+  "description": "`engine stop` (`caster.engine.stop/1`).",
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "default": ""
+    },
+    "was_running": {
+      "description": "An engine held the lock when the stop was asked.",
+      "type": "boolean",
+      "default": false
+    },
+    "stopped": {
+      "description": "The engine released its lock within the wait. When false, the request stands: the engine stops after the\nstep it is running.",
+      "type": "boolean",
+      "default": false
+    },
+    "pid": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0,
+      "default": null
+    }
+  },
+  "required": [
+    "project",
+    "was_running",
+    "stopped",
+    "pid"
+  ]
+}

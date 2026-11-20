@@ -240,7 +240,9 @@ fn json_run_is_one_envelope_for_every_op() {
             "go",
             "signoff",
             "allow-protected",
-            "attest-private"
+            "attest-private",
+            "engine.start",
+            "engine.stop"
         ],
         "owner acts are refused without a terminal, and only they"
     );

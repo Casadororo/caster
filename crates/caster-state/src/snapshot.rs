@@ -256,6 +256,7 @@ fn build_card(
         })
         .collect();
 
+    card.engine = crate::engine::summary(p, &ctx.env, now);
     card.next = actions.iter().take(CARD_NEXT_MAX).cloned().collect();
     card.warnings = warnings(e, g, slices);
     card
@@ -446,6 +447,26 @@ pub fn card_text(c: &StatusCard) -> String {
             .map(|r| format!("{} ({}, {} min, {})", r.id, kind_word(r.kind), r.age_min, r.state))
             .collect();
         lines.push((2, format!("Running: {}.", items.join("; "))));
+    }
+    if let Some(e) = &c.engine {
+        let mut line = format!("Engine: {}", e.state.as_str());
+        if !e.reason.is_empty() {
+            line.push_str(&format!(" ({})", one_line(&e.reason, 120)));
+        }
+        if !e.running.is_empty() {
+            let steps: Vec<String> = e
+                .running
+                .iter()
+                .take(CARD_LIST_MAX)
+                .map(|r| match &r.slice {
+                    Some(id) => format!("{} {id} ({} min)", r.kind.as_str(), r.age_min),
+                    None => format!("{} ({} min)", r.kind.as_str(), r.age_min),
+                })
+                .collect();
+            line.push_str(&format!(", running {}", steps.join("; ")));
+        }
+        line.push('.');
+        lines.push((2, line));
     }
     let r = &c.ready;
     let mut ready: Vec<String> = Vec::new();

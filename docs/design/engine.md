@@ -34,6 +34,12 @@ Until 0.1, the orchestrator is a Claude Code session. `caster up` starts `claude
   4. start what may start (§6);
   5. write `state.json`.
 - **The app** starts it, stops it and shows it (§9). It never runs the loop itself.
+- **As built in E1b.**
+  - The three ops live in the `caster` lib (`crates/caster/src/engine.rs`), since `caster-engine` depends on that lib and not the reverse. `engine start` (`Effect::Owner`, refused on an unborn integration branch) spawns `caster-engine run --project <ID>` detached, found beside `caster` and then on `PATH`, with `CASTER_ENGINE=1` and a single-use start token (`@ops/engine/start-token.json`, 2 minutes, its nonce in `CASTER_ENGINE_TOKEN`), so the loop runs only after the owner act. `caster-engine run` is the binary's own command, not a `caster` subcommand.
+  - `engine stop` writes `@ops/engine/stop.json` and waits (`--wait S`, default 30 s) for the lock to go: the loop checks the request every 100 ms, cancels its agent steps and releases the lock. There is no file watcher yet: the tick polls every 2 s.
+  - The lock is taken create-new under the ops lock. A lock whose pid is dead on this host is taken over with a note on `engine.started`. A lock from another host is never taken over, because its pid cannot be checked here.
+  - `engine status` lists the step records, newest first. It says `interrupted` when `state.json` reports a running engine but no live engine holds the lock. The StatusCard carries the same summary as `engine`.
+  - The ledger lines name the step's kind `step_kind`, because `kind` is the line's own tag. Their source has `engine: true`.
 
 ## 3. Steps
 
@@ -48,6 +54,20 @@ A step is one unit of the engine's work. Its record is `@ops/engine/steps/<step>
 - `error`.
 
 An agent step streams to `steps/<step>.jsonl`.
+
+*As built in E1b:*
+- The step ID is `<YYYYMMDD>-<NNNN>-<kind>[-<slice>]`, where `NNNN` is one more than the day's highest.
+- The record adds four fields:
+  - `action`: the `why` of the `next` action it serves; steps with the same kind, slice and action count as the same work's attempts;
+  - `recoveries`: the resumes after a lost process;
+  - `resumable`: a step a stop cancelled;
+  - `agent.pid_started`: the process's start time, for the liveness check of §8.
+- Lane branches are `lane/<ID>`, and `lane/*` joins the default `git.lane_branch_globs` as an agent lane.
+- The worktrees go under `[engine] worktrees` (default `../{project}-lanes`, relative to the main root). A worktree that already holds the branch is reused, and an existing branch is checked out without `-b`.
+- A merge with a FIX item left aborts its stage and fails with `REVIEW_UNDECIDED`, because decide steps come in E3. A clean merge is followed in the same tick by the cleanup.
+- The cleanup removes the worktree (with its per-slice target dirs inside it) and the branch, prunes, and removes the `{id}` scratch dir only.
+- E1b's binary runs `NoAgents`, so it runs mechanical steps only. Agent steps run behind the `Agents` trait (start, poll, cancel, resume, alive), and E1c supplies `claude -p`.
+- The scripted fake (`caster_engine::scripted`) compiles only under `cfg(test)` or the `fake-agents` feature. Only the crate's own dev-dependency enables that feature, so `cargo install` and `xtask dist` never build it.
 
 ### 3.1 Mechanical steps: no model
 
@@ -158,6 +178,14 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
   - An owner hold stops new steps.
   - `go` resumes.
   - Stop (owner act) kills the running agents and leaves their steps resumable.
+- **As built in E1b** (`caster_engine::plan`, a pure function of the tick's view and the step records):
+  - an owner hold starts nothing, mechanical steps included;
+  - the verdict `hold` still lets mechanical steps start;
+  - `slow` skips a step whose role's model names opus;
+  - `lane.max_parallel` stays with `next`, which offers no launch beyond it;
+  - a slice with a running step gets no second one;
+  - a mechanical step, or a launch (its worktree, then the build), is the last start of its tick;
+  - an action whose steps ended twice (`EngineOptions::max_attempts`) is left to the owner.
 
 ## 7. Owner questions
 
@@ -175,6 +203,12 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
   - The pid is gone: the engine resumes once with `--resume <session>`, then fails the step.
 - **After a reboot** the owner starts the engine again. The app offers "Resume engine" when `state.json` says it was running. Worktrees and lanes survive.
 - **`caster recover`** reads engine steps as it reads lanes today.
+- **As built in E1b.**
+  - "Alive" means that the pid runs and its start time matches the record within 2 s. Without a recorded start time, a running pid counts as alive.
+  - A step a stop cancelled (`resumable`) is resumed on the next start without counting as a recovery.
+  - A step whose process was lost is resumed once (`recoveries` 1). If it is lost again, the step fails.
+  - A mechanical step found running fails ("the engine stopped during this mechanical step"). Its op either completed or rolled back, and the next tick's `next` derives what is left.
+  - The acceptance test starts the engine through the registry with the owner's capabilities, since the built binary refuses the owner act without a terminal (which it asserts). It then reads `caster engine status` through the built binary.
 
 ## 9. The app
 

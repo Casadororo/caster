@@ -284,6 +284,58 @@
       ]
     },
     {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "engine.started"
+        }
+      },
+      "$ref": "#/$defs/EngineStarted",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "engine.stopped"
+        }
+      },
+      "$ref": "#/$defs/EngineStopped",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "step.started"
+        }
+      },
+      "$ref": "#/$defs/StepStarted",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "step.ended"
+        }
+      },
+      "$ref": "#/$defs/StepEnded",
+      "required": [
+        "kind"
+      ]
+    },
+    {
       "description": "A line without a kind, or of a kind this version does not know.",
       "type": "object",
       "properties": {
@@ -299,7 +351,7 @@
   ],
   "$defs": {
     "Source": {
-      "description": "Who wrote a ledger line: `{hook, session_id, agent_id?}`, `{cli: op, role}`, `{cockpit: true}`,\n`{import: true}` or `{app: true}`. Unset fields are omitted.",
+      "description": "Who wrote a ledger line: `{hook, session_id, agent_id?}`, `{cli: op, role}`, `{cockpit: true}`,\n`{import: true}`, `{app: true}` or `{engine: true}`. Unset fields are omitted.",
       "type": "object",
       "properties": {
         "hook": {
@@ -350,6 +402,13 @@
         },
         "app": {
           "description": "The desktop app (an owner act the owner clicked and confirmed there).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "engine": {
+          "description": "The engine (its own events, engine §2).",
           "type": [
             "boolean",
             "null"
@@ -1417,6 +1476,213 @@
         "txn",
         "label",
         "outcome"
+      ]
+    },
+    "EngineStarted": {
+      "description": "`engine.started`: the engine took its lock (engine §2).",
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "version": {
+          "type": "string",
+          "default": ""
+        },
+        "note": {
+          "description": "A dead engine's lock it took over, as a note.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pid",
+        "version"
+      ]
+    },
+    "EngineStopped": {
+      "description": "`engine.stopped`: the engine released its lock.",
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "reason": {
+          "type": "string",
+          "default": ""
+        },
+        "cancelled": {
+          "description": "The agent steps the stop cancelled; they stay resumable.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "pid",
+        "reason",
+        "cancelled"
+      ]
+    },
+    "StepKind": {
+      "description": "What a step does (engine §3).",
+      "oneOf": [
+        {
+          "description": "Mechanical: the `push` op.",
+          "type": "string",
+          "const": "push"
+        },
+        {
+          "description": "Mechanical: a clean merge, `merge stage` then `merge finish`.",
+          "type": "string",
+          "const": "merge"
+        },
+        {
+          "description": "Mechanical: a lane's worktree on `lane/<ID>` and `lane setup`.",
+          "type": "string",
+          "const": "worktree"
+        },
+        {
+          "description": "Mechanical: after `merged`, the lane's worktree, branch and scratch dir removed.",
+          "type": "string",
+          "const": "cleanup"
+        },
+        {
+          "description": "An agent step: the brief-writer writes the brief.",
+          "type": "string",
+          "const": "brief"
+        },
+        {
+          "description": "An agent step: the lane builds the slice in its worktree.",
+          "type": "string",
+          "const": "build"
+        },
+        {
+          "description": "An agent step: the reviewer reviews the lane.",
+          "type": "string",
+          "const": "review"
+        }
+      ]
+    },
+    "StepStarted": {
+      "description": "`step.started`: an engine step started (engine §3).",
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string",
+          "default": ""
+        },
+        "step_kind": {
+          "description": "The step's kind (`kind` is the line's own tag).",
+          "$ref": "#/$defs/StepKind",
+          "default": "push"
+        },
+        "slice": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "role": {
+          "description": "The role of an agent step.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resumed": {
+          "description": "A resume of an agent step after a stop or a lost process (engine §8).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "step",
+        "step_kind",
+        "slice",
+        "attempt"
+      ]
+    },
+    "StepState": {
+      "description": "Where a step is.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "done",
+            "failed"
+          ]
+        },
+        {
+          "description": "It asked the owner and cannot go on with the default (E2).",
+          "type": "string",
+          "const": "waiting_owner"
+        },
+        {
+          "description": "Stopped by `engine stop`; an agent step with a session stays resumable.",
+          "type": "string",
+          "const": "cancelled"
+        }
+      ]
+    },
+    "StepEnded": {
+      "description": "`step.ended`: an engine step ended (done, failed or cancelled).",
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string",
+          "default": ""
+        },
+        "step_kind": {
+          "description": "The step's kind (`kind` is the line's own tag).",
+          "$ref": "#/$defs/StepKind",
+          "default": "push"
+        },
+        "slice": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "state": {
+          "$ref": "#/$defs/StepState",
+          "default": "queued"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "step",
+        "step_kind",
+        "slice",
+        "state"
       ]
     }
   }

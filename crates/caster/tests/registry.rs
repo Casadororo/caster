@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
 /// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded.
-const OPS_IN_ARCHITECTURE: usize = 80;
+const OPS_IN_ARCHITECTURE: usize = 83;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[
@@ -233,7 +233,9 @@ fn owner_ops_are_refused_before_their_body_without_the_owner_capability() {
             "go",
             "signoff",
             "allow-protected",
-            "attest-private"
+            "attest-private",
+            "engine.start",
+            "engine.stop"
         ]
     );
     for name in owner_ops {

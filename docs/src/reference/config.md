@@ -38,6 +38,10 @@ kind = "agent"
 glob = "worktree-wf_*"
 kind = "workflow"
 
+[[git.lane_branch_globs]]
+glob = "lane/*"
+kind = "agent"
+
 [guard]
 protected_paths = [
     "caster.toml",
@@ -137,30 +141,46 @@ rerun_acceptance = true
 [roles.orchestrator]
 model = "opus"
 effort = "high"
+max_turns = 60
+timeout_min = 30
 
 [roles.lane]
 model = "opus"
 effort = "high"
+max_turns = 200
+timeout_min = 120
 
 [roles.fixer]
 model = "opus"
 effort = "medium"
+max_turns = 60
+timeout_min = 30
 
 [roles.reviewer]
 model = "sonnet"
+max_turns = 60
+timeout_min = 30
 
 [roles.brief_writer]
 model = "sonnet"
+max_turns = 60
+timeout_min = 30
 
 [roles.merger]
 model = "sonnet"
 escalate = "opus"
+max_turns = 60
+timeout_min = 30
 
 [roles.scribe]
 model = "haiku"
+max_turns = 60
+timeout_min = 30
 
 [roles.digest]
 model = "haiku"
+max_turns = 60
+timeout_min = 30
 
 [owner]
 go_words = []
@@ -175,6 +195,10 @@ hold_blocks = [
 context_guard = "deny"
 max_read_lines = 200
 snapshot_max_age_min = 10
+
+[engine]
+max_agents = 2
+worktrees = "../{project}-lanes"
 
 [policy]
 deny_bash = []

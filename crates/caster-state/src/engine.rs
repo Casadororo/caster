@@ -1,0 +1,336 @@
+//! The engine's files under `@ops/engine/` (docs/design/engine.md §2, §3), as the CLI, the status card and the
+//! engine itself read them: the lock and its live-pid rule, `state.json`, the step records, the stop request and
+//! the one-time start token. The engine process (crate `caster-engine`) writes the lock, the state and the steps;
+//! `engine start` writes the token and `engine stop` the request.
+
+use caster_contracts::engine::{
+    EngineLock, EngineState, EngineStatus, EngineStepItem, EngineSummary, EngineWord, StepRecord, StepState,
+};
+use caster_contracts::{CasterError, ErrorCode};
+use caster_io::opsfs;
+use caster_op::{EnvFacts, ProjectHandle};
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The engine's directory in the ops dir.
+pub const ENGINE_DIR: &str = "engine";
+/// The lock file in the engine's directory.
+pub const LOCK_FILE: &str = "engine.lock";
+/// The state file.
+pub const STATE_FILE: &str = "state.json";
+/// The step records' directory.
+pub const STEPS_DIR: &str = "steps";
+/// The stop request `engine stop` writes and the engine consumes.
+pub const STOP_FILE: &str = "stop.json";
+/// The one-time token `engine start` writes and the engine it starts consumes.
+pub const START_TOKEN_FILE: &str = "start-token.json";
+/// The engine's stdout and stderr.
+pub const LOG_FILE: &str = "engine.log";
+/// How long a start token stays valid: `engine start` waits for the engine far less.
+pub const START_TOKEN_TTL_SECS: i64 = 120;
+
+/// `@ops/engine/`.
+pub fn dir(ops: &Path) -> PathBuf {
+    ops.join(ENGINE_DIR)
+}
+
+pub fn lock_path(ops: &Path) -> PathBuf {
+    dir(ops).join(LOCK_FILE)
+}
+
+pub fn state_path(ops: &Path) -> PathBuf {
+    dir(ops).join(STATE_FILE)
+}
+
+pub fn steps_dir(ops: &Path) -> PathBuf {
+    dir(ops).join(STEPS_DIR)
+}
+
+/// `steps/<step>.json`.
+pub fn step_path(ops: &Path, step: &str) -> PathBuf {
+    steps_dir(ops).join(format!("{step}.json"))
+}
+
+/// `steps/<step>.jsonl`, where an agent step streams.
+pub fn stream_path(ops: &Path, step: &str) -> PathBuf {
+    steps_dir(ops).join(format!("{step}.jsonl"))
+}
+
+pub fn stop_path(ops: &Path) -> PathBuf {
+    dir(ops).join(STOP_FILE)
+}
+
+pub fn start_token_path(ops: &Path) -> PathBuf {
+    dir(ops).join(START_TOKEN_FILE)
+}
+
+pub fn log_path(ops: &Path) -> PathBuf {
+    dir(ops).join(LOG_FILE)
+}
+
+/// This machine's name, from the environment (`COMPUTERNAME`, `HOSTNAME` or `HOST`); empty when none is set.
+pub fn host(env: &EnvFacts) -> String {
+    ["COMPUTERNAME", "HOSTNAME", "HOST"]
+        .iter()
+        .filter_map(|k| env.get(k))
+        .map(str::trim)
+        .find(|v| !v.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Whether a lock may still be held: its process is alive on this machine, or it was taken on another machine,
+/// where its process cannot be checked (the run lock's rule).
+pub fn lock_live(lock: &EngineLock, this_host: &str) -> bool {
+    let local = lock.host.trim().is_empty() || lock.host.trim().eq_ignore_ascii_case(this_host);
+    !local || caster_io::proc::pid_alive(lock.pid)
+}
+
+pub fn read_lock(ops: &Path) -> Option<EngineLock> {
+    opsfs::read_json(&lock_path(ops))
+}
+
+/// The lock of a live engine, if one holds it.
+pub fn live_lock(ops: &Path, env: &EnvFacts) -> Option<EngineLock> {
+    read_lock(ops).filter(|l| lock_live(l, &host(env)))
+}
+
+pub fn read_state(ops: &Path) -> Option<EngineState> {
+    opsfs::read_json(&state_path(ops))
+}
+
+pub fn read_step(ops: &Path, step: &str) -> Option<StepRecord> {
+    opsfs::read_json(&step_path(ops, step))
+}
+
+/// The order of step IDs: `<date>-<seq>-…` by date, then by the sequence number as a number.
+pub fn step_order(step: &str) -> (String, u64, String) {
+    let mut parts = step.splitn(3, '-');
+    let date = parts.next().unwrap_or_default().to_string();
+    let seq = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (date, seq, step.to_string())
+}
+
+/// Every readable step record, oldest first.
+pub fn read_steps(ops: &Path) -> Vec<StepRecord> {
+    let Ok(rd) = std::fs::read_dir(steps_dir(ops)) else {
+        return Vec::new();
+    };
+    let mut steps: Vec<StepRecord> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| opsfs::read_json::<StepRecord>(&e.path()))
+        .filter(|s| !s.step.is_empty())
+        .collect();
+    steps.sort_by_key(|s| step_order(&s.step));
+    steps
+}
+
+/// `engine status`: the state word (`stopped` unless a live engine holds the lock) and the newest `limit` steps.
+pub fn status(p: &ProjectHandle, env: &EnvFacts, limit: usize) -> EngineStatus {
+    let ops = &p.ops_dir;
+    let lock = live_lock(ops, env);
+    let state = read_state(ops);
+    let mut out = EngineStatus::default();
+    out.project = p.id.clone();
+    out.live = lock.is_some();
+    if let Some(l) = &lock {
+        out.pid = Some(l.pid);
+        out.started_at = l.started_at;
+    }
+    match (&lock, &state) {
+        (Some(_), Some(s)) => {
+            out.state = s.state;
+            out.reason = s.reason.clone();
+        }
+        (Some(_), None) => out.state = EngineWord::Running,
+        (None, Some(s)) if s.state != EngineWord::Stopped => {
+            out.state = EngineWord::Stopped;
+            out.interrupted = true;
+            out.reason = format!(
+                "the engine (pid {}) ended without a stop; start it again to resume its steps",
+                s.pid
+            );
+        }
+        (None, Some(s)) => {
+            out.state = EngineWord::Stopped;
+            out.reason = s.reason.clone();
+        }
+        (None, None) => {}
+    }
+    if let Some(s) = &state {
+        out.last_tick = s.last_tick;
+        if out.started_at.is_none() {
+            out.started_at = s.started_at;
+        }
+    }
+    let mut steps = read_steps(ops);
+    steps.reverse();
+    let total = steps.len();
+    steps.truncate(limit);
+    out.more = u32::try_from(total - steps.len()).unwrap_or(u32::MAX);
+    out.steps = steps;
+    out
+}
+
+/// The engine in the StatusCard: `None` when the project never ran one.
+pub fn summary(p: &ProjectHandle, env: &EnvFacts, now: DateTime<Utc>) -> Option<EngineSummary> {
+    let ops = &p.ops_dir;
+    if !state_path(ops).is_file() && !lock_path(ops).is_file() {
+        return None;
+    }
+    let status = status(p, env, usize::MAX);
+    let mut s = EngineSummary::default();
+    s.state = status.state;
+    s.reason = status.reason;
+    s.live = status.live;
+    s.running = status
+        .steps
+        .iter()
+        .rev()
+        .filter(|r| r.state == StepState::Running)
+        .map(|r| {
+            let mut i = EngineStepItem::default();
+            i.step = r.step.clone();
+            i.kind = r.kind;
+            i.slice = r.slice.clone();
+            i.role = r.agent.as_ref().map(|a| a.role);
+            i.age_min = r
+                .started_at
+                .map_or(0, |t| u32::try_from((now - t).num_minutes().max(0)).unwrap_or(u32::MAX));
+            i
+        })
+        .collect();
+    Some(s)
+}
+
+/// `@ops/engine/start-token.json`: the one-time token of `engine start`. The engine it starts presents the nonce
+/// in `CASTER_ENGINE_TOKEN`; without it, `caster-engine run` refuses, so the engine starts only through the owner
+/// act.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StartToken {
+    pub nonce: String,
+    pub created: Option<DateTime<Utc>>,
+    pub expires: Option<DateTime<Utc>>,
+}
+
+impl StartToken {
+    pub fn new(nonce: String, now: DateTime<Utc>) -> Self {
+        Self {
+            nonce,
+            created: Some(now),
+            expires: Some(now + Duration::seconds(START_TOKEN_TTL_SECS)),
+        }
+    }
+}
+
+/// Writes the start token under the ops lock.
+pub fn write_start_token(ops: &Path, token: &StartToken) -> Result<(), CasterError> {
+    create_dir(&dir(ops))?;
+    let _lock = opsfs::lock(ops)?;
+    opsfs::write_json(&start_token_path(ops), token)
+}
+
+/// Consumes the start token under the ops lock: the file is deleted whatever the verdict, and the nonce must match
+/// (compared in constant time) a token that is not expired and not from the future (60 s of skew).
+pub fn consume_start_token(ops: &Path, nonce: &str, now: DateTime<Utc>) -> Result<(), CasterError> {
+    let refused = || {
+        CasterError::new(
+            ErrorCode::OwnerOnly,
+            "the engine starts only through `caster engine start`, an owner act",
+        )
+        .with_run("caster engine start")
+    };
+    let path = start_token_path(ops);
+    let _lock = opsfs::lock(ops)?;
+    let token: Option<StartToken> = opsfs::read_json(&path);
+    let _ = std::fs::remove_file(&path);
+    let token = token.ok_or_else(refused)?;
+    let skew = Duration::seconds(60);
+    let fresh = token.created.is_some_and(|c| c <= now + skew) && token.expires.is_some_and(|e| now <= e);
+    if !fresh || nonce.is_empty() || !same_secret(token.nonce.as_bytes(), nonce.as_bytes()) {
+        return Err(refused());
+    }
+    Ok(())
+}
+
+/// Equality in time that does not depend on where the inputs differ.
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// `stop.json`: when `engine stop` asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StopRequest {
+    pub requested_at: Option<DateTime<Utc>>,
+}
+
+/// Asks the running engine to stop.
+pub fn request_stop(ops: &Path, now: DateTime<Utc>) -> Result<(), CasterError> {
+    create_dir(&dir(ops))?;
+    let r = StopRequest {
+        requested_at: Some(now),
+    };
+    opsfs::write_json(&stop_path(ops), &r)
+}
+
+pub fn stop_requested(ops: &Path) -> bool {
+    stop_path(ops).is_file()
+}
+
+/// Removes a stop request (the engine, once it stopped, and a new start, which must not stop at once).
+pub fn clear_stop(ops: &Path) {
+    let _ = std::fs::remove_file(stop_path(ops));
+}
+
+fn create_dir(d: &Path) -> Result<(), CasterError> {
+    std::fs::create_dir_all(d)
+        .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot create {}: {}", d.display(), e.kind())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_step_ids_sort_by_date_then_sequence() {
+        let mut ids = [
+            "20261120-0010-push",
+            "20261120-0002-build-G1-S1",
+            "20261119-0099-merge-G1-S2",
+        ];
+        ids.sort_by_key(|s| step_order(s));
+        assert_eq!(
+            ids,
+            [
+                "20261119-0099-merge-G1-S2",
+                "20261120-0002-build-G1-S1",
+                "20261120-0010-push"
+            ]
+        );
+    }
+
+    #[test]
+    fn engine_start_token_is_single_use_and_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path();
+        let now = Utc::now();
+        write_start_token(ops, &StartToken::new("a1".repeat(16), now)).unwrap();
+        assert_eq!(
+            consume_start_token(ops, "wrong", now).unwrap_err().code,
+            ErrorCode::OwnerOnly
+        );
+        assert!(!start_token_path(ops).exists(), "a wrong nonce spends the token");
+        write_start_token(ops, &StartToken::new("a1".repeat(16), now)).unwrap();
+        consume_start_token(ops, &"a1".repeat(16), now).unwrap();
+        assert!(consume_start_token(ops, &"a1".repeat(16), now).is_err(), "single use");
+        write_start_token(ops, &StartToken::new("b2".repeat(16), now)).unwrap();
+        let late = now + Duration::seconds(START_TOKEN_TTL_SECS + 1);
+        assert!(consume_start_token(ops, &"b2".repeat(16), late).is_err(), "expired");
+    }
+}

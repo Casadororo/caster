@@ -355,6 +355,10 @@ pub struct StatusCard {
     pub executors: Vec<ExecutorSummary>,
     pub next: Vec<NextAction>,
     pub warnings: Vec<String>,
+    /// The engine and its running steps, when the project has run one (docs/design/engine.md §2). Omitted
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<crate::engine::EngineSummary>,
 }
 
 /// A recorded lane (`lanes.json`): an Agent or Workflow lane, or a pending launch keyed by ID.

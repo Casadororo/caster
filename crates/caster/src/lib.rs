@@ -1,6 +1,7 @@
 //! caster: the op registry, the context, and the binary's dispatch (architecture §7.14).
 //!
-//! - [`registry`] registers every op family, in the order adopt, doctor, state, flow, merge, claude, exec.
+//! - [`registry`] registers every op family, in the order adopt, doctor, state, flow, merge, claude, exec, and
+//!   then the engine's own ops ([`engine`]).
 //! - [`context`] captures the environment once, loads the user config, discovers the project and wires every
 //!   provider and doctor check. Providers are wired lazily: building a context runs nothing.
 //! - [`hook_main`], [`mcp_main`] and [`cockpit_main`] are the `hook`, `mcp serve` and `cockpit` paths of the
@@ -11,6 +12,7 @@
 
 mod app;
 mod cockpit;
+pub mod engine;
 mod hook;
 mod mcp;
 
@@ -41,6 +43,7 @@ pub fn registry() -> Registry {
     caster_merge::register(&mut r);
     caster_claude::register(&mut r);
     caster_exec::register(&mut r);
+    engine::register(&mut r);
     r
 }
 
@@ -57,6 +60,16 @@ pub fn context(opts: &GlobalOpts) -> Result<Ctx, CasterError> {
     }
     let cwd = resolve_cwd(opts.project.as_deref())?;
     build(opts, env, cwd, Discovery::Walk)
+}
+
+/// The context of an invocation in `dir` (`-C <dir>`, JSON output) from environment facts the caller passes in:
+/// the engine's context for its main checkout and its lanes, and its tests' (docs/design/engine.md §2).
+pub fn context_in(dir: &Path, env: EnvFacts) -> Result<Ctx, CasterError> {
+    let mut opts = GlobalOpts::default();
+    opts.json = true;
+    opts.project = Some(dir.to_path_buf());
+    let cwd = resolve_cwd(Some(dir))?;
+    build(&opts, env, cwd, Discovery::Walk)
 }
 
 /// The context of a hook: the trusted config of architecture §4.3, found without spawning git. A known project

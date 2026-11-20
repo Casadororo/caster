@@ -1,0 +1,298 @@
+//! A project for the engine's tests: a [`FixtureRepo`] (a real repository with a bare origin) adopted with
+//! `init`, its gate set to `test -f README.md`, `git.require_private = "attest"`, and the machine around it
+//! (homes, user config, ops root) under the fixture's scratch dir. Ops run in-process through `caster::registry()`
+//! with contexts built from this world's environment, never the test runner's.
+
+#![allow(dead_code)]
+
+use caster_contracts::CasterError;
+use caster_contracts::engine::StepKind;
+use caster_engine::scripted::{Script, ScriptStep};
+use caster_engine::{Agents, CtxFactory, Engine, EngineOptions};
+use caster_op::{Capabilities, Ctx, EnvFacts};
+use caster_testkit::FixtureRepo;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const PROJECT: &str = "demo";
+pub const VERIFY: &str = "test -f README.md";
+
+/// A path with forward slashes.
+pub fn fwd(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// A complete brief for `id` whose acceptance checks that `file` exists.
+pub fn brief(id: &str, title: &str, file: &str) -> String {
+    format!(
+        "# {id}: {title}\n\
+         <!-- caster mode=FULL executor=claude effort=high -->\n\
+         ## Goal\n\
+         The repository holds `{file}`.\n\
+         ## Inputs\n\
+         - `README.md`\n\
+         ## Behaviours\n\
+         - `{file}` exists and holds one line.\n\
+         ## Code map\n\
+         - `{file}:1` - the new file\n\
+         ## Acceptance\n\
+         ```acceptance\n\
+         run: test -f {file}\n\
+         entry: tests/files.rs::file_exists\n\
+         ```\n\
+         ## Out of scope\n\
+         Everything else.\n\
+         ## Coordination\n\
+         touches: {file}\n\
+         ## Stop rule\n\
+         Stop when the acceptance passes.\n\
+         ## Effort\n\
+         One hour.\n"
+    )
+}
+
+/// A lane report for the scripted fake (`{id}` and `{sha7}` are filled in by it).
+pub const REPORT: &str = "Done.\n\nSlice: {id}\nCommit: {sha7}\nAccepted: yes\nChanged: one file\nNumbers: 1 check\n\
+                          Deviations: none\nOpen: none\nGate: passed full 0m01s";
+
+/// A clean review record for the scripted fake (`{id}` and `{head}` are filled in by it).
+pub fn clean_review() -> Value {
+    json!({
+        "id": "{id}", "sha": "{head}", "reviewer": "sonnet",
+        "lenses": [{"name": "correctness", "score": 9}, {"name": "tests", "score": 8}],
+        "verdict": "merge",
+        "confirmed": "The file exists and holds one line.",
+        "findings": [],
+        "also": []
+    })
+}
+
+/// A script whose build writes `file`, commits it with `lane commit` and reports, after one poll; then a clean
+/// review.
+pub fn build_and_review(id: &str, file: &str) -> Script {
+    let build = ScriptStep {
+        kind: StepKind::Build,
+        slice: Some(id.into()),
+        polls: 1,
+        files: [(file.to_string(), "hello\n".to_string())].into(),
+        commit: Some(format!("add {file}")),
+        report: Some(REPORT.into()),
+        ..ScriptStep::default()
+    };
+    let review = ScriptStep {
+        kind: StepKind::Review,
+        slice: Some(id.into()),
+        review: Some(clean_review()),
+        ..ScriptStep::default()
+    };
+    Script {
+        steps: vec![build, review],
+        ..Script::default()
+    }
+}
+
+/// An adopted project and its machine.
+pub struct Project {
+    pub repo: FixtureRepo,
+    pub home: PathBuf,
+    pub user_file: PathBuf,
+    pub ops_root: PathBuf,
+    vars: BTreeMap<String, String>,
+}
+
+impl Project {
+    /// `init` (generic preset), the gate, `require_private = "attest"`, `core.hooksPath`, and the adoption commit,
+    /// pushed; then the owner's `attest-private` for the origin.
+    pub fn new() -> Self {
+        let repo = FixtureRepo::new("main");
+        repo.write("README.md", "# demo\n\nA fixture project.\n");
+        repo.git(&["add", "--", "README.md"]);
+        let repo = repo.commit("Add the README", &[]).push();
+        let s = repo.scratch().to_path_buf();
+        let home = s.join("home");
+        let user_file = s.join("userconf").join("config.toml");
+        let ops_root = s.join("opsroot");
+        let agent = s.join("agent");
+        for d in [&home, &ops_root, &agent, &s.join("appdata"), &s.join("localdata")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::create_dir_all(user_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &user_file,
+            format!(
+                "schema = 1\n\n[claude]\nhome = '{}'\ncli = 'caster-test-no-claude'\n\n[ops]\nroot = '{}'\n\n\
+                 [quota]\nclaude = false\n",
+                fwd(&agent),
+                fwd(&ops_root)
+            ),
+        )
+        .unwrap();
+        let mut vars: BTreeMap<String, String> = caster_testkit::system_env()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
+            .collect();
+        for (k, v) in repo.git_env().vars() {
+            vars.insert(k.clone(), v.to_string_lossy().into_owned());
+        }
+        for (k, v) in [
+            ("HOME", fwd(&home)),
+            ("USERPROFILE", fwd(&home)),
+            ("APPDATA", fwd(&s.join("appdata"))),
+            ("LOCALAPPDATA", fwd(&s.join("localdata"))),
+            ("XDG_CONFIG_HOME", fwd(&s.join("appdata"))),
+            ("XDG_DATA_HOME", fwd(&s.join("localdata"))),
+            ("CASTER_CONFIG", fwd(&user_file)),
+            ("NO_COLOR", "1".to_string()),
+        ] {
+            vars.insert(k.to_string(), v);
+        }
+        let p = Self {
+            repo,
+            home,
+            user_file,
+            ops_root,
+            vars,
+        };
+        p.adopt();
+        p
+    }
+
+    fn adopt(&self) {
+        let mut ctx = self.owner_ctx();
+        ctx.opts.yes = true;
+        caster::registry()
+            .run_json(&ctx, "init", json!({"preset": "generic", "id": PROJECT}))
+            .unwrap_or_else(|e| panic!("init: {e:?}"));
+        let toml_path = self.root().join("caster.toml");
+        let text = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(text.contains("verify = \"\""), "{text}");
+        let text = text
+            .replace("verify = \"\"", &format!("verify = \"{VERIFY}\""))
+            .replace("require_private = \"verify\"", "require_private = \"attest\"");
+        std::fs::write(&toml_path, text).unwrap();
+        self.op("gate.install", json!({}));
+        self.repo.git(&["config", "core.hooksPath", ".caster/hooks"]);
+        self.repo.git(&["add", "-A"]);
+        self.repo.git(&[
+            "commit",
+            "-q",
+            "-m",
+            "Owner 2026-01-01: adopt caster\n\nCaster-Stage: owner",
+        ]);
+        self.repo.git(&["push", "-q", "origin", "main"]);
+        // The test's setup records the owner's attestation that the origin is private.
+        self.op("attest-private", json!({"remote": "origin"}));
+    }
+
+    pub fn root(&self) -> &Path {
+        self.repo.root()
+    }
+
+    /// The project's ops dir.
+    pub fn ops(&self) -> PathBuf {
+        self.ops_root.join(PROJECT)
+    }
+
+    /// The environment of every context and spawned binary of this world.
+    pub fn vars(&self) -> &BTreeMap<String, String> {
+        &self.vars
+    }
+
+    /// The environment facts with `extra` added.
+    pub fn env_with(&self, extra: &[(&str, &str)]) -> EnvFacts {
+        let mut vars = self.vars.clone();
+        for (k, v) in extra {
+            vars.insert((*k).to_string(), (*v).to_string());
+        }
+        EnvFacts::from_vars(vars, false, false)
+    }
+
+    /// The context of an op run at the main root, with this world's environment.
+    pub fn ctx(&self) -> Ctx {
+        caster::context_in(self.root(), self.env_with(&[])).unwrap()
+    }
+
+    /// [`Project::ctx`] with every capability: an owner act the test makes for the owner.
+    pub fn owner_ctx(&self) -> Ctx {
+        let mut ctx = self.ctx();
+        ctx.caps = Capabilities::all();
+        ctx
+    }
+
+    /// Runs an op as the owner; panics on an error. Returns the data.
+    pub fn op(&self, name: &str, input: Value) -> Value {
+        caster::registry()
+            .run_json(&self.owner_ctx(), name, input.clone())
+            .unwrap_or_else(|e| panic!("{name} {input}: {e:?}"))
+            .json
+    }
+
+    /// `slice new <id> --title <title> --commit`.
+    pub fn plan_slice(&self, id: &str, title: &str) {
+        self.op("slice.new", json!({"id": id, "title": title, "commit": true}));
+    }
+
+    /// `brief new`, the brief written in full, and `brief commit`.
+    pub fn brief_slice(&self, id: &str, title: &str, file: &str) {
+        let new = self.op("brief.new", json!({"id": id}));
+        let rel = new["path"].as_str().unwrap().to_string();
+        std::fs::write(self.root().join(rel), brief(id, title, file)).unwrap();
+        self.op("brief.commit", json!({"ids": [id], "summary": format!("brief {id}")}));
+    }
+
+    /// A planned and briefed slice.
+    pub fn briefed(&self, id: &str, title: &str, file: &str) {
+        self.plan_slice(id, title);
+        self.brief_slice(id, title, file);
+    }
+
+    /// The engine's context factory for this world.
+    pub fn factory(&self) -> CtxFactory {
+        let env = self.env_with(&[("CASTER_ENGINE", "1")]);
+        Box::new(move |d: &Path| -> Result<Ctx, CasterError> { caster::context_in(d, env.clone()) })
+    }
+
+    /// An engine of this project with `agents`, ticking every 100 ms.
+    pub fn engine(&self, agents: Box<dyn Agents>) -> Engine {
+        let mut opts = EngineOptions::default();
+        opts.tick = Duration::from_millis(100);
+        Engine::new(self.root().to_path_buf(), self.ops(), self.factory(), agents, opts)
+    }
+
+    /// Writes `[engine]` and other settings into `caster.toml` and commits them as the owner.
+    pub fn configure(&self, toml: &str) {
+        let path = self.root().join("caster.toml");
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str(toml);
+        std::fs::write(&path, text).unwrap();
+        self.repo.git(&["add", "--", "caster.toml"]);
+        self.repo.git(&[
+            "commit",
+            "-q",
+            "-m",
+            "Owner 2026-01-01: configure the engine\n\nCaster-Stage: owner",
+        ]);
+    }
+
+    /// Pushes main to the origin (the setup's commits), so no push action waits.
+    pub fn push(&self) {
+        self.repo.git(&["push", "-q", "origin", "main"]);
+    }
+
+    /// The ledger's `kind`s, in order.
+    pub fn kinds(&self) -> Vec<String> {
+        std::fs::read_to_string(self.ops().join("ledger.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .map(|v| v["kind"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// Git in the main checkout; trimmed stdout.
+    pub fn git(&self, args: &[&str]) -> String {
+        self.repo.git(args).trim().to_string()
+    }
+}

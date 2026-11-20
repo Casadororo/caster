@@ -88,3 +88,6 @@ Each contract's JSON Schema (draft 2020-12) is committed under `schemas/`.
 | `caster.measure.context/1` | `schemas/v1/caster.measure.context.json` |
 | `caster.measure.forks/1` | `schemas/v1/caster.measure.forks.json` |
 | `caster.workflow.render/1` | `schemas/v1/caster.workflow.render.json` |
+| `caster.engine.start/1` | `schemas/v1/caster.engine.start.json` |
+| `caster.engine.stop/1` | `schemas/v1/caster.engine.stop.json` |
+| `caster.engine.status/1` | `schemas/v1/caster.engine.status.json` |

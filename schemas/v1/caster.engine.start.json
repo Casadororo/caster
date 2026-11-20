@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EngineStartOutput",
+  "description": "`engine start` (`caster.engine.start/1`).",
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "default": ""
+    },
+    "pid": {
+      "description": "The engine's pid; 0 under `--plan`.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    },
+    "started_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "default": null
+    },
+    "log": {
+      "description": "The engine's log file.",
+      "type": "string",
+      "default": ""
+    }
+  },
+  "required": [
+    "project",
+    "pid",
+    "started_at",
+    "log"
+  ]
+}
