@@ -466,6 +466,26 @@ fn io_git_index_entry_round_trips_after_an_add() {
 }
 
 #[test]
+fn io_git_integration_of_a_branch_without_commits_has_no_head() {
+    // A repository just adopted: HEAD names `main`, which has no commit yet, and the work tree holds new files.
+    let r = Repo::new();
+    std::fs::write(
+        r.root.join("PROMPT.md"),
+        "# prompt
+",
+    )
+    .unwrap();
+    let git = r.open();
+    let i = git.integration("main", "origin", 30).unwrap();
+    assert_eq!(i.branch, "main");
+    assert_eq!(i.head, "");
+    assert_eq!((i.ahead, i.behind), (0, 0));
+    assert_eq!(i.dirty, 1, "the untracked file");
+    // A branch that is not HEAD's and does not exist stays an error.
+    assert!(git.integration("nope", "origin", 30).is_err());
+}
+
+#[test]
 fn io_git_integration_counts_ahead_behind_and_dirty() {
     let r = Repo::new();
     r.commit("a.txt", "a\n", "A");

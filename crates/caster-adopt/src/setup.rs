@@ -342,7 +342,7 @@ pub(crate) fn run(ctx: &Ctx, input: SetupInput) -> Result<SetupOutput, CasterErr
         installed_here(&installations(ctx, market_name)?, &recs, &p.id, &p.main_root, &version)
     };
     let plugin_needed = match input.plugin {
-        PluginMode::Local => current.as_ref().is_none_or(|c| c.version != version) || moved,
+        PluginMode::Local => current.as_ref().is_none_or(|c| c.version != version || !c.enabled) || moved,
         PluginMode::Github => true,
         _ => false,
     };
@@ -491,8 +491,10 @@ struct LocalTarget<'a> {
 }
 
 /// The local plugin: add the marketplace (unless another project's setup did) and install at local scope in the
-/// project, or update and, when the installed copy still differs, reinstall (fact V17's fallback). What it adds
-/// goes into `added`.
+/// project, or update and, when the installed copy still differs, reinstall (fact V17's fallback). An installation
+/// that is disabled (its project's local settings were lost, for example a folder deleted and made again at the same
+/// path) is reinstalled, which enables it: doctor PLG001's fix is `caster setup --yes`. What it adds goes into
+/// `added`.
 fn setup_local(
     ctx: &Ctx,
     p: &ProjectHandle,
@@ -514,13 +516,14 @@ fn setup_local(
             Ok(())
         }
         Some(c) => {
-            if t.moved || c.version != t.version {
-                if !t.moved {
+            let disabled = !c.enabled;
+            if t.moved || disabled || c.version != t.version {
+                if !t.moved && c.version != t.version {
                     plugins.update(&id)?;
                 }
                 let now = installations(ctx, LOCAL_MARKETPLACE)?;
                 let still = now.iter().find(|n| n.scope == c.scope);
-                if t.moved || still.is_none_or(|n| n.version != t.version) {
+                if t.moved || disabled || still.is_none_or(|n| n.version != t.version) {
                     plugins.uninstall(&id, c.scope, &p.main_root)?;
                     plugins.install(&id, c.scope, &p.main_root)?;
                 }

@@ -465,10 +465,23 @@ impl Git {
     /// `refs/remotes/<remote>/<branch>` and are 0 when that ref does not exist; `dirty` counts the changed and
     /// untracked paths of the worktree that has the branch checked out (0 when none has). `_days` is the
     /// cockpit's recent-commit window: the contract carries no commit list, so nothing depends on it.
+    ///
+    /// The branch `HEAD` names before its first commit (a repository just adopted) has an empty `head` and counts
+    /// nothing against the remote; a branch that is neither there nor `HEAD`'s stays an error.
     pub fn integration(&self, branch: &str, remote: &str, _days: i64) -> Result<Integration, CasterError> {
         arg_ok("branch", branch)?;
         arg_ok("remote", remote)?;
         let local = format!("refs/heads/{branch}");
+        if !self.resolves(&format!("{local}^{{commit}}"))?
+            && self
+                .text(&["symbolic-ref", "-q", "HEAD"])
+                .is_ok_and(|h| h.trim() == local)
+        {
+            let mut i = Integration::default();
+            i.branch = branch.to_string();
+            i.dirty = self.dirty()?;
+            return Ok(i);
+        }
         let head = self
             .text(&["rev-parse", "--short=7", "--verify", &format!("{local}^{{commit}}")])?
             .trim()

@@ -147,11 +147,17 @@ pub fn shorten(path: &Path, home: Option<&Path>) -> String {
         && !home.as_os_str().is_empty()
         && let Ok(rest) = path.strip_prefix(&home)
     {
-        let sep = std::path::MAIN_SEPARATOR;
-        return if rest.as_os_str().is_empty() {
+        // The separator the rest already uses (a user config writes `/`), so the path never mixes the two.
+        let rest = rest.display().to_string();
+        let sep = if rest.contains('/') {
+            '/'
+        } else {
+            std::path::MAIN_SEPARATOR
+        };
+        return if rest.is_empty() {
             "~".to_string()
         } else {
-            format!("~{sep}{}", rest.display())
+            format!("~{sep}{rest}")
         };
     }
     path.display().to_string()
@@ -239,5 +245,12 @@ mod tests {
             format!("~{}work{}x", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR)
         );
         assert_eq!(shorten(Path::new(r"D:\x"), Some(home)), r"D:\x");
+        // A user config's `C:/Users/...` keeps one separator after the `~`.
+        if cfg!(windows) {
+            assert_eq!(
+                shorten(Path::new("C:/Users/me/Documents/Github/hexbore"), Some(home)),
+                "~/Documents/Github/hexbore"
+            );
+        }
     }
 }
