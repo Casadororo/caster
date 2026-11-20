@@ -104,6 +104,34 @@ The engine runs no shell command that a model wrote. Everything a model decides 
 - **Agents outside a worktree never write.** The plan, brief, review and decide steps return `structured_output` (`--json-schema`), and the engine applies it. Only build and fix steps write, and only inside their worktree.
 - **The merger agent goes away.** A merge with FIX items or a conflict becomes a fix step in the lane's worktree: merge the integration branch into the lane, apply the FIX items, pass the gate. The engine then merges mechanically. No agent edits the main checkout, which is why Claude Code's worktree rule for background sessions no longer matters.
 
+### 3.3 Agent steps in E1c
+
+- **`ClaudeAgents`** (`crates/caster-engine/src/claude.rs`) implements `Agents` with `caster_claude::headless`. The shipped binary uses it. Tests set its `cli` to the `fake-exec` binary.
+- **One thread per running step.** The thread runs `headless::spawn` with the step's `StepControl` and sends the outcome on a channel, and `poll` reads that channel. After a restart, a live step (§8) is followed from its record: the engine waits for the pid to end, then reads the `result` line of the step's jsonl.
+- **What each kind gets and returns:**
+
+  | Kind | Prompt on stdin | `--json-schema` | Applied through |
+  |---|---|---|---|
+  | build | the prompt of `lane plan <ID>` | none | `lane report <ID>` with the final message |
+  | review | the text of `review packet <ID>` | `caster.review/1` | `review record <ID>` |
+  | brief | the slice's plan entry and the brief's sections | `{ "brief": string }` | `brief new` if absent, the text written, `brief lint`; findings go back once by `--resume`; then `brief commit` |
+
+- **The contract.** `--append-system-prompt-file` points at `@ops/engine/contracts/<kind>.md`, rendered from `templates/engine/<kind>.md.j2`. It tells the agent:
+  - it runs headless, and nobody reads it until the end;
+  - for a build, the engine already made the worktree and ran `lane setup`;
+  - to ask through `ask_add` with a default and go on;
+  - what its final output is.
+- **Tools.** A role's `--allowedTools` are the `tools:` of its plugin agent (`templates/plugin/agents/`). Roles outside a worktree get them without `Write` and `Edit`.
+- **Before the spawn**, the engine writes the step token of §5 and picks the session UUID.
+- **Output checks.**
+  - A final message or structured output that fails to parse, or fails its schema, goes back once by `--resume` with the error. A second failure fails the step.
+  - `is_error`, or a `subtype` other than `success`, fails the step.
+- **Stalls and timeouts.**
+  - No stream line for `lane.stall_min` kills the process tree. The step resumes once, with "Continue where you stopped." and `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A second stall fails it.
+  - Past `roles.<role>.timeout_min`, the step fails as timed out.
+  - Usage limits are E3.
+- **Cost.** The result's `total_cost_usd` and `usage` become the step's `cost` and go on its `step.ended` line.
+
 ## 4. Starting Claude
 
 ### 4.1 The command
@@ -291,3 +319,4 @@ These are the hexbore findings of 2026-11-20.
 - Plugin hooks firing in `-p` inside a worktree.
 - `--permission-mode dontAsk` with `--allowedTools` for Bash.
 - `--json-schema` and `structured_output` with an `--agent`.
+- Whether the `isolation: worktree` of a plugin agent's frontmatter is ignored when the agent runs as `--agent`.
