@@ -1,4 +1,5 @@
 import type { ChecksView } from '../lib/gen/contracts';
+import { clock } from '../lib/format';
 import { Button } from './ds/Button';
 
 export function ChecksList({ checks, busy = false, onfix, later = false }: { checks: ChecksView | null; busy?: boolean; onfix?: (check: string, button: string) => void; later?: boolean }) {
@@ -6,7 +7,7 @@ export function ChecksList({ checks, busy = false, onfix, later = false }: { che
   const folded = (checks?.checks ?? []).filter((c) => c.check.status === 'pass' || c.check.status === 'skip');
   return <div className="setup-checks" data-testid="checks">
     {checks === null ? <p className="t3">Checks not run.</p> : <>
-      <p className="t3">Last run {checks.at}</p>
+      <p className="t3">Last run {clock(checks.at) || checks.at}</p>
       {visible.map((item) => <article className={later && item.check.status === 'fail' && !(item.button && onfix) ? 'warn' : item.check.status} key={item.check.id}>
         <strong>{item.check.status.toUpperCase()} {item.check.id}</strong><p>{item.check.message}</p>
         {item.check.evidence.length > 0 && <ul>{item.check.evidence.map((line, i) => <li key={i}>{line}</li>)}</ul>}

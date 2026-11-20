@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import * as api from '../lib/gen/ipc';
+import { useStore } from 'zustand';
+import * as acts from '../lib/acts';
 import { clock, sha7 } from '../lib/format';
 import { closeProject, loadStatus, refresh, useAppStore } from '../lib/stores/app';
 import { Button } from './ds/Button';
@@ -9,24 +9,18 @@ export function TopBar() {
   const view = useAppStore((s) => s.view);
   const status = useAppStore((s) => s.status);
   const info = useAppStore((s) => s.info);
-  const [busy, setBusy] = useState(false);
+  const acting = useStore(acts.acting);
   const entry = view?.projects.find((p) => p.id === view.focused);
   const card = status?.card ?? entry?.card;
-  const acts = Boolean(info?.owner.acts && info.caster_cli);
+  const allowed = acts.canAct(info);
   const running = Boolean(entry?.badges.session);
   const merged = status?.slices.filter((s) => ['merged', 'pushed', 'signed_off'].includes(s.stage)).length ?? 0;
   const total = status?.slices.length ?? 0;
 
   async function toggleHold() {
-    if (!view?.focused || !acts || busy) return;
-    setBusy(true);
-    try {
-      if (card?.hold.active) await api.actGo(view.focused);
-      else await api.actHold(view.focused);
-      await loadStatus();
-    } finally {
-      setBusy(false);
-    }
+    if (!view?.focused || !allowed || acting) return;
+    const ok = card?.hold.active ? await acts.go(view.focused) : await acts.hold(view.focused, '');
+    if (ok) await loadStatus();
   }
 
   return <header className="topbar" data-testid="top-bar">
@@ -37,7 +31,7 @@ export function TopBar() {
     </>}
     <span className="sp"/>
     <span className="tchip live"><span className={`pulse${running ? '' : ' off'}`}/><b>Engine</b><span className="hide-n">{running ? 'running' : 'stopped'}</span></span>
-    {card && <button className={`holdbtn${card.hold.active ? ' on' : ''}${acts ? '' : ' locked'}`} type="button" data-testid={card.hold.active ? 'hold-pill' : undefined} disabled={!acts || busy} title={acts ? (card.hold.active ? 'Release HOLD' : 'Hold all work') : info?.owner.reasons.join('\n')} onClick={() => void toggleHold()}>{!acts && <Icon name="lock" size={12}/>}HOLD<span className="sw"/></button>}
+    {card && <button className={`holdbtn${card.hold.active ? ' on' : ''}${allowed ? '' : ' locked'}`} type="button" data-testid={card.hold.active ? 'hold-pill' : 'top-hold'} disabled={!allowed || acting} title={allowed ? (card.hold.active ? 'Release HOLD' : 'Hold all work') : info?.owner.reasons.join('\n')} onClick={() => void toggleHold()}>{!allowed && <Icon name="lock" size={12}/>}HOLD<span className="sw"/></button>}
     <Button ghost small title="Refresh now (F5)" aria-label="Refresh now" onClick={() => void refresh()}><Icon name="refresh" size={14}/></Button>
     <span className="vsep"/>
     <Button ghost small data-testid="close-project" title="Close project (Ctrl+Shift+W)" onClick={() => void closeProject()}><Icon name="exit" size={14}/><span className="hide-n">Close</span></Button>

@@ -50,7 +50,22 @@ export function App() {
         case 'close': e.preventDefault(); void api.windowClose(); break;
         case 'quit': e.preventDefault(); void api.appQuit(); break;
         case 'help': e.preventDefault(); if (inProject) useAppStore.setState({ helpOpen: true, paletteOpen: false }); break;
+        case 'palette': e.preventDefault(); if (inProject) useAppStore.setState((s) => ({ paletteOpen: !s.paletteOpen, helpOpen: false })); break;
         case 'escape': selected.setState(null); useAppStore.setState({ helpOpen: false, paletteOpen: false }); break;
+        case 'move': {
+          const focusable = [...document.querySelectorAll<HTMLElement>('.focusable')];
+          if (!inProject || focusable.length === 0) break;
+          e.preventDefault();
+          const current = focusable.indexOf(document.activeElement as HTMLElement);
+          const next = current < 0 ? (a.step > 0 ? 0 : focusable.length - 1) : (current + a.step + focusable.length) % focusable.length;
+          focusable[next]?.focus();
+          break;
+        }
+        case 'open': {
+          const active = document.activeElement;
+          if (inProject && active instanceof HTMLElement && active.classList.contains('focusable')) { e.preventDefault(); active.click(); }
+          break;
+        }
         case 'act': if (inProject && useAppStore.getState().screen === 'needs' && !useAppStore.getState().helpOpen && !useAppStore.getState().paletteOpen) { e.preventDefault(); pressActKey(a.key); } break;
         default: break;
       }
@@ -67,5 +82,5 @@ export function App() {
     const pages: Record<string, React.ReactNode> = { project: <Overview/>, needs: <NeedsYou/>, session: <Session/>, work: <WorkMap/>, budget: <Budget/>, decisions: <Decisions/>, settings: <Settings/> };
     content = <AppFrame><ErrorBoundary key={screen}>{pages[screen] ?? <Overview/>}</ErrorBoundary></AppFrame>;
   }
-  return <>{content}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>} {paletteOpen && mode?.mode === 'project' && <CommandPalette onClose={() => useAppStore.setState({ paletteOpen: false })}/>}</>;
+  return <ErrorBoundary>{content}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>} {paletteOpen && mode?.mode === 'project' && <CommandPalette onClose={() => useAppStore.setState({ paletteOpen: false })}/>}</ErrorBoundary>;
 }

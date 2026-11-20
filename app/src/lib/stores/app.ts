@@ -94,22 +94,31 @@ export async function loadStatus(): Promise<void> {
   if (s) useAppStore.setState({ status: s });
 }
 
+const bootUnlisteners: Array<() => void> = [];
+
+export function disposeBoot(): void {
+  for (const unlisten of bootUnlisteners.splice(0)) unlisten();
+}
+
+import.meta.hot?.dispose(disposeBoot);
+
 export async function boot(): Promise<void> {
+  disposeBoot();
   let viewEvents = 0;
-  await api.onProjectsChanged((v) => {
+  bootUnlisteners.push(await api.onProjectsChanged((v) => {
     viewEvents += 1;
     useAppStore.setState({ view: v });
-  });
-  await api.onStatusChanged((ev) => {
+  }));
+  bootUnlisteners.push(await api.onStatusChanged((ev) => {
     if (ev.project === useAppStore.getState().view?.focused) useAppStore.setState({ marks: ev.marks, status: ev.status });
-  });
-  await api.onFeedAppended((ev) => {
+  }));
+  bootUnlisteners.push(await api.onFeedAppended((ev) => {
     if (ev.project === useAppStore.getState().view?.focused) useAppStore.setState({ feedEvent: ev });
-  });
-  await api.onAppNotice((n) => useAppStore.setState((s) => ({ notices: [...s.notices.slice(-4), n] })));
-  await api.onAppOpenNeeds(() => useAppStore.setState({ screen: 'needs' }));
-  await api.onOwnerChanged((owner) => useAppStore.setState((s) => ({ info: s.info ? { ...s.info, owner } : null })));
-  await api.onModeChanged((m) => void showMode(m));
+  }));
+  bootUnlisteners.push(await api.onAppNotice((n) => useAppStore.setState((s) => ({ notices: [...s.notices.slice(-4), n] }))));
+  bootUnlisteners.push(await api.onAppOpenNeeds(() => useAppStore.setState({ screen: 'needs' })));
+  bootUnlisteners.push(await api.onOwnerChanged((owner) => useAppStore.setState((s) => ({ info: s.info ? { ...s.info, owner } : null }))));
+  bootUnlisteners.push(await api.onModeChanged((m) => void showMode(m)));
   const i = await read('app_info', () => api.appInfo());
   if (i) {
     useAppStore.setState({ info: i });

@@ -83,9 +83,10 @@ async function answer(): Promise<void> {
 
 export async function listenForSmoke(): Promise<void> {
   started = false;
-  await api.onSmokeRun(() => {
+  const unlisten = await api.onSmokeRun(() => {
     if (started) return;
     started = true;
     void answer();
   });
+  import.meta.hot?.dispose(unlisten);
 }

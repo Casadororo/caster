@@ -12,6 +12,7 @@ export type Action =
   | { kind: 'close' }
   | { kind: 'quit' }
   | { kind: 'help' }
+  | { kind: 'palette' }
   | { kind: 'escape' }
   | { kind: 'move'; step: -1 | 1 }
   | { kind: 'open' }
@@ -50,6 +51,7 @@ export function action(k: KeyInput): Action | null {
   if (key === 'Escape') return { kind: 'escape' };
   if (k.inText) return null;
   if (key === '?') return { kind: 'help' };
+  if (key === '/') return { kind: 'palette' };
   if (key === 'ArrowUp' || key === 'k') return { kind: 'move', step: -1 };
   if (key === 'ArrowDown' || key === 'j') return { kind: 'move', step: 1 };
   if (key === 'Enter') return { kind: 'open' };
@@ -67,7 +69,7 @@ export function inTextField(t: EventTarget | null): boolean {
 
 /** The shortcut help of §2.10 for the keys that apply. */
 export const HELP: [string, string][] = [
-  ['Ctrl+K', 'search screens, slices and actions'],
+  ['Ctrl+K or /', 'search screens, slices and actions'],
   ['Ctrl+2', 'Project'],
   ['Ctrl+Shift+W', 'close the project and show the launcher'],
   ['F5 or Ctrl+R', 'refresh now'],

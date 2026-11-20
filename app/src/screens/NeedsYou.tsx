@@ -19,7 +19,6 @@ export function NeedsYou() {
   const info = useAppStore((s) => s.info);
   const owner = useStore(ownerState.value);
   const asked = useStore(questions.value);
-  const result = useStore(acts.actResult);
   const acting = useStore(acts.acting);
   const [focusedN, setFocusedN] = useState<number | null>(null);
   const [picks, setPicks] = useState<Record<number, string[]>>({});
@@ -37,7 +36,7 @@ export function NeedsYou() {
   const rejected = (status?.slices ?? []).filter((r) => r.flags.includes('rejected') && !r.flags.includes('diagnose'));
   const total = (hold?.active ? 1 : 0) + open.length + readyGates.length + protectedReqs.length + waiting.length + (verdict === 'go' ? 0 : 1) + rejected.length;
   const ready = owner !== null && asked !== null;
-  const can = info?.owner.acts === true;
+  const can = acts.canAct(info);
   const focusedQ = open.find((q) => q.n === focusedN) ?? open[0] ?? null;
 
   useEffect(() => { void ownerState.sync(); void questions.sync(); }, [status, refreshTick]);
@@ -95,7 +94,6 @@ export function NeedsYou() {
 
   return <div className="page" data-testid="screen-needs" data-ready={ready ? 'true' : undefined} aria-labelledby="needs-title"><div className="needs">
     <div className="phead"><div><h1 id="needs-title">Needs you</h1><div className="sub">{total ? `${total} item${total > 1 ? 's wait' : ' waits'} on you` : 'Nothing waits on you'}</div></div><span className="t3" data-testid="needs-count">{total} open</span></div>
-    {result && <p className={`act-result ${result.level}`} data-testid="act-result" role="status">{result.text}</p>}
     <div className={`holdbar${hold?.active ? ' on' : ''}`} data-testid="needs-hold"><div className="hi"><Icon name="pause" size={16}/></div><div className="ht"><b>HOLD is {hold?.active ? 'on' : 'off'}</b><span>{hold?.active ? `Since ${clock(hold.since) || 'the last snapshot'}${hold.reason ? ` · ${hold.reason}` : ''}. Nothing new starts until you release it.` : 'Work flows normally. HOLD pauses every lane and merge until you release it.'}</span></div>{can && !hold?.active && <input className="inp" data-testid="hold-reason" aria-label="Hold reason (optional)" placeholder="Reason (optional)" maxLength={acts.REASON_MAX} value={holdReason} onChange={(e) => setHoldReason(e.target.value)}/>} {can && <Button primary={hold?.active} data-testid={hold?.active ? 'act-go' : 'act-hold'} disabled={acting} onClick={() => hold?.active ? void acts.go(project) : void acts.hold(project, holdReason).then((ok) => { if (ok) setHoldReason(''); })}>{hold?.active ? 'Release…' : 'Hold…'}<Kbd>{hold?.active ? 'G' : 'H'}</Kbd></Button>}</div>
     <div className="sh"><h2>Questions</h2><span className="n">{open.length} open</span></div>
     {!ready ? <p className="t3">Loading…</p> : open.length === 0 ? <EmptyState title="No open questions">The orchestrator asks here when a decision is yours.</EmptyState> : open.map((q) => <article className={`qcard${can && focusedQ?.n === q.n ? ' focused' : ''}`} data-testid="needs-question" aria-label={`Question ${q.n}`} key={q.n} onFocus={() => setFocusedN(q.n)} onClick={() => setFocusedN(q.n)}>

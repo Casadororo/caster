@@ -3,13 +3,20 @@ import { render } from '@testing-library/react';
 import { Markdown } from '../src/components/Markdown';
 
 const svelteFiles = import.meta.glob('../src/**/*.svelte', { query: '?raw', import: 'default', eager: true });
-const sourceFiles = import.meta.glob('../src/**/*.tsx', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+const sourceFiles = import.meta.glob(['../src/**/*.{ts,tsx}', '../fixture/**/*.{ts,tsx}'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 const indexHtml = import.meta.glob('../index.html', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+const inlineStyle = /\sstyle\s*=\s*(?:\{|["'])/;
 
 describe('webview hardening', () => {
   it('app_no_inline_style_attributes', () => {
-    expect(Object.keys(sourceFiles).length).toBeGreaterThan(5);
-    for (const [file, src] of Object.entries(sourceFiles)) expect(src, file).not.toMatch(/\sstyle\s*=\s*\{/);
+    expect(Object.keys(sourceFiles).length).toBeGreaterThan(20);
+    expect(Object.keys(sourceFiles).some((file) => file.endsWith('.ts'))).toBe(true);
+    expect(Object.keys(sourceFiles).some((file) => file.includes('/fixture/'))).toBe(true);
+    expect('<div style="color:red">').toMatch(inlineStyle);
+    expect('<div style={{ color: "red" }}>').toMatch(inlineStyle);
+    expect('<div data-style="color:red">').not.toMatch(inlineStyle);
+    for (const [file, src] of Object.entries(sourceFiles)) expect(src, file).not.toMatch(inlineStyle);
+    for (const [file, html] of Object.entries(indexHtml)) expect(html, file).not.toMatch(inlineStyle);
   });
 
   it('contains no Svelte source and serves no inline script from index.html', () => {

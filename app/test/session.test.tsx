@@ -5,7 +5,7 @@ import { setIpc, type TestIpc } from '../src/lib/ipc';
 import { reset, useAppStore } from '../src/lib/stores/app';
 import { resetReads } from '../src/lib/stores/reads';
 import type { FeedItem, SessionFeed } from '../src/lib/gen/contracts';
-import { appended, bounded, foldTools, looksLikeOwnerAct, toolLabel } from '../src/lib/session';
+import { appended, bounded, foldTools, toolLabel } from '../src/lib/session';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 
 let ipc: TestIpc;
@@ -56,6 +56,23 @@ describe('Session screen', () => {
     expect(document.body.textContent).toContain('Replacement.');
     expect(document.body.textContent).not.toContain('A live answer.');
   });
+  it('keeps loaded pages when an unrelated store update follows a replacement', async () => {
+    const older: FeedItem = { seq: 888, when: null, kind: 'said', text: 'An older page.' };
+    const replacement: FeedItem = { seq: 9999999, when: null, kind: 'said', text: 'Replacement.' };
+    await open({ session_feed: (args: Record<string, unknown>) => ({ ...fixture(), items: args.before ? [older] : fixture().items, truncated: true }) });
+    ipc.emit('feed:appended', { project: 'demo', feed: { ...fixture(), items: [replacement], truncated: true }, replaced: true });
+    await settle();
+    await fireEvent.click(dom.getByTestId('session-earlier'));
+    await settle();
+    expect(dom.getAllByTestId('feed-item')).toHaveLength(2);
+    useAppStore.setState({ notices: [{ level: 'info', text: 'unrelated update' }] });
+    await settle();
+    expect(dom.getAllByTestId('feed-item')).toHaveLength(2);
+    expect(document.body.textContent).toContain('An older page.');
+    expect(document.body.textContent).toContain('Replacement.');
+    expect(document.querySelector('.sess-h .nm')?.textContent).toBe('Orchestrator session (read-only)');
+    expect(dom.getByTestId('session-header').textContent).not.toMatch(/working|idle/);
+  });
   it('opens a terminal only on its click', async () => {
     await open();
     expect(ipc.calls.filter((c) => c.cmd === 'session_open_terminal')).toEqual([]);
@@ -100,8 +117,5 @@ describe('feed transformations', () => {
   it('deduplicates appended pages and drops the old view for replacements', () => {
     expect(appended([item(1), item(2)], [item(2), item(3)], false).map((i) => i.seq)).toEqual([1, 2, 3]);
     expect(appended([item(1), item(2)], [item(8)], true).map((i) => i.seq)).toEqual([8]);
-    expect(looksLikeOwnerAct('go')).toBe(true);
-    expect(looksLikeOwnerAct('Q3: use b')).toBe(true);
-    expect(looksLikeOwnerAct('please go on')).toBe(false);
   });
 });

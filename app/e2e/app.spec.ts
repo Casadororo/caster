@@ -10,7 +10,7 @@ const screens = [
   ['Settings', 'settings'],
 ] as const;
 
-test('every screen renders live fixture data', async ({ page }) => {
+test('e2e_every_screen_and_fixture_state_renders', async ({ page }) => {
   await page.goto('/?fixture=hold');
   await expect(page.getByTestId('screen-project')).toBeVisible();
   for (const [label, id] of screens) {
@@ -21,6 +21,20 @@ test('every screen renders live fixture data', async ({ page }) => {
   await expect(page.getByTestId('session-compose')).toHaveCount(0);
   await expect(page.getByText('Start orchestrator')).toHaveCount(0);
   await expect(page.getByText('Executor runs')).toHaveCount(0);
+
+  const fixtures = [
+    ['default', 'launcher', 'Recent projects'],
+    ['hold', 'screen-project', 'HOLD is on'],
+    ['acts-off', 'screen-project', 'Owner buttons are off'],
+    ['empty', 'launcher-empty', 'No project yet'],
+    ['read-errors', 'error-strip', 'git log failed in the demo fixture'],
+    ['setup', 'setup-flow', 'Adopt website'],
+  ] as const;
+  for (const [fixture, landmark, text] of fixtures) {
+    await page.goto(`/?fixture=${fixture}`);
+    await expect(page.getByTestId(landmark)).toBeVisible();
+    await expect(page.getByText(text, { exact: false }).first()).toBeVisible();
+  }
 });
 
 test('slice sheets open from Overview, Work map and Decisions', async ({ page }) => {
@@ -40,39 +54,88 @@ test('slice sheets open from Overview, Work map and Decisions', async ({ page })
   await expect(page.getByTestId('work-drawer')).toBeVisible();
 });
 
-const fixtures = [
-  ['default', 'launcher', 'Recent projects'],
-  ['hold', 'screen-project', 'HOLD is on'],
-  ['acts-off', 'screen-project', 'Owner buttons are off'],
-  ['empty', 'launcher-empty', 'No project yet'],
-  ['read-errors', 'error-strip', 'git log failed in the demo fixture'],
-  ['setup', 'setup-flow', 'Adopt website'],
-] as const;
-for (const [fixture, landmark, text] of fixtures) {
-  test(`fixture ${fixture}`, async ({ page }) => {
-    await page.goto(`/?fixture=${fixture}`);
-    await expect(page.getByTestId(landmark)).toBeVisible();
-    await expect(page.getByText(text, { exact: false }).first()).toBeVisible();
-  });
-}
-
-test('Ctrl+K, Ctrl+Shift+L, F5 and Esc work without reloading', async ({ page }) => {
+test('e2e_shortcuts_work', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
   await page.goto('/?fixture=hold');
   await page.evaluate(() => { (window as unknown as { marker: string }).marker = 'kept'; });
-  await page.keyboard.press('Control+k');
+  const press = (key: string) => page.keyboard.press(key);
+  const prevented = (key: string, ctrl = false, shift = false) => page.evaluate(({ key, ctrl, shift }) => {
+    const event = new KeyboardEvent('keydown', { key, ctrlKey: ctrl, shiftKey: shift, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, { key, ctrl, shift });
+
+  for (const [n, id] of ['needs', 'project', 'session', 'work', 'budget', 'decisions'].entries()) {
+    await press(`Control+${n + 1}`);
+    await expect(page.getByTestId(`screen-${id}`)).toBeVisible();
+    await expect(page.getByTestId(`screen-${id}`)).toHaveAttribute('data-ready', 'true');
+  }
+  await press('Control+,');
+  await expect(page.getByTestId('screen-settings')).toBeVisible();
+
+  await press('?');
+  await expect(page.getByTestId('help')).toBeVisible();
+  await press('Escape');
+  await expect(page.getByTestId('help')).toHaveCount(0);
+  await press('/');
+  await expect(page.getByTestId('command-palette')).toBeVisible();
+  await press('Escape');
+  await expect(page.getByTestId('command-palette')).toHaveCount(0);
+  await press('Control+k');
   await expect(page.getByTestId('command-palette')).toBeVisible();
   await page.getByRole('textbox', { name: 'Search commands' }).fill('Budget');
-  await page.keyboard.press('Enter');
+  await press('Enter');
   await expect(page.getByTestId('screen-budget')).toBeVisible();
   await expect(page.getByTestId('command-palette')).toHaveCount(0);
+
   const before = await page.locator('html').getAttribute('data-theme');
-  await page.keyboard.press('Control+Shift+L');
+  await press('Control+Shift+L');
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', before ?? '');
-  await page.keyboard.press('F5');
+  await press('F5');
   await expect(page.getByTestId('screen-budget')).toHaveAttribute('data-ready', 'true');
+  expect(await prevented('r', true)).toBe(true);
+  expect(await prevented('w', true)).toBe(true);
+  expect(await prevented('q', true)).toBe(true);
   expect(await page.evaluate(() => (window as unknown as { marker: string }).marker)).toBe('kept');
-  await page.keyboard.press('Control+k');
-  await expect(page.getByTestId('command-palette')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('command-palette')).toHaveCount(0);
+
+  await page.goto('/?fixture=read-errors');
+  await expect(page.getByTestId('screen-project')).toBeVisible();
+  await press('Control+1');
+  await expect(page.getByTestId('screen-needs')).toHaveAttribute('data-ready', 'true');
+  const options = page.getByTestId('needs-option');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await press('j');
+  await expect(options.nth(0)).toBeFocused();
+  await press('j');
+  await expect(options.nth(1)).toBeFocused();
+  await press('k');
+  await expect(options.nth(0)).toBeFocused();
+  await press('ArrowDown');
+  await expect(options.nth(1)).toBeFocused();
+  await press('ArrowUp');
+  await expect(options.nth(0)).toBeFocused();
+  await press('Enter');
+  await expect(options.nth(0)).toHaveAttribute('aria-pressed', 'true');
+  for (let n = 1; n <= 9; n += 1) await press(String(n));
+  await expect(options.nth(0)).toHaveAttribute('aria-pressed', 'false');
+  await expect(options.nth(1)).toHaveAttribute('aria-pressed', 'true');
+
+  await press('D');
+  await expect(page.getByTestId('act-result')).toContainText('Q1: cancelled');
+  await press('A');
+  await expect(page.getByTestId('act-result')).toContainText('Q1: cancelled');
+  expect(await prevented('s')).toBe(true);
+  await press('H');
+  await expect(page.getByTestId('act-result')).toContainText('Hold: cancelled');
+
+  await page.goto('/?fixture=hold');
+  await expect(page.getByTestId('screen-project')).toBeVisible();
+  await press('Control+1');
+  await expect(page.getByTestId('screen-needs')).toHaveAttribute('data-ready', 'true');
+  await press('G');
+  await expect(page.getByTestId('act-result')).toContainText('Go: cancelled');
+  await press('Control+Shift+W');
+  await expect(page.getByTestId('launcher')).toBeVisible();
+  expect(errors).toEqual([]);
 });

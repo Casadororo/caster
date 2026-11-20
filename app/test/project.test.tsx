@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { App } from '../src/App';
+import * as acts from '../src/lib/acts';
 import { setIpc, type TestIpc } from '../src/lib/ipc';
 import { reset } from '../src/lib/stores/app';
 import { resetReads } from '../src/lib/stores/reads';
+import type { StatusSnapshot } from '../src/lib/gen/contracts';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 import { readFileSync } from 'node:fs';
 
@@ -17,8 +19,8 @@ async function mount(over = {}) {
   await settle();
 }
 
-beforeEach(() => { reset(); resetReads(); document.documentElement.dataset.theme = 'system'; });
-afterEach(() => cleanup());
+beforeEach(() => { reset(); resetReads(); acts.resetActs(); document.documentElement.dataset.theme = 'system'; });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Overview', () => {
   it('shows the open project, its summary and its overview', async () => {
@@ -144,5 +146,68 @@ describe('Overview', () => {
     await settle();
     expect(screen.getByTestId('help').textContent).toContain('Ctrl+Shift+W');
     expect(screen.getByTestId('help').textContent).toContain('Ctrl+K');
+  });
+
+  it('routes both top-bar Hold and Go through the act wrappers and shows rejections', async () => {
+    await mount({ act_hold: () => { throw { message: 'Hold was refused' }; }, act_go: () => { throw { message: 'Go was refused' }; } });
+    const hold = vi.spyOn(acts, 'hold');
+    const go = vi.spyOn(acts, 'go');
+    const unhandled = vi.fn();
+    const onUnhandled = (event: PromiseRejectionEvent) => { unhandled(event.reason); event.preventDefault(); };
+    window.addEventListener('unhandledrejection', onUnhandled);
+    await fireEvent.click(screen.getByTestId('top-hold'));
+    await settle();
+    expect(hold).toHaveBeenCalledWith('demo', '');
+    expect(screen.getByTestId('act-result').textContent).toContain('Hold: Hold was refused');
+    const status = snapshot<StatusSnapshot>('project_status_seeded');
+    status.card.hold = { active: true, since: '2026-11-10T14:05:00Z', reason: 'test' };
+    ipc.emit('status:changed', { project: 'demo', status, marks: null });
+    await settle();
+    await fireEvent.click(screen.getByTestId('hold-pill'));
+    await settle();
+    expect(go).toHaveBeenCalledWith('demo');
+    expect(screen.getByTestId('act-result').textContent).toContain('Go: Go was refused');
+    expect(unhandled).not.toHaveBeenCalled();
+    window.removeEventListener('unhandledrejection', onUnhandled);
+  });
+
+  it('routes both Overview Hold and Go through the act wrappers and shows rejections', async () => {
+    await mount({ act_hold: () => { throw { message: 'Overview hold failed' }; }, act_go: () => { throw { message: 'Overview go failed' }; } });
+    const hold = vi.spyOn(acts, 'hold');
+    const go = vi.spyOn(acts, 'go');
+    const unhandled = vi.fn();
+    const onUnhandled = (event: PromiseRejectionEvent) => { unhandled(event.reason); event.preventDefault(); };
+    window.addEventListener('unhandledrejection', onUnhandled);
+    await fireEvent.click(screen.getByRole('button', { name: 'Hold…' }));
+    await settle();
+    expect(hold).toHaveBeenCalledWith('demo', '');
+    expect(screen.getByTestId('act-result').textContent).toContain('Hold: Overview hold failed');
+    const status = snapshot<StatusSnapshot>('project_status_seeded');
+    status.card.hold = { active: true, since: '2026-11-10T14:05:00Z', reason: 'test' };
+    ipc.emit('status:changed', { project: 'demo', status, marks: null });
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Release…' }));
+    await settle();
+    expect(go).toHaveBeenCalledWith('demo');
+    expect(screen.getByTestId('act-result').textContent).toContain('Go: Overview go failed');
+    expect(unhandled).not.toHaveBeenCalled();
+    window.removeEventListener('unhandledrejection', onUnhandled);
+  });
+
+  it('shows check errors as readable messages', async () => {
+    await mount({ checks_run: () => { throw { message: 'The check could not start' }; } });
+    await fireEvent.click(screen.getByTestId('checks-run'));
+    await settle();
+    expect(screen.getByRole('alert').textContent).toBe('The check could not start');
+    expect(screen.getByRole('alert').textContent).not.toContain('[object Object]');
+  });
+
+  it('shows the owner-off reason exactly once on Overview', async () => {
+    const reason = 'an agent launched this window';
+    const info = snapshot<Record<string, unknown>>('app_info');
+    info.owner = { acts: false, reasons: [reason], launch: 'other' };
+    await mount({ app_info: info });
+    expect(document.body.textContent?.split(reason)).toHaveLength(2);
+    expect(screen.getByTestId('top-hold')).toHaveProperty('disabled', true);
   });
 });

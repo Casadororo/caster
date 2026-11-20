@@ -53,6 +53,8 @@ describe('launcher', () => {
     const create = screen.getByTestId('launcher-create') as HTMLButtonElement;
     expect(create.disabled).toBe(true);
     const input = screen.getByLabelText('Name') as HTMLInputElement;
+    await fireEvent.click(screen.getByText('Create new project…'));
+    expect(document.activeElement).toBe(input);
     await fireEvent.input(input, { target: { value: 'a/b' } });
     expect(create.disabled).toBe(true);
     await fireEvent.input(input, { target: { value: 'acme-api' } });
@@ -75,8 +77,10 @@ describe('launcher', () => {
 
   it('says why Create, Open, Remove and Delete are not offered', async () => {
     const list = launcherList();
-    await mount({ launcher_list: { ...list, acts: false, note: 'Owner acts are off: CLAUDECODE is set.' } });
-    expect(screen.getByTestId('launcher-off').textContent).toContain('Owner acts are off');
+    const reason = 'Owner acts are off: CLAUDECODE is set.';
+    await mount({ app_mode: { ...LAUNCHER, note: reason }, launcher_list: { ...list, acts: false, note: reason } });
+    expect(screen.getByTestId('acts-off').textContent).toContain(reason);
+    expect(document.body.textContent?.split(reason)).toHaveLength(2);
     expect(screen.queryByTestId('launcher-create')).toBeNull();
     expect(screen.queryByTestId('launcher-open')).toBeNull();
     const row = screen.getAllByTestId('launcher-row')[2]!;
@@ -222,7 +226,7 @@ describe('setup flow', () => {
     await mount({ app_mode: { mode: 'setup', project: null, setup: flow('init', { git: 'done' }), note: '' }, adopt_close: { folder: null, steps: [], plan: null, checks: null, busy: null, current: null, lang: 'en', ready: false } });
     expect(screen.getByTestId('setup-flow')).toBeTruthy();
     ipc.calls.length = 0;
-    await fireEvent.click(screen.getByTestId('setup-back'));
+    await fireEvent.click(screen.getByTestId('setup-cancel'));
     await settle();
     const cmds = ipc.calls.map((c) => c.cmd);
     expect(cmds[0]).toBe('adopt_close');

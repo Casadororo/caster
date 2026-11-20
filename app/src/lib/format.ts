@@ -21,13 +21,17 @@ export function sha7(s: string | null | undefined): string {
   return (s ?? '').slice(0, 7);
 }
 
-/** The local clock time of an ISO timestamp, `14:02:11`; empty when it does not parse. */
+/** The local time of an ISO timestamp, with the date when it is not today. */
 export function clock(iso: string | null | undefined): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const p = (x: number) => String(x).padStart(2, '0');
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  const time = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  const now = new Date();
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) return `${time}:${p(d.getSeconds())}`;
+  const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+  return `${month} ${d.getDate()} ${time}`;
 }
 
 /** `+2 -0` for ahead and behind. */

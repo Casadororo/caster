@@ -39,13 +39,22 @@ describe('Needs you', () => {
   });
   it('shows no act button while owner acts are off and keeps one reason banner', async () => {
     const info = snapshot<{ owner: { acts: boolean; reasons: string[] } }>('app_info');
+    const reason = 'started outside `caster app` and the Start menu';
     info.owner.acts = false;
-    info.owner.reasons = ['started outside `caster app` and the Start menu'];
+    info.owner.reasons = [reason];
     await open('needs', { app_info: info });
     expect(dom.getByTestId('screen-needs').querySelectorAll('button')).toHaveLength(0);
     expect(dom.getAllByTestId('acts-off')).toHaveLength(1);
-    expect(dom.getByTestId('acts-off').textContent).toContain('started outside');
+    expect(dom.getByTestId('acts-off').textContent).toContain(reason);
+    expect(document.body.textContent?.split(reason)).toHaveLength(2);
     expect(dom.queryByTestId('acts-hidden')).toBeNull();
+  });
+  it('uses the caster CLI gate for every Needs you act', async () => {
+    const info = { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: null };
+    await open('needs', { app_info: info });
+    expect(dom.queryByTestId('act-answer')).toBeNull();
+    expect(dom.queryByTestId('act-hold')).toBeNull();
+    expect(dom.queryByTestId('queue-add')).toBeNull();
   });
   it('renders protected requests from owner_state, and the reason when owner acts are off', async () => {
     const owner = snapshot<Record<string, unknown>>('owner_state');
@@ -164,7 +173,14 @@ describe('Budget', () => {
     expect(document.body.textContent).toContain('14% per hour');
     expect(dom.getAllByTestId('budget-line')).toHaveLength(1);
     expect(dom.getByTestId('budget-projection')).toBeTruthy();
+    expect(dom.getByTestId('budget-threshold')).toBeTruthy();
     expect(dom.getByTestId('budget-readings').textContent).toContain('fresh');
+    await fireEvent.click(dom.getByRole('button', { name: 'Table' }));
+    expect(dom.getByTestId('budget-table')).toBeTruthy();
+    expect(dom.getByTestId('budget-table').textContent).toContain('41 %');
+    expect(dom.queryByTestId('budget-chart')).toBeNull();
+    await fireEvent.click(dom.getByRole('button', { name: 'Chart' }));
+    expect(dom.getByTestId('budget-chart')).toBeTruthy();
     await fireEvent.click(dom.getByRole('button', { name: '7d' }));
     await settle();
     expect(ipc.calls.filter((c) => c.cmd === 'quota').map((c) => c.args.history)).toEqual(['24h', '7d']);

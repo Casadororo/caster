@@ -6,7 +6,6 @@ import { read, useAppStore } from '../lib/stores/app';
 import { appended, foldTools, prepended, toolLabel } from '../lib/session';
 import { Markdown } from '../components/Markdown';
 import { Logo } from '../components/Mark';
-import { Badge } from '../components/ds/Badge';
 import { Button } from '../components/ds/Button';
 import { Icon } from '../components/ds/Icon';
 
@@ -35,9 +34,9 @@ function SessionView({ project }: { project: string }) {
       setItems(appended([], page.items, true));
     });
   }, [project]);
-  useEffect(() => useAppStore.subscribe((state) => {
+  useEffect(() => useAppStore.subscribe((state, previous) => {
     const event = state.feedEvent;
-    if (!event || event.project !== project) return;
+    if (state.feedEvent === previous.feedEvent || !event || event.project !== project) return;
     setFeed((old) => ({ ...event.feed, truncated: event.replaced ? event.feed.truncated : (old?.truncated ?? false) || event.feed.truncated }));
     setItems((old) => appended(old, event.feed.items, event.replaced));
     if (event.replaced) setOpenTools(new Set());
@@ -58,7 +57,7 @@ function SessionView({ project }: { project: string }) {
     setOpenTools((old) => { const next = new Set(old); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   }
   return <section className="sess" data-testid="screen-session" data-ready={feed ? 'true' : undefined} aria-label="Session">
-    <header className="sess-h"><span className="oav"><Logo size={30}/></span><div><div className="nm">Orchestrator {feed && <Badge tone={live ? 'warn' : 'mute'}>{live ? feed.session.busy ? 'working' : 'idle' : 'stopped'}</Badge>}</div>{feed?.session.short_id && <div className="mt" data-testid="session-header"><code>{feed.session.name || 'orchestrator'}</code><code>{feed.session.short_id}</code><span>· {feed.session.state || 'unknown'}</span>{feed.session.model && <span>· {feed.session.model}</span>}{feed.session.context !== null && <span>· context {feed.session.context.toLocaleString()}</span>}</div>}</div><span className="sp"/>{live && <Button ghost small data-testid="session-terminal" onClick={() => void openTerminal()}><Icon name="terminal" size={13}/>Open in terminal</Button>}</header>
+    <header className="sess-h"><span className="oav"><Logo size={30}/></span><div><div className="nm">Orchestrator session (read-only)</div>{feed?.session.short_id && <div className="mt" data-testid="session-header"><code>{feed.session.name || 'orchestrator'}</code><code>{feed.session.short_id}</code>{feed.session.model && <span>· {feed.session.model}</span>}{feed.session.context !== null && <span>· context {feed.session.context.toLocaleString()}</span>}</div>}</div><span className="sp"/>{live && <Button ghost small data-testid="session-terminal" onClick={() => void openTerminal()}><Icon name="terminal" size={13}/>Open in terminal</Button>}</header>
     <div className="feed" ref={chat} role="region" aria-label="Conversation"><div className="feed-in"><div className="day">Conversation · read only</div>{!feed ? <p className="session-empty">Loading the conversation…</p> : <>{!live && <div className="session-empty" data-testid="session-none">No live orchestrator session was found. The recorded conversation remains available below.</div>}{feed.session.short_id && <>{feed.truncated && <Button ghost small className="earlier" data-testid="session-earlier" onClick={() => void earlier()}>Load earlier</Button>}{feed.recap && <aside className="recap"><Markdown text={feed.recap}/></aside>}{rows.length === 0 ? <p className="session-empty">The transcript has no conversation items yet.</p> : rows.map((row) => {
       if (row.tools) return <div className="orow" key={row.key}><div/><div><button type="button" className={`tg${openTools.has(row.key) ? ' open' : ''}`} data-testid="tool-fold" aria-expanded={openTools.has(row.key)} onClick={() => toggleTools(row.key)}><Icon name="chevr" size={12}/><Icon name="tool" size={13}/>{toolLabel(row.tools.items)}</button>{openTools.has(row.key) && <div className="tg-list" data-testid="tool-lines">{row.tools.items.map((tool) => <div className="tc" key={tool.seq}>{tool.text}</div>)}</div>}</div></div>;
       const item = row.item;

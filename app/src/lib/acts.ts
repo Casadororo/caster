@@ -1,11 +1,15 @@
 import { createStore } from 'zustand/vanilla';
-import type { CasterError, Question, SendResult } from './gen/contracts';
+import type { AppInfo, CasterError, Question } from './gen/contracts';
 import * as api from './gen/ipc';
 import { ownerState, queue, questions } from './stores/reads';
 
 export const ANSWER_MAX = 2000;
 export const REASON_MAX = 200;
 export const NOTE_MAX = 500;
+
+export function canAct(info: AppInfo | null | undefined): boolean {
+  return Boolean(info?.owner.acts && info.caster_cli);
+}
 
 export interface ActResult {
   level: 'ok' | 'info' | 'error';
@@ -31,14 +35,13 @@ export function defaultText(q: Question): string | null {
   return q.default ? optionText(q, q.default) : null;
 }
 
-function message(e: unknown): string {
+export function message(e: unknown): string {
   if (e && typeof e === 'object' && 'message' in e) return String((e as CasterError).message);
   return String(e);
 }
 
 interface Outcome {
   cancelled: boolean;
-  told: SendResult | null;
 }
 
 export async function act(what: string, f: () => Promise<Outcome>): Promise<boolean> {

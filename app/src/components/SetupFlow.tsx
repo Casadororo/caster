@@ -133,7 +133,7 @@ export function SetupFlow({ view: initial }: { view: AdoptView }) {
           {view.ready && later > 0 && <p className="t3" data-testid="setup-later">{later === 1 ? 'One failing check has' : `${later} failing checks have`} no button here: the orchestrator or a terminal handles {later === 1 ? 'it' : 'them'} once the project is open.</p>}
         </>}
         {planFor && (current === 'init' || current === 'setup') && <><Button ghost small data-testid="setup-diff" aria-expanded={showDiff} onClick={() => setShowDiff(!showDiff)}>{showDiff ? 'Hide' : 'Show'} what changes ({planFor.files.length} {planFor.files.length === 1 ? 'file' : 'files'})</Button>{showDiff && <PlanDiff plan={planFor}/>}</>}
-        <div className="su-foot"><span className="note2"><Icon name="shield" size={14}/>All or nothing. Nothing is written until you confirm.</span>{current === 'checks' && view.ready && <Button data-testid="setup-checks-again" onClick={() => void checksAgain()} disabled={busy}>Run checks again</Button>}{primary()}</div>
+        <div className="su-foot"><span className="note2"><Icon name="shield" size={14}/>All or nothing. Nothing is written until you confirm.</span>{current === 'checks' && view.ready && <Button data-testid="setup-checks-again" onClick={() => void checksAgain()} disabled={busy}>Run checks again</Button>}<Button ghost data-testid="setup-cancel" onClick={() => void back()} disabled={busy}>Cancel</Button>{primary()}</div>
       </div></section>
     </div></div>
   </div>;

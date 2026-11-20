@@ -92,7 +92,7 @@ export function Launcher({ note = '' }: { note?: string }) {
     {list && !list.acts && <Banner icon="lock" acts><b>Owner buttons are off:</b> {list.note}</Banner>}
     <div className="l-wrap">
       <div className="l-brand"><Mark size={40}/><div><div className="nm">caster</div><div className="vr" data-testid="launcher-version">{list ? `Version ${list.version}` : ''} · one project per window</div></div></div>
-      {note && <p className="launcher-note" role="status" data-testid="launcher-note">{note}</p>}
+      {note && note !== list?.note && <p className="launcher-note" role="status" data-testid="launcher-note">{note}</p>}
       <div className="l-panel">
         <label className="l-search"><Icon name="search" size={17}/><input aria-label="Search projects" placeholder="Search projects, or type a name to create one" value={query} autoComplete="off" spellCheck={false} onChange={(e) => { setQuery(e.target.value); setSelected(0); }} onKeyDown={searchKey}/></label>
         <div className="l-sec"><div className="l-sec-h">Recent projects<span className="sp"/><span className="l-count">{projects.length} on this machine</span></div>
@@ -116,11 +116,10 @@ export function Launcher({ note = '' }: { note?: string }) {
         </div>
         {q && !exact && <div className="l-sec"><div className={`l-row act${selected === projects.length ? ' sel' : ''}`} onClick={() => void create(query.trim())}><div className="l-av ghost"><Icon name="plus" size={15}/></div><div><div className="l-n">Create project “{query.trim()}”</div><div className="l-s">A new folder, made into a caster project; you pick the location next</div></div></div></div>}
         <div className="l-sec start"><div className="l-sec-h">Start</div>
-          {list?.acts && <><div className="l-row act"><div className="l-av ghost"><Icon name="folderplus" size={15}/></div><div><div className="l-n">Create new project…</div><div className="l-s">A new folder made into a caster project</div></div><div className="l-r"><Kbd>Ctrl</Kbd><Kbd>N</Kbd></div></div>
-            <form className="l-create" onSubmit={(e) => { e.preventDefault(); if (nameOk) void create(); }}><input className="inp" aria-label="Name" placeholder="Project name" value={name} maxLength={64} autoComplete="off" spellCheck={false} onChange={(e) => setName(e.target.value)}/><Button primary small type="submit" data-testid="launcher-create" disabled={busy || !nameOk}>Create…</Button></form><div className="l-create h">Letters, digits, . _ -; you pick the location next.</div>
+          {list?.acts && <><div className="l-row act" onClick={() => document.getElementById('create-project-name')?.focus()}><div className="l-av ghost"><Icon name="folderplus" size={15}/></div><div><div className="l-n">Create new project…</div><div className="l-s">A new folder made into a caster project</div></div></div>
+            <form className="l-create" onSubmit={(e) => { e.preventDefault(); if (nameOk) void create(); }}><input id="create-project-name" className="inp" aria-label="Name" placeholder="Project name" value={name} maxLength={64} autoComplete="off" spellCheck={false} onChange={(e) => setName(e.target.value)}/><Button primary small type="submit" data-testid="launcher-create" disabled={busy || !nameOk}>Create…</Button></form><div className="l-create h">Letters, digits, . _ -; you pick the location next.</div>
             <div className="l-row act" onClick={() => void openFolder()}><div className="l-av ghost"><Icon name="folder" size={15}/></div><div><div className="l-n">Open folder as project…</div><div className="l-s">Choose an existing folder; caster sets it up when needed</div></div><div className="l-r"><Button ghost small data-testid="launcher-open" disabled={busy}>Open…</Button></div></div>
           </>}
-          {list && !list.acts && <p className="launcher-note" data-testid="launcher-off">{list.note}</p>}
         </div>
         <div className="l-foot"><span className="lang"><Icon name="globe" size={13}/><label>Owner language<select className="sel sm" value={lang} onChange={(e) => void setOwnerLanguage(e.target.value as OwnerLanguage)}><option value="en">English</option><option value="pt-BR">Português (Brasil)</option></select></label></span><span className="sp"/><span className="kh"><Kbd>↑</Kbd><Kbd>↓</Kbd>navigate</span><span className="kh"><Kbd>↵</Kbd>open</span><span className="kh"><Kbd>Esc</Kbd>clear</span></div>
       </div>
