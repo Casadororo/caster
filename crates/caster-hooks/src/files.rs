@@ -137,10 +137,19 @@ impl StepToken {
             (None, Some(of)) => {
                 source.map(str::trim) == Some("resume")
                     && sessions.get(&of).is_some_and(|e| e.registered_for(self))
-                    && (session == of || sessions.get(session).is_none_or(|e| !e.registered()))
+                    && (session == of || self.new_fork(sessions.get(session)))
             }
             _ => false,
         }
+    }
+
+    /// Whether `entry`, a session other than `resume_of`, is a fork of the resumed session: held by no registration
+    /// and first seen no earlier than the token's creation (less the skew). An older session, such as the owner's
+    /// plain interactive one, is never taken over by a resume token.
+    fn new_fork(&self, entry: Option<&SessionEntry>) -> bool {
+        let Some(created) = self.created else { return false };
+        let since = created - Duration::seconds(TOKEN_SKEW_SECONDS);
+        entry.is_none_or(|e| !e.registered() && e.first_seen.is_none_or(|f| f >= since))
     }
 
     /// Whether the token can register a session at `now`: an agent role, a step, created no later than the skew
@@ -198,6 +207,7 @@ impl SessionEntry {
             && self.role == token.role
             && same(&self.step, &token.step)
             && same(&self.slice, &token.slice)
+            && self.worktree.as_deref().unwrap_or_default().trim() == token.worktree.trim()
     }
 }
 
@@ -871,7 +881,8 @@ mod tests {
         update_sessions(ops, &lock(ops).unwrap(), |f| {
             assert!(f.register_step(SESSION, &start, t(0)));
             f.register_orchestrator("orch", RoleVia::UpToken, t(0));
-            f.seen("plain", t(0), Some("startup"), None);
+            f.seen("plain", t(-30), Some("startup"), None);
+            f.seen("fork", t(1), Some("resume"), None);
         })
         .unwrap();
         let mut n = 0u32;
@@ -910,8 +921,14 @@ mod tests {
         // A valid resume never reaches a session another registration holds: the orchestrator stays.
         assert!(attempt(&ok, "orch", Some("resume")).is_none());
         assert_eq!(read_sessions(ops).get("orch").unwrap().role, Role::Orchestrator);
-        // A session only seen is not registered: a forking CLI's new ID may be one.
-        assert_eq!(attempt(&ok, "plain", Some("resume")), Some(ok));
+        // A session seen before the token, such as the owner's plain interactive one, is never taken over.
+        assert!(attempt(&ok, "plain", Some("resume")).is_none());
+        assert_eq!(read_sessions(ops).get("plain").unwrap().role, Role::Interactive);
+        // A session first seen after the token was made, held by no registration, is a forking CLI's new ID.
+        assert_eq!(attempt(&ok, "fork", Some("resume")), Some(ok.clone()));
+        // A resume token for another worktree registers nothing.
+        let elsewhere = StepToken::for_resume(step, Role::Lane, "G1-S1", "wt-other", SESSION, t(0));
+        assert!(attempt(&elsewhere, SESSION, Some("resume")).is_none());
     }
 
     /// Engine §5: a step registration never overwrites a registration made another way or for another step.
