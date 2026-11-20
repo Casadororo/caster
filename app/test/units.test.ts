@@ -1,6 +1,6 @@
 // Unit tests: the keyboard map of §2.10 and the formatters.
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { action, type KeyInput } from '../src/lib/keys';
 import { aheadBehind, clock, minutes, pct, sha7 } from '../src/lib/format';
 
@@ -13,6 +13,8 @@ const k = (key: string, more: Partial<KeyInput> = {}): KeyInput => ({
   inText: false,
   ...more,
 });
+
+afterEach(() => vi.useRealTimers());
 
 describe('keys', () => {
   it('maps the frame shortcuts', () => {
@@ -28,13 +30,14 @@ describe('keys', () => {
     expect(action(k('w', { ctrl: true }))).toEqual({ kind: 'close' });
     expect(action(k('q', { ctrl: true, inText: true }))).toEqual({ kind: 'quit' });
     expect(action(k('?'))).toEqual({ kind: 'help' });
+    expect(action(k('/'))).toEqual({ kind: 'palette' });
     expect(action(k('Escape'))).toEqual({ kind: 'escape' });
     expect(action(k('j'))).toEqual({ kind: 'move', step: 1 });
     expect(action(k('7', { ctrl: true }))).toBeNull();
   });
 
   it('never acts on single letters inside a text field', () => {
-    for (const key of ['?', 'j', 'k', 'Enter', 'ArrowDown']) {
+    for (const key of ['?', '/', 'j', 'k', 'Enter', 'ArrowDown']) {
       expect(action(k(key, { inText: true }))).toBeNull();
     }
     // Modified keys and F5 still work there.
@@ -45,6 +48,8 @@ describe('keys', () => {
 
 describe('format', () => {
   it('formats durations, percentages, SHAs and times', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 10, 20, 12, 0, 0));
     expect(minutes(132)).toBe('2h12m');
     expect(minutes(12)).toBe('12m');
     expect(minutes(120)).toBe('2h');
@@ -54,6 +59,8 @@ describe('format', () => {
     expect(sha7('4be1c07aa11')).toBe('4be1c07');
     expect(aheadBehind(2, 0)).toBe('+2 -0');
     expect(clock('[time]')).toBe('');
-    expect(clock('2026-11-01T14:02:11Z')).toMatch(/^\d\d:\d\d:11$/);
+    expect(clock(new Date(2026, 10, 20, 14, 2, 11).toISOString())).toBe('14:02:11');
+    expect(clock(new Date(2026, 10, 19, 14, 2, 11).toISOString())).toBe('Nov 19 14:02');
+    expect(clock(new Date(2025, 0, 3, 4, 5, 6).toISOString())).toBe('Jan 3 04:05');
   });
 });
