@@ -337,7 +337,8 @@ pub fn dump(core: &AppCore) -> Value {
             put(cmd, Value::Object(by_id));
         }
     }
-    out.insert("app_info".into(), json!(app_info(core)));
+    let info = crate::trace::run(core, "app_info", json!({}), || Ok(app_info(core))).unwrap_or_default();
+    out.insert("app_info".into(), json!(info));
     out.insert("app_mode".into(), json!(core.mode()));
     out.insert("launcher_list".into(), json!(crate::launcher::launcher_view(core)));
     out.insert("projects_list".into(), json!(projects_list(core)));
@@ -345,5 +346,6 @@ pub fn dump(core: &AppCore) -> Value {
     for (cmd, m) in per {
         out.insert(cmd.into(), Value::Object(m));
     }
+    out.insert("diagnostics_get".into(), json!(crate::diagnostics::get(core)));
     Value::Object(out)
 }

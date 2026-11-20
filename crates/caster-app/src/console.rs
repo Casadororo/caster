@@ -112,11 +112,12 @@ pub trait Console: Send + Sync {
 
 pub struct NativeConsole<R: tauri::Runtime> {
     app: tauri::AppHandle<R>,
+    core: std::sync::Arc<crate::state::AppCore>,
 }
 
 impl<R: tauri::Runtime> NativeConsole<R> {
-    pub fn new(app: tauri::AppHandle<R>) -> Self {
-        Self { app }
+    pub fn new(app: tauri::AppHandle<R>, core: std::sync::Arc<crate::state::AppCore>) -> Self {
+        Self { app, core }
     }
 }
 
@@ -127,11 +128,13 @@ impl<R: tauri::Runtime> Console for NativeConsole<R> {
 
     fn changed(&self, ev: &crate::ipc::types::StartChanged) {
         use tauri::Emitter;
+        self.core.trace_event("start:changed");
         let _ = self.app.emit_to(crate::window::MAIN, "start:changed", ev);
     }
 
     fn executors_changed(&self, ev: &crate::ipc::types::ExecutorsChanged) {
         use tauri::Emitter;
+        self.core.trace_event("executors:changed");
         let _ = self.app.emit_to(crate::window::MAIN, "executors:changed", ev);
     }
 }

@@ -64,11 +64,13 @@ pub struct AppCore {
     deliver: Mutex<Option<Arc<dyn Deliver>>>,
     confirm_slot: ConfirmSlot,
     settings: Mutex<Settings>,
+    trace: Mutex<crate::trace::Trace>,
     jobs: Mutex<Option<Sender<Job>>>,
     emit: Mutex<Option<Arc<dyn Emit>>>,
     theme_hook: Mutex<Option<ThemeHook>>,
     close_hook: Mutex<Option<WindowHook>>,
     quit_hook: Mutex<Option<WindowHook>>,
+    devtools_hook: Mutex<Option<WindowHook>>,
     /// Held across `settings_set`'s read, apply and write, so two quick patches cannot lose one.
     settings_write: Mutex<()>,
     /// The page's `--smoke` report, until the smoke driver takes it.
@@ -128,11 +130,13 @@ impl AppCore {
             deliver: Mutex::new(None),
             confirm_slot: ConfirmSlot::default(),
             settings: Mutex::new(settings),
+            trace: Mutex::new(crate::trace::Trace::default()),
             jobs: Mutex::new(None),
             emit: Mutex::new(None),
             theme_hook: Mutex::new(None),
             close_hook: Mutex::new(None),
             quit_hook: Mutex::new(None),
+            devtools_hook: Mutex::new(None),
             settings_write: Mutex::new(()),
             smoke_inbox: Mutex::new(None),
             open_needs: AtomicBool::new(false),
@@ -240,6 +244,7 @@ impl AppCore {
         let hook = lock(&self.mode_hook).take();
         if let Some(h) = hook {
             let m = self.mode();
+            self.trace_event("mode:changed");
             h(&m);
             let mut slot = lock(&self.mode_hook);
             if slot.is_none() {
@@ -342,6 +347,7 @@ impl AppCore {
             changed
         };
         if changed && let Some(e) = self.emitter() {
+            self.trace_event("owner:changed");
             e.owner_changed(&now);
         }
         facts
@@ -382,6 +388,24 @@ impl AppCore {
         *lock(&self.settings) = s;
     }
 
+    pub fn trace(&self, entry: crate::ipc::types::TraceEntry) {
+        crate::trace::record(&self.paths, &self.trace, entry);
+    }
+
+    pub fn trace_event(&self, name: &str) {
+        self.trace(crate::ipc::types::TraceEntry {
+            at: chrono::Utc::now(),
+            command: name.to_string(),
+            ok: true,
+            event: true,
+            ..crate::ipc::types::TraceEntry::default()
+        });
+    }
+
+    pub fn recent_trace(&self, limit: usize) -> Vec<crate::ipc::types::TraceEntry> {
+        crate::trace::recent(&self.trace, limit)
+    }
+
     /// Sets what a theme change does to the window.
     pub fn set_theme_hook(&self, hook: ThemeHook) {
         *lock(&self.theme_hook) = Some(hook);
@@ -397,6 +421,23 @@ impl AppCore {
     pub fn set_window_hooks(&self, close: WindowHook, quit: WindowHook) {
         *lock(&self.close_hook) = Some(close);
         *lock(&self.quit_hook) = Some(quit);
+    }
+
+    pub fn set_devtools_hook(&self, hook: WindowHook) {
+        *lock(&self.devtools_hook) = Some(hook);
+    }
+
+    pub fn show_devtools(&self) -> Result<(), CasterError> {
+        if !self.settings().devtools {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "DevTools are off; enable them in Settings first",
+            ));
+        }
+        if let Some(h) = lock(&self.devtools_hook).as_ref() {
+            h();
+        }
+        Ok(())
     }
 
     pub fn close_window(&self) {

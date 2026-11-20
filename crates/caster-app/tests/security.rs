@@ -51,8 +51,8 @@ fn app_capability_grants_only_app_commands() {
         .map(|(l, _)| l)
         .expect("generate_handler! in lib.rs");
     let registered: Vec<&str> = list
-        .split(',')
-        .map(|s| s.trim().trim_start_matches("commands::"))
+        .lines()
+        .map(|s| s.trim().split('(').next().unwrap_or_default().trim())
         .filter(|s| !s.is_empty())
         .collect();
     assert_eq!(registered, COMMANDS);

@@ -60,6 +60,9 @@
     "allow-project-close",
     "allow-setup-checks",
     "allow-setup-fix",
-    "allow-setup-open"
+    "allow-setup-open",
+    "allow-diagnostics-get",
+    "allow-diagnostics-copy",
+    "allow-devtools-open"
   ]
 }

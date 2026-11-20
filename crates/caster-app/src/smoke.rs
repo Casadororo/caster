@@ -208,6 +208,7 @@ pub fn start<R: Runtime>(app: tauri::AppHandle<R>, core: Arc<AppCore>, file: Pat
                 if started.elapsed() >= TIMEOUT {
                     break timed_out(origin(), &core.paths, &crate::paths::written());
                 }
+                core.trace_event("smoke:run");
                 let _ = app.emit_to(crate::window::MAIN, "smoke:run", ());
                 // The page may still be loading: wait a second for its report, then nudge again.
                 let until = Instant::now() + NUDGE;

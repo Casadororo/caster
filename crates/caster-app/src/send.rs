@@ -8,7 +8,8 @@
 //! that the session's UserPromptSubmit hook would record as an owner act a second time.
 //!
 //! No timer, file change, event or notification calls this module: only the act commands and session sends, after
-//! the confirm. The clipboard and `open_terminal` are confined here (and to the open-terminal command) by `xtask capabilities`.
+//! the confirm, plus the owner's explicit `diagnostics_copy` command. The clipboard and `open_terminal` are confined
+//! here (and to the open-terminal command) by `xtask capabilities`.
 
 use crate::ipc::types::SendResult;
 use crate::projects::lock;

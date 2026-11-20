@@ -195,6 +195,11 @@ const APP_CONFINED: &[(&str, &[&str], &str)] = &[
         "a window built outside src/window.rs (window::open_main, §3.2)",
     ),
     (
+        r"\bopen_devtools\b",
+        &["src/window.rs"],
+        "DevTools opened outside src/window.rs (the setting-checked devtools_open command, §5)",
+    ),
+    (
         r"\bdirs::|\bPathResolver\b|\bBaseDirectory\b|\bapp_data_dir\b|\.path\(\)\s*\.\s*(app_|local_|data_|config_|cache_|home_|resolve)",
         &["src/paths.rs"],
         "a data location resolved outside src/paths.rs (§3.11)",

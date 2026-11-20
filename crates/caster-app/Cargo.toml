@@ -57,6 +57,7 @@ tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
 caster = { path = "../caster" }
+caster-adopt = { path = "../caster-adopt" }
 caster-claude = { path = "../caster-claude" }
 caster-contracts = { path = "../caster-contracts" }
 caster-core = { path = "../caster-core" }
@@ -73,7 +74,7 @@ schemars = { version = "1.2.3", features = ["chrono04", "preserve_order"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
-tauri = { version = "2.12.5", features = ["tray-icon", "image-png"] }
+tauri = { version = "2.12.5", features = ["tray-icon", "image-png", "devtools"] }
 tauri-plugin-single-instance = "2.5.5"
 # Rust-only local toasts; delivery stays disabled while Q-A1 is unanswered (app.md §4.7).
 tauri-plugin-notification = "2.3.3"

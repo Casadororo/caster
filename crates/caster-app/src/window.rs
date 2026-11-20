@@ -1,8 +1,8 @@
 //! The main window (docs/design/app.md §3.2, §4.4): the only place that builds a webview window.
 //!
 //! The window is built in Rust (`windows: []` in `tauri.conf.json`) so that it carries the hardening of §4.4: the
-//! WebView2 profile under the app data dir, incognito, devtools only in debug builds, every navigation away from the
-//! app's own origin stopped, and every new window denied.
+//! WebView2 profile under the app data dir, incognito, DevTools available to the setting-checked command, every
+//! navigation away from the app's own origin stopped, and every new window denied.
 
 use crate::geometry::{self, Geometry, LAUNCHER_MIN, LAUNCHER_SIZE, MIN_SIZE};
 use crate::ipc::types::{Notice, NoticeLevel, Theme};
@@ -59,7 +59,7 @@ pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -
         .theme(native_theme(core.settings().theme))
         .data_directory(core.paths.webview2())
         .incognito(true)
-        .devtools(cfg!(debug_assertions))
+        .devtools(true)
         .on_navigation(is_app_url)
         .on_new_window(|_url, _features| NewWindowResponse::Deny);
     match saved.position().filter(|_| project) {
@@ -148,6 +148,7 @@ pub fn close_main<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>) {
     }
     let first = save_geometry(window, core, true);
     if first {
+        core.trace_event("app:notice");
         let _ = window.app_handle().emit_to(
             MAIN,
             "app:notice",
@@ -175,6 +176,20 @@ pub fn close_main<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>) {
     }
 }
 
+/// Opens DevTools only through the setting-checked command in `AppCore`.
+pub fn open_devtools<R: Runtime>(window: &WebviewWindow<R>) {
+    window.open_devtools();
+}
+
+pub fn devtools_hook<R: Runtime>(app: &tauri::AppHandle<R>) -> crate::state::WindowHook {
+    let app = app.clone();
+    Box::new(move || {
+        if let Some(window) = app.get_webview_window(MAIN) {
+            open_devtools(&window);
+        }
+    })
+}
+
 /// Opens the main window from a handler: the build runs in a task of its own, never in a synchronous handler,
 /// where `WebviewWindowBuilder::build` deadlocks on Windows (§3.2). A window that exists is shown instead.
 pub fn open_main<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>) {
@@ -184,6 +199,7 @@ pub fn open_main<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>) {
         let _ = w.show();
         let _ = w.set_focus();
         if core.take_open_needs() {
+            core.trace_event("app:open-needs");
             let _ = app.emit_to(MAIN, "app:open-needs", ());
         }
         return;

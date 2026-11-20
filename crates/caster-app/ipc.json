@@ -1102,6 +1102,33 @@
         "app": "AppMode"
       },
       "confirm": false
+    },
+    {
+      "name": "diagnostics_get",
+      "about": "The redacted versions, paths, owner facts, recent IPC trace and app log.",
+      "args": [],
+      "returns": {
+        "app": "Diagnostics"
+      },
+      "confirm": false
+    },
+    {
+      "name": "diagnostics_copy",
+      "about": "Copies the diagnostics report as redacted plain text through send.rs.",
+      "args": [],
+      "returns": {
+        "nothing": true
+      },
+      "confirm": false
+    },
+    {
+      "name": "devtools_open",
+      "about": "Opens the main window's DevTools when the DevTools setting is on.",
+      "args": [],
+      "returns": {
+        "nothing": true
+      },
+      "confirm": false
     }
   ],
   "events": [
@@ -1209,6 +1236,7 @@
             "theme": "system",
             "notifications": false,
             "close_to_tray": true,
+            "devtools": false,
             "drafts": {},
             "owner_language": "en"
           }
@@ -1285,6 +1313,11 @@
               "type": "boolean",
               "default": true
             },
+            "devtools": {
+              "description": "Whether the owner allows the `devtools_open` command.",
+              "type": "boolean",
+              "default": false
+            },
             "drafts": {
               "description": "Compose drafts by project ID. Secret-matching drafts are held in memory only.",
               "type": "object",
@@ -1303,6 +1336,7 @@
             "theme",
             "notifications",
             "close_to_tray",
+            "devtools",
             "drafts",
             "owner_language"
           ]
@@ -2260,6 +2294,11 @@
           "type": "boolean",
           "default": true
         },
+        "devtools": {
+          "description": "Whether the owner allows the `devtools_open` command.",
+          "type": "boolean",
+          "default": false
+        },
         "drafts": {
           "description": "Compose drafts by project ID. Secret-matching drafts are held in memory only.",
           "type": "object",
@@ -2278,6 +2317,7 @@
         "theme",
         "notifications",
         "close_to_tray",
+        "devtools",
         "drafts",
         "owner_language"
       ],
@@ -2324,6 +2364,12 @@
           ]
         },
         "close_to_tray": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "devtools": {
           "type": [
             "boolean",
             "null"
@@ -9137,6 +9183,223 @@
         "clone",
         "install"
       ]
+    },
+    "Diagnostics": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "Diagnostics",
+      "description": "`diagnostics_get`: the redacted debug package, also rendered by `diagnostics_copy`.",
+      "type": "object",
+      "properties": {
+        "versions": {
+          "$ref": "#/$defs/DiagnosticVersions",
+          "default": {
+            "app": "",
+            "cli": null,
+            "plugin_tree": ""
+          }
+        },
+        "paths": {
+          "$ref": "#/$defs/DiagnosticPaths",
+          "default": {
+            "data_dir": "",
+            "user_config": null,
+            "ops_dir": null
+          }
+        },
+        "owner": {
+          "$ref": "#/$defs/OwnerCheck",
+          "default": {
+            "acts": false,
+            "reasons": [],
+            "launch": ""
+          }
+        },
+        "owner_facts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OwnerFact"
+          },
+          "default": []
+        },
+        "trace": {
+          "description": "The last 200 records, errors first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TraceEntry"
+          },
+          "default": []
+        },
+        "app_log": {
+          "description": "The last 50 lines, oldest to newest.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "versions",
+        "paths",
+        "owner",
+        "owner_facts",
+        "trace",
+        "app_log"
+      ],
+      "$defs": {
+        "DiagnosticVersions": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string",
+              "default": ""
+            },
+            "cli": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "plugin_tree": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "app",
+            "cli",
+            "plugin_tree"
+          ]
+        },
+        "DiagnosticPaths": {
+          "type": "object",
+          "properties": {
+            "data_dir": {
+              "type": "string",
+              "default": ""
+            },
+            "user_config": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "ops_dir": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "data_dir",
+            "user_config",
+            "ops_dir"
+          ]
+        },
+        "OwnerCheck": {
+          "description": "The owner check of §4.1. `reasons` are fixed strings, one per failed condition; `acts` is true when none failed.",
+          "type": "object",
+          "properties": {
+            "acts": {
+              "type": "boolean",
+              "default": false
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "launch": {
+              "description": "How the app was started: `caster app`, `explorer` or `other` (the launch proof of §4.1).",
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "acts",
+            "reasons",
+            "launch"
+          ]
+        },
+        "OwnerFact": {
+          "description": "One owner-check input, with the fact that determined its verdict.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "default": ""
+            },
+            "ok": {
+              "type": "boolean",
+              "default": false
+            },
+            "detail": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "name",
+            "ok",
+            "detail"
+          ]
+        },
+        "TraceEntry": {
+          "description": "One IPC command or emitted event in the trace. Event records have no arguments and `event` set.",
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string",
+              "format": "date-time",
+              "default": "1970-01-01T00:00:00Z"
+            },
+            "command": {
+              "type": "string",
+              "default": ""
+            },
+            "args": {
+              "default": null
+            },
+            "duration_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0,
+              "default": 0
+            },
+            "ok": {
+              "type": "boolean",
+              "default": false
+            },
+            "error": {
+              "description": "The caster error code, or `IPC` for an argument/transport error.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "event": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "at",
+            "command",
+            "args",
+            "duration_ms",
+            "ok",
+            "error",
+            "event"
+          ]
+        }
+      }
     }
   }
 }

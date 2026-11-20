@@ -551,10 +551,11 @@ The nudge language follows the project's `owner_language` (en, pt-BR; any other 
 
 | Location | Contents |
 |---|---|
-| `<data_local_dir>/caster/app/settings.json` | theme, notifications on/off, close to tray, compose drafts per project |
+| `<data_local_dir>/caster/app/settings.json` | theme, notifications on/off, close to tray, DevTools on/off, compose drafts per project |
 | `<data_local_dir>/caster/app/window.json` | window position, size, maximised, last screen and project |
 | `<data_local_dir>/caster/app/webview2/` | the WebView2 user data folder (`WebviewWindowBuilder::data_directory`; the webview runs `incognito`, so it holds no browsing data) |
 | `<data_local_dir>/caster/app/app.log` | errors only (op, code, fixed message), never message text, answers or transcript text; rotated at 1 MiB |
+| `<data_local_dir>/caster/app/ipc.log` | redacted command and event records, with owner text represented by its length; rotated at 5 MiB, two files kept |
 | caster's quota cache (`caster_state::paths::quota_dir`: `<data_local_dir>/caster/quota`, or `<ops.root>/.quota`) | the quota readings the registry op `quota` stores on the app's quota tick (§3.8); the CLI's own cache, shared with the CLI and the cockpit, so it stays where they read it and does not move with the app data dir |
 | the project's ops dir | owner acts, answers and queue notes, through caster's ops and their locks (A§5) |
 
@@ -714,7 +715,7 @@ Until Q-A1 is answered yes, D6 builds them **switched off, with the Settings swi
 | CAP003, `deny.toml` | unchanged for the root workspace; the app's own `deny.toml` allows tokio only below Tauri crates | D1b |
 | CAP004 | `portable-pty` and `vt100` also allowed in caster-claude, file `src/attach.rs` only | D7 only (conditional) |
 | CAP006 | the app crate follows it: no reads of the Claude home and no `claude` spawn outside caster-claude | D1b |
-| CAP008 and app rules (CAP011 in `xtask/src/capabilities.rs`) | the app crate: spawn sites listed (`src/version.rs`, and from D8a `src/adopt.rs`, §10.3; `open_terminal` and, from D8b, `open_console` spawn in caster-claude); `WebviewWindowBuilder` only in `src/window.rs`; `dirs`, Tauri's path resolver and `app_data_dir` only in `src/paths.rs`; the clipboard and `attach::open_terminal` only in `src/send.rs` and the open-terminal command; notifications only in `src/notify.rs`; wave 6 adds the folder picker, `open_console` and the Claude session flags (§10.10) | D1b, D5b, D6, D8a, D8b |
+| CAP008 and app rules (CAP011 in `xtask/src/capabilities.rs`) | the app crate: spawn sites listed (`src/version.rs`, and from D8a `src/adopt.rs`, §10.3; `open_terminal` and, from D8b, `open_console` spawn in caster-claude); `WebviewWindowBuilder` and `open_devtools` only in `src/window.rs`; `dirs`, Tauri's path resolver and `app_data_dir` only in `src/paths.rs`; the clipboard and `attach::open_terminal` only in `src/send.rs` and the open-terminal command; notifications only in `src/notify.rs`; wave 6 adds the folder picker, `open_console` and the Claude session flags (§10.10) | D1b, D5b, D6, D8a, D8b, U0 |
 | A§2 tiers | `caster-app` tier 4, outside the root workspace | D1b |
 | A§5, A§8.1 | the app's files of §3.11 | D6 |
 | A§8.2 | row `app [args]`: adapter-level command, starts `caster-app` detached after the launch handshake | D6 |
