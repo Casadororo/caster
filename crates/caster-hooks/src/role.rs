@@ -85,12 +85,14 @@ pub(crate) fn is_subagent(role: Role) -> bool {
     !matches!(role, Role::Orchestrator | Role::Interactive | Role::Owner)
 }
 
-/// The policy actor of a role. The owner acts through the interactive session.
+/// The policy actor of a role. The owner acts through the interactive session. The engine's planner and decider
+/// read and write nothing (engine §5, E3), so they act as reviewers: the reviewers' read-only allowlist, no write,
+/// no read of the reviews, the decisions or the ops dir (R-REV-01, R-REV-02).
 pub fn actor_of(role: Role) -> Actor {
     match role {
         Role::Orchestrator => Actor::Orchestrator,
         Role::Lane => Actor::Lane,
-        Role::Reviewer => Actor::Reviewer,
+        Role::Reviewer | Role::Planner | Role::Decider => Actor::Reviewer,
         Role::Fixer => Actor::Fixer,
         Role::BriefWriter => Actor::BriefWriter,
         Role::Merger => Actor::Merger,
@@ -102,9 +104,15 @@ pub fn actor_of(role: Role) -> Actor {
     }
 }
 
+/// Whether a role reads under the reviewers' rules (R-REV-02's blind searches and denials): the reviewer, the digest,
+/// and the engine's planner and decider.
+pub(crate) fn reads_blind(role: Role) -> bool {
+    matches!(role, Role::Reviewer | Role::Digest | Role::Planner | Role::Decider)
+}
+
 /// The worktree a role works in: the worktree holding `cwd` for the roles that work in a lane's or a reviewed
-/// lane's worktree. The merger's root is the integration worktree, which the spec sets from the config; the
-/// orchestrator and interactive sessions have none.
+/// lane's worktree (the planner's and decider's is the main checkout). The merger's root is the integration
+/// worktree, which the spec sets from the config; the orchestrator and interactive sessions have none.
 pub(crate) fn worktree_of(role: Role, cwd: &Path) -> Option<PathBuf> {
     match role {
         Role::Lane
@@ -114,6 +122,8 @@ pub(crate) fn worktree_of(role: Role, cwd: &Path) -> Option<PathBuf> {
         | Role::Digest
         | Role::Scribe
         | Role::BriefWriter
+        | Role::Planner
+        | Role::Decider
         | Role::Executor => caster_io::fsx::worktree_root(cwd),
         _ => None,
     }

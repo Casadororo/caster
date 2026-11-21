@@ -579,6 +579,10 @@ pub struct RolesSection {
     pub merger: RoleModel,
     pub scribe: RoleModel,
     pub digest: RoleModel,
+    /// The engine's plan step (engine §3.2, E3).
+    pub planner: RoleModel,
+    /// The engine's decide step (engine §3.2, E3).
+    pub decider: RoleModel,
 }
 
 /// One `[roles.<role>]` table as written: every key may be omitted.
@@ -627,6 +631,8 @@ struct RolesSectionDef {
     merger: Option<RoleModelDef>,
     scribe: Option<RoleModelDef>,
     digest: Option<RoleModelDef>,
+    planner: Option<RoleModelDef>,
+    decider: Option<RoleModelDef>,
 }
 
 impl<'de> Deserialize<'de> for RolesSection {
@@ -646,6 +652,8 @@ impl<'de> Deserialize<'de> for RolesSection {
             merger: role(raw.merger, default.merger),
             scribe: role(raw.scribe, default.scribe),
             digest: role(raw.digest, default.digest),
+            planner: role(raw.planner, default.planner),
+            decider: role(raw.decider, default.decider),
         })
     }
 }
@@ -657,15 +665,21 @@ impl Default for RolesSection {
         let mut lane = RoleModel::new("opus", Some("high"));
         lane.max_turns = 200;
         lane.timeout_min = 120;
+        // An engine fix step merges, fixes and passes the gate through `lane commit` (E3).
+        let mut fixer = RoleModel::new("opus", Some("medium"));
+        fixer.max_turns = 120;
+        fixer.timeout_min = 60;
         Self {
             orchestrator: RoleModel::new("opus", Some("high")),
             lane,
-            fixer: RoleModel::new("opus", Some("medium")),
+            fixer,
             reviewer: RoleModel::new("sonnet", None),
             brief_writer: RoleModel::new("sonnet", None),
             merger,
             scribe: RoleModel::new("haiku", None),
             digest: RoleModel::new("haiku", None),
+            planner: RoleModel::new("sonnet", None),
+            decider: RoleModel::new("sonnet", None),
         }
     }
 }

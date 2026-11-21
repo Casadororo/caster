@@ -429,6 +429,10 @@ pub struct MergeStage {
     pub regen_clean: bool,
     /// The findings decided `fix`.
     pub fix_list: Vec<Finding>,
+    /// The lane commit the engine's fix step applied the FIX items at (E3), which the staged work includes: the
+    /// FIX list is then done, not to do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
 }
 
 /// `merge finish` (`caster.merge.finish/1`).

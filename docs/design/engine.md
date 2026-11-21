@@ -47,7 +47,7 @@ Until 0.1, the orchestrator is a Claude Code session. `caster up` starts `claude
 
 A step is one unit of the engine's work. Its record is `@ops/engine/steps/<step>.json`, where `<step>` is `<date>-<seq>-<kind>-<slice>`. Fields:
 - `kind`, `slice`, `attempt`;
-- `state`: queued, running, waiting_owner, done, failed or cancelled;
+- `state`: queued, running, waiting_owner, limited (E3, §4.4), done, failed or cancelled;
 - `started_at`, `ended_at`;
 - `agent`: `{role, model, session_id, pid, cwd}`, absent for a mechanical step;
 - `questions`: the `Q<n>` it asked;
@@ -81,7 +81,7 @@ An agent step streams to `steps/<step>.jsonl`.
 | a clean merge (`merge`, no FIX item left) | `merge stage`, then `merge finish`: acceptance, gate, STATUS line, `merged` |
 | a lane's worktree | `git worktree add <worktrees>/<ID> -b lane/<ID> <base>`, then `lane setup --id <ID>` |
 | after the brief step | write the brief the agent returned, `brief lint`, `brief commit` |
-| after the plan step | `slice new <ID> --title … [--depends …] --commit`, once per planned slice |
+| after the plan step (the `slices` step, E3) | `slice new <ID> --title … [--depends …] --commit`, once per planned slice |
 | after a review | `review record <ID> --stdin` with the reviewer's JSON |
 | after a decide step | `decide` once per finding |
 | after a build or fix step | `lane report --stdin` with the lane's final report |
@@ -103,6 +103,15 @@ The engine runs no shell command that a model wrote. Everything a model decides 
 
 - **Agents outside a worktree never write.** The plan, brief, review and decide steps return `structured_output` (`--json-schema`), and the engine applies it. Only build and fix steps write, and only inside their worktree.
 - **The merger agent goes away.** A merge with FIX items or a conflict becomes a fix step in the lane's worktree: merge the integration branch into the lane, apply the FIX items, pass the gate. The engine then merges mechanically. No agent edits the main checkout, which is why Claude Code's worktree rule for background sessions no longer matters.
+- **As built in E3.**
+  - **Roles.** `Role` gains `planner` and `decider` (appended, so the order of the older roles holds), each with a plugin agent (`templates/plugin/agents/{planner,decider}.md.j2`, rendered into `plugin/agents/`) whose `tools:` are `Read, Grep, Glob`, a `[roles.planner]` and `[roles.decider]` entry (sonnet, 60 turns, 30 min) and an engine contract (`templates/engine/{plan,decide}.md.j2`). The two have no `color:`: the eight colors Claude Code offers are taken, and they run only as engine steps. The fix step uses the existing `fixer` agent and contract `templates/engine/fix.md.j2`; `[roles.fixer]` now defaults to 120 turns and 60 min, since a fix step merges, fixes and passes the gate.
+  - **Tools** (`caster_engine::claude::role_tools`): the planner and the decider get `Read`, `Grep`, `Glob` and `ask_add`; the fixer gets its plugin agent's tools (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`) and `ask_add`. `caster_state::ops::ASK_ROLES` gains the three roles.
+  - **The plan step** starts when the plan has no slice (`TickView.plan_empty`: no slice derived and none in the plan file) and no plan step's slices wait. Its prompt names the project, `[project] milestone` (or the README and docs when none), the ID grammar and the plan file; its schema is `{milestone, slices: [{id, title, depends}]}`. The engine checks the slices before any `slice new` (`caster_engine::mech::check_plan`): one at least and 30 at most; each ID non-empty, listed once, a plain path component (`mech::lane_id_ok`) and of the project's grammar (checked by `slice new` itself under `--plan`, which writes nothing); a title of one line, at most 200 characters; an ID already planned only as the very same entry; each dependency a slice listed before it or planned already, never itself. The problems go back once in one line ("The engine cannot use your plan: …"); a second refusal fails the step, and nothing is written.
+  - **A plan added in part resumes where it stopped.** A checked plan is written to `@ops/engine/plan.json` (`EnginePlan {v, step, milestone, slices}`), and the plan step ends. The next tick's mechanical `slices` step adds the slices in order with `slice new --commit`, skipping a slice planned already as the same entry, and removes the file once every slice is in. When a `slice new` fails, the file stays, the step's error names the slices added before it, and the next tick runs the step again (left to the owner after two failures in a row, §6). A slice planned meanwhile as another entry fails the step (`TXN_CONFLICT`). An engine that stops during the step leaves the file, and the next start resumes it. The choice over all-or-nothing: each `slice new --commit` is its own commit through the gate, so undoing the added ones would rewrite the integration branch.
+  - **The decide step** runs in the main checkout when `next` ranks a decide action. It pins the review's commit (`StepAgent.review_sha`) and refuses to start without an open finding. Its prompt lists the open findings (number, severity, lens, place, summary, evidence, failure scenario, proposed fix), the brief's path and the lane's worktree to read (`AgentTask.lane`). Its schema is `{decisions: [{n, decision: fix|no_change|later, reason}]}`. Each decision must name an open finding, once, with a reason that holds no secret-like text, and every open finding needs one; otherwise the output goes back once. A review that moved during the step fails it. The decisions go to `review decide`, one by one.
+  - **The fix step** replaces the merge step of a slice whose review has FIX items and no fix yet (`TickView.to_fix`), or whose last merge stage conflicted with no fix step done since. It runs as the `fixer` in the lane's worktree and pins the review's commit. Its prompt names the worktree and branch, the merge's error after a conflict (`AgentTask.note`), the steps (`git merge --no-edit <integration>` in the lane, the FIX items, `caster lane commit`) and the FIX items with their reasons. It ends with the lane report, applied through `lane report` as a build's. The engine then records the fix with `caster_merge::review::record_fix` (a library call, no op and no agent tool): only over the reviewed commit the step pinned, and only at a lane head that descends from it; `Review.fixed = {sha, step}`. A new `review record` drops it.
+  - **The merge after a fix.** A review covers `fixed.sha` when it has one, else `sha` (`Review::covered`): `merge stage`, `merge finish`, `merge plan`, `review check` and the stale-review flag all compare the lane's head with it, so the fix commit is merged without a second review. `merge stage` reports `fixed`, and the engine's merge goes on with FIX items when the stage's source is the fixed commit. A lane that holds a merge commit (the fix merged the integration branch) is staged as one `git merge --squash` of its head (`MergeLock.squash`), so the conflict resolution is kept; a lane without one is cherry-picked as before.
+  - **Confinement.** The hooks resolve the planner and the decider to the reviewers' actor (`caster_hooks::role`): they write nothing (R-REV-01) and read no review, decision or ops file (R-REV-02), registered by a step token or as plugin agents. The fixer is confined as a lane in its worktree, as before.
 
 ### 3.3 Agent steps in E1c
 
@@ -199,6 +208,13 @@ claude -p --output-format stream-json --verbose
   - A resume (`StepSpec::resumed`) runs `claude -p --resume <session> --output-format stream-json --verbose --permission-mode dontAsk --allowedTools <tools> --max-turns <n>`, sends its message on stdin (a Windows `.cmd` shim breaks a multi-line argument), and appends to the step's JSONL.
 - **A usage limit.** A result or stream text "hit your … limit", or an API error status 429, sets the engine's state to `limited` until the reset that the quota reader gives (`caster-claude/src/quota.rs`). No agent step starts while it is limited, and the cut step resumes after the reset.
   - The `-p` form of a limit hit is not documented. E6 confirms it live.
+- **As built in E3.**
+  - **Detection is conservative** (`caster_engine::claude::limit_text`, `LIMIT_TEXTS`, case-insensitive): `usage limit`, `hit your limit`, `-hour limit`, `weekly limit`, `rate_limit_error`, `api error: 429`, `"status":429` (with or without a space), `status 429`, `status code 429`, `status: 429`, `error 429`, `429 too many requests`. They are the forms Claude Code prints interactively (`Claude AI usage limit reached|<reset>`, `You've hit your limit · resets 3pm`, `5-hour limit reached`, `Weekly limit reached`) and the API's 429. The engine asks only of a run that did not succeed (its result text, else one of the last three lines of its stream after the last resume mark or `init`), or of a successful run whose final message is at most 300 characters and has no structured output, so a lane report that mentions rate limits never counts.
+  - **The reset** (`caster_engine::limit_reset`): the one the text names (`… limit reached|<unix seconds>`, milliseconds read too), when it lies ahead and at most 8 days out; else the latest reset of a Claude quota window at least 99% used, read through the quota reader when the context may (`network` and `read_claude_data`); else `EngineOptions.limit_wait` (`LIMIT_WAIT`, 30 min). A later cut never shortens a hold already set.
+  - **The cut step** is `limited` (`StepState::Limited`, new): it keeps its session, has no process, and counts the cut in `limit_cuts` (new), not in `stalls` or `refused`. It keeps its slice busy (§6). Its result says "cut by a usage limit (<what the run said>); it resumes after <time> UTC".
+  - **The engine's hold.** `Engine.limited_until` is written to `state.json` (`limited_until`, new) and restored from it when an engine starts before the reset. While it holds, the state word is `limited`, the reason "a usage limit holds the agent steps until <time> UTC", no agent step starts or resumes (waiting steps included), and mechanical steps go on. `engine status` shows `limited_until` while the live engine is limited, and its text adds "Limited until <time>".
+  - **The resume.** Each tick after the reset, before it plans, the engine resumes its limited steps within `max_agents` (`Agents::resume_cut`): `--resume <session>` with "Continue where you stopped." and `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`, a fresh step token, the stream marked, so the limit's result line is never applied. It counts no stall, refusal or recovery. A resume that cannot start fails the step.
+  - No ledger line records a cut: the step record and `state.json` carry it. `fake-exec` plays a limit as a result with `is_error` and `Claude AI usage limit reached|<epoch>`.
 
 ## 5. Roles for headless sessions
 
@@ -251,6 +267,11 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
   - a mechanical step, or a launch (its worktree, then the build), is the last start of its tick;
   - an action (one kind, slice and `why`) whose attempts failed twice in a row (`EngineOptions::max_attempts`) is left to the owner. A done or cancelled attempt resets the count, so an action that comes back after it succeeded, such as a push of the same number of commits, runs again. A launch's worktree that worked belongs to the attempt of its build. The tick's reason, shown by `engine status`, says "left to the owner: <kind> <slice>: failed twice (<last error>)";
   - an owner hold or a budget hold keeps its reason when the caster runs no agent steps.
+- **As built in E3:**
+  - a merge action whose slice is in `to_fix`, or whose last merge step failed with `MERGE_CONFLICT` and has no fix step done since, starts a fix step instead, serving the same action (its `why`); without agents it starts nothing;
+  - the merge's own failures in a row are counted first, fix steps between them or not, so a merge that conflicts again after a fix is left to the owner after its second failure, with no third fix;
+  - when no mechanical step or launch ended the plan, a `slices` step starts while `@ops/engine/plan.json` waits (`TickView.plan_pending`), else a plan step while the plan has no slice; one of each at a time, each left to the owner after two failures in a row;
+  - while a usage limit holds (`TickView.limited_until`, which the engine sets), no agent step starts, the plan step included, and the state word is `limited`; a `limited` step keeps its slice busy.
 
 ## 7. Owner questions
 
@@ -360,7 +381,7 @@ These are the hexbore findings of 2026-11-20.
 ## 14. Facts E6 confirms live
 
 - The hook input of a `claude -p --agent caster:<role>` session, and whether `agent_type` is present.
-- A usage-limit hit in `-p`: exit code, `subtype`, text.
+- A usage-limit hit in `-p`: exit code, `subtype`, text, and whether it names its reset; E3 detects the forms of §4.4 (`caster_engine::claude::LIMIT_TEXTS`).
 - `--resume` of a finished `-p` session with a new prompt.
 - Plugin hooks firing in `-p` inside a worktree.
 - `--permission-mode dontAsk` with `--allowedTools` for Bash.

@@ -64,6 +64,9 @@ pub struct EngineState {
     /// The steps running now, by step ID.
     pub running: Vec<String>,
     pub last_tick: Option<DateTime<Utc>>,
+    /// While the state is `limited`: the reset of the usage limit, before which no agent step starts (E3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limited_until: Option<DateTime<Utc>>,
 }
 
 /// What a step does (engine §3).
@@ -86,6 +89,15 @@ pub enum StepKind {
     Build,
     /// An agent step: the reviewer reviews the lane.
     Review,
+    /// An agent step: the planner returns the first milestone's slices when the plan has none (E3).
+    Plan,
+    /// An agent step: the decider returns one decision per open finding (E3).
+    Decide,
+    /// An agent step: the fixer merges the integration branch into the lane, applies the FIX items and passes the
+    /// gate, in the lane's worktree (E3).
+    Fix,
+    /// Mechanical: the slices a plan step returned, added to the plan with `slice new --commit`, one by one (E3).
+    Slices,
 }
 
 impl StepKind {
@@ -98,12 +110,19 @@ impl StepKind {
             Self::Brief => "brief",
             Self::Build => "build",
             Self::Review => "review",
+            Self::Plan => "plan",
+            Self::Decide => "decide",
+            Self::Fix => "fix",
+            Self::Slices => "slices",
         }
     }
 
     /// Whether a model runs the step (`claude -p`, engine §3.2).
     pub fn is_agent(self) -> bool {
-        matches!(self, Self::Brief | Self::Build | Self::Review)
+        matches!(
+            self,
+            Self::Brief | Self::Build | Self::Review | Self::Plan | Self::Decide | Self::Fix
+        )
     }
 
     /// The role of an agent step.
@@ -112,8 +131,17 @@ impl StepKind {
             Self::Brief => Some(Role::BriefWriter),
             Self::Build => Some(Role::Lane),
             Self::Review => Some(Role::Reviewer),
+            Self::Plan => Some(Role::Planner),
+            Self::Decide => Some(Role::Decider),
+            Self::Fix => Some(Role::Fixer),
             _ => None,
         }
+    }
+
+    /// Whether an agent step of this kind runs in the main checkout (a brief, a plan, a decide); a build, a
+    /// review and a fix need the lane's worktree.
+    pub fn in_main_checkout(self) -> bool {
+        matches!(self, Self::Brief | Self::Plan | Self::Decide)
     }
 }
 
@@ -131,6 +159,8 @@ pub enum StepState {
     Failed,
     /// Stopped by `engine stop`; an agent step with a session stays resumable.
     Cancelled,
+    /// A usage limit cut its run: it keeps its session and resumes after the reset (E3).
+    Limited,
 }
 
 impl StepState {
@@ -142,6 +172,7 @@ impl StepState {
             Self::Done => "done",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::Limited => "limited",
         }
     }
 
@@ -232,6 +263,10 @@ pub struct StepRecord {
     /// The times the step ended a turn waiting on the owner (engine §7): three at most, a fourth fails the step.
     #[serde(skip_serializing_if = "is_zero")]
     pub wait_rounds: u32,
+    /// The runs a usage limit cut (E3). A cut counts neither as a stall nor as a refusal: the step resumes after
+    /// the reset.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub limit_cuts: u32,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -283,6 +318,9 @@ pub struct EngineStatus {
     pub pid: Option<u32>,
     pub started_at: Option<DateTime<Utc>>,
     pub last_tick: Option<DateTime<Utc>>,
+    /// While the state is `limited`: the reset of the usage limit, before which no agent step starts (E3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limited_until: Option<DateTime<Utc>>,
     /// The steps waiting on the owner's answers (engine §7), oldest first, each with its questions.
     pub waiting: Vec<WaitingStep>,
     /// The steps, newest first.
@@ -329,4 +367,40 @@ pub struct EngineStopOutput {
     /// step it is running.
     pub stopped: bool,
     pub pid: Option<u32>,
+}
+
+/// One slice of a plan step's output (E3): what `slice new <id> --title <title> [--depends ...]` adds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PlanEntry {
+    pub id: String,
+    pub title: String,
+    /// Slices listed before it in the same plan, or already planned.
+    pub depends: Vec<String>,
+}
+
+impl PlanEntry {
+    pub fn new(id: impl Into<String>, title: impl Into<String>, depends: Vec<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            depends,
+        }
+    }
+}
+
+/// `@ops/engine/plan.json` (E3): the slices a plan step returned, validated, in dependency order. The engine writes
+/// it before it adds the first slice to the plan and removes it once every slice is in: a plan added in part is
+/// resumed where it stopped, by the next tick's `slices` step.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EnginePlan {
+    pub v: u32,
+    /// The plan step that returned it.
+    pub step: String,
+    /// The milestone, in the planner's words.
+    pub milestone: String,
+    pub slices: Vec<PlanEntry>,
 }

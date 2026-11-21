@@ -1,7 +1,8 @@
 //! The mechanical steps of docs/design/engine.md §3.1: no model, only ops run in-process through the registry and
 //! git. Each returns its one-line result, or the error that fails the step.
 
-use caster_contracts::flow::{LaneSetupOutput, MergeResult, MergeStage, PushResult};
+use caster_contracts::engine::PlanEntry;
+use caster_contracts::flow::{LaneSetupOutput, MergeResult, MergeStage, PlannedSlice, PushResult};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::proc::{EnvPolicy, Output, RunOpts};
 use caster_op::{Ctx, ProjectHandle, Registry, is_within, same_path};
@@ -150,10 +151,11 @@ pub fn push(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
     })
 }
 
-/// A clean merge: `merge stage`, and `merge finish` when no finding is decided `fix`. A merge already staged (the
-/// owner's, or one left behind) fails the step untouched: the engine never finishes nor aborts a stage it did not
-/// make. A stage this step made is aborted on anything else, so the main checkout is left as it was: a merge with
-/// FIX items or a conflict is a fix step's (E3).
+/// A clean merge: `merge stage`, and `merge finish` when no finding is decided `fix`, or when the engine's fix step
+/// fixed them in the lane (the stage reports `fixed`, E3). A merge already staged (the owner's, or one left behind)
+/// fails the step untouched: the engine never finishes nor aborts a stage it did not make. A stage this step made
+/// is aborted on anything else, so the main checkout is left as it was: a merge with FIX items still to fix, or a
+/// conflict (`MERGE_CONFLICT`), becomes a fix step at the next tick.
 pub fn merge(reg: &Registry, ctx: &Ctx, id: &str, title: &str) -> Result<String, CasterError> {
     let p = ctx.project()?;
     if id.trim().is_empty() {
@@ -188,7 +190,7 @@ pub fn merge(reg: &Registry, ctx: &Ctx, id: &str, title: &str) -> Result<String,
             return Err(e);
         }
     };
-    if !staged.fix_list.is_empty() {
+    if !staged.fix_list.is_empty() && staged.fixed.is_none() {
         abort();
         let n = staged.fix_list.len();
         return Err(CasterError::new(
@@ -211,6 +213,195 @@ pub fn merge(reg: &Registry, ctx: &Ctx, id: &str, title: &str) -> Result<String,
         }
     };
     Ok(format!("merged at {}: {}", sha7(&merged.sha), merged.subject))
+}
+
+/// The most slices one plan step may add (E3).
+pub const PLAN_MAX: usize = 30;
+
+/// The slices of the plan file now (`paths.plan`); none when it is missing.
+pub fn planned(ctx: &Ctx) -> Result<Vec<PlannedSlice>, CasterError> {
+    let p = ctx.project()?;
+    let path = caster_state::paths::project_path(p, &p.config.paths.plan);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(CasterError::new(
+                ErrorCode::Io,
+                format!("cannot read {}: {}", fwd(&path), e.kind()),
+            ));
+        }
+    };
+    caster_formats::plan::parse(&text)
+        .map(|plan| plan.slice)
+        .map_err(|e| e.into_error(ErrorCode::ConfigInvalid))
+}
+
+/// Whether a planned slice is the plan entry `e`: the same title and dependencies (a plan added in part, resumed).
+fn same_entry(s: &PlannedSlice, e: &PlanEntry) -> bool {
+    let deps = |d: &[String]| {
+        let mut v: Vec<String> = d
+            .iter()
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+        v.sort();
+        v
+    };
+    s.title.trim() == e.title.trim() && deps(&s.depends) == deps(&e.depends)
+}
+
+/// Checks a plan step's slices before any `slice new` (E3), and returns them cleaned (trimmed, a title on one
+/// line): at least one slice and at most [`PLAN_MAX`]; each ID one of the project's grammar (checked by `slice new`
+/// itself, under `--plan`, which writes nothing), able to name a lane dir, listed once, with a title, and not planned
+/// already unless as this very entry; each dependency a slice listed before it or planned already, never itself.
+/// The problems otherwise, one line each: they go back to the planner once.
+pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec<PlanEntry>, Vec<String>> {
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut problems: Vec<String> = Vec::new();
+    if slices.is_empty() {
+        return Err(vec!["the plan has no slice".into()]);
+    }
+    if slices.len() > PLAN_MAX {
+        problems.push(format!("the plan has {} slices; plan at most {PLAN_MAX}", slices.len()));
+    }
+    let planned = planned(ctx).map_err(|e| vec![format!("the plan file cannot be read: {}", e.message)])?;
+    let mut dry = ctx.clone();
+    dry.opts.plan = true;
+    let mut out: Vec<PlanEntry> = Vec::new();
+    for raw in slices {
+        let id = raw.id.trim().to_string();
+        let title = one_line(&raw.title);
+        let depends: Vec<String> = raw
+            .depends
+            .iter()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
+        let entry = PlanEntry::new(id.clone(), title.clone(), depends.clone());
+        if id.is_empty() {
+            problems.push("a slice has no ID".into());
+            continue;
+        }
+        let shown = quote_id(&id);
+        if out.iter().any(|e| e.id == id) {
+            problems.push(format!("{shown} is listed twice"));
+            continue;
+        }
+        if !lane_id_ok(&id) {
+            problems.push(format!(
+                "{shown} cannot name a lane: an ID is one plain word of the grammar"
+            ));
+        }
+        if title.is_empty() {
+            problems.push(format!("{shown} has no title"));
+        } else if title.chars().count() > 200 {
+            problems.push(format!("the title of {shown} is longer than 200 characters"));
+        }
+        match planned.iter().find(|s| s.id.trim() == id) {
+            Some(s) if !same_entry(s, &entry) => problems.push(format!(
+                "{shown} is planned already, as another slice; choose another ID"
+            )),
+            Some(_) => {}
+            None => {
+                // `slice new` under --plan checks the ID and the dependencies against the grammar, and writes nothing.
+                let input = json!({"id": id, "title": title, "depends": depends});
+                if let Err(e) = reg.run_json(&dry, "slice.new", input) {
+                    problems.push(format!("{shown}: {}", e.message));
+                }
+            }
+        }
+        for d in &depends {
+            if d == &id {
+                problems.push(format!("{shown} depends on itself"));
+            } else if !out.iter().any(|e| &e.id == d) && !planned.iter().any(|s| s.id.trim() == d) {
+                problems.push(format!(
+                    "{shown} depends on {}, which is neither listed before it nor planned",
+                    quote_id(d)
+                ));
+            }
+        }
+        out.push(entry);
+    }
+    if problems.is_empty() { Ok(out) } else { Err(problems) }
+}
+
+/// An ID quoted for a message: at most 40 characters, on one line.
+fn quote_id(id: &str) -> String {
+    let flat: String = id.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut s: String = flat.chars().take(40).collect();
+    if flat.chars().count() > 40 {
+        s.push_str("...");
+    }
+    format!("`{s}`")
+}
+
+/// The `slices` step (E3): the slices of `@ops/engine/plan.json` added to the plan with `slice new --commit`, one by
+/// one, in order. A slice already planned as this very entry is skipped, so a plan added in part resumes where it
+/// stopped; one planned as another slice fails the step. The file goes once every slice is in; on a failure it stays,
+/// and the next tick runs this step again.
+pub fn slices(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
+    let p = ctx.project()?;
+    let path = caster_state::engine::plan_path(&p.ops_dir);
+    let Some(plan) = caster_state::engine::read_plan(&p.ops_dir) else {
+        return Ok("no plan waits to be added".into());
+    };
+    let mut added: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    for e in &plan.slices {
+        let planned = planned(ctx)?;
+        if let Some(s) = planned.iter().find(|s| s.id.trim() == e.id) {
+            if same_entry(s, e) {
+                skipped.push(e.id.clone());
+                continue;
+            }
+            return Err(CasterError::new(
+                ErrorCode::TxnConflict,
+                format!(
+                    "{} is planned already as another slice; the plan of {} stops here",
+                    e.id, plan.step
+                ),
+            ));
+        }
+        let input = json!({"id": e.id, "title": e.title, "depends": e.depends, "commit": true});
+        reg.run_json(ctx, "slice.new", input).map_err(|err| {
+            let mut err = err;
+            err.message = format!(
+                "slice new {}: {}{}",
+                e.id,
+                err.message,
+                if added.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (added before it: {}; the next tick adds the rest)", added.join(", "))
+                }
+            );
+            err
+        })?;
+        added.push(e.id.clone());
+    }
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(CasterError::new(
+                ErrorCode::Io,
+                format!("cannot remove {}: {}", fwd(&path), e.kind()),
+            ));
+        }
+    }
+    let mut line = format!(
+        "planned {}",
+        if added.is_empty() {
+            "nothing new".to_string()
+        } else {
+            added.join(", ")
+        }
+    );
+    if !skipped.is_empty() {
+        line.push_str(&format!("; already in the plan: {}", skipped.join(", ")));
+    }
+    Ok(line)
 }
 
 /// A lane's worktree on launch: `git worktree add <worktrees>/<ID> -b lane/<ID> <integration>` (or the branch's

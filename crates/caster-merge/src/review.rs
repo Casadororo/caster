@@ -372,6 +372,8 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
     let value = review::extract_json(&text)
         .ok_or_else(|| CasterError::new(ErrorCode::ReviewInvalid, "no caster.review/1 JSON object in the input"))?;
     let mut r = review::from_json(&value).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
+    // Only the engine records a fix of a review (`record_fix`); a reviewer's output never carries one.
+    r.fixed = None;
     let claimed = r.id.trim().to_string();
     if claimed.is_empty() {
         r.id = id.raw.clone();
@@ -460,15 +462,57 @@ pub fn decide(ctx: &Ctx, input: ReviewDecideInput) -> Result<ReviewDecideOutput,
     Ok(out)
 }
 
-/// Whether a review is stale: the slice's lane head moved past the review's commit.
+/// Records the engine's fix of a slice's review (engine §3.2, E3): its fix step ended with the lane at `head`, so
+/// a merge takes the lane up to `head` as covered by the review ([`Review::covered`]). The review must still be the
+/// one the fix step served (its commit `reviewed`), and `head` must be that commit or a descendant of it, so the
+/// covered work is the reviewed work plus the fix step's commits. A library call of the engine's, not an op: no
+/// agent can record a fix. Returns the review as written.
+pub fn record_fix(ctx: &Ctx, id: &str, reviewed: &str, head: &str, step: &str) -> Result<Review, CasterError> {
+    let repo = Repo::open(ctx)?;
+    let id = repo.slice(id)?;
+    let key = repo.review_key(&id);
+    let path = review_path(repo.ops_dir(), &key);
+    let lock = opsfs::lock(repo.ops_dir())?;
+    let mut r = load_for(&repo, &key, &id.raw, ErrorCode::ReviewMissing)?;
+    if !r.sha.trim().eq_ignore_ascii_case(reviewed.trim()) {
+        return Err(CasterError::new(
+            ErrorCode::ReviewStale,
+            format!(
+                "the review of {} is at {} now, not at {}, the commit the fix served",
+                id.raw,
+                one_line(&r.sha, 12),
+                one_line(reviewed, 12)
+            ),
+        ));
+    }
+    let head = repo.git.rev_parse(head.trim())?;
+    if !repo.git.is_ancestor(r.sha.trim(), &head)? {
+        return Err(CasterError::new(
+            ErrorCode::ReviewStale,
+            format!(
+                "the lane of {} at {} does not descend from the reviewed commit {}: the fix rewrote its history",
+                id.raw,
+                one_line(&head, 12),
+                one_line(&r.sha, 12)
+            ),
+        ));
+    }
+    r.fixed = Some(caster_contracts::review::ReviewFix::new(head, step.trim()));
+    opsfs::write_json(&path, &r)?;
+    drop(lock);
+    Ok(r)
+}
+
+/// Whether a review is stale: the slice's lane head moved past the commit the review covers (the reviewed one, or
+/// the engine's fix of it).
 pub(crate) fn is_stale(repo: &Repo, lanes: &Lanes, r: &Review) -> Result<bool, CasterError> {
     let Some(id) = repo.grammar().parse(r.id.trim()) else {
         return Ok(false);
     };
-    let hints = [r.sha.clone()];
+    let hints = [r.covered().to_string(), r.sha.clone()];
     Ok(lanes
         .source(repo, &id, &hints)?
-        .is_some_and(|l| !l.head.eq_ignore_ascii_case(r.sha.trim())))
+        .is_some_and(|l| !l.head.eq_ignore_ascii_case(r.covered())))
 }
 
 fn check_row(repo: &Repo, lanes: &Lanes, r: &Review) -> Result<ReviewCheckRow, CasterError> {

@@ -811,3 +811,89 @@ fn review_packet_names_a_missing_integration_branch() {
     assert!(e.message.contains("integration branch main"), "{}", e.message);
     assert!(e.remediation.unwrap().command.unwrap().contains("git branch main"));
 }
+
+/// E3: the engine records the fix of a review at the lane's head (`review::record_fix`), only over the reviewed
+/// commit it names and only at a descendant of it, and a new `review record` drops it. The review then covers the
+/// lane's head; the stage takes the lane up to the fix, and a lane that merged the integration branch is staged as
+/// one squash, its conflict resolution kept.
+#[test]
+fn a_recorded_fix_covers_the_lane_and_a_merged_lane_is_squashed() {
+    const ID: &str = "G1-S2";
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&public_config())
+        .brief(ID)
+        .lane(ID, &[("src/shared.txt", "from the lane\n")]);
+    // The integration branch changes the same file after the lane branched.
+    repo.write("src/shared.txt", "from main\n");
+    repo.git(&["add", "--", "src/shared.txt"]);
+    let repo = repo
+        .commit("Owner 2026-01-01: shared", &[("Caster-Stage", "owner")])
+        .push();
+    let w = World::new(repo);
+    w.review_at_head(ID, 1);
+    w.decide_all(ID, 1);
+    let reviewed = w.show(ID, false).unwrap().review.sha;
+
+    // The fixer merges main into the lane in its worktree, keeping its side, and commits the fix on top.
+    let wt = w.repo.scratch().join("wt");
+    let wt_text = wt.to_string_lossy().replace('\\', "/");
+    w.repo
+        .git(&["worktree", "add", "-q", &wt_text, &caster_testkit::lane_branch(ID)]);
+    w.repo
+        .git(&["-C", &wt_text, "merge", "--no-edit", "-q", "-X", "ours", "main"]);
+    std::fs::write(wt.join("src/fix.txt"), "fixed\n").unwrap();
+    w.repo.git(&["-C", &wt_text, "add", "--", "src/fix.txt"]);
+    w.repo
+        .git(&["-C", &wt_text, "commit", "-q", "-m", "G1-S2: apply the fix"]);
+    let head = w.repo.git(&["-C", &wt_text, "rev-parse", "HEAD"]).trim().to_string();
+    assert!(
+        w.check(Some(ID)).unwrap().rows[0].stale,
+        "the lane moved past the review"
+    );
+
+    let step = "20261120-0003-fix-G1-S2";
+    let e = caster_merge::review::record_fix(&w.ctx(), ID, &head, &head, step).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ReviewStale, "another reviewed commit: {}", e.message);
+    let main = w.repo.git(&["rev-parse", "main"]).trim().to_string();
+    let e = caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, &main, step).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ReviewStale, "not a descendant: {}", e.message);
+    let fixed = caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, &head, step).unwrap();
+    assert_eq!(fixed.sha, reviewed, "the review itself is unchanged");
+    assert_eq!(
+        fixed.fixed.as_ref().map(|f| (f.sha.as_str(), f.step.as_str())),
+        Some((head.as_str(), step))
+    );
+    assert_eq!(fixed.covered(), head);
+    assert!(
+        !w.check(Some(ID)).unwrap().rows[0].stale,
+        "the fix covers the lane's head"
+    );
+
+    // A review recorded again drops the engine's fix.
+    let file = w.review_file(ID, &reviewed, 1);
+    w.record(ID, &file).unwrap();
+    assert!(w.show(ID, false).unwrap().review.fixed.is_none());
+    w.decide_all(ID, 1);
+    caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, &head, step).unwrap();
+
+    // The stage squashes the lane (it holds a merge) up to the fix, and the finish commits it as one commit.
+    let staged = w.stage(ID).unwrap();
+    assert_eq!(staged.fixed.as_deref(), Some(head.as_str()));
+    assert_eq!(staged.picked, std::slice::from_ref(&head));
+    let done = w.finish(ID).unwrap();
+    assert_eq!(
+        w.repo.git(&["show", &format!("{}:src/shared.txt", done.sha)]).trim(),
+        "from the lane"
+    );
+    assert_eq!(
+        w.repo.git(&["show", &format!("{}:src/fix.txt", done.sha)]).trim(),
+        "fixed"
+    );
+    let parents = w.repo.git(&["rev-list", "--parents", "-n", "1", &done.sha]);
+    assert_eq!(
+        parents.split_whitespace().count(),
+        2,
+        "one commit, not a merge: {parents}"
+    );
+    assert_eq!(w.dirty(), "");
+}

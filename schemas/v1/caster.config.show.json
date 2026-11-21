@@ -275,8 +275,8 @@
             "fixer": {
               "model": "opus",
               "effort": "medium",
-              "max_turns": 60,
-              "timeout_min": 30
+              "max_turns": 120,
+              "timeout_min": 60
             },
             "reviewer": {
               "model": "sonnet",
@@ -301,6 +301,16 @@
             },
             "digest": {
               "model": "haiku",
+              "max_turns": 60,
+              "timeout_min": 30
+            },
+            "planner": {
+              "model": "sonnet",
+              "max_turns": 60,
+              "timeout_min": 30
+            },
+            "decider": {
+              "model": "sonnet",
               "max_turns": 60,
               "timeout_min": 30
             }
@@ -998,8 +1008,8 @@
           "default": {
             "model": "opus",
             "effort": "medium",
-            "max_turns": 60,
-            "timeout_min": 30
+            "max_turns": 120,
+            "timeout_min": 60
           }
         },
         "reviewer": {
@@ -1042,6 +1052,24 @@
             "max_turns": 60,
             "timeout_min": 30
           }
+        },
+        "planner": {
+          "description": "The engine's plan step (engine §3.2, E3).",
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "sonnet",
+            "max_turns": 60,
+            "timeout_min": 30
+          }
+        },
+        "decider": {
+          "description": "The engine's decide step (engine §3.2, E3).",
+          "$ref": "#/$defs/RoleModel",
+          "default": {
+            "model": "sonnet",
+            "max_turns": 60,
+            "timeout_min": 30
+          }
         }
       },
       "required": [
@@ -1052,7 +1080,9 @@
         "brief_writer",
         "merger",
         "scribe",
-        "digest"
+        "digest",
+        "planner",
+        "decider"
       ]
     },
     "RoleModel": {

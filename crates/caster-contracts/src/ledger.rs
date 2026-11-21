@@ -32,6 +32,12 @@ pub enum Role {
     /// A session that is none of the above.
     #[default]
     Interactive,
+    /// The engine's plan step: reads in the main checkout and returns the first milestone's slices; writes
+    /// nothing (engine §3.2, E3).
+    Planner,
+    /// The engine's decide step: reads in the main checkout and returns one decision per open finding; writes
+    /// nothing (engine §3.2, E3).
+    Decider,
 }
 
 impl Role {
@@ -48,6 +54,8 @@ impl Role {
         Self::Executor,
         Self::Subagent,
         Self::Interactive,
+        Self::Planner,
+        Self::Decider,
     ];
 
     /// The serialised name, for example `brief_writer`.
@@ -65,6 +73,8 @@ impl Role {
             Self::Executor => "executor",
             Self::Subagent => "subagent",
             Self::Interactive => "interactive",
+            Self::Planner => "planner",
+            Self::Decider => "decider",
         }
     }
 
@@ -83,6 +93,8 @@ impl Role {
             Self::Merger => Some("merger"),
             Self::Scribe => Some("scribe"),
             Self::Digest => Some("digest"),
+            Self::Planner => Some("planner"),
+            Self::Decider => Some("decider"),
             _ => None,
         }
     }

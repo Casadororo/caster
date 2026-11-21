@@ -376,6 +376,13 @@ impl RenderText for Out<EngineStatus> {
         if !s.reason.is_empty() {
             let _ = writeln!(out, "  {}", s.reason);
         }
+        if let Some(t) = s.limited_until {
+            let _ = writeln!(
+                out,
+                "  Limited until {}: the steps a usage limit cut resume then",
+                t.format("%Y-%m-%d %H:%M:%S UTC")
+            );
+        }
         for w in &s.waiting {
             let slice = w.slice.as_deref().map(|x| format!(" {x}")).unwrap_or_default();
             let _ = writeln!(

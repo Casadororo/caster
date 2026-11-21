@@ -7,6 +7,8 @@
 //! - E1c: the engine runs its agent steps as `claude -p` sessions through `ClaudeAgents`, whose `claude` is the
 //!   `fake-exec` binary (the user config's `[claude] cli`) playing a queue of runs: it briefs a planned slice,
 //!   builds it, reviews it, merges it and pushes it.
+//! - E3: from an empty plan, the engine plans two slices, briefs, builds and reviews them, decides a FIX finding,
+//!   fixes it in the lane, merges both and pushes.
 //!
 //! `engine start` is an owner act: the built binary refuses it here (no terminal, and an agent may be the
 //! ancestor), which the test asserts; the start itself then runs in-process through `caster::registry()` with
@@ -400,6 +402,227 @@ fn engine_start_briefs_builds_reviews_merges_and_pushes_through_claude_p() {
         .filter(|l| l["kind"] == "step.ended" && l.get("cost").is_some())
         .collect();
     assert_eq!(costs.len(), 3, "brief, build and review cost: {costs:#?}");
+
+    // The owner's stop.
+    let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 60})).unwrap().json;
+    assert_eq!(stopped["stopped"], json!(true));
+}
+
+/// A lane report of `id` at the lane's head (`{head}`, which the fake writes after its commit).
+fn report_at_head(id: &str, file: &str) -> String {
+    format!(
+        "Slice: {id}\nCommit: {{head}}\nAccepted: yes\nChanged: {file} (+1 -0)\nNumbers: 1 check\nDeviations: none\n\
+         Open: none\nGate: passed full 0m01s"
+    )
+}
+
+/// The settings of a run that commits `file` as a lane commit of `id`.
+fn commits(id: &str, file: &str, summary: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("FAKE_EXEC_COMMIT", file.to_string()),
+        ("FAKE_EXEC_COMMIT_MESSAGE", format!("{id}: {summary}")),
+    ]
+}
+
+/// The `entry:` acceptance of brief E3: on a fixture repo with an empty plan whose `claude` is `fake-exec`, the
+/// engine plans two slices (the second depending on the first), briefs, builds and reviews them, decides a FIX
+/// finding, fixes it, merges both and pushes.
+#[test]
+fn engine_start_plans_briefs_builds_reviews_decides_fixes_merges_and_pushes() {
+    const S2: &str = "G1-S2";
+    const FILE2: &str = "src/farewell.txt";
+    const PERIOD: &str = "src/period.txt";
+    let project = Project::new();
+    let ops = project.ops();
+
+    // The fake `claude` is the user config's `[claude] cli`: no real `claude` can start.
+    let fake = fwd(&caster_testkit::built_bin("fake-exec"));
+    let user = std::fs::read_to_string(&project.user_file).unwrap();
+    assert!(user.contains("cli = 'caster-test-no-claude'"), "{user}");
+    std::fs::write(
+        &project.user_file,
+        user.replace("cli = 'caster-test-no-claude'", &format!("cli = '{fake}'")),
+    )
+    .unwrap();
+    // The runs, in the only order the engine can take them: the second slice is briefed once the first merged.
+    let queue = project.repo.scratch().join("queue");
+    std::fs::create_dir_all(&queue).unwrap();
+    let plan = json!({"milestone": "G1: greet and part", "slices": [
+        {"id": SLICE, "title": "Add the greeting", "depends": []},
+        {"id": S2, "title": "Add the farewell", "depends": [SLICE]}
+    ]});
+    queue_run(&queue, "01-plan", &fake_run("Planned.", Some(plan)), &[]);
+    let brief1 = json!({"brief": brief(SLICE, "Add the greeting", FILE)});
+    queue_run(&queue, "02-brief", &fake_run("Briefed.", Some(brief1)), &[]);
+    queue_run(
+        &queue,
+        "03-build",
+        &fake_run(&report_at_head(SLICE, FILE), None),
+        &commits(SLICE, FILE, "add the greeting"),
+    );
+    let mut review1: Value = serde_json::from_str(&clean_review().to_string().replace("{id}", SLICE)).unwrap();
+    review1["verdict"] = json!("merge_with_fixes");
+    review1["findings"] = json!([{
+        "n": 1, "severity": "SHOULD", "lens": "correctness", "file": FILE, "line": 1,
+        "summary": "The greeting has no period.", "evidence": "src/greeting.txt:1 reads `hello`.",
+        "failure_scenario": "A reader takes the greeting for a fragment.", "fix": "End the greeting with a period."
+    }]);
+    queue_run(&queue, "04-review", &fake_run("Reviewed.", Some(review1)), &[]);
+    let decisions = json!({"decisions": [
+        {"n": 1, "decision": "fix", "reason": "A period makes the greeting a sentence."}
+    ]});
+    queue_run(&queue, "05-decide", &fake_run("Decided.", Some(decisions)), &[]);
+    let mut fix = commits(SLICE, PERIOD, "end the greeting with a period");
+    fix.push(("FAKE_EXEC_MERGE", "main".to_string()));
+    queue_run(&queue, "06-fix", &fake_run(&report_at_head(SLICE, PERIOD), None), &fix);
+    let brief2 = json!({"brief": brief(S2, "Add the farewell", FILE2)});
+    queue_run(&queue, "07-brief", &fake_run("Briefed.", Some(brief2)), &[]);
+    queue_run(
+        &queue,
+        "08-build",
+        &fake_run(&report_at_head(S2, FILE2), None),
+        &commits(S2, FILE2, "add the farewell"),
+    );
+    let review2: Value = serde_json::from_str(&clean_review().to_string().replace("{id}", S2)).unwrap();
+    queue_run(&queue, "09-review", &fake_run("Reviewed.", Some(review2)), &[]);
+
+    // The engine binary on the world's PATH, as a copy: a leftover process never locks the build's output.
+    let bin = project.repo.scratch().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_caster-engine"),
+        bin.join(caster::engine::engine_file()),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone()).chain(std::env::split_paths(project.vars().get("PATH").unwrap())),
+    )
+    .unwrap()
+    .to_string_lossy()
+    .into_owned();
+    let queue_text = fwd(&queue);
+    let extra = [("PATH", path.as_str()), ("FAKE_EXEC_QUEUE", queue_text.as_str())];
+
+    // The owner's start, in-process, as in the E1b entry.
+    let mut ctx = caster::context_in(project.root(), project.env_with(&extra)).unwrap();
+    ctx.caps = Capabilities::all();
+    let reg = caster::registry();
+    let started: EngineStartOutput = serde_json::from_value(
+        reg.run_json(&ctx, "engine.start", json!({}))
+            .unwrap_or_else(|e| panic!("engine start: {e:?}\n{}", log_tail(&ops)))
+            .json,
+    )
+    .unwrap();
+    let _guard = StopGuard {
+        ops: ops.clone(),
+        pid: started.pid,
+    };
+
+    // Both slices merge and main is pushed.
+    let origin = fwd(project.repo.origin());
+    let deadline = Instant::now() + Duration::from_secs(480);
+    let steps = || -> Vec<(StepKind, StepState, Option<String>, Option<String>)> {
+        files::read_steps(&ops)
+            .into_iter()
+            .map(|s| (s.kind, s.state, s.slice, s.error))
+            .collect()
+    };
+    loop {
+        let head = project.git(&["rev-parse", "HEAD"]);
+        let pushed = project
+            .repo
+            .git(&["--git-dir", &origin, "rev-parse", "refs/heads/main"])
+            .trim()
+            .to_string();
+        let now = steps();
+        let merges = now
+            .iter()
+            .filter(|s| s.0 == StepKind::Merge && s.1 == StepState::Done)
+            .count();
+        let running = now.iter().any(|s| s.1 == StepState::Running);
+        if merges == 2 && pushed == head && !running {
+            break;
+        }
+        assert!(
+            files::live_lock(&ops, &project.env_with(&[])).is_some(),
+            "the engine ended early:\n{}",
+            log_tail(&ops)
+        );
+        assert!(
+            Instant::now() < deadline,
+            "no two merges and a push in 480 s: {now:#?}\n{}",
+            log_tail(&ops)
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+
+    let all = steps();
+    let failed: Vec<_> = all.iter().filter(|s| s.1 != StepState::Done).collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+    let of = |id: Option<&str>| -> Vec<StepKind> {
+        all.iter()
+            .filter(|s| s.2.as_deref() == id && s.0 != StepKind::Push)
+            .map(|s| s.0)
+            .collect()
+    };
+    assert_eq!(of(None), [StepKind::Plan, StepKind::Slices]);
+    assert_eq!(
+        of(Some(SLICE)),
+        [
+            StepKind::Brief,
+            StepKind::Worktree,
+            StepKind::Build,
+            StepKind::Review,
+            StepKind::Decide,
+            StepKind::Fix,
+            StepKind::Merge,
+            StepKind::Cleanup
+        ]
+    );
+    assert_eq!(
+        of(Some(S2)),
+        [
+            StepKind::Brief,
+            StepKind::Worktree,
+            StepKind::Build,
+            StepKind::Review,
+            StepKind::Merge,
+            StepKind::Cleanup
+        ]
+    );
+    for f in [FILE, PERIOD, FILE2] {
+        assert!(
+            project
+                .repo
+                .git(&["--git-dir", &origin, "show", &format!("refs/heads/main:{f}")])
+                .contains("written by fake-exec"),
+            "{f} is on the origin's main"
+        );
+    }
+    let planned = project.op("slice.list", json!({}));
+    assert!(planned.to_string().contains(S2), "{planned:#}");
+    // The decision and the fix are on the review.
+    let shown = project.op("review.show", json!({"id": SLICE}));
+    assert_eq!(shown["review"]["findings"][0]["decision"]["value"], "fix", "{shown:#}");
+    assert!(shown["review"]["fixed"]["sha"].is_string(), "{shown:#}");
+    // Every run of the queue was played, each as one step's session.
+    let left: Vec<_> = std::fs::read_dir(&queue)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let kinds = project.kinds();
+    for k in [
+        "review.recorded",
+        "finding.decided",
+        "lane.reported",
+        "merged",
+        "pushed",
+    ] {
+        assert!(kinds.iter().any(|x| x == k), "{k} in {kinds:?}");
+    }
+    assert_eq!(kinds.iter().filter(|k| *k == "merged").count(), 2);
 
     // The owner's stop.
     let stopped = reg.run_json(&ctx, "engine.stop", json!({"wait": 60})).unwrap().json;

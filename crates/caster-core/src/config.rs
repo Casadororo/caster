@@ -530,6 +530,8 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
         ("merger", &p.roles.merger),
         ("scribe", &p.roles.scribe),
         ("digest", &p.roles.digest),
+        ("planner", &p.roles.planner),
+        ("decider", &p.roles.decider),
     ] {
         if m.model.trim().is_empty() {
             add(

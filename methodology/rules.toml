@@ -387,7 +387,7 @@ tags = ["review", "readonly"]
 text = "Reviewers and digests only read: git read verbs, read-only utilities, read-only caster ops and the configured test commands, with redirections only into build/<ID>/."
 why = "A reviewer that can edit can fix what it should report, and a digest that writes is no longer a cheap and safe pair of eyes."
 strength = "soft"
-applies_to = ["reviewer", "digest"]
+applies_to = ["reviewer", "digest", "planner", "decider"]
 audience = "claude"
 enforced_by = ["hook:pre-tool-use"]
 tests = ["policy_table_r_rev_01"]
@@ -398,10 +398,10 @@ tags = ["review", "blind"]
 text = "A review never sees other reviews or decisions: the reviews dir, DECISIONS and the ops dir are unreadable to reviewers and digests."
 why = "Blind review works only while the reviewer forms its own view. Earlier findings or decisions anchor it to someone else's."
 strength = "soft"
-applies_to = ["reviewer", "digest"]
+applies_to = ["reviewer", "digest", "planner", "decider"]
 audience = "claude"
 enforced_by = ["hook:pre-tool-use"]
-tests = ["reviewer_reads_of_reviews_denied"]
+tests = ["reviewer_reads_of_reviews_denied", "engine_planner_and_decider_sessions_read_only_as_reviewers"]
 
 [[rule]]
 id = "R-REV-03"

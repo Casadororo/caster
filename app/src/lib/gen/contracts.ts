@@ -861,7 +861,7 @@ export interface ReviewShow {
 export type ReviewVerdict = 'merge' | 'merge_with_fixes' | 'rework' | 'diagnose';
 
 /** A role in a caster project (architecture §3.1, §10.5). */
-export type Role = 'owner' | 'orchestrator' | 'lane' | 'reviewer' | 'fixer' | 'brief_writer' | 'merger' | 'scribe' | 'digest' | 'executor' | 'subagent' | 'interactive';
+export type Role = 'owner' | 'orchestrator' | 'lane' | 'reviewer' | 'fixer' | 'brief_writer' | 'merger' | 'scribe' | 'digest' | 'executor' | 'subagent' | 'interactive' | 'planner' | 'decider';
 
 /** A launcher row's state (§11.1). */
 export type RowState = 'ready' | 'folder_missing' | 'needs_setup' | 'config_error';
@@ -1088,7 +1088,7 @@ export interface StatusSnapshot {
 }
 
 /** What a step does (engine §3). */
-export type StepKind = 'push' | 'merge' | 'worktree' | 'cleanup' | 'brief' | 'build' | 'review';
+export type StepKind = 'push' | 'merge' | 'worktree' | 'cleanup' | 'brief' | 'build' | 'review' | 'plan' | 'decide' | 'fix' | 'slices';
 
 export interface StepResult {
   ok: boolean;

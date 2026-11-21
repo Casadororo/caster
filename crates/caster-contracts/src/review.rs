@@ -26,6 +26,44 @@ pub struct Review {
     pub findings: Vec<Finding>,
     /// Notes outside the findings.
     pub also: Vec<String>,
+    /// The fix of this review's FIX items (or of a conflict of its merge), when the engine's fix step made one in
+    /// the lane (engine §3.2, E3): the merge then takes the lane up to `fixed.sha`. Only the engine sets it
+    /// (`caster_merge::review::record_fix`); `review record` drops a reviewer's, and a reviewer's schema leaves it
+    /// out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<ReviewFix>,
+}
+
+impl Review {
+    /// The lane commit the review covers for a merge: the fix's, when the engine's fix step made one, else the
+    /// reviewed commit.
+    pub fn covered(&self) -> &str {
+        self.fixed
+            .as_ref()
+            .map(|f| f.sha.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.sha.trim())
+    }
+}
+
+/// The engine's fix of a review (E3): the lane commit its fix step ended at, a descendant of the reviewed commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ReviewFix {
+    /// The lane's head after the fix step.
+    pub sha: String,
+    /// The engine's fix step.
+    pub step: String,
+}
+
+impl ReviewFix {
+    pub fn new(sha: impl Into<String>, step: impl Into<String>) -> Self {
+        Self {
+            sha: sha.into(),
+            step: step.into(),
+        }
+    }
 }
 
 /// The score of one lens, on `review.scale`.

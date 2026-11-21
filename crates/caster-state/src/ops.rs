@@ -381,6 +381,9 @@ pub const ASK_ROLES: &[Role] = &[
     Role::Lane,
     Role::Reviewer,
     Role::BriefWriter,
+    Role::Fixer,
+    Role::Planner,
+    Role::Decider,
 ];
 
 /// `caster ask add` (writes the ops dir): add a question for the owner.
