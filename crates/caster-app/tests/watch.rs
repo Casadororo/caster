@@ -95,7 +95,6 @@ fn app_read_ops_do_not_mark_dirty() {
         reads::queue_show(&core, "demo", None).unwrap();
         reads::queue_show(&core, "demo", Some("2026-01-02")).unwrap();
         reads::next_actions(&core, "demo").unwrap();
-        caster_app::feed::page(&core, "demo", None).unwrap();
         core.slot("demo").unwrap().round(true).unwrap();
         reads::dump(&core);
     }

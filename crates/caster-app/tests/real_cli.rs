@@ -1,6 +1,8 @@
-//! The launcher's whole chain on the real CLI (docs/design/app.md §11.7): Create, git init, Adopt (`caster init`),
-//! Set up on this machine (`caster setup`), the checks (`caster doctor`) and Open project, through `NativeCli` and
-//! `FakeConfirm`, with the CLI that `CASTER_TEST_CLI` names (`cargo build -p caster` of this tree).
+//! The launcher's whole chain on the real CLI (docs/design/app.md §11.7, docs/design/engine.md §10): Create, git init,
+//! Adopt (`caster init`, with the owner's gate command), Set up on this machine (`caster setup`), the checks
+//! (`caster doctor`), Commit (`caster adopt commit`), Private origin (`git remote add`, then Attest…) and Open
+//! project, through `NativeCli` and `FakeConfirm`, with the CLI that `CASTER_TEST_CLI` names (`cargo build -p caster`
+//! of this tree).
 //!
 //! Without `CASTER_TEST_CLI` the test says so and passes; with it set to a missing file it fails. Every machine write
 //! is isolated in a scratch dir: the user config is `--config <scratch>/config.toml` with `[ops] root` and the
@@ -120,6 +122,30 @@ fn plugin_version(view: &caster_app::ipc::types::AdoptView) -> Option<String> {
 
 fn reached(step: &str) {
     eprintln!("real_cli_create_to_open: reached {step}");
+}
+
+/// The owner's gate command of the walks: it passes in a fresh project.
+const GATE: &str = "test -f caster.toml";
+
+/// The private origin the create walk adds (`.invalid` never resolves: nothing is pushed).
+const ORIGIN: &str = "https://example.invalid/acme/acme.git";
+
+/// Every ledger line under the scratch ops root that names `word`.
+fn ledger_lines(ops: &Path, word: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut dirs = vec![ops.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "jsonl") {
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                found.extend(text.lines().filter(|l| l.contains(word)).map(str::to_string));
+            }
+        }
+    }
+    found
 }
 
 /// The scratch machine of a real-CLI test: its dirs, the user config, the app core on the CLI under test, and the
@@ -253,10 +279,11 @@ fn real_cli_create_to_open() {
         config,
         core,
         confirm,
+        child_env,
         ..
     } = rig(&cli);
 
-    // Create: the folder, git init, then Adopt's plan.
+    // Create: the folder, git init, then Adopt's plan, which shows the bootstrap gate command.
     let mode = launcher::launcher_create(&core, "acme").unwrap();
     let folder = projects.join("acme");
     assert!(folder.join(".git").exists(), "git init ran in the new folder");
@@ -268,12 +295,31 @@ fn real_cli_create_to_open() {
         "init's plan: {:?}",
         view.steps[1]
     );
-    reached("Create, git init and init --plan");
+    let plan = view.plan.clone().expect("init's plan");
+    assert!(plan.bootstrap, "the generic preset has no gate command: {plan:?}");
+    assert_eq!(plan.verify.as_deref(), Some(caster_adopt::BOOTSTRAP_VERIFY));
+    reached("Create, git init and init --plan with the bootstrap gate command");
 
-    // Adopt: caster init --yes, then setup's plan.
+    // The owner edits the gate command: init's plan is read again with it.
+    let view = adopt::adopt_plan_with(&core, AdoptStepKind::Init, None, Some(GATE)).unwrap();
+    let plan = view.plan.clone().expect("init's plan, read again");
+    assert_eq!((plan.verify.as_deref(), plan.bootstrap), (Some(GATE), false));
+    assert!(
+        plan.files
+            .iter()
+            .any(|f| f.path.ends_with("caster.toml") && f.lines.iter().any(|l| l.text.contains(GATE))),
+        "the plan's caster.toml carries the gate command: {plan:?}"
+    );
+    reached("init --plan --verify with the owner's gate command");
+
+    // Adopt: caster init --yes --verify=..., then setup's plan.
     let view = adopt::adopt_apply(&core, AdoptStepKind::Init, None).unwrap();
     assert_eq!(view.steps[1].state, AdoptStepState::Done, "{:?}", view.steps[1]);
-    assert!(folder.join("caster.toml").is_file());
+    let toml = std::fs::read_to_string(folder.join("caster.toml")).unwrap();
+    assert!(
+        toml.contains(&format!("verify = \"{GATE}\"")),
+        "Apply… wrote the gate command: {toml}"
+    );
     assert_eq!(view.current, Some(AdoptStepKind::Setup), "{:?}", view.steps[2]);
     let plan = view.plan.clone().expect("setup's plan");
     assert_eq!(plan.step, "setup");
@@ -316,9 +362,65 @@ fn real_cli_create_to_open() {
         "failing checks (plugin version {version:?}): {failing:?}"
     );
     reached("doctor");
-    assert!(view.ready, "listed in the scratch user config, and its config loads");
+    assert!(view.listed, "listed in the scratch user config, and its config loads");
+    assert!(!view.ready, "Open project waits for the adoption's commit");
     let user = std::fs::read_to_string(&config).unwrap();
     assert!(user.contains("[projects.acme]"), "setup listed the project: {user}");
+    let e = adopt::setup_open(&core).unwrap_err();
+    assert!(e.message.contains("commit the adoption first"), "{}", e.message);
+
+    // Commit…: the plan names init's files and the subject; Commit makes one commit on the integration branch, through
+    // the gate, which logs a pass for its tree.
+    let view = adopt::adopt_plan(&core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(view.current, Some(AdoptStepKind::Commit), "{:?}", view.steps[4]);
+    let shown = view.commit.clone().expect("the commit's plan");
+    assert_eq!(shown.subject, "Adopt caster (generic preset)");
+    assert!(shown.paths.iter().any(|p| p == "caster.toml"), "{shown:?}");
+    assert!(shown.sha.is_none());
+    let view = adopt::adopt_apply(&core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(view.steps[4].state, AdoptStepState::Done, "{:?}", view.steps[4]);
+    assert!(view.ready, "committed: Open project is open");
+    assert_eq!(view.current, Some(AdoptStepKind::Origin));
+    let made = view.commit.clone().expect("the commit");
+    assert_eq!(
+        git_in(&child_env, &folder, &["rev-list", "--count", "HEAD"]),
+        "1",
+        "one commit"
+    );
+    assert_eq!(
+        git_in(&child_env, &folder, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        made.branch,
+        "on the integration branch"
+    );
+    let head = git_in(&child_env, &folder, &["rev-parse", "HEAD"]);
+    assert!(head.starts_with(made.sha.as_deref().unwrap()), "{head} {made:?}");
+    assert_eq!(
+        git_in(&child_env, &folder, &["log", "-1", "--format=%s"]),
+        "Adopt caster (generic preset)"
+    );
+    let tree = git_in(&child_env, &folder, &["rev-parse", "HEAD^{tree}"]);
+    let common = git_in(
+        &child_env,
+        &folder,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let log = std::fs::read_to_string(Path::new(&common).join("caster").join("gate.log")).unwrap_or_default();
+    assert!(
+        log.lines().any(|l| l.starts_with(&format!("pass {tree} "))),
+        "gate.log has a pass for the commit's tree {tree}: {log}"
+    );
+    reached("adopt commit, through the gate");
+
+    // Private origin: git remote add, then Attest… records attest-private for its URL.
+    let view = adopt::adopt_apply_with(&core, AdoptStepKind::Origin, None, None, Some(ORIGIN)).unwrap();
+    assert_eq!(view.steps[5].state, AdoptStepState::Done, "{:?}", view.steps[5]);
+    assert_eq!(git_in(&child_env, &folder, &["remote", "get-url", "origin"]), ORIGIN);
+    let attested = ledger_lines(&scratch.join("ops"), "attest_private");
+    assert!(
+        attested.iter().any(|l| l.contains(ORIGIN)),
+        "attest-private names the origin: {attested:?}"
+    );
+    reached("Private origin and Attest…");
 
     // Open project.
     let mode = adopt::setup_open(&core).unwrap();
@@ -342,7 +444,16 @@ fn real_cli_create_to_open() {
     assert!(log.contains("plugin install"), "{log}");
     // Every dialog named plain paths and asked once per write.
     let shown = confirm.shown();
-    assert_eq!(shown.len(), 3, "Create, Apply init, Run setup: {shown:?}");
+    assert_eq!(
+        shown.len(),
+        6,
+        "Create, Apply init, Run setup, Commit, Add origin, Attest: {shown:?}"
+    );
+    assert!(
+        shown[1].message.contains(GATE),
+        "Apply… shows the gate command: {:?}",
+        shown[1]
+    );
     assert!(shown.iter().all(|r| !r.message.contains("\\\\?\\")));
 }
 
@@ -637,6 +748,7 @@ fn real_cli_engine_panel_and_agents() {
     let mode = launcher::launcher_create(&rig.core, "acme").unwrap();
     assert_eq!(mode.setup.as_ref().and_then(|v| v.current), Some(AdoptStepKind::Init));
     let folder = rig.projects.join("acme");
+    adopt::adopt_plan_with(&rig.core, AdoptStepKind::Init, None, Some(GATE)).unwrap();
     let view = adopt::adopt_apply(&rig.core, AdoptStepKind::Init, None).unwrap();
     assert_eq!(view.current, Some(AdoptStepKind::Setup), "{:?}", view.steps);
     let root = norm(&rig.scratch.to_string_lossy());
@@ -659,34 +771,22 @@ fn real_cli_engine_panel_and_agents() {
     )
     .unwrap();
     let view = adopt::adopt_apply(&rig.core, AdoptStepKind::Setup, None).unwrap();
+    assert!(view.listed && !view.ready, "{:?}", view.steps);
+    adopt::adopt_plan(&rig.core, AdoptStepKind::Commit, None).unwrap();
+    let view = adopt::adopt_apply(&rig.core, AdoptStepKind::Commit, None).unwrap();
     assert!(view.ready, "{:?}", view.steps);
     let mode = adopt::setup_open(&rig.core).unwrap();
     assert_eq!(mode.project.as_deref(), Some("acme"));
-    walk("adopted acme through the CLI under test (init, setup, checks, Open project)");
+    walk("adopted acme through the CLI under test (init with the gate command, setup, checks, Commit…, Open project)");
 
-    // The owner's settings and commit, then a planned and briefed slice, all through the CLI's own commands.
+    // A planned and briefed slice, all through the CLI's own commands.
     let toml_path = folder.join("caster.toml");
     let text = std::fs::read_to_string(&toml_path).unwrap();
-    assert!(
-        text.contains("verify = \"\""),
-        "the generic preset leaves the gate unset: {text}"
-    );
-    let text = text
-        .replace("verify = \"\"", "verify = \"test -f caster.toml\"")
-        .replace("require_private = \"verify\"", "require_private = false");
-    std::fs::write(&toml_path, text).unwrap();
-    caster_json(&env, &cli, &folder, &["gate", "install"]);
-    git_in(&env, &folder, &["add", "-A"]);
-    git_in(
-        &env,
-        &folder,
-        &[
-            "commit",
-            "-q",
-            "--cleanup=strip",
-            "-m",
-            "Owner 2026-01-01: adopt caster\n\nCaster-Stage: owner",
-        ],
+    assert!(text.contains(&format!("verify = \"{GATE}\"")), "{text}");
+    assert_eq!(
+        git_in(&env, &folder, &["status", "--porcelain"]),
+        "",
+        "the adoption is committed"
     );
     caster_json(
         &env,

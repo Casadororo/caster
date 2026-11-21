@@ -194,6 +194,11 @@ pub struct InitOutput {
     /// Hook managers found and chained, by name.
     pub chained: Vec<String>,
     pub lfs: bool,
+    /// The gate command `gate.verify` holds, or will hold once the plan applies.
+    pub verify: String,
+    /// `verify` is the bootstrap command init wrote because the preset has none: it passes until the owner sets
+    /// the project's own.
+    pub bootstrap: bool,
 }
 
 /// `setup` (`caster.setup/1`).
@@ -231,6 +236,22 @@ pub struct RollbackOutput {
     /// True for `--list`, which restores nothing by design.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub listed: bool,
+}
+
+/// `adopt commit` (`caster.adopt.commit/1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AdoptCommitOutput {
+    /// The integration branch the commit is on.
+    pub branch: String,
+    pub subject: String,
+    /// The paths committed (or, with `--plan`, to commit), relative to the main root with `/`.
+    pub paths: Vec<String>,
+    /// The new commit's SHA; empty with `--plan` or when nothing was committed.
+    pub sha: String,
+    /// False when there was nothing to commit, and with `--plan`.
+    pub committed: bool,
 }
 
 /// `up` (`caster.up/1`).

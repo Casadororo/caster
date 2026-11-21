@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeAskRelease, ActOutcomeEngineStart, ActOutcomeEngineStop, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, Diagnostics, EngineStatus, FeedAppended, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeAskRelease, ActOutcomeEngineStart, ActOutcomeEngineStop, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, Diagnostics, EngineStatus, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -129,29 +129,19 @@ export function queueNote(project: string, text: string): Promise<ActOutcomeQueu
   return ipc().invoke<ActOutcomeQueueNote>('queue_note', { project, text });
 }
 
-/** The orchestrator's latest feed page, or the older page before an item's sequence number. */
-export function sessionFeed(project: string, before?: FeedSequence): Promise<SessionFeed> {
-  return ipc().invoke<SessionFeed>('session_feed', { project, before });
-}
-
-/** Opens the orchestrator in a visible terminal after the owner's click, without handing over text. */
-export function sessionOpenTerminal(project: string): Promise<void> {
-  return ipc().invoke<void>('session_open_terminal', { project });
-}
-
 /** The folder being adopted, its steps and its current plan. */
 export function adoptView(): Promise<AdoptView> {
   return ipc().invoke<AdoptView>('adopt_view');
 }
 
-/** Reads the init or setup plan without writing. */
-export function adoptPlan(step: AdoptStepKind, lang?: OwnerLanguage): Promise<AdoptView> {
-  return ipc().invoke<AdoptView>('adopt_plan', { step, lang });
+/** Reads the init, setup or commit plan without writing; init's with the owner's gate command (`verify`, init only). */
+export function adoptPlan(step: AdoptStepKind, lang?: OwnerLanguage, verify?: string): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('adopt_plan', { step, lang, verify });
 }
 
-/** Re-reads and compares the plan, then applies it after a native confirm. */
-export function adoptApply(step: AdoptStepKind, lang?: OwnerLanguage): Promise<AdoptView> {
-  return ipc().invoke<AdoptView>('adopt_apply', { step, lang });
+/** Re-reads and compares the step's plan, then applies it after the owner check and a native confirm: Git, Adopt (with `verify`), Set up, Commit the adoption, or Private origin (`git remote add` of `origin`, then Attest…). */
+export function adoptApply(step: AdoptStepKind, lang?: OwnerLanguage, verify?: string, origin?: string): Promise<AdoptView> {
+  return ipc().invoke<AdoptView>('adopt_apply', { step, lang, verify, origin });
 }
 
 /** Rolls back only the init transaction this app applied, before setup. */
@@ -172,16 +162,6 @@ export function checksRun(project: string): Promise<ChecksView> {
 /** Runs the closed-table fix for a check from the project's last run after a native confirm. */
 export function checksFix(project: string, check: string): Promise<ChecksView> {
   return ipc().invoke<ChecksView>('checks_fix', { project, check });
-}
-
-/** Opens a visible console running caster up after the owner checks and native confirm. */
-export function sessionStart(project: string): Promise<StartState> {
-  return ipc().invoke<StartState>('session_start', { project });
-}
-
-/** The project's orchestrator start state and console exit status. */
-export function sessionStartState(project: string): Promise<StartState> {
-  return ipc().invoke<StartState>('session_start_state', { project });
 }
 
 /** What the window shows: the launcher, a setup flow or the open project. */
@@ -239,7 +219,7 @@ export function setupFix(check: string): Promise<AdoptView> {
   return ipc().invoke<AdoptView>('setup_fix', { check });
 }
 
-/** Opens the set-up project once no check fails. */
+/** Opens the set-up project once the adoption's commit is done or had nothing to commit. */
 export function setupOpen(): Promise<AppMode> {
   return ipc().invoke<AppMode>('setup_open');
 }
@@ -299,19 +279,9 @@ export function onStatusChanged(handler: (payload: StatusChanged) => void): Prom
   return ipc().listen<StatusChanged>('status:changed', handler);
 }
 
-/** The focused orchestrator's transcript grew, or its replacement page starts the view over. */
-export function onFeedAppended(handler: (payload: FeedAppended) => void): Promise<Unlisten> {
-  return ipc().listen<FeedAppended>('feed:appended', handler);
-}
-
 /** A background job failed or a refresh was skipped. */
 export function onAppNotice(handler: (payload: Notice) => void): Promise<Unlisten> {
   return ipc().listen<Notice>('app:notice', handler);
-}
-
-/** A project's orchestrator start state changed. */
-export function onStartChanged(handler: (payload: StartChanged) => void): Promise<Unlisten> {
-  return ipc().listen<StartChanged>('start:changed', handler);
 }
 
 /** The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again). */

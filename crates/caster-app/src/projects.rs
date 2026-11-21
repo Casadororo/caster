@@ -106,7 +106,8 @@ pub struct LaunchOpts {
     pub user_config: Option<PathBuf>,
     /// `--data-dir <dir>`.
     pub data_dir: Option<PathBuf>,
-    /// `--feed-from <file>`: a fixture transcript for `--dump-ipc` (D5b).
+    /// `--feed-from <file>`: accepted and read by nothing since E5a, when the orchestrator's feed left the app;
+    /// `cargo xtask screenshots` still passes it.
     pub feed_from: Option<PathBuf>,
     /// `--hidden`: start the core and tray without a webview.
     pub hidden: bool,

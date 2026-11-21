@@ -92,6 +92,7 @@ fn realistic_init() -> Result<CliOutput, CasterError> {
     let mut out = InitOutput::default();
     out.preset = "rust".into();
     out.plan = plan;
+    out.verify = "cargo xtask check".into();
     output(out)
 }
 
@@ -253,7 +254,7 @@ fn launcher_lists_projects_with_state() {
     let mode = launcher::app_mode(&named);
     assert_eq!(mode.mode, ModeWord::Setup);
     assert_eq!(mode.setup.unwrap().current, Some(AdoptStepKind::Init));
-    assert_eq!(calls(&cli), [CliCall::InitPlan(OwnerLanguage::En)]);
+    assert_eq!(calls(&cli), [CliCall::InitPlan(OwnerLanguage::En, None)]);
 }
 
 #[test]
@@ -385,7 +386,7 @@ fn launcher_create_runs_git_init_after_confirm() {
             .collect::<Vec<_>>(),
         [
             (CliCall::GitInit, folder.clone()),
-            (CliCall::InitPlan(OwnerLanguage::En), folder.clone())
+            (CliCall::InitPlan(OwnerLanguage::En, None), folder.clone())
         ],
         "git init in the new folder, then Adopt's plan"
     );
@@ -466,8 +467,8 @@ fn launcher_open_classifies_folder() {
         calls(&cli),
         [
             CliCall::SetupPlan,
-            CliCall::InitPlan(OwnerLanguage::En),
-            CliCall::InitPlan(OwnerLanguage::En)
+            CliCall::InitPlan(OwnerLanguage::En, None),
+            CliCall::InitPlan(OwnerLanguage::En, None)
         ],
         "no doctor before setup"
     );
@@ -526,8 +527,8 @@ fn paths_never_show_verbatim_prefix() {
 fn cli_gets_user_config_flag() {
     let file = PathBuf::from("\\\\?\\C:\\caster\\config.toml");
     for call in [
-        CliCall::InitPlan(OwnerLanguage::En),
-        CliCall::InitApply(OwnerLanguage::En),
+        CliCall::InitPlan(OwnerLanguage::En, None),
+        CliCall::InitApply(OwnerLanguage::En, None),
         CliCall::SetupPlan,
         CliCall::SetupApply,
         CliCall::Doctor,

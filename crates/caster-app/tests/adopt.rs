@@ -9,8 +9,8 @@ use caster_app::ipc::types::{AdoptStepKind, AdoptStepState, ModeWord, OwnerLangu
 use caster_app::launcher;
 use caster_app::state::AppCore;
 use caster_contracts::adopt::{
-    CheckResult, CheckStatus, DoctorReport, InitOutput, RollbackOutput, SetupOutput, TxnAction, TxnPlan, TxnResult,
-    TxnStep,
+    AdoptCommitOutput, CheckResult, CheckStatus, DoctorReport, InitOutput, RollbackOutput, SetupOutput, TxnAction,
+    TxnPlan, TxnResult, TxnStep,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_testkit::worlds::{StatusDemo, status_demo};
@@ -134,15 +134,15 @@ fn adopt_argv_is_fixed() {
     let cases = [
         (CliCall::GitInit, vec!["init"]),
         (
-            CliCall::InitPlan(OwnerLanguage::En),
+            CliCall::InitPlan(OwnerLanguage::En, None),
             vec!["init", "--plan", "--json", "--lang", "en"],
         ),
         (
-            CliCall::InitPlan(OwnerLanguage::PtBr),
+            CliCall::InitPlan(OwnerLanguage::PtBr, None),
             vec!["init", "--plan", "--json", "--lang", "pt-BR"],
         ),
         (
-            CliCall::InitApply(OwnerLanguage::En),
+            CliCall::InitApply(OwnerLanguage::En, None),
             vec!["init", "--yes", "--json", "--lang", "en"],
         ),
         (CliCall::SetupPlan, vec!["setup", "--plan", "--json"]),
@@ -162,6 +162,8 @@ fn adopt_argv_is_fixed() {
             CliCall::UninstallMachine,
             vec!["uninstall", "--scope", "machine", "--yes", "--json"],
         ),
+        (CliCall::AdoptCommitPlan, vec!["adopt", "commit", "--plan", "--json"]),
+        (CliCall::AdoptCommit, vec!["adopt", "commit", "--json"]),
     ];
     for (call, want) in cases {
         assert_eq!(call.argv(), want, "{call:?}");
@@ -194,7 +196,7 @@ fn adopt_open_folder_and_apply_init_use_the_fakes() {
     );
     assert_eq!(picked.plan.as_ref().unwrap().summary, "creates 1 file");
     assert_eq!(f.confirm.pick_count(), 1);
-    assert_eq!(calls(&f.cli), [CliCall::InitPlan(OwnerLanguage::En)]);
+    assert_eq!(calls(&f.cli), [CliCall::InitPlan(OwnerLanguage::En, None)]);
     snap("pick", &picked, f.world.scratch());
 
     let applied = adopt::adopt_apply(&f.core, AdoptStepKind::Init, Some(OwnerLanguage::En)).unwrap();
@@ -208,9 +210,9 @@ fn adopt_open_folder_and_apply_init_use_the_fakes() {
     assert_eq!(
         calls(&f.cli),
         [
-            CliCall::InitPlan(OwnerLanguage::En),
-            CliCall::InitPlan(OwnerLanguage::En),
-            CliCall::InitApply(OwnerLanguage::En),
+            CliCall::InitPlan(OwnerLanguage::En, None),
+            CliCall::InitPlan(OwnerLanguage::En, None),
+            CliCall::InitApply(OwnerLanguage::En, None),
             CliCall::SetupPlan,
         ]
     );
@@ -233,7 +235,7 @@ fn adopt_cancel_runs_nothing() {
     assert!(
         !calls(&f.cli)
             .iter()
-            .any(|c| matches!(c, CliCall::InitApply(_) | CliCall::Doctor))
+            .any(|c| matches!(c, CliCall::InitApply(..) | CliCall::Doctor))
     );
     assert_eq!(f.confirm.shown().len(), 1);
     assert!(f.confirm.shown()[0].choices().contains(&Choice::Run));
@@ -353,7 +355,7 @@ fn adopt_refused_without_owner_check() {
         1,
         "refused after the dialog, not before it"
     );
-    assert!(!calls(&cli).iter().any(|c| matches!(c, CliCall::InitApply(_))));
+    assert!(!calls(&cli).iter().any(|c| matches!(c, CliCall::InitApply(..))));
 }
 
 #[test]
@@ -373,7 +375,7 @@ fn adopt_apply_refuses_a_changed_plan() {
     assert_eq!(changed.preset.as_deref(), Some("rust"));
     assert_eq!(changed.chained, ["husky"]);
     assert!(changed.lfs);
-    assert!(!calls(&f.cli).iter().any(|c| matches!(c, CliCall::InitApply(_))));
+    assert!(!calls(&f.cli).iter().any(|c| matches!(c, CliCall::InitApply(..))));
     assert_eq!(f.confirm.shown().len(), 0, "a changed plan never reaches the confirm");
 }
 
@@ -516,8 +518,9 @@ fn adopt_picker_path_stays_in_rust() {
     assert_eq!(adopt::adopt_view(&f.core).folder, mode.setup.unwrap().folder);
     assert!(adopt::adopt_close(&f.core).folder.is_none());
     assert_eq!(f.cli.calls().len(), 1, "view and close need no path and no CLI call");
-    // No argument of the launcher, setup, adoption, checks or start commands can carry a path: each is a row key, a
-    // project name, a project ID, a check ID or one of the app's closed enums.
+    // No argument of the launcher, setup, adoption or checks commands can carry a path: each is a row key, a project
+    // name, a project ID, a check ID, one of the app's closed enums, or one of the two checked texts of E5a (the
+    // owner's gate command and the private origin's address).
     use caster_app::ipc::manifest::{ArgType, COMMAND_SPECS, Input};
     for name in [
         "launcher_open_folder",
@@ -530,16 +533,9 @@ fn adopt_picker_path_stays_in_rust() {
         assert!(c.args.is_empty(), "{name}");
     }
     let closed = COMMAND_SPECS.iter().filter(|c| {
-        [
-            "adopt_",
-            "checks_",
-            "session_start",
-            "launcher_",
-            "setup_",
-            "project_close",
-        ]
-        .iter()
-        .any(|p| c.name.starts_with(p))
+        ["adopt_", "checks_", "launcher_", "setup_", "project_close"]
+            .iter()
+            .any(|p| c.name.starts_with(p))
     });
     for command in closed {
         for arg in command.args {
@@ -547,8 +543,14 @@ fn adopt_picker_path_stays_in_rust() {
             assert!(
                 matches!(
                     arg.ty,
-                    ArgType::Str(Input::ProjectId | Input::CheckId | Input::RowKey | Input::ProjectName)
-                        | ArgType::App("AdoptStepKind" | "OwnerLanguage")
+                    ArgType::Str(
+                        Input::ProjectId
+                            | Input::CheckId
+                            | Input::RowKey
+                            | Input::ProjectName
+                            | Input::GateCommand
+                            | Input::RemoteAddress
+                    ) | ArgType::App("AdoptStepKind" | "OwnerLanguage")
                 ),
                 "{}: {} {:?}",
                 command.name,
@@ -728,10 +730,17 @@ fn setup_flow_checks_only_after_setup() {
     assert!(!checked.ready, "the fake setup listed nothing");
     assert!(cli.calls().iter().all(|c| c.cwd == root));
 
-    // What setup writes on a real machine: the user config's entry. The checks again, then Open project.
+    // What setup writes on a real machine: the user config's entry. The checks again; Open project waits for the
+    // adoption's commit, which has nothing to commit here (E5a).
     ensure_listed(&world);
     let again = adopt::setup_checks(&core).unwrap();
-    assert!(again.ready, "listed, and its config loads");
+    assert!(again.listed, "listed, and its config loads");
+    assert!(!again.ready, "the commit comes first");
+    assert_eq!(adopt::setup_open(&core).unwrap_err().code, ErrorCode::Usage);
+    cli.push(commit_plan(&[]));
+    let skipped = adopt::adopt_plan(&core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(skipped.steps[4].state, AdoptStepState::Skipped);
+    assert!(skipped.ready);
     let opened = adopt::setup_open(&core).unwrap();
     assert_eq!(opened.mode, ModeWord::Project);
     assert_eq!(opened.project.as_deref(), Some("demo"));
@@ -845,7 +854,7 @@ fn setup_flow_back_keeps_needs_setup_row() {
         .map(|e| e.file_name())
         .collect();
     assert_eq!(before, after, "nothing written in the folder");
-    assert_eq!(calls(&f.cli), [CliCall::InitPlan(OwnerLanguage::En)]);
+    assert_eq!(calls(&f.cli), [CliCall::InitPlan(OwnerLanguage::En, None)]);
     // Opening the row again starts its flow where the folder is.
     f.cli.push(init("+[project]\n"));
     let again = launcher::launcher_open(&f.core, &row.key).unwrap();
@@ -918,7 +927,7 @@ fn adopt_commands_answer_through_the_ipc() {
     assert!(
         !calls(&cli)
             .iter()
-            .any(|c| matches!(c, CliCall::InitApply(_) | CliCall::Rollback(_)))
+            .any(|c| matches!(c, CliCall::InitApply(..) | CliCall::Rollback(_)))
     );
 }
 
@@ -971,10 +980,10 @@ fn adoption_asks_no_executor_question() {
     let txn = TransactionId::new("20261119-abcdef").unwrap();
     let all = [
         CliCall::GitInit,
-        CliCall::InitPlan(OwnerLanguage::En),
-        CliCall::InitPlan(OwnerLanguage::PtBr),
-        CliCall::InitApply(OwnerLanguage::En),
-        CliCall::InitApply(OwnerLanguage::PtBr),
+        CliCall::InitPlan(OwnerLanguage::En, None),
+        CliCall::InitPlan(OwnerLanguage::PtBr, None),
+        CliCall::InitApply(OwnerLanguage::En, None),
+        CliCall::InitApply(OwnerLanguage::PtBr, None),
         CliCall::SetupPlan,
         CliCall::SetupApply,
         CliCall::Rollback(txn),
@@ -1133,4 +1142,617 @@ fn checks_attest_dialog_redacts_the_remote() {
     assert!(!message.contains(&secret), "the full redaction: {message}");
     assert!(!message.contains("hunter2"), "the URL's credentials: {message}");
     assert!(owner_acts(&world).is_empty(), "cancelled: nothing recorded");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// E5a: the gate command on the Adopt step, Commit the adoption and Private origin (docs/design/engine.md §10).
+
+const BOOTSTRAP: &str = r#"echo "caster: bootstrap gate, no build yet; set gate.verify in caster.toml""#;
+
+/// Init's plan of the generic preset, with the gate command it writes.
+fn init_verify(diff: &str, verify: &str) -> Result<CliOutput, CasterError> {
+    let mut out = InitOutput::default();
+    out.preset = "generic".into();
+    out.plan = plan(diff);
+    out.verify = verify.into();
+    out.bootstrap = verify == BOOTSTRAP;
+    output(out)
+}
+
+fn init_verify_applied(id: &str, diff: &str, verify: &str) -> Result<CliOutput, CasterError> {
+    let mut result = TxnResult::default();
+    result.id = id.into();
+    result.applied = vec!["caster.toml".into()];
+    let mut out = InitOutput::default();
+    out.preset = "generic".into();
+    out.plan = plan(diff);
+    out.verify = verify.into();
+    out.result = Some(result);
+    output(out)
+}
+
+/// `adopt commit --plan` of `paths`.
+fn commit_plan(paths: &[&str]) -> Result<CliOutput, CasterError> {
+    let mut out = AdoptCommitOutput::default();
+    out.branch = "main".into();
+    out.subject = "Adopt caster (generic preset)".into();
+    out.paths = paths.iter().map(|p| (*p).to_string()).collect();
+    output(out)
+}
+
+/// `adopt commit` of `paths`, committed.
+fn commit_made(paths: &[&str]) -> Result<CliOutput, CasterError> {
+    let mut out = AdoptCommitOutput::default();
+    out.branch = "main".into();
+    out.subject = "Adopt caster (generic preset)".into();
+    out.paths = paths.iter().map(|p| (*p).to_string()).collect();
+    out.sha = "0f3c9a1b2d4e5f60718293a4b5c6d7e8f9012345".into();
+    out.committed = true;
+    output(out)
+}
+
+/// A CLI that answers like `FakeCli`, except that `git remote add` really runs, with the fixture's git environment,
+/// so the attestation that follows finds the remote.
+struct RemoteCli {
+    fake: FakeCli,
+    world_env: Vec<(String, std::ffi::OsString)>,
+}
+
+impl caster_app::adopt::CasterCli for RemoteCli {
+    fn run(&self, call: CliCall, cwd: &Path) -> Result<CliOutput, CasterError> {
+        let answer = self.fake.run(call.clone(), cwd)?;
+        if matches!(call, CliCall::RemoteAdd { .. }) {
+            let out = std::process::Command::new("git")
+                .args(call.argv())
+                .current_dir(cwd)
+                .envs(self.world_env.iter().map(|(k, v)| (k, v)))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        Ok(answer)
+    }
+}
+
+/// The world's repository through Set up and the checks with the fakes, listed on this machine: the Check step, with
+/// the commit next. `extra` follows the scripted setup, plan, apply and two doctor runs.
+struct Checked {
+    world: StatusDemo,
+    core: AppCore,
+    cli: Arc<RemoteCli>,
+    confirm: Arc<FakeConfirm>,
+    folder: PathBuf,
+}
+
+fn checked(extra: impl IntoIterator<Item = Result<CliOutput, CasterError>>) -> Checked {
+    let world = status_demo();
+    let core = launcher_core(&world, &owner_facts());
+    let folder = caster_app::paths::plain(&std::fs::canonicalize(world.root()).unwrap());
+    let world_env = world
+        .repo
+        .git_env()
+        .vars()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let cli = Arc::new(RemoteCli {
+        fake: FakeCli::new([setup_plan(), setup_plan(), setup_applied(), doctor(), doctor()]),
+        world_env,
+    });
+    for a in extra {
+        cli.fake.push(a);
+    }
+    let confirm = Arc::new(FakeConfirm::with_folder(Choice::Run, folder.clone()));
+    core.set_cli(cli.clone());
+    core.set_confirm(confirm.clone());
+    launcher::launcher_open_folder(&core).unwrap();
+    adopt::adopt_apply(&core, AdoptStepKind::Setup, None).unwrap();
+    ensure_listed(&world);
+    let view = adopt::setup_checks(&core).unwrap();
+    assert!(view.listed && !view.ready, "{view:?}");
+    assert_eq!(view.current, Some(AdoptStepKind::Checks));
+    Checked {
+        world,
+        core,
+        cli,
+        confirm,
+        folder,
+    }
+}
+
+fn calls_of(cli: &RemoteCli) -> Vec<CliCall> {
+    cli.fake.calls().iter().map(|c| c.call.clone()).collect()
+}
+
+/// The Adopt step shows init's gate command (the bootstrap for the generic preset); an edited command reads the plan
+/// again with it, as one `--verify=<text>` argument, and Apply… writes it, after a confirm that shows it verbatim.
+#[test]
+fn the_adopt_step_reads_the_plan_again_with_the_owner_command() {
+    let diff = "--- /dev/null\n+++ b/caster.toml\n+[gate]\n";
+    let typed = "cargo test --workspace && npm test -- --ci";
+    let f = flow(
+        Choice::Run,
+        [
+            init_verify(diff, BOOTSTRAP),
+            init_verify(diff, typed),
+            init_verify(diff, typed),
+            init_verify_applied("20261121-abcdef", diff, typed),
+            setup_plan(),
+        ],
+    );
+    let picked = launcher::launcher_open_folder(&f.core).unwrap().setup.unwrap();
+    let shown = picked.plan.unwrap();
+    assert_eq!(shown.verify.as_deref(), Some(BOOTSTRAP), "the bootstrap is prefilled");
+    assert!(shown.bootstrap);
+
+    // Every refusal comes before any CLI call.
+    let before = f.cli.calls().len();
+    for bad in ["", "-rf", "make\ntest", "a\u{7}b", &"x".repeat(1001)] {
+        let e = adopt::adopt_plan_with(&f.core, AdoptStepKind::Init, None, Some(bad)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{bad:?}");
+    }
+    let secret = format!("deploy --token ghp_{}", "A".repeat(36));
+    let e = adopt::adopt_plan_with(&f.core, AdoptStepKind::Init, None, Some(&secret)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::SecretDetected);
+    for step in [AdoptStepKind::Setup, AdoptStepKind::Commit] {
+        let e = adopt::adopt_plan_with(&f.core, step, None, Some("make test")).unwrap_err();
+        assert_eq!(
+            e.code,
+            ErrorCode::Usage,
+            "{step:?}: a gate command goes with Adopt only"
+        );
+    }
+    let e = adopt::adopt_apply_with(&f.core, AdoptStepKind::Setup, None, Some("make test"), None).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert_eq!(f.cli.calls().len(), before);
+
+    // The edit reads the plan again with the owner's command.
+    let edited = adopt::adopt_plan_with(&f.core, AdoptStepKind::Init, None, Some(&format!("  {typed} "))).unwrap();
+    let plan = edited.plan.unwrap();
+    assert_eq!(plan.verify.as_deref(), Some(typed));
+    assert!(!plan.bootstrap);
+    let command = caster_app::adopt::GateCommand::new(typed).unwrap();
+    assert_eq!(
+        calls(&f.cli)[1],
+        CliCall::InitPlan(OwnerLanguage::En, Some(command.clone()))
+    );
+    // One argv element, never split by the CLI's shell or by Rust.
+    let argv = CliCall::InitApply(OwnerLanguage::En, Some(command.clone())).argv();
+    assert_eq!(argv.iter().filter(|a| a.starts_with("--verify")).count(), 1);
+    assert!(argv.contains(&format!("--verify={typed}")), "{argv:?}");
+
+    // Apply… reads the plan again with it, confirms it verbatim, and applies it.
+    let applied = adopt::adopt_apply(&f.core, AdoptStepKind::Init, None).unwrap();
+    assert_eq!(applied.steps[1].state, AdoptStepState::Done);
+    assert_eq!(
+        calls(&f.cli),
+        [
+            CliCall::InitPlan(OwnerLanguage::En, None),
+            CliCall::InitPlan(OwnerLanguage::En, Some(command.clone())),
+            CliCall::InitPlan(OwnerLanguage::En, Some(command.clone())),
+            CliCall::InitApply(OwnerLanguage::En, Some(command)),
+            CliCall::SetupPlan,
+        ]
+    );
+    let shown = f.confirm.shown();
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].message.contains(&format!("\n{typed}")), "{}", shown[0].message);
+
+    // A command typed after the last read is read first: no confirm until the owner has seen its plan.
+    let f = flow(
+        Choice::Run,
+        [init_verify(diff, BOOTSTRAP), init_verify(diff, "make check")],
+    );
+    launcher::launcher_open_folder(&f.core).unwrap();
+    let reread = adopt::adopt_apply_with(&f.core, AdoptStepKind::Init, None, Some("make check"), None).unwrap();
+    assert_eq!(reread.plan.unwrap().verify.as_deref(), Some("make check"));
+    assert_eq!(reread.steps[1].state, AdoptStepState::Todo);
+    assert!(f.confirm.shown().is_empty());
+    assert!(!calls(&f.cli).iter().any(|c| matches!(c, CliCall::InitApply(..))));
+}
+
+/// The two checked texts of E5a and their manifest kinds: no webview string becomes a free argument.
+#[test]
+fn gate_command_and_remote_address_are_checked_texts() {
+    use caster_app::adopt::{GateCommand, RemoteAddress};
+    use caster_app::ipc::manifest::{ArgType, COMMAND_SPECS, Input};
+
+    for good in [
+        "make test",
+        "cargo test --workspace && npm test",
+        "sh -c 'pytest -q'",
+        "echo \"done\"",
+    ] {
+        assert_eq!(GateCommand::new(good).unwrap().as_str(), good);
+    }
+    assert_eq!(GateCommand::new("  make  ").unwrap().as_str(), "make");
+    let long = "x".repeat(GateCommand::MAX + 1);
+    let secret = format!("curl -H 'Authorization: token ghp_{}'", "B".repeat(36));
+    for bad in [
+        "",
+        "   ",
+        "-x",
+        "--help",
+        "make\ntest",
+        "make\rtest",
+        "make\ttest",
+        long.as_str(),
+    ] {
+        assert_eq!(GateCommand::new(bad).unwrap_err().code, ErrorCode::Usage, "{bad:?}");
+    }
+    assert_eq!(GateCommand::new(&secret).unwrap_err().code, ErrorCode::SecretDetected);
+    assert_eq!(
+        GateCommand::new(&"y".repeat(GateCommand::MAX)).unwrap().as_str().len(),
+        1000
+    );
+
+    for good in [
+        "https://example.invalid/acme/acme.git",
+        "https://github.com/acme/acme",
+        "https://git@example.invalid:8443/acme/acme.git",
+        "ssh://git@example.invalid/acme/acme.git",
+        "ssh://example.invalid:2222/srv/acme.git",
+        "git@github.com:acme/acme.git",
+        "deploy_bot@host.example:repos/acme.git",
+    ] {
+        assert_eq!(RemoteAddress::new(good).unwrap().as_str(), good, "{good}");
+    }
+    let long = format!("https://example.invalid/{}", "a".repeat(RemoteAddress::MAX));
+    let password = "https://bob:hunter2@example.invalid/acme.git".to_string();
+    for bad in [
+        "",
+        // Git's transport helpers run commands: `::` is refused anywhere.
+        "ext::sh -c x",
+        "ext::sh",
+        "a::b",
+        "https://example.invalid/a::b",
+        "fd::17",
+        // An option to git, and a value with a space.
+        "-u x",
+        "--upload-pack=touch /tmp/x",
+        "https://example.invalid/a b",
+        "https://example.invalid/a\nb",
+        // No password, no local repository, no other scheme.
+        password.as_str(),
+        "bob:hunter2@example.invalid:acme.git",
+        "ssh://bob:pw@example.invalid/acme.git",
+        "file:///C:/repos/acme.git",
+        "file://server/acme.git",
+        "C:/repos/acme.git",
+        "C:\\repos\\acme.git",
+        "/srv/acme.git",
+        "./acme.git",
+        "../acme.git",
+        "~/acme.git",
+        "\\\\server\\share\\acme.git",
+        "acme.git",
+        "http://example.invalid/acme.git",
+        "git://example.invalid/acme.git",
+        "https://example.invalid",
+        "https:///acme.git",
+        "example.invalid:acme.git",
+        "git@example.invalid:",
+        long.as_str(),
+    ] {
+        let e = RemoteAddress::new(bad).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{bad:?}: {e:?}");
+    }
+    let token = format!("https://example.invalid/acme/ghp_{}.git", "C".repeat(36));
+    assert_eq!(RemoteAddress::new(&token).unwrap_err().code, ErrorCode::SecretDetected);
+    assert!(RemoteAddress::new("ext::sh -c x").unwrap_err().message.contains("::"));
+
+    // The remote's argv: the name from the config, the address after `--`, both whole.
+    let address = RemoteAddress::new("https://example.invalid/acme/acme.git").unwrap();
+    let call = CliCall::RemoteAdd {
+        remote: "origin".into(),
+        address,
+    };
+    assert!(call.is_git());
+    assert_eq!(
+        call.argv(),
+        ["remote", "add", "--", "origin", "https://example.invalid/acme/acme.git"]
+    );
+    assert_eq!(
+        call.args(Some(Path::new("C:/cfg.toml"))),
+        call.argv(),
+        "git takes no --config"
+    );
+    for bad in ["", "-x", ".hidden", "a b", "a/b", "ext::x"] {
+        assert!(caster_app::adopt::remote_name(bad).is_err(), "{bad:?}");
+    }
+
+    // The manifest: `verify` and `origin` are these kinds, capped, and go with their steps' commands only.
+    let arg = |cmd: &str, name: &str| {
+        COMMAND_SPECS
+            .iter()
+            .find(|c| c.name == cmd)
+            .and_then(|c| c.args.iter().find(|a| a.name == name))
+            .copied()
+    };
+    assert_eq!(
+        arg("adopt_plan", "verify").unwrap().ty,
+        ArgType::Str(Input::GateCommand)
+    );
+    assert_eq!(
+        arg("adopt_apply", "verify").unwrap().ty,
+        ArgType::Str(Input::GateCommand)
+    );
+    assert_eq!(
+        arg("adopt_apply", "origin").unwrap().ty,
+        ArgType::Str(Input::RemoteAddress)
+    );
+    assert!(arg("adopt_plan", "origin").is_none());
+    assert_eq!(Input::GateCommand.max_chars(), Some(1000));
+    assert_eq!(Input::RemoteAddress.max_chars(), Some(300));
+    let m = caster_app::ipc::manifest::manifest();
+    let schema = |cmd: &str, name: &str| {
+        m["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == cmd)
+            .and_then(|c| c["args"].as_array().unwrap().iter().find(|a| a["name"] == name))
+            .map(|a| a["schema"].clone())
+            .unwrap()
+    };
+    assert_eq!(schema("adopt_plan", "verify")["x-input"], "gate_command");
+    assert_eq!(schema("adopt_apply", "origin")["x-input"], "remote_address");
+    assert_eq!(schema("adopt_apply", "origin")["maxLength"], 300);
+}
+
+/// Open project waits for the adoption's commit: after the checks, the Commit step reads `adopt commit --plan`, and
+/// Commit… commits after a native confirm; nothing to commit skips it. Private origin is optional.
+#[test]
+fn open_project_waits_for_the_adoption_commit() {
+    let paths = ["caster.toml", "AGENTS.md", ".caster/hooks/pre-commit"];
+    let c = checked([commit_plan(&paths), commit_plan(&paths), commit_made(&paths)]);
+    assert_eq!(
+        adopt::setup_open(&c.core).unwrap_err().code,
+        ErrorCode::Usage,
+        "the checks pass, the commit is not made"
+    );
+    let view = adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(view.current, Some(AdoptStepKind::Commit));
+    assert_eq!(view.steps.len(), 6);
+    assert_eq!(view.steps[4].step, AdoptStepKind::Commit);
+    assert_eq!(view.steps[5].step, AdoptStepKind::Origin);
+    let commit = view.commit.clone().unwrap();
+    assert_eq!(commit.paths, paths);
+    assert_eq!(commit.subject, "Adopt caster (generic preset)");
+    assert!(!view.ready);
+    assert_eq!(adopt::setup_open(&c.core).unwrap_err().code, ErrorCode::Usage);
+    snap("commit_plan", &view, c.world.scratch());
+
+    let done = adopt::adopt_apply(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(done.steps[4].state, AdoptStepState::Done, "{:?}", done.steps[4]);
+    assert_eq!(done.commit.as_ref().unwrap().sha.as_deref(), Some("0f3c9a1"));
+    assert!(done.ready);
+    assert_eq!(
+        done.current,
+        Some(AdoptStepKind::Origin),
+        "the optional origin comes next"
+    );
+    assert_eq!(done.origin.as_ref().unwrap().remote, "origin");
+    let calls = calls_of(&c.cli);
+    assert_eq!(
+        &calls[calls.len() - 3..],
+        [CliCall::AdoptCommitPlan, CliCall::AdoptCommitPlan, CliCall::AdoptCommit]
+    );
+    assert!(c.cli.fake.calls().iter().all(|r| r.cwd == c.folder));
+    let shown = c.confirm.shown();
+    let confirm = shown.last().unwrap();
+    assert_eq!(confirm.title, "Commit the adoption");
+    assert!(confirm.message.contains("Adopt caster (generic preset)") && confirm.message.contains("on main"));
+    snap("commit_done", &done, c.world.scratch());
+    let opened = adopt::setup_open(&c.core).unwrap();
+    assert_eq!(opened.mode, ModeWord::Project, "Private origin is optional");
+
+    // Cancel commits nothing; a changed plan never reaches the confirm.
+    let c = checked([commit_plan(&paths), commit_plan(&paths), commit_plan(&paths[..1])]);
+    c.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Cancel)));
+    adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    let cancelled = adopt::adopt_apply(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(cancelled.steps[4].state, AdoptStepState::Todo);
+    assert!(!cancelled.ready);
+    let changed = adopt::adopt_apply(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(changed.steps[4].state, AdoptStepState::Refused);
+    assert_eq!(changed.commit.unwrap().paths, ["caster.toml"]);
+    assert!(!calls_of(&c.cli).contains(&CliCall::AdoptCommit));
+    assert_eq!(adopt::setup_open(&c.core).unwrap_err().code, ErrorCode::Usage);
+
+    // A gate that refuses the commit fails the step and keeps Open project waiting.
+    let c = checked([
+        commit_plan(&paths),
+        commit_plan(&paths),
+        Ok(CliOutput::error(CasterError::new(
+            ErrorCode::GitFailed,
+            "git commit failed: caster: the full gate failed (exit 1); the commit is refused",
+        ))),
+    ]);
+    adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    let failed = adopt::adopt_apply(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(failed.steps[4].state, AdoptStepState::Failed);
+    assert_eq!(
+        failed.steps[4].result.as_ref().unwrap().error.as_ref().unwrap().code,
+        ErrorCode::GitFailed
+    );
+    assert!(!failed.ready);
+    assert_eq!(adopt::setup_open(&c.core).unwrap_err().code, ErrorCode::Usage);
+
+    // Nothing to commit (the files are committed already): the step is skipped and the project can open.
+    let c = checked([commit_plan(&[])]);
+    let skipped = adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(skipped.steps[4].state, AdoptStepState::Skipped);
+    assert!(skipped.ready);
+    assert_eq!(skipped.current, Some(AdoptStepKind::Origin));
+    assert_eq!(adopt::setup_open(&c.core).unwrap().mode, ModeWord::Project);
+
+    // The commit comes after the checks: before them it is refused, with no CLI call.
+    let f = flow(Choice::Run, [init("+[project]\n")]);
+    launcher::launcher_open_folder(&f.core).unwrap();
+    let before = f.cli.calls().len();
+    for e in [
+        adopt::adopt_plan(&f.core, AdoptStepKind::Commit, None).unwrap_err(),
+        adopt::adopt_apply(&f.core, AdoptStepKind::Commit, None).unwrap_err(),
+        adopt::adopt_apply(&f.core, AdoptStepKind::Origin, None).unwrap_err(),
+    ] {
+        assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+    }
+    assert_eq!(f.cli.calls().len(), before);
+}
+
+/// Private origin: the remote's name is the folder's `git.remote`; a checked address is added with `git remote add`
+/// after a native confirm, then Attest… records `attest-private` after its own. An existing remote is shown, never
+/// replaced. Both acts refuse with owner acts off, before their dialog and again after it.
+#[test]
+fn the_origin_step_adds_the_remote_and_attests_after_confirms() {
+    let c = checked([commit_plan(&[])]);
+    let removed = c
+        .world
+        .repo
+        .git_command()
+        .args(["remote", "remove", "origin"])
+        .output()
+        .unwrap();
+    assert!(removed.status.success());
+    let view = adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(view.current, Some(AdoptStepKind::Origin));
+    let origin = view.origin.unwrap();
+    assert_eq!((origin.remote.as_str(), origin.url.as_deref()), ("origin", None));
+
+    // Refused before anything runs: transport helpers, an option, `::`, and no address at all.
+    let shown_before = c.confirm.shown().len();
+    let calls_before = calls_of(&c.cli).len();
+    for bad in ["ext::sh -c x", "-u x", "a::b"] {
+        let e = adopt::adopt_apply_with(&c.core, AdoptStepKind::Origin, None, None, Some(bad)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{bad}");
+    }
+    assert_eq!(
+        adopt::adopt_apply(&c.core, AdoptStepKind::Origin, None)
+            .unwrap_err()
+            .code,
+        ErrorCode::Usage,
+        "no remote and no address"
+    );
+    let e = adopt::adopt_apply_with(
+        &c.core,
+        AdoptStepKind::Commit,
+        None,
+        None,
+        Some("https://example.invalid/acme/acme.git"),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "an address goes with Private origin only");
+    assert_eq!(c.confirm.shown().len(), shown_before);
+    assert_eq!(calls_of(&c.cli).len(), calls_before);
+
+    let address = "https://example.invalid/acme/acme.git";
+    c.cli.fake.push(Ok(CliOutput::data(Value::Null)));
+    let added = adopt::adopt_apply_with(&c.core, AdoptStepKind::Origin, None, None, Some(address)).unwrap();
+    assert_eq!(added.steps[5].state, AdoptStepState::Done, "{:?}", added.steps[5]);
+    assert_eq!(added.origin.as_ref().unwrap().url.as_deref(), Some(address));
+    assert_eq!(
+        calls_of(&c.cli).last().unwrap(),
+        &CliCall::RemoteAdd {
+            remote: "origin".into(),
+            address: caster_app::adopt::RemoteAddress::new(address).unwrap(),
+        }
+    );
+    let shown = c.confirm.shown();
+    assert_eq!(
+        shown.len(),
+        shown_before + 2,
+        "the remote's confirm, then the attestation's"
+    );
+    assert!(
+        shown[shown_before]
+            .message
+            .contains(&format!("git remote add -- origin {address}")),
+        "{}",
+        shown[shown_before].message
+    );
+    assert!(shown[shown_before + 1].message.contains("example.invalid"));
+    let acts = owner_acts(&c.world);
+    assert_eq!(acts.len(), 1);
+    let text = serde_json::to_string(&acts[0]).unwrap();
+    assert!(text.contains("attest_private") && text.contains("\"app\":{}"), "{text}");
+    assert!(text.contains(address), "the attestation names the exact URL: {text}");
+    snap("origin_done", &added, c.world.scratch());
+
+    // The remote now exists: an address is refused (never replaced); Attest… alone runs again.
+    let e = adopt::adopt_apply_with(
+        &c.core,
+        AdoptStepKind::Origin,
+        None,
+        None,
+        Some("git@example.invalid:other.git"),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(e.message.contains("never replaced"), "{}", e.message);
+    let again = adopt::adopt_apply(&c.core, AdoptStepKind::Origin, None).unwrap();
+    assert_eq!(again.steps[5].state, AdoptStepState::Done);
+    assert_eq!(
+        again.steps[5].note, "attested private",
+        "the existing remote is attested, not added"
+    );
+    assert_eq!(owner_acts(&c.world).len(), 2);
+    assert_eq!(
+        calls_of(&c.cli)
+            .iter()
+            .filter(|c| matches!(c, CliCall::RemoteAdd { .. }))
+            .count(),
+        1
+    );
+
+    // Owner acts off: Commit… and the origin are refused before their dialog, with no CLI call.
+    let flip = Arc::new(AtomicBool::new(false));
+    let c = checked([commit_plan(&["caster.toml"])]);
+    let probe = flip.clone();
+    c.core.set_cli_probe(Box::new(move || {
+        Some(if probe.load(Ordering::SeqCst) {
+            "9.9.9".into()
+        } else {
+            caster_app::version::APP_VERSION.into()
+        })
+    }));
+    adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    flip.store(true, Ordering::SeqCst);
+    let shown_before = c.confirm.shown().len();
+    let calls_before = calls_of(&c.cli).len();
+    let e = adopt::adopt_apply(&c.core, AdoptStepKind::Commit, None).unwrap_err();
+    assert_eq!(e.code, ErrorCode::OwnerOnly);
+    assert!(e.message.contains("major.minor"), "the refusal says why: {}", e.message);
+    let e = adopt::adopt_apply_with(&c.core, AdoptStepKind::Origin, None, None, Some(address)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::OwnerOnly);
+    assert_eq!(c.confirm.shown().len(), shown_before, "refused before the dialog");
+    assert_eq!(calls_of(&c.cli).len(), calls_before);
+
+    // The check after the dialog refuses too: the dialog showed, nothing ran.
+    let c = checked([commit_plan(&["caster.toml"]), commit_plan(&["caster.toml"])]);
+    let flip = Arc::new(AtomicBool::new(false));
+    let probe = flip.clone();
+    c.core.set_cli_probe(Box::new(move || {
+        Some(if probe.load(Ordering::SeqCst) {
+            "9.9.9".into()
+        } else {
+            caster_app::version::APP_VERSION.into()
+        })
+    }));
+    let folder = c.folder.clone();
+    let flipping = Arc::new(FlipConfirm {
+        flip,
+        shown: std::sync::Mutex::new(0),
+        folder,
+    });
+    c.core.set_confirm(flipping.clone());
+    adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    let e = adopt::adopt_apply(&c.core, AdoptStepKind::Commit, None).unwrap_err();
+    assert_eq!(e.code, ErrorCode::OwnerOnly);
+    assert_eq!(
+        *flipping.shown.lock().unwrap(),
+        1,
+        "refused after the dialog, not before it"
+    );
+    assert!(!calls_of(&c.cli).contains(&CliCall::AdoptCommit));
 }

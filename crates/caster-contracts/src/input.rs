@@ -148,6 +148,9 @@ pub struct InitInput {
     /// What to do with an existing hook manager.
     #[arg(long, value_enum, default_value_t = HooksMode::Chain)]
     pub hooks: HooksMode,
+    /// The gate command `gate.verify` (one line); on an existing `caster.toml` only the value it already sets.
+    #[arg(long, value_name = "CMD")]
+    pub verify: Option<String>,
 }
 
 /// `setup`: the user config, the ops dir and the plugin, as one transaction.
@@ -188,6 +191,12 @@ pub struct RollbackInput {
     #[arg(long)]
     pub list: bool,
 }
+
+/// `adopt commit`: one commit, on the integration branch, of the files init's last record names, through the gate.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AdoptCommitInput {}
 
 /// `up`: start the orchestrator as a background session (an owner act).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]

@@ -39,6 +39,16 @@
     "lfs": {
       "type": "boolean",
       "default": false
+    },
+    "verify": {
+      "description": "The gate command `gate.verify` holds, or will hold once the plan applies.",
+      "type": "string",
+      "default": ""
+    },
+    "bootstrap": {
+      "description": "`verify` is the bootstrap command init wrote because the preset has none: it passes until the owner sets\nthe project's own.",
+      "type": "boolean",
+      "default": false
     }
   },
   "required": [
@@ -46,7 +56,9 @@
     "plan",
     "result",
     "chained",
-    "lfs"
+    "lfs",
+    "verify",
+    "bootstrap"
   ],
   "$defs": {
     "TxnPlan": {

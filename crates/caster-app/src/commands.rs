@@ -214,22 +214,6 @@ pub async fn queue_note(
 }
 
 #[tauri::command]
-pub async fn session_feed(
-    core: State<'_, Shared>,
-    project: String,
-    before: Option<u64>,
-) -> Result<SessionFeed, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || crate::feed::page(&core, &project, before)).await
-}
-
-#[tauri::command]
-pub async fn session_open_terminal(core: State<'_, Shared>, project: String) -> Result<(), CasterError> {
-    let core = core.inner().clone();
-    blocking(move || acts::session_open_terminal(&core, &project)).await
-}
-
-#[tauri::command]
 pub async fn adopt_view(core: State<'_, Shared>) -> Result<crate::ipc::types::AdoptView, CasterError> {
     let core = core.inner().clone();
     blocking(move || Ok(crate::adopt::adopt_view(&core))).await
@@ -240,9 +224,10 @@ pub async fn adopt_plan(
     core: State<'_, Shared>,
     step: crate::ipc::types::AdoptStepKind,
     lang: Option<crate::ipc::types::OwnerLanguage>,
+    verify: Option<String>,
 ) -> Result<crate::ipc::types::AdoptView, CasterError> {
     let core = core.inner().clone();
-    blocking(move || crate::adopt::adopt_plan(&core, step, lang)).await
+    blocking(move || crate::adopt::adopt_plan_with(&core, step, lang, verify.as_deref())).await
 }
 
 #[tauri::command]
@@ -250,9 +235,11 @@ pub async fn adopt_apply(
     core: State<'_, Shared>,
     step: crate::ipc::types::AdoptStepKind,
     lang: Option<crate::ipc::types::OwnerLanguage>,
+    verify: Option<String>,
+    origin: Option<String>,
 ) -> Result<crate::ipc::types::AdoptView, CasterError> {
     let core = core.inner().clone();
-    blocking(move || crate::adopt::adopt_apply(&core, step, lang)).await
+    blocking(move || crate::adopt::adopt_apply_with(&core, step, lang, verify.as_deref(), origin.as_deref())).await
 }
 
 #[tauri::command]
@@ -284,24 +271,6 @@ pub async fn checks_fix(
 ) -> Result<crate::ipc::types::ChecksView, CasterError> {
     let core = core.inner().clone();
     blocking(move || crate::checks::checks_fix(&core, &project, &check)).await
-}
-
-#[tauri::command]
-pub async fn session_start(
-    core: State<'_, Shared>,
-    project: String,
-) -> Result<crate::ipc::types::StartState, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || crate::console::session_start(&core, &project)).await
-}
-
-#[tauri::command]
-pub async fn session_start_state(
-    core: State<'_, Shared>,
-    project: String,
-) -> Result<crate::ipc::types::StartState, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || crate::console::session_start_state(&core, &project)).await
 }
 
 #[tauri::command]

@@ -1,13 +1,12 @@
-//! The only code that opens a session's terminal (docs/design/app.md §3.9): the Session header's "Open in terminal".
-//!
-//! After the owner's explicit click, [`Deliver::open`] runs `caster_claude::attach::open_terminal`: a new, visible
-//! console running `claude attach <short>`. The app hands no text to any session and writes no keystroke, no paste
+//! The only code that may open a session's terminal (docs/design/app.md §3.9). Since E5a no command calls
+//! [`Deliver::open`]: the orchestrator session and its "Open in terminal" left the app (docs/design/engine.md §11),
+//! and Agents defers a step's terminal (engine.md §9). [`Deliver::open`] runs `caster_claude::attach::open_terminal`:
+//! a new, visible console running `claude attach <short>`. The app hands no text to any session and writes no keystroke, no paste
 //! and no Enter into any process. An owner act only records (docs/design/engine.md §7); the engine resumes the step
 //! that waits on an answer, and the orchestrator reads `owner state`. The only clipboard copy is the redacted report
 //! requested by `diagnostics_copy` (docs/design/ui.md §5).
 //!
-//! No timer, file change, event or notification calls this module: only the open-terminal and `diagnostics_copy`
-//! commands. The clipboard and `open_terminal` are confined here (and to the open-terminal command) by
+//! No timer, file change, event or notification calls this module: only the `diagnostics_copy` command. The clipboard and `open_terminal` are confined here (and to the open-terminal command) by
 //! `xtask capabilities`.
 
 use crate::projects::lock;

@@ -280,8 +280,7 @@ pub fn settings_set(core: &AppCore, patch: &Value) -> Result<Settings, CasterErr
             return Ok(current);
         }
     }
-    let with_drafts = crate::settings::check_drafts(&current, &patch, |id| core.slot(id).is_some())?;
-    let next = crate::settings::apply(&with_drafts, &patch);
+    let next = crate::settings::apply(&current, &patch);
     crate::settings::save(&core.paths, &next)?;
     core.set_settings(next.clone());
     Ok(next)
@@ -371,12 +370,6 @@ pub fn dump(core: &AppCore) -> Value {
             })
             .collect();
         put("step_feed", Value::Object(by_step));
-        put(
-            "session_feed",
-            kept(crate::feed::page(core, id, None).and_then(|feed| {
-                serde_json::to_value(feed).map_err(|e| CasterError::new(ErrorCode::Internal, e.to_string()))
-            })),
-        );
         for (cmd, f) in [
             (
                 "slice_show",

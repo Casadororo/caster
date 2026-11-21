@@ -10,11 +10,14 @@
 //!   and the optional economy profile.
 //! - [`UninstallOp`]: remove what `init` (`--scope project`) or `setup` (`--scope machine`) added.
 //! - [`RollbackOp`]: restore a journaled transaction, or list them.
+//! - [`AdoptCommitOp`]: commit the files init wrote on the integration branch, through the gate (the adoption's
+//!   first commit).
 //! - [`UpOp`]: start the orchestrator as a background session, with a one-time token (an owner act).
 //!
 //! Nothing executable is vendored into a project (architecture D7, R-LOC-01): `init` writes plain files and the
 //! POSIX sh git hooks only.
 
+mod commit;
 mod init;
 mod ops;
 mod paths;
@@ -27,7 +30,7 @@ mod uninstall;
 mod up;
 
 pub use caster_contracts::adopt::UpToken;
-pub use init::{preset_name, slug, verify_command};
+pub use init::{BOOTSTRAP_VERIFY, preset_name, slug, verify_command};
 pub use ops::*;
 pub use paths::{machine_dir, machine_journal, marketplace_dir, project_journal};
 pub use plugin::{

@@ -42,6 +42,7 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster.setup/1", s::<adopt::SetupOutput>),
     ("caster.uninstall/1", s::<adopt::UninstallOutput>),
     ("caster.rollback/1", s::<adopt::RollbackOutput>),
+    ("caster.adopt.commit/1", s::<adopt::AdoptCommitOutput>),
     ("caster.up/1", s::<adopt::UpOutput>),
     // doctor, config, schema, report, version
     ("caster.doctor/1", s::<adopt::DoctorReport>),

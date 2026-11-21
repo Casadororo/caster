@@ -1,12 +1,14 @@
-//! The ops of this crate (architecture §8.2): init, setup, uninstall, rollback and up.
+//! The ops of this crate (architecture §8.2): init, setup, uninstall, rollback, adopt commit and up.
 //!
 //! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2); the bodies live in the
 //! modules of this crate.
 
 use crate::ui;
 use caster_contracts::CasterError;
-use caster_contracts::adopt::{InitOutput, RollbackOutput, SetupOutput, TxnAction, UninstallOutput, UpOutput};
-use caster_contracts::input::{InitInput, RollbackInput, SetupInput, UninstallInput, UpInput};
+use caster_contracts::adopt::{
+    AdoptCommitOutput, InitOutput, RollbackOutput, SetupOutput, TxnAction, UninstallOutput, UpOutput,
+};
+use caster_contracts::input::{AdoptCommitInput, InitInput, RollbackInput, SetupInput, UninstallInput, UpInput};
 use caster_op::{Ctx, Effect, Family, Op, Registry, RenderOpts, RenderText};
 
 caster_op::declare_output!(
@@ -86,6 +88,25 @@ impl Op for RollbackOp {
     }
 }
 
+/// `caster adopt commit` (writes the repository): one commit of the adoption's files on the integration branch,
+/// through the gate.
+pub struct AdoptCommitOp;
+
+impl Op for AdoptCommitOp {
+    const NAME: &'static str = "adopt.commit";
+    const CLI: &'static [&'static str] = &["adopt", "commit"];
+    const FAMILY: Family = Family::Adopt;
+    const EFFECT: Effect = Effect::Repo;
+    const ABOUT: &'static str = "Commit the files init wrote on the integration branch, through the gate";
+    const DATA_CONTRACT: &'static str = "caster.adopt.commit/1";
+    type Input = AdoptCommitInput;
+    type Output = Out<AdoptCommitOutput>;
+
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::commit::run(ctx, input).map(Out)
+    }
+}
+
 /// `caster up` (an owner act): start the orchestrator as a background session (owner act).
 pub struct UpOp;
 
@@ -114,6 +135,12 @@ impl RenderText for Out<InitOutput> {
             out.push_str(", Git LFS delegated");
         }
         out.push('\n');
+        if !o.verify.is_empty() {
+            out.push_str(&format!("gate: {}\n", o.verify));
+        }
+        if o.bootstrap {
+            out.push_str("the bootstrap gate passes until you set gate.verify in caster.toml\n");
+        }
         for m in &o.chained {
             out.push_str(&format!("chained: {m}\n"));
         }
@@ -199,6 +226,31 @@ impl RenderText for Out<RollbackOutput> {
     }
 }
 
+impl RenderText for Out<AdoptCommitOutput> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        let o = &self.0;
+        if o.committed {
+            out.push_str(&format!("committed {} on {}: {}\n", short(&o.sha), o.branch, o.subject));
+        } else if o.paths.is_empty() {
+            out.push_str(&format!(
+                "nothing to commit on {}: the adoption's files are committed\n",
+                o.branch
+            ));
+            return;
+        } else {
+            out.push_str(&format!("would commit on {}: {}\n", o.branch, o.subject));
+        }
+        for p in &o.paths {
+            out.push_str(&format!("  {p}\n"));
+        }
+    }
+}
+
+/// The first 7 characters of a SHA.
+fn short(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
 impl RenderText for Out<UpOutput> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
         let o = &self.0;
@@ -223,5 +275,6 @@ pub fn register(r: &mut Registry) {
     r.add::<SetupOp>();
     r.add::<UninstallOp>();
     r.add::<RollbackOp>();
+    r.add::<AdoptCommitOp>();
     r.add::<UpOp>();
 }

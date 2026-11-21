@@ -37,6 +37,40 @@ test('e2e_every_screen_and_fixture_state_renders', async ({ page }) => {
   }
 });
 
+test('e2e_setup_shows_the_gate_command_commit_and_origin', async ({ page }) => {
+  // Adopt: the gate command sits in a field, prefilled from init's plan; an edit reads the plan again.
+  await page.goto('/?fixture=setup');
+  await expect(page.locator('.su-steps li')).toHaveCount(7);
+  await expect(page.locator('.su-steps')).toContainText('Commit');
+  await expect(page.locator('.su-steps')).toContainText('Private origin');
+  const verify = page.getByTestId('setup-verify');
+  await expect(verify).toHaveValue('cargo test --workspace');
+  await verify.fill('cargo test --workspace --locked');
+  await expect(page.getByTestId('setup-verify-note')).toContainText('Press Enter');
+  await verify.press('Enter');
+  await expect(page.getByTestId('setup-verify-note')).toContainText('The pre-commit gate runs this command');
+  await page.getByTestId('setup-diff').click();
+  await expect(page.getByTestId('adopt-plan')).toContainText('verify = "cargo test --workspace --locked"');
+  await expect(page.getByTestId('setup-primary')).toHaveText('Apply…');
+
+  // Commit: the files init wrote, one commit on the integration branch; then Private origin.
+  await page.goto('/?fixture=setup-commit');
+  await expect(page.getByTestId('setup-step-commit')).toBeVisible();
+  await expect(page.getByTestId('setup-commit')).toContainText('Adopt caster (rust preset)');
+  await expect(page.getByTestId('setup-commit')).toContainText('.caster/hooks/pre-commit');
+  await expect(page.getByTestId('setup-primary')).toHaveText('Commit…');
+  await page.getByTestId('setup-primary').click();
+  await expect(page.getByTestId('setup-step-origin')).toBeVisible();
+  await expect(page.getByTestId('setup-primary')).toHaveText('Add origin…');
+  await expect(page.getByTestId('setup-primary')).toBeDisabled();
+  await expect(page.getByTestId('setup-skip')).toBeEnabled();
+  await page.getByTestId('setup-origin').fill('https://example.invalid/acme/website.git');
+  await page.getByTestId('setup-primary').click();
+  await expect(page.getByTestId('setup-origin-url')).toContainText('https://example.invalid/acme/website.git');
+  await expect(page.getByTestId('setup-primary')).toHaveText('Open project');
+  await expect(page.getByTestId('setup-skip')).toHaveCount(0);
+});
+
 test('slice sheets open from Overview, Work map and Decisions', async ({ page }) => {
   await page.goto('/?fixture=hold');
   await page.getByRole('button', { name: 'Open B1-PRO' }).click();

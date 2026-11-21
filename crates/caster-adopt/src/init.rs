@@ -36,6 +36,13 @@ use std::path::{Path, PathBuf};
 /// The rule matrix, embedded: the AGENTS.md and CLAUDE.md rules blocks are generated from it (architecture §15).
 const RULES_TOML: &str = include_str!("../../../methodology/rules.toml");
 
+/// The gate command init writes when the preset leaves `gate.verify` empty (the generic preset) and the owner gives
+/// none: it passes, so the first commits go through, until the owner sets the project's own in `caster.toml`.
+pub const BOOTSTRAP_VERIFY: &str = r#"echo "caster: bootstrap gate, no build yet; set gate.verify in caster.toml""#;
+
+/// The longest gate command `--verify` takes.
+const VERIFY_MAX: usize = 1000;
+
 /// The settings file the fragment merges into, relative to the root.
 pub(crate) const SETTINGS_FILE: &str = ".claude/settings.json";
 
@@ -314,6 +321,8 @@ pub(crate) fn detect(ctx: &Ctx, root: &Path, common: &Path, own: &str) -> Result
 struct Config {
     cfg: ProjectConfig,
     preset: &'static str,
+    /// The gate command `gate.verify` holds once the plan applies.
+    verify: String,
     /// The text to write to `caster.toml`, when it changes.
     write: Option<(String, WriteMode)>,
     /// The chained managers' names, for the output.
@@ -336,6 +345,37 @@ fn check_executor(name: &str) -> Result<(), CasterError> {
             format!("--executor {name:?}: an executor name is lowercase letters, digits, '-' and '_'"),
         ))
     }
+}
+
+/// The gate command of `--verify`, checked: trimmed, one line, not empty, at most [`VERIFY_MAX`] characters. `None`
+/// when the flag is absent.
+fn given_verify(input: &InitInput) -> Result<Option<String>, CasterError> {
+    let Some(raw) = input.verify.as_deref() else {
+        return Ok(None);
+    };
+    let v = raw.trim();
+    let problem = if v.is_empty() {
+        Some("is empty: give the gate command, or leave --verify out")
+    } else if v.contains(['\n', '\r']) {
+        Some("is not one line")
+    } else if v.chars().count() > VERIFY_MAX {
+        Some("is longer than 1000 characters")
+    } else {
+        None
+    };
+    match problem {
+        Some(p) => Err(CasterError::new(ErrorCode::Usage, format!("--verify {p}"))),
+        None => Ok(Some(v.to_string())),
+    }
+}
+
+/// Whether a template value of `gate.verify` holds no command.
+fn verify_is_empty(v: Option<&Value>) -> bool {
+    v.is_none_or(|v| match v {
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(a) => a.iter().all(|x| x.as_str().is_none_or(|s| s.trim().is_empty())),
+        _ => true,
+    })
 }
 
 /// The executor tools of a preset, the default `tools` of a new `[executors.<name>]` block.
@@ -373,6 +413,9 @@ fn config_new(
         ),
     };
     let mut t = caster_templates::init_ctx(preset, &id)?;
+    if let Some(verify) = given_verify(input)? {
+        t.set("gate.verify", json!(verify));
+    }
     if let Some(lang) = input.lang.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         t.set("project.owner_language", json!(lang));
     }
@@ -393,17 +436,17 @@ fn config_new(
         }
     }
     t.insert("executors", Value::Array(execs));
-    let verify_empty = t.get("gate.verify").is_none_or(|v| match v {
-        Value::String(s) => s.trim().is_empty(),
-        Value::Array(a) => a.iter().all(|x| x.as_str().is_none_or(|s| s.trim().is_empty())),
-        _ => true,
-    });
-    if verify_empty && ui::interactive(ctx) && !ctx.opts.yes {
-        let answer =
-            ui::ask("The project's gate command (gate.verify), for example `make test`; empty to set it later:");
+    if verify_is_empty(t.get("gate.verify")) && ui::interactive(ctx) && !ctx.opts.yes {
+        let answer = ui::ask(
+            "The project's gate command (gate.verify), for example `make test`; empty for a bootstrap that passes until you set it:",
+        );
         if !answer.is_empty() {
             t.set("gate.verify", json!(answer));
         }
+    }
+    // No command from the preset or the owner: the bootstrap, which passes until the owner sets the project's own.
+    if verify_is_empty(t.get("gate.verify")) {
+        t.set("gate.verify", json!(BOOTSTRAP_VERIFY));
     }
     let text = render("caster.toml.j2", &t)?;
     let cfg: ProjectConfig = toml::from_str(&text).map_err(|e| {
@@ -413,6 +456,7 @@ fn config_new(
         )
     })?;
     Ok(Config {
+        verify: verify_command(&cfg.gate.verify),
         cfg,
         preset,
         write: Some((text, WriteMode::Create)),
@@ -455,6 +499,15 @@ fn config_existing(
                 "caster.toml already sets project.owner_language = {:?}; change it there, not with --lang",
                 cfg.project.owner_language
             ),
+        ));
+    }
+    let verify = verify_command(&cfg.gate.verify);
+    if let Some(given) = given_verify(input)?
+        && given != verify.trim()
+    {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "caster.toml already sets gate.verify; change it there, not with --verify",
         ));
     }
     let preset = preset_of(input.preset, root);
@@ -502,6 +555,7 @@ fn config_existing(
         })
         .collect();
     Ok(Config {
+        verify,
         cfg,
         preset,
         write,
@@ -967,6 +1021,8 @@ pub(crate) fn run(ctx: &Ctx, input: InitInput) -> Result<InitOutput, CasterError
     out.preset = config.preset.to_string();
     out.chained = config.chained.clone();
     out.lfs = det.lfs;
+    out.bootstrap = config.verify == BOOTSTRAP_VERIFY;
+    out.verify = config.verify.clone();
     out.plan = plan.plan(Some(&root));
     if !ui::confirmed(ctx, &out.plan, "Apply these changes?") {
         return Ok(out);

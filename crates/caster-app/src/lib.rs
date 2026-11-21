@@ -3,8 +3,8 @@
 //! The app links caster's crates directly and reads the same contracts as the CLI. Its IPC is the
 //! command list of [`command_list::COMMANDS`]: no command takes a path, a URL, a command or a glob. The reads write
 //! nothing but the app's own settings; the owner acts ([`acts`]) write only through caster's registry ops, after the
-//! owner check and a native confirm ([`confirm`]), and only record: the app hands no text to any session ([`send`]
-//! only opens the orchestrator's terminal on the owner's click). The window is built in Rust and hardened
+//! owner check and a native confirm ([`confirm`]), and only record: the app hands no text to any session. The
+//! orchestrator session left the app in E5a (docs/design/engine.md §11): the engine's steps are on Agents. The window is built in Rust and hardened
 //! ([`window`]); the worker runs collector rounds one at a time ([`worker`]).
 //!
 //! [`run`] starts the window, the worker and the file watcher ([`watch`]); with a smoke report file it also runs the
@@ -22,7 +22,6 @@ pub mod checks;
 pub mod command_list;
 pub mod commands;
 pub mod confirm;
-pub mod console;
 pub mod diagnostics;
 pub mod feed;
 pub mod geometry;
@@ -94,17 +93,13 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
                 act_answer(core, project, n, answer),
                 act_allow_protected(core, project, id),
                 queue_note(core, project, text),
-                session_feed(core, project, before),
-                session_open_terminal(core, project),
                 adopt_view(core),
-                adopt_plan(core, step, lang),
-                adopt_apply(core, step, lang),
+                adopt_plan(core, step, lang, verify),
+                adopt_apply(core, step, lang, verify, origin),
                 adopt_undo(core),
                 adopt_close(core),
                 checks_run(core, project),
                 checks_fix(core, project, check),
-                session_start(core, project),
-                session_start_state(core, project),
                 app_mode(core),
                 launcher_list(core),
                 launcher_open(core, key),
@@ -192,10 +187,6 @@ impl<R: Runtime> Emit for TauriEmit<R> {
 
     fn notice(&self, n: &Notice) {
         trace::emit(&self.app, &self.core, "app:notice", n);
-    }
-
-    fn feed_appended(&self, ev: &crate::ipc::types::FeedAppended) {
-        trace::emit(&self.app, &self.core, "feed:appended", ev);
     }
 
     fn owner_changed(&self, c: &OwnerCheck) {
@@ -299,10 +290,9 @@ pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32,
             for_setup.set_devtools_hook(window::devtools_hook(&handle));
             // Explorer and the Recycle Bin (§11.4).
             for_setup.set_shell(Arc::new(shell::NativeShell::new(&for_setup.env)));
-            // The owner's confirm, diagnostics clipboard and orchestrator's terminal; `--smoke` never runs an act.
+            // The owner's confirm and the diagnostics clipboard; `--smoke` never runs an act.
             for_setup.set_confirm(Arc::new(confirm::NativeConfirm::new(handle.clone())));
             for_setup.set_deliver(Arc::new(send::NativeDeliver::new(handle.clone())));
-            for_setup.set_console(Arc::new(console::NativeConsole::new(handle.clone(), for_setup.clone())));
             let emit: Arc<dyn Emit> = Arc::new(TauriEmit::new(handle.clone(), for_setup.clone()));
             for_setup.set_emit(emit.clone());
             let mode_emit = emit.clone();

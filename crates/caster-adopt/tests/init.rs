@@ -49,13 +49,13 @@ fn adopt_init_yes_on_an_empty_repo_for_every_preset() {
         if cfg!(windows) {
             assert_eq!(w.config("core.longpaths").as_deref(), Some("true"));
         }
-        // The rendered config is a config this version reads (the generic preset leaves the gate to the owner).
+        // The rendered config is a config this version reads; the generic preset's too, with the bootstrap gate.
         let cfg: ProjectConfig = toml::from_str(&w.read("caster.toml").unwrap()).unwrap();
         assert_eq!(cfg.project.id, "work");
         assert_eq!(cfg.git.hooks_path, ".caster/hooks");
-        if *name != "generic" {
-            caster_core::config::Project::load(&w.root().join("caster.toml")).expect("a valid caster.toml");
-        }
+        caster_core::config::Project::load(&w.root().join("caster.toml")).expect("a valid caster.toml");
+        assert_eq!(out.bootstrap, *name == "generic", "{name}");
+        assert_eq!(out.verify, caster_adopt::verify_command(&cfg.gate.verify), "{name}");
     }
 }
 
@@ -539,4 +539,115 @@ fn adopt_init_on_an_autocrlf_checkout_keeps_the_endings_of_the_files_it_merges_i
     // A second init keeps the same rules: nothing to plan.
     let again = w.init_with(&ctx, InitInput::default()).expect("init runs");
     assert!(again.plan.steps.is_empty(), "{:?}", plan_lines(&again.plan));
+}
+
+/// E5a: `--verify <CMD>` writes the owner's gate command into a new `caster.toml`; on an existing one it is only the
+/// value already there.
+#[test]
+fn init_writes_the_verify_it_is_given() {
+    for preset in [PresetArg::Generic, PresetArg::Rust] {
+        let w = World::new();
+        let mut input = InitInput::default();
+        input.preset = preset;
+        input.verify = Some("  make check && make lint ".into());
+        let out = w.init_with(&w.ctx(), input).unwrap();
+        assert!(out.result.is_some());
+        assert_eq!(out.verify, "make check && make lint", "trimmed");
+        assert!(!out.bootstrap, "the owner's command is no bootstrap");
+        let cfg = caster_core::config::Project::load(&w.root().join("caster.toml"))
+            .expect("a valid caster.toml")
+            .cfg;
+        assert_eq!(
+            caster_adopt::verify_command(&cfg.gate.verify),
+            "make check && make lint"
+        );
+        let hook = w.read(".caster/hooks/pre-commit").unwrap();
+        assert!(hook.contains("make check && make lint"), "the gate hook runs it");
+
+        // Again with the same command: nothing changes. Another one is the config's to change.
+        let mut same = InitInput::default();
+        same.verify = Some("make check && make lint".into());
+        let again = w.init_with(&w.ctx(), same).unwrap();
+        assert!(again.plan.steps.is_empty(), "{:?}", plan_lines(&again.plan));
+        assert_eq!(again.verify, "make check && make lint");
+        let mut other = InitInput::default();
+        other.verify = Some("make test".into());
+        let e = w.init_with(&w.ctx(), other).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage);
+        assert!(
+            e.message.contains("caster.toml already sets gate.verify"),
+            "{}",
+            e.message
+        );
+    }
+    // One line, not empty, at most 1000 characters; refused before anything is written.
+    let w = World::new();
+    let long = "x".repeat(1001);
+    for bad in ["", "   ", "make\ntest", "make\rtest", long.as_str()] {
+        let mut input = InitInput::default();
+        input.preset = PresetArg::Generic;
+        input.verify = Some(bad.to_string());
+        let e = w.init_with(&w.ctx(), input).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{bad:?}");
+    }
+    assert!(w.read("caster.toml").is_none());
+    // The plan shows the command it would write.
+    let mut input = InitInput::default();
+    input.preset = PresetArg::Generic;
+    input.verify = Some("npm test".into());
+    let plan = w.init_with(&w.ctx_no_yes(), input).unwrap();
+    assert!(plan.result.is_none());
+    assert_eq!((plan.verify.as_str(), plan.bootstrap), ("npm test", false));
+    let created = plan.plan.steps.iter().find(|s| s.path == "caster.toml").unwrap();
+    assert!(created.diff.contains("+verify = \"npm test\""), "{}", created.diff);
+}
+
+/// E5a: a preset with no gate command (generic) and no `--verify` gets the bootstrap, which passes until the owner
+/// replaces it; a preset's own command is kept.
+#[test]
+fn init_writes_the_bootstrap_when_the_preset_has_none() {
+    let w = World::new();
+    let plan = w.init_with(&w.ctx_no_yes(), {
+        let mut i = InitInput::default();
+        i.preset = PresetArg::Generic;
+        i
+    });
+    let plan = plan.unwrap();
+    assert!(plan.bootstrap);
+    assert_eq!(plan.verify, caster_adopt::BOOTSTRAP_VERIFY);
+    let out = w.init(PresetArg::Generic);
+    assert!(out.bootstrap && out.result.is_some());
+    assert_eq!(out.verify, caster_adopt::BOOTSTRAP_VERIFY);
+    let cfg = caster_core::config::Project::load(&w.root().join("caster.toml"))
+        .expect("the bootstrap makes the generic config valid")
+        .cfg;
+    assert_eq!(
+        caster_adopt::verify_command(&cfg.gate.verify),
+        caster_adopt::BOOTSTRAP_VERIFY
+    );
+    assert!(caster_adopt::BOOTSTRAP_VERIFY.starts_with("echo "), "it passes");
+    assert!(
+        w.read(".caster/hooks/pre-commit")
+            .unwrap()
+            .contains("bootstrap gate, no build yet")
+    );
+    // A second init reads the same bootstrap back from caster.toml.
+    let again = w.init(PresetArg::Auto);
+    assert!(again.bootstrap && again.plan.steps.is_empty());
+
+    // The rust preset's own command stays.
+    let w = World::new();
+    let out = w.init(PresetArg::Rust);
+    assert!(!out.bootstrap);
+    assert_ne!(out.verify, caster_adopt::BOOTSTRAP_VERIFY);
+    assert!(!out.verify.is_empty());
+
+    // A caster.toml that omits gate.verify still fails validation: the bootstrap is init's, not the defaults'.
+    let w = World::new();
+    w.write(
+        "caster.toml",
+        "schema = 1\n\n[project]\nid = \"work\"\n\n[gate]\nfast = \"\"\n",
+    );
+    let e = caster_core::config::Project::load(&w.root().join("caster.toml")).unwrap_err();
+    assert!(e.message.contains("gate.verify is required"), "{}", e.message);
 }

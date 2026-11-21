@@ -16,6 +16,7 @@ Commands:
   setup            Write the user config and the ops dir, and install the plugin
   uninstall        Remove exactly what init or setup added
   rollback         Restore a journaled transaction, or list them
+  adopt            Commands: commit
   up               Start the orchestrator as a background session (owner act)
   doctor           Run the doctor checks, with evidence and fix commands
   config           Commands: show, get, validate, paths, explain, migrate
@@ -110,6 +111,10 @@ Options:
           
           [default: chain]
 
+      --verify <CMD>
+          The gate command `gate.verify` (one line); on an existing `caster.toml` only the value it
+          already sets
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -129,16 +134,16 @@ Global options:
       --yes
           Answer yes to every confirmation
 
-      --plan
-          Print the plan and change nothing
-          
-          [alias: --dry-run]
-
       --quiet
           Print the shortest useful text
 
       --no-color
           Never colour the text output
+
+      --plan
+          Print the plan and change nothing
+          
+          [alias: --dry-run]
 
       --timings
           Print timings to stderr
@@ -251,6 +256,55 @@ Global options:
       --json             Print exactly one JSON envelope on stdout
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
       --plan             Print the plan and change nothing [alias: --dry-run]
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster adopt`
+
+```text
+Commands: commit
+
+Usage: caster adopt [OPTIONS] <COMMAND>
+
+Commands:
+  commit  Commit the files init wrote on the integration branch, through the gate
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster adopt commit`
+
+```text
+Commit the files init wrote on the integration branch, through the gate
+
+Usage: caster adopt commit [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --plan             Print the plan and change nothing [alias: --dry-run]
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
       --yes              Answer yes to every confirmation

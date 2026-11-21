@@ -3,7 +3,6 @@ import type {
   AppInfo,
   AppMode,
   CasterError,
-  FeedAppended,
   Notice,
   ProjectsView,
   ReadMarks,
@@ -32,7 +31,6 @@ export interface AppState {
   marks: ReadMarks | null;
   readErrors: string[];
   notices: Notice[];
-  feedEvent: FeedAppended | null;
   screen: ScreenId;
   theme: Theme;
   helpOpen: boolean;
@@ -48,7 +46,6 @@ const initial: AppState = {
   marks: null,
   readErrors: [],
   notices: [],
-  feedEvent: null,
   screen: 'project',
   theme: 'system',
   helpOpen: false,
@@ -113,9 +110,6 @@ export async function boot(): Promise<void> {
   bootUnlisteners.push(await api.onStatusChanged((ev) => {
     if (ev.project === useAppStore.getState().view?.focused) useAppStore.setState({ marks: ev.marks, status: ev.status });
   }));
-  bootUnlisteners.push(await api.onFeedAppended((ev) => {
-    if (ev.project === useAppStore.getState().view?.focused) useAppStore.setState({ feedEvent: ev });
-  }));
   bootUnlisteners.push(await api.onAppNotice((n) => useAppStore.setState((s) => ({ notices: [...s.notices.slice(-4), n] }))));
   bootUnlisteners.push(await api.onAppOpenNeeds(() => useAppStore.setState({ screen: 'needs' })));
   bootUnlisteners.push(await api.onOwnerChanged((owner) => useAppStore.setState((s) => ({ info: s.info ? { ...s.info, owner } : null }))));
@@ -145,7 +139,7 @@ export async function showMode(m: AppMode): Promise<void> {
   if (before?.mode !== m.mode || before?.project !== m.project) useAppStore.setState({ readErrors: [], notices: [] });
   if (m.mode !== 'project') {
     resetEngine();
-    useAppStore.setState({ view: null, status: null, marks: null, feedEvent: null });
+    useAppStore.setState({ view: null, status: null, marks: null });
     return;
   }
   if (before?.mode === 'project' && before.project === m.project && useAppStore.getState().view) return;

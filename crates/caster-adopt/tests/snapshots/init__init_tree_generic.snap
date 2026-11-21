@@ -71,7 +71,7 @@ hooks_chain = []
 
 [gate]
 # The gate: any shell command run by sh, or a list of steps. Every commit runs it through the pre-commit hook.
-verify = ""
+verify = 'echo "caster: bootstrap gate, no build yet; set gate.verify in caster.toml"'
 # The docs-only path, used when every staged path matches fast_paths; "" disables it.
 fast = ""
 fast_paths = ["**/*.md", "docs/**"]

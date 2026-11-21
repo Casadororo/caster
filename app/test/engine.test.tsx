@@ -10,7 +10,7 @@ import { resetEngine } from '../src/lib/engine';
 import { setIpc, type TestIpc } from '../src/lib/ipc';
 import { reset, useAppStore } from '../src/lib/stores/app';
 import { resetReads } from '../src/lib/stores/reads';
-import type { AppInfo, EngineStatus, ProjectsView, SessionFeed, StatusSnapshot, StepRecord } from '../src/lib/gen/contracts';
+import type { AppInfo, EngineStatus, FeedKind, ProjectsView, SessionFeed, StatusSnapshot, StepRecord } from '../src/lib/gen/contracts';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 
 const BUILD = '20261121-0004-build-G1-S2';
@@ -26,6 +26,26 @@ const engine = (name: 'none' | 'running' | 'waiting' | 'interrupted'): EngineSta
   return s.last_tick ? { ...s, last_tick: '2026-11-21T10:00:00Z' } : s;
 };
 const stepFeed = () => snapshot<SessionFeed>('step_feed', 'engine');
+
+/**
+ * A long stream grown from the step feed snapshot (the session feed's snapshot left with the Session screen, E5a):
+ * a prompt, Markdown said lines, a pair of Bash calls, a turn's end and a notice.
+ */
+function longFeed(): SessionFeed {
+  const base = stepFeed();
+  const items = [...base.items];
+  let seq = items[items.length - 1]!.seq;
+  const add = (kind: FeedKind, text: string) => items.push({ ...items[0]!, seq: ++seq, kind, text });
+  add('you', 'Plan the greeting slice.');
+  for (const n of [1, 2, 3, 4, 5]) add('said', `Reading part **${n}** of the brief: \`src/greeting.txt\` holds one line.`);
+  add('tool', 'Bash: cargo test');
+  add('tool', 'Bash: cargo clippy');
+  add('said', 'The plan has **two** slices:\n\n- `G1-S1` the greeting\n- `G1-S2` its test');
+  add('turn_end', '26s');
+  add('said', 'Waiting for the brief step.');
+  add('notice', 'The plan waits on its review.');
+  return { ...base, items };
+}
 
 let ipc: TestIpc;
 async function mount(over: Record<string, unknown> = {}) {
@@ -150,7 +170,7 @@ describe('Agents', () => {
   }
 
   it('agents_lists_steps_running_first_with_their_streams', async () => {
-    const transcript = snapshot<SessionFeed>('feed', 'session');
+    const transcript = longFeed();
     await mount({
       engine_status: () => mixed(),
       step_feed: (a: Record<string, unknown>) => (a.step === PLAN ? transcript : a.step === BUILD ? stepFeed() : { ...stepFeed(), items: [] }),
