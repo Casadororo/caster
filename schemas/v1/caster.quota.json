@@ -69,7 +69,7 @@
       ]
     },
     "Window": {
-      "description": "One quota window of one provider (the cockpit's shape).",
+      "description": "One quota window of one provider.",
       "type": "object",
       "properties": {
         "label": {
@@ -99,7 +99,7 @@
       ]
     },
     "QuotaPoint": {
-      "description": "One past reading: (window label, percent used) pairs (the cockpit's history line).",
+      "description": "One past reading: (window label, percent used) pairs.",
       "type": "object",
       "properties": {
         "source": {

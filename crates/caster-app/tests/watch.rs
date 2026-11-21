@@ -1,4 +1,4 @@
-//! Live updates (docs/design/app.md §3.8) over the cockpit's golden world, with the real file watcher: a change
+//! Live updates (docs/design/app.md §3.8) over the golden demo world, with the real file watcher: a change
 //! that moves the state marks the project dirty, and nothing the app's own reads write does.
 
 mod common;

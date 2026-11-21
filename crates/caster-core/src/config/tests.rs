@@ -297,7 +297,6 @@ fn load_minimal_file_with_defaults_and_preset() {
     assert_eq!(p.cfg.project.id, "demo");
     assert_eq!(p.cfg.ids, ProjectConfig::default().ids);
     assert_eq!(p.cfg.gate.fast, "", "the generic preset has no fast gate");
-    assert_eq!(p.cfg.areas.len(), 1);
     // A Rust repository gets the preset's fast gate unless the file sets one.
     fs::write(tmp.path().join("Cargo.toml"), "[package]\n").unwrap();
     assert_eq!(Project::load(&f).unwrap().cfg.gate.fast, "cargo fmt --check");
@@ -393,6 +392,22 @@ fn load_refuses_bad_files() {
     }
     fs::write(&f, [0xff, 0xfe, 0x00]).unwrap();
     assert_eq!(Project::load(&f).unwrap_err().code, ErrorCode::ConfigInvalid);
+}
+
+#[test]
+fn a_user_config_with_a_cockpit_section_loads_with_a_warning() {
+    let text = "schema = 1\n[ops]\nroot = \"ops\"\n[cockpit]\nrefresh_secs = 9\nrecent_days = 8\nplan_days = 7\n";
+    let (cfg, warnings) = parse_user(text, "config.toml").unwrap();
+    assert_eq!(cfg.ops.root, "ops");
+    assert_eq!(
+        warnings,
+        ["config.toml: [cockpit] is no longer used; remove that section"]
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("config.toml");
+    fs::write(&file, text).unwrap();
+    assert_eq!(load_user(Some(&file)).unwrap().0, cfg);
 }
 
 #[test]
@@ -597,10 +612,6 @@ fn explain_resolves_patterns_and_files() {
         ConfigFile::User
     );
     assert_eq!(explain("owner_gates[0].name").unwrap().default, json!(""));
-    assert_eq!(
-        explain("areas").unwrap().default,
-        json!([{"name": "All", "groups": []}])
-    );
     assert_eq!(explain("questions.answer").unwrap().default, json!("Answer"));
     assert_eq!(explain("budget.claude.window").unwrap().default, json!("5h"));
     assert_eq!(explain("git.require_private").unwrap().default, json!("verify"));

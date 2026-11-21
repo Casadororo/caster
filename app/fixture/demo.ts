@@ -1,4 +1,4 @@
-import type { AdoptView, AppInfo, AppMode, LauncherView, ProjectsView, StatusSnapshot } from '../src/lib/gen/contracts';
+import type { AdoptView, AppInfo, AppMode, Diagnostics, LauncherView, ProjectsView, StatusSnapshot } from '../src/lib/gen/contracts';
 import { fixtureIpc, setIpc, type Dump, type TestIpc } from '../src/lib/ipc';
 
 const info: AppInfo = {
@@ -132,6 +132,12 @@ export function demoIpc(name: DemoFixture = 'default'): TestIpc {
     const app = dump.app_info as AppInfo;
     app.owner = { acts: false, reasons: ['this window was not started by you (an agent launched it)', 'Reopen caster from the Start menu'], launch: 'other' };
     const list = dump.launcher_list as LauncherView;
+    const diag = dump.diagnostics_get as Diagnostics;
+    diag.owner = app.owner;
+    for (const fact of diag.owner_facts) {
+      if (fact.name === 'launch') { fact.ok = false; fact.detail = 'started by another program'; }
+      if (fact.name === 'agent_ancestor') { fact.ok = false; fact.detail = 'started under an agent'; }
+    }
     list.acts = false;
     list.note = 'Owner acts are off: this window was not started by you. Reopen caster from the Start menu.';
   }

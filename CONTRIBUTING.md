@@ -30,7 +30,7 @@ These are the rules of the build plan's §1, which is the authority when the two
 | Rules, chapter 14's table | `cargo run -p xtask --locked -- rules` (`--check` to verify only) |
 | Schemas | `cargo run -p xtask --locked -- schemas` (`--check` to verify only) |
 | Reference pages | `cargo run -p xtask --locked -- reference` (`--check` to verify only) |
-| The README's screenshots in `docs/assets/` | `cargo run -p xtask --locked -- screenshots` (`--check` to verify only; it needs `caster` and `caster-cockpit` built, and `sh`) |
+| The README's screenshots in `docs/assets/` | `cargo run -p xtask --locked -- screenshots` (`--check` to verify only; it needs `caster` built, and `sh`) |
 | Genericity | `cargo run -p xtask --locked -- genericity` (`--untracked` adds new files, `--staged` checks the index) |
 | Install from the checkout | `cargo run -p xtask --locked -- install`, or `sh scripts/install.sh` |
 | The book | `mdbook build docs` |
@@ -91,7 +91,7 @@ Install the optional tools with `cargo install --locked mdbook lychee cargo-deny
 - **Reference pages** under `docs/src/reference/` are generated; never edit them by hand.
 - **The case study** names no project, person, machine, private path or private content, and remaps IDs.
 - **The README quickstart** (the first `sh` block after the `caster quickstart` marker) is executed against a fresh repository by `cargo xtask ci` and `cargo xtask dist`; keep every command in it runnable there.
-- **The README's screenshots** (`docs/assets/cockpit*.svg`, `docs/assets/cli-*.svg`) are drawn by `cargo xtask screenshots` from the real cockpit (`caster cockpit --demo --cells`) and from the real CLI run by `scripts/screenshots-demo.sh` in a demo repository; never edit them by hand. A change to the cockpit's views or to a captured command's output makes `xtask ci` fail until they are drawn again. The logo and the how-it-works diagram (`logo-*.svg`, `how-it-works-*.svg`) are drawings, edited by hand.
+- **The README's screenshots** (`docs/assets/cli-*.svg`) are drawn by `cargo xtask screenshots` from the real CLI run by `scripts/screenshots-demo.sh` in a demo repository; never edit them by hand. A change to a captured command's output makes `xtask ci` fail until they are drawn again. The logo and the how-it-works diagram (`logo-*.svg`, `how-it-works-*.svg`) are drawings, edited by hand.
 - **README.md is for people, README.ai.md for agents.** Keep the README short and visual; precise contracts, command families, rule strengths and known gaps go in README.ai.md.
 
 ## Adding a rule

@@ -8,7 +8,7 @@ expression: "redact_today(redact(v, scratch))"
     "at": "[time]",
     "integration": {
       "branch": "main",
-      "head": "7038bc5",
+      "head": "960de9b",
       "ahead": 2,
       "behind": 0,
       "dirty": 1

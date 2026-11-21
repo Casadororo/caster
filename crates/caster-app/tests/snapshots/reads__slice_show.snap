@@ -1,6 +1,6 @@
 ---
 source: tests/screens.rs
-expression: "redact(v, scratch)"
+expression: "redact_today(redact(v, scratch))"
 ---
 {
   "row": {
@@ -15,9 +15,9 @@ expression: "redact(v, scratch)"
   },
   "planned": null,
   "brief_path": "docs/process/briefs/G1-S1.md",
-  "brief_commit": "7cfeaa0532181950bf47a1e57e09327fc982c680",
-  "lane_head": "9da6a82111c330413979a57d1fdaa1cab21120b8",
-  "merge_sha": "cbc514ef170c355bb297c22d7b9b761d429d4a8d",
+  "brief_commit": "ff1dc7c2a8e6c0c6a82a47b6913b9c5681ba7a0c",
+  "lane_head": "a7343d9f8edca2223367bfbc53728bddddc70cb6",
+  "merge_sha": "57eb605b7d43b7766c366b687171105b44b353ef",
   "report": null,
   "review": null,
   "gate": null,
@@ -25,13 +25,13 @@ expression: "redact(v, scratch)"
     {
       "stage": "planned",
       "source": "trailer",
-      "detail": "plan commit 181984b",
+      "detail": "plan commit 966e95c",
       "matched": true
     },
     {
       "stage": "briefed",
       "source": "trailer",
-      "detail": "brief commit 7cfeaa0 on main",
+      "detail": "brief commit ff1dc7c on main",
       "matched": true
     },
     {
@@ -43,7 +43,7 @@ expression: "redact(v, scratch)"
     {
       "stage": "building",
       "source": "trailer",
-      "detail": "lane commit 9da6a82 on worktree-agent-g1-s1",
+      "detail": "lane commit a7343d9 on worktree-agent-g1-s1",
       "matched": true
     },
     {
@@ -61,13 +61,13 @@ expression: "redact(v, scratch)"
     {
       "stage": "merged",
       "source": "trailer",
-      "detail": "merge commit cbc514e on main",
+      "detail": "merge commit 57eb605 on main",
       "matched": true
     },
     {
       "stage": "pushed",
       "source": "remote",
-      "detail": "cbc514e is on origin/main",
+      "detail": "57eb605 is on origin/main",
       "matched": true
     },
     {

@@ -209,10 +209,6 @@ secret_paths = []
 [measure.categories]
 
 [executors]
-
-[[areas]]
-name = "All"
-groups = []
 ```
 
 ## User config (`<config_dir>/caster/config.toml`)
@@ -244,9 +240,4 @@ output = 5.0
 [quota]
 claude = true
 refresh_secs = 300
-
-[cockpit]
-refresh_secs = 5
-recent_days = 3
-plan_days = 30
 ```

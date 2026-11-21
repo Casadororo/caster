@@ -29,6 +29,27 @@ export function App() {
   useEffect(() => { void boot(); }, []);
 
   useEffect(() => {
+    if (!devtoolsMessage) return undefined;
+    const timer = setTimeout(() => setDevtoolsMessage(null), 6000);
+    return () => clearTimeout(timer);
+  }, [devtoolsMessage]);
+
+  useEffect(() => {
+    let last = useAppStore.getState().info?.settings.devtools;
+    return useAppStore.subscribe((s) => {
+      const next = s.info?.settings.devtools;
+      if (next !== last) { last = next; setDevtoolsMessage(null); }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!devtoolsMessage) return undefined;
+    const onEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') setDevtoolsMessage(null); };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [devtoolsMessage]);
+
+  useEffect(() => {
     async function openDevtools() {
       if (!useAppStore.getState().info?.settings.devtools) {
         setDevtoolsMessage('DevTools are off. Enable Allow DevTools (F12) in Settings → Developer.');
@@ -98,5 +119,5 @@ export function App() {
     const pages: Record<string, React.ReactNode> = { project: <Overview/>, needs: <NeedsYou/>, session: <Session/>, work: <WorkMap/>, budget: <Budget/>, decisions: <Decisions/>, settings: <Settings/>, diagnostics: <Diagnostics/> };
     content = <AppFrame><ErrorBoundary key={screen}>{pages[screen] ?? <Overview/>}</ErrorBoundary></AppFrame>;
   }
-  return <ErrorBoundary>{content}{devtoolsMessage && <div className="devtools-notice" role="status" data-testid="devtools-status">{devtoolsMessage}</div>}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>} {paletteOpen && mode?.mode === 'project' && <CommandPalette onClose={() => useAppStore.setState({ paletteOpen: false })}/>}</ErrorBoundary>;
+  return <ErrorBoundary>{content}{devtoolsMessage && <div className="devtools-notice" role="status" data-testid="devtools-status" onClick={() => setDevtoolsMessage(null)}>{devtoolsMessage}</div>}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>} {paletteOpen && mode?.mode === 'project' && <CommandPalette onClose={() => useAppStore.setState({ paletteOpen: false })}/>}</ErrorBoundary>;
 }

@@ -1,4 +1,4 @@
-//! Shared support for the app's tests: the app state built over the cockpit's golden world
+//! Shared support for the app's tests: the app state built over the shared golden world
 //! (`caster_testkit::worlds::status_demo`, docs/design/app.md §6.1), and the redaction of temp paths, timestamps
 //! and versions before a snapshot (architecture §17). Tests never touch the process environment: the world's
 //! variables reach the app as `EnvFacts`.
@@ -194,8 +194,8 @@ pub fn json<T: serde::Serialize>(v: &T) -> Value {
 /// G1-S1 (so it is ready for sign-off), and the same isolated machine around it.
 pub fn acts_world() -> StatusDemo {
     let config = caster_testkit::worlds::STATUS_DEMO_CONFIG.replace(
-        "[[areas]]\nname = \"core\"",
-        "[[owner_gates]]\nname = \"first\"\ncovers = [\"G1-S1\"]\n\n[[areas]]\nname = \"core\"",
+        "[gate]\nverify = \"echo verify\"",
+        "[[owner_gates]]\nname = \"first\"\ncovers = [\"G1-S1\"]\n\n[gate]\nverify = \"echo verify\"",
     );
     let repo = caster_testkit::FixtureRepo::new("main")
         .config(&config)

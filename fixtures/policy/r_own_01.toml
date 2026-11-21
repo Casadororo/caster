@@ -29,10 +29,6 @@ command = '''caster decision add "use the new parser"'''
 expect = "deny"
 
 [[case]]
-command = "caster cockpit"
-expect = "deny"
-
-[[case]]
 command = "caster-cockpit"
 expect = "deny"
 

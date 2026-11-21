@@ -464,7 +464,7 @@ impl Git {
     /// `head` is the abbreviated SHA of the branch tip; `ahead` and `behind` count against
     /// `refs/remotes/<remote>/<branch>` and are 0 when that ref does not exist; `dirty` counts the changed and
     /// untracked paths of the worktree that has the branch checked out (0 when none has). `_days` is the
-    /// cockpit's recent-commit window: the contract carries no commit list, so nothing depends on it.
+    /// legacy recent-commit window: the contract carries no commit list, so nothing depends on it.
     ///
     /// The branch `HEAD` names before its first commit (a repository just adopted) has an empty `head` and counts
     /// nothing against the remote; a branch that is neither there nor `HEAD`'s stays an error.

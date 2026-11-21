@@ -201,7 +201,7 @@ fn exec_guard_spec_passes_leak_lint() {
     }
     assert_eq!(caster_exec::leaks(&ctx, &env, "guard-policy.json", &json), Vec::new());
     let lower = json.to_lowercase();
-    for name in ["cockpit", "\"caster\"", "credentials", "projects/"] {
+    for name in ["\"caster\"", "credentials", "projects/"] {
         assert!(!lower.contains(name), "{name} in {json}");
     }
 
@@ -376,7 +376,7 @@ fn exec_shim_links_the_tools_and_refuses_primary_tools() {
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("git version"));
 
     // The primary's own tools never enter the shim, by any spelling.
-    for name in ["caster", "Caster.exe", "cockpit", "caster-cockpit"] {
+    for name in ["caster", "Caster.exe", "claude"] {
         if let Some(p) = ctx.project.as_mut() {
             p.config.executors.get_mut(EXEC).unwrap().tools = vec!["git".into(), name.into()];
         }

@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { App } from '../src/App';
 import { ErrorPanel } from '../src/components/ds/ErrorPanel';
 import type { Diagnostics } from '../src/lib/gen/contracts';
@@ -70,6 +70,36 @@ describe('Diagnostics and DevTools', () => {
     await fireEvent.click(screen.getByTestId('copy-diagnostics'));
     await settle();
     expect(calls('diagnostics_copy')).toHaveLength(2);
+  });
+
+  it('diagnostics_screen_shows_an_error_line_when_the_read_fails', async () => {
+    await open('diagnostics', { diagnostics_get: () => { throw { code: 'IO', message: 'boom' }; } });
+    expect(screen.getByTestId('diagnostics-error').textContent).toContain('Could not read diagnostics');
+    expect(screen.queryByText('Loading…')).toBeNull();
+  });
+
+  it('devtools_notice_auto_dismisses_and_closes_on_click_or_escape', async () => {
+    await open('settings');
+    vi.useFakeTimers();
+    try {
+      await fireEvent.keyDown(window, { key: 'F12' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByTestId('devtools-status')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5900); });
+      expect(screen.getByTestId('devtools-status')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(screen.queryByTestId('devtools-status')).toBeNull();
+      await fireEvent.keyDown(window, { key: 'F12' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await fireEvent.click(screen.getByTestId('devtools-status'));
+      expect(screen.queryByTestId('devtools-status')).toBeNull();
+      await fireEvent.keyDown(window, { key: 'F12' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByTestId('devtools-status')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('devtools_setting_and_f12_follow_the_setting', async () => {

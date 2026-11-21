@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The primary's own tools, by command name: never in the shim, and denied by the guard (as hashes).
-const PRIMARY_TOOLS: &[&str] = &["caster", "caster-cockpit", "cockpit", "claude"];
+const PRIMARY_TOOLS: &[&str] = &["caster", "claude"];
 
 /// How a tool reaches the PATH.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,7 +242,7 @@ mod tests {
         let hashes = denied_hashes(&ctx);
         assert!(hashes.iter().all(|h| h.len() == 64));
         assert!(is_denied("Caster.exe", &hashes));
-        assert!(is_denied("/opt/bin/cockpit", &hashes));
+        assert!(is_denied("/opt/bin/claude", &hashes));
         assert!(!is_denied("git", &hashes));
         // The hashes name no tool.
         assert!(hashes.iter().all(|h| !h.contains("caster")));

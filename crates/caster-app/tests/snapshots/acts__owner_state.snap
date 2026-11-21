@@ -13,6 +13,14 @@ expression: "redact(v, &scratch)"
   ],
   "gates": [
     {
+      "name": "first",
+      "covers": [
+        "G1-S1"
+      ],
+      "signed_off": false,
+      "waiting_on": []
+    },
+    {
       "name": "release-1",
       "covers": [
         "G1-*"
@@ -22,14 +30,6 @@ expression: "redact(v, &scratch)"
         "G1-S2",
         "G1-S3"
       ]
-    },
-    {
-      "name": "first",
-      "covers": [
-        "G1-S1"
-      ],
-      "signed_off": false,
-      "waiting_on": []
     }
   ],
   "recent": [],

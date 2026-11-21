@@ -202,7 +202,7 @@
       ]
     },
     "Window": {
-      "description": "One quota window of one provider (the cockpit's shape).",
+      "description": "One quota window of one provider.",
       "type": "object",
       "properties": {
         "label": {

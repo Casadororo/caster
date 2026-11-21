@@ -386,7 +386,7 @@ mod tests {
     fn io_ledger_rotates_and_reads_rotated_files() {
         let tmp = tempfile::tempdir().unwrap();
         let ledger = Ledger::open(tmp.path()).unwrap().with_rotation_at(600);
-        let src = Source::cockpit();
+        let src = Source::import();
         for i in 0..12 {
             ledger.append(ask(i, "rotation".into()), src.clone()).unwrap();
         }

@@ -34,7 +34,7 @@ export function Diagnostics() {
 
   return <div className="page diag" data-testid="screen-diagnostics" data-ready={data ? 'true' : undefined}>
     <div className="phead"><div><h1>Diagnostics</h1><div className="sub">A redacted view of this app, its owner check and recent activity</div></div><div className="acts"><Button small icon={<Icon name="refresh" size={13}/>} data-testid="diagnostics-refresh" disabled={loading} onClick={() => { setLoading(true); setRevision((n) => n + 1); }}>Refresh</Button><CopyDiagnosticsButton/></div></div>
-    {!data ? <p className="t3">Loading…</p> : <>
+    {!data ? (loading ? <p className="t3">Loading…</p> : <p className="t3" role="alert" data-testid="diagnostics-error">Could not read diagnostics. Press Refresh.</p>) : <>
       <div className="diag-summary">
         <section className="box diag-card" data-testid="diagnostics-versions"><div className="sh"><h2>Versions</h2></div><Fact label="App" value={data.versions.app}/><Fact label="CLI" value={data.versions.cli ?? 'not found'}/><Fact label="Plugin tree" value={data.versions.plugin_tree}/></section>
         <section className="box diag-card" data-testid="diagnostics-paths"><div className="sh"><h2>Paths</h2></div><Fact label="Data dir" value={data.paths.data_dir}/><Fact label="User config" value={data.paths.user_config ?? 'default'}/><Fact label="Ops dir" value={data.paths.ops_dir ?? 'no open project'}/></section>

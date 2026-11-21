@@ -2,7 +2,7 @@
 //!
 //! - `engine start` is an owner act (`Effect::Owner`, gated exactly like `caster up`). It refuses while an engine
 //!   holds the lock and on an integration branch with no commits, then finds the `caster-engine` binary the way
-//!   `caster cockpit` finds its own (next to this executable, else on `PATH`), writes a one-time start token and
+//!   `caster app` finds its own (next to this executable, else on `PATH`), writes a one-time start token and
 //!   starts `caster-engine run --project <id>` detached, in the main checkout, with the owner's environment plus
 //!   `CASTER_ENGINE=1` and the token's nonce. It returns once the engine holds its lock; an engine that does not
 //!   take it within [`START_WAIT`] is killed. The token is claimed under the ops lock, so a second start is

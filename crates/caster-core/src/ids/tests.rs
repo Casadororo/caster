@@ -29,7 +29,7 @@ fn raws(ids: Vec<SliceId>) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Ported from the cockpit's work map (the grammar parts), under the same names.
+// Ported from the legacy terminal UI's work map (the grammar parts), under the same names.
 
 #[test]
 fn short_group_and_natural_order() {

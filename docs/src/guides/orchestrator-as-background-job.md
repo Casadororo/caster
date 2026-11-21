@@ -1,6 +1,6 @@
 # The orchestrator as a background job
 
-The orchestrator is one Claude Code session that decides what runs next and delegates it. It runs as a background job, so it survives closed terminals, and the owner looks in on it from the cockpit or any terminal. This guide starts it, explains its loop, and lists what it may not do. The rules behind it are in [Roles](../methodology/02-roles.md), [The owner](../methodology/10-owner.md) and [Economy](../methodology/11-economy.md).
+The orchestrator is one Claude Code session that decides what runs next and delegates it. It runs as a background job, so it survives closed terminals, and the owner looks in on it from the desktop app or any terminal. This guide starts it, explains its loop, and lists what it may not do. The rules behind it are in [Roles](../methodology/02-roles.md), [The owner](../methodology/10-owner.md) and [Economy](../methodology/11-economy.md).
 
 ## Start it
 
@@ -30,7 +30,7 @@ The `/caster:orchestrate` skill gives the orchestrator one loop:
 3. Do the top action with its payload.
 4. Repeat.
 
-`next` ranks deterministically: a push owed, merges ready, findings to decide, reviews to run, cut lanes to resume, stalled lanes or runs to check, launches, briefs to write, and owner questions (shown, never acted on). It never proposes a launch during a hold, above `max_parallel`, or when the slice's `touches` overlap a running lane's. Nor does it propose a brief or a launch for a slice whose plan `depends` has not merged: those slices are listed under `waiting` in `caster.next/1`, each with what it waits on (and the same list is in `caster.status/1`, which the cockpit reads).
+`next` ranks deterministically: a push owed, merges ready, findings to decide, reviews to run, cut lanes to resume, stalled lanes or runs to check, launches, briefs to write, and owner questions (shown, never acted on). It never proposes a launch during a hold, above `max_parallel`, or when the slice's `touches` overlap a running lane's. Nor does it propose a brief or a launch for a slice whose plan `depends` has not merged: those slices are listed under `waiting` in `caster.next/1`, each with what it waits on (and the same list is in `caster.status/1`, which the app reads).
 
 Habits the skill enforces:
 
@@ -64,10 +64,10 @@ The orchestrator may run `caster run` for an executor with the Bash tool's backg
 
 ## Look in on it
 
-- `caster cockpit` shows the orchestrator's session, what needs you, the work and the budget ([The cockpit](cockpit.md)).
+- `caster app` shows the orchestrator's session, what needs you, the work and the budget ([The app](app.md)).
 - `caster owner state` lists the hold, open questions and gates waiting for sign-off.
 - `caster next` from any terminal shows what the orchestrator should be doing.
 
 ## Stop or pause it
 
-Type `hold` (or `pause`, with an optional reason) into its session, run `caster hold --reason "…"` in a terminal, or press `H` in the cockpit. Running lanes finish; nothing new starts until `go`. If its session ends on a usage limit, see [Recovering from a cut](recovering-from-a-cut.md).
+Type `hold` (or `pause`, with an optional reason) into its session, run `caster hold --reason "…"` in a terminal, or press `H` in the app. Running lanes finish; nothing new starts until `go`. If its session ends on a usage limit, see [Recovering from a cut](recovering-from-a-cut.md).

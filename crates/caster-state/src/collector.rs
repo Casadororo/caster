@@ -1,6 +1,5 @@
-//! The cockpit's collector (architecture §14), ported from the cockpit's `collect.rs`: a full snapshot every
-//! `[cockpit] refresh_secs`, recomputed only when the state stamp moved or a minute went by; quotas on their own
-//! thread every `[quota] refresh_secs`, so a slow network never stalls a refresh.
+//! The app's collector: a full snapshot every five seconds, recomputed only when the state stamp moved or a minute
+//! went by; quotas on their own thread every `[quota] refresh_secs`, so a slow network never stalls a refresh.
 
 use crate::economy::{self, QuotaMode};
 use crate::evidence::Readers;
@@ -14,6 +13,8 @@ use std::time::{Duration, Instant};
 const FULL_EVERY: Duration = Duration::from_secs(60);
 /// The shortest quota period.
 const QUOTA_MIN: Duration = Duration::from_secs(60);
+/// How often the snapshot thread re-reads the evidence.
+const SNAPSHOT_PERIOD: Duration = Duration::from_secs(5);
 
 /// What the collector keeps between rounds.
 #[derive(Default)]
@@ -83,9 +84,7 @@ impl Collector {
         let factory = self.ctx_factory.clone();
         std::thread::spawn(move || {
             let mut st = self.state;
-            let period = factory()
-                .map(|c| Duration::from_secs(c.user.cockpit.refresh_secs.max(1)))
-                .unwrap_or(Duration::from_secs(5));
+            let period = SNAPSHOT_PERIOD;
             let quota_period = factory()
                 .map(|c| Duration::from_secs(c.user.quota.refresh_secs).max(QUOTA_MIN))
                 .unwrap_or(QUOTA_MIN);

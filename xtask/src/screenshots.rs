@@ -2,11 +2,10 @@
 //!
 //! | Image | Source |
 //! |---|---|
-//! | `cockpit*.svg` | `caster-cockpit --demo W H --cells`: the real views drawn into a ratatui buffer from the built-in demo project, every cell with its colours and modifiers |
 //! | `cli-*.svg` | `scripts/screenshots-demo.sh`: the real `caster` binary driven through the loop in a demo repository with an isolated home, its output captured |
 //! | `app-*.png` | the release desktop app's `--dump-ipc` on that demo repository, made stable, rendered by the app's own frontend in fixture mode (`npm run build:fixture`) and photographed by headless Edge; the list is `docs/assets/app-shots.json` |
 //!
-//! Both become one cell grid and one SVG look: a dark terminal window with a title bar, a monospace font stack,
+//! The CLI captures become one cell grid and one SVG look: a dark terminal window with a title bar, a monospace font stack,
 //! background rectangles, text runs with their fills, and box-drawing characters drawn as lines so that frames
 //! join at any font. The SVGs carry no script, no `foreignObject`, no external font and no link.
 //!
@@ -45,35 +44,6 @@ pub struct ScreenshotsArgs {
     #[arg(long, value_name = "DIR")]
     pub root: Option<PathBuf>,
 }
-
-/// One cockpit image: the file, the state of `--demo` it shows, the size it is drawn at, and its title.
-struct CockpitShot {
-    file: &'static str,
-    state: &'static str,
-    size: (u16, u16),
-    title: &'static str,
-}
-
-const COCKPIT: &[CockpitShot] = &[
-    CockpitShot {
-        file: "cockpit.svg",
-        state: "a question focused",
-        size: (120, 36),
-        title: "caster cockpit · acme-api",
-    },
-    CockpitShot {
-        file: "cockpit-conversation.svg",
-        state: "the conversation",
-        size: (120, 36),
-        title: "caster cockpit · the orchestrator",
-    },
-    CockpitShot {
-        file: "cockpit-map.svg",
-        state: "the work map",
-        size: (120, 20),
-        title: "caster cockpit · the work map",
-    },
-];
 
 /// One CLI image: the file, the captures it shows in order, and its title.
 struct CliShot {
@@ -126,7 +96,7 @@ pub struct Run {
     pub m: String,
 }
 
-/// A screen of runs: the `caster.cells/1` document of `caster-cockpit --demo --cells`, or captured text.
+/// A screen of runs captured from text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Grid {
     pub name: String,
@@ -781,49 +751,20 @@ fn demo_dir(root: &Path) -> PathBuf {
 
 /// Every image: file name → SVG.
 pub fn render(root: &Path) -> Result<BTreeMap<&'static str, String>> {
-    let need = |name: &str| {
-        workspace_bin(root, name).with_context(|| {
-            format!("{name} is not built: run `cargo build -p caster -p caster-cockpit --bins --locked` first")
-        })
-    };
-    let work = target_dir(root).join("screenshots");
-    let bin = work.join("bin");
+    let bin = target_dir(root).join("screenshots").join("bin");
+    let work = bin.parent().expect("the screenshots bin has a parent");
     if work.exists() {
-        std::fs::remove_dir_all(&work).with_context(|| format!("cannot clear {}", work.display()))?;
+        std::fs::remove_dir_all(work).with_context(|| format!("cannot clear {}", work.display()))?;
     }
     std::fs::create_dir_all(&bin).with_context(|| format!("cannot create {}", bin.display()))?;
-    // Copies, so that a build may replace the originals while these run (Windows locks a running exe).
-    let cockpit = copy_bin(&need("caster-cockpit")?, &bin)?;
-    copy_bin(&need("caster")?, &bin)?;
+    // A copy, so that a build may replace the original while this runs (Windows locks a running exe).
+    copy_bin(
+        &workspace_bin(root, "caster")
+            .context("caster is not built: run `cargo build -p caster --bins --locked` first")?,
+        &bin,
+    )?;
 
     let mut out = BTreeMap::new();
-    let mut by_size: BTreeMap<(u16, u16), Vec<Grid>> = BTreeMap::new();
-    for shot in COCKPIT {
-        let grids = match by_size.entry(shot.size) {
-            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::btree_map::Entry::Vacant(e) => {
-                let (w, h) = shot.size;
-                let o = Command::new(&cockpit)
-                    .args(["--demo", &w.to_string(), &h.to_string(), "--cells"])
-                    .output()
-                    .with_context(|| format!("cannot run {}", cockpit.display()))?;
-                if !o.status.success() {
-                    bail!(
-                        "caster-cockpit --demo failed: {}",
-                        String::from_utf8_lossy(&o.stderr).trim()
-                    );
-                }
-                let grids: Vec<Grid> =
-                    serde_json::from_slice(&o.stdout).context("the --cells output is not cells JSON")?;
-                e.insert(grids)
-            }
-        };
-        let grid = grids
-            .iter()
-            .find(|g| g.name == shot.state)
-            .with_context(|| format!("the demo draws no state {:?}", shot.state))?;
-        out.insert(shot.file, svg(grid, shot.title));
-    }
 
     let sh = crate::util::sh_program().context("no POSIX sh (Git Bash on Windows) to run the demo script")?;
     let demo = demo_dir(root);
@@ -950,9 +891,9 @@ pub fn find_edge() -> Option<PathBuf> {
 }
 
 /// The fixture data made stable, so the same demo gives the same bytes on any day and in any directory: every
-/// path under the demo or the repository reads [`FIXTURE_HOME`], every timestamp of this run (younger than
-/// [`RUN_HOURS`] at `taken`) reads [`FIXTURE_NOW`] and today's date [`FIXTURE_DAY`], the git stamp reads `fixture`,
-/// the running lanes' ages read 0 and a gate's duration reads 2m41s. The demo's own fixed commit dates stay.
+/// path under the demo, the repository or this run's raw dir reads [`FIXTURE_HOME`], every timestamp of this run
+/// (younger than [`RUN_HOURS`] at `taken`) reads [`FIXTURE_NOW`] and today's date [`FIXTURE_DAY`], the git stamp reads
+/// `fixture`, the running lanes' ages read 0 and a gate's duration reads 2m41s. The demo's own fixed commit dates stay.
 ///
 /// The dump runs without a window, so its owner check says "a dev mode without a window"; the page shows the
 /// owner check of the app as `caster app` starts it from the owner's terminal.
@@ -963,6 +904,31 @@ pub fn stabilize(dump: &serde_json::Value, dirs: &[String], taken: chrono::DateT
     }
     if let Some(cli) = out.pointer_mut("/app_info/caster_cli") {
         *cli = serde_json::Value::Null;
+    }
+    // Diagnostics shows the same owner check, fact by fact, and the plugin tree's hash, which moves with every
+    // plugin edit: the page reads as the app started by `caster app` from the owner's terminal, at a fixed tree.
+    if let Some(owner) = out.pointer_mut("/diagnostics_get/owner") {
+        *owner = serde_json::json!({"acts": true, "reasons": [], "launch": "caster app"});
+    }
+    if let Some(facts) = out
+        .pointer_mut("/diagnostics_get/owner_facts")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for fact in facts.iter_mut() {
+            let detail = match fact["name"].as_str() {
+                Some("agent_markers" | "agent_ancestor") => "none",
+                Some("launch") => "caster app",
+                _ => {
+                    fact["ok"] = serde_json::Value::Bool(true);
+                    continue;
+                }
+            };
+            fact["ok"] = serde_json::Value::Bool(true);
+            fact["detail"] = serde_json::Value::String(detail.into());
+        }
+    }
+    if let Some(tree) = out.pointer_mut("/diagnostics_get/versions/plugin_tree") {
+        *tree = serde_json::Value::String("fixture".into());
     }
     // The launcher's row keys digest this machine's paths: numbered instead, one per row.
     if let Some(rows) = out
@@ -1125,7 +1091,7 @@ fn fixture(root: &Path, node: &crate::app::Node, exe: &Path, demo: &Path) -> Res
         &std::fs::read_to_string(&dumped).with_context(|| format!("no dump at {}", dumped.display()))?,
     )
     .context("the dump is not JSON")?;
-    let dirs: Vec<String> = [demo, root]
+    let dirs: Vec<String> = [raw.as_path(), demo, root]
         .iter()
         .flat_map(|d| {
             let canon = std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
@@ -1644,6 +1610,33 @@ mod tests {
         assert_eq!(a["app_info"]["user_config"], "D:/demo/home/caster-user.toml");
         assert_eq!(a["lanes"][0], "D:/demo/lanes/x");
         assert_eq!(a["lanes"][1], r"a\b is not a path under the demo");
+    }
+
+    #[test]
+    fn screenshots_diagnostics_read_as_the_owners_app_in_any_run_dir() {
+        let taken = chrono::Utc::now();
+        let raw = r"C:\work\repo\target\screenshots\app";
+        let dump = serde_json::json!({
+            "diagnostics_get": {
+                "versions": {"app": "0.1.0", "plugin_tree": "5a29b6ca"},
+                "paths": {"data_dir": format!(r"{raw}\app-data")},
+                "owner": {"acts": false, "reasons": ["an agent host among the app's ancestors: claude"], "launch": "other"},
+                "owner_facts": [
+                    {"name": "agent_ancestor", "ok": false, "detail": "claude"},
+                    {"name": "confined", "ok": false, "detail": "confined"},
+                    {"name": "launch", "ok": false, "detail": "a dev mode without a window"},
+                ],
+            },
+        });
+        let a = stabilize(&dump, &[raw.to_string(), r"C:\work\repo".to_string()], taken);
+        let d = &a["diagnostics_get"];
+        assert_eq!(d["paths"]["data_dir"], "D:/demo/app-data");
+        assert_eq!(d["owner"]["acts"], true);
+        assert_eq!(d["owner"]["launch"], "caster app");
+        assert_eq!(d["versions"]["plugin_tree"], "fixture");
+        assert!(d["owner_facts"].as_array().unwrap().iter().all(|f| f["ok"] == true));
+        assert_eq!(d["owner_facts"][0]["detail"], "none");
+        assert_eq!(d["owner_facts"][2]["detail"], "caster app");
     }
 
     #[test]

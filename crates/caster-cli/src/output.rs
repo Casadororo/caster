@@ -218,7 +218,7 @@ pub(crate) fn prescan(reg: &Registry, argv: &[OsString]) -> Prescan {
 
 /// Whether `path` is an op's CLI path or a prefix of one, or an adapter-level command.
 fn names_a_node(reg: &Registry, path: &[String]) -> bool {
-    let adapter = [tree::COMPLETIONS, tree::MCP, tree::COCKPIT, tree::HOOK];
+    let adapter = [tree::COMPLETIONS, tree::MCP, tree::HOOK];
     if path.len() == 1 && adapter.contains(&path[0].as_str()) {
         return true;
     }

@@ -1528,7 +1528,7 @@ fn act_line(a: &OwnerAct) -> String {
     let via = match &a.provenance {
         Some(Provenance::Tty(_)) => "tty",
         Some(Provenance::UserPrompt(_)) => "owner prompt",
-        Some(Provenance::CockpitKey(_)) => "cockpit key",
+        Some(Provenance::CockpitKey(_)) => "legacy terminal key",
         Some(Provenance::App(_)) => "app",
         _ => "none",
     };

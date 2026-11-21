@@ -98,7 +98,7 @@ pub(crate) fn summarize(events: &[ExecEvent], meta: &crate::RunMeta) -> RunSumma
     s
 }
 
-/// The hand-off a final message or a `handoff.md` states (ported from the cockpit's run summary reader):
+/// The hand-off a final message or a `handoff.md` states (ported from the legacy terminal UI's run summary reader):
 ///
 /// - `accepted`: the word after the first `accepted` (`yes`, `partly`, `no`, `true`, `false` …), lowercased;
 /// - `sha`: the first hex word of 7 to 40 digits on a `Commit:` or `sha:` line;
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(last_message(&[e]).chars().count(), LAST_MESSAGE_MAX);
     }
 
-    /// Ported from the cockpit's run summary reader, under its name: the hand-off's verdict and text come from
+    /// Ported from the legacy terminal UI's run summary reader, under its name: the hand-off's verdict and text come from
     /// the run's last message, whose heading is dropped.
     #[test]
     fn summary_gives_accepted_and_text() {

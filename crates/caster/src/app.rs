@@ -1,6 +1,6 @@
 //! `caster app [args]`: starts the desktop app (docs/design/app.md §3.12, §4.1).
 //!
-//! An adapter-level command like `caster cockpit`: the `caster-app` binary is found next to this executable, then
+//! This adapter-level command finds the `caster-app` binary next to this executable, then
 //! on PATH, and started **detached**, so the terminal is free. Before returning, the launcher runs the launch
 //! handshake: it computes the CLI's full owner check (a terminal on stdin and stdout, no agent marker, no agent
 //! host among the ancestors, not confined), starts the app with a piped stdin and stdout, writes one line

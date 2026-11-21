@@ -4,20 +4,18 @@
 //!   then the engine's own ops ([`engine`]).
 //! - [`context`] captures the environment once, loads the user config, discovers the project and wires every
 //!   provider and doctor check. Providers are wired lazily: building a context runs nothing.
-//! - [`hook_main`], [`mcp_main`] and [`cockpit_main`] are the `hook`, `mcp serve` and `cockpit` paths of the
-//!   binary; everything else goes to caster-cli.
+//! - [`hook_main`] and [`mcp_main`] are the `hook` and `mcp serve` paths of the binary; everything else goes to
+//!   caster-cli.
 //!
 //! This crate is one of the few allowed to read the process environment (architecture §2); everything else
 //! receives it as [`EnvFacts`].
 
 mod app;
-mod cockpit;
 pub mod engine;
 mod hook;
 mod mcp;
 
 pub use app::{Echo as AppEcho, app_context, app_main, find_app, start_app};
-pub use cockpit::{cockpit_main, find_cockpit};
 pub use hook::{hook_main, run_guarded};
 pub use mcp::{mcp_main, parse_serve_args};
 

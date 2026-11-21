@@ -1,4 +1,4 @@
-//! Small text helpers shared by the readers (ported from the cockpit's `sources/mod.rs`).
+//! Small text helpers shared by the readers.
 
 use chrono::{DateTime, Utc};
 

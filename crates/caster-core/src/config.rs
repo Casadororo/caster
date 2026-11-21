@@ -32,13 +32,13 @@
 //! | CFG014 | error | a `[paths]` entry that is absolute or leaves the repository |
 //! | CFG015 | error | an owner gate without a name or covers, or a name used twice |
 //! | CFG016 | warn | a role without a model, or an unknown effort |
-//! | CFG017 | warn | an empty list the method relies on (`brief.sections`, `review.lenses`, `areas`) |
+//! | CFG017 | warn | an empty list the method relies on (`brief.sections`, `review.lenses`) |
 //! | CFG020 | warn | a key this version does not know (often a typo) |
 
 use crate::conventions::Conventions;
 use crate::ids::IdGrammar;
 use caster_contracts::config::{
-    Area, CONFIG_SCHEMA, ConfigFile, ConfigFinding, DenyBashRule, FindingLevel, KeyDoc, LaneBranchGlob, OwnerGate,
+    CONFIG_SCHEMA, ConfigFile, ConfigFinding, DenyBashRule, FindingLevel, KeyDoc, LaneBranchGlob, OwnerGate,
     ProjectConfig, ProjectExecutor, UserConfig, UserExecutor, UserProject,
 };
 use caster_contracts::economy::{BudgetCfg, CostWeights};
@@ -186,7 +186,8 @@ pub fn load_user(explicit: Option<&Path>) -> Result<(UserConfig, Option<PathBuf>
             ));
         }
     };
-    let cfg = parse_user(&text, &path.display().to_string())?;
+    // The warnings are not printed here: this runs on every command, hook calls included. Lint CFG020 reports them.
+    let (cfg, _warnings) = parse_user(&text, &path.display().to_string())?;
     Ok((cfg, Some(path)))
 }
 
@@ -572,14 +573,6 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
             "review.lenses",
             Warn,
             "no lenses: reviews have nothing to score".into(),
-        );
-    }
-    if p.areas.is_empty() || p.areas.iter().any(|a| a.name.trim().is_empty()) {
-        add(
-            "CFG017",
-            "areas",
-            Warn,
-            "every area needs a name, and the map needs one area".into(),
         );
     }
     out
@@ -987,7 +980,7 @@ fn apply_preset(cfg: &mut ProjectConfig, raw: &toml::Table, p: Preset) {
     }
 }
 
-fn parse_user(text: &str, origin: &str) -> Result<UserConfig, CasterError> {
+fn parse_user(text: &str, origin: &str) -> Result<(UserConfig, Vec<String>), CasterError> {
     let raw: toml::Table = text
         .parse()
         .map_err(|e| config_invalid(toml_message(origin, text, &e)))?;
@@ -995,6 +988,11 @@ fn parse_user(text: &str, origin: &str) -> Result<UserConfig, CasterError> {
     if let Some(f) = scope_check(&toml::Table::new(), &raw).first() {
         return Err(scope_error(origin, f));
     }
+    let warnings = raw
+        .contains_key("cockpit")
+        .then(|| format!("{origin}: [cockpit] is no longer used; remove that section"))
+        .into_iter()
+        .collect();
     let mut cfg: UserConfig = toml::from_str(text).map_err(|e| config_invalid(toml_message(origin, text, &e)))?;
     let defaults = UserConfig::default();
     for (k, v) in defaults.budget {
@@ -1003,7 +1001,7 @@ fn parse_user(text: &str, origin: &str) -> Result<UserConfig, CasterError> {
     for (k, v) in defaults.cost_weights {
         cfg.cost_weights.entry(k).or_insert(v);
     }
-    Ok(cfg)
+    Ok((cfg, warnings))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1879,13 +1877,6 @@ static ROWS: &[Row] = &[
         Leaf,
         "Extra paths hidden from the executor's sparse checkout.",
     ),
-    p("areas", List, "The cockpit's work map. Default: one area, All."),
-    p("areas[].name", Leaf, "The area's name."),
-    p(
-        "areas[].groups",
-        Leaf,
-        "The tracks the area holds; an area without groups holds the rest.",
-    ),
     p(
         "questions",
         Section,
@@ -1929,7 +1920,7 @@ static ROWS: &[Row] = &[
     u(
         "projects.<id>.repo",
         Leaf,
-        "The repository's path, so the cockpit and doctor find it from anywhere.",
+        "The repository's path, so the app and doctor find it from anywhere.",
     ),
     u(
         "projects.<id>.orchestrator",
@@ -2012,10 +2003,6 @@ static ROWS: &[Row] = &[
     u("quota", Section, "Quota readings."),
     u("quota.claude", Leaf, "Whether caster reads the Claude quota."),
     u("quota.refresh_secs", Leaf, "Seconds between quota readings."),
-    u("cockpit", Section, "The cockpit's refresh and horizons."),
-    u("cockpit.refresh_secs", Leaf, "Seconds between cockpit refreshes."),
-    u("cockpit.recent_days", Leaf, "Days of recent work the map shows."),
-    u("cockpit.plan_days", Leaf, "Days of planned work the map shows."),
 ];
 
 /// A key split into segments, with `[n]` indices as `[]`.
@@ -2091,7 +2078,6 @@ fn element_default(file: ConfigFile, pattern: &str) -> Option<Value> {
         (ConfigFile::Project, "executors.<name>") => serde_json::to_value(ProjectExecutor::default()),
         (ConfigFile::Project, "owner_gates[]") => serde_json::to_value(OwnerGate::default()),
         (ConfigFile::Project, "policy.deny_bash[]") => serde_json::to_value(DenyBashRule::default()),
-        (ConfigFile::Project, "areas[]") => serde_json::to_value(Area::default()),
         (ConfigFile::Project, "git.lane_branch_globs[]") => serde_json::to_value(LaneBranchGlob::default()),
         (ConfigFile::User, "projects.<id>") => serde_json::to_value(UserProject::default()),
         (ConfigFile::User, "executors[]") => serde_json::to_value(UserExecutor::default()),
