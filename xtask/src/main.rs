@@ -50,7 +50,7 @@ enum Cmd {
     Reference(reference::ReferenceArgs),
     /// Check the capability rules of architecture §2.
     Capabilities(capabilities::CapabilitiesArgs),
-    /// Build the release guard alone and scan it for leak terms; check the release caster for the canary marker.
+    /// Check the release caster for the canary marker.
     GuardScan(guard_scan::GuardScanArgs),
     /// Check plugin/hooks/hooks.json.
     HooksJson(hooks_json::HooksJsonArgs),
@@ -67,7 +67,7 @@ enum Cmd {
     /// The hook side of `real`: records one hook input.
     #[command(hide = true)]
     RealProbe(real::ProbeArgs),
-    /// Install `caster` and `caster-engine`, then `caster-guard` in its own invocation.
+    /// Install `caster` and `caster-engine`.
     Install(install::InstallArgs),
     /// Draw the README's images in docs/assets/ from the real CLI and app (`--check` for drift).
     Screenshots(screenshots::ScreenshotsArgs),

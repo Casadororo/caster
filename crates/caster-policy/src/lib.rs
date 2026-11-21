@@ -2,69 +2,45 @@
 //!
 //! It performs no I/O except two optional callbacks: canonicalisation, and reading a script a command runs
 //! ([`BashContext::read_script_file`], or the text-only [`BashContext::read_script`]). Every list of paths and
-//! commands it denies arrives as data in a [`PolicySpec`] (the primary side, built by `caster_hooks::policy_spec`)
-//! or a [`GuardSpec`] (the executor side); the crate itself names no tool, except, with the `primary` feature only, the
-//! desktop app's launch forms that R-OWN-01 denies whatever the spec lists (app.md §4.1).
-//!
-//! The default feature `primary` compiles the non-executor actors and the rule texts. `caster-guard` depends on
-//! this crate without it, so the guard binary carries only the executor actor, the git rules, the path rules and
-//! neutral messages (architecture §2).
-//!
-//! The types below are frozen by the bootstrap (build plan §1.2): the implementing slice fills in the functions
-//! and may add private items and new `pub` items, but does not change these types.
+//! commands it denies arrives as data in a [`PolicySpec`] built by `caster_hooks::policy_spec`. The crate itself
+//! names no tool except the desktop app's launch forms that R-OWN-01 denies whatever the spec lists (app.md §4.1).
 //!
 //! A deny's `rule` is a rule ID of `methodology/rules.toml` (`R-GIT-01` ...), or one of two markers for a
 //! command no rule can read: [`RULE_UNPARSABLE`] (the lexer failed and the spec fails closed) and
-//! [`RULE_DYNAMIC`] (the command name, or a path a confined actor writes, is only known when it runs). The
-//! guard's denies carry a neutral kind instead (see [`guard_check`]).
+//! [`RULE_DYNAMIC`] (the command name, or a path a confined actor writes, is only known when it runs).
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 mod engine;
 pub mod git;
-mod guard;
 pub mod lex;
 pub mod paths;
 mod sha256;
 mod texts;
 
 pub use engine::{RULE_DYNAMIC, RULE_UNPARSABLE};
-pub use guard::guard_check_with;
-pub use texts::{GUARD_KINDS, GUARD_REASON};
 
-/// Who is acting. With the `primary` feature off, only [`Actor::Executor`] exists.
+/// Who is acting.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Actor {
     /// A session that is none of the roles below: the universal rules plus the raw-push denial.
-    #[cfg(feature = "primary")]
     Interactive,
-    #[cfg(feature = "primary")]
     Orchestrator,
-    #[cfg(feature = "primary")]
     Lane,
-    #[cfg(feature = "primary")]
     Fixer,
-    #[cfg(feature = "primary")]
     Reviewer,
-    #[cfg(feature = "primary")]
     BriefWriter,
-    #[cfg(feature = "primary")]
     Merger,
-    #[cfg(feature = "primary")]
     Scribe,
-    #[cfg(feature = "primary")]
     Digest,
     /// Any other subagent: the lane restrictions except worktree confinement. The default, because it is the
     /// conservative choice when a spec is built without naming an actor.
-    #[cfg(feature = "primary")]
     #[default]
     Subagent,
-    /// A secondary executor, checked through the guard binary.
-    #[cfg_attr(not(feature = "primary"), default)]
+    /// A secondary executor.
     Executor,
 }
 
@@ -202,24 +178,6 @@ pub struct PolicySpec {
     pub fail: FailMode,
 }
 
-/// The executor-side spec, and the only spec the guard reads. It holds no secret paths and no ops or vendor
-/// roots: everything outside the clone and `read_also` is denied.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct GuardSpec {
-    /// The executor's clone: the only writable root.
-    pub clone: PathBuf,
-    /// Directories readable besides the clone (the shim dir, the temp dir).
-    pub read_also: Vec<PathBuf>,
-    pub remote: String,
-    pub integration: String,
-    pub hooks_path: String,
-    /// Only [`CommandMatch::Sha256`] entries.
-    pub denied_commands: Vec<CommandMatch>,
-    pub fail: FailMode,
-}
-
 /// The decision of a check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "verdict", rename_all = "snake_case")]
@@ -276,32 +234,6 @@ pub enum Access {
     Write,
     /// A recursive read of a directory (the Grep and Glob tools): it reaches every file below the path.
     Search,
-}
-
-/// One tool call as the guard sees it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "format", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum GuardCall {
-    /// `--format toolcall`: the `tool_name` and `tool_input` an executor CLI sends its hooks.
-    Tool { name: String, input: Value },
-    /// `--format argv`: the command after `--`.
-    Argv { argv: Vec<String> },
-}
-
-/// The input of [`guard_check`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct GuardInput {
-    /// The directory relative paths resolve against.
-    pub cwd: PathBuf,
-    pub call: GuardCall,
-}
-
-impl GuardInput {
-    pub fn new(cwd: impl Into<PathBuf>, call: GuardCall) -> Self {
-        Self { cwd: cwd.into(), call }
-    }
 }
 
 /// A canonicalisation callback: the canonical form of an existing path, `None` when it does not exist.
@@ -530,12 +462,4 @@ pub fn check_path(
 ) -> Verdict {
     let view = engine::View::from_policy(p);
     verdict(view.path(raw, cwd, access, canon))
-}
-
-/// The executor guard's check. Reasons are always neutral: no rule ID, no rule text, no tool name (§7.6).
-///
-/// A deny's `rule` is a neutral kind: `path`, `publish`, `hooks`, `history`, `branch`, `command`, `dynamic`
-/// or `input`; its reason is [`GUARD_REASON`]. Use [`guard_check_with`] to follow links inside the clone.
-pub fn guard_check(g: &GuardSpec, input: &GuardInput) -> Verdict {
-    guard_check_with(g, input, &no_canon)
 }

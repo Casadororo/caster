@@ -194,7 +194,6 @@ pub(crate) fn inside(child: &str, root: &str) -> bool {
 }
 
 /// The part of `child` below `root`, when `child` is inside it ("" for the root itself).
-#[cfg_attr(not(feature = "primary"), allow(dead_code))]
 pub(crate) fn relative<'a>(child: &'a str, root: &str) -> Option<&'a str> {
     inside(child, root).then(|| child[root.len()..].trim_start_matches('/'))
 }

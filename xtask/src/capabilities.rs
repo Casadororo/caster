@@ -11,7 +11,6 @@
 //! | CAP007 | every HTTP client is built with `max_redirects(0)` and an `https_only` setting |
 //! | CAP008 | no outbound contact (R-SEND-01): no raw sockets, notifications or keystroke injection |
 //! | CAP009 | a crate embedding files with `include_dir!` has a `build.rs` with `rerun-if-changed` |
-//! | CAP010 | caster-guard takes caster-policy with `default-features = false` and nothing else of caster |
 //! | CAP011 | the desktop app's confinement (docs/design/app.md §4.8): each sensitive API only in its one file |
 //!
 //! Exceptions are listed in this file with their reason. A file exemption whose file no longer reads the
@@ -42,7 +41,6 @@ pub const TIERS: &[(&str, u8)] = &[
     ("caster-templates", 2),
     ("caster-testkit", 2),
     ("caster-claude", 2),
-    ("caster-guard", 2),
     ("caster-state", 3),
     ("caster-flow", 3),
     ("caster-merge", 3),
@@ -64,7 +62,6 @@ const NARROW: &[(&str, &[&str])] = &[
     ("caster-contracts", &[]),
     ("caster-policy", &[]),
     ("caster-claude", &["caster-contracts", "caster-op"]),
-    ("caster-guard", &["caster-policy"]),
     ("caster-testkit", &["caster-contracts", "caster-op"]),
     ("caster-cli", &["caster-contracts", "caster-op"]),
     ("caster-mcp", &["caster-contracts", "caster-op"]),
@@ -104,7 +101,6 @@ const ENV_ALLOWED: &[(&str, &str, &str)] = &[
     ("xtask", "*", "dev tool"),
     ("caster-testkit", "*", "dev only"),
     ("caster-op", "src/env.rs", "EnvFacts::detect"),
-    ("caster-guard", "src/main.rs", "the guard's main"),
     (
         "caster-io",
         "src/proc.rs",
@@ -119,7 +115,7 @@ const ENV_ALLOWED: &[(&str, &str, &str)] = &[
 
 /// The environment readers architecture §2 names. The other [`ENV_ALLOWED`] entries are requests from a slice,
 /// and [`notes`] reports each one once its file stops reading the environment.
-const ENV_BY_ARCHITECTURE: &[&str] = &["caster", "xtask", "caster-testkit", "caster-op", "caster-guard"];
+const ENV_BY_ARCHITECTURE: &[&str] = &["caster", "xtask", "caster-testkit", "caster-op"];
 
 /// Crates allowed to read Claude Code data or spawn `claude`.
 const CLAUDE_ALLOWED: &[(&str, &str)] = &[
@@ -279,7 +275,7 @@ fn manifest_path(m: &Member) -> String {
     format!("{}/Cargo.toml", m.rel)
 }
 
-/// CAP001: tiers, and CAP010: the guard's policy dependency.
+/// CAP001: tiers.
 pub fn tier_findings(ms: &[Member]) -> Vec<Finding> {
     let mut f = Vec::new();
     for m in ms {
@@ -291,7 +287,7 @@ pub fn tier_findings(ms: &[Member]) -> Vec<Finding> {
             ));
             continue;
         };
-        for (dep, spec) in m.deps(DepKind::Normal) {
+        for (dep, _) in m.deps(DepKind::Normal) {
             if !is_caster_crate(&dep) {
                 continue;
             }
@@ -314,16 +310,6 @@ pub fn tier_findings(ms: &[Member]) -> Vec<Finding> {
                     "CAP001",
                     format!("{} (tier {own}) must not depend on {dep}", m.name),
                 ));
-            }
-            if m.name == "caster-guard" && dep == "caster-policy" {
-                let off = spec.get("default-features").and_then(toml::Value::as_bool) == Some(false);
-                if !off {
-                    f.push(Finding::file(
-                        manifest_path(m),
-                        "CAP010",
-                        "caster-guard must take caster-policy with default-features = false",
-                    ));
-                }
             }
         }
         for (dep, _) in m.deps(DepKind::Dev) {
@@ -860,11 +846,11 @@ mod tests {
 
     #[test]
     fn capabilities_reports_an_unused_requested_exemption() {
-        let dir = fixture(&[("caster-io", "", ""), ("caster-guard", "", "")]);
+        let dir = fixture(&[("caster-io", "", "")]);
         let proc_rs = dir.path().join("crates/caster-io/src/proc.rs");
         std::fs::write(&proc_rs, "fn inherited(n: &str) { std::env::var_os(n); }\n").unwrap();
         let ms = members(dir.path()).unwrap();
-        // In use: no note, no finding. The guard's main is named by architecture §2, so it is never reported.
+        // In use: no note, no finding.
         assert!(notes(dir.path(), &ms).unwrap().is_empty());
         assert!(check(dir.path()).unwrap().is_empty());
         // The read is gone (only a comment names it): the exemption is reported as unused.
@@ -906,11 +892,6 @@ mod tests {
                 "[dev-dependencies]\ncaster-testkit = { path = \"../caster-testkit\" }\n",
                 "",
             ),
-            (
-                "caster-guard",
-                "[dependencies]\ncaster-policy = { path = \"../caster-policy\" }\n",
-                "",
-            ),
             ("caster-hooks", "[dependencies]\nratatui = \"0.30\"\n", ""),
             ("caster-claude", "[dependencies]\nureq = \"3\"\n", ""),
             (
@@ -929,7 +910,6 @@ mod tests {
             "a tier-2 crate cannot dev-depend on testkit"
         );
         assert!(has("crates/caster-extra/", "CAP001"), "unknown crate");
-        assert!(has("crates/caster-guard/", "CAP010"));
         assert!(has("crates/caster-flow/", "CAP002"));
         assert!(has("crates/caster-contracts/", "CAP003"));
         assert!(has("crates/caster-hooks/", "CAP004"));

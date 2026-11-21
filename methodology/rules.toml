@@ -81,11 +81,7 @@ enforced_by = [
   "cli:brief.lint",
   "xtask:guard-scan",
 ]
-tests = [
-  "guard_policy_cases",
-  "guard_reasons_are_neutral",
-  "leak_lint_cases",
-]
+tests = ["leak_lint_cases"]
 
 [[rule]]
 id = "R-LOC-01"

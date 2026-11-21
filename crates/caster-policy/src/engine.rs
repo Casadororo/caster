@@ -1,27 +1,20 @@
-//! The rule engine behind [`crate::check_bash`], [`crate::check_path`] and [`crate::guard_check`].
+//! The rule engine behind [`crate::check_bash`] and [`crate::check_path`].
 //!
-//! A [`View`] is the one shape both specs reduce to: the actor, the roots in comparison-key form, the pattern
-//! sets and the deny lists. A command is lexed once; each segment then goes through the rules in a fixed order
-//! (environment, owner and denied commands, git, background, reviewer allowlist, context guard, project rules,
-//! written paths, read paths), and the first deny wins. An ask (the context guard in `warn` mode) is returned
-//! only when nothing denies.
-//!
-//! Rules that only the primary side needs compile with the `primary` feature; without it only the executor
-//! actor, the git rules, the path rules and neutral texts exist (architecture §2).
+//! A [`View`] reduces a spec to the actor, the roots in comparison-key form, the pattern sets and the deny lists.
+//! A command is lexed once; each segment then goes through the rules in a fixed order (environment, owner and
+//! denied commands, git, background, reviewer allowlist, context guard, project rules, written paths, read paths),
+//! and the first deny wins. An ask (the context guard in `warn` mode) is returned only when nothing denies.
 
 use crate::git::{self, GitArg, GitCall, GitGlobal};
-#[cfg(feature = "primary")]
 use crate::lex::Sep;
 use crate::lex::{self, Dialect, Seg, Word, command_name};
 use crate::paths::{self, PatternSet, Reach, inside, key, key_str};
-use crate::{Access, Actor, CommandMatch, FailMode, GuardSpec, PolicySpec, Shell};
-#[cfg(feature = "primary")]
-use crate::{BashRule, GuardMode};
+use crate::{Access, Actor, BashRule, CommandMatch, FailMode, GuardMode, PolicySpec, Shell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// A rule a check can report. The primary-only rules exist only with the `primary` feature.
+/// A rule a check can report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Rule {
     Git01,
@@ -35,25 +28,25 @@ pub(crate) enum Rule {
     Dynamic,
     /// The command cannot be parsed.
     Parse,
-    #[cfg(feature = "primary")]
+
     Own01,
-    #[cfg(feature = "primary")]
+
     Claude01,
-    #[cfg(feature = "primary")]
+
     Ctx01,
-    #[cfg(feature = "primary")]
+
     Lane01,
-    #[cfg(feature = "primary")]
+
     Lane02,
-    #[cfg(feature = "primary")]
+
     Path02,
-    #[cfg(feature = "primary")]
+
     Path03,
-    #[cfg(feature = "primary")]
+
     Rev01,
-    #[cfg(feature = "primary")]
+
     Rev02,
-    #[cfg(feature = "primary")]
+
     Proj,
 }
 
@@ -74,25 +67,25 @@ impl Rule {
             Rule::Exec01 => "R-EXEC-01",
             Rule::Dynamic => RULE_DYNAMIC,
             Rule::Parse => RULE_UNPARSABLE,
-            #[cfg(feature = "primary")]
+
             Rule::Own01 => "R-OWN-01",
-            #[cfg(feature = "primary")]
+
             Rule::Claude01 => "R-CLAUDE-01",
-            #[cfg(feature = "primary")]
+
             Rule::Ctx01 => "R-CTX-01",
-            #[cfg(feature = "primary")]
+
             Rule::Lane01 => "R-LANE-01",
-            #[cfg(feature = "primary")]
+
             Rule::Lane02 => "R-LANE-02",
-            #[cfg(feature = "primary")]
+
             Rule::Path02 => "R-PATH-02",
-            #[cfg(feature = "primary")]
+
             Rule::Path03 => "R-PATH-03",
-            #[cfg(feature = "primary")]
+
             Rule::Rev01 => "R-REV-01",
-            #[cfg(feature = "primary")]
+
             Rule::Rev02 => "R-REV-02",
-            #[cfg(feature = "primary")]
+
             Rule::Proj => "R-PROJ-*",
         }
     }
@@ -100,7 +93,7 @@ impl Rule {
 
 /// What a rule found; the texts are built from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(feature = "primary"), allow(dead_code))]
+
 pub(crate) enum What {
     Unparsable,
     Dynamic,
@@ -169,9 +162,9 @@ pub(crate) enum Out {
     Ask(Hit),
 }
 
-/// The actor, with every role present whatever the features (only `Executor` is built without `primary`).
+/// The actor, normalized for the rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(feature = "primary"), allow(dead_code))]
+
 pub(crate) enum Kind {
     Interactive,
     Orchestrator,
@@ -189,25 +182,24 @@ pub(crate) enum Kind {
 impl Kind {
     fn of(actor: Actor) -> Kind {
         match actor {
-            #[cfg(feature = "primary")]
             Actor::Interactive => Kind::Interactive,
-            #[cfg(feature = "primary")]
+
             Actor::Orchestrator => Kind::Orchestrator,
-            #[cfg(feature = "primary")]
+
             Actor::Lane => Kind::Lane,
-            #[cfg(feature = "primary")]
+
             Actor::Fixer => Kind::Fixer,
-            #[cfg(feature = "primary")]
+
             Actor::Reviewer => Kind::Reviewer,
-            #[cfg(feature = "primary")]
+
             Actor::BriefWriter => Kind::BriefWriter,
-            #[cfg(feature = "primary")]
+
             Actor::Merger => Kind::Merger,
-            #[cfg(feature = "primary")]
+
             Actor::Scribe => Kind::Scribe,
-            #[cfg(feature = "primary")]
+
             Actor::Digest => Kind::Digest,
-            #[cfg(feature = "primary")]
+
             Actor::Subagent => Kind::Subagent,
             Actor::Executor => Kind::Executor,
         }
@@ -238,7 +230,6 @@ impl Kind {
         matches!(self, Kind::Lane | Kind::Fixer | Kind::Subagent | Kind::Executor)
     }
 
-    #[cfg(feature = "primary")]
     fn reviewer(self) -> bool {
         matches!(self, Kind::Reviewer | Kind::Digest)
     }
@@ -251,14 +242,13 @@ pub(crate) struct At<'a> {
     pub canon: &'a dyn Fn(&Path) -> Option<PathBuf>,
     /// Reads a script file a command runs (`BashContext::read_script`); `None`: scripts are not read. Only the
     /// primary side's desktop-app check reads scripts.
-    #[cfg_attr(not(feature = "primary"), allow(dead_code))]
     pub read: Option<Reader<'a>>,
 }
 
 /// A caller's script reader: the text-only form (`BashContext::read_script`) or the form that also reports a
 /// file it could not read in full (`BashContext::read_script_file`).
 #[derive(Clone, Copy)]
-#[cfg_attr(not(feature = "primary"), allow(dead_code))]
+
 pub(crate) enum Reader<'a> {
     Text(crate::ReadScript<'a>),
     File(crate::ReadScriptFile<'a>),
@@ -276,35 +266,24 @@ pub(crate) struct View<'a> {
     worktree: Option<String>,
     integ: Option<String>,
     roots: Vec<String>,
-    #[cfg_attr(not(feature = "primary"), allow(dead_code))]
+
     briefs: Option<String>,
-    #[cfg_attr(not(feature = "primary"), allow(dead_code))]
+
     reviews: Vec<String>,
-    #[cfg_attr(not(feature = "primary"), allow(dead_code))]
+
     decisions: Vec<String>,
     ops: Option<String>,
     git_caster: Option<String>,
     exec_homes: Vec<String>,
-    read_also: Vec<String>,
     secret: Arc<PatternSet>,
     protected: Arc<PatternSet>,
     denied: &'a [CommandMatch],
     fail: FailMode,
-    /// Outside a lane worktree, the checkout is taken to be on the integration branch (the primary side).
-    assume_integration: bool,
-    #[cfg(feature = "primary")]
     owner: &'a [Vec<String>],
-    #[cfg(feature = "primary")]
     tests: Vec<Vec<String>>,
-    #[cfg(feature = "primary")]
     deny_bash: &'a [BashRule],
-    #[cfg(feature = "primary")]
     ctx_guard: GuardMode,
-    #[cfg(feature = "primary")]
     read_commands: &'a [Vec<String>],
-    /// R-OWN-01's desktop-app check: on for a primary spec, off for the guard's.
-    #[cfg(feature = "primary")]
-    app_guard: bool,
 }
 
 fn opt_key(p: &Option<PathBuf>) -> Option<String> {
@@ -365,69 +344,16 @@ impl<'a> View<'a> {
             ops: opt_key(&p.roots.ops),
             git_caster: opt_key(&p.roots.git_common).map(|g| format!("{g}/caster")),
             exec_homes: p.roots.executor_homes.iter().map(|h| key(h)).collect(),
-            read_also: Vec::new(),
             roots,
             secret,
             protected,
             denied: &p.denied_commands,
             fail: p.fail,
-            assume_integration: true,
-            #[cfg(feature = "primary")]
             owner: &p.owner_commands,
-            #[cfg(feature = "primary")]
             tests: test_prefixes(&p.test_commands),
-            #[cfg(feature = "primary")]
             deny_bash: &p.deny_bash,
-            #[cfg(feature = "primary")]
             ctx_guard: p.orchestrator_guard,
-            #[cfg(feature = "primary")]
             read_commands: &p.read_commands,
-            #[cfg(feature = "primary")]
-            app_guard: true,
-        }
-    }
-
-    pub(crate) fn from_guard(g: &'a GuardSpec) -> View<'a> {
-        let clone = (!g.clone.as_os_str().is_empty()).then(|| key(&g.clone));
-        View {
-            kind: Kind::Executor,
-            integration: g.integration.clone(),
-            protected_branches: if g.integration.is_empty() {
-                Vec::new()
-            } else {
-                vec![g.integration.clone()]
-            },
-            hooks_path: g.hooks_path.clone(),
-            home: None,
-            repo: clone.clone(),
-            repo_path: (!g.clone.as_os_str().is_empty()).then(|| g.clone.clone()),
-            worktree: clone.clone(),
-            integ: None,
-            roots: clone.iter().cloned().collect(),
-            briefs: None,
-            reviews: Vec::new(),
-            decisions: Vec::new(),
-            ops: None,
-            git_caster: None,
-            exec_homes: Vec::new(),
-            read_also: g.read_also.iter().map(|p| key(p)).collect(),
-            secret: Arc::default(),
-            protected: Arc::default(),
-            denied: &g.denied_commands,
-            fail: g.fail,
-            assume_integration: false,
-            #[cfg(feature = "primary")]
-            owner: &[],
-            #[cfg(feature = "primary")]
-            tests: Vec::new(),
-            #[cfg(feature = "primary")]
-            deny_bash: &[],
-            #[cfg(feature = "primary")]
-            ctx_guard: GuardMode::Off,
-            #[cfg(feature = "primary")]
-            read_commands: &[],
-            #[cfg(feature = "primary")]
-            app_guard: false,
         }
     }
 
@@ -438,7 +364,6 @@ impl<'a> View<'a> {
     /// The directory a command runs in when the caller does not say: the lane worktree, the integration
     /// worktree for the merger, else the main root.
     pub(crate) fn default_cwd(&self) -> PathBuf {
-        #[cfg(feature = "primary")]
         if self.kind == Kind::Merger
             && let Some(i) = &self.integ
         {
@@ -481,9 +406,6 @@ impl<'a> View<'a> {
         if initial && at.branch.is_some() {
             return at.branch.clone();
         }
-        if !self.assume_integration {
-            return None;
-        }
         if let Some(w) = &self.worktree
             && inside(dir, w)
         {
@@ -507,12 +429,9 @@ impl<'a> View<'a> {
     // ---- commands ---------------------------------------------------------------------------------------------
 
     pub(crate) fn command(&self, command: &str, shell: Shell, background: bool, at: &At) -> Out {
-        #[cfg(feature = "primary")]
         if background && self.kind.subagent() {
             return Out::Deny(hit(Rule::Lane01, What::Background));
         }
-        #[cfg(not(feature = "primary"))]
-        let _ = background;
         let mut st = St {
             cwd: at.cwd.clone(),
             cwd_known: true,
@@ -563,14 +482,13 @@ impl<'a> View<'a> {
             },
             None => st.cwd.clone(),
         };
-        #[cfg(feature = "primary")]
-        if self.app_guard
-            && self.kind != Kind::Interactive
+
+        if self.kind != Kind::Interactive
             && let Some(what) = self.app_launch(seg, &cwd, at)
         {
             return Out::Deny(hit(Rule::Own01, what));
         }
-        #[cfg(feature = "primary")]
+
         if seg.net_member && self.kind.reviewer() {
             return Out::Deny(hit(Rule::Rev01, What::NetMember));
         }
@@ -597,7 +515,7 @@ impl<'a> View<'a> {
                 }
             };
         }
-        #[cfg(feature = "primary")]
+
         if self.kind != Kind::Interactive
             && let Some(cmd) = self
                 .owner
@@ -609,7 +527,7 @@ impl<'a> View<'a> {
         // R-LANE-02 (E3): only the orchestrator and the engine record reviews and decide findings; a lane, a fixer,
         // a brief writer (every engine step role that is not read-only, whose allowlist R-REV-01 keeps) and every
         // other subagent never does.
-        #[cfg(feature = "primary")]
+
         if matches!(
             self.kind,
             Kind::Lane
@@ -628,7 +546,7 @@ impl<'a> View<'a> {
         // R-LANE-02 (E3): the engine stages, finishes and aborts its merges itself, so no engine step role does: a
         // lane, a fixer, a brief writer, a reviewer (the planner and the decider act as one) or the digest. The 0.1
         // flow's merger keeps them, as do the orchestrator and the owner.
-        #[cfg(feature = "primary")]
+
         if matches!(
             self.kind,
             Kind::Lane | Kind::Fixer | Kind::BriefWriter | Kind::Reviewer | Kind::Digest
@@ -662,7 +580,7 @@ impl<'a> View<'a> {
                 return Out::Deny(hit(Rule::Git01, What::RawPush("gh api".into())));
             }
         }
-        #[cfg(feature = "primary")]
+
         {
             take!(self.background(seg, segs, i, &name));
             if self.kind.reviewer() {
@@ -696,7 +614,6 @@ impl<'a> View<'a> {
     /// app (`explorer.exe`, `rundll32`, `Invoke-Item` ...), a PowerShell `-Command` or `-EncodedCommand` line
     /// that names it, inline interpreter code that names it, and a script file whose text names it when the
     /// caller gave a reader (or that the reader found but could not read in full: [`crate::ScriptFile`]).
-    #[cfg(feature = "primary")]
     fn app_launch(&self, seg: &Seg, cwd: &Path, at: &At) -> Option<What> {
         if let Some(how) = self.app_command(seg, cwd) {
             return Some(What::AppLaunch(how));
@@ -705,7 +622,6 @@ impl<'a> View<'a> {
     }
 
     /// The command-line forms of [`Self::app_launch`]: everything but a script file.
-    #[cfg(feature = "primary")]
     fn app_command(&self, seg: &Seg, cwd: &Path) -> Option<String> {
         if seg.pwsh_text.as_deref().is_some_and(names_app) {
             return Some("a PowerShell command that names the desktop app".into());
@@ -741,7 +657,6 @@ impl<'a> View<'a> {
     /// (a shell runs a text file without one as a script), unless it is a native executable
     /// ([`crate::ScriptFile::Binary`]). Only the text-only reader (`BashContext::read_script`), which may hand over a
     /// binary as text, keeps the older rule that a file run by its path counts only with a `#!` line.
-    #[cfg(feature = "primary")]
     fn app_script(&self, seg: &Seg, cwd: &Path, at: &At) -> Option<What> {
         let read = at.read?;
         let name = command_name(&seg.words.first()?.text);
@@ -768,7 +683,6 @@ impl<'a> View<'a> {
     }
 
     fn denied_rule(&self) -> Rule {
-        #[cfg(feature = "primary")]
         if self.kind != Kind::Executor {
             return Rule::Claude01;
         }
@@ -776,7 +690,6 @@ impl<'a> View<'a> {
     }
 
     fn names_a_listed_command(&self, name: &str) -> bool {
-        #[cfg(feature = "primary")]
         if self
             .owner
             .iter()
@@ -941,7 +854,7 @@ impl<'a> View<'a> {
         {
             return Out::Deny(h);
         }
-        #[cfg(feature = "primary")]
+
         {
             if self.kind.reviewer()
                 && let Some(h) = reviewer_git(sub, &call)
@@ -953,8 +866,6 @@ impl<'a> View<'a> {
                 return ctx;
             }
         }
-        #[cfg(not(feature = "primary"))]
-        let _ = (segs, i);
         // A git command that works in another checkout is a write there.
         if !initial
             && !git_reads_only(sub, &call)
@@ -1218,19 +1129,19 @@ impl<'a> View<'a> {
                 Rule::Exec01,
                 "this repository",
             ),
-            #[cfg(feature = "primary")]
+
             Kind::Lane | Kind::Fixer => (
                 self.worktree.as_ref().or(self.repo.as_ref()),
                 Rule::Path02,
                 "the lane worktree",
             ),
-            #[cfg(feature = "primary")]
+
             Kind::BriefWriter => (
                 self.briefs.as_ref().or(self.repo.as_ref()),
                 Rule::Path02,
                 "paths.briefs",
             ),
-            #[cfg(feature = "primary")]
+
             Kind::Merger => (
                 self.integ.as_ref().or(self.repo.as_ref()),
                 Rule::Path03,
@@ -1257,7 +1168,7 @@ impl<'a> View<'a> {
         if !st.cwd_known && self.kind.strict() {
             return Some(hit(Rule::Dynamic, What::NotLiteral(k.to_string())));
         }
-        #[cfg(feature = "primary")]
+
         if self.kind.reviewer() {
             if !bash {
                 return Some(hit(Rule::Rev01, What::ReviewerWrite));
@@ -1268,12 +1179,10 @@ impl<'a> View<'a> {
             });
             return (!in_scratch).then(|| hit(Rule::Rev01, What::ScratchOnly(k.to_string())));
         }
-        #[cfg(not(feature = "primary"))]
-        let _ = bash;
         if self.kind.guards_protected() && self.protected.hits(k, reach, glob) {
             return Some(hit(Rule::Lane04, What::Protected(k.to_string())));
         }
-        #[cfg(feature = "primary")]
+
         if matches!(self.kind, Kind::Lane | Kind::Fixer | Kind::Subagent) && self.decisions.iter().any(covers) {
             return Some(hit(Rule::Lane02, What::Decisions(k.to_string())));
         }
@@ -1292,12 +1201,12 @@ impl<'a> View<'a> {
         }
         if self.kind == Kind::Executor && path_like {
             let clone = self.worktree.as_ref().or(self.repo.as_ref());
-            let ok = clone.is_some_and(|r| inside(k, r)) || self.read_also.iter().any(|r| inside(k, r));
+            let ok = clone.is_some_and(|r| inside(k, r));
             if !ok {
                 return Some(hit(Rule::Exec01, What::Outside(k.to_string(), "this repository")));
             }
         }
-        #[cfg(feature = "primary")]
+
         if self.kind.reviewer() {
             let blind = self.reviews.iter().chain(self.decisions.iter()).chain(self.ops.iter());
             for b in blind {
@@ -1309,7 +1218,7 @@ impl<'a> View<'a> {
         None
     }
 
-    /// A tool's read or write of one path (`check_path`, and the guard's tool calls).
+    /// A tool's read or write of one path (`check_path`).
     pub(crate) fn path(&self, raw: &str, cwd: &Path, access: Access, canon: &dyn Fn(&Path) -> Option<PathBuf>) -> Out {
         let raw = raw.trim();
         if raw.is_empty() || paths::is_device(raw) {
@@ -1369,21 +1278,22 @@ impl<'a> View<'a> {
 
     /// The actor's writes are confined to a root, so a target the check cannot read is refused.
     fn writes_confined(&self) -> bool {
-        match self.kind {
-            Kind::Executor => true,
-            #[cfg(feature = "primary")]
-            Kind::Lane | Kind::Fixer | Kind::BriefWriter | Kind::Merger | Kind::Reviewer | Kind::Digest => true,
-            _ => false,
-        }
+        matches!(
+            self.kind,
+            Kind::Executor
+                | Kind::Lane
+                | Kind::Fixer
+                | Kind::BriefWriter
+                | Kind::Merger
+                | Kind::Reviewer
+                | Kind::Digest
+        )
     }
 
     fn not_literal(&self, text: &str) -> Hit {
         let rule = match self.kind {
-            #[cfg(feature = "primary")]
             Kind::Lane | Kind::Fixer | Kind::BriefWriter => Rule::Path02,
-            #[cfg(feature = "primary")]
             Kind::Merger => Rule::Path03,
-            #[cfg(feature = "primary")]
             Kind::Reviewer | Kind::Digest => Rule::Rev01,
             _ => Rule::Exec01,
         };
@@ -1440,9 +1350,8 @@ impl<'a> View<'a> {
         Out::Allow
     }
 
-    // ---- primary-only rules -----------------------------------------------------------------------------------
+    // ---- role-specific rules -----------------------------------------------------------------------------------
 
-    #[cfg(feature = "primary")]
     fn background(&self, seg: &Seg, segs: &[Seg], i: usize, name: &str) -> Out {
         if !self.kind.subagent() {
             return Out::Allow;
@@ -1467,7 +1376,6 @@ impl<'a> View<'a> {
         Out::Allow
     }
 
-    #[cfg(feature = "primary")]
     fn reviewer_command(&self, seg: &Seg, argv: &[String], name: &str, cwd: &Path, st: &St) -> Out {
         let deny = |what: &str| Out::Deny(hit(Rule::Rev01, What::NotAllowed(what.to_string())));
         // The configured test commands, run inside the lane worktree.
@@ -1533,7 +1441,6 @@ impl<'a> View<'a> {
     /// An environment prefix can make a read-only command run another program (`GIT_EXTERNAL_DIFF`, `PAGER`,
     /// `RIPGREP_CONFIG_PATH`, `PATH`), so a reviewer sets only locale and display variables. The configured
     /// test commands run the project's code anyway and take any prefix.
-    #[cfg(feature = "primary")]
     fn reviewer_env(&self, seg: &Seg, argv: &[String]) -> Out {
         if self.tests.iter().any(|t| starts_with_command(argv, t)) {
             return Out::Allow;
@@ -1544,7 +1451,6 @@ impl<'a> View<'a> {
         }
     }
 
-    #[cfg(feature = "primary")]
     fn context_guard(&self, seg: &Seg, segs: &[Seg], i: usize, name: &str) -> Out {
         if self.kind != Kind::Orchestrator || self.ctx_guard == GuardMode::Off {
             return Out::Allow;
@@ -1563,7 +1469,6 @@ impl<'a> View<'a> {
         }
     }
 
-    #[cfg(feature = "primary")]
     fn ctx(&self, what: What) -> Out {
         match self.ctx_guard {
             GuardMode::Warn => Out::Ask(hit(Rule::Ctx01, what)),
@@ -1572,7 +1477,6 @@ impl<'a> View<'a> {
         }
     }
 
-    #[cfg(feature = "primary")]
     fn context_git(&self, sub: &str, call: &GitCall, segs: &[Seg], i: usize) -> Out {
         if self.kind != Kind::Orchestrator || self.ctx_guard == GuardMode::Off || output_contained(segs, i) {
             return Out::Allow;
@@ -1651,7 +1555,6 @@ impl<'a> View<'a> {
         }
     }
 
-    #[cfg(feature = "primary")]
     fn project_rules(&self, seg: &Seg, name: &str) -> Out {
         if self.deny_bash.is_empty() {
             return Out::Allow;
@@ -2232,11 +2135,9 @@ fn cmd_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
 }
 
 /// The `caster` commands that record a review or decide a finding (R-LANE-02, E3).
-#[cfg(feature = "primary")]
 const REVIEW_WRITES: [[&str; 3]; 2] = [["caster", "review", "record"], ["caster", "review", "decide"]];
 
 /// The `caster` commands that stage, finish or abort a merge, which no engine step role runs (R-LANE-02, E3).
-#[cfg(feature = "primary")]
 const MERGE_WRITES: [[&str; 3]; 3] = [
     ["caster", "merge", "stage"],
     ["caster", "merge", "finish"],
@@ -2373,7 +2274,6 @@ fn git_env_denied(name: &str, value: &str) -> bool {
 
 /// The one owner command with a non-owner form: `caster decision add --from-question N` records an answer the
 /// owner already gave (`ask answer`), while `decision add <text>` is the owner's own act (R-OWN-01).
-#[cfg(feature = "primary")]
 fn owner_exception(argv: &[String], pattern: &[String]) -> bool {
     let is_decision_add = pattern.len() == 3 && pattern[1] == "decision" && pattern[2] == "add";
     if !is_decision_add {
@@ -2468,7 +2368,6 @@ pub(crate) fn matches_command(cm: &CommandMatch, argv: &[String]) -> bool {
 }
 
 /// The test commands as argv prefixes, each segment of each command on its own.
-#[cfg(feature = "primary")]
 fn test_prefixes(commands: &[String]) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     for c in commands {
@@ -2483,7 +2382,6 @@ fn test_prefixes(commands: &[String]) -> Vec<Vec<String>> {
     out
 }
 
-#[cfg(feature = "primary")]
 fn starts_with_command(argv: &[String], prefix: &[String]) -> bool {
     argv.len() >= prefix.len()
         && !prefix.is_empty()
@@ -2492,7 +2390,6 @@ fn starts_with_command(argv: &[String], prefix: &[String]) -> bool {
 }
 
 /// The segment's standard output goes to a file or into a filter that bounds it (`head`, `tail`, `grep` ...).
-#[cfg(feature = "primary")]
 fn output_contained(segs: &[Seg], i: usize) -> bool {
     let seg = &segs[i];
     if seg.redirects.iter().any(|r| r.writes() && r.stdout) {
@@ -2525,7 +2422,6 @@ fn output_contained(segs: &[Seg], i: usize) -> bool {
     })
 }
 
-#[cfg(feature = "primary")]
 fn reviewer_git(sub: &str, call: &GitCall) -> Option<Hit> {
     let deny = |what: String| Some(hit(Rule::Rev01, What::NotAllowed(what)));
     for g in &call.globals {
@@ -2605,7 +2501,6 @@ fn reviewer_git(sub: &str, call: &GitCall) -> Option<Hit> {
 }
 
 /// `--<full>` or a unique prefix of it at least `min` letters long, with or without `=value`.
-#[cfg(feature = "primary")]
 fn long_prefix(arg: &str, full: &str, min: usize) -> bool {
     arg.strip_prefix("--")
         .map(|n| n.split_once('=').map_or(n, |(name, _)| name))
@@ -2613,7 +2508,6 @@ fn long_prefix(arg: &str, full: &str, min: usize) -> bool {
 }
 
 /// The environment variables a reviewer may set before a read-only command: locale and display only.
-#[cfg(feature = "primary")]
 fn reviewer_env_ok(name: &str) -> bool {
     let upper = name.to_uppercase();
     upper.starts_with("LC_")
@@ -2623,13 +2517,11 @@ fn reviewer_env_ok(name: &str) -> bool {
         )
 }
 
-#[cfg(feature = "primary")]
 const SH_READ: &[&str] = &[
     "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "sort", "uniq", "cut", "diff", "cmp", "stat",
     "file", "pwd", "echo", "printf", "find", "cd", "pushd", "popd", "true", "false",
 ];
 
-#[cfg(feature = "primary")]
 const PWSH_READ: &[&str] = &[
     "get-content",
     "gc",
@@ -2828,13 +2720,10 @@ fn secret_variable(w: &Word) -> bool {
 }
 
 /// The desktop app's binary name (app.md §3.12).
-#[cfg(feature = "primary")]
 const APP_BINARY: &str = "caster-app";
 /// The CLI command that starts the desktop app.
-#[cfg(feature = "primary")]
 const APP_COMMAND: [&str; 2] = ["caster", "app"];
 /// Programs that start whatever their arguments name: a file, a shortcut, a DLL entry point or a command line.
-#[cfg(feature = "primary")]
 const APP_LAUNCHERS: &[&str] = &[
     "explorer",
     "rundll32",
@@ -2867,7 +2756,6 @@ const APP_LAUNCHERS: &[&str] = &[
 
 /// Whether a text names the desktop app: its binary (`caster-app`, `caster-app.exe`), `caster app` written as
 /// words or as a list (`"caster", "app"`), or the app's identifier.
-#[cfg(feature = "primary")]
 pub(crate) fn names_app(text: &str) -> bool {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -2880,7 +2768,6 @@ pub(crate) fn names_app(text: &str) -> bool {
 /// `cargo run` or `cargo r` (after an optional `+toolchain` and global options) with a `--manifest-path` that
 /// names the app's crate. `-p`, `--package` and `--bin` need no check here: the lexer has already turned
 /// `cargo run -p caster-app` into `caster-app`.
-#[cfg(feature = "primary")]
 fn cargo_runs_app(argv: &[String]) -> bool {
     let Some(at) = lex::cargo_run_at(argv) else {
         return false;
@@ -2900,7 +2787,6 @@ fn cargo_runs_app(argv: &[String]) -> bool {
 
 /// Whether a directory is the desktop app's crate or inside it (`crates/caster-app`): the name is the only
 /// thing a `cargo run` or `tauri dev` started there shows of the app.
-#[cfg(feature = "primary")]
 fn in_app_crate(cwd: &Path) -> bool {
     cwd.components()
         .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(APP_BINARY))
@@ -2909,7 +2795,6 @@ fn in_app_crate(cwd: &Path) -> bool {
 /// A command that builds and starts the project of its directory: `cargo run` or `cargo r` with no
 /// `--manifest-path` (with `-p` or `--bin` the lexer has already named the binary), and Tauri's development run
 /// (`cargo tauri dev`, `npx tauri dev`, `npm run tauri dev`).
-#[cfg(feature = "primary")]
 fn dev_run(argv: &[String], name: &str) -> bool {
     if name == "cargo" && lex::cargo_run_at(argv).is_some() && !argv.iter().any(|a| a.starts_with("--manifest-path")) {
         return true;
@@ -2921,7 +2806,6 @@ fn dev_run(argv: &[String], name: &str) -> bool {
 /// The script file a segment runs, and whether it is run by its path with no script extension (`true`: any path
 /// that is not a Windows executable, where a native executable is no script). `false` for a path with a script
 /// extension, a shell or an interpreter's first operand, `source` and `.`, and PowerShell's `-File`.
-#[cfg(feature = "primary")]
 fn script_word<'s>(seg: &'s Seg, name: &str) -> Option<(&'s Word, bool)> {
     const SCRIPT_EXTS: &[&str] = &[
         "sh", "bash", "ps1", "psm1", "bat", "cmd", "py", "js", "mjs", "cjs", "ts", "vbs", "rb", "pl",
@@ -3089,7 +2973,7 @@ mod tests {
 
     /// The R-REV-01 path for `caster` ops with effect Read, through `PolicySpec::read_commands`: a listed
     /// prefix passes for the reviewer, anything else still meets the allowlist.
-    #[cfg(feature = "primary")]
+
     #[test]
     fn reviewer_read_ops_follow_read_commands() {
         let p = PolicySpec {
@@ -3123,7 +3007,7 @@ mod tests {
     }
 
     /// `decision add --from-question` is no owner act; the free-text form is (R-OWN-01).
-    #[cfg(feature = "primary")]
+
     #[test]
     fn decision_add_from_question_is_not_an_owner_command() {
         let p = PolicySpec {

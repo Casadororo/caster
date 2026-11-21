@@ -3,19 +3,16 @@
 //!
 //! 1. builds `caster` and `caster-engine` in release (`cargo build --release --locked -p caster -p caster-engine
 //!    --bins`);
-//! 2. builds `caster-guard` alone, in release, with the home, cargo home and checkout paths remapped (the build
-//!    of `xtask guard-scan`, in `<target>/guard-scan`; architecture §2, feature unification);
-//! 3. scans those binaries as guard-scan does: the guard for every leak term (GS001), `caster` for the
-//!    `canary-endpoint` marker (GS002). With a finding it writes nothing;
-//! 4. builds the desktop app when Node is present (docs/design/app.md §5.7): the frontend and `caster-app` in
+//! 2. scans `caster` as guard-scan does for the `canary-endpoint` marker (GS002). With a finding it writes nothing;
+//! 3. builds the desktop app when Node is present (docs/design/app.md §5.7): the frontend and `caster-app` in
 //!    release with `custom-protocol` (the **portable exe**), then, when the Tauri CLI 2 that `npm ci` installs from
 //!    `app/package.json` is there, the per-user **NSIS installer** (`caster_<version>_x64-setup.exe`). Without Node
 //!    it says `app: skipped: node not installed`; without the CLI, `installer: skipped: tauri-cli not installed`;
-//! 5. checks the app's sizes against the budget of app.md §5.9 (portable exe 24 MB or less, installer 10 MB or
+//! 4. checks the app's sizes against the budget of app.md §5.9 (portable exe 24 MB or less, installer 10 MB or
 //!    less, 1 MB = 1,000,000 bytes). Over budget it writes nothing (DIST001);
-//! 6. copies the binaries (and the app's files) to `build/dist/caster-<version>-<host target>/`, replacing what an
+//! 5. copies the binaries (and the app's files) to `build/dist/caster-<version>-<host target>/`, replacing what an
 //!    earlier run wrote there, and writes `build/dist/sha256sums.txt` in `sha256sum` format;
-//! 7. runs the README quickstart against a fresh fixture repository with those binaries first on `PATH`
+//! 6. runs the README quickstart against a fresh fixture repository with those binaries first on `PATH`
 //!    (`--no-smoke` skips it).
 //!
 //! `sh scripts/install.sh --dist build/dist` (or `./scripts/install.ps1 -Dist build\dist`) checks the sums and
@@ -33,7 +30,7 @@ pub const DIST_DIR: &str = "build/dist";
 /// The checksum file in the output dir.
 pub const SUMS: &str = "sha256sums.txt";
 /// The binaries of a release, by package (each package's binary has its name).
-pub const BINARIES: &[&str] = &["caster", "caster-engine", "caster-guard"];
+pub const BINARIES: &[&str] = &["caster", "caster-engine"];
 /// The portable app exe's budget in bytes (docs/design/app.md §5.9: 24 MB or less).
 pub const PORTABLE_MAX: u64 = 24_000_000;
 /// The installer's budget in bytes (app.md §5.9: 10 MB or less).
@@ -165,7 +162,7 @@ fn build_release(root: &Path) -> Result<Vec<PathBuf>> {
     println!("dist: building caster and caster-engine (release)");
     output(&mut cmd, "cargo build --release -p caster -p caster-engine")?;
     let release = target_dir(root).join("release");
-    Ok(BINARIES[..BINARIES.len() - 1]
+    Ok(BINARIES
         .iter()
         .map(|b| release.join(format!("{b}{}", std::env::consts::EXE_SUFFIX)))
         .collect())
@@ -264,9 +261,7 @@ fn build_and_write(root: &Path, out: &Path) -> Result<Built> {
     let version = crate::manifests::workspace_version(root)?;
     let target = host_target()?;
     let mut binaries = build_release(root)?;
-    let guard = crate::guard_scan::build_guard(root)?;
     let scan = crate::guard_scan::GuardScanArgs {
-        guard: Some(guard.clone()),
         caster: Some(binaries[0].clone()),
         root: Some(root.to_path_buf()),
         ..Default::default()
@@ -276,7 +271,6 @@ fn build_and_write(root: &Path, out: &Path) -> Result<Built> {
     if !findings.is_empty() {
         return Ok(Built::Refused(findings));
     }
-    binaries.push(guard);
     let app = build_app(root)?;
     for line in &app.skipped {
         println!("dist: {line}");
@@ -376,11 +370,7 @@ mod tests {
         let rels: Vec<&str> = files.iter().map(|f| f.rel.as_str()).collect();
         assert_eq!(
             rels,
-            [
-                format!("{name}/caster{exe}"),
-                format!("{name}/caster-engine{exe}"),
-                format!("{name}/caster-guard{exe}")
-            ]
+            [format!("{name}/caster{exe}"), format!("{name}/caster-engine{exe}")]
         );
         for (f, b) in files.iter().zip(BINARIES) {
             let bytes = std::fs::read(out.join(&f.rel)).unwrap();
@@ -390,7 +380,7 @@ mod tests {
         }
         let sums = std::fs::read_to_string(out.join(SUMS)).unwrap();
         let lines: Vec<&str> = sums.lines().collect();
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 2);
         let mut by_path = files.clone();
         by_path.sort_by(|a, b| a.rel.cmp(&b.rel));
         for (line, f) in lines.iter().zip(&by_path) {

@@ -28,8 +28,7 @@ opt-level = 3
 opt-level = 2
 
 [workspace.dependencies]
-# Workspace crates. caster-guard is a binary only and is never a dependency; it takes
-# caster-policy with `default-features = false` through a direct path (architecture §2).
+# Workspace crates.
 caster = { path = "crates/caster" }
 caster-adopt = { path = "crates/caster-adopt" }
 caster-claude = { path = "crates/caster-claude" }

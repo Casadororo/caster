@@ -6,8 +6,6 @@
 //! (`ScriptFile::Binary`); no case touches the disk. A case runs with both reader forms, `read_script_file` and the
 //! text-only `read_script`, and must hold for each, unless it names one in `reader` (`file` or `text`) or has
 //! `unreadable` or `binary` rows, which only `read_script_file` can report.
-#![cfg(feature = "primary")]
-
 mod common;
 
 use caster_policy::{Access, BashContext, PolicySpec, ScriptFile, Shell, Verdict, check_bash_with, check_path};

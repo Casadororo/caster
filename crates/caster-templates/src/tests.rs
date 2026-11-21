@@ -62,7 +62,7 @@ fn ctx_for(name: &str, preset: &str) -> TemplateCtx {
             c.insert("run", json!(["cargo test -p parser"]));
         }
         "executors/kimi.block.toml.j2" | "executors/codex.block.toml.j2" => {
-            c.insert("guard", json!(r"C:\x\exec home\caster\caster-guard.exe"));
+            c.insert("guard", json!(r"C:\x\exec home\caster\sandbox-check.exe"));
             c.insert("policy", json!("/x/exec-home/caster/guard-policy.json"));
             c.insert("deny", json!(["Shell(git push*)", "Shell(git config*)"]));
         }
@@ -611,7 +611,7 @@ fn templates_vendor_blocks_are_tables_only() {
     assert_eq!(
         hook["command"].as_str(),
         Some(
-            r#""C:/x/exec home/caster/caster-guard.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
+            r#""C:/x/exec home/caster/sandbox-check.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
         )
     );
     let rules = kimi["permission"]["rules"].as_array().unwrap();
@@ -660,7 +660,7 @@ fn templates_codex_block_wires_the_guard() {
     assert_eq!(
         handler["command"].as_str(),
         Some(
-            r#""C:/x/exec home/caster/caster-guard.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
+            r#""C:/x/exec home/caster/sandbox-check.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
         )
     );
     // Appended to a config with its own tables and hooks, the file still parses and keeps both groups.

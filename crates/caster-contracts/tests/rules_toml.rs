@@ -64,7 +64,6 @@ const MANDATED: &[&str] = &[
     "policy_table_r_rev_01",
     "policy_table_r_proj",
     "git_option_abbrev_and_bundles",
-    "guard_policy_cases",
     "claude_quota_canary_absent",
     "claude_quota_host_pinned",
     "http_client_refuses_redirect",
@@ -97,7 +96,6 @@ const MANDATED: &[&str] = &[
     "merge_stage_refuses_protected",
     "merge_finish_reads_verify_from_integration",
     "report_has_no_canary",
-    "guard_reasons_are_neutral",
 ];
 
 /// The xtask checks of architecture §7.16.
