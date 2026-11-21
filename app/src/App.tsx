@@ -11,7 +11,7 @@ import { CommandPalette } from './components/ds/CommandPalette';
 import { Launcher } from './screens/Launcher';
 import { Overview } from './screens/Overview';
 import { NeedsYou } from './screens/NeedsYou';
-import { Session } from './screens/Session';
+import { Agents } from './screens/Agents';
 import { WorkMap } from './screens/WorkMap';
 import { Budget } from './screens/Budget';
 import { Decisions } from './screens/Decisions';
@@ -113,11 +113,11 @@ export function App() {
 
   let content: React.ReactNode;
   if (mode === null) content = <div className="page" data-testid="loading">Loading…</div>;
-  else if (mode.mode === 'launcher') content = <ErrorBoundary><Launcher note={mode.note}/></ErrorBoundary>;
-  else if (mode.mode === 'setup' && mode.setup) content = <ErrorBoundary><SetupFlow view={mode.setup}/></ErrorBoundary>;
+  else if (mode.mode === 'launcher') content = <ErrorBoundary screen="launcher"><Launcher note={mode.note}/></ErrorBoundary>;
+  else if (mode.mode === 'setup' && mode.setup) content = <ErrorBoundary screen="setup"><SetupFlow view={mode.setup}/></ErrorBoundary>;
   else {
-    const pages: Record<string, React.ReactNode> = { project: <Overview/>, needs: <NeedsYou/>, session: <Session/>, work: <WorkMap/>, budget: <Budget/>, decisions: <Decisions/>, settings: <Settings/>, diagnostics: <Diagnostics/> };
-    content = <AppFrame><ErrorBoundary key={screen}>{pages[screen] ?? <Overview/>}</ErrorBoundary></AppFrame>;
+    const pages: Record<string, React.ReactNode> = { project: <Overview/>, needs: <NeedsYou/>, agents: <Agents/>, work: <WorkMap/>, budget: <Budget/>, decisions: <Decisions/>, settings: <Settings/>, diagnostics: <Diagnostics/> };
+    content = <AppFrame><ErrorBoundary key={screen} screen={screen}>{pages[screen] ?? <Overview/>}</ErrorBoundary></AppFrame>;
   }
   return <ErrorBoundary>{content}{devtoolsMessage && <div className="devtools-notice" role="status" data-testid="devtools-status" onClick={() => setDevtoolsMessage(null)}>{devtoolsMessage}</div>}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>} {paletteOpen && mode?.mode === 'project' && <CommandPalette onClose={() => useAppStore.setState({ paletteOpen: false })}/>}</ErrorBoundary>;
 }

@@ -63,6 +63,12 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
     session_start_state: { state: 'none', session: null, since: null, exit: null, note: 'No live orchestrator was found.' },
     session_start: { state: 'none', session: null, since: null, exit: null, note: 'No live orchestrator was found.' },
     session_open_terminal: null,
+    engine_status: () => snapshot('status_none', 'engine'),
+    step_feed: (a: Record<string, unknown>) => { throw { code: 'USAGE', category: 'usage', message: `"${String(a.step)}" is not a step of this project's engine`, retryable: false }; },
+    act_engine_start: { cancelled: true, recorded: null },
+    act_engine_stop: { cancelled: true, recorded: null },
+    act_release: { cancelled: true, recorded: null },
+    frontend_error: null,
     settings_get: snapshot('settings_get'),
     settings_set: (a: Record<string, unknown>) => ({
       ...(snapshot('settings_get') as object),

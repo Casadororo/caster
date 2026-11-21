@@ -5,7 +5,7 @@ mod common;
 
 use caster_app::adopt::{self, CliCall, CliOutput, FakeCli, TransactionId};
 use caster_app::confirm::{Choice, Confirm, ConfirmRequest, FakeConfirm};
-use caster_app::ipc::types::{AdoptStepKind, ModeWord, OwnerLanguage, RowState, StepState};
+use caster_app::ipc::types::{AdoptStepKind, AdoptStepState, ModeWord, OwnerLanguage, RowState};
 use caster_app::launcher;
 use caster_app::state::AppCore;
 use caster_contracts::adopt::{
@@ -198,7 +198,7 @@ fn adopt_open_folder_and_apply_init_use_the_fakes() {
     snap("pick", &picked, f.world.scratch());
 
     let applied = adopt::adopt_apply(&f.core, AdoptStepKind::Init, Some(OwnerLanguage::En)).unwrap();
-    assert_eq!(applied.steps[1].state, StepState::Done);
+    assert_eq!(applied.steps[1].state, AdoptStepState::Done);
     assert_eq!(
         applied.steps[1].result.as_ref().unwrap().txn.as_deref(),
         Some("20261119-abcdef")
@@ -366,7 +366,7 @@ fn adopt_apply_refuses_a_changed_plan() {
     let f = flow(Choice::Run, [output(initial), init("+new = true\n")]);
     launcher::launcher_open_folder(&f.core).unwrap();
     let view = adopt::adopt_apply(&f.core, AdoptStepKind::Init, None).unwrap();
-    assert_eq!(view.steps[1].state, StepState::Refused);
+    assert_eq!(view.steps[1].state, AdoptStepState::Refused);
     assert!(view.steps[1].note.contains("folder changed"));
     let changed = view.plan.unwrap();
     assert_eq!(changed.files[0].lines.last().unwrap().text, "+new = true");
@@ -398,7 +398,7 @@ fn adopt_reports_a_failed_transaction() {
         result.note,
         "nothing was changed; run `caster init --yes` in a terminal"
     );
-    assert_eq!(view.steps[1].state, StepState::Failed);
+    assert_eq!(view.steps[1].state, AdoptStepState::Failed);
     assert_eq!(
         view.current,
         Some(AdoptStepKind::Init),
@@ -454,7 +454,7 @@ fn adopt_git_init_only_outside_a_repository() {
     );
     assert!(setup.plan.is_none());
     let view = adopt::adopt_apply(&f.core, AdoptStepKind::Git, None).unwrap();
-    assert_eq!(view.steps[0].state, StepState::Done);
+    assert_eq!(view.steps[0].state, AdoptStepState::Done);
     assert_eq!(view.current, Some(AdoptStepKind::Init), "Adopt comes next");
     assert_eq!(calls(&f.cli).iter().filter(|c| **c == CliCall::GitInit).count(), 1);
     assert!(view.plan.is_some());
@@ -464,7 +464,7 @@ fn adopt_git_init_only_outside_a_repository() {
     let mode = launcher::launcher_open_folder(&f.core).unwrap();
     assert_eq!(
         mode.setup.unwrap().steps[0].state,
-        StepState::Skipped,
+        AdoptStepState::Skipped,
         "already a repository"
     );
     adopt::adopt_apply(&f.core, AdoptStepKind::Git, None).unwrap();
@@ -634,7 +634,7 @@ fn adopt_undo_is_blocked_after_a_failed_setup() {
     launcher::launcher_open_folder(&f.core).unwrap();
     adopt::adopt_apply(&f.core, AdoptStepKind::Init, None).unwrap();
     let failed = adopt::adopt_apply(&f.core, AdoptStepKind::Setup, None).unwrap();
-    assert_eq!(failed.steps[2].state, StepState::Failed);
+    assert_eq!(failed.steps[2].state, AdoptStepState::Failed);
     assert_eq!(failed.current, Some(AdoptStepKind::Setup), "Try again stays on setup");
     let before = f.cli.calls().len();
     assert_eq!(adopt::adopt_undo(&f.core).unwrap_err().code, ErrorCode::Usage);
@@ -703,7 +703,7 @@ fn setup_flow_checks_only_after_setup() {
         Some(AdoptStepKind::Setup),
         "caster.toml is there: Set up on this machine"
     );
-    assert_eq!(view.steps[1].state, StepState::Skipped);
+    assert_eq!(view.steps[1].state, AdoptStepState::Skipped);
     assert_eq!(calls(&cli), [CliCall::SetupPlan]);
     assert_eq!(
         adopt::setup_checks(&core).unwrap_err().code,
@@ -724,7 +724,7 @@ fn setup_flow_checks_only_after_setup() {
         "doctor runs right after setup, once"
     );
     assert_eq!(checked.current, Some(AdoptStepKind::Checks));
-    assert_eq!(checked.steps[3].state, StepState::Done);
+    assert_eq!(checked.steps[3].state, AdoptStepState::Done);
     assert!(!checked.ready, "the fake setup listed nothing");
     assert!(cli.calls().iter().all(|c| c.cwd == root));
 
@@ -783,7 +783,7 @@ fn setup_flow_fix_buttons_target_the_folder() {
     };
     assert_eq!(button("GIT001").as_deref(), Some("Install the hooks…"));
     assert_eq!(button("CFG002").as_deref(), Some("Run setup…"));
-    assert_eq!(checked.steps[3].state, StepState::Failed);
+    assert_eq!(checked.steps[3].state, AdoptStepState::Failed);
     assert!(!checked.ready);
 
     let fixed = adopt::setup_fix(&core, "GIT001").unwrap();
@@ -1029,7 +1029,9 @@ fn checks_list_no_executor_check() {
     for c in &view.checks {
         assert_eq!(c.button, None, "{} has a button", c.check.id);
         assert_eq!(
-            caster_app::checks::checks_fix(&core, "demo", &c.check.id).unwrap_err().code,
+            caster_app::checks::checks_fix(&core, "demo", &c.check.id)
+                .unwrap_err()
+                .code,
             ErrorCode::Usage
         );
     }

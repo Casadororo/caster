@@ -208,3 +208,122 @@ fn trace_entry_shape_defaults_to_an_event_free_command() {
     let entry = TraceEntry::default();
     assert!(!entry.event && entry.args == Value::Null);
 }
+
+/// ui.md §5.5 (brief E4): a screen that throws is reported by its error boundary through `frontend_error`, which
+/// writes the screen, the error and the first lines of its stacks to `app.log`, a secret in them redacted, never
+/// written; Diagnostics and Copy diagnostics then carry it. A text over its cap is refused before anything is
+/// written, and a message with line breaks keeps its first line.
+#[test]
+fn a_screen_crash_is_written_to_app_log() {
+    let app = App::new();
+    let core = Arc::new(app.core);
+    let tauri_app = caster_app::builder(core.clone(), mock_builder())
+        .build(tauri::generate_context!())
+        .expect("the mock app builds");
+    let webview = tauri::WebviewWindowBuilder::new(&tauri_app, "main", Default::default())
+        .build()
+        .expect("the main window");
+    let call = |cmd: &str, body: Value| get_ipc_response(&webview, request(cmd, body));
+
+    // Assembled at run time, so this file holds no value the lint would refuse.
+    let token = format!("ghp_{}", "Qx7".repeat(12));
+    let stack: String = (0..40)
+        .map(|n| format!("    at frame{n} (Agents.tsx:{n}:1)\n"))
+        .collect();
+    let report = json!({
+        "screen": "agents",
+        "name": "TypeError",
+        "message": format!("Cannot read properties of undefined (reading 'items') near {token}\r\nsecond line"),
+        "stack": stack,
+        "components": "\n    at StepFeed\n    at Agents\n    at ErrorBoundary",
+    });
+    let sent = call("frontend_error", report);
+    assert!(sent.is_ok(), "{sent:?}");
+
+    let log = std::fs::read_to_string(core.paths.log()).unwrap();
+    assert!(!log.contains(&token), "the secret reached app.log: {log}");
+    assert!(log.contains("[redacted:"), "{log}");
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(
+        lines[0].contains(
+            " frontend_error agents: TypeError: Cannot read properties of undefined (reading 'items') near [redacted:"
+        ),
+        "{}",
+        lines[0]
+    );
+    assert!(!log.contains("second line"), "only the message's first line: {log}");
+    assert_eq!(lines.iter().filter(|l| l.starts_with("  stack: ")).count(), 20, "{log}");
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with("  component: ")).count(),
+        3,
+        "{log}"
+    );
+    assert!(lines.contains(&"  component: at StepFeed"), "{log}");
+
+    let d = diagnostics::get(&core);
+    assert!(
+        d.app_log.iter().any(|l| l.contains("frontend_error agents: TypeError")),
+        "{:?}",
+        d.app_log
+    );
+    let deliver = Arc::new(RecordingDeliver::default());
+    core.set_deliver(deliver.clone());
+    diagnostics::copy(&core).unwrap();
+    assert!(deliver.copies()[0].contains("frontend_error agents: TypeError"));
+
+    // A secret across the 300-character cut of a line is redacted whole before the cut, so no part of it is kept;
+    // bidi controls and the Unicode line separators become spaces, so they neither reorder nor split a line.
+    let cut = format!("{}{token} after", "word ".repeat(58));
+    assert!(cut.find("ghp_").unwrap() < 300 && cut.chars().count() > 300);
+    let spoof = json!({
+        "screen": "needs",
+        "name": "Range\u{2066}Error\u{2069}",
+        "message": "evil\u{202E}txt.exe\u{2028}spoofed line",
+        "stack": format!("{cut}\n    at x\u{202A}y\u{202C}\u{2029}z"),
+        "components": "",
+    });
+    assert!(call("frontend_error", spoof).is_ok());
+    let log = std::fs::read_to_string(core.paths.log()).unwrap();
+    let ours: Vec<&str> = log
+        .lines()
+        .skip_while(|l| !l.contains("frontend_error needs:"))
+        .collect();
+    assert!(ours.len() >= 3, "{log}");
+    assert!(!log.contains("ghp_"), "a part of the secret reached app.log: {log}");
+    assert!(
+        ours[0].ends_with("frontend_error needs: Range Error: evil txt.exe spoofed line"),
+        "{}",
+        ours[0]
+    );
+    assert!(ours[1].starts_with("  stack: word word "), "{}", ours[1]);
+    assert!(ours[1].ends_with('…'), "{}", ours[1]);
+    assert_eq!(ours[2], "  stack: at x y  z");
+    for c in [
+        '\u{2028}', '\u{2029}', '\u{202A}', '\u{202C}', '\u{202E}', '\u{2066}', '\u{2069}',
+    ] {
+        assert!(!log.contains(c), "{c:?} reached app.log: {log}");
+    }
+
+    // A text over its cap: refused before anything is written.
+    let before = std::fs::read_to_string(core.paths.log()).unwrap();
+    let empty = json!({ "screen": "", "name": "", "message": "", "stack": "", "components": "" });
+    for (field, max) in [
+        ("screen", 40),
+        ("name", 200),
+        ("message", 2000),
+        ("stack", 8000),
+        ("components", 8000),
+    ] {
+        let mut long = empty.clone();
+        long[field] = json!("x".repeat(max + 1));
+        assert!(call("frontend_error", long).is_err(), "{field}");
+    }
+    assert_eq!(std::fs::read_to_string(core.paths.log()).unwrap(), before);
+    // An empty report still names a screen and an error.
+    assert!(call("frontend_error", empty).is_ok());
+    let log = std::fs::read_to_string(core.paths.log()).unwrap();
+    assert!(
+        log.lines().last().unwrap().ends_with(" frontend_error app: Error: "),
+        "{log}"
+    );
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-act-engine-stop"
+description = "Enables the act_engine_stop command without any pre-configured scope."
+commands.allow = ["act_engine_stop"]
+
+[[permission]]
+identifier = "deny-act-engine-stop"
+description = "Denies the act_engine_stop command without any pre-configured scope."
+commands.deny = ["act_engine_stop"]

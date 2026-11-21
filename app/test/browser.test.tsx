@@ -20,6 +20,8 @@ describe('browser fixtures and errors', () => {
       ['empty', 'launcher-empty', 'No project yet'],
       ['read-errors', 'error-strip', 'git log failed in the demo fixture'],
       ['setup', 'setup-flow', 'Adopt website'],
+      ['waiting', 'engine-panel', 'Waiting for you'],
+      ['interrupted', 'engine-resume', 'Resume engine…'],
     ];
     for (const [name, landmark, text] of states) {
       reset();

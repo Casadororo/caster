@@ -6,7 +6,7 @@ mod common;
 
 use caster_app::adopt::{CliCall, CliOutput, FakeCli};
 use caster_app::confirm::{Choice, FakeConfirm};
-use caster_app::ipc::types::{AdoptStepKind, ModeWord, OwnerLanguage, RowState, StepState};
+use caster_app::ipc::types::{AdoptStepKind, AdoptStepState, ModeWord, OwnerLanguage, RowState};
 use caster_app::launcher::{self, Recent, RecentEntry};
 use caster_app::paths::{AppPaths, plain};
 use caster_app::projects::LaunchOpts;
@@ -392,7 +392,7 @@ fn launcher_create_runs_git_init_after_confirm() {
     assert_eq!(mode.mode, ModeWord::Setup);
     let setup = mode.setup.unwrap();
     assert_eq!(setup.current, Some(AdoptStepKind::Init), "the flow continues at Adopt");
-    assert_eq!(setup.steps[0].state, StepState::Done);
+    assert_eq!(setup.steps[0].state, AdoptStepState::Done);
     assert_eq!(
         setup.plan.as_ref().unwrap().summary,
         "creates 2 files, changes 2 files, sets 1 git config value"
@@ -432,7 +432,7 @@ fn launcher_open_classifies_folder() {
     let mode = open(other.root());
     assert_eq!(mode.mode, ModeWord::Setup);
     let setup = mode.setup.unwrap();
-    assert_eq!(setup.steps[1].state, StepState::Skipped);
+    assert_eq!(setup.steps[1].state, AdoptStepState::Skipped);
     assert_eq!(setup.current, Some(AdoptStepKind::Setup));
     caster_app::adopt::adopt_close(&core);
 

@@ -1,6 +1,6 @@
 # The desktop app
 
-The desktop app is the owner's surface in a window. It opens on a launcher with your caster projects; open one, and the window shows what needs you in it, where each slice stands, the budget, decisions, and the orchestrator's conversation. It reads the same contracts as the CLI through the same crate functions, so it shows the same truth. The full design is `docs/design/app.md`; your part in the method is in [The owner](../methodology/10-owner.md).
+The desktop app is the owner's surface in a window. It opens on a launcher with your caster projects; open one, and the window shows what needs you in it, where each slice stands, the budget, decisions, and the engine with its agents' streams. It reads the same contracts as the CLI through the same crate functions, so it shows the same truth. The full design is `docs/design/app.md`; your part in the method is in [The owner](../methodology/10-owner.md).
 
 It is a Tauri 2 app: a Rust core that links caster's crates, and a small Svelte page in the system's WebView2. There is no bundled browser and no Node at runtime. There is no server, no open port and no auto-update.
 
@@ -14,7 +14,9 @@ The app is built in slices. This guide describes the whole app as designed and m
 | The launcher: your projects, Create, Open folder, Remove from list, Delete to the Recycle Bin; one open project per window | D9 |
 | Packaging: the portable exe, the per-user installer, `cargo xtask install --app` | available |
 | Owner acts: answer, sign off, hold, go, allow protected paths, queue notes, each through a native confirm | D5a |
-| The Session screen: the orchestrator's conversation and a box to write to it | D5b |
+| The Engine panel on Project: the engine's state, its running steps, Start…, Stop… and Resume engine… | E4 |
+| The Agents screen (in place of Session): the engine's steps, running first, each with its live stream | E4 |
+| Send answers… on Needs you when an engine step waits on you | E4 |
 | Tray icon with the count, close to tray, `--hidden`, Settings, notifications (only if you allow them) | available |
 | Diagnostics, command-backed Copy diagnostics, and the DevTools setting with F12 | available |
 | Set up a folder from the launcher, one step at a time: git init, init and setup plans, Undo init, then doctor checks | D8a, D9 |
@@ -73,7 +75,7 @@ caster app --project acme-api
 
 `caster app --help` prints these; the app itself has no console. The Start menu entry and a double click on the exe start the app too, on the launcher. A project whose `caster.toml` does not load, a missing folder or an unknown ID opens the launcher with the reason in one line.
 
-**Only you can act through the app.** The app records owner acts only while its owner check passes (from D5a): no agent marker in its environment, no agent host among its ancestors, not in a sandbox, a `caster` CLI with the same major.minor version beside it or on `PATH`, the project's config loaded, and a launch proof. The launch proof holds when the app was started by `caster app` from your own terminal (which runs the CLI's full owner check first and hands the result over a one-line handshake) or by Windows Explorer (the Start menu, a shortcut, a double click). Started any other way, by a script, a scheduler, another program or a terminal an agent opened, the app is a read-only viewer: the rail footer says `owner acts: off`, the act buttons are hidden, and Needs you, Project and Session name the reason where the buttons would be (Project and Session also say how to reopen the app so it acts). Restart it from the Start menu or with `caster app` to act. Agents are denied launching the app at all (R-OWN-01).
+**Only you can act through the app.** The app records owner acts only while its owner check passes (from D5a): no agent marker in its environment, no agent host among its ancestors, not in a sandbox, a `caster` CLI with the same major.minor version beside it or on `PATH`, the project's config loaded, and a launch proof. The launch proof holds when the app was started by `caster app` from your own terminal (which runs the CLI's full owner check first and hands the result over a one-line handshake) or by Windows Explorer (the Start menu, a shortcut, a double click). Started any other way, by a script, a scheduler, another program or a terminal an agent opened, the app is a read-only viewer: the rail footer says `owner acts: off`, the act buttons are hidden, and Needs you and Project name the reason where the buttons would be (Project also says how to reopen the app so it acts). Restart it from the Start menu or with `caster app` to act. Agents are denied launching the app at all (R-OWN-01).
 
 A second launch while the app runs hands only `--project` and `-C` to the running app, which switches to that project (or its setup flow); it never acts.
 
@@ -104,19 +106,21 @@ Each apply shows a native confirm, reads the plan again and refuses if it change
 
 ## The window
 
-An open project fills the window with a left rail and a top bar. The top bar shows the project's name and **Close project** (Ctrl+Shift+W), which goes back to the launcher, then its integration branch, head and ahead/behind counts, the hold state (a red pill while a hold is active), the orchestrator session's state, the time of the last snapshot, and refresh (F5). One project is open at a time: opening another, from the launcher or with a second launch, replaces it. The rail switches screens and shows the Needs you count; its footer shows whether owner acts are on. Read errors show as thin amber lines under the top bar, never as dialogs, and the last good data stays on screen.
+An open project fills the window with a left rail and a top bar. The top bar shows the project's name and **Close project** (Ctrl+Shift+W), which goes back to the launcher, then its integration branch, head and ahead/behind counts, the hold state (a red pill while a hold is active), the engine's state, the time of the last snapshot, and refresh (F5). One project is open at a time: opening another, from the launcher or with a second launch, replaces it. The rail switches screens and shows the Needs you count; its footer shows whether owner acts are on. Read errors show as thin amber lines under the top bar, never as dialogs, and the last good data stays on screen.
 
 Changes on disk (the ledger, the ops files, git refs, the orchestrator's transcript) show within about a second; a slow periodic refresh backs that up. The quota refresh schedule comes from the user config's `[quota]`.
 
 ## The screens
 
-**Needs you.** Everything that waits on you in the open project, in this order: the hold, open questions (blocking groups first), gates ready for sign-off, protected-path requests from refused merges, sessions waiting for input, the budget verdict when it is `slow` or `hold`, and rejected slices without a diagnosis. From D5a each item has its action: take a question's default or answer it with the picked options and a note; sign off a gate whose covered slices are all merged; hold or go; allow exactly the refused paths of a protected request (never typed globs); open a waiting session in a terminal. Each action opens a native confirm, and nothing is written before you confirm.
+**Needs you.** Everything that waits on you in the open project, in this order: the hold, open questions (blocking groups first), gates ready for sign-off, protected-path requests from refused merges, sessions waiting for input, the budget verdict when it is `slow` or `hold`, and rejected slices without a diagnosis. From D5a each item has its action: take a question's default or answer it with the picked options and a note; sign off a gate whose covered slices are all merged; hold or go; allow exactly the refused paths of a protected request (never typed globs); open a waiting session in a terminal. From E4, when engine steps wait on your answers, **Send answers…** lists them and, after a native confirm, does what `caster ask release` does: they resume at the engine's next tick, and a question you left unanswered takes its default. Each action opens a native confirm, and nothing is written before you confirm.
 
-**Project.** The open project: a summary line (needs you, hold, branch, what is running, the budget, the orchestrator's state), then an overview with its status card, the `next` actions with their reasons (shown for your information; the app never runs them), and warnings. Below, **Checks**: **Run checks** shows doctor's findings with their status, evidence and fix as text, and D8b adds buttons only for the fixes in its closed table, each behind a native confirm.
+**Project.** The open project: a summary line (needs you, hold, branch, what is running, the budget, the orchestrator's state), then an overview with its status card, the **Engine panel** (E4), the `next` actions with their reasons (shown for your information; the app never runs them), and warnings. Below, **Checks**: **Run checks** shows doctor's findings with their status, evidence and fix as text, and D8b adds buttons only for the fixes in its closed table, each behind a native confirm.
 
 Executors were removed in 0.2: the app uses Claude, and Project has no executor section or login.
 
-**Session** (D5b). The orchestrator's conversation as a chat: your messages, its answers rendered as Markdown (no raw HTML, links shown as text), tool calls folded into one line per run, notices, turn ends and API errors. When no orchestrator is live, **Start orchestrator…** (also on the Project screen) shows a native confirm, then opens a terminal running `caster up` in the project's main root. The app types nothing into it, prevents a second start, and follows the start until the conversation appears or the terminal exits. The header names the session and has "Open in terminal", which opens `claude attach <short>` in a console window for whatever the chat cannot do (permission prompts, slash commands). The app hands no text to the session (since E2): to talk to the orchestrator, use "Open in terminal". The compose box keeps its draft, which survives restarts, except a draft the secret check matches, which stays in memory only; its "Send…" no longer reaches a session until the Agents screen replaces Session.
+**Engine panel** (E4, on Project). The engine's state with its reason: stopped, running, held, waiting for you, or limited until HH:MM. Below it, the running steps, each with its kind, slice, role, model, elapsed time, cost so far and the last line of its stream. One button acts, each behind a native confirm: **Start…** does what `caster engine start` does, **Stop…** what `caster engine stop` does (the running steps are cancelled and stay resumable), and **Resume engine…** takes Start's place when the engine ended without a stop, so its steps resume. The app never runs the loop itself.
+
+**Agents** (E4, Ctrl+3, in place of Session). The engine's steps, running first, then those waiting on you, queued, and the rest. Each running or waiting step shows its live stream as a conversation: the agent's answers rendered as Markdown (no raw HTML, links shown as text), tool calls folded into one line per run, notices and turn ends. A mechanical step, such as a push or a merge, has no agent and no stream. There is no compose box: to steer an agent, answer its questions on Needs you.
 
 **Work map.** Slices by stage, with flags (held, rejected, stalled, cut, undecided, stale review, missing gate, dead run); lanes, reviews to decide and merges ready. Selecting a slice opens a read-only drawer with its evidence, review and brief summary.
 
@@ -130,7 +134,7 @@ Executors were removed in 0.2: the app uses Claude, and Project has no executor 
 
 ## Owner acts and confirms (D5a)
 
-Every write you start goes through one native dialog drawn by the Rust side; the page cannot open, answer or skip it. It states exactly what will be written. Owner acts (answer, sign off, hold, go, allow protected paths) offer two buttons:
+Every write you start goes through one native dialog drawn by the Rust side; the page cannot open, answer or skip it. It states exactly what will be written. Owner acts (answer, sign off, hold, go, allow protected paths, and from E4 start, stop or resume the engine and send answers) offer two buttons:
 
 - **the act** ("Answer", "Sign off", "Hold", "Go", "Allow"): records the act and tells no session. An agent of the engine that waits on your answer is resumed by the engine with it; `caster ask release` resumes the waiting steps at once, unanswered questions with their defaults;
 - **Cancel** (or closing the dialog): writes nothing.
@@ -151,7 +155,7 @@ Single letters never act inside a text field, and every key that would act only 
 
 | Keys | Action | From |
 |---|---|---|
-| Ctrl+1 … Ctrl+6 | Needs you, Project, Session, Work map, Budget, Decisions | now (Session: D5b) |
+| Ctrl+1 … Ctrl+6 | Needs you, Project, Agents, Work map, Budget, Decisions | now (Agents: E4) |
 | Ctrl+Shift+W | close the project and go back to the launcher | D9 |
 | F5 or Ctrl+R | refresh now | now |
 | F12 | open DevTools when allowed; otherwise explain why | U3 |

@@ -39,6 +39,8 @@ pub struct AppCore {
     pub sessions: Arc<SharedSessions>,
     /// The Session screen's followers, keyed by project.
     pub(crate) feeds: Mutex<crate::feed::Cache>,
+    /// The Agents screen's step-stream followers, keyed by project and step (E4).
+    pub(crate) steps: Mutex<crate::feed::StepCache>,
     focused: Mutex<Option<String>>,
     /// The facts of the owner check, gathered at start; the CLI's version is read again before every act.
     facts: Mutex<OwnerFacts>,
@@ -113,6 +115,7 @@ impl AppCore {
             slots: Mutex::new(list.slots),
             sessions: list.sessions,
             feeds: Mutex::new(crate::feed::Cache::default()),
+            steps: Mutex::new(crate::feed::StepCache::default()),
             focused: Mutex::new(focused),
             facts: Mutex::new(facts.clone()),
             owner: Mutex::new(owner::check(facts)),
@@ -563,6 +566,20 @@ impl AppCore {
 /// Appends one line to `app.log` under `paths`: the op, the error code and the first line of its message, never any
 /// text the owner typed (§3.11, §4.6). Rotated once past 1 MiB. Failures to log are ignored.
 pub fn append_log(paths: &AppPaths, op: &str, e: &CasterError) {
+    append_log_text(
+        paths,
+        &format!(
+            "{} {op} {:?}: {}\n",
+            chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ"),
+            e.code,
+            e.message.lines().next().unwrap_or_default()
+        ),
+    );
+}
+
+/// Appends `text` (whole lines, each ending in a line break) to `app.log` under `paths`, rotated once past 1 MiB.
+/// The caller has redacted it. Failures to log are ignored.
+pub fn append_log_text(paths: &AppPaths, text: &str) {
     let path = paths.log();
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
         let _ = std::fs::rename(&path, path.with_extension("log.1"));
@@ -570,12 +587,6 @@ pub fn append_log(paths: &AppPaths, op: &str, e: &CasterError) {
     let _ = std::fs::create_dir_all(&paths.root);
     crate::paths::note_written(&path);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let line = format!(
-            "{} {op} {:?}: {}\n",
-            chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ"),
-            e.code,
-            e.message.lines().next().unwrap_or_default()
-        );
-        let _ = f.write_all(line.as_bytes());
+        let _ = f.write_all(text.as_bytes());
     }
 }

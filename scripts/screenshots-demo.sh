@@ -296,3 +296,50 @@ capture ask-list ask list
   note="in a lane's shell, which carries the agent marker"
   capture agent-hold hold --reason "pause everything"
 )
+
+# The engine of the app's Engine panel and Agents (docs/design/engine.md §9), seeded after every capture so no
+# CLI image changes: an engine whose lock was taken on another machine (so it reads live), B1-PRO's build step
+# running with its stream, and three finished steps. The times are fixed, at the demo's snapshot time.
+engine="$home/ops/acme-api/engine"
+mkdir -p "$engine/steps"
+printf '%s\n' '{"pid": 4242, "started_at": "2026-11-10T17:30:00Z", "host": "demo-engine-host", "version": "0.1.0"}' \
+  > "$engine/engine.lock"
+printf '%s\n' '{"v": 1, "state": "running", "reason": "", "pid": 4242, "started_at": "2026-11-10T17:30:00Z", "running": ["20261110-0004-build-B1-PRO"], "last_tick": "2026-11-10T18:04:00Z"}' \
+  > "$engine/state.json"
+step() {
+  # step ID KIND SLICE STATE STARTED ENDED ROLE MODEL USD RESULT
+  if [ -n "$7" ]; then
+    agent="\"agent\": {\"role\": \"$7\", \"model\": \"$8\", \"session_id\": \"$1-session\", \"pid\": null, \"pid_started\": null, \"cwd\": \"\"}, \"cost\": {\"usd_estimate\": $9, \"input\": 18200, \"output\": 2400, \"cache_read\": 412000},"
+  else
+    agent=""
+  fi
+  ended="null"
+  [ -n "$6" ] && ended="\"$6\""
+  printf '{"v": 1, "step": "%s", "kind": "%s", "slice": "%s", "attempt": 1, "state": "%s", "started_at": "%s", "ended_at": %s, "action": "%s %s", %s "questions": [], "result": "%s", "error": null, "recoveries": 0, "resumable": false}\n' \
+    "$1" "$2" "$3" "$4" "$5" "$ended" "$2" "$3" "$agent" "${10}" > "$engine/steps/$1.json"
+}
+step 20261110-0001-push push W1-SIG done 2026-11-10T17:31:00Z 2026-11-10T17:31:20Z "" "" "" "pushed 2 commits"
+step 20261110-0002-brief-W1-DLQ brief W1-DLQ done 2026-11-10T17:34:00Z 2026-11-10T17:39:00Z brief_writer claude-sonnet-5 0.12 "brief committed"
+step 20261110-0003-review-W1-SIG review W1-SIG done 2026-11-10T17:40:00Z 2026-11-10T17:47:00Z reviewer claude-opus-5-5 0.31 "review recorded: merge with fixes"
+step 20261110-0004-build-B1-PRO build B1-PRO running 2026-11-10T17:52:00Z "" lane claude-sonnet-5 0.84 ""
+said() {
+  printf '{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "%s"}]}}\n' "$1"
+}
+tool() {
+  printf '{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "%s", "name": "%s", "input": {"command": "%s", "description": "%s"}}]}}\n' "$1" "$2" "$3" "$4"
+}
+{
+  printf '%s\n' '{"type": "system", "subtype": "init", "session_id": "20261110-0004-build-B1-PRO-session", "cwd": "."}'
+  said 'Reading the brief of **B1-PRO**: prorate plan changes mid-cycle.'
+  tool toolu_01 Bash 'cargo test proration' 'Run the proration tests'
+  tool toolu_02 Bash 'cargo test -p acme-billing' 'Run the billing tests'
+  said 'Proration is in: a mid-cycle upgrade credits the unused days. 14 billing tests pass; running the gate next.'
+} > "$engine/steps/20261110-0004-build-B1-PRO.jsonl"
+{
+  said 'Reviewing **W1-SIG** against its brief.'
+  tool toolu_03 Bash 'git diff --stat main...HEAD' 'Show the lane diff stat'
+  said 'Two findings: the signature compare is not constant-time, and no test covers a stale timestamp.'
+} > "$engine/steps/20261110-0003-review-W1-SIG.jsonl"
+{
+  said 'The brief of **W1-DLQ** is written: a dead-letter queue for webhooks that fail five times.'
+} > "$engine/steps/20261110-0002-brief-W1-DLQ.jsonl"

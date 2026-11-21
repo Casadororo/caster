@@ -5,6 +5,7 @@ import './styles/launcher.css';
 import './styles/setup.css';
 import './styles/overview.css';
 import './styles/screens.css';
+import './styles/engine.css';
 import { App } from './App';
 import { realIpc, setIpc } from './lib/ipc';
 import { listenForSmoke, watchPage } from './lib/smoke';

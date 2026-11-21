@@ -1,0 +1,17 @@
+---
+source: tests/engine.rs
+expression: "pinned(&redact(v, scratch))"
+---
+{
+  "project": "demo",
+  "state": "stopped",
+  "reason": "",
+  "live": false,
+  "interrupted": false,
+  "pid": null,
+  "started_at": null,
+  "last_tick": null,
+  "waiting": [],
+  "steps": [],
+  "more": 0
+}

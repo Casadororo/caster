@@ -1552,9 +1552,15 @@ mod tests {
             "app-needs.png",
             "app-work.png",
             "app-budget-light.png",
+            "app-agents.png",
+            "app-diagnostics.png",
         ] {
             assert!(files.contains(&want), "{want} in {files:?}");
         }
+        assert!(
+            !files.contains(&"app-session.png"),
+            "Agents took the Session screen's place (brief E4)"
+        );
         assert!(
             !files.contains(&"app-projects.png"),
             "the multi-project screen is gone (§11.4)"

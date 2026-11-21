@@ -120,6 +120,12 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
                 diagnostics_get(core),
                 diagnostics_copy(core),
                 devtools_open(core),
+                engine_status(core, project),
+                step_feed(core, project, step, before),
+                act_engine_start(core, project),
+                act_engine_stop(core, project),
+                act_release(core, project),
+                frontend_error(core, screen, name, message, stack, components),
             ],
         ))
 }

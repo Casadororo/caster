@@ -18,7 +18,8 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The registry ops the app may run, all `Effect::Read`: the quota tick's and the read screens' (D2).
+/// The registry ops the app may run, all `Effect::Read`: the quota tick's, the read screens' (D2), and the Engine
+/// panel's and the Agents screen's `engine.status` (E4).
 pub const READ_OPS: &[&str] = &[
     "quota",
     "owner.state",
@@ -30,12 +31,15 @@ pub const READ_OPS: &[&str] = &[
     "decision.list",
     "queue.show",
     "next",
+    "engine.status",
 ];
 
 /// How many questions `questions` lists.
 const QUESTIONS_LIMIT: u32 = 200;
 /// How many actions `next_actions` lists.
 const NEXT_LIMIT: u32 = 10;
+/// How many steps `engine_status` lists, newest first.
+const STEPS_LIMIT: u32 = 50;
 /// The longest slice ID a command takes; the grammar check runs on nothing longer.
 const ID_MAX: usize = 64;
 
@@ -50,6 +54,12 @@ fn slot_ctx(core: &AppCore, project: &str) -> Result<(Arc<Slot>, Ctx), CasterErr
     })?;
     let ctx = factory()?;
     Ok((slot, ctx))
+}
+
+/// A context on `project`'s slot: `USAGE` for an unknown project, the config's error for a project whose config did
+/// not load.
+pub(crate) fn project_ctx(core: &AppCore, project: &str) -> Result<Ctx, CasterError> {
+    slot_ctx(core, project).map(|(_, ctx)| ctx)
 }
 
 /// A registry read on `project`'s context.
@@ -163,6 +173,12 @@ pub fn queue_show(core: &AppCore, project: &str, date: Option<&str>) -> Result<V
 /// read; the app never runs them.
 pub fn next_actions(core: &AppCore, project: &str) -> Result<Value, CasterError> {
     project_read(core, project, "next", json!({"limit": NEXT_LIMIT}))
+}
+
+/// `engine_status`: the engine's state word and reason, whether it was interrupted, the steps that wait on the owner and
+/// the newest steps, `caster.engine.status/1` (registry op `engine.status`, at most 50 steps).
+pub fn engine_status(core: &AppCore, project: &str) -> Result<Value, CasterError> {
+    project_read(core, project, "engine.status", json!({ "limit": STEPS_LIMIT }))
 }
 
 /// Runs an allowlisted registry read and returns its `data`, exactly what the CLI prints with `--json`.
@@ -303,7 +319,8 @@ fn kept(r: Result<Value, CasterError>) -> Value {
 
 /// `--dump-ipc`: every read command's answer, with one round per project first. Keys are the command names; each
 /// command that takes a project maps every project ID to its answer (or `{"error": caster.error/1}` when it failed),
-/// and the slice commands map each project to its slices by ID. `quota` is read with the 24 h history, `queue_show`
+/// the slice commands map each project to its slices by ID, and `step_feed` each project to the steps
+/// `engine_status` lists, by step ID. `quota` is read with the 24 h history, `queue_show`
 /// for today.
 pub fn dump(core: &AppCore) -> Value {
     for s in core.slots() {
@@ -334,6 +351,26 @@ pub fn dump(core: &AppCore) -> Value {
         put("decisions", kept(decisions(core, id)));
         put("queue_show", kept(queue_show(core, id, None)));
         put("next_actions", kept(next_actions(core, id)));
+        let engine = engine_status(core, id);
+        let steps: Vec<String> = engine
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("steps")?.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s.get("step")?.as_str().map(str::to_string))
+            .collect();
+        put("engine_status", kept(engine));
+        let by_step: Map<String, Value> = steps
+            .iter()
+            .map(|step| {
+                let feed = crate::feed::step_page(core, id, step, None).and_then(|f| {
+                    serde_json::to_value(f).map_err(|e| CasterError::new(ErrorCode::Internal, e.to_string()))
+                });
+                (step.clone(), kept(feed))
+            })
+            .collect();
+        put("step_feed", Value::Object(by_step));
         put(
             "session_feed",
             kept(crate::feed::page(core, id, None).and_then(|feed| {

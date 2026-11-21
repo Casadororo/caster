@@ -1,0 +1,124 @@
+---
+source: tests/engine.rs
+expression: "pinned(&redact(v, scratch))"
+---
+{
+  "project": "demo",
+  "state": "running",
+  "reason": "",
+  "live": true,
+  "interrupted": false,
+  "pid": 4242,
+  "started_at": "2026-11-21T09:48:00Z",
+  "last_tick": "2026-11-21T09:48:00Z",
+  "waiting": [],
+  "steps": [
+    {
+      "v": 1,
+      "step": "20261121-0004-build-G1-S2",
+      "kind": "build",
+      "slice": "G1-S2",
+      "attempt": 1,
+      "state": "running",
+      "started_at": "2026-11-21T09:48:00Z",
+      "ended_at": null,
+      "action": "build G1-S2",
+      "agent": {
+        "role": "lane",
+        "model": "claude-sonnet-5",
+        "session_id": "20261121-0004-build-G1-S2-session",
+        "pid": null,
+        "pid_started": null,
+        "cwd": ""
+      },
+      "questions": [],
+      "result": "",
+      "cost": {
+        "usd_estimate": 0.31,
+        "input": 12000,
+        "output": 800,
+        "cache_read": 40000
+      },
+      "error": null,
+      "recoveries": 0,
+      "resumable": false
+    },
+    {
+      "v": 1,
+      "step": "20261121-0003-merge-G1-S1",
+      "kind": "merge",
+      "slice": "G1-S1",
+      "attempt": 1,
+      "state": "done",
+      "started_at": "2026-11-21T09:48:00Z",
+      "ended_at": "2026-11-21T09:48:00Z",
+      "action": "merge G1-S1",
+      "questions": [],
+      "result": "done",
+      "error": null,
+      "recoveries": 0,
+      "resumable": false
+    },
+    {
+      "v": 1,
+      "step": "20261121-0002-brief-G1-S2",
+      "kind": "brief",
+      "slice": "G1-S2",
+      "attempt": 1,
+      "state": "done",
+      "started_at": "2026-11-21T09:48:00Z",
+      "ended_at": "2026-11-21T09:48:00Z",
+      "action": "brief G1-S2",
+      "agent": {
+        "role": "brief_writer",
+        "model": "claude-sonnet-5",
+        "session_id": "20261121-0002-brief-G1-S2-session",
+        "pid": null,
+        "pid_started": null,
+        "cwd": ""
+      },
+      "questions": [],
+      "result": "done",
+      "cost": {
+        "usd_estimate": 0.18,
+        "input": 12000,
+        "output": 800,
+        "cache_read": 40000
+      },
+      "error": null,
+      "recoveries": 0,
+      "resumable": false
+    },
+    {
+      "v": 1,
+      "step": "20261121-0001-plan",
+      "kind": "plan",
+      "slice": null,
+      "attempt": 1,
+      "state": "done",
+      "started_at": "2026-11-21T09:48:00Z",
+      "ended_at": "2026-11-21T09:48:00Z",
+      "action": "plan the plan",
+      "agent": {
+        "role": "planner",
+        "model": "claude-opus-5-5",
+        "session_id": "20261121-0001-plan-session",
+        "pid": null,
+        "pid_started": null,
+        "cwd": ""
+      },
+      "questions": [],
+      "result": "done",
+      "cost": {
+        "usd_estimate": 0.42,
+        "input": 12000,
+        "output": 800,
+        "cache_read": 40000
+      },
+      "error": null,
+      "recoveries": 0,
+      "resumable": false
+    }
+  ],
+  "more": 0
+}

@@ -1,5 +1,6 @@
 import type { AdoptView, AppInfo, AppMode, Diagnostics, LauncherView, ProjectsView, StatusSnapshot } from '../src/lib/gen/contracts';
 import { fixtureIpc, setIpc, type Dump, type TestIpc } from '../src/lib/ipc';
+import { withEngine } from './engine';
 
 const info: AppInfo = {
   version: '0.1.0', caster_cli: '0.1.0',
@@ -113,12 +114,12 @@ const DEMO: Dump = {
   review_show: { 'acme-api': {} },
 };
 
-export type DemoFixture = 'default' | 'hold' | 'acts-off' | 'empty' | 'read-errors' | 'setup';
+export type DemoFixture = 'default' | 'hold' | 'acts-off' | 'empty' | 'read-errors' | 'setup' | 'waiting' | 'interrupted';
 
 export function demoIpc(name: DemoFixture = 'default'): TestIpc {
-  const dump = structuredClone(DEMO);
+  const dump = withEngine(structuredClone(DEMO), name === 'waiting' || name === 'interrupted' ? name : 'running');
   let mode: AppMode = { mode: 'launcher', project: null, setup: null, note: '' };
-  if (name === 'hold' || name === 'acts-off' || name === 'read-errors') mode = { mode: 'project', project: 'acme-api', setup: null, note: '' };
+  if (name === 'hold' || name === 'acts-off' || name === 'read-errors' || name === 'waiting' || name === 'interrupted') mode = { mode: 'project', project: 'acme-api', setup: null, note: '' };
   if (name === 'setup') mode = { mode: 'setup', project: null, setup, note: '' };
   if (name === 'empty') (dump.launcher_list as LauncherView).projects = [];
   if (name === 'hold') {
@@ -148,7 +149,7 @@ export function demoIpc(name: DemoFixture = 'default'): TestIpc {
 
 export function installDemoFixture(): TestIpc {
   const requested = new URLSearchParams(window.location.search).get('fixture') ?? 'default';
-  const names: DemoFixture[] = ['default', 'hold', 'acts-off', 'empty', 'read-errors', 'setup'];
+  const names: DemoFixture[] = ['default', 'hold', 'acts-off', 'empty', 'read-errors', 'setup', 'waiting', 'interrupted'];
   const ipc = demoIpc(names.includes(requested as DemoFixture) ? requested as DemoFixture : 'default');
   setIpc(ipc);
   return ipc;

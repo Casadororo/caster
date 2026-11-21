@@ -11,13 +11,14 @@ import type {
   Theme,
 } from '../gen/contracts';
 import * as api from '../gen/ipc';
+import { resetEngine } from './engine';
 
-export type ScreenId = 'needs' | 'project' | 'session' | 'work' | 'budget' | 'decisions' | 'settings' | 'diagnostics';
+export type ScreenId = 'needs' | 'project' | 'agents' | 'work' | 'budget' | 'decisions' | 'settings' | 'diagnostics';
 
 export const SCREENS: { id: ScreenId; label: string; ready: boolean }[] = [
   { id: 'needs', label: 'Needs you', ready: true },
   { id: 'project', label: 'Overview', ready: true },
-  { id: 'session', label: 'Session', ready: true },
+  { id: 'agents', label: 'Agents', ready: true },
   { id: 'work', label: 'Work map', ready: true },
   { id: 'budget', label: 'Budget', ready: true },
   { id: 'decisions', label: 'Decisions', ready: true },
@@ -143,10 +144,12 @@ export async function showMode(m: AppMode): Promise<void> {
   useAppStore.setState({ mode: m });
   if (before?.mode !== m.mode || before?.project !== m.project) useAppStore.setState({ readErrors: [], notices: [] });
   if (m.mode !== 'project') {
+    resetEngine();
     useAppStore.setState({ view: null, status: null, marks: null, feedEvent: null });
     return;
   }
   if (before?.mode === 'project' && before.project === m.project && useAppStore.getState().view) return;
+  resetEngine();
   useAppStore.setState({ status: null, marks: null, screen: 'project' });
   const v = await read('projects_list', () => api.projectsList());
   if (v) useAppStore.setState({ view: v });

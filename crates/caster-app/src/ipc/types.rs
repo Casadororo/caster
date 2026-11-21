@@ -387,7 +387,8 @@ impl Notice {
 
 /// What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
 /// op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
-/// `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
+/// `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,
+/// `ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -536,10 +537,12 @@ pub enum AdoptStepKind {
     Checks,
 }
 
+/// Where a setup step is. Not the engine's `StepState` (`caster.engine.status/1`): `cargo xtask app gen` refuses two
+/// types of one name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
-pub enum StepState {
+pub enum AdoptStepState {
     #[default]
     Todo,
     Done,
@@ -553,7 +556,7 @@ pub enum StepState {
 #[non_exhaustive]
 pub struct AdoptStep {
     pub step: AdoptStepKind,
-    pub state: StepState,
+    pub state: AdoptStepState,
     pub note: String,
     pub result: Option<StepResult>,
 }

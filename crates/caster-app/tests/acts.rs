@@ -343,6 +343,9 @@ fn all_refused(t: &Acts) {
         acts::act_answer(&t.core, "demo", 1, "a").map(drop),
         acts::act_allow_protected(&t.core, "demo", "G1-S2").map(drop),
         acts::queue_note(&t.core, "demo", "x").map(drop),
+        acts::act_engine_start(&t.core, "demo").map(drop),
+        acts::act_engine_stop(&t.core, "demo").map(drop),
+        acts::act_release(&t.core, "demo").map(drop),
     ];
     for r in refused {
         let e = r.expect_err("refused");

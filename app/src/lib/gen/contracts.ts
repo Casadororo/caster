@@ -10,7 +10,8 @@ export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator
 /**
  * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
  * op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
- * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
+ * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,
+ * `ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).
  */
 export interface ActOutcomeAskAnswer {
   cancelled: boolean;
@@ -20,7 +21,41 @@ export interface ActOutcomeAskAnswer {
 /**
  * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
  * op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
- * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
+ * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,
+ * `ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).
+ */
+export interface ActOutcomeAskRelease {
+  cancelled: boolean;
+  recorded: AskRelease | null;
+}
+
+/**
+ * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
+ * op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
+ * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,
+ * `ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).
+ */
+export interface ActOutcomeEngineStart {
+  cancelled: boolean;
+  recorded: EngineStartOutput | null;
+}
+
+/**
+ * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
+ * op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
+ * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,
+ * `ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).
+ */
+export interface ActOutcomeEngineStop {
+  cancelled: boolean;
+  recorded: EngineStopOutput | null;
+}
+
+/**
+ * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
+ * op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
+ * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,
+ * `ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).
  */
 export interface ActOutcomeOwnerAct {
   cancelled: boolean;
@@ -30,7 +65,8 @@ export interface ActOutcomeOwnerAct {
 /**
  * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
  * op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
- * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
+ * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,
+ * `ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).
  */
 export interface ActOutcomeQueueNote {
   cancelled: boolean;
@@ -55,12 +91,18 @@ export type ActionKind = 'push' | 'merge' | 'decide' | 'review' | 'resume' | 're
 
 export interface AdoptStep {
   step: AdoptStepKind;
-  state: StepState;
+  state: AdoptStepState;
   note: string;
   result: StepResult | null;
 }
 
 export type AdoptStepKind = 'git' | 'init' | 'setup' | 'checks';
+
+/**
+ * Where a setup step is. Not the engine's `StepState` (`caster.engine.status/1`): `cargo xtask app gen` refuses two
+ * types of one name.
+ */
+export type AdoptStepState = 'todo' | 'done' | 'skipped' | 'failed' | 'refused';
 
 /** The folder being set up and its steps (§10.2, the setup flow of §11.3): one step is on screen at a time. */
 export interface AdoptView {
@@ -118,6 +160,17 @@ export interface AskList {
   questions: Question[];
   open: number;
   next_cursor: string | null;
+}
+
+/** `ask release` (`caster.ask.release/1`): the owner act that resumes the engine's waiting steps now (engine §7). */
+export interface AskRelease {
+  act: OwnerAct;
+  recorded: boolean;
+  /**
+   * The steps waiting on the owner when the act was recorded: the engine resumes them at its next tick, each
+   * unanswered question with its default, or named as unanswered when it has none.
+   */
+  steps: string[];
 }
 
 /** Counts and flags drawn on a card, computed from the snapshot. */
@@ -276,6 +329,42 @@ export interface DiffLine {
   text: string;
 }
 
+/** `engine start` (`caster.engine.start/1`). */
+export interface EngineStartOutput {
+  project: string;
+  /** The engine's pid; 0 under `--plan`. */
+  pid: number;
+  started_at: string | null;
+  /** The engine's log file. */
+  log: string;
+}
+
+/** `engine status` (`caster.engine.status/1`). */
+export interface EngineStatus {
+  project: string;
+  /** `stopped` whenever no live engine holds the lock. */
+  state: EngineWord;
+  reason: string;
+  /** Whether an engine holds the lock now. */
+  live: boolean;
+  /**
+   * `state.json` says the engine runs but no live engine holds the lock: it ended without a stop (a crash or
+   * a reboot), and starting it again resumes its steps (engine §8).
+   */
+  interrupted: boolean;
+  pid: number | null;
+  started_at: string | null;
+  last_tick: string | null;
+  /** While the state is `limited`: the reset of the usage limit, before which no agent step starts (E3). */
+  limited_until?: string | null;
+  /** The steps waiting on the owner's answers (engine §7), oldest first, each with its questions. */
+  waiting: WaitingStep[];
+  /** The steps, newest first. */
+  steps: StepRecord[];
+  /** Steps not listed (older than the newest `--limit`). */
+  more: number;
+}
+
 /** One running step in the StatusCard's engine summary. */
 export interface EngineStepItem {
   step: string;
@@ -283,6 +372,19 @@ export interface EngineStepItem {
   slice: string | null;
   role: Role | null;
   age_min: number;
+}
+
+/** `engine stop` (`caster.engine.stop/1`). */
+export interface EngineStopOutput {
+  project: string;
+  /** An engine held the lock when the stop was asked. */
+  was_running: boolean;
+  /**
+   * The engine released its lock within the wait. When false, the request stands: the engine stops after the
+   * step it is running.
+   */
+  stopped: boolean;
+  pid: number | null;
 }
 
 /** The engine in the StatusCard (`caster status`): its state and its running steps. */
@@ -1072,8 +1174,87 @@ export interface StatusSnapshot {
   waiting?: WaitingSlice[];
 }
 
+/** The agent of an agent step. */
+export interface StepAgent {
+  role: Role;
+  model: string;
+  session_id: string;
+  /** The agent's process, while it runs. */
+  pid: number | null;
+  /** When that process started, in Unix seconds: with the pid, it tells the same process from a reused pid. */
+  pid_started: number | null;
+  cwd: string;
+  /** A review step's: the review packet's commit at the step's start, which its review must name (engine §3.3). */
+  review_sha?: string | null;
+}
+
+/** What an agent step cost, from its final result message. */
+export interface StepCost {
+  /** Claude Code's estimate (`total_cost_usd`), not a bill. */
+  usd_estimate: number;
+  input: number;
+  output: number;
+  cache_read: number;
+}
+
 /** What a step does (engine §3). */
 export type StepKind = 'push' | 'merge' | 'worktree' | 'cleanup' | 'brief' | 'build' | 'review' | 'plan' | 'decide' | 'fix' | 'slices';
+
+/** `@ops/engine/steps/<step>.json`: one unit of the engine's work (engine §3). */
+export interface StepRecord {
+  v: number;
+  /** `<date>-<seq>-<kind>[-<slice>]`, also the file name. */
+  step: string;
+  kind: StepKind;
+  slice: string | null;
+  /** 1 for the first step of this kind for this slice and action, 2 for its retry. */
+  attempt: number;
+  state: StepState;
+  started_at: string | null;
+  ended_at: string | null;
+  /** The `next` action the step serves (its `why`): a failed step is retried only for the same action. */
+  action: string;
+  /** Absent for a mechanical step. */
+  agent?: StepAgent | null;
+  /**
+   * The owner questions (`Q<n>`) a waiting step waits on: the ones its final message named, all of them asked by
+   * this step (engine §7).
+   */
+  questions: string[];
+  /** When the step began to wait on the owner; an `ask release` recorded after it resumes the step. */
+  waiting_since?: string | null;
+  /** What the step did, in 10 lines or fewer. */
+  result: string;
+  cost?: StepCost | null;
+  error: string | null;
+  /** Resumes after the agent's process was found gone (engine §8): one at most, then the step fails. */
+  recoveries: number;
+  /** A stop cancelled the step while its agent ran: the next start resumes it. */
+  resumable: boolean;
+  /**
+   * How long the step's agent runs have run, in milliseconds. The role's timeout counts this run time only,
+   * never the time while no engine ran (engine §4.3).
+   */
+  ran_ms?: number;
+  /** The stalls the step resumed: the first is resumed once, a second fails the step (engine §4.4). */
+  stalls?: number;
+  /** The outputs an op refused that the step sent back to its session: one per step (engine §3.3). */
+  refused?: number;
+  /** The lint rounds of a brief step's findings sent back to its session: one per step (engine §3.3). */
+  lint_rounds?: number;
+  /** The times the step ended a turn waiting on the owner (engine §7): three at most, a fourth fails the step. */
+  wait_rounds?: number;
+  /**
+   * The runs a usage limit cut (E3). A cut counts neither as a stall nor as a refusal: the step resumes after
+   * the reset.
+   */
+  limit_cuts?: number;
+  /**
+   * For a merge step whose stage conflicted, the paths the stage left conflicted; for the fix step that serves
+   * it, the same paths, which its fix may change (E3).
+   */
+  conflicts?: string[];
+}
 
 export interface StepResult {
   ok: boolean;
@@ -1086,7 +1267,8 @@ export interface StepResult {
   note: string;
 }
 
-export type StepState = 'todo' | 'done' | 'skipped' | 'failed' | 'refused';
+/** Where a step is. */
+export type StepState = 'queued' | 'running' | 'done' | 'failed' | 'waiting_owner' | 'cancelled' | 'limited';
 
 /** The colour theme: Windows' choice, or one the owner picked. */
 export type Theme = 'system' | 'dark' | 'light';
@@ -1145,6 +1327,16 @@ export interface WaitingSlice {
   stage: Stage;
   /** The dependencies (`depends` of the plan) that have not merged. */
   on: string[];
+}
+
+/** A step that waits on the owner, in `engine status`. */
+export interface WaitingStep {
+  step: string;
+  kind: StepKind;
+  slice: string | null;
+  /** The questions it waits on (`Q<n>`). */
+  questions: string[];
+  since: string | null;
 }
 
 /** One quota window of one provider. */

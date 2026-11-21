@@ -35,7 +35,7 @@ Until 0.1, the orchestrator is a Claude Code session. `caster up` starts `claude
   5. write `state.json`.
 - **The app** starts it, stops it and shows it (§9). It never runs the loop itself.
 - **As built in E1b.**
-  - The three ops live in the `caster` lib (`crates/caster/src/engine.rs`), since `caster-engine` depends on that lib and not the reverse. `engine start` (`Effect::Owner`, refused on an unborn integration branch) spawns `caster-engine run --project <ID>` detached, found beside `caster` and then on `PATH`, with `CASTER_ENGINE=1` and a single-use start token (`@ops/engine/start-token.json`, 2 minutes, its nonce in `CASTER_ENGINE_TOKEN`), so the loop runs only after the owner act. `caster-engine run` is the binary's own command, not a `caster` subcommand.
+  - The three ops live in the `caster` lib (`crates/caster/src/engine.rs`), since `caster-engine` depends on that lib and not the reverse. `engine start` (`Effect::Owner`, refused on an unborn integration branch) spawns `caster-engine run --project <ID>` detached, found beside the running executable (`caster`, or `caster-app` when the app starts it; `xtask install` puts both in the same bin dir) and then on `PATH`, with `CASTER_ENGINE=1` and a single-use start token (`@ops/engine/start-token.json`, 2 minutes, its nonce in `CASTER_ENGINE_TOKEN`), so the loop runs only after the owner act. `caster-engine run` is the binary's own command, not a `caster` subcommand.
   - `engine start` claims the start under the ops lock. It is refused (`RUN_ACTIVE`) while a live engine holds the lock or another start's token is still fresh. An engine that does not take its lock within 20 s is killed with its process tree, its token is deleted, and the start fails with `LOCK_TIMEOUT`.
   - The app starts the engine in-process through the registry, so nothing waits on a pipe. A caller that reads `caster engine start` through a pipe on Windows waits for the pipe's end, which comes only when the engine ends: the detached engine inherits the caller's inheritable handles (fact V14, `caster_io::proc::spawn_detached`). From a script, redirect the output to a file.
   - `engine stop` writes `@ops/engine/stop.json` and waits (`--wait S`, default 30 s) for the lock to go: the loop checks the request every 100 ms, cancels its agent steps and releases the lock. There is no file watcher yet: the tick polls every 2 s.
@@ -302,7 +302,7 @@ A `claude -p` session is not a subagent of a session, so role resolution would r
   - **`ask release`** (`caster ask release`, contract `caster.ask.release/1`) is an owner act (`Effect::Owner`): it is refused under `CASTER_ENGINE`, in an agent's shell and without a terminal, its command line joins the owner commands the PreToolUse hook denies to agents (`caster_hooks::OWNER_COMMANDS`, R-OWN-01), it has no MCP tool, records `owner.act {act: release}` and lists the steps waiting when it ran. A step that starts waiting after a release waits for its answers or the next release.
   - **`next`** ranks the open questions a waiting step waits on first among the questions, and says "the <kind> <slice> step <step> waits on it". **`engine status`** lists the waiting steps (`waiting`: step, kind, slice, questions, since), and its text says "Waiting on the owner: <step> (<kind> <slice>) on Q1, Q2".
   - **The contracts** (`templates/engine/{build,review,brief}.md.j2`) tell the agent to ask with `ask_add` (title, question, options, `default`, `blocks`) and go on with the default, and, only when it cannot go on, to end its turn with the waiting line, naming only questions it asked, and to finish the work once the owner's answers come.
-  - **The app's acts only record.** "Answer and tell", the `[app]` nudge, the clipboard hand-off, `session_send` and `SendResult` are gone from the app's Rust side; every act's confirm has one button and Cancel (`confirm::Choice::Act`), and `ActOutcome` has no `told`. "Open in terminal" still opens the orchestrator's console on a click. The React front end follows the regenerated types (no `told`), and `tauri-plugin-clipboard-manager` is no longer a dependency of the app.
+  - **The app's acts only record.** "Answer and tell", the `[app]` nudge, the clipboard hand-off, `session_send` and `SendResult` are gone from the app's Rust side; every act's confirm has one button and Cancel (`confirm::Choice::Act`), and `ActOutcome` has no `told`. "Open in terminal" still opens the orchestrator's console on a click. The React front end follows the regenerated types (no `told`).
 
 ## 8. Recovery
 
@@ -332,7 +332,15 @@ The screens are drawn in design A with React (docs/design/ui.md); this section s
 - **Agents** replaces Session.
   - It lists the steps, running first, each with its live stream rendered like today's chat feed. There is no compose box.
   - For a finished or waiting step, "Open in terminal" runs `claude --resume <session>` in a console, so the owner can talk to that agent.
+  - *Deferred (2026-11-21):* E4 ships Agents without "Open in terminal" for a step's session, because CAP011 bans `--resume` from the app's sources and E6 must first confirm how a resumed step session behaves outside the engine.
 - **Needs you.** Answer records the answer. When a step waits on questions, "Send answers" appears. Hold and go are unchanged.
+- **As built in E4.**
+  - **Reads.** `engine_status` returns `caster.engine.status/1` as the CLI prints it (`engine.status` joins the app's `READ_OPS`). `step_feed` pages a step's stream (`@ops/engine/steps/<step>.jsonl`) into the session feed's items. Its step argument must be a step `engine_status` lists (at most 96 characters), so no argument names a path. The Engine panel, Agents and Needs you read both every 2.5 s while open; Overview, the sidebar and the top bar read the card's `engine` summary between reads.
+  - **The Engine panel** (Overview, `engine-panel`) shows the state with its reason ("Limited until HH:MM" when limited), the running steps (kind, slice, role, model, elapsed time, cost so far from the step's `usd_estimate`, last stream line) and Next up below it. A step's elapsed time runs to its end, or to the engine's last tick while it runs. The panel offers one act: Stop… while the engine is live, Resume engine… when `engine status` reads interrupted, else Start….
+  - **The acts** `act_engine_start`, `act_engine_stop` and `act_release` run through `acts::run` like every owner act: the owner check, refusals before the dialog (a live engine refuses Start with `RUN_ACTIVE`; Stop needs a live engine and Send answers a waiting step, else `USAGE`), the native confirm, then `engine.start`, `engine.stop` (default wait) or `ask.release` from `ACT_OPS`. The start confirm reads "Resume the engine" when interrupted. Cancel writes nothing.
+  - **Agents** (Ctrl+3, `screen-agents`) lists the steps running first, then waiting, queued and the rest. Running and waiting steps open their stream; a mechanical step says it has no agent and no stream.
+  - **The hook.** `caster engine start` and `caster engine stop` join `OWNER_COMMANDS`, so R-OWN-01 denies them to every agent role.
+  - **Crash reports.** A screen's error boundary sends its error to `frontend_error`, which redacts secrets, caps each text and writes the report to `app.log`, where Diagnostics shows it.
 
 ## 10. Adoption
 
@@ -380,7 +388,7 @@ These are the hexbore findings of 2026-11-20.
 | E2 | Questions: `step` on questions, `waiting_owner`, resume with answers, `release` and Send answers; Answer without tell. | E1c |
 | E3 | The plan and decide steps (new `planner` and `decider` agents, JSON schemas); fix steps replace the merger; usage-limit backoff. | E1c |
 | U0, U1, U2 | The app in React and design A, with the debug package (docs/design/ui.md §6). | |
-| E4 | The app: the Engine panel, Agents, Needs you, Resume engine. | E2, U2 |
+| E4 | The app: the Engine panel, Agents, Needs you, Resume engine. | E2, E3, U2 |
 | E7a-E7e | Remove the secondary executors (§11), in five steps that each keep the workspace building: the app's Rust side, caster-exec, caster-guard, the contract surface, then templates, plugin and docs. | E1a, U2 |
 | E8 | Remove the cockpit (§11). | |
 | E5 | Adoption (§10); the orchestrator session's removals of §11; docs, methodology, CHANGELOG; version 0.2.0. | E3, E4, E7e, E8 |

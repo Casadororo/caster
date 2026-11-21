@@ -330,7 +330,11 @@ fn project_status_reads_no_executor_quota() {
     let core = core_for(&world, launch_c(&world));
     let ctx = core.slot("demo").unwrap().factory().unwrap()().unwrap();
     let providers: Vec<&str> = ctx.providers.quotas.iter().map(|q| q.name()).collect();
-    assert_eq!(providers, ["claude"], "no executor quota is read, whatever the user config lists");
+    assert_eq!(
+        providers,
+        ["claude"],
+        "no executor quota is read, whatever the user config lists"
+    );
     let quota = reads::run_read(&core, &ctx, "quota", json!({})).unwrap();
     assert!(
         !quota.to_string().to_lowercase().contains("kimi"),

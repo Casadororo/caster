@@ -8,7 +8,8 @@ use crate::acts;
 use crate::ipc::types::{ActOutcome, AppInfo, AppMode, HistorySpan, LauncherView, ProjectsView, Settings, SmokePage};
 use crate::reads;
 use crate::state::AppCore;
-use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
+use caster_contracts::engine::{EngineStartOutput, EngineStopOutput};
+use caster_contracts::owner::{AskAnswer, AskRelease, OwnerActOutput, QueueNote};
 use caster_contracts::session::SessionFeed;
 use caster_contracts::state::StatusSnapshot;
 use caster_contracts::{CasterError, ErrorCode};
@@ -390,4 +391,65 @@ pub async fn diagnostics_copy(core: State<'_, Shared>) -> Result<(), CasterError
 #[tauri::command]
 pub async fn devtools_open(core: State<'_, Shared>) -> Result<(), CasterError> {
     core.show_devtools()
+}
+
+#[tauri::command]
+pub async fn engine_status(core: State<'_, Shared>, project: String) -> Result<Value, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || reads::engine_status(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn step_feed(
+    core: State<'_, Shared>,
+    project: String,
+    step: String,
+    before: Option<u64>,
+) -> Result<SessionFeed, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::feed::step_page(&core, &project, &step, before)).await
+}
+
+#[tauri::command]
+pub async fn act_engine_start(
+    core: State<'_, Shared>,
+    project: String,
+) -> Result<ActOutcome<EngineStartOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_engine_start(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn act_engine_stop(
+    core: State<'_, Shared>,
+    project: String,
+) -> Result<ActOutcome<EngineStopOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_engine_stop(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn act_release(core: State<'_, Shared>, project: String) -> Result<ActOutcome<AskRelease>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_release(&core, &project)).await
+}
+
+#[tauri::command]
+pub async fn frontend_error(
+    core: State<'_, Shared>,
+    screen: String,
+    name: String,
+    message: String,
+    stack: String,
+    components: String,
+) -> Result<(), CasterError> {
+    let core = core.inner().clone();
+    let report = crate::diagnostics::CrashReport {
+        screen,
+        name,
+        message,
+        stack,
+        component_stack: components,
+    };
+    blocking(move || crate::diagnostics::frontend_error(&core, &report)).await
 }
