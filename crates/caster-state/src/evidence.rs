@@ -24,6 +24,8 @@ const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 /// The most lane and executor refs whose own commits are read (newest first); the rest count by their tip only.
 const MAX_LANE_LOGS: usize = 64;
+/// How many days back the study log is read.
+const STUDY_DAYS: i64 = 30;
 
 /// One executor run as its files in `<ops>/runs/<executor>/` show it (architecture §12.3).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -95,9 +97,8 @@ pub(crate) fn gather_with(ctx: &Ctx, readers: &mut Readers) -> Result<Evidence, 
     if let Some(git) = &git {
         read_git(git, &g, &branch, &remote, cfg, &mut e, &mut errors);
         if cfg.ids.legacy_studies {
-            let days = 30;
             let head = e.integration.head.clone();
-            e.studies = readers.studies.read(Some(git), &branch, &head, days);
+            e.studies = readers.studies.read(Some(git), &branch, &head, STUDY_DAYS);
         }
         e.stamp = Stamp(Git::stamp(&git.watched(&[branch.as_str()])).0);
     }

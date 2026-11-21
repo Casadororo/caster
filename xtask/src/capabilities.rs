@@ -183,6 +183,11 @@ const APP_CONFINED: &[(&str, &[&str], &str)] = &[
         "a window built outside src/window.rs (window::open_main, §3.2)",
     ),
     (
+        r"\bopen_devtools\b",
+        &["src/window.rs"],
+        "DevTools opened outside src/window.rs (the setting-checked devtools_open command, §5)",
+    ),
+    (
         r"\bdirs::|\bPathResolver\b|\bBaseDirectory\b|\bapp_data_dir\b|\.path\(\)\s*\.\s*(app_|local_|data_|config_|cache_|home_|resolve)",
         &["src/paths.rs"],
         "a data location resolved outside src/paths.rs (§3.11)",
@@ -804,7 +809,61 @@ mod tests {
         ] {
             assert!(!root.join(rel).exists(), "{rel} still exists");
         }
+        let out = std::process::Command::new("git")
+            .args(["ls-files", "-z"])
+            .current_dir(&root)
+            .output()
+            .expect("git ls-files runs");
+        assert!(out.status.success(), "git ls-files failed");
+        let needle = ["cock", "pit"].concat();
+        let mut hits = Vec::new();
+        for rel in String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter(|r| !r.is_empty())
+        {
+            if COCKPIT_ALLOWED.iter().any(|a| match a.strip_suffix("/**") {
+                Some(dir) => rel.starts_with(&format!("{dir}/")),
+                None => rel == *a,
+            }) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
+                continue; // missing (a staged deletion) or not text
+            };
+            for (i, line) in text.lines().enumerate() {
+                if line.to_lowercase().contains(&needle) {
+                    hits.push(format!("{rel}:{}", i + 1));
+                }
+            }
+        }
+        assert!(
+            hits.is_empty(),
+            "the cockpit is named outside the allow-list:\n{}",
+            hits.join("\n")
+        );
     }
+
+    /// Tracked files that may still name the removed cockpit: history and owner-gated text, the ledger's
+    /// compatibility types and their generated mirrors, the tolerant config and its tests, and the policy spec.
+    const COCKPIT_ALLOWED: &[&str] = &[
+        "CHANGELOG.md",
+        "docs/design/**",
+        "docs/process/**",
+        "AGENTS.md",
+        "crates/caster-contracts/src/ledger.rs",
+        "schemas/v1/**",
+        "crates/caster-app/ipc.json",
+        "app/src/lib/gen/**",
+        "crates/caster-state/src/ops.rs",
+        "crates/caster-doctor/src/checks/rules.rs",
+        "crates/caster-contracts/tests/contracts.rs",
+        "crates/caster-core/src/config.rs",
+        "crates/caster-core/src/config/tests.rs",
+        "crates/caster-cli/tests/cli.rs",
+        "crates/caster-hooks/src/spec.rs",
+        "fixtures/policy/**",
+        "xtask/src/capabilities.rs",
+    ];
 
     #[test]
     fn capabilities_reports_an_unused_requested_exemption() {

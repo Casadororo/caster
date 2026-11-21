@@ -81,3 +81,31 @@ fn caster_app_launch_handshake_runs_end_to_end() {
     let log = std::fs::read_to_string(data.join("app.log")).expect("app.log");
     assert!(log.contains(" start "), "{log}");
 }
+
+#[test]
+fn dump_ipc_real_binary_includes_diagnostics_and_trace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let user = tmp.path().join("config.toml");
+    let dump = tmp.path().join("dump.json");
+    std::fs::write(&user, "schema = 1\n").unwrap();
+    let out = Command::new(APP)
+        .arg("--dump-ipc")
+        .arg(&dump)
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("--user-config")
+        .arg(&user)
+        .output()
+        .expect("caster-app --dump-ipc runs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let dump: serde_json::Value = serde_json::from_slice(&std::fs::read(&dump).unwrap()).expect("the dump is JSON");
+    assert!(dump["diagnostics_get"].is_object());
+    assert!(
+        dump["diagnostics_get"]["trace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| { e["command"] == "app_info" && e["ok"] == true })
+    );
+}

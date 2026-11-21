@@ -56,4 +56,7 @@ pub const COMMANDS: &[&str] = &[
     "setup_checks",
     "setup_fix",
     "setup_open",
+    "diagnostics_get",
+    "diagnostics_copy",
+    "devtools_open",
 ];

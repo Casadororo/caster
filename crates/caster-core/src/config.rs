@@ -186,10 +186,8 @@ pub fn load_user(explicit: Option<&Path>) -> Result<(UserConfig, Option<PathBuf>
             ));
         }
     };
-    let (cfg, warnings) = parse_user(&text, &path.display().to_string())?;
-    for warning in warnings {
-        eprintln!("warning: {warning}");
-    }
+    // The warnings are not printed here: this runs on every command, hook calls included. Lint CFG020 reports them.
+    let (cfg, _warnings) = parse_user(&text, &path.display().to_string())?;
     Ok((cfg, Some(path)))
 }
 

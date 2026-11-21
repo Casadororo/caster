@@ -1,7 +1,10 @@
 //! The webview hardening of docs/design/app.md §4.4 as the committed files say it: the capability grants only the
 //! app's own commands and event listening, and the CSP is strict.
 
+mod common;
+
 use caster_app::command_list::COMMANDS;
+use common::handler_macro;
 use serde_json::{Value, json};
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
@@ -45,16 +48,7 @@ fn app_capability_grants_only_app_commands() {
 
     // The commands the handler registers are COMMANDS, in order.
     let lib = std::fs::read_to_string(format!("{CRATE}/src/lib.rs")).unwrap();
-    let list = lib
-        .split_once("generate_handler![")
-        .and_then(|(_, r)| r.split_once(']'))
-        .map(|(l, _)| l)
-        .expect("generate_handler! in lib.rs");
-    let registered: Vec<&str> = list
-        .split(',')
-        .map(|s| s.trim().trim_start_matches("commands::"))
-        .filter(|s| !s.is_empty())
-        .collect();
+    let registered: Vec<String> = handler_macro(&lib).into_iter().map(|(name, _)| name).collect();
     assert_eq!(registered, COMMANDS);
 
     // tauri-build generated one permission per command, with the identifier form granted above (VA2).

@@ -64,11 +64,15 @@ pub struct AppCore {
     deliver: Mutex<Option<Arc<dyn Deliver>>>,
     confirm_slot: ConfirmSlot,
     settings: Mutex<Settings>,
+    trace: Mutex<crate::trace::Trace>,
     jobs: Mutex<Option<Sender<Job>>>,
     emit: Mutex<Option<Arc<dyn Emit>>>,
     theme_hook: Mutex<Option<ThemeHook>>,
     close_hook: Mutex<Option<WindowHook>>,
     quit_hook: Mutex<Option<WindowHook>>,
+    devtools_hook: Mutex<Option<WindowHook>>,
+    /// Whether the current window was built with native DevTools.
+    window_devtools: AtomicBool,
     /// Held across `settings_set`'s read, apply and write, so two quick patches cannot lose one.
     settings_write: Mutex<()>,
     /// The page's `--smoke` report, until the smoke driver takes it.
@@ -128,11 +132,14 @@ impl AppCore {
             deliver: Mutex::new(None),
             confirm_slot: ConfirmSlot::default(),
             settings: Mutex::new(settings),
+            trace: Mutex::new(crate::trace::Trace::default()),
             jobs: Mutex::new(None),
             emit: Mutex::new(None),
             theme_hook: Mutex::new(None),
             close_hook: Mutex::new(None),
             quit_hook: Mutex::new(None),
+            devtools_hook: Mutex::new(None),
+            window_devtools: AtomicBool::new(false),
             settings_write: Mutex::new(()),
             smoke_inbox: Mutex::new(None),
             open_needs: AtomicBool::new(false),
@@ -364,12 +371,12 @@ impl AppCore {
         &self.confirm_slot
     }
 
-    /// Connects the orchestrator's terminal.
+    /// Connects diagnostics delivery and the orchestrator's terminal.
     pub fn set_deliver(&self, d: Arc<dyn Deliver>) {
         *lock(&self.deliver) = Some(d);
     }
 
-    /// The orchestrator's terminal, when connected.
+    /// Diagnostics delivery and the orchestrator's terminal, when connected.
     pub fn deliver(&self) -> Option<Arc<dyn Deliver>> {
         lock(&self.deliver).clone()
     }
@@ -380,6 +387,28 @@ impl AppCore {
 
     pub fn set_settings(&self, s: Settings) {
         *lock(&self.settings) = s;
+    }
+
+    pub fn trace(&self, entry: crate::ipc::types::TraceEntry) {
+        crate::trace::record(&self.paths, &self.trace, entry);
+    }
+
+    pub fn trace_event(&self, name: &str) {
+        self.trace(crate::ipc::types::TraceEntry {
+            at: chrono::Utc::now(),
+            command: name.to_string(),
+            ok: true,
+            event: true,
+            ..crate::ipc::types::TraceEntry::default()
+        });
+    }
+
+    pub fn recent_trace(&self, limit: usize) -> Vec<crate::ipc::types::TraceEntry> {
+        crate::trace::recent(&self.trace, limit)
+    }
+
+    pub fn flush_trace(&self) {
+        crate::trace::flush(&self.trace);
     }
 
     /// Sets what a theme change does to the window.
@@ -397,6 +426,33 @@ impl AppCore {
     pub fn set_window_hooks(&self, close: WindowHook, quit: WindowHook) {
         *lock(&self.close_hook) = Some(close);
         *lock(&self.quit_hook) = Some(quit);
+    }
+
+    pub fn set_devtools_hook(&self, hook: WindowHook) {
+        *lock(&self.devtools_hook) = Some(hook);
+    }
+
+    pub fn set_window_devtools(&self, enabled: bool) {
+        self.window_devtools.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn show_devtools(&self) -> Result<(), CasterError> {
+        if !self.settings().devtools {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "DevTools are off; enable them in Settings first",
+            ));
+        }
+        if !self.window_devtools.load(Ordering::SeqCst) {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "this window was built without DevTools; reopen the window after enabling them",
+            ));
+        }
+        if let Some(h) = lock(&self.devtools_hook).as_ref() {
+            h();
+        }
+        Ok(())
     }
 
     pub fn close_window(&self) {

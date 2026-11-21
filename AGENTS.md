@@ -28,7 +28,7 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
 5. **Foreign compile errors.** Never touch a file you do not own; keep working and retry. Report a failure
    that lasts more than 20 minutes under `Open:` with the file and the error's first line. Keep your own files
    compiling: write whole functions, run `cargo check -p <crate>` after each file.
-6. **Tests.** Test function names are unique in the workspace. Tests
+6. **Tests.** Test function names are unique in the workspace (ported cockpit tests keep their names). Tests
    that spawn git use `caster_op::fakes::git_test_env(dir)`. No test touches the process environment: build
    `EnvFacts::from_vars` and pass child variables with `Command::env`. Snapshots live in the owning crate with
    temp paths, timestamps and versions redacted; acceptance runs with `CI=true`. Wave-1 crates do not use

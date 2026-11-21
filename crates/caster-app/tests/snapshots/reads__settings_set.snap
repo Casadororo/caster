@@ -6,6 +6,7 @@ expression: "redact(v, scratch)"
   "theme": "dark",
   "notifications": false,
   "close_to_tray": true,
+  "devtools": false,
   "drafts": {},
   "owner_language": "en"
 }

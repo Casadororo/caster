@@ -90,6 +90,9 @@ pub fn apply(current: &Settings, patch: &SettingsPatch) -> Settings {
     if let Some(c) = patch.close_to_tray {
         s.close_to_tray = c;
     }
+    if let Some(enabled) = patch.devtools {
+        s.devtools = enabled;
+    }
     if let Some(l) = patch.owner_language {
         s.owner_language = l;
     }

@@ -6,8 +6,8 @@
 //! [`crate::command_list::COMMANDS`], in order, and that the committed `ipc.json` is current.
 
 use crate::ipc::types::{
-    ActOutcome, AppInfo, FeedAppended, HistorySpan, Notice, OwnerCheck, ProjectsView, Settings, SettingsPatch,
-    SmokePage, StatusChanged,
+    ActOutcome, AppInfo, Diagnostics, FeedAppended, HistorySpan, Notice, OwnerCheck, ProjectsView, Settings,
+    SettingsPatch, SmokePage, StatusChanged,
 };
 use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
 use caster_contracts::review::ReviewShow;
@@ -625,6 +625,27 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: false,
         about: "Opens the set-up project once no check fails.",
     },
+    CommandSpec {
+        name: "diagnostics_get",
+        args: &[],
+        returns: Shape::App("Diagnostics"),
+        confirm: false,
+        about: "The redacted versions, paths, owner facts, recent IPC trace and app log.",
+    },
+    CommandSpec {
+        name: "diagnostics_copy",
+        args: &[],
+        returns: Shape::Nothing,
+        confirm: false,
+        about: "Copies the diagnostics report as redacted plain text through send.rs.",
+    },
+    CommandSpec {
+        name: "devtools_open",
+        args: &[],
+        returns: Shape::Nothing,
+        confirm: false,
+        about: "Opens the main window's DevTools when the DevTools setting is on.",
+    },
 ];
 
 /// The events.
@@ -757,6 +778,7 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("AdoptStepKind", input::<crate::ipc::types::AdoptStepKind>()),
         ("OwnerLanguage", input::<crate::ipc::types::OwnerLanguage>()),
         ("ExecutorStepKind", input::<crate::ipc::types::ExecutorStepKind>()),
+        ("Diagnostics", output::<Diagnostics>()),
     ]
 }
 

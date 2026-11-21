@@ -117,6 +117,74 @@ pub fn redact(v: &Value, scratch: &Path) -> Value {
     walk(v, &forms)
 }
 
+/// Commands and argument names in a `generate_handler!` invocation, ignoring comments and whitespace.
+pub fn handler_macro(src: &str) -> Vec<(String, Vec<String>)> {
+    let mut clean = String::new();
+    let mut chars = src.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.peek() == Some(&'/') {
+            for c in chars.by_ref() {
+                if c == '\n' {
+                    clean.push('\n');
+                    break;
+                }
+            }
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(c) = chars.next() {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            clean.push(' ');
+        } else {
+            clean.push(c);
+        }
+    }
+    let list = clean
+        .split_once("generate_handler!")
+        .and_then(|(_, r)| r.trim_start().strip_prefix('['))
+        .and_then(|r| r.split_once(']'))
+        .map(|(l, _)| l)
+        .expect("generate_handler! invocation");
+    let mut entries = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0;
+    for c in list.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => entries.push(std::mem::take(&mut current)),
+            _ => {}
+        }
+        if !matches!(c, ',' if depth == 0) {
+            current.push(c);
+        }
+    }
+    entries.push(current);
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                return None;
+            }
+            let (name, args) = entry.split_once('(').expect("command arguments");
+            let args = args
+                .trim_end()
+                .strip_suffix(')')
+                .expect("closing parenthesis")
+                .split(',')
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .map(str::to_string)
+                .collect();
+            Some((name.trim().to_string(), args))
+        })
+        .collect()
+}
+
 /// A value as JSON.
 pub fn json<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).expect("serialises")

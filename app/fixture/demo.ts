@@ -4,7 +4,7 @@ import { fixtureIpc, setIpc, type Dump, type TestIpc } from '../src/lib/ipc';
 const info: AppInfo = {
   version: '0.1.0', caster_cli: '0.1.0',
   owner: { acts: true, reasons: [], launch: 'caster app' },
-  settings: { theme: 'dark', notifications: false, close_to_tray: true, drafts: {}, owner_language: 'en' },
+  settings: { theme: 'dark', notifications: false, close_to_tray: true, drafts: {}, owner_language: 'en', devtools: false },
   smoke: false, open_needs: false, user_config: 'D:/demo/userconf/config.toml',
 };
 

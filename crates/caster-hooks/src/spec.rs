@@ -62,6 +62,8 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
     &["caster", "allow-protected"],
     &["caster", "attest-private"],
     &["caster", "decision", "add"],
+    // Kept one release after the cockpit was removed, so an old `caster-cockpit` binary on PATH stays owner-only.
+    &["caster-cockpit"],
 ];
 
 /// The Claude Code home's directory name under a user home, named only for the deny list.

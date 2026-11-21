@@ -1,8 +1,8 @@
 //! The main window (docs/design/app.md §3.2, §4.4): the only place that builds a webview window.
 //!
 //! The window is built in Rust (`windows: []` in `tauri.conf.json`) so that it carries the hardening of §4.4: the
-//! WebView2 profile under the app data dir, incognito, devtools only in debug builds, every navigation away from the
-//! app's own origin stopped, and every new window denied.
+//! WebView2 profile under the app data dir, incognito, DevTools available to the setting-checked command, every
+//! navigation away from the app's own origin stopped, and every new window denied.
 
 use crate::geometry::{self, Geometry, LAUNCHER_MIN, LAUNCHER_SIZE, MIN_SIZE};
 use crate::ipc::types::{Notice, NoticeLevel, Theme};
@@ -10,7 +10,7 @@ use crate::state::AppCore;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::webview::NewWindowResponse;
-use tauri::{Emitter, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 /// The main window's label; the capability and every event target it.
 pub const MAIN: &str = "main";
@@ -39,11 +39,17 @@ pub fn native_theme(t: Theme) -> Option<tauri::Theme> {
     }
 }
 
+/// Whether native DevTools are available in a window built with this setting.
+pub fn native_devtools(enabled: bool) -> bool {
+    enabled
+}
+
 /// Builds the main window. Called from `setup` for the first window; any later creation (D6: tray, single
 /// instance, notifications) goes through [`open_main`], which builds off the calling handler (§3.2).
 pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -> tauri::Result<WebviewWindow<R>> {
     CLOSING.store(false, Ordering::SeqCst);
     let saved = geometry::load(&core.paths);
+    let devtools = native_devtools(core.settings().devtools);
     let project = !core.compact();
     PROJECT_SIZED.store(project, Ordering::SeqCst);
     let ((w, h), min) = if project {
@@ -59,7 +65,7 @@ pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -
         .theme(native_theme(core.settings().theme))
         .data_directory(core.paths.webview2())
         .incognito(true)
-        .devtools(cfg!(debug_assertions))
+        .devtools(devtools)
         .on_navigation(is_app_url)
         .on_new_window(|_url, _features| NewWindowResponse::Deny);
     match saved.position().filter(|_| project) {
@@ -67,6 +73,7 @@ pub fn build_main<R: Runtime, M: Manager<R>>(manager: &M, core: &Arc<AppCore>) -
         None => b = b.center(),
     }
     let window = b.build()?;
+    core.set_window_devtools(devtools);
     let total = core.projects_view().projects.iter().map(|p| p.badges.needs_you).sum();
     crate::tray::update_window(&window, total);
     let saver = core.clone();
@@ -148,8 +155,9 @@ pub fn close_main<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>) {
     }
     let first = save_geometry(window, core, true);
     if first {
-        let _ = window.app_handle().emit_to(
-            MAIN,
+        crate::trace::emit(
+            window.app_handle(),
+            core,
             "app:notice",
             Notice::new(
                 NoticeLevel::Info,
@@ -175,6 +183,20 @@ pub fn close_main<R: Runtime>(window: &WebviewWindow<R>, core: &Arc<AppCore>) {
     }
 }
 
+/// Opens DevTools only through the setting-checked command in `AppCore`.
+pub fn open_devtools<R: Runtime>(window: &WebviewWindow<R>) {
+    window.open_devtools();
+}
+
+pub fn devtools_hook<R: Runtime>(app: &tauri::AppHandle<R>) -> crate::state::WindowHook {
+    let app = app.clone();
+    Box::new(move || {
+        if let Some(window) = app.get_webview_window(MAIN) {
+            open_devtools(&window);
+        }
+    })
+}
+
 /// Opens the main window from a handler: the build runs in a task of its own, never in a synchronous handler,
 /// where `WebviewWindowBuilder::build` deadlocks on Windows (§3.2). A window that exists is shown instead.
 pub fn open_main<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>) {
@@ -184,7 +206,7 @@ pub fn open_main<R: Runtime>(app: &tauri::AppHandle<R>, core: &Arc<AppCore>) {
         let _ = w.show();
         let _ = w.set_focus();
         if core.take_open_needs() {
-            let _ = app.emit_to(MAIN, "app:open-needs", ());
+            crate::trace::emit(app, core, "app:open-needs", ());
         }
         return;
     }
@@ -222,6 +244,12 @@ fn current_geometry<R: Runtime>(w: &WebviewWindow<R>) -> Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_devtools_flag_follows_the_setting() {
+        assert!(!native_devtools(false));
+        assert!(native_devtools(true));
+    }
 
     #[test]
     fn navigation_stays_on_the_app_origin() {

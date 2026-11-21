@@ -247,6 +247,30 @@ export interface DecisionList {
 /** The orchestrator's decision on a finding. */
 export type DecisionValue = 'fix' | 'later' | 'no_change';
 
+export interface DiagnosticPaths {
+  data_dir: string;
+  user_config: string | null;
+  ops_dir: string | null;
+}
+
+export interface DiagnosticVersions {
+  app: string;
+  cli: string | null;
+  plugin_tree: string;
+}
+
+/** `diagnostics_get`: the redacted debug package, also rendered by `diagnostics_copy`. */
+export interface Diagnostics {
+  versions: DiagnosticVersions;
+  paths: DiagnosticPaths;
+  owner: OwnerCheck;
+  owner_facts: OwnerFact[];
+  /** The last 200 records, errors first. */
+  trace: TraceEntry[];
+  /** The last 50 lines, oldest to newest. */
+  app_log: string[];
+}
+
 export interface DiffLine {
   kind: LineKind;
   text: string;
@@ -614,6 +638,13 @@ export interface OwnerCheck {
   launch: string;
 }
 
+/** One owner-check input, with the fact that determined its verdict. */
+export interface OwnerFact {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
 /** The fixed owner-language choices accepted by `caster init --lang`. */
 export type OwnerLanguage = 'en' | 'pt-BR';
 
@@ -931,6 +962,8 @@ export interface Settings {
   theme: Theme;
   notifications: boolean;
   close_to_tray: boolean;
+  /** Whether the owner allows the `devtools_open` command. */
+  devtools: boolean;
   /** Compose drafts by project ID. Secret-matching drafts are held in memory only. */
   drafts: Record<string, string>;
   /** The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2). */
@@ -942,6 +975,7 @@ export interface SettingsPatch {
   theme?: Theme | null;
   notifications?: boolean | null;
   close_to_tray?: boolean | null;
+  devtools?: boolean | null;
   /** Drafts to replace by project ID; an empty draft removes that project's saved text. */
   drafts?: Record<string, string> | null;
   /** The launcher's owner language (`en` or `pt-BR`). */
@@ -1112,6 +1146,18 @@ export interface TokenUsage {
   cache_write: number;
   cache_read: number;
   output: number;
+}
+
+/** One IPC command or emitted event in the trace. Event records have no arguments and `event` set. */
+export interface TraceEntry {
+  at: string;
+  command: string;
+  args: unknown;
+  duration_ms: number;
+  ok: boolean;
+  /** The caster error code, or `IPC` for an argument/transport error. */
+  error: string | null;
+  event: boolean;
 }
 
 /** `{tty: {user}}`. */

@@ -2,11 +2,11 @@
 //! collector (architecture §7.9, §3.3, §13, §14).
 //!
 //! - [`gather`] reads the evidence once; [`derive`] turns it into each known slice's stage, flags and evidence
-//!   chain (legacy terminal UI's `pipeline::build`, generalised);
+//!   chain (former terminal UI's `pipeline::build`, generalised);
 //! - [`snapshot`] and [`card`] build `caster.status/1` and `caster.status.card/1`, cached in `<ops>/snapshot.json`
 //!   keyed by the state stamp; [`card_text`] is the card's fact-only text copy;
 //! - [`next`] ranks the actions of architecture §13, each with a ready `do` payload;
-//! - [`Collector`] is the legacy terminal UI's collector thread.
+//! - [`Collector`] is the former terminal UI's collector thread.
 
 mod collector;
 mod derive;
@@ -152,7 +152,7 @@ pub fn gather(ctx: &Ctx) -> Result<Evidence, CasterError> {
     evidence::gather_with(ctx, &mut evidence::Readers::default())
 }
 
-/// Every known slice's stage and flags: legacy terminal UI's `pipeline::build`, generalised (known IDs only, the
+/// Every known slice's stage and flags: former terminal UI's `pipeline::build`, generalised (known IDs only, the
 /// grammar, the conventions, trailers first, ledger evidence, flags).
 pub fn derive(e: &Evidence, g: &IdGrammar, c: &Conventions, now: DateTime<Utc>) -> Vec<SliceState> {
     derive::derive_all(e, g, c, now)
@@ -256,7 +256,7 @@ pub enum Command {
     RefreshQuotas,
 }
 
-/// The legacy terminal UI's collector: snapshots on a timer, quotas on their own slower timer.
+/// The former terminal UI's collector: snapshots on a timer, quotas on their own slower timer.
 pub struct Collector {
     ctx_factory: CtxFactory,
     state: collector::State,

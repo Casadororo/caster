@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 const FULL_EVERY: Duration = Duration::from_secs(60);
 /// The shortest quota period.
 const QUOTA_MIN: Duration = Duration::from_secs(60);
+/// How often the snapshot thread re-reads the evidence.
+const SNAPSHOT_PERIOD: Duration = Duration::from_secs(5);
 
 /// What the collector keeps between rounds.
 #[derive(Default)]
@@ -82,7 +84,7 @@ impl Collector {
         let factory = self.ctx_factory.clone();
         std::thread::spawn(move || {
             let mut st = self.state;
-            let period = Duration::from_secs(5);
+            let period = SNAPSHOT_PERIOD;
             let quota_period = factory()
                 .map(|c| Duration::from_secs(c.user.quota.refresh_secs).max(QUOTA_MIN))
                 .unwrap_or(QUOTA_MIN);

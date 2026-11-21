@@ -12,7 +12,7 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
     match args.get(1).and_then(|a| a.to_str()) {
         Some("hook") => hook(args.get(2).and_then(|a| a.to_str()).unwrap_or("")),
-        Some("mcp") if !to_adapter(&args[2..], true) => caster::mcp_main(&args[2..]),
+        Some("mcp") if !to_adapter(&args[2..]) => caster::mcp_main(&args[2..]),
         Some("app") => caster::app_main(&args[2..]),
         _ => ExitCode::from(caster_cli::run(&caster::registry(), args, &caster::context)),
     }
@@ -20,16 +20,16 @@ fn main() -> ExitCode {
 
 /// Whether a binary-dispatched command line goes to caster-cli instead: a help flag (`-h`, `--help`) before any
 /// `--`, so `--help` and `--help --json` print the stub's help or its `caster.help/1` envelope as on every
-/// command. For `mcp`, also `--json` (the server speaks JSON-RPC, so the flag can only mean an envelope) and a
+/// command. Also `--json` (the server speaks JSON-RPC, so the flag can only mean an envelope) and a
 /// first word other than `serve` (clap's usage error).
-fn to_adapter(rest: &[OsString], mcp: bool) -> bool {
+fn to_adapter(rest: &[OsString]) -> bool {
     let words: Vec<&str> = rest
         .iter()
         .map(|a| a.to_str().unwrap_or(""))
         .take_while(|a| *a != "--")
         .collect();
     let help = words.iter().any(|a| matches!(*a, "-h" | "--help"));
-    help || (mcp && (words.contains(&"--json") || words.first() != Some(&"serve")))
+    help || words.contains(&"--json") || words.first() != Some(&"serve")
 }
 
 /// The hook path: panics are caught inside `hook_main`, so the default panic message is silenced to keep
