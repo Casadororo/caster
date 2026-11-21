@@ -163,8 +163,6 @@ fn run(core: &AppCore, emit: &dyn Emit, rx: &Receiver<Job>) {
         if last_start.elapsed() >= START_EVERY {
             last_start = Instant::now();
             let _ = catch_unwind(AssertUnwindSafe(|| crate::console::follow(core)));
-            // The executor logins the app follows (§10.8), each on its own 10 s poll.
-            let _ = catch_unwind(AssertUnwindSafe(|| crate::executors::follow(core)));
         }
         if let Some(every) = quota_every
             && last_quota.is_none_or(|t| t.elapsed() >= every)

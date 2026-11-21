@@ -54,8 +54,6 @@ pub struct AppCore {
     pub(crate) starts: Mutex<std::collections::BTreeMap<String, crate::console::Start>>,
     /// The projects whose orchestrator start is between its checks and its console: one at a time per project.
     pub(crate) start_calls: crate::console::StartLocks,
-    /// Each project's executor steps, keyed by project then executor name (§10.8).
-    pub(crate) executors: Mutex<std::collections::BTreeMap<String, crate::executors::Executors>>,
     pub app_exe: Option<PathBuf>,
     pub(crate) console: Mutex<Option<Arc<dyn crate::console::Console>>>,
     /// The owner's confirm: the native dialog in the window, a scripted one in tests; absent in the headless modes.
@@ -125,7 +123,6 @@ impl AppCore {
             checks: Mutex::new(std::collections::BTreeMap::new()),
             starts: Mutex::new(std::collections::BTreeMap::new()),
             start_calls: crate::console::StartLocks::default(),
-            executors: Mutex::new(std::collections::BTreeMap::new()),
             app_exe: None,
             console: Mutex::new(None),
             confirm: Mutex::new(None),
@@ -170,7 +167,7 @@ impl AppCore {
     }
 
     /// Makes `slot` the app's only slot and the focused project (§11.4): the previous project's slot, followers,
-    /// starts, executor steps and checks go, and the window switches to the project view.
+    /// starts and checks go, and the window switches to the project view.
     pub fn open_slot(&self, slot: Slot) {
         let id = slot.id.clone();
         self.forget_project_state();
@@ -204,7 +201,6 @@ impl AppCore {
         *lock(&self.feeds) = crate::feed::Cache::default();
         lock(&self.checks).clear();
         lock(&self.starts).clear();
-        lock(&self.executors).clear();
     }
 
     /// The open project's folder.
@@ -509,10 +505,12 @@ impl AppCore {
         lock(&self.smoke_inbox).take()
     }
 
-    /// The quota period, `None` when no quota is read on this machine.
+    /// The quota period, `None` when Claude quota is not read on this machine.
     pub fn quota_period(&self) -> Option<Duration> {
-        let any = self.user.quota.claude || self.user.executors.iter().any(|e| e.quota);
-        any.then(|| Duration::from_secs(self.user.quota.refresh_secs).max(QUOTA_MIN))
+        self.user
+            .quota
+            .claude
+            .then(|| Duration::from_secs(self.user.quota.refresh_secs).max(QUOTA_MIN))
     }
 
     /// The registry op `quota` on the focused project's context: it reads live when the cache is older than

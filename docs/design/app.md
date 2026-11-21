@@ -1241,7 +1241,11 @@ Status: design for wave 6, dated 2026-11-19. It adds to §1 to §9 without renum
 - **`caster up` stays an owner act, gated twice.** The app's owner check, with its launch proof, and the native confirm come before the console opens. Inside it, the CLI's own check for `Effect::Owner` runs: a terminal on stdin and stdout, no agent marker, no agent host among its ancestors (VA19).
 - **Provenance and the record.** `up` writes no `owner.act` line on any surface. Its authority is the one-time token, and the SessionStart hook records the registration once (`session.role` via `up_token`, A§8.3, A§10.4). Starting from the app changes neither. The app records nothing of its own: the act is done by the CLI in the console under the CLI's check, and an `{app:{}}` line would claim an act the app did not perform. The start therefore has the one record the terminal path has (Q-A12).
 
-### 10.8 Executors
+### 10.8 Secondary executors removed in 0.2
+
+The app has no secondary-executor surface in 0.2. Adoption asks no executor question and runs no executor step; Checks has no executor fix; the console has no executor login. The read allowlist and quota schedule cover Claude only, and the React screens and fixtures show no executor panel, run or label. The shared CLI contracts retain their executor fields until the contract-removal step, but the app does not read secondary-executor configuration or quota.
+
+#### Historical D8c design
 
 - **Where.** The Executors section of the focused project on Projects. Kimi comes first; the code is generic over the preset kinds `kimi` and `codex`. A `generic` executor needs a command template and stays in the terminal (`docs/src/guides/adding-an-executor.md`).
 - **The list** is the registry op `executor.list`, run in-process: it is `Effect::Read` and joins the read allowlist (`READ_OPS`). Each row shows the name and kind, then allowed, configured, cloned, installed, logged in and running. "Add an executor…" offers the preset kinds that are not listed yet.

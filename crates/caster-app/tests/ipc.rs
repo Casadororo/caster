@@ -324,7 +324,6 @@ fn rust_type(a: &Arg) -> String {
         ArgType::App("FeedSequence") => "u64",
         ArgType::App("AdoptStepKind") => "crate::ipc::types::AdoptStepKind",
         ArgType::App("OwnerLanguage") => "crate::ipc::types::OwnerLanguage",
-        ArgType::App("ExecutorStepKind") => "crate::ipc::types::ExecutorStepKind",
         ArgType::App(other) => panic!("no handler type is allowed for {other}"),
     };
     if a.optional {

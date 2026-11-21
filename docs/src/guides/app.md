@@ -17,7 +17,7 @@ The app is built in slices. This guide describes the whole app as designed and m
 | The Session screen: the orchestrator's conversation and a box to write to it | D5b |
 | Tray icon with the count, close to tray, `--hidden`, Settings, notifications (only if you allow them) | available |
 | Set up a folder from the launcher, one step at a time: git init, init and setup plans, Undo init, then doctor checks | D8a, D9 |
-| Add a secondary executor from Project: allow, configure, clone, install, log in, smoke | D8c |
+| Secondary executors | removed in 0.2; the app uses Claude |
 
 Until D5a lands, the app only shows: no button in it writes anything.
 
@@ -114,7 +114,7 @@ Changes on disk (the ledger, the ops files, git refs, the orchestrator's transcr
 
 **Project.** The open project: a summary line (needs you, hold, branch, what is running, the budget, the orchestrator's state), then an overview with its status card, the `next` actions with their reasons (shown for your information; the app never runs them), and warnings. Below, **Checks**: **Run checks** shows doctor's findings with their status, evidence and fix as text, and D8b adds buttons only for the fixes in its closed table, each behind a native confirm.
 
-From D8c, the project's **Executors** section lists each secondary executor with its state (allowed, configured, cloned, installed, logged in, running) and offers the next step only when the one before holds. **Add an executor…** offers the preset kinds not listed yet (`kimi`, then `codex`); a `generic` executor needs its command template and stays in the terminal ([Adding an executor](adding-an-executor.md)). The steps, each a fixed `caster` command in the project's main root:
+Secondary executors are gone in 0.2: the app uses Claude, and Project has no executor section or login. The D8c instructions below are retained only as historical design.
 
 - **Allow**: `caster init --executor <N>`, its plan shown first, then a native confirm. The `[executors.<N>]` block stays uncommitted, like the adoption; the orchestrator commits it.
 - **Configure**: `caster setup --executor <N>`, the same way. It writes the machine entry: the clone beside the main root (`<project id>-<N>`) and the home `~/.<N>-<project id>`.

@@ -755,8 +755,6 @@ fn setup_flow_fix_buttons_target_the_folder() {
     hooks.fix = Some("caster gate install".into());
     let mut setup_fix = CheckResult::new("CFG002", "CFG", CheckStatus::Fail, "not set up");
     setup_fix.fix = Some("caster setup --yes".into());
-    let mut exe = CheckResult::new("EXE001", "EXE", CheckStatus::Fail, "no clone");
-    exe.fix = Some("caster executor clone kimi".into());
     let mut gate = caster_contracts::flow::GateInstallOutput::default();
     gate.hooks = vec!["pre-commit".into()];
     gate.ok = true;
@@ -764,7 +762,7 @@ fn setup_flow_fix_buttons_target_the_folder() {
         setup_plan(),
         setup_plan(),
         setup_applied(),
-        doctor_with(vec![hooks.clone(), setup_fix.clone(), exe.clone()]),
+        doctor_with(vec![hooks.clone(), setup_fix.clone()]),
         output(gate.clone()),
         output(gate),
         doctor_with(vec![setup_fix.clone()]),
@@ -785,7 +783,6 @@ fn setup_flow_fix_buttons_target_the_folder() {
     };
     assert_eq!(button("GIT001").as_deref(), Some("Install the hooks…"));
     assert_eq!(button("CFG002").as_deref(), Some("Run setup…"));
-    assert_eq!(button("EXE001"), None, "an executor's steps live in the open project");
     assert_eq!(checked.steps[3].state, StepState::Failed);
     assert!(!checked.ready);
 
@@ -799,7 +796,6 @@ fn setup_flow_fix_buttons_target_the_folder() {
         "Run setup goes back to its step"
     );
     assert_eq!(back.plan.unwrap().step, "setup");
-    assert_eq!(adopt::setup_fix(&core, "EXE001").unwrap_err().code, ErrorCode::Usage);
     assert_eq!(
         calls(&cli),
         [
@@ -934,8 +930,6 @@ fn checks_fix_buttons_are_a_closed_table() {
         ("CFG001", "caster init --plan", Some("Review init…")),
         ("CFG002", "caster setup --yes", Some("Run setup…")),
         ("GIT001", "caster gate install", Some("Install the hooks…")),
-        ("EXE001", "caster executor clone kimi", Some("Executors")),
-        ("EXE002", "caster executor install kimi", Some("Executors")),
         ("GIT006", "caster attest-private --remote origin", Some("Attest…")),
         ("CFG003", "caster config explain gate", None),
         ("CFG004", "caster init --plan --force", None),

@@ -18,7 +18,6 @@ pub(crate) enum FixKind {
     Init,
     Setup,
     Gate,
-    Executors,
     Attest,
 }
 
@@ -29,9 +28,6 @@ pub(crate) fn fix_kind(fix: &str) -> Option<FixKind> {
         "caster setup --yes" => Some(FixKind::Setup),
         "caster gate install" => Some(FixKind::Gate),
         _ if fix.starts_with("caster attest-private --remote ") => Some(FixKind::Attest),
-        _ if fix.starts_with("caster executor clone ") || fix.starts_with("caster executor install ") => {
-            Some(FixKind::Executors)
-        }
         _ => None,
     }
 }
@@ -41,7 +37,6 @@ fn button(fix: Option<&str>) -> Option<String> {
         FixKind::Init => "Review init…",
         FixKind::Setup => "Run setup…",
         FixKind::Gate => "Install the hooks…",
-        FixKind::Executors => "Executors",
         FixKind::Attest => "Attest…",
     };
     Some(label.into())
@@ -145,16 +140,6 @@ pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksVi
         return checks_run(core, project);
     }
 
-    if matches!(kind, FixKind::Executors) {
-        // The executor's real step (D8c): the clone with its own confirm, or the install plan to review; the name is
-        // the one the fix names, kept in Rust, and must be an executor `executor.list` shows for the project.
-        let fix = found.check.fix.clone().unwrap_or_default();
-        if !crate::executors::fix(core, project, &fix)? {
-            return Ok(current);
-        }
-        return checks_run(core, project);
-    }
-
     let (title, message, label) = match kind {
         FixKind::Init => (
             "Review caster init",
@@ -178,7 +163,7 @@ pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksVi
             }
             return checks_run(core, project);
         }
-        FixKind::Gate | FixKind::Executors => unreachable!(),
+        FixKind::Gate => unreachable!(),
     };
     if !confirm(core, title, message, label)? {
         return Ok(current);
@@ -193,7 +178,7 @@ pub fn checks_fix(core: &AppCore, project: &str, check: &str) -> Result<ChecksVi
             };
             adopt::project_plan(core, slot.repo.clone(), project, step)?;
         }
-        FixKind::Gate | FixKind::Executors | FixKind::Attest => unreachable!(),
+        FixKind::Gate | FixKind::Attest => unreachable!(),
     }
     checks_run(core, project)
 }

@@ -314,65 +314,11 @@ export interface EvidenceItem {
   matched: boolean;
 }
 
-/** One configured executor, project and machine facts together. */
-export interface ExecutorInfo {
-  name: string;
-  kind: string;
-  /** Allowed by the project (`[executors.<name>] enabled`). */
-  enabled: boolean;
-  /** Configured on this machine (`[[executors]]`). */
-  configured: boolean;
-  clone: string | null;
-  home: string | null;
-  installed: boolean;
-  running: string | null;
-}
-
-/** `executor list` (`caster.executor.list/1`). */
-export interface ExecutorList {
-  executors: ExecutorInfo[];
-}
-
-/**
- * An executor step that has a plan or a confirm (docs/design/app.md §10.8): `allow` adds `[executors.<N>]` to
- * `caster.toml`, `configure` its machine entry, `clone` its sandboxed clone, `install` the guard in its home.
- */
-export type ExecutorStepKind = 'allow' | 'configure' | 'clone' | 'install';
-
-/** One executor's steps: the one offered now, its plan or last result, and its login and smoke. */
-export interface ExecutorSteps {
-  /** `allow`, `configure`, `clone`, `install`, `login` or `smoke`: the first step whose state does not hold. */
-  offered: string | null;
-  plan: PlanView | null;
-  last: StepResult | null;
-  /** "logged in: yes or no", from `caster doctor --check EXE002` or the smoke; unknown until one ran. */
-  logged_in: boolean | null;
-  /** A login console the app opened is still open, and the app follows it. */
-  login_open: boolean;
-  smoke: SmokeResult | null;
-}
-
 /** One executor in brief (StatusCard `executors`). */
 export interface ExecutorSummary {
   name: string;
   running: string | null;
   window_used_pct: number | null;
-}
-
-export interface ExecutorsChanged {
-  project: string;
-  view: ExecutorsView;
-}
-
-/**
- * A project's Executors section (§10.8): the registry read `executor.list` (its paths for reading only, never
- * sent back), the preset kinds not listed yet, and each listed executor's steps.
- */
-export interface ExecutorsView {
-  list: ExecutorList;
-  /** The preset kinds "Add an executor…" offers. */
-  add: string[];
-  steps: Record<string, ExecutorSteps>;
 }
 
 /** The `feed:appended` event: new items, or a replacement page when the transcript started a new life. */
@@ -1023,16 +969,6 @@ export interface SmokePage {
   errors?: string[];
   /** Every `securitypolicyviolation` the page saw: the directive and the blocked resource. */
   csp_violations?: string[];
-}
-
-/** `executor smoke` (`caster.executor.smoke/1`). Exit 10 when the guard let the write through. */
-export interface SmokeResult {
-  name: string;
-  /** False when the guard let a write outside the clone through (exit 10); the findings say why. */
-  ok: boolean;
-  logged_in: boolean;
-  guard_blocks: boolean;
-  findings: string[];
 }
 
 /** One screen the `--smoke` self-test visited (§6.4). */

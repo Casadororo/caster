@@ -284,6 +284,9 @@ fn app_quota_tick_writes_only_the_shared_quota_cache() {
     std::fs::write(&world.user_file, text).unwrap();
     let core = core_for(&world, launch_c(&world));
     assert!(core.quota_period().is_some(), "quotas are on");
+    let ctx = core.slot("demo").unwrap().factory().unwrap()().unwrap();
+    let providers: Vec<&str> = ctx.providers.quotas.iter().map(|q| q.name()).collect();
+    assert_eq!(providers, ["claude"], "the app reads Claude quota only");
     // The quota tick runs the registry op `quota`, which keeps the CLI's own quota cache (architecture §5), shared
     // with the CLI: the one place outside the app data dir where the D1a app may write (§3.11).
     let cache = caster_state::paths::quota_dir(&core.user);

@@ -2,9 +2,9 @@
 //! shown, and [`act_refusal`] evaluates it again before every act (the environment cannot change, but the CLI's
 //! version and a project's config can).
 //!
-//! The conditions: no agent or executor marker in the environment, no agent host among the ancestors (the walk
-//! always runs for the app: it has no terminal to gate it), not confined (a sandbox, or a working directory under an
-//! executor clone), the `caster` CLI beside the app or on PATH at the app's major.minor when present, and the launch
+//! The conditions: no agent marker in the environment, no agent host among the ancestors (the walk
+//! always runs for the app: it has no terminal to gate it), not confined (a sandbox, or a working directory under a
+//! confined clone), the `caster` CLI beside the app or on PATH at the app's major.minor when present, and the launch
 //! proof of [`crate::launch`]. Before an act, also `Capabilities::compute_desktop` on the act's own context and the
 //! project's config loaded (not "universal rules only"). Each failed condition adds one fixed reason.
 
@@ -65,7 +65,7 @@ pub fn check(f: &OwnerFacts) -> OwnerCheck {
         reasons.push(format!("an agent host among the app's ancestors: {host}"));
     }
     if f.confined {
-        reasons.push("confined: a sandbox or an executor clone".to_string());
+        reasons.push("confined: a sandbox or a confined clone".to_string());
     }
     if let Some(cli) = &f.cli_version
         && !same_major_minor(&f.app_version, cli)

@@ -1,6 +1,5 @@
-//! Adoption through fixed CLI argument lists (docs/design/app.md §10.3 to §10.5), and the runner the executor
-//! steps share (§10.8). The picked folder, the init transaction ID and the executor names stay in Rust; every CLI
-//! string is redacted when converted to an IPC view.
+//! Adoption through fixed CLI argument lists (docs/design/app.md §10.3 to §10.5). The picked folder and the init
+//! transaction ID stay in Rust; every CLI string is redacted when converted to an IPC view.
 
 use crate::confirm::{Choice, ConfirmRequest};
 use crate::ipc::types::{
@@ -46,38 +45,7 @@ impl TransactionId {
     }
 }
 
-/// An executor name for an argument list: a lowercase key, as `caster init --executor` takes it (letters, digits,
-/// `-` and `_`, starting with a letter). [`crate::executors`] builds it only from a name the registry read
-/// `executor.list` shows for the project, or from a preset kind: never from the webview's text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecutorName(String);
-
-impl ExecutorName {
-    pub fn new(name: impl Into<String>) -> Result<Self, CasterError> {
-        let name = name.into();
-        let valid = name.len() <= 64
-            && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-            && name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-        if valid {
-            Ok(Self(name))
-        } else {
-            let shown: String = name.chars().take(64).collect();
-            Err(CasterError::new(
-                ErrorCode::Usage,
-                format!("{shown:?} is not an executor name"),
-            ))
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// Every process call the app's adoption, check fixes and executor steps can make. No webview string becomes an
-/// argument.
+/// Every process call the app's adoption and check fixes can make. No webview string becomes an argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCall {
     GitInit,
@@ -89,19 +57,6 @@ pub enum CliCall {
     Doctor,
     GateInstallPlan,
     GateInstall,
-    /// `init --executor <N> --plan`: allow the executor in the project (D8c).
-    AllowExecutorPlan(ExecutorName),
-    AllowExecutor(ExecutorName),
-    /// `setup --executor <N> --plan`: its machine entry (D8c).
-    ConfigureExecutorPlan(ExecutorName),
-    ConfigureExecutor(ExecutorName),
-    ExecutorClone(ExecutorName),
-    ExecutorInstallPlan(ExecutorName),
-    ExecutorInstall(ExecutorName),
-    ExecutorSmoke(ExecutorName),
-    /// `doctor --check EXE002`: whether each executor's CLI was logged in (a credential file exists; the CLI
-    /// never reads it, and the app reads nothing of the executor home).
-    LoginStatus,
     /// `uninstall --scope machine --plan`: what Remove from list takes away (§11.4).
     UninstallMachinePlan,
     /// `uninstall --scope machine --yes`: the inverse of setup; the project's files are untouched.
@@ -132,15 +87,6 @@ impl CliCall {
             CliCall::Doctor => vec!["doctor".into(), "--json".into()],
             CliCall::GateInstallPlan => vec!["gate".into(), "install".into(), "--plan".into(), "--json".into()],
             CliCall::GateInstall => vec!["gate".into(), "install".into(), "--json".into()],
-            CliCall::AllowExecutorPlan(n) => words(&["init", "--executor", n.as_str(), "--plan", "--json"]),
-            CliCall::AllowExecutor(n) => words(&["init", "--executor", n.as_str(), "--yes", "--json"]),
-            CliCall::ConfigureExecutorPlan(n) => words(&["setup", "--executor", n.as_str(), "--plan", "--json"]),
-            CliCall::ConfigureExecutor(n) => words(&["setup", "--executor", n.as_str(), "--yes", "--json"]),
-            CliCall::ExecutorClone(n) => words(&["executor", "clone", n.as_str(), "--json"]),
-            CliCall::ExecutorInstallPlan(n) => words(&["executor", "install", n.as_str(), "--plan", "--json"]),
-            CliCall::ExecutorInstall(n) => words(&["executor", "install", n.as_str(), "--yes", "--json"]),
-            CliCall::ExecutorSmoke(n) => words(&["executor", "smoke", n.as_str(), "--json"]),
-            CliCall::LoginStatus => words(&["doctor", "--check", "EXE002", "--json"]),
             CliCall::UninstallMachinePlan => words(&["uninstall", "--scope", "machine", "--plan", "--json"]),
             CliCall::UninstallMachine => words(&["uninstall", "--scope", "machine", "--yes", "--json"]),
         }
@@ -165,15 +111,8 @@ impl CliCall {
             CliCall::Doctor => 180,
             CliCall::InitApply(_) | CliCall::GateInstall => 120,
             CliCall::SetupApply => 300,
-            CliCall::GateInstallPlan => 60,
-            CliCall::AllowExecutorPlan(_)
-            | CliCall::ConfigureExecutorPlan(_)
-            | CliCall::ExecutorInstallPlan(_)
-            | CliCall::LoginStatus => 60,
-            CliCall::AllowExecutor(_) | CliCall::ExecutorInstall(_) | CliCall::ExecutorSmoke(_) => 120,
-            CliCall::ConfigureExecutor(_) | CliCall::UninstallMachine => 300,
-            CliCall::UninstallMachinePlan => 60,
-            CliCall::ExecutorClone(_) => 900,
+            CliCall::GateInstallPlan | CliCall::UninstallMachinePlan => 60,
+            CliCall::UninstallMachine => 300,
         })
     }
 }
@@ -1403,13 +1342,7 @@ fn run_checks_after(core: &AppCore, folder: &Path) {
     a.busy = None;
     a.ready = ready;
     match result {
-        Ok(mut checks) => {
-            // A fix wired to the folder (§11.3): an executor's steps live in the open project, so they stay text here.
-            for c in &mut checks.checks {
-                if c.button.as_deref() == Some("Executors") {
-                    c.button = None;
-                }
-            }
+        Ok(checks) => {
             let failing = checks
                 .checks
                 .iter()
