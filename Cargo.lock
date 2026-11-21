@@ -254,7 +254,6 @@ dependencies = [
  "caster-contracts",
  "caster-core",
  "caster-doctor",
- "caster-exec",
  "caster-flow",
  "caster-hooks",
  "caster-io",
@@ -413,31 +412,6 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tempfile",
-]
-
-[[package]]
-name = "caster-exec"
-version = "0.1.0"
-dependencies = [
- "assert_cmd",
- "caster-contracts",
- "caster-core",
- "caster-formats",
- "caster-io",
- "caster-op",
- "caster-policy",
- "caster-templates",
- "caster-testkit",
- "chrono",
- "insta",
- "predicates",
- "proptest",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
- "ureq",
- "which",
 ]
 
 [[package]]

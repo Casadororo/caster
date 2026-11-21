@@ -58,7 +58,6 @@ fn calls() -> Vec<(&'static str, Value)> {
         ("cost", json!({"targets": [transcript()], "by": "category"})),
         ("recover", json!({})),
         ("doctor", json!({})),
-        ("runs", json!({})),
         ("merge_plan", json!({"ids": ["G1-S1"]})),
         // Error paths.
         ("slice", json!({"id": "G9-S9"})),
@@ -341,11 +340,11 @@ fn parity_cli_and_mcp_give_the_same_data() {
     assert_eq!(
         failed,
         [
+            (25, "NOT_FOUND"),
             (26, "NOT_FOUND"),
             (27, "NOT_FOUND"),
-            (28, "NOT_FOUND"),
-            (29, "BRIEF_UNCOMMITTED"),
-            (30, "NOT_FOUND")
+            (28, "BRIEF_UNCOMMITTED"),
+            (29, "NOT_FOUND")
         ],
         "the error paths fail with their codes, and nothing else does: {cli:#?}"
     );

@@ -189,7 +189,7 @@ impl NativeCli {
     }
 }
 
-/// Variables that point git at another repository or inject config, as caster-exec's list. No child the app starts
+/// Variables that point git at another repository or inject config. No child the app starts
 /// inherits them: git exports an absolute `GIT_DIR` to a hook run in a linked worktree, and a `git init` started
 /// under it (an app test inside the commit gate) re-initialises the hook's own repository instead of the folder.
 pub(crate) const GIT_REDIRECTS: &[&str] = &[

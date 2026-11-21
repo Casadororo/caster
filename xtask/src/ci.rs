@@ -1009,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn ci_runs_what_the_gate_verifies() {
+    fn the_gate_command_names_no_removed_crate() {
         let root = crate::util::workspace_root();
         let cfg: toml::Table = toml::from_str(&std::fs::read_to_string(root.join("caster.toml")).unwrap()).unwrap();
         let verify: Vec<&str> = cfg["gate"]["verify"]
@@ -1018,6 +1018,7 @@ mod tests {
             .iter()
             .filter_map(toml::Value::as_str)
             .collect();
+        assert!(verify.iter().all(|cmd| !cmd.contains("caster-exec")), "{verify:?}");
         let s = steps(&root, &CiArgs::default(), &everything());
         let shown = |name: &str| s.iter().find(|x| x.name == name).unwrap().shown.clone();
         assert!(verify.contains(&shown("fmt").as_str()), "{verify:?}");

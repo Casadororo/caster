@@ -138,7 +138,7 @@ pub struct Ctx {
     pub caps: Capabilities,
     pub clock: Arc<dyn Clock>,
     pub providers: Providers,
-    /// Every doctor check: caster-doctor's and caster-exec's.
+    /// Every doctor check, provided by caster-doctor.
     pub checks: Arc<Vec<Box<dyn DoctorCheck>>>,
     pub opts: GlobalOpts,
     /// Why the project config could not be loaded, when discovery found one that is invalid. Ops that need a

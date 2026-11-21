@@ -1,9 +1,9 @@
-//! `fake-exec`: a stand-in executor CLI for tests. It emits a scripted stream-json run, or dumps its environment
-//! in `env-dump` mode (architecture §7.16).
+//! `fake-exec`: a stand-in `claude` CLI for the headless and engine tests. It emits a scripted stream-json run,
+//! or dumps its environment in `env-dump` mode (architecture §7.16).
 //!
-//! An adapter under test spawns it in place of a vendor CLI, with the vendor's own flags, so unknown arguments
-//! are ignored. Every setting therefore has an argument form and a variable form (the variable form survives an
-//! adapter that builds its own argv; it must be passed through the adapter's scrubbed environment):
+//! The headless runner spawns it in place of `claude`, with Claude Code's own flags, so unknown arguments are
+//! ignored. Every setting therefore has an argument form and a variable form (the variable form survives the
+//! runner's scrubbed environment):
 //!
 //! | Setting | Argument | Variable | Default |
 //! |---|---|---|---|

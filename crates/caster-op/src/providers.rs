@@ -72,7 +72,7 @@ pub trait GateRunner: Send + Sync {
     fn accept(&self, ctx: &Ctx, id: &SliceId, dir: &Path, brief_commit: &str) -> Result<AcceptanceResult, CasterError>;
 }
 
-/// One doctor check. caster-doctor and caster-exec provide them; the `doctor` op runs `ctx.checks`.
+/// One doctor check. caster-doctor provides them; the `doctor` op runs `ctx.checks`.
 pub trait DoctorCheck: Send + Sync {
     /// For example `GIT004`.
     fn id(&self) -> &'static str;

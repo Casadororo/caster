@@ -19,5 +19,3 @@ expression: "ledger.join(\"\\n\")"
 {"v":1,"ts":"[ts]","src":{"hook":"UserPromptSubmit","session_id":"owner-1"},"kind":"owner.act","act":"signoff","gate":"milestone-1","session_id":"owner-1","provenance":{"user_prompt":{"session_id":"owner-1","prompt_sha":"[sha256]"}}}
 {"v":1,"ts":"[ts]","src":{"hook":"SubagentStart","session_id":"orch-1","agent_id":"[cut-agent]"},"kind":"lane.started","id":"G1-S2","agent_id":"[cut-agent]","agent_type":"caster:lane","worktree":"[scratch]/lanes/agent-[cut-agent]","branch":"worktree-agent-[cut-agent]","base":"[sha]"}
 {"v":1,"ts":"[ts]","src":{"hook":"StopFailure","session_id":"orch-1","agent_id":"[cut-agent]"},"kind":"cut","error":"rate_limit","session_id":"orch-1","lanes":["G1-S2"]}
-{"v":1,"ts":"[ts]","src":{"cli":"push","role":"interactive"},"kind":"pushed","remote":"origin","branch":"main","from":"[sha]","to":"[sha]"}
-{"v":1,"ts":"[ts]","src":{"cli":"run","role":"interactive"},"kind":"executor.run","executor":"kimi","id":"G1-S3","exit":0,"timed_out":false,"summary":"[scratch]/opsroot/demo/runs/kimi/G1-S3.summary.json"}

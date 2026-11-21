@@ -1,7 +1,7 @@
 //! caster: the op registry, the context, and the binary's dispatch (architecture §7.14).
 //!
-//! - [`registry`] registers every op family, in the order adopt, doctor, state, flow, merge, claude, exec, and
-//!   then the engine's own ops ([`engine`]).
+//! - [`registry`] registers every op family, in the order adopt, doctor, state, flow, merge, claude, and then the
+//!   engine's own ops ([`engine`]).
 //! - [`context`] captures the environment once, loads the user config, discovers the project and wires every
 //!   provider and doctor check. Providers are wired lazily: building a context runs nothing.
 //! - [`hook_main`] and [`mcp_main`] are the `hook` and `mcp serve` paths of the binary; everything else goes to
@@ -21,15 +21,11 @@ pub use mcp::{mcp_main, parse_serve_args};
 
 use caster_claude::{ClaudeHome, ClaudeLauncher, ClaudePlugins, ClaudeQuota, ClaudeSessions, ClaudeTranscripts};
 use caster_contracts::config::UserConfig;
-use caster_contracts::economy::Usage;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{Project, Trusted};
-use caster_exec::ExecEnv;
-use caster_op::{
-    ConfigSource, Ctx, EnvFacts, GlobalOpts, ProjectHandle, Providers, QuotaSource, Registry, expand_home, same_path,
-};
+use caster_op::{ConfigSource, Ctx, EnvFacts, GlobalOpts, ProjectHandle, Providers, QuotaSource, Registry, same_path};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Every op of architecture §8.2.
 pub fn registry() -> Registry {
@@ -40,7 +36,6 @@ pub fn registry() -> Registry {
     caster_flow::register(&mut r);
     caster_merge::register(&mut r);
     caster_claude::register(&mut r);
-    caster_exec::register(&mut r);
     engine::register(&mut r);
     r
 }
@@ -133,7 +128,7 @@ fn build(opts: &GlobalOpts, env: EnvFacts, cwd: PathBuf, discovery: Discovery) -
     };
 
     let home = ClaudeHome::locate(&user, &env);
-    let providers = providers(&user, project.as_ref(), &home, &env);
+    let providers = providers(&user, &home);
     let mut ctx = Ctx::new(cwd, env, user, providers);
     ctx.user_file = user_file;
     ctx.claude_home = Some(home.root);
@@ -141,9 +136,7 @@ fn build(opts: &GlobalOpts, env: EnvFacts, cwd: PathBuf, discovery: Discovery) -
     ctx.project_error = project_error;
     ctx.plugin_tree = Some(caster_adopt::plugin_tree_hash());
     ctx.opts = opts.clone();
-    let mut checks = caster_doctor::doctor_checks();
-    checks.extend(caster_exec::doctor_checks());
-    ctx.checks = Arc::new(checks);
+    ctx.checks = Arc::new(caster_doctor::doctor_checks());
     Ok(ctx)
 }
 
@@ -169,13 +162,12 @@ fn defaults_handle(main_root: &Path, user: &UserConfig) -> ProjectHandle {
 }
 
 /// The real providers. Constructing them runs nothing: each reads or spawns only when called.
-fn providers(user: &UserConfig, project: Option<&ProjectHandle>, home: &ClaudeHome, env: &EnvFacts) -> Providers {
+fn providers(user: &UserConfig, home: &ClaudeHome) -> Providers {
     let cli = user.claude.cli.clone();
     let mut quotas: Vec<Arc<dyn QuotaSource>> = Vec::new();
     if user.quota.claude {
         quotas.push(Arc::new(ClaudeQuota::new(home.clone())));
     }
-    quotas.extend(executor_quotas(user, project, env));
     Providers {
         sessions: Arc::new(ClaudeSessions::new(home.clone(), cli.clone())),
         quotas,
@@ -184,73 +176,6 @@ fn providers(user: &UserConfig, project: Option<&ProjectHandle>, home: &ClaudeHo
         launcher: Arc::new(ClaudeLauncher::new(cli)),
         gate: Arc::new(caster_flow::FlowGate),
         policy: Arc::new(caster_hooks::HooksPolicy),
-    }
-}
-
-/// One lazy quota source per executor this machine runs for this project, with `quota = true`, that the project
-/// allows (`[executors.<name>] enabled`).
-fn executor_quotas(user: &UserConfig, project: Option<&ProjectHandle>, env: &EnvFacts) -> Vec<Arc<dyn QuotaSource>> {
-    let Some(p) = project else {
-        return Vec::new();
-    };
-    let home = env.home();
-    user.executors
-        .iter()
-        .filter(|e| e.quota && !e.name.is_empty() && (e.project.is_empty() || e.project == p.id))
-        .filter_map(|e| {
-            let allowed = p.config.executors.get(&e.name).filter(|x| x.enabled)?;
-            let mut x = ExecEnv::default();
-            x.name = e.name.clone();
-            // The same expansion as `Capabilities::compute`: a path that is not absolute after `~` expansion stays
-            // empty, and the adapter reports it, rather than resolving against the current directory.
-            x.clone = expand_home(e.clone.trim(), home.as_deref()).unwrap_or_default();
-            x.home = expand_home(e.home.trim(), home.as_deref()).unwrap_or_default();
-            x.cli = if e.cli.is_empty() {
-                e.kind.clone()
-            } else {
-                e.cli.clone()
-            };
-            x.project = allowed.clone();
-            x.integration = p.config.git.integration_branch.clone();
-            x.tools = allowed.tools.clone();
-            x.path_extra = e
-                .path_extra
-                .iter()
-                .filter_map(|d| expand_home(d.trim(), home.as_deref()))
-                .collect();
-            x.env_pass = e.env_pass.clone();
-            Some(Arc::new(ExecutorQuota {
-                kind: e.kind.clone(),
-                env: x,
-                source: OnceLock::new(),
-            }) as Arc<dyn QuotaSource>)
-        })
-        .collect()
-}
-
-/// An executor's quota, resolved through its adapter on first read.
-struct ExecutorQuota {
-    kind: String,
-    env: ExecEnv,
-    source: OnceLock<Option<Box<dyn QuotaSource>>>,
-}
-
-impl QuotaSource for ExecutorQuota {
-    fn name(&self) -> &str {
-        &self.env.name
-    }
-
-    fn read(&self) -> Result<Usage, CasterError> {
-        let source = self
-            .source
-            .get_or_init(|| caster_exec::adapter(&self.kind).and_then(|a| a.quota(&self.env)));
-        match source {
-            Some(q) => q.read(),
-            None => Err(CasterError::new(
-                ErrorCode::ProviderUnavailable,
-                format!("executor {} has no quota reader", self.env.name),
-            )),
-        }
     }
 }
 
@@ -264,5 +189,15 @@ mod tests {
         assert_eq!(resolve_cwd(Some(tmp.path())).unwrap(), tmp.path());
         let rel = resolve_cwd(Some(Path::new("sub"))).unwrap();
         assert!(rel.is_absolute() && rel.ends_with("sub"));
+    }
+
+    #[test]
+    fn doctor_has_no_executor_checks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut opts = GlobalOpts::default();
+        opts.config = Some(tmp.path().join("missing-config.toml"));
+        let env = EnvFacts::from_vars(Default::default(), false, false);
+        let ctx = build(&opts, env, tmp.path().to_path_buf(), Discovery::Walk).unwrap();
+        assert!(ctx.checks.iter().all(|check| !check.id().starts_with("EXE")));
     }
 }

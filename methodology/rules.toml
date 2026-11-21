@@ -79,13 +79,9 @@ enforced_by = [
   "sandbox:env",
   "sandbox:guard",
   "cli:brief.lint",
-  "cli:executor.install",
   "xtask:guard-scan",
 ]
 tests = [
-  "exec_env_scrub",
-  "exec_sparse_tree_hides_primary",
-  "exec_guard_spec_passes_leak_lint",
   "guard_policy_cases",
   "guard_reasons_are_neutral",
   "leak_lint_cases",
