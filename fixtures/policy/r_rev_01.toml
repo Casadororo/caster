@@ -208,3 +208,15 @@ expect = "allow"
 command = "RUST_BACKTRACE=1 cargo test --workspace"
 expect = "allow"
 note = "the configured test commands run the project's code and take any prefix"
+
+[[case]]
+command = "caster review record G1-S1 --file r.json"
+expect = "deny"
+rule = "R-REV-01"
+note = "a reviewer (and the engine's planner and decider, confined as reviewers) records no review itself"
+
+[[case]]
+command = "caster review decide G1-S1 1 fix --reason x"
+actor = "digest"
+expect = "deny"
+rule = "R-REV-01"

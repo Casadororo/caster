@@ -107,3 +107,52 @@ command = "git reset --hard"
 branch = "feature"
 cwd = "{root}/repo"
 expect = "allow"
+
+# Replace refs (E3): no agent writes one, on any branch. A replace ref makes one commit read as another for every git
+# that honours it, a reviewed commit and a lane's head included.
+
+[[case]]
+command = "git replace 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222"
+actor = "fixer"
+branch = "lane/G1-S1"
+expect = "deny"
+rule = "R-GIT-03"
+
+[[case]]
+command = "git update-ref refs/replace/1111111111111111111111111111111111111111 HEAD"
+actor = "lane"
+branch = "lane/G1-S1"
+expect = "deny"
+rule = "R-GIT-03"
+
+[[case]]
+command = "git update-ref --stdin"
+actor = "fixer"
+branch = "lane/G1-S1"
+expect = "deny"
+rule = "R-GIT-03"
+note = "the refs come from standard input, where no check reads them"
+
+[[case]]
+command = "git fetch origin 'refs/replace/*:refs/replace/*'"
+expect = "deny"
+rule = "R-GIT-03"
+
+[[case]]
+command = "git replace -l"
+actor = "orchestrator"
+expect = "deny"
+rule = "R-GIT-03"
+
+[[case]]
+command = "git replace -d 1111111111111111111111111111111111111111"
+actor = "interactive"
+expect = "allow"
+note = "the owner's own session removes a replace ref"
+
+[[case]]
+command = '''git commit -m "drop the refs/replace handling"'''
+actor = "lane"
+branch = "lane/G1-S1"
+expect = "allow"
+note = "a message that names refs/replace writes no replace ref"

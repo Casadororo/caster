@@ -22,7 +22,15 @@ pub(crate) fn neutral_kind(h: &Hit) -> &'static str {
         (Rule::Git04, _) => "branch",
         (Rule::Dynamic, _) | (_, What::NotLiteral(_)) => "dynamic",
         (Rule::Parse, _) => "input",
-        (_, What::DeniedCommand(_) | What::Owner(_) | What::AppLaunch(_) | What::AppScriptUnread(_)) => "command",
+        (
+            _,
+            What::DeniedCommand(_)
+            | What::Owner(_)
+            | What::ReviewWrite(_)
+            | What::MergeWrite(_)
+            | What::AppLaunch(_)
+            | What::AppScriptUnread(_),
+        ) => "command",
         _ => "path",
     }
 }
@@ -101,6 +109,10 @@ fn rich(h: &Hit) -> (String, Option<String>) {
             format!("`{what}` rewrites the protected branch `{branch}`"),
             s("add a new commit instead"),
         ),
+        What::ReplaceRef(what) => (
+            format!("`{what}` writes a replace ref, which makes one commit read as another; agents never do"),
+            s("add a new commit instead"),
+        ),
         What::CheckoutProtected(b) => (format!("subagents stay on their branch; `{b}` is protected"), None),
         What::Worktree(verb) => (format!("subagents do not run `git worktree {verb}`"), None),
         What::CleanOutsideScratch => (
@@ -115,6 +127,14 @@ fn rich(h: &Hit) -> (String, Option<String>) {
         What::Owner(cmd) => (
             format!("`{cmd}` is an owner command; agents cannot run it"),
             s("ask the owner"),
+        ),
+        What::ReviewWrite(cmd) => (
+            format!("`{cmd}` records reviews and decisions, which only the orchestrator and the engine do"),
+            s("end with your report: the engine records your step's output"),
+        ),
+        What::MergeWrite(cmd) => (
+            format!("`{cmd}` runs a merge, which only the engine, the merger and the orchestrator do"),
+            s("end with your report: the engine merges the slice itself"),
         ),
         What::AppLaunch(how) => (
             format!("{how} starts the desktop app, the owner's own surface; agents cannot launch it"),

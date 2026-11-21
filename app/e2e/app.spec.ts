@@ -8,13 +8,14 @@ const screens = [
   ['Budget', 'budget'],
   ['Decisions', 'decisions'],
   ['Settings', 'settings'],
+  ['Diagnostics', 'diagnostics'],
 ] as const;
 
 test('e2e_every_screen_and_fixture_state_renders', async ({ page }) => {
   await page.goto('/?fixture=hold');
   await expect(page.getByTestId('screen-project')).toBeVisible();
   for (const [label, id] of screens) {
-    await page.getByRole('navigation', { name: id === 'settings' ? 'App' : 'Screens' }).getByRole('link', { name: new RegExp(label) }).click();
+    await page.getByRole('navigation', { name: id === 'settings' || id === 'diagnostics' ? 'App' : 'Screens' }).getByRole('link', { name: new RegExp(label) }).click();
     await expect(page.getByTestId(`screen-${id}`)).toBeVisible();
     await expect(page.getByTestId(`screen-${id}`)).toHaveAttribute('data-ready', 'true');
   }
@@ -75,6 +76,8 @@ test('e2e_shortcuts_work', async ({ page }) => {
 
   await press('?');
   await expect(page.getByTestId('help')).toBeVisible();
+  await expect(page.getByTestId('help')).toContainText('F12');
+  await expect(page.getByTestId('help')).toContainText('open DevTools when allowed');
   await press('Escape');
   await expect(page.getByTestId('help')).toHaveCount(0);
   await press('/');
@@ -137,4 +140,27 @@ test('e2e_shortcuts_work', async ({ page }) => {
   await press('Control+Shift+W');
   await expect(page.getByTestId('launcher')).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test('e2e_diagnostics_screen_renders', async ({ page }) => {
+  await page.goto('/?fixture=hold');
+  await page.getByRole('navigation', { name: 'App' }).getByRole('link', { name: 'Diagnostics' }).click();
+  await expect(page.getByTestId('screen-diagnostics')).toHaveAttribute('data-ready', 'true');
+  await expect(page.getByTestId('diagnostics-versions')).toContainText('a3f9c2e1b07d44a51');
+  await expect(page.getByTestId('diagnostics-paths')).toContainText('D:/demo/acme-api/@ops');
+  await expect(page.getByTestId('diagnostics-trace-entry').first()).toContainText('GIT_FAILED');
+  await expect(page.getByTestId('diagnostics-log')).toContainText('git log failed in the demo fixture');
+  await page.getByTestId('copy-diagnostics').click();
+  await expect(page.getByTestId('copy-diagnostics')).toHaveText('Copied');
+  await page.keyboard.press('F12');
+  await expect(page.getByTestId('devtools-status')).toContainText('DevTools are off');
+  await page.getByRole('navigation', { name: 'App' }).getByRole('link', { name: 'Settings' }).click();
+  const devtools = page.getByRole('switch', { name: 'Allow DevTools (F12)' });
+  await expect(devtools).toHaveAttribute('aria-checked', 'false');
+  await devtools.click();
+  await expect(devtools).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('F12');
+  await expect(page.getByTestId('devtools-status')).toHaveCount(0);
+  await page.getByTestId('settings-diagnostics-link').click();
+  await expect(page.getByTestId('screen-diagnostics')).toHaveAttribute('data-ready', 'true');
 });

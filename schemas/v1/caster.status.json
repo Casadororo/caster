@@ -767,6 +767,26 @@
           "description": "An agent step: the reviewer reviews the lane.",
           "type": "string",
           "const": "review"
+        },
+        {
+          "description": "An agent step: the planner returns the first milestone's slices when the plan has none (E3).",
+          "type": "string",
+          "const": "plan"
+        },
+        {
+          "description": "An agent step: the decider returns one decision per open finding (E3).",
+          "type": "string",
+          "const": "decide"
+        },
+        {
+          "description": "An agent step: the fixer merges the integration branch into the lane, applies the FIX items and passes the\ngate, in the lane's worktree (E3).",
+          "type": "string",
+          "const": "fix"
+        },
+        {
+          "description": "Mechanical: the slices a plan step returned, added to the plan with `slice new --commit`, one by one (E3).",
+          "type": "string",
+          "const": "slices"
         }
       ]
     },
@@ -797,6 +817,16 @@
           "description": "A session that is none of the above.",
           "type": "string",
           "const": "interactive"
+        },
+        {
+          "description": "The engine's plan step: reads in the main checkout and returns the first milestone's slices; writes\nnothing (engine §3.2, E3).",
+          "type": "string",
+          "const": "planner"
+        },
+        {
+          "description": "The engine's decide step: reads in the lane's worktree, as a reviewer does, and returns one decision per open\nfinding; writes nothing (engine §3.2, E3).",
+          "type": "string",
+          "const": "decider"
         }
       ]
     },

@@ -891,9 +891,9 @@ pub fn find_edge() -> Option<PathBuf> {
 }
 
 /// The fixture data made stable, so the same demo gives the same bytes on any day and in any directory: every
-/// path under the demo or the repository reads [`FIXTURE_HOME`], every timestamp of this run (younger than
-/// [`RUN_HOURS`] at `taken`) reads [`FIXTURE_NOW`] and today's date [`FIXTURE_DAY`], the git stamp reads `fixture`,
-/// the running lanes' ages read 0 and a gate's duration reads 2m41s. The demo's own fixed commit dates stay.
+/// path under the demo, the repository or this run's raw dir reads [`FIXTURE_HOME`], every timestamp of this run
+/// (younger than [`RUN_HOURS`] at `taken`) reads [`FIXTURE_NOW`] and today's date [`FIXTURE_DAY`], the git stamp reads
+/// `fixture`, the running lanes' ages read 0 and a gate's duration reads 2m41s. The demo's own fixed commit dates stay.
 ///
 /// The dump runs without a window, so its owner check says "a dev mode without a window"; the page shows the
 /// owner check of the app as `caster app` starts it from the owner's terminal.
@@ -904,6 +904,31 @@ pub fn stabilize(dump: &serde_json::Value, dirs: &[String], taken: chrono::DateT
     }
     if let Some(cli) = out.pointer_mut("/app_info/caster_cli") {
         *cli = serde_json::Value::Null;
+    }
+    // Diagnostics shows the same owner check, fact by fact, and the plugin tree's hash, which moves with every
+    // plugin edit: the page reads as the app started by `caster app` from the owner's terminal, at a fixed tree.
+    if let Some(owner) = out.pointer_mut("/diagnostics_get/owner") {
+        *owner = serde_json::json!({"acts": true, "reasons": [], "launch": "caster app"});
+    }
+    if let Some(facts) = out
+        .pointer_mut("/diagnostics_get/owner_facts")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for fact in facts.iter_mut() {
+            let detail = match fact["name"].as_str() {
+                Some("agent_markers" | "agent_ancestor") => "none",
+                Some("launch") => "caster app",
+                _ => {
+                    fact["ok"] = serde_json::Value::Bool(true);
+                    continue;
+                }
+            };
+            fact["ok"] = serde_json::Value::Bool(true);
+            fact["detail"] = serde_json::Value::String(detail.into());
+        }
+    }
+    if let Some(tree) = out.pointer_mut("/diagnostics_get/versions/plugin_tree") {
+        *tree = serde_json::Value::String("fixture".into());
     }
     // The launcher's row keys digest this machine's paths: numbered instead, one per row.
     if let Some(rows) = out
@@ -1066,7 +1091,7 @@ fn fixture(root: &Path, node: &crate::app::Node, exe: &Path, demo: &Path) -> Res
         &std::fs::read_to_string(&dumped).with_context(|| format!("no dump at {}", dumped.display()))?,
     )
     .context("the dump is not JSON")?;
-    let dirs: Vec<String> = [demo, root]
+    let dirs: Vec<String> = [raw.as_path(), demo, root]
         .iter()
         .flat_map(|d| {
             let canon = std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf());
@@ -1585,6 +1610,33 @@ mod tests {
         assert_eq!(a["app_info"]["user_config"], "D:/demo/home/caster-user.toml");
         assert_eq!(a["lanes"][0], "D:/demo/lanes/x");
         assert_eq!(a["lanes"][1], r"a\b is not a path under the demo");
+    }
+
+    #[test]
+    fn screenshots_diagnostics_read_as_the_owners_app_in_any_run_dir() {
+        let taken = chrono::Utc::now();
+        let raw = r"C:\work\repo\target\screenshots\app";
+        let dump = serde_json::json!({
+            "diagnostics_get": {
+                "versions": {"app": "0.1.0", "plugin_tree": "5a29b6ca"},
+                "paths": {"data_dir": format!(r"{raw}\app-data")},
+                "owner": {"acts": false, "reasons": ["an agent host among the app's ancestors: claude"], "launch": "other"},
+                "owner_facts": [
+                    {"name": "agent_ancestor", "ok": false, "detail": "claude"},
+                    {"name": "confined", "ok": false, "detail": "confined"},
+                    {"name": "launch", "ok": false, "detail": "a dev mode without a window"},
+                ],
+            },
+        });
+        let a = stabilize(&dump, &[raw.to_string(), r"C:\work\repo".to_string()], taken);
+        let d = &a["diagnostics_get"];
+        assert_eq!(d["paths"]["data_dir"], "D:/demo/app-data");
+        assert_eq!(d["owner"]["acts"], true);
+        assert_eq!(d["owner"]["launch"], "caster app");
+        assert_eq!(d["versions"]["plugin_tree"], "fixture");
+        assert!(d["owner_facts"].as_array().unwrap().iter().all(|f| f["ok"] == true));
+        assert_eq!(d["owner_facts"][0]["detail"], "none");
+        assert_eq!(d["owner_facts"][2]["detail"], "caster app");
     }
 
     #[test]

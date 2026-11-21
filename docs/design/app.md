@@ -1344,7 +1344,7 @@ New files in `crates/caster-app/src/`: `adopt.rs` (the runner and the folder's s
 | R-OWN-02 tests | add `adopt_refused_without_owner_check` (D8a) and `app_start_refused_without_owner_check` (D8b) | D8a, D8b |
 | R-CLAUDE-01 tests | add `open_console_refuses_claude` and `app_has_no_claude_session_flags` | D8b |
 | R-SEND-01 | text unchanged; test added: `app_start_cancel_opens_nothing` | D8b |
-| R-CRED-01 tests | add `executor_login_polls_status_only` | D8c |
+| R-CRED-01 tests | none: the executor login was removed in E7a (0.2), and its test with it | D8c |
 | A§8.1 | the app's process still writes no repository file; on a confirmed click it runs the `caster` CLI (and `git init`) with fixed arguments, which write what the same command writes from a terminal (§10.3) | D8a |
 | A§21 | names wave 6 and its slices | D8a |
 | A§8.2, A§16 | `setup` gains `--executor N…` and the `[[executors]]` entries it adds | D8c |

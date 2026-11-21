@@ -500,6 +500,145 @@ fn ask_add_reaches_an_agent_role_only_in_an_engine_step() {
     assert_passed(&w.pre(&w.interactive(), ask, input));
 }
 
+/// E3: the planner and the decider of engine steps, which their step tokens register, are confined as reviewers:
+/// they write nothing (R-REV-01) and read no review, decision or ops file (R-REV-02); they read the code (the planner
+/// in the main checkout, the decider in the lane's worktree, its cwd), and may ask the owner.
+#[test]
+fn engine_planner_and_decider_sessions_read_only_as_reviewers() {
+    let w = World::new();
+    let ask = "mcp__plugin_caster_team__ask_add";
+    for (role, step, session, in_lane) in [
+        (Role::Planner, "20261120-0001-plan", "headless-plan", false),
+        (Role::Decider, "20261120-0002-decide-G1-S1", "headless-decide", true),
+    ] {
+        let cwd = if in_lane {
+            w.lane.clone()
+        } else {
+            w.root().to_path_buf()
+        };
+        let at = |rel: &str| if in_lane { w.at_lane(rel) } else { w.at_root(rel) };
+        let mut token = caster_hooks::files::StepToken::default();
+        token.step = step.into();
+        token.session_id = Some(session.into());
+        write_token_file(&w, step, token, role, 10);
+        let who = Who::session(session, &cwd)
+            .with_env("CASTER_STEP_TOKEN", step)
+            .with_env("CASTER_ENGINE_STEP", step);
+        w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
+        assert_eq!(w.sessions().get(session).map(|e| e.role), Some(role));
+        let write = json!({"file_path": at("src/x.rs"), "content": "x"});
+        assert_denied(&w.pre(&who, "Write", write), "R-REV-01");
+        assert_denied(&w.bash(&who, "rm -rf src"), "R-REV-01");
+        assert_denied(
+            &w.pre(&who, "Read", json!({"file_path": at("docs/process/DECISIONS.md")})),
+            "R-REV-02",
+        );
+        let ops_review = format!("{}/reviews/g1-s1.json", slash(&w.ops));
+        assert_denied(&w.pre(&who, "Read", json!({"file_path": ops_review})), "R-REV-02");
+        assert_passed(&w.pre(&who, "Read", json!({"file_path": at("caster.toml")})));
+        let question = json!({"title": "Scope", "question": "Which milestone?", "default": "the first"});
+        assert_passed(&w.pre(&who, ask, question));
+    }
+    // The plugin agents of the same names are confined the same way.
+    for name in ["planner", "decider"] {
+        let who = w.agent(name, w.root());
+        assert_denied(&w.bash(&who, "rm -rf src"), "R-REV-01");
+        assert_denied(&w.bash(&who, "cat docs/process/DECISIONS.md"), "R-REV-02");
+    }
+}
+
+/// E3 (R-LANE-02, R-REV-01): no engine step records a review or decides a finding from its shell. The roles that
+/// write (lane, fixer, brief writer) are denied by R-LANE-02, the read-only ones by their allowlist; the orchestrator
+/// still may.
+#[test]
+fn engine_step_sessions_never_record_reviews_or_decisions() {
+    let w = World::new();
+    for (role, step, session, rule) in [
+        (Role::Fixer, "20261121-0001-fix-G1-S1", "headless-fix", "R-LANE-02"),
+        (Role::Lane, "20261121-0002-build-G1-S1", "headless-build", "R-LANE-02"),
+        (
+            Role::BriefWriter,
+            "20261121-0003-brief-G1-S1",
+            "headless-brief",
+            "R-LANE-02",
+        ),
+        (
+            Role::Reviewer,
+            "20261121-0004-review-G1-S1",
+            "headless-review",
+            "R-REV-01",
+        ),
+        (
+            Role::Decider,
+            "20261121-0005-decide-G1-S1",
+            "headless-decide",
+            "R-REV-01",
+        ),
+    ] {
+        let mut token = caster_hooks::files::StepToken::default();
+        token.step = step.into();
+        token.session_id = Some(session.into());
+        write_token_file(&w, step, token, role, 10);
+        let who = Who::session(session, &w.lane)
+            .with_env("CASTER_STEP_TOKEN", step)
+            .with_env("CASTER_ENGINE_STEP", step);
+        w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
+        assert_eq!(w.sessions().get(session).map(|e| e.role), Some(role));
+        for command in [
+            format!("caster review record {ID} --file build/{ID}/review.json"),
+            format!("caster review decide {ID} 1 fix --reason 'needed'"),
+            format!("env -u CASTER_ENGINE_STEP caster review decide {ID} 1 no-change --reason x"),
+        ] {
+            assert_denied(&w.bash(&who, &command), rule);
+        }
+    }
+    let orch = w.orchestrator();
+    assert_passed(&w.bash(&orch, &format!("caster review decide {ID} 1 fix --reason 'needed'")));
+}
+
+/// E3 (R-LANE-02): no engine step stages, finishes or aborts a merge from its shell, its variables unset or not:
+/// the engine runs its merges itself. An engine step session no token registered is confined as the digest, and is
+/// denied too. The 0.1 flow's merger subagent and the orchestrator still merge.
+#[test]
+fn engine_step_sessions_never_run_a_merge() {
+    let w = World::new();
+    let commands = [
+        format!("caster merge finish {ID} --summary 'fixed'"),
+        format!("caster merge stage {ID}"),
+        format!("caster merge abort {ID}"),
+        format!("env -u CASTER_ENGINE_STEP -u CASTER_STEP_TOKEN caster merge finish {ID} --summary x"),
+    ];
+    for (role, step, session) in [
+        (Role::Fixer, "20261121-0011-fix-G1-S1", "headless-fix"),
+        (Role::Lane, "20261121-0012-build-G1-S1", "headless-build"),
+        (Role::BriefWriter, "20261121-0013-brief-G1-S1", "headless-brief"),
+        (Role::Reviewer, "20261121-0014-review-G1-S1", "headless-review"),
+        (Role::Planner, "20261121-0015-plan", "headless-plan"),
+        (Role::Decider, "20261121-0016-decide-G1-S1", "headless-decide"),
+    ] {
+        let mut token = caster_hooks::files::StepToken::default();
+        token.step = step.into();
+        token.session_id = Some(session.into());
+        write_token_file(&w, step, token, role, 10);
+        let who = Who::session(session, &w.lane)
+            .with_env("CASTER_STEP_TOKEN", step)
+            .with_env("CASTER_ENGINE_STEP", step);
+        w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
+        assert_eq!(w.sessions().get(session).map(|e| e.role), Some(role));
+        for command in &commands {
+            assert_denied(&w.bash(&who, command), "R-LANE-02");
+        }
+    }
+    let confined = Who::session("headless-unregistered", &w.lane).with_env("CASTER_ENGINE_STEP", "build");
+    for command in &commands {
+        assert_denied(&w.bash(&confined, command), "R-LANE-02");
+    }
+    for who in [w.agent("merger", w.root()), w.orchestrator()] {
+        assert_passed(&w.bash(&who, &format!("caster merge stage {ID}")));
+        assert_passed(&w.bash(&who, &format!("caster merge finish {ID} --summary 'merged'")));
+    }
+}
+
 #[test]
 fn a_resume_token_registers_the_resumed_session() {
     let w = World::new();

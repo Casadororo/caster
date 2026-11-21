@@ -416,6 +416,18 @@ pub(crate) fn subagent_stop(c: &Call) -> HookOutput {
     let Some(ops) = c.ops() else {
         return HookOutput::default();
     };
+    // An engine step's session, or another agent's that records no state itself (E3), records no lane report and no
+    // review of its subagents: the engine applies its steps' outputs in its own process.
+    if let Some(marker) = c.ctx.env.agent_writer() {
+        files::log_error(
+            ops,
+            c.now(),
+            "subagent-stop",
+            c.role,
+            &format!("nothing recorded: the session is an agent's ({marker})"),
+        );
+        return HookOutput::default();
+    }
     let agent_type = c.agent_type().unwrap_or("").to_string();
     let target = role::caster_agent(&agent_type);
     let lanes = files::read_lanes(ops);
@@ -525,6 +537,8 @@ fn record_review(c: &Call, ops: &Path, agent: &str, message: &str) -> Result<Str
     let cfg = &c.project.config;
     let value = review::extract_json(message).ok_or_else(|| invalid("no JSON object in the final message".into()))?;
     let mut r = review::from_json(&value).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
+    // Only the engine records a fix of a review (`record_fix`); a reviewer's output never carries one.
+    r.fixed = None;
     let g = IdGrammar::from_cfg(&cfg.ids).unwrap_or_default();
     let id = g
         .parse(r.id.trim())

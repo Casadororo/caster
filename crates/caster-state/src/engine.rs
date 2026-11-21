@@ -4,8 +4,8 @@
 //! `engine start` writes the token and `engine stop` the request.
 
 use caster_contracts::engine::{
-    EngineLock, EngineState, EngineStatus, EngineStepItem, EngineSummary, EngineWord, StepRecord, StepState,
-    WaitingStep,
+    EngineLock, EnginePlan, EngineState, EngineStatus, EngineStepItem, EngineSummary, EngineWord, StepRecord,
+    StepState, WaitingStep,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::opsfs;
@@ -28,6 +28,8 @@ pub const STOP_FILE: &str = "stop.json";
 pub const START_TOKEN_FILE: &str = "start-token.json";
 /// The engine's stdout and stderr.
 pub const LOG_FILE: &str = "engine.log";
+/// The slices a plan step returned, until every one is in the plan (E3).
+pub const PLAN_FILE: &str = "plan.json";
 /// How long a start token stays valid: `engine start` waits for the engine far less.
 pub const START_TOKEN_TTL_SECS: i64 = 120;
 
@@ -68,6 +70,16 @@ pub fn start_token_path(ops: &Path) -> PathBuf {
 
 pub fn log_path(ops: &Path) -> PathBuf {
     dir(ops).join(LOG_FILE)
+}
+
+/// `@ops/engine/plan.json`: a plan step's slices waiting to be added to the plan (E3).
+pub fn plan_path(ops: &Path) -> PathBuf {
+    dir(ops).join(PLAN_FILE)
+}
+
+/// The plan a plan step returned and the engine has not added to the plan in full yet; `None` when there is none.
+pub fn read_plan(ops: &Path) -> Option<EnginePlan> {
+    opsfs::read_json(&plan_path(ops))
 }
 
 /// This machine's name, from the environment (`COMPUTERNAME`, `HOSTNAME` or `HOST`); empty when none is set.
@@ -145,6 +157,9 @@ pub fn status(p: &ProjectHandle, env: &EnvFacts, limit: usize) -> EngineStatus {
         (Some(_), Some(s)) => {
             out.state = s.state;
             out.reason = s.reason.clone();
+            if s.state == EngineWord::Limited {
+                out.limited_until = s.limited_until;
+            }
         }
         (Some(_), None) => out.state = EngineWord::Running,
         (None, Some(s)) if s.state != EngineWord::Stopped => {
@@ -334,6 +349,30 @@ pub fn stop_requested(ops: &Path) -> bool {
 /// Removes a stop request (the engine, once it stopped, and a new start, which must not stop at once).
 pub fn clear_stop(ops: &Path) {
     let _ = std::fs::remove_file(stop_path(ops));
+}
+
+/// Lifts the usage limit `state.json` holds (E3), under the ops lock: `engine start`, an owner act, does so before
+/// its engine starts, which would otherwise keep a limit an earlier engine hit until its reset, and the hold of
+/// repeated hits forever. The hits are counted from zero again. A `limited` state word becomes
+/// `stopped`, its reason cleared. Returns the reset it lifted; `None` when no reset held.
+pub fn clear_limit(ops: &Path) -> Result<Option<DateTime<Utc>>, CasterError> {
+    let _lock = opsfs::lock(ops)?;
+    let Some(mut state) = read_state(ops) else {
+        return Ok(None);
+    };
+    let until = state.limited_until.take();
+    let held = until.is_some() || state.limit_stuck || state.limit_hits > 0;
+    if !held && state.state != EngineWord::Limited {
+        return Ok(None);
+    }
+    state.limit_hits = 0;
+    state.limit_stuck = false;
+    if state.state == EngineWord::Limited {
+        state.state = EngineWord::Stopped;
+        state.reason.clear();
+    }
+    opsfs::write_json(&state_path(ops), &state)?;
+    Ok(until)
 }
 
 fn create_dir(d: &Path) -> Result<(), CasterError> {

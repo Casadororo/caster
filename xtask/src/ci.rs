@@ -32,7 +32,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 /// The cargo features that compile the credential tests (architecture §17); the gate's test step uses them too.
-pub const CANARY_FEATURES: &str = "caster-claude/canary-endpoint,caster-exec/canary-endpoint";
+pub const CANARY_FEATURES: &str = "caster-claude/canary-endpoint";
 /// The dir under the target dir that `ci` moves its running executable to on Windows.
 pub const RELOCATED_DIR: &str = "xtask-ci";
 /// The dir, relative to the root, of the files `ci` keeps between runs (gitignored with `build/`).

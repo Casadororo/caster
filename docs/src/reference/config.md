@@ -153,8 +153,8 @@ timeout_min = 120
 [roles.fixer]
 model = "opus"
 effort = "medium"
-max_turns = 60
-timeout_min = 30
+max_turns = 120
+timeout_min = 60
 
 [roles.reviewer]
 model = "sonnet"
@@ -179,6 +179,16 @@ timeout_min = 30
 
 [roles.digest]
 model = "haiku"
+max_turns = 60
+timeout_min = 30
+
+[roles.planner]
+model = "sonnet"
+max_turns = 60
+timeout_min = 30
+
+[roles.decider]
+model = "sonnet"
 max_turns = 60
 timeout_min = 30
 

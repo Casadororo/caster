@@ -222,9 +222,15 @@ pub(crate) fn git(
 ) -> Result<caster_io::proc::Output, caster_contracts::CasterError> {
     use caster_io::proc::{EnvPolicy, RunOpts};
     let (mut set, remove) = git_overlay(env);
-    set.retain(|(k, _)| !k.eq_ignore_ascii_case("LC_ALL") && !k.eq_ignore_ascii_case("GIT_TERMINAL_PROMPT"));
+    set.retain(|(k, _)| {
+        !k.eq_ignore_ascii_case("LC_ALL")
+            && !k.eq_ignore_ascii_case("GIT_TERMINAL_PROMPT")
+            && !k.eq_ignore_ascii_case("GIT_NO_REPLACE_OBJECTS")
+    });
     set.push(("LC_ALL".into(), "C".into()));
     set.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
+    // Replace refs never stand in for an object (`git replace` would make one commit read as another).
+    set.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
     let mut full: Vec<&str> = vec!["--no-optional-locks", "-c", "core.quotePath=false"];
     full.extend_from_slice(args);
     let opts = RunOpts {

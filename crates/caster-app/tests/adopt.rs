@@ -967,6 +967,78 @@ fn checks_fix_buttons_are_a_closed_table() {
 }
 
 #[test]
+fn adoption_asks_no_executor_question() {
+    let txn = TransactionId::new("20261119-abcdef").unwrap();
+    let all = [
+        CliCall::GitInit,
+        CliCall::InitPlan(OwnerLanguage::En),
+        CliCall::InitPlan(OwnerLanguage::PtBr),
+        CliCall::InitApply(OwnerLanguage::En),
+        CliCall::InitApply(OwnerLanguage::PtBr),
+        CliCall::SetupPlan,
+        CliCall::SetupApply,
+        CliCall::Rollback(txn),
+        CliCall::Doctor,
+        CliCall::GateInstallPlan,
+        CliCall::GateInstall,
+        CliCall::UninstallMachinePlan,
+        CliCall::UninstallMachine,
+    ];
+    for call in all {
+        let argv = call.argv().join(" ").to_lowercase();
+        assert!(!argv.contains("executor"), "{call:?}: {argv}");
+    }
+    // The steps the setup flow shows after picking a folder.
+    let diff = "--- a/caster.toml
++++ b/caster.toml
++[project]
+";
+    let f = flow(Choice::Run, [init(diff), setup_plan()]);
+    let picked = launcher::launcher_open_folder(&f.core).unwrap().setup.unwrap();
+    assert!(!picked.steps.is_empty());
+    let steps = serde_json::to_string(&picked.steps).unwrap().to_lowercase();
+    assert!(!steps.contains("executor"), "{steps}");
+    for call in calls(&f.cli) {
+        assert!(!call.argv().join(" ").to_lowercase().contains("executor"), "{call:?}");
+    }
+}
+
+#[test]
+fn checks_list_no_executor_check() {
+    let world = status_demo();
+    let core = act_core(&world, &owner_facts());
+    let fixes = [
+        ("EXE001", "caster executor clone kimi"),
+        ("EXE002", "caster executor install kimi"),
+        ("EXE003", "caster executor smoke kimi"),
+        ("EXE004", "caster init --executor kimi"),
+        ("EXE005", "caster setup --executor kimi"),
+    ];
+    let mut report = DoctorReport::default();
+    report.checks = fixes
+        .into_iter()
+        .map(|(id, fix)| {
+            let mut check = CheckResult::new(id, "TEST", CheckStatus::Warn, "fix available");
+            check.fix = Some(fix.into());
+            check
+        })
+        .collect();
+    core.set_cli(Arc::new(FakeCli::new([output(report)])));
+    let view = caster_app::checks::checks_run(&core, "demo").unwrap();
+    assert_eq!(view.checks.len(), fixes.len());
+    for c in &view.checks {
+        assert_eq!(c.button, None, "{} has a button", c.check.id);
+        assert_eq!(
+            caster_app::checks::checks_fix(&core, "demo", &c.check.id).unwrap_err().code,
+            ErrorCode::Usage
+        );
+    }
+    // The closed table's buttons name no executor either.
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(!json.contains("Executors"), "{json}");
+}
+
+#[test]
 fn checks_attest_private_records_app_provenance() {
     let world = status_demo();
     let core = act_core(&world, &owner_facts());

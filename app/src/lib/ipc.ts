@@ -71,6 +71,7 @@ export interface Dump {
   launcher_list?: unknown;
   projects_list: unknown;
   settings_get: unknown;
+  diagnostics_get?: unknown;
   project_status: PerProject;
   owner_state?: PerProject;
   questions?: PerProject;
@@ -127,6 +128,9 @@ export function fixtureIpc(dump: Dump, mode?: unknown): TestIpc {
     queue_note: { cancelled: true, recorded: null },
     settings_get: dump.settings_get,
     settings_set: (a: Record<string, unknown>) => ({ ...(dump.settings_get as object), ...(a.patch as object) }),
+    diagnostics_get: () => answered(dump.diagnostics_get, 'diagnostics_get'),
+    diagnostics_copy: null,
+    devtools_open: null,
     owner_state: per(dump.owner_state, 'owner_state'),
     questions: per(dump.questions, 'questions'),
     budget: per(dump.budget, 'budget'),

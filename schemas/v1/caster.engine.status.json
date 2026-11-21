@@ -52,6 +52,14 @@
       "format": "date-time",
       "default": null
     },
+    "limited_until": {
+      "description": "While the state is `limited`: the reset of the usage limit, before which no agent step starts (E3).",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
     "waiting": {
       "description": "The steps waiting on the owner's answers (engine §7), oldest first, each with its questions.",
       "type": "array",
@@ -198,6 +206,26 @@
           "description": "An agent step: the reviewer reviews the lane.",
           "type": "string",
           "const": "review"
+        },
+        {
+          "description": "An agent step: the planner returns the first milestone's slices when the plan has none (E3).",
+          "type": "string",
+          "const": "plan"
+        },
+        {
+          "description": "An agent step: the decider returns one decision per open finding (E3).",
+          "type": "string",
+          "const": "decide"
+        },
+        {
+          "description": "An agent step: the fixer merges the integration branch into the lane, applies the FIX items and passes the\ngate, in the lane's worktree (E3).",
+          "type": "string",
+          "const": "fix"
+        },
+        {
+          "description": "Mechanical: the slices a plan step returned, added to the plan with `slice new --commit`, one by one (E3).",
+          "type": "string",
+          "const": "slices"
         }
       ]
     },
@@ -349,6 +377,19 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "limit_cuts": {
+          "description": "The runs a usage limit cut (E3). A cut counts neither as a stall nor as a refusal: the step resumes after\nthe reset.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "conflicts": {
+          "description": "For a merge step whose stage conflicted, the paths the stage left conflicted; for the fix step that serves\nit, the same paths, which its fix may change (E3).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -389,6 +430,11 @@
           "description": "Stopped by `engine stop`; an agent step with a session stays resumable.",
           "type": "string",
           "const": "cancelled"
+        },
+        {
+          "description": "A usage limit cut its run: it keeps its session and resumes after the reset (E3).",
+          "type": "string",
+          "const": "limited"
         }
       ]
     },
@@ -476,6 +522,16 @@
           "description": "A session that is none of the above.",
           "type": "string",
           "const": "interactive"
+        },
+        {
+          "description": "The engine's plan step: reads in the main checkout and returns the first milestone's slices; writes\nnothing (engine §3.2, E3).",
+          "type": "string",
+          "const": "planner"
+        },
+        {
+          "description": "The engine's decide step: reads in the lane's worktree, as a reviewer does, and returns one decision per open\nfinding; writes nothing (engine §3.2, E3).",
+          "type": "string",
+          "const": "decider"
         }
       ]
     },

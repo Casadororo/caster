@@ -8,7 +8,7 @@
 # 4. The chained hooks run last.
 # The hook never calls caster, so commits by people and by executors are verified the same way.
 
-caster_verify_sha8='5b127fc7'
+caster_verify_sha8='f9322cf2'
 caster_top=$(git rev-parse --show-toplevel) || exit 1
 caster_common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || exit 1
 caster_hooks=$(cd "$(dirname "$0")" && pwd -P) || exit 1
@@ -70,7 +70,7 @@ caster_step() {
 caster_full() {
   caster_step 'cargo fmt --all -- --check' || return $?
   caster_step 'cargo clippy --workspace --all-targets --locked -- -D warnings' || return $?
-  caster_step 'cargo test --workspace --locked --features caster-claude/canary-endpoint,caster-exec/canary-endpoint' || return $?
+  caster_step 'cargo test --workspace --locked --features caster-claude/canary-endpoint' || return $?
   caster_step 'cargo run -q -p xtask --locked -- check' || return $?
   return 0
 }

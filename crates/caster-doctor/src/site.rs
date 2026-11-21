@@ -51,8 +51,11 @@ pub(crate) fn git_child_env(env: &EnvFacts) -> EnvPolicy {
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    set.retain(|(k, _)| !k.eq_ignore_ascii_case("GIT_NO_REPLACE_OBJECTS"));
     set.push(("LC_ALL".into(), "C".into()));
     set.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
+    // Replace refs never stand in for an object (`git replace` would make one commit read as another).
+    set.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
     let remove = GIT_REDIRECTS
         .iter()
         .filter(|k| env.get(k).is_none())

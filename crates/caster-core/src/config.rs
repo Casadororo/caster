@@ -531,6 +531,8 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
         ("merger", &p.roles.merger),
         ("scribe", &p.roles.scribe),
         ("digest", &p.roles.digest),
+        ("planner", &p.roles.planner),
+        ("decider", &p.roles.decider),
     ] {
         if m.model.trim().is_empty() {
             add(
@@ -1097,6 +1099,7 @@ fn git_cmd(dir: &Path, env: &dyn Fn(&mut Command)) -> Command {
         .args(["-c", "core.quotePath=false"])
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(Stdio::null());
     #[cfg(windows)]
     {

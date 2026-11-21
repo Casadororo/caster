@@ -2326,3 +2326,921 @@ fn a_waiting_end_read_back_after_a_crash_still_waits() {
     assert_eq!(prompts.len(), 2, "{prompts:#?}");
     assert_eq!(prompts[1], "The owner answered:\nQ1: Hi\nGo on from where you stopped.");
 }
+
+// Brief E3: the plan, decide and fix steps, and the usage limit (docs/design/engine.md §3.2, §4.4, §6).
+
+const FILE2: &str = "src/farewell.txt";
+
+/// A plan step's structured output: its slices as (ID, title, dependencies).
+fn plan_output(slices: &[(&str, &str, &[&str])]) -> Value {
+    let slices: Vec<Value> = slices
+        .iter()
+        .map(|(id, title, depends)| json!({"id": id, "title": title, "depends": depends}))
+        .collect();
+    json!({"milestone": "G1: the greeting and the farewell", "slices": slices})
+}
+
+/// The planned slices as (ID, title, dependencies), from the plan file.
+fn planned(project: &Project) -> Vec<(String, String, Vec<String>)> {
+    mech::planned(&project.ctx())
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.id, s.title, s.depends))
+        .collect()
+}
+
+/// The `--allowedTools` of a dumped run.
+fn allowed_tools(dump: &Value) -> String {
+    dump["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip_while(|a| *a != "--allowedTools")
+        .nth(1)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The main checkout, as a step's agent records its working directory.
+fn main_root(project: &Project) -> String {
+    fwd(&project.ctx().project().unwrap().main_root)
+}
+
+/// The (kind, state) of a slice's steps, in order.
+fn steps_of(project: &Project, id: &str) -> Vec<(StepKind, StepState)> {
+    files::read_steps(&project.ops())
+        .into_iter()
+        .filter(|s| s.slice.as_deref() == Some(id))
+        .map(|s| (s.kind, s.state))
+        .collect()
+}
+
+/// A review at the lane's head (`{head}`) with `n` findings, none decided.
+fn review_with_findings(n: u32) -> Value {
+    let mut r = review_at_head();
+    r["verdict"] = json!("merge_with_fixes");
+    r["findings"] = (1..=n)
+        .map(|i| {
+            json!({
+                "n": i, "severity": "SHOULD", "lens": "correctness", "file": FILE, "line": 1,
+                "summary": format!("Finding {i}: the greeting has no period."),
+                "evidence": "src/greeting.txt:1 reads `hello`.",
+                "failure_scenario": "A reader takes the greeting for a fragment.",
+                "fix": "End the greeting with a period.",
+                "decision": null
+            })
+        })
+        .collect();
+    r
+}
+
+/// A slice built on its lane without the engine and reviewed by hand at the lane's head with `n` findings, the first
+/// decided `decision` when one is given. Returns the reviewed commit.
+fn reviewed_with_findings(project: &Project, id: &str, n: u32, decision: Option<&str>) -> String {
+    let sha = built_by_hand(project, id, FILE);
+    let mut review = review_with_findings(n);
+    review["id"] = json!(id);
+    review["sha"] = json!(sha);
+    review["reviewer"] = json!("sonnet");
+    let file = project.ops().join(format!("{id}.review.md"));
+    std::fs::write(&file, format!("```json\n{review}\n```\n")).unwrap();
+    project.op("review.record", json!({"id": id, "file": file}));
+    if let Some(d) = decision {
+        project.op(
+            "review.decide",
+            json!({"id": id, "n": 1, "decision": d, "reason": "The owner's call."}),
+        );
+    }
+    sha
+}
+
+/// An owner commit on the main checkout that writes `file`, pushed: the integration branch moves on.
+fn owner_commit(project: &Project, file: &str, text: &str) {
+    let path = project.root().join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    project.git(&["add", "--", file]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        &format!("Owner 2026-01-01: write {file}\n\nCaster-Stage: owner"),
+    ]);
+    project.push();
+}
+
+/// Whether a step of `kind` has ended.
+fn any_ended(steps: &[StepRecord], kind: StepKind) -> bool {
+    steps.iter().any(|s| s.kind == kind && s.state.is_final())
+}
+
+/// Engine §3.2 (E3): with an empty plan, a plan step (the planner, in the main checkout, reading only) returns the
+/// first milestone's slices; the engine checks them and writes `@ops/engine/plan.json`, and a mechanical slices step
+/// adds them with `slice new --commit`, then removes the file.
+#[test]
+fn an_empty_plan_is_planned_and_its_slices_created() {
+    let project = Project::new();
+    assert!(planned(&project).is_empty(), "the fixture's plan has no slice");
+    let queue = Queue::new(&project);
+    let output = plan_output(&[(S1, "Add the greeting", &[]), (S2, "Add the farewell", &[S1])]);
+    queue.push(
+        "01-plan",
+        &[init(), said("Planning."), result("Planned.", Some(output))],
+        &[("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-plan")))],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the plan's slices are added", 120, |steps| {
+        any_ended(steps, StepKind::Slices)
+    });
+
+    let plan = first(&project, StepKind::Plan).unwrap();
+    assert_eq!(plan.state, StepState::Done, "{plan:#?}");
+    assert_eq!(plan.slice, None);
+    assert_eq!(
+        plan.result,
+        format!("plan: 2 slice(s), {S1}, {S2}; the engine adds them to the plan")
+    );
+    let agent = plan.agent.clone().unwrap();
+    assert_eq!(
+        (agent.role, agent.model.as_str(), agent.cwd.clone()),
+        (Role::Planner, "sonnet", main_root(&project))
+    );
+    // The planner reads, with no shell and no write tool, and may ask: the engine checks and applies its plan.
+    assert_eq!(
+        allowed_tools(&queue.read_dump("01-plan")),
+        format!("Read,Grep,Glob,{ASK_TOOL}")
+    );
+    let prompt = &prompts(&project, &plan.step)[0];
+    assert!(
+        prompt.starts_with("Plan the first milestone of the project"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("it has no slice yet"), "{prompt}");
+
+    let slices = first(&project, StepKind::Slices).unwrap();
+    assert_eq!(slices.state, StepState::Done, "{slices:#?}");
+    assert_eq!(slices.result, format!("planned {S1}, {S2}"));
+    assert_eq!(
+        planned(&project),
+        [
+            (S1.to_string(), "Add the greeting".to_string(), vec![]),
+            (S2.to_string(), "Add the farewell".to_string(), vec![S1.to_string()]),
+        ]
+    );
+    assert!(
+        files::read_plan(&project.ops()).is_none(),
+        "the plan file goes once every slice is in"
+    );
+    // Each `slice new --commit` committed: the main checkout is clean.
+    assert!(project.git(&["status", "--porcelain"]).is_empty());
+    let log = project.git(&["log", "-2", "--format=%s%n%b"]);
+    assert!(log.contains(S1) && log.contains(S2), "{log}");
+}
+
+/// Engine §3.2 (E3): planned slices that cannot go in (an ID listed twice, a dependency on a slice neither listed
+/// before nor planned, a slice depending on itself, an ID outside the grammar) are sent back to the planner once,
+/// with the problems; a second refusal fails the step, and nothing is planned or written. The next attempt plans.
+#[test]
+fn invalid_planned_slices_are_sent_back_once() {
+    let project = Project::new();
+    let queue = Queue::new(&project);
+    // A secret-like title, built at run time so no source file holds the pattern.
+    let secret_title = format!("Use the key {}{}", "AKIA", "QZ7XK2M4N6P8R3T5");
+    let bad = plan_output(&[
+        (S1, "Add the greeting", &[]),
+        (S1, "Add the greeting again", &[]),
+        (S2, "Add the farewell", &["G1-S9"]),
+        (S3, "Loop", &[S3]),
+        ("G1-S4", &secret_title, &[]),
+    ]);
+    queue.push("01-plan", &[init(), result("Planned.", Some(bad))], &[]);
+    let worse = plan_output(&[("slice one", "Add the greeting", &[])]);
+    queue.push("02-plan-again", &[init(), result("Planned again.", Some(worse))], &[]);
+    let good = plan_output(&[(S1, "Add the greeting", &[]), (S2, "Add the farewell", &[S1])]);
+    queue.push("03-plan-retry", &[init(), result("Planned.", Some(good))], &[]);
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the first plan step ends", 120, |steps| {
+        any_ended(steps, StepKind::Plan)
+    });
+    assert!(
+        files::read_plan(&project.ops()).is_none(),
+        "a refused plan writes nothing"
+    );
+    assert!(planned(&project).is_empty(), "no slice new ran");
+
+    let refused = first(&project, StepKind::Plan).unwrap();
+    assert_eq!(refused.state, StepState::Failed, "{refused:#?}");
+    assert_eq!(refused.refused, 1, "{refused:#?}");
+    let error = refused.error.clone().unwrap();
+    assert!(
+        error.starts_with("the output still fails after it was sent back once: The engine cannot use your plan: ")
+            && error.contains("`slice one`"),
+        "{error}"
+    );
+    let sent = prompts(&project, &refused.step);
+    assert_eq!(sent.len(), 2, "one send-back: {sent:#?}");
+    assert!(sent[1].starts_with("The engine cannot use your plan: "), "{}", sent[1]);
+    for problem in [
+        "`G1-S1` is listed twice",
+        "`G1-S2` depends on `G1-S9`, which is neither listed before it nor planned",
+        "`G1-S3` depends on itself",
+        "the title of `G1-S4` holds a secret-like text",
+    ] {
+        assert!(sent[1].contains(problem), "{problem}: {}", sent[1]);
+    }
+    assert!(!sent[1].contains("AKIA"), "the secret is not echoed: {}", sent[1]);
+
+    // The next attempt is a new step, in a new session: its plan goes in.
+    tick_until(&mut engine, &project, "the plan's slices are added", 120, |steps| {
+        any_ended(steps, StepKind::Slices)
+    });
+    let plans: Vec<(StepState, u32)> = files::read_steps(&project.ops())
+        .into_iter()
+        .filter(|s| s.kind == StepKind::Plan)
+        .map(|s| (s.state, s.attempt))
+        .collect();
+    assert_eq!(plans, [(StepState::Failed, 1), (StepState::Done, 2)]);
+    assert_eq!(planned(&project).len(), 2);
+    assert_eq!(queue.left(), 0);
+}
+
+/// Engine §3.2 (E3): the slices step checks the plan file's slices again (`mech::check_plan`) before any `slice
+/// new`: a file that does not check adds no slice, fails the step and stays.
+#[test]
+fn the_slices_step_checks_the_plan_file_again() {
+    let project = Project::new();
+    // A plan file that changed after its plan step checked it: a dependency on a slice nobody plans.
+    let mut plan = caster_contracts::engine::EnginePlan::default();
+    plan.v = caster_contracts::engine::ENGINE_FILES_VERSION;
+    plan.step = "20261120-0001-plan".into();
+    plan.slices = vec![
+        caster_contracts::engine::PlanEntry::new(S1, "Add the greeting", vec![]),
+        caster_contracts::engine::PlanEntry::new(S2, "Add the farewell", vec!["G1-S9".to_string()]),
+    ];
+    let path = files::plan_path(&project.ops());
+    caster_io::opsfs::write_json(&path, &plan).unwrap();
+    let e = mech::slices(&caster::registry(), &project.ctx()).unwrap_err();
+    assert!(
+        e.message.contains("does not check, so no slice is added")
+            && e.message
+                .contains("`G1-S2` depends on `G1-S9`, which is neither listed before it nor planned"),
+        "{}",
+        e.message
+    );
+    assert!(
+        planned(&project).is_empty(),
+        "no slice new ran, the first slice included"
+    );
+    assert!(path.is_file(), "the file stays for the owner");
+}
+
+/// Engine §3.2 (E3): a slices step resumes a plan added in part: a slice already planned as the same entry is
+/// skipped, the rest is added, and the plan file goes.
+#[test]
+fn a_plan_added_in_part_resumes_where_it_stopped() {
+    let project = Project::new();
+    project.plan_slice(S1, "Add the greeting");
+    project.push();
+    let mut plan = caster_contracts::engine::EnginePlan::default();
+    plan.v = caster_contracts::engine::ENGINE_FILES_VERSION;
+    plan.step = "20261120-0001-plan".into();
+    plan.milestone = "G1".into();
+    plan.slices = vec![
+        caster_contracts::engine::PlanEntry::new(S1, "Add the greeting", vec![]),
+        caster_contracts::engine::PlanEntry::new(S2, "Add the farewell", vec![S1.to_string()]),
+    ];
+    caster_io::opsfs::write_json(&files::plan_path(&project.ops()), &plan).unwrap();
+    let mut engine = project.engine(Box::new(caster_engine::NoAgents));
+    let _guard = engine.open().unwrap();
+    engine.tick().unwrap();
+
+    let slices = first(&project, StepKind::Slices).unwrap();
+    assert_eq!(slices.state, StepState::Done, "{slices:#?}");
+    assert_eq!(slices.result, format!("planned {S2}; already in the plan: {S1}"));
+    assert_eq!(planned(&project).len(), 2);
+    assert!(files::read_plan(&project.ops()).is_none());
+    assert!(
+        first(&project, StepKind::Plan).is_none(),
+        "the plan has slices: no plan step"
+    );
+}
+
+/// Engine §3.2 (E3): a review's open findings are decided by a decide step (the decider, read-only in the lane's
+/// worktree, as a reviewer): its decisions are checked (each names an open finding, once, with a reason; every open
+/// finding has one), sent back once otherwise, and recorded with `review decide`.
+#[test]
+fn findings_are_decided_and_recorded() {
+    let project = Project::new();
+    let sha = reviewed_with_findings(&project, S1, 2, None);
+    let queue = Queue::new(&project);
+    let wrong = json!({"decisions": [
+        {"n": 1, "decision": "no_change", "reason": "It reads fine."},
+        {"n": 3, "decision": "fix", "reason": "Why not."}
+    ]});
+    queue.push(
+        "01-decide",
+        &[init(), said("Deciding."), result("Decided.", Some(wrong))],
+        &[("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-decide")))],
+    );
+    let right = json!({"decisions": [
+        {"n": 1, "decision": "no_change", "reason": "It reads fine."},
+        {"n": 2, "decision": "later", "reason": "The style guide comes later."}
+    ]});
+    queue.push("02-decide-again", &[init(), result("Decided.", Some(right))], &[]);
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the decide step ends",
+        120,
+        ended(&project, StepKind::Decide),
+    );
+
+    let decide = first(&project, StepKind::Decide).unwrap();
+    assert_eq!(decide.state, StepState::Done, "{decide:#?}");
+    assert_eq!(decide.slice.as_deref(), Some(S1));
+    assert_eq!(
+        decide.result,
+        format!("decide {S1}: 2 finding(s) decided (1 later, 1 no_change)")
+    );
+    assert_eq!(decide.refused, 1, "{decide:#?}");
+    let agent = decide.agent.clone().unwrap();
+    let lane = fwd(&mech::lane_dir(project.ctx().project().unwrap(), S1));
+    assert_eq!((agent.role, agent.cwd.clone()), (Role::Decider, lane));
+    assert_eq!(
+        agent.review_sha.as_deref(),
+        Some(sha.as_str()),
+        "the step pinned the review's commit"
+    );
+    assert_eq!(
+        allowed_tools(&queue.read_dump("01-decide")),
+        format!("Read,Grep,Glob,{ASK_TOOL}")
+    );
+    let sent = prompts(&project, &decide.step);
+    assert!(
+        sent[0].starts_with(&format!(
+            "Decide the open findings of the review of slice {S1} at {sha}."
+        )) && sent[0].contains("Your working directory is the lane's worktree, at the reviewed commit")
+            && sent[0].contains("Finding 2 (SHOULD, correctness) at src/greeting.txt:1")
+            && sent[0].contains("A MUST finding is a blocker: decide it fix."),
+        "{}",
+        sent[0]
+    );
+    assert!(
+        sent[1].starts_with("The engine cannot record your decisions: finding 3 is not open"),
+        "{}",
+        sent[1]
+    );
+
+    // The decisions went to `review decide`, with their reasons.
+    let shown = project.op("review.show", json!({"id": S1}));
+    let findings = shown["review"]["findings"].as_array().unwrap();
+    assert_eq!(
+        findings[0]["decision"],
+        json!({"value": "no_change", "reason": "It reads fine."})
+    );
+    assert_eq!(
+        findings[1]["decision"],
+        json!({"value": "later", "reason": "The style guide comes later."})
+    );
+    assert_eq!(ledger(&project, "finding.decided").len(), 2);
+}
+
+/// Engine §3.2 (E3): a MUST finding is a blocker. A decider's output that decides one `later` or `no_change` goes
+/// back once, nothing recorded; the fixer still verifies each FIX item and may reject it with evidence.
+#[test]
+fn a_blocker_finding_is_decided_fix_or_sent_back() {
+    let project = Project::new();
+    let sha = built_by_hand(&project, S1, FILE);
+    let mut review = review_with_findings(2);
+    review["findings"][0]["severity"] = json!("MUST");
+    review["id"] = json!(S1);
+    review["sha"] = json!(sha);
+    review["reviewer"] = json!("sonnet");
+    let file = project.ops().join(format!("{S1}.review.md"));
+    std::fs::write(&file, format!("```json\n{review}\n```\n")).unwrap();
+    project.op("review.record", json!({"id": S1, "file": file}));
+    let queue = Queue::new(&project);
+    let later = json!({"decisions": [
+        {"n": 1, "decision": "later", "reason": "Not now."},
+        {"n": 2, "decision": "no_change", "reason": "It reads fine."}
+    ]});
+    queue.push("01-decide", &[init(), result("Decided.", Some(later))], &[]);
+    let right = json!({"decisions": [
+        {"n": 1, "decision": "fix", "reason": "A blocker: the fixer checks it."},
+        {"n": 2, "decision": "no_change", "reason": "It reads fine."}
+    ]});
+    queue.push("02-decide-again", &[init(), result("Decided.", Some(right))], &[]);
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the decide step ends",
+        120,
+        ended(&project, StepKind::Decide),
+    );
+
+    let decide = first(&project, StepKind::Decide).unwrap();
+    assert_eq!(decide.state, StepState::Done, "{decide:#?}");
+    assert_eq!(decide.refused, 1, "{decide:#?}");
+    let sent = prompts(&project, &decide.step);
+    assert!(
+        sent[1].starts_with(
+            "The engine cannot record your decisions: finding 1 is a MUST finding, a blocker: decide it fix, never later"
+        ),
+        "{}",
+        sent[1]
+    );
+    // Nothing was recorded from the refused output: the decisions are the second output's.
+    let shown = project.op("review.show", json!({"id": S1}));
+    let findings = shown["review"]["findings"].as_array().unwrap();
+    assert_eq!(findings[0]["decision"]["value"], "fix");
+    assert_eq!(findings[1]["decision"]["value"], "no_change");
+    assert_eq!(ledger(&project, "finding.decided").len(), 2);
+}
+
+/// Engine §3.2 and §6 (E3): a merge whose review has FIX items is a fix step first (the fixer, in the lane's
+/// worktree): it merges the integration branch into the lane, applies the items and commits through the gate, and
+/// ends with the lane report; the engine records the fix at the lane's head (it changed only the FIX item's file;
+/// the integration branch's own changes count for nothing), then its mechanical merge takes the lane up to the
+/// fix, the merge of the integration branch included, as one commit.
+#[test]
+fn a_merge_with_fix_items_becomes_a_fix_step_then_merges() {
+    let project = Project::new();
+    let reviewed = reviewed_with_findings(&project, S1, 1, Some("fix"));
+    // The integration branch moves on after the lane started: the fix merges it into the lane.
+    owner_commit(&project, "docs/notes.md", "Notes.\n");
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-fix",
+        &[init(), said("Fixing."), result(REPORT_AT_HEAD, None)],
+        &[
+            ("FAKE_EXEC_MERGE", "main".to_string()),
+            ("FAKE_EXEC_COMMIT", FILE.to_string()),
+            (
+                "FAKE_EXEC_COMMIT_MESSAGE",
+                format!("{S1}: end the greeting with a period"),
+            ),
+            ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-fix"))),
+        ],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the slice merges", 120, |steps| {
+        steps
+            .iter()
+            .any(|s| s.kind == StepKind::Merge && s.state == StepState::Done)
+    });
+
+    assert_eq!(
+        steps_of(&project, S1),
+        [
+            (StepKind::Fix, StepState::Done),
+            (StepKind::Merge, StepState::Done),
+            (StepKind::Cleanup, StepState::Done)
+        ],
+        "no merge before the fix: {:#?}",
+        summary(&files::read_steps(&project.ops()))
+    );
+    let fix = first(&project, StepKind::Fix).unwrap();
+    let agent = fix.agent.clone().unwrap();
+    let lane = fwd(&mech::lane_dir(project.ctx().project().unwrap(), S1));
+    assert_eq!((agent.role, agent.cwd.clone()), (Role::Fixer, lane));
+    assert_eq!(agent.review_sha.as_deref(), Some(reviewed.as_str()));
+    assert_eq!(
+        allowed_tools(&queue.read_dump("01-fix")),
+        format!("Bash,Read,Edit,Write,Grep,Glob,{ASK_TOOL}")
+    );
+    let prompt = &prompts(&project, &fix.step)[0];
+    assert!(
+        prompt.contains("`git merge --no-edit main`")
+            && prompt.contains("FIX 1 (SHOULD, correctness) at src/greeting.txt:1")
+            && prompt.contains(&format!("`caster lane commit {S1} -m")),
+        "{prompt}"
+    );
+    // The review's fix is recorded at the lane's head (its branch went with the cleanup after the merge), and the
+    // lane holds the merge of the integration branch.
+    let shown = project.op("review.show", json!({"id": S1}));
+    assert_eq!(
+        shown["review"]["sha"],
+        reviewed.as_str(),
+        "the review itself is unchanged"
+    );
+    let head = shown["review"]["fixed"]["sha"].as_str().unwrap().to_string();
+    assert_eq!(shown["review"]["fixed"], json!({"sha": head, "step": fix.step}));
+    assert_eq!(
+        project.git(&["log", "-1", "--format=%s", &head]),
+        format!("{S1}: end the greeting with a period")
+    );
+    assert_eq!(
+        fix.result,
+        format!(
+            "fix {S1}: report recorded (accepted yes, commit {h}); the review's fix is recorded at {h}",
+            h = &head[..7]
+        )
+    );
+    let parents = project.git(&["rev-list", "--parents", "-n", "1", &format!("{head}^")]);
+    assert_eq!(parents.split_whitespace().count(), 3, "a merge commit: {parents}");
+    // The merge took the lane up to the fix, as one commit on main.
+    assert!(project.root().join("docs/notes.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(project.root().join(FILE))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "written by fake-exec\n",
+        "the FIX item's file, fixed"
+    );
+    let tip = project.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
+    assert_eq!(tip.split_whitespace().count(), 2, "one commit, not a merge: {tip}");
+    assert!(project.git(&["status", "--porcelain"]).is_empty());
+    assert_eq!(ledger(&project, "merged").len(), 1);
+}
+
+/// Engine §3.2 (E3): a fix that changes a file beyond its FIX items (and the tests beside them), which the reviewed
+/// work did not change, carries unreviewed code: the engine records no fix, so the lane's head is past its review
+/// and the slice goes back to review, not to a merge.
+#[test]
+fn a_fix_beyond_its_items_goes_back_to_review() {
+    let project = Project::new();
+    let reviewed = reviewed_with_findings(&project, S1, 1, Some("fix"));
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-fix",
+        &[init(), said("Fixing."), result(REPORT_AT_HEAD, None)],
+        &[
+            ("FAKE_EXEC_COMMIT", "src/period.txt".to_string()),
+            (
+                "FAKE_EXEC_COMMIT_MESSAGE",
+                format!("{S1}: end the greeting with a period"),
+            ),
+        ],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "a review follows the fix", 120, |steps| {
+        steps.iter().any(|s| s.kind == StepKind::Review)
+    });
+
+    let fix = first(&project, StepKind::Fix).unwrap();
+    assert_eq!(fix.state, StepState::Done, "{fix:#?}");
+    let head = project.git(&["rev-parse", &mech::lane_branch(S1)]);
+    assert_eq!(
+        fix.result,
+        format!(
+            "fix {S1}: report recorded (accepted yes, commit {h}); the fix is not recorded: at {h} it changed \
+             src/period.txt, beyond its FIX items and their tests, so {S1} goes back to review",
+            h = &head[..7]
+        )
+    );
+    let shown = project.op("review.show", json!({"id": S1}));
+    assert_eq!(shown["review"]["sha"], reviewed.as_str());
+    assert!(shown["review"]["fixed"].is_null(), "{shown:#}");
+    let kinds: Vec<StepKind> = steps_of(&project, S1).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(kinds, [StepKind::Fix, StepKind::Review], "a re-review, no merge");
+    assert!(ledger(&project, "merged").is_empty());
+}
+
+/// Engine §6 (E3): a merge whose stage conflicts is aborted (the engine's own stage only), and the next tick makes
+/// it a fix step, told the merge's error: the fixer merges the integration branch into the lane and resolves the
+/// conflict there, never in the main checkout; then the mechanical merge runs again and goes through.
+#[test]
+fn a_conflicting_merge_becomes_a_fix_step() {
+    let project = Project::new();
+    reviewed_by_hand(&project, S1, FILE);
+    let reviewed = project.op("review.show", json!({"id": S1}))["review"]["sha"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The owner writes the lane's file on main: the lane's commit no longer applies.
+    owner_commit(&project, FILE, "hi there\n");
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-fix",
+        &[init(), said("Resolving."), result(REPORT_AT_HEAD, None)],
+        &[
+            ("FAKE_EXEC_MERGE", "main".to_string()),
+            // The resolution touches only the file the reviewed work changed: no FIX item, no other file.
+            ("FAKE_EXEC_COMMIT", FILE.to_string()),
+            ("FAKE_EXEC_COMMIT_MESSAGE", format!("{S1}: resolve the greeting")),
+        ],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the slice merges after its fix", 120, |steps| {
+        steps
+            .iter()
+            .any(|s| s.kind == StepKind::Merge && s.state == StepState::Done)
+    });
+
+    assert_eq!(
+        steps_of(&project, S1),
+        [
+            (StepKind::Merge, StepState::Failed),
+            (StepKind::Fix, StepState::Done),
+            (StepKind::Merge, StepState::Done),
+            (StepKind::Cleanup, StepState::Done)
+        ],
+        "{:#?}",
+        summary(&files::read_steps(&project.ops()))
+    );
+    let conflict = first(&project, StepKind::Merge).unwrap();
+    let error = conflict.error.clone().unwrap();
+    assert!(error.starts_with("MERGE_CONFLICT: "), "{error}");
+    // The stage's conflicted paths, noted before the engine aborted it, go to the fix step: its fix may change them
+    // (the lane's file is now neither the reviewed content nor the integration branch's, and no FIX item names it).
+    assert_eq!(conflict.conflicts, [FILE]);
+    let fix = first(&project, StepKind::Fix).unwrap();
+    assert_eq!(fix.conflicts, [FILE]);
+    assert_eq!(fix.action, conflict.action, "the fix serves the merge's action");
+    let prompt = &prompts(&project, &fix.step)[0];
+    assert!(
+        prompt.contains(&format!("The engine's last merge of {S1} failed: MERGE_CONFLICT: "))
+            && prompt.contains("none: the merge of the integration branch is the whole fix."),
+        "{prompt}"
+    );
+    // The fix resolved the lane's file; the merge staged the lane's whole change at once, as one commit.
+    assert_eq!(
+        std::fs::read_to_string(project.root().join(FILE))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "written by fake-exec\n"
+    );
+    let tip = project.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
+    assert_eq!(tip.split_whitespace().count(), 2, "{tip}");
+    assert!(
+        project.git(&["status", "--porcelain"]).is_empty(),
+        "the conflicting stage was aborted, and the merge finished"
+    );
+    let shown = project.op("review.show", json!({"id": S1}));
+    assert_eq!(shown["review"]["sha"], reviewed.as_str());
+    assert_eq!(shown["review"]["fixed"]["step"], fix.step.as_str());
+}
+
+/// Engine §4.4 (E3): a run a usage limit cuts leaves its step `limited` (its session kept, no stall and no refusal
+/// counted); the engine is `limited` until the reset the limit names, in `state.json` and `engine status`, and starts
+/// no agent step meanwhile; after the reset it resumes the cut step in its session, its turn continued.
+#[test]
+fn a_usage_limit_holds_agent_steps_until_the_reset() {
+    let project = Project::new();
+    project.configure("\n[engine]\nmax_agents = 1\n");
+    project.briefed(S1, "Add the greeting", FILE);
+    project.briefed(S2, "Add the farewell", FILE2);
+    project.push();
+    let reset_at = chrono::Utc::now().timestamp() + 8;
+    let reset = chrono::DateTime::from_timestamp(reset_at, 0).unwrap();
+    let queue = Queue::new(&project);
+    let mut cut = result(&format!("Claude AI usage limit reached|{reset_at}"), None);
+    cut["is_error"] = json!(true);
+    queue.push(
+        "01-build-cut",
+        &[init(), said("Building."), cut],
+        &[("FAKE_EXEC_EXIT", "1".to_string())],
+    );
+    let mut env = commit_env();
+    env.push(("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02"))));
+    queue.push("02-build-continued", &[init(), result(REPORT_AT_HEAD, None)], &env);
+    queue.push("03-review", &[init(), result("Reviewed.", Some(review_at_head()))], &[]);
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the limit cuts the build", 60, |_| {
+        build_of(&project, S1).is_some_and(|b| b.state == StepState::Limited)
+    });
+
+    let cut = build_of(&project, S1).unwrap();
+    assert_eq!(
+        (cut.limit_cuts, cut.stalls, cut.refused, cut.recoveries),
+        (1, 0, 0, 0),
+        "{cut:#?}"
+    );
+    assert!(
+        cut.result
+            .starts_with("cut by a usage limit (Claude AI usage limit reached|"),
+        "{}",
+        cut.result
+    );
+    assert!(cut.agent.as_ref().unwrap().pid.is_none(), "no process while cut");
+    assert_eq!(engine.limited_until(), Some(reset));
+    let state = files::read_state(&project.ops()).unwrap();
+    assert_eq!(
+        (state.state, state.limited_until),
+        (caster_contracts::engine::EngineWord::Limited, Some(reset))
+    );
+    assert!(
+        state.reason.starts_with("a usage limit holds the agent steps until "),
+        "{}",
+        state.reason
+    );
+    let status = project.op("engine.status", json!({}));
+    assert_eq!(status["state"], "limited", "{status:#}");
+    let shown: chrono::DateTime<chrono::Utc> = serde_json::from_value(status["limited_until"].clone()).unwrap();
+    assert_eq!(shown, reset);
+
+    // While the limit holds, no agent step starts: the second slice does not launch, the cut one does not resume.
+    while chrono::Utc::now() < reset - chrono::Duration::milliseconds(1500) {
+        engine.tick().unwrap();
+        assert!(build_of(&project, S2).is_none(), "no launch under the limit");
+        assert_eq!(queue.left(), 2, "no run started under the limit");
+        assert_eq!(build_of(&project, S1).unwrap().state, StepState::Limited);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // After the reset, the cut step resumes in its session, its interrupted turn continued, and ends.
+    tick_until(&mut engine, &project, "the cut build ends", 60, |_| {
+        build_of(&project, S1).is_some_and(|b| b.state.is_final())
+    });
+    let done = build_of(&project, S1).unwrap();
+    assert_eq!(done.step, cut.step, "the same step resumed");
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    assert_eq!(
+        (done.limit_cuts, done.stalls, done.refused, done.recoveries),
+        (1, 0, 0, 0),
+        "{done:#?}"
+    );
+    assert_eq!(prompts(&project, &done.step)[1], CONTINUE);
+    let dump = queue.read_dump("02");
+    assert_eq!(dump["args"][1], "--resume", "{dump:#}");
+    assert_eq!(dump["args"][2], "fake-session-0001", "the cut run's session: {dump:#}");
+    assert_eq!(dump["env"]["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"], "1");
+    assert_eq!(engine.limited_until(), None);
+    assert_eq!(files::read_state(&project.ops()).unwrap().limited_until, None);
+
+    // The hold is over: agent steps start again, the next one ranked (the review of the built slice) first.
+    tick_until(
+        &mut engine,
+        &project,
+        "the review ends",
+        60,
+        ended(&project, StepKind::Review),
+    );
+    assert_eq!(first(&project, StepKind::Review).unwrap().state, StepState::Done);
+    assert_eq!(queue.left(), 0);
+}
+
+/// An engine whose usage limits, naming no reset with no quota reader to corroborate them, hold for `wait`.
+fn engine_with_wait(project: &Project, queue: &Queue, wait: Duration) -> Engine {
+    let q = fwd(&queue.dir);
+    let env = project.env_with(&[("CASTER_ENGINE", "1"), ("FAKE_EXEC_QUEUE", q.as_str())]);
+    let factory: CtxFactory = Box::new(move |d: &Path| caster::context_in(d, env.clone()));
+    let mut opts = EngineOptions::default();
+    opts.tick = Duration::from_millis(100);
+    opts.limit_wait = wait;
+    Engine::new(
+        project.root().to_path_buf(),
+        project.ops(),
+        factory,
+        Box::new(agents()),
+        opts,
+    )
+}
+
+/// A run a usage limit cuts: a failed result that starts with Claude Code's limit message, naming no reset.
+fn queue_cut(queue: &Queue, name: &str) {
+    let mut cut = result("Claude AI usage limit reached", None);
+    cut["is_error"] = json!(true);
+    queue.push(
+        name,
+        &[init(), said("Building."), cut],
+        &[("FAKE_EXEC_EXIT", "1".to_string())],
+    );
+}
+
+/// Engine §4.4 (E3): a step resumes after at most `LIMIT_MAX_CUTS` (5) usage-limit cuts; its next cut fails it with
+/// a clear error, the hold set all the same. (Five cuts the quota reader corroborated, played here by the step
+/// record's count, since uncorroborated hits hold the whole engine first. Each hold lasts long enough not to lapse
+/// unseen; the owner's start lifts the first one.)
+#[test]
+fn a_step_cut_by_a_usage_limit_too_often_fails() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    queue_cut(&queue, "01-cut");
+    queue_cut(&queue, "02-cut-again");
+    let wait = Duration::from_secs(600);
+    {
+        let mut engine = engine_with_wait(&project, &queue, wait);
+        let _guard = engine.open().unwrap();
+        tick_until(&mut engine, &project, "the first cut", 60, |_| {
+            build_of(&project, S1).is_some_and(|b| b.state == StepState::Limited)
+        });
+        assert_eq!(queue.left(), 1, "the hold lasts");
+    }
+    let mut cut = build_of(&project, S1).unwrap();
+    assert_eq!(cut.limit_cuts, 1);
+    cut.limit_cuts = caster_engine::LIMIT_MAX_CUTS;
+    caster_io::opsfs::write_json(&files::step_path(&project.ops(), &cut.step), &cut).unwrap();
+    assert!(files::clear_limit(&project.ops()).is_ok());
+    let mut engine = engine_with_wait(&project, &queue, wait);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the next cut fails the build", 60, |_| {
+        build_of(&project, S1).is_some_and(|b| b.state.is_final())
+    });
+
+    let build = build_of(&project, S1).unwrap();
+    assert_eq!(build.state, StepState::Failed, "{build:#?}");
+    assert_eq!(build.limit_cuts, caster_engine::LIMIT_MAX_CUTS, "{build:#?}");
+    let error = build.error.clone().unwrap_or_default();
+    assert!(
+        error.starts_with(
+            "cut by a usage limit again (Claude AI usage limit reached), after 5 cuts, the most a step resumes after; \
+             the agent steps wait until "
+        ),
+        "the hold is set all the same: {error}"
+    );
+    assert!(engine.limited_until().is_some(), "the hold is set");
+    assert_eq!(queue.left(), 0, "one resume, then no more");
+    assert!(!engine.limit_stuck(), "one hit of this run, not five");
+}
+
+/// Engine §4.4 (E3): the fifth usage-limit hit of an engine run that the quota reader did not corroborate holds the
+/// engine `limited` with no reset: `state.json` counts the hits, the reason says to start the engine again, and no
+/// agent step starts or resumes however long it waits. Only `engine start` clears it (`clear_limit`); the next
+/// engine then resumes the cut step.
+#[test]
+fn repeated_uncorroborated_limit_hits_hold_the_engine_until_a_start() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    for n in 1..=caster_engine::LIMIT_MAX_HITS {
+        queue_cut(&queue, &format!("{n:02}-cut"));
+    }
+    queue.push("06-build", &[init(), result(REPORT_AT_HEAD, None)], &commit_env());
+    {
+        let mut engine = engine_with_wait(&project, &queue, Duration::from_millis(200));
+        let _guard = engine.open().unwrap();
+        tick_until(&mut engine, &project, "the fifth hit", 120, |_| {
+            build_of(&project, S1).is_some_and(|b| b.limit_cuts == caster_engine::LIMIT_MAX_HITS)
+        });
+        assert!(engine.limit_stuck());
+        let state = files::read_state(&project.ops()).unwrap();
+        assert_eq!(
+            (state.state, state.limit_hits, state.limit_stuck),
+            (
+                caster_contracts::engine::EngineWord::Limited,
+                caster_engine::LIMIT_MAX_HITS,
+                true
+            )
+        );
+        assert_eq!(state.reason, caster_engine::LIMIT_STUCK_REASON);
+        // Long past every reset the hits named, nothing resumes.
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            engine.tick().unwrap();
+            assert_eq!(build_of(&project, S1).unwrap().state, StepState::Limited);
+            assert_eq!(queue.left(), 1, "no run started");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let state = files::read_state(&project.ops()).unwrap();
+        assert_eq!(state.reason, caster_engine::LIMIT_STUCK_REASON);
+        assert!(state.limit_stuck);
+    }
+
+    // The owner's start clears it: the next engine resumes the cut step, which ends.
+    assert!(files::clear_limit(&project.ops()).is_ok());
+    let state = files::read_state(&project.ops()).unwrap();
+    assert_eq!((state.limit_hits, state.limit_stuck), (0, false));
+    let mut engine = engine_with_wait(&project, &queue, Duration::from_millis(200));
+    let _guard = engine.open().unwrap();
+    assert!(!engine.limit_stuck());
+    tick_until(&mut engine, &project, "the cut build ends", 60, |_| {
+        build_of(&project, S1).is_some_and(|b| b.state.is_final())
+    });
+    assert_eq!(build_of(&project, S1).unwrap().state, StepState::Done);
+    assert_eq!(queue.left(), 0);
+}
+
+/// Engine §4.4 (E3): an agent step that ends done shows the quota works, so the hits counted toward the stuck hold
+/// start again from zero: limits spread over days never wedge the engine. (A stuck hold itself waits on
+/// `engine start`.)
+#[test]
+fn an_agent_step_that_ends_done_clears_the_hit_count() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    let hits = caster_engine::LIMIT_MAX_HITS - 1;
+    for n in 1..=hits {
+        queue_cut(&queue, &format!("{n:02}-cut"));
+    }
+    queue.push("05-build", &[init(), result(REPORT_AT_HEAD, None)], &commit_env());
+    let mut engine = engine_with_wait(&project, &queue, Duration::from_millis(200));
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "four hits", 120, |_| {
+        build_of(&project, S1).is_some_and(|b| b.limit_cuts == hits)
+    });
+    // The tick that recorded the fourth cut wrote it (a resume in the same tick ends only at a later one).
+    let state = files::read_state(&project.ops()).unwrap();
+    assert_eq!((state.limit_hits, state.limit_stuck), (hits, false));
+    tick_until(&mut engine, &project, "the build ends done", 60, |_| {
+        build_of(&project, S1).is_some_and(|b| b.state == StepState::Done)
+    });
+    let state = files::read_state(&project.ops()).unwrap();
+    assert_eq!((state.limit_hits, state.limit_stuck), (0, false), "{state:?}");
+    assert!(!engine.limit_stuck());
+}

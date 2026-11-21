@@ -73,8 +73,6 @@ const MANDATED: &[&str] = &[
     "exec_env_scrub",
     "exec_sparse_tree_hides_primary",
     "exec_guard_spec_passes_leak_lint",
-    "kimi_quota_canary_absent",
-    "kimi_quota_host_pinned",
     "card_under_1500_chars",
     "owner_ops_refuse_agent_env",
     "gate_*",

@@ -21,13 +21,15 @@ pub struct AgentTask {
     pub role: Role,
     /// `roles.<role>.model`.
     pub model: String,
-    /// The lane's worktree for a build or a review, else the main checkout.
+    /// The lane's worktree for a build, a review, a decide or a fix, else the main checkout.
     pub cwd: PathBuf,
     /// Where the step streams: `@ops/engine/steps/<step>.jsonl`.
     pub stream: PathBuf,
     pub attempt: u32,
     /// The `next` action the step serves, with its `do` payload.
     pub action: NextAction,
+    /// What the engine adds to the step's prompt: for a fix step after a conflicting merge, the merge's error (E3).
+    pub note: String,
 }
 
 /// How a running agent step is doing.
@@ -42,7 +44,35 @@ pub enum AgentPoll {
     /// The run ended its turn waiting on the owner's answers (engine §7): the step keeps its session, and the engine
     /// resumes it with [`Agents::resume_with`] once its questions are answered or released.
     Waiting(AgentWait),
+    /// A usage limit cut the run (engine §4.4, E3): the step keeps its session, and the engine resumes it with
+    /// [`Agents::resume_cut`] after the reset. The cut counts neither as a stall nor as a refusal.
+    Limited(AgentLimit),
     Ended(AgentEnd),
+}
+
+/// A run that a usage limit cut (E3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AgentLimit {
+    /// What the run said, in one line, its secrets redacted.
+    pub said: String,
+    /// The reset the text names, when it names one (`… limit reached|<unix seconds>`).
+    pub reset: Option<chrono::DateTime<chrono::Utc>>,
+    /// The session to resume, when the run reported one.
+    pub session_id: Option<String>,
+    /// An error result reported the hit: the run's `result`, or a `type=result` line of its stream, with `is_error`
+    /// set. Only such a hit may take a full quota window's reset when its own text names none that one corroborates
+    /// ([`crate::limit_reset`]).
+    pub from_error: bool,
+}
+
+impl AgentLimit {
+    pub fn new(said: impl Into<String>) -> Self {
+        Self {
+            said: said.into(),
+            ..Self::default()
+        }
+    }
 }
 
 /// A run that ended waiting on the owner: its final message's last line was `Status: waiting on Q<n>[, Q<m>]`,
@@ -134,6 +164,16 @@ pub trait Agents: Send {
         Err(CasterError::new(
             ErrorCode::ProviderUnavailable,
             "this caster cannot resume a step with the owner's answers",
+        ))
+    }
+
+    /// Resumes a step a usage limit cut, in its session, once the limit's reset is past (E3): its turn was cut, so
+    /// it continues where it stopped. Like [`Agents::resume_with`], it never applies the session's last result (the
+    /// limit's), and it counts no stall, refusal or recovery. An implementation that runs no agents refuses.
+    fn resume_cut(&mut self, _ctx: &Ctx, _step: &StepRecord) -> Result<StepAgent, CasterError> {
+        Err(CasterError::new(
+            ErrorCode::ProviderUnavailable,
+            "this caster cannot resume a step a usage limit cut",
         ))
     }
 

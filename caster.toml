@@ -54,7 +54,7 @@ step_required = false
 verify = [
   "cargo fmt --all -- --check",
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
-  "cargo test --workspace --locked --features caster-claude/canary-endpoint,caster-exec/canary-endpoint",
+  "cargo test --workspace --locked --features caster-claude/canary-endpoint",
   "cargo run -q -p xtask --locked -- check",
 ]
 # Docs-only changes: the genericity gate alone.
