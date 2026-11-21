@@ -90,6 +90,11 @@ impl AppPaths {
         self.root.join("app.log")
     }
 
+    /// `ipc.log`: redacted command and event records.
+    pub fn ipc_log(&self) -> PathBuf {
+        self.root.join("ipc.log")
+    }
+
     /// `launcher.json`: the recent projects (unfinished setups among them) and the last location of Create (§11.1).
     pub fn launcher(&self) -> PathBuf {
         self.root.join("launcher.json")
@@ -102,6 +107,7 @@ impl AppPaths {
             self.window(),
             self.webview2(),
             self.log(),
+            self.ipc_log(),
             self.launcher(),
         ]
     }

@@ -425,3 +425,20 @@ pub async fn setup_open(core: State<'_, Shared>) -> Result<AppMode, CasterError>
     let core = core.inner().clone();
     blocking(move || crate::adopt::setup_open(&core)).await
 }
+
+#[tauri::command]
+pub async fn diagnostics_get(core: State<'_, Shared>) -> Result<crate::ipc::types::Diagnostics, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || Ok(crate::diagnostics::get(&core))).await
+}
+
+#[tauri::command]
+pub async fn diagnostics_copy(core: State<'_, Shared>) -> Result<(), CasterError> {
+    let core = core.inner().clone();
+    blocking(move || crate::diagnostics::copy(&core)).await
+}
+
+#[tauri::command]
+pub async fn devtools_open(core: State<'_, Shared>) -> Result<(), CasterError> {
+    core.show_devtools()
+}

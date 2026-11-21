@@ -4,6 +4,7 @@
 
 mod common;
 
+use caster_app::confirm::{Choice, FakeConfirm};
 use caster_app::ipc::types::Theme;
 use caster_app::paths::{AppPaths, DATA_ENV, DataSource};
 use caster_app::projects::LaunchOpts;
@@ -45,6 +46,28 @@ fn app_commands_answer_on_the_demo_world() {
     assert_eq!(set.theme, Theme::Dark);
     snap("settings_set", &json(&set), scratch);
     assert_eq!(reads::settings_get(core).theme, Theme::Dark, "the change is kept");
+}
+
+#[test]
+fn settings_devtools_enable_requires_native_confirm() {
+    let app = App::new();
+    let core = &app.core;
+    let confirm = std::sync::Arc::new(FakeConfirm::new(Choice::Cancel));
+    core.set_confirm(confirm.clone());
+
+    let unchanged = reads::settings_set(core, &json!({"devtools": true, "theme": "dark"})).unwrap();
+    assert!(!unchanged.devtools && unchanged.theme == Theme::System);
+    assert!(!core.paths.settings().exists(), "cancelling writes nothing");
+    assert_eq!(confirm.shown().len(), 1);
+
+    let confirm = std::sync::Arc::new(FakeConfirm::new(Choice::Act));
+    core.set_confirm(confirm.clone());
+    let enabled = reads::settings_set(core, &json!({"devtools": true})).unwrap();
+    assert!(enabled.devtools);
+    assert_eq!(confirm.shown().len(), 1);
+    let disabling = reads::settings_set(core, &json!({"devtools": false})).unwrap();
+    assert!(!disabling.devtools);
+    assert_eq!(confirm.shown().len(), 1, "turning DevTools off needs no confirm");
 }
 
 #[test]

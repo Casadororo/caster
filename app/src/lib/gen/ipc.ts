@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, ExecutorStepKind, ExecutorsChanged, ExecutorsView, FeedAppended, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, Diagnostics, ExecutorStepKind, ExecutorsChanged, ExecutorsView, FeedAppended, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -267,6 +267,21 @@ export function setupFix(check: string): Promise<AdoptView> {
 /** Opens the set-up project once no check fails. */
 export function setupOpen(): Promise<AppMode> {
   return ipc().invoke<AppMode>('setup_open');
+}
+
+/** The redacted versions, paths, owner facts, recent IPC trace and app log. */
+export function diagnosticsGet(): Promise<Diagnostics> {
+  return ipc().invoke<Diagnostics>('diagnostics_get');
+}
+
+/** Copies the diagnostics report as redacted plain text through send.rs. */
+export function diagnosticsCopy(): Promise<void> {
+  return ipc().invoke<void>('diagnostics_copy');
+}
+
+/** Opens the main window's DevTools when the DevTools setting is on. */
+export function devtoolsOpen(): Promise<void> {
+  return ipc().invoke<void>('devtools_open');
 }
 
 /** A project's card changed. */

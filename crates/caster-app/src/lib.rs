@@ -23,6 +23,7 @@ pub mod command_list;
 pub mod commands;
 pub mod confirm;
 pub mod console;
+pub mod diagnostics;
 pub mod executors;
 pub mod feed;
 pub mod geometry;
@@ -39,6 +40,7 @@ pub mod shell;
 pub mod smoke;
 pub mod start;
 pub mod state;
+pub mod trace;
 pub mod tray;
 pub mod version;
 pub mod watch;
@@ -55,70 +57,77 @@ use crate::state::AppCore;
 use crate::worker::Emit;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tauri::{Emitter, Manager, Runtime};
+use tauri::{Manager, Runtime};
 
 /// The app's commands, state and plugins on a builder: shared by [`run`] and the wiring tests, which build on
-/// `tauri::test::mock_builder()` with the real context. The dialog and notification plugins are used from Rust
-/// only: the capability grants the webview none of their commands (§4.4).
+/// `tauri::test::mock_builder()` with the real context. The dialog, notification and clipboard plugins are used from
+/// Rust only: the capability grants the webview none of their commands (§4.4).
 pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::Builder<R> {
     b.plugin(tauri_plugin_dialog::init())
         .plugin(notify::plugin())
-        .manage(core)
-        .invoke_handler(tauri::generate_handler![
-            commands::app_info,
-            commands::projects_list,
-            commands::project_status,
-            commands::project_refresh,
-            commands::settings_get,
-            commands::settings_set,
-            commands::window_close,
-            commands::app_quit,
-            commands::smoke_report,
-            commands::owner_state,
-            commands::questions,
-            commands::slice_show,
-            commands::slice_explain,
-            commands::review_show,
-            commands::budget,
-            commands::quota,
-            commands::decisions,
-            commands::queue_show,
-            commands::next_actions,
-            commands::act_hold,
-            commands::act_go,
-            commands::act_signoff,
-            commands::act_answer,
-            commands::act_allow_protected,
-            commands::queue_note,
-            commands::session_feed,
-            commands::session_open_terminal,
-            commands::adopt_view,
-            commands::adopt_plan,
-            commands::adopt_apply,
-            commands::adopt_undo,
-            commands::adopt_close,
-            commands::checks_run,
-            commands::checks_fix,
-            commands::session_start,
-            commands::session_start_state,
-            commands::executors_list,
-            commands::executor_plan,
-            commands::executor_apply,
-            commands::executor_smoke,
-            commands::executor_login,
-            commands::app_mode,
-            commands::launcher_list,
-            commands::launcher_open,
-            commands::launcher_open_folder,
-            commands::launcher_create,
-            commands::launcher_reveal,
-            commands::launcher_remove,
-            commands::launcher_delete,
-            commands::project_close,
-            commands::setup_checks,
-            commands::setup_fix,
-            commands::setup_open,
-        ])
+        .plugin(send::plugin())
+        .manage(core.clone())
+        .invoke_handler(trace::handler(
+            core,
+            trace::generate_handler![
+                app_info(core),
+                projects_list(core),
+                project_status(core, project),
+                project_refresh(core, project),
+                settings_get(core),
+                settings_set(core, patch),
+                window_close(core),
+                app_quit(core),
+                smoke_report(core, report),
+                owner_state(core, project),
+                questions(core, project),
+                slice_show(core, project, id),
+                slice_explain(core, project, id),
+                review_show(core, project, id),
+                budget(core, project),
+                quota(core, project, history),
+                decisions(core, project),
+                queue_show(core, project, date),
+                next_actions(core, project),
+                act_hold(core, project, reason),
+                act_go(core, project, reason),
+                act_signoff(core, project, gate, reason),
+                act_answer(core, project, n, answer),
+                act_allow_protected(core, project, id),
+                queue_note(core, project, text),
+                session_feed(core, project, before),
+                session_open_terminal(core, project),
+                adopt_view(core),
+                adopt_plan(core, step, lang),
+                adopt_apply(core, step, lang),
+                adopt_undo(core),
+                adopt_close(core),
+                checks_run(core, project),
+                checks_fix(core, project, check),
+                session_start(core, project),
+                session_start_state(core, project),
+                executors_list(core, project),
+                executor_plan(core, project, name, step),
+                executor_apply(core, project, name, step),
+                executor_smoke(core, project, name),
+                executor_login(core, project, name),
+                app_mode(core),
+                launcher_list(core),
+                launcher_open(core, key),
+                launcher_open_folder(core),
+                launcher_create(core, name),
+                launcher_reveal(core, key),
+                launcher_remove(core, key),
+                launcher_delete(core, key),
+                project_close(core),
+                setup_checks(core),
+                setup_fix(core, check),
+                setup_open(core),
+                diagnostics_get(core),
+                diagnostics_copy(core),
+                devtools_open(core),
+            ],
+        ))
 }
 
 /// Emits to the main window only (§3.5).
@@ -140,7 +149,7 @@ impl<R: Runtime> TauriEmit<R> {
 
 impl<R: Runtime> Emit for TauriEmit<R> {
     fn projects_changed(&self, core: &AppCore) {
-        let _ = self.app.emit_to(window::MAIN, "projects:changed", core.projects_view());
+        trace::emit(&self.app, &self.core, "projects:changed", core.projects_view());
         tray::update(&self.app, &self.core);
         let window_focused = self
             .app
@@ -178,23 +187,23 @@ impl<R: Runtime> Emit for TauriEmit<R> {
     }
 
     fn status_changed(&self, ev: &StatusChanged) {
-        let _ = self.app.emit_to(window::MAIN, "status:changed", ev);
+        trace::emit(&self.app, &self.core, "status:changed", ev);
     }
 
     fn notice(&self, n: &Notice) {
-        let _ = self.app.emit_to(window::MAIN, "app:notice", n);
+        trace::emit(&self.app, &self.core, "app:notice", n);
     }
 
     fn feed_appended(&self, ev: &crate::ipc::types::FeedAppended) {
-        let _ = self.app.emit_to(window::MAIN, "feed:appended", ev);
+        trace::emit(&self.app, &self.core, "feed:appended", ev);
     }
 
     fn owner_changed(&self, c: &OwnerCheck) {
-        let _ = self.app.emit_to(window::MAIN, "owner:changed", c);
+        trace::emit(&self.app, &self.core, "owner:changed", c);
     }
 
     fn mode_changed(&self, mode: &AppMode) {
-        let _ = self.app.emit_to(window::MAIN, "mode:changed", mode);
+        trace::emit(&self.app, &self.core, "mode:changed", mode);
         tray::update(&self.app, &self.core);
         if let Some(w) = self.app.get_webview_window(window::MAIN) {
             window::fit_mode(&w, &self.core, mode.mode == crate::ipc::types::ModeWord::Project);
@@ -287,12 +296,13 @@ pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32,
                 }),
                 Box::new(move || quit_handle.exit(0)),
             );
+            for_setup.set_devtools_hook(window::devtools_hook(&handle));
             // Explorer and the Recycle Bin (§11.4).
             for_setup.set_shell(Arc::new(shell::NativeShell::new(&for_setup.env)));
-            // The owner's confirm and the orchestrator's terminal; `--smoke` never runs an act (§6.4).
+            // The owner's confirm, diagnostics clipboard and orchestrator's terminal; `--smoke` never runs an act.
             for_setup.set_confirm(Arc::new(confirm::NativeConfirm::new(handle.clone())));
-            for_setup.set_deliver(Arc::new(send::NativeDeliver::default()));
-            for_setup.set_console(Arc::new(console::NativeConsole::new(handle.clone())));
+            for_setup.set_deliver(Arc::new(send::NativeDeliver::new(handle.clone())));
+            for_setup.set_console(Arc::new(console::NativeConsole::new(handle.clone(), for_setup.clone())));
             let emit: Arc<dyn Emit> = Arc::new(TauriEmit::new(handle.clone(), for_setup.clone()));
             for_setup.set_emit(emit.clone());
             let mode_emit = emit.clone();

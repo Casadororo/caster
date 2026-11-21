@@ -9,6 +9,7 @@ use caster_contracts::state::{StatusCard, StatusSnapshot};
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// `app_info`: the app's version, the owner check, the settings and where the user config lives.
@@ -38,6 +39,64 @@ pub struct OwnerCheck {
     pub reasons: Vec<String>,
     /// How the app was started: `caster app`, `explorer` or `other` (the launch proof of §4.1).
     pub launch: String,
+}
+
+/// One IPC command or emitted event in the trace. Event records have no arguments and `event` set.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct TraceEntry {
+    pub at: DateTime<Utc>,
+    pub command: String,
+    pub args: Value,
+    pub duration_ms: u64,
+    pub ok: bool,
+    /// The caster error code, or `IPC` for an argument/transport error.
+    pub error: Option<String>,
+    pub event: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DiagnosticVersions {
+    pub app: String,
+    pub cli: Option<String>,
+    pub plugin_tree: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct DiagnosticPaths {
+    pub data_dir: String,
+    pub user_config: Option<String>,
+    pub ops_dir: Option<String>,
+}
+
+/// One owner-check input, with the fact that determined its verdict.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct OwnerFact {
+    pub name: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+/// `diagnostics_get`: the redacted debug package, also rendered by `diagnostics_copy`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct Diagnostics {
+    pub versions: DiagnosticVersions,
+    pub paths: DiagnosticPaths,
+    pub owner: OwnerCheck,
+    pub owner_facts: Vec<OwnerFact>,
+    /// The last 200 records, errors first.
+    pub trace: Vec<TraceEntry>,
+    /// The last 50 lines, oldest to newest.
+    pub app_log: Vec<String>,
 }
 
 /// `projects_list` and the `projects:changed` event: every project, focused one named.
@@ -120,6 +179,8 @@ pub struct Settings {
     pub theme: Theme,
     pub notifications: bool,
     pub close_to_tray: bool,
+    /// Whether the owner allows the `devtools_open` command.
+    pub devtools: bool,
     /// Compose drafts by project ID. Secret-matching drafts are held in memory only.
     pub drafts: BTreeMap<String, String>,
     /// The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2).
@@ -132,6 +193,7 @@ impl Default for Settings {
             theme: Theme::System,
             notifications: false,
             close_to_tray: true,
+            devtools: false,
             drafts: BTreeMap::new(),
             owner_language: OwnerLanguage::En,
         }
@@ -149,6 +211,8 @@ pub struct SettingsPatch {
     pub notifications: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub close_to_tray: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub devtools: Option<bool>,
     /// Drafts to replace by project ID; an empty draft removes that project's saved text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drafts: Option<BTreeMap<String, String>>,
