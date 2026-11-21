@@ -769,6 +769,43 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
         "{}",
         p.reason
     );
+    // A hold and a limit: the hold keeps its word, and its reason stays, the limit's joined to it.
+    let mut both = limited.clone();
+    both.verdict = Verdict::Hold;
+    let p = plan(&both, &[], &cfg, true, 2, &[]);
+    assert_eq!(p.state, EngineWord::Held);
+    assert!(
+        p.reason.starts_with(
+            "the budget verdict is hold: no new agent step starts; a usage limit holds the agent steps until "
+        ),
+        "{}",
+        p.reason
+    );
+    both.verdict = Verdict::default();
+    both.hold.active = true;
+    both.hold.reason = Some("lunch".into());
+    let p = plan(&both, &[], &cfg, true, 2, &[]);
+    assert_eq!(p.state, EngineWord::Held);
+    assert!(
+        p.reason.starts_with(
+            "the owner's hold is active (lunch): no new step starts; a usage limit holds the agent steps until "
+        ),
+        "{}",
+        p.reason
+    );
+    // Repeated uncorroborated hits: limited with no reset, whatever `limited_until` says; mechanical steps go on.
+    let mut stuck = limited.clone();
+    stuck.limited_until = None;
+    stuck.limit_stuck = true;
+    let p = plan(&stuck, &[], &cfg, true, 2, &[]);
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert_eq!(p.state, EngineWord::Limited);
+    assert_eq!(p.reason, caster_engine::LIMIT_STUCK_REASON);
+    stuck.actions.insert(0, action(ActionKind::Push, None, "1 commit"));
+    assert_eq!(
+        kinds_of(&plan(&stuck, &[], &cfg, true, 2, &[])),
+        [(StepKind::Push, None)]
+    );
     limited.actions.insert(0, action(ActionKind::Push, None, "1 commit"));
     assert_eq!(
         kinds_of(&plan(&limited, &[], &cfg, true, 2, &[])),
@@ -793,25 +830,40 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
     );
 }
 
-/// Engine §4.4 (E3): a usage limit lifts at the reset its own text names, when it lies ahead (8 days at most); else
-/// at the latest reset of a full Claude quota window; else after the wait (30 minutes by default).
+/// Engine §4.4 (E3): a usage limit lifts at the reset its own text names, when it lies ahead (8 days at most) and a
+/// full Claude quota window corroborates it; else at the latest reset of a full Claude quota window; else,
+/// uncorroborated, at the reset the text names or after the wait (30 minutes by default), 6 hours ahead at most.
 #[test]
 fn a_usage_limit_lifts_at_the_reset_it_names_else_a_full_window_else_the_wait() {
     use caster_contracts::economy::{Usage, Window};
     use caster_engine::{LIMIT_WAIT, limit_reset};
     let now = Utc::now();
     let mins = chrono::Duration::minutes;
+    let hours = chrono::Duration::hours;
     assert_eq!(LIMIT_WAIT, Duration::from_secs(30 * 60));
-    assert_eq!(limit_reset(None, &[], now, LIMIT_WAIT), now + mins(30));
-    assert_eq!(limit_reset(Some(now + mins(90)), &[], now, LIMIT_WAIT), now + mins(90));
+    assert_eq!(limit_reset(None, &[], now, LIMIT_WAIT), (now + mins(30), false));
+    assert_eq!(
+        limit_reset(None, &[], now, Duration::from_secs(10 * 3600)),
+        (now + hours(6), false),
+        "an uncorroborated wait is capped at 6 hours too"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(90)), &[], now, LIMIT_WAIT),
+        (now + mins(90), false)
+    );
+    assert_eq!(
+        limit_reset(Some(now + chrono::Duration::days(3)), &[], now, LIMIT_WAIT),
+        (now + hours(6), false),
+        "a reset only the text names is capped at 6 hours"
+    );
     assert_eq!(
         limit_reset(Some(now - mins(1)), &[], now, LIMIT_WAIT),
-        now + mins(30),
+        (now + mins(30), false),
         "a reset in the past is not believed"
     );
     assert_eq!(
         limit_reset(Some(now + chrono::Duration::days(9)), &[], now, LIMIT_WAIT),
-        now + mins(30),
+        (now + mins(30), false),
         "nor one more than 8 days ahead"
     );
     let window = |used: f64, resets: chrono::DateTime<Utc>| {
@@ -830,16 +882,69 @@ fn a_usage_limit_lifts_at_the_reset_it_names_else_a_full_window_else_the_wait() 
     other.provider = "kimi".into();
     other.windows = vec![window(100.0, now + mins(600))];
     let usage = [claude.clone(), other];
-    assert_eq!(limit_reset(None, &usage, now, LIMIT_WAIT), now + mins(120));
+    assert_eq!(limit_reset(None, &usage, now, LIMIT_WAIT), (now + mins(120), true));
     assert_eq!(
         limit_reset(Some(now + mins(45)), &usage, now, LIMIT_WAIT),
-        now + mins(45),
-        "the limit's own text comes first"
+        (now + mins(120), true),
+        "a text no full window corroborates gives way to the full window"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(130)), &usage, now, LIMIT_WAIT),
+        (now + mins(130), true),
+        "a text a full window corroborates (within 15 minutes) comes first"
+    );
+    assert_eq!(
+        limit_reset(
+            Some(now + chrono::Duration::days(3) + mins(10)),
+            &usage,
+            now,
+            LIMIT_WAIT
+        ),
+        (now + mins(120), true),
+        "a window that is not full corroborates nothing"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(605)), &usage, now, LIMIT_WAIT),
+        (now + mins(120), true),
+        "only a Claude window corroborates"
     );
     claude.windows[0].used = 80.0;
     assert_eq!(
-        limit_reset(None, &[claude], now, Duration::from_secs(5)),
-        now + chrono::Duration::seconds(5),
-        "no full window: the wait"
+        limit_reset(None, std::slice::from_ref(&claude), now, Duration::from_secs(5)),
+        (now + chrono::Duration::seconds(5), false),
+        "no full window: the wait, uncorroborated"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(125)), &[claude], now, LIMIT_WAIT),
+        (now + mins(125), false),
+        "a window at 80% corroborates nothing"
+    );
+}
+
+/// Engine §4.4 (E3): the hold after a hit is the later of the hold already set and the hit's reset, and an
+/// uncorroborated reset never extends it past 6 hours from now, even through that maximum.
+#[test]
+fn an_uncorroborated_limit_never_extends_the_hold_past_six_hours() {
+    use caster_engine::limit_until;
+    let now = Utc::now();
+    let hours = chrono::Duration::hours;
+    assert_eq!(limit_until(None, now + hours(72), false, now), now + hours(6));
+    assert_eq!(
+        limit_until(Some(now + hours(2)), now + hours(9), false, now),
+        now + hours(6)
+    );
+    assert_eq!(
+        limit_until(Some(now + hours(5)), now + hours(1), false, now),
+        now + hours(5),
+        "a later hold already set stays"
+    );
+    assert_eq!(
+        limit_until(Some(now + hours(48)), now + hours(1), false, now),
+        now + hours(48),
+        "a corroborated hold already set is not shortened, nor extended"
+    );
+    assert_eq!(
+        limit_until(Some(now + hours(1)), now + hours(48), true, now),
+        now + hours(48)
     );
 }

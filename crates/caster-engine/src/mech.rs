@@ -157,6 +157,18 @@ pub fn push(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
 /// is aborted on anything else, so the main checkout is left as it was: a merge with FIX items still to fix, or a
 /// conflict (`MERGE_CONFLICT`), becomes a fix step at the next tick.
 pub fn merge(reg: &Registry, ctx: &Ctx, id: &str, title: &str) -> Result<String, CasterError> {
+    merge_noting(reg, ctx, id, title, &mut Vec::new())
+}
+
+/// [`merge`], which also notes in `conflicts` the paths a conflicted stage left unmerged, read before the stage is
+/// aborted: the fix step that serves the merge may change them (E3).
+pub fn merge_noting(
+    reg: &Registry,
+    ctx: &Ctx,
+    id: &str,
+    title: &str,
+    conflicts: &mut Vec<String>,
+) -> Result<String, CasterError> {
     let p = ctx.project()?;
     if id.trim().is_empty() {
         return Err(CasterError::new(ErrorCode::Usage, "a merge step needs a slice"));
@@ -186,6 +198,9 @@ pub fn merge(reg: &Registry, ctx: &Ctx, id: &str, title: &str) -> Result<String,
     let staged: MergeStage = match op(reg, ctx, "merge.stage", json!({ "id": id })) {
         Ok(s) => s,
         Err(e) => {
+            if e.code == ErrorCode::MergeConflict {
+                *conflicts = caster_merge::merge::conflicted_paths(ctx).unwrap_or_default();
+            }
             abort();
             return Err(e);
         }
@@ -253,9 +268,10 @@ fn same_entry(s: &PlannedSlice, e: &PlanEntry) -> bool {
 
 /// Checks a plan step's slices before any `slice new` (E3), and returns them cleaned (trimmed, a title on one
 /// line): at least one slice and at most [`PLAN_MAX`]; each ID one of the project's grammar (checked by `slice new`
-/// itself, under `--plan`, which writes nothing), able to name a lane dir, listed once, with a title, and not planned
-/// already unless as this very entry; each dependency a slice listed before it or planned already, never itself.
-/// The problems otherwise, one line each: they go back to the planner once.
+/// itself, under `--plan`, which writes nothing), able to name a lane dir, listed once, with a title (no secret-like
+/// text: `secrets::guard`, as for a decision's reason), and not planned already unless as this very entry; each
+/// dependency a slice listed before it or planned already, never itself. The problems otherwise, one line each: they
+/// go back to the planner once.
 pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec<PlanEntry>, Vec<String>> {
     let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut problems: Vec<String> = Vec::new();
@@ -297,6 +313,8 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
             problems.push(format!("{shown} has no title"));
         } else if title.chars().count() > 200 {
             problems.push(format!("the title of {shown} is longer than 200 characters"));
+        } else if caster_formats::secrets::guard(&title).is_err() {
+            problems.push(format!("the title of {shown} holds a secret-like text"));
         }
         match planned.iter().find(|s| s.id.trim() == id) {
             Some(s) if !same_entry(s, &entry) => problems.push(format!(
@@ -337,18 +355,30 @@ fn quote_id(id: &str) -> String {
 }
 
 /// The `slices` step (E3): the slices of `@ops/engine/plan.json` added to the plan with `slice new --commit`, one by
-/// one, in order. A slice already planned as this very entry is skipped, so a plan added in part resumes where it
-/// stopped; one planned as another slice fails the step. The file goes once every slice is in; on a failure it stays,
-/// and the next tick runs this step again.
+/// one, in order, after the file's slices checked again ([`check_plan`]: the file may have changed since the plan
+/// step wrote it), so a file that does not check adds nothing. A slice already planned as this very entry is
+/// skipped, so a plan added in part resumes where it stopped; one planned as another slice fails the step. The file
+/// goes once every slice is in; on a failure it stays, and the next tick runs this step again.
 pub fn slices(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
     let p = ctx.project()?;
     let path = caster_state::engine::plan_path(&p.ops_dir);
     let Some(plan) = caster_state::engine::read_plan(&p.ops_dir) else {
         return Ok("no plan waits to be added".into());
     };
+    let checked = check_plan(reg, ctx, &plan.slices).map_err(|problems| {
+        CasterError::new(
+            ErrorCode::Usage,
+            format!(
+                "the plan of {} in {} does not check, so no slice is added: {}",
+                plan.step,
+                fwd(&path),
+                problems.join("; ")
+            ),
+        )
+    })?;
     let mut added: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    for e in &plan.slices {
+    for e in &checked {
         let planned = planned(ctx)?;
         if let Some(s) = planned.iter().find(|s| s.id.trim() == e.id) {
             if same_entry(s, e) {

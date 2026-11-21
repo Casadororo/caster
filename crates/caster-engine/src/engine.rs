@@ -84,28 +84,76 @@ pub const PLAN_WHY: &str = "the plan has no slice: plan the first milestone";
 /// The `why` of a slices step (E3).
 pub const SLICES_WHY: &str = "a plan step's slices wait to be added to the plan";
 
-/// When a usage limit hit now lifts (engine §4.4, E3): the reset the limit's own text named, when it lies ahead
-/// (within [`LIMIT_MAX_AHEAD_DAYS`]); else the latest reset of a quota window of `usage` that is full (at least
-/// [`LIMIT_FULL`] percent used) and resets ahead; else `now + wait`.
+/// The furthest ahead a reset that only a limit's text names is believed (E3): a reset the quota reader does not
+/// corroborate is capped at 6 hours from now.
+const LIMIT_SAID_MAX_HOURS: i64 = 6;
+
+/// How near a quota window's reset must lie to the reset a limit's text names to corroborate it: 15 minutes.
+const LIMIT_CORROBORATE_MINUTES: i64 = 15;
+
+/// The most usage-limit cuts one step resumes after (E3): its next cut fails it.
+pub const LIMIT_MAX_CUTS: u32 = 5;
+
+/// The uncorroborated usage-limit hits of one engine run at which the engine stays `limited` with no reset, until
+/// the owner starts it again (E3).
+pub const LIMIT_MAX_HITS: u32 = 5;
+
+/// The reason of an engine that repeated uncorroborated usage-limit hits hold (E3).
+pub const LIMIT_STUCK_REASON: &str = "repeated usage-limit hits; start the engine again to clear";
+
+/// When a usage limit hit now lifts (engine §4.4, E3), and whether the quota reader corroborates the hit, among
+/// resets that lie ahead (within [`LIMIT_MAX_AHEAD_DAYS`]). Only a full Claude quota window (at least
+/// [`LIMIT_FULL`] percent used) corroborates:
+///
+/// 1. the reset the limit's own text named, when a full window resets within [`LIMIT_CORROBORATE_MINUTES`] of it;
+/// 2. else the latest reset of a full window;
+/// 3. else, uncorroborated, the reset the text named, capped at [`LIMIT_SAID_MAX_HOURS`] from now: a text is no
+///    proof of a far reset;
+/// 4. else, uncorroborated, `now + wait`, capped the same way.
 pub fn limit_reset(
     said: Option<DateTime<Utc>>,
     usage: &[caster_contracts::economy::Usage],
     now: DateTime<Utc>,
     wait: Duration,
-) -> DateTime<Utc> {
+) -> (DateTime<Utc>, bool) {
     let ahead = |t: &DateTime<Utc>| *t > now && *t <= now + chrono::Duration::days(LIMIT_MAX_AHEAD_DAYS);
-    if let Some(t) = said.filter(ahead) {
-        return t;
-    }
-    let full = usage
+    let full: Vec<DateTime<Utc>> = usage
         .iter()
         .filter(|u| u.provider == "claude")
         .flat_map(|u| u.windows.iter())
         .filter(|w| w.used >= LIMIT_FULL)
         .filter_map(|w| w.resets)
         .filter(ahead)
-        .max();
-    full.unwrap_or_else(|| now + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::minutes(30)))
+        .collect();
+    let said = said.filter(ahead);
+    if let Some(t) = said {
+        let near = chrono::Duration::minutes(LIMIT_CORROBORATE_MINUTES);
+        if full.iter().any(|r| (*r - t).abs() <= near) {
+            return (t, true);
+        }
+    }
+    if let Some(t) = full.iter().max() {
+        return (*t, true);
+    }
+    let cap = now + chrono::Duration::hours(LIMIT_SAID_MAX_HOURS);
+    let t = said.unwrap_or_else(|| now + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::minutes(30)));
+    (t.min(cap), false)
+}
+
+/// The hold after a usage-limit hit (E3): the later of the hold already set (`prev`) and the hit's reset, where an
+/// uncorroborated reset never extends the hold past [`LIMIT_SAID_MAX_HOURS`] from now.
+pub fn limit_until(
+    prev: Option<DateTime<Utc>>,
+    reset: DateTime<Utc>,
+    corroborated: bool,
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let reset = if corroborated {
+        reset
+    } else {
+        reset.min(now + chrono::Duration::hours(LIMIT_SAID_MAX_HOURS))
+    };
+    prev.map_or(reset, |p| p.max(reset))
 }
 
 /// One step a tick starts.
@@ -162,13 +210,13 @@ fn conflicted(error: Option<&str>) -> bool {
     error.is_some_and(|e| e.trim_start().starts_with(ErrorCode::MergeConflict.as_str()))
 }
 
-/// The error of the slice's last merge step when its stage conflicted and no fix step is done since: the merge is a
-/// fix step's now (E3).
-fn last_conflict<'a>(steps: &'a [StepRecord], slice: &str) -> Option<&'a str> {
+/// The slice's last merge step when its stage conflicted and no fix step is done since: the merge is a fix step's
+/// now (E3).
+fn last_conflict<'a>(steps: &'a [StepRecord], slice: &str) -> Option<&'a StepRecord> {
     let mut out = None;
     for s in steps.iter().filter(|s| s.slice.as_deref() == Some(slice)) {
         match (s.kind, s.state) {
-            (StepKind::Merge, StepState::Failed) if conflicted(s.error.as_deref()) => out = s.error.as_deref(),
+            (StepKind::Merge, StepState::Failed) if conflicted(s.error.as_deref()) => out = Some(s),
             (StepKind::Merge, _) => out = None,
             (StepKind::Fix, StepState::Done) => out = None,
             _ => {}
@@ -336,7 +384,8 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   so;
 /// - no launch of a slice that an open question of a waiting step blocks (engine §7); a waiting step does not count
 ///   toward `max_agents`. When nothing starts and nothing runs while steps wait, the state word is `waiting`;
-/// - while a usage limit holds (`view.limited_until`), no agent step, and the state word is `limited` (E3);
+/// - while a usage limit holds (`view.limited_until`), no agent step, and the state word is `limited` unless a hold
+///   applies (E3); the limit's reason joins the hold's, or any other, and never replaces it;
 /// - a merge whose review has FIX items not yet fixed, or whose last stage conflicted with no fix since, is a fix
 ///   step (E3); a merge that failed `max_attempts` times in a row is left to the owner, fix steps between them or
 ///   not, so a conflict that comes back after every fix ends with the owner;
@@ -354,12 +403,28 @@ pub fn plan(
         state: EngineWord::Running,
         ..Plan::default()
     };
+    // A usage limit's reason joins a hold's (or any other), never replaces it.
+    let limit = if view.limit_stuck {
+        Some(LIMIT_STUCK_REASON.to_string())
+    } else {
+        view.limited_until.map(|until| {
+            format!(
+                "a usage limit holds the agent steps until {} UTC",
+                until.format("%Y-%m-%d %H:%M")
+            )
+        })
+    };
+    let with_limit = |reason: &str| match &limit {
+        Some(l) if reason.is_empty() => l.clone(),
+        Some(l) => format!("{reason}; {l}"),
+        None => reason.to_string(),
+    };
     if view.hold.active {
         out.state = EngineWord::Held;
-        out.reason = match view.hold.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+        out.reason = with_limit(&match view.hold.reason.as_deref().filter(|r| !r.trim().is_empty()) {
             Some(r) => format!("the owner's hold is active ({}): no new step starts", r.trim()),
             None => "the owner's hold is active: no new step starts".to_string(),
-        };
+        });
         return out;
     }
     match view.verdict {
@@ -374,14 +439,14 @@ pub fn plan(
     if !agents && view.verdict != Verdict::Hold {
         out.reason = "this caster runs no agent steps yet: mechanical steps only".into();
     }
-    if let Some(until) = view.limited_until {
-        out.state = EngineWord::Limited;
-        out.reason = format!(
-            "a usage limit holds the agent steps until {} UTC",
-            until.format("%Y-%m-%d %H:%M")
-        );
+    // A hold keeps its word; else a usage limit makes the word `limited`.
+    if limit.is_some() {
+        if out.state != EngineWord::Held {
+            out.state = EngineWord::Limited;
+        }
+        out.reason = with_limit(&out.reason);
     }
-    let agents = agents && view.limited_until.is_none();
+    let agents = agents && view.limited_until.is_none() && !view.limit_stuck;
     let max_attempts = max_attempts.max(1);
     let mut left: Vec<String> = Vec::new();
     for id in cleanups {
@@ -605,6 +670,10 @@ pub struct Engine {
     reason: String,
     /// The reset of the usage limit that holds the agent steps, while it holds (E3).
     limited_until: Option<DateTime<Utc>>,
+    /// The usage-limit hits of this run the quota reader did not corroborate (E3).
+    limit_hits: u32,
+    /// Repeated uncorroborated hits hold the engine `limited` with no reset, until `engine start` (E3).
+    limit_stuck: bool,
     /// The Claude sessions every context of this engine reads, cached ([`crate::sessions`]).
     sessions: Arc<Mutex<SessionsMemo>>,
 }
@@ -624,6 +693,8 @@ impl Engine {
             word: EngineWord::Stopped,
             reason: String::new(),
             limited_until: None,
+            limit_hits: 0,
+            limit_stuck: false,
             sessions: Arc::new(Mutex::new(SessionsMemo::default())),
         }
     }
@@ -631,6 +702,11 @@ impl Engine {
     /// The reset of the usage limit that holds the agent steps, while it holds (E3).
     pub fn limited_until(&self) -> Option<DateTime<Utc>> {
         self.limited_until
+    }
+
+    /// Whether repeated uncorroborated usage-limit hits hold the engine with no reset (E3).
+    pub fn limit_stuck(&self) -> bool {
+        self.limit_stuck
     }
 
     /// A context of the project, its Claude sessions read at most once per [`SESSIONS_TTL`].
@@ -652,10 +728,12 @@ impl Engine {
         self.started_at = Some(now);
         self.word = EngineWord::Running;
         self.reason.clear();
-        // A usage limit an earlier engine hit still holds until its reset (E3).
-        self.limited_until = files::read_state(&self.ops)
-            .and_then(|s| s.limited_until)
-            .filter(|u| *u > now);
+        // A usage limit an earlier engine hit still holds until its reset, and repeated hits until `engine start`
+        // clears them (E3).
+        let before = files::read_state(&self.ops).unwrap_or_default();
+        self.limited_until = before.limited_until.filter(|u| *u > now);
+        self.limit_hits = before.limit_hits;
+        self.limit_stuck = before.limit_stuck;
         let mut ev = EngineStarted::default();
         ev.pid = self.pid;
         ev.version = VERSION.to_string();
@@ -712,6 +790,7 @@ impl Engine {
             self.limited_until = None;
         }
         view.limited_until = self.limited_until;
+        view.limit_stuck = self.limit_stuck;
         let p = ctx.project()?.clone();
         let mut started = self.resume_waiting(&ctx, &p, &view);
         started.extend(self.resume_limited(&ctx, &p, &view));
@@ -974,9 +1053,13 @@ impl Engine {
     }
 
     /// A run a usage limit cut (engine §4.4, E3): the step is `limited`, keeps its session and has no process; the
-    /// engine holds every agent step until the limit's reset ([`limit_reset`]: the limit's text, else the quota
-    /// reader's full window, else [`EngineOptions::limit_wait`]), then resumes the step ([`Engine::resume_limited`]).
-    /// The cut counts neither as a stall nor as a refusal.
+    /// engine holds every agent step until the limit's reset ([`limit_reset`]: the limit's text when a full quota
+    /// window corroborates it, else the reader's full window, else, uncorroborated, the text or
+    /// [`EngineOptions::limit_wait`] capped at 6 hours, which never extends the hold past 6 hours from now:
+    /// [`limit_until`]), then resumes the step ([`Engine::resume_limited`]). The cut counts neither as a stall nor as a
+    /// refusal. A step cut [`LIMIT_MAX_CUTS`] times already fails at its next cut instead, the hold set all the same.
+    /// The [`LIMIT_MAX_HITS`]th uncorroborated hit of this run holds the engine `limited` with no reset, until the
+    /// owner starts it again.
     fn limited(&mut self, ctx: &Ctx, rec: &mut StepRecord, limit: crate::agents::AgentLimit) {
         let now = ctx.now();
         let usage: Vec<caster_contracts::economy::Usage> = if ctx.caps.network && ctx.caps.read_claude_data {
@@ -988,17 +1071,20 @@ impl Engine {
         } else {
             Vec::new()
         };
-        let reset = limit_reset(limit.reset, &usage, now, self.opts.limit_wait);
-        let until = self.limited_until.map_or(reset, |u| u.max(reset));
+        let (reset, corroborated) = limit_reset(limit.reset, &usage, now, self.opts.limit_wait);
+        let until = limit_until(self.limited_until, reset, corroborated, now);
         self.limited_until = Some(until);
-        rec.state = StepState::Limited;
-        rec.limit_cuts += 1;
-        rec.result = clip(&format!(
-            "cut by a usage limit ({}); it resumes after {} UTC",
-            limit.said,
-            until.format("%Y-%m-%d %H:%M")
-        ));
-        rec.error = None;
+        if !corroborated {
+            self.limit_hits += 1;
+            if self.limit_hits >= LIMIT_MAX_HITS {
+                self.limit_stuck = true;
+            }
+        }
+        let at = if self.limit_stuck {
+            "the owner starts the engine again".to_string()
+        } else {
+            format!("{} UTC", until.format("%Y-%m-%d %H:%M"))
+        };
         if let Some(a) = rec.agent.as_mut() {
             a.pid = None;
             a.pid_started = None;
@@ -1006,6 +1092,21 @@ impl Engine {
                 a.session_id = session;
             }
         }
+        if rec.limit_cuts >= LIMIT_MAX_CUTS {
+            rec.state = StepState::Failed;
+            rec.ended_at = Some(now);
+            rec.error = Some(clip(&format!(
+                "cut by a usage limit again ({}), after {} cuts, the most a step resumes after; the agent steps \
+                 wait until {at}",
+                limit.said, rec.limit_cuts
+            )));
+            self.end(rec);
+            return;
+        }
+        rec.state = StepState::Limited;
+        rec.limit_cuts += 1;
+        rec.result = clip(&format!("cut by a usage limit ({}); it resumes after {at}", limit.said));
+        rec.error = None;
         self.persist(rec);
     }
 
@@ -1014,7 +1115,12 @@ impl Engine {
     /// hold or a limit, and only while fewer than `[engine] max_agents` agent steps run. A resume that cannot start
     /// fails the step. Returns the resumed steps.
     fn resume_limited(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView) -> Vec<String> {
-        if view.hold.active || view.verdict == Verdict::Hold || view.limited_until.is_some() || !self.agents.enabled() {
+        if view.hold.active
+            || view.verdict == Verdict::Hold
+            || view.limited_until.is_some()
+            || view.limit_stuck
+            || !self.agents.enabled()
+        {
             return Vec::new();
         }
         let steps = files::read_steps(&self.ops);
@@ -1055,7 +1161,12 @@ impl Engine {
     /// ([`reply_to`]). Not during an owner hold, a budget hold or a usage limit, and only while fewer than
     /// `[engine] max_agents` agent steps run. A resume that cannot start fails the step. Returns the resumed steps.
     fn resume_waiting(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView) -> Vec<String> {
-        if view.hold.active || view.verdict == Verdict::Hold || view.limited_until.is_some() || !self.agents.enabled() {
+        if view.hold.active
+            || view.verdict == Verdict::Hold
+            || view.limited_until.is_some()
+            || view.limit_stuck
+            || !self.agents.enabled()
+        {
             return Vec::new();
         }
         let steps = files::read_steps(&self.ops);
@@ -1125,7 +1236,15 @@ impl Engine {
             }
             StepKind::Merge => {
                 let title = view.titles.get(&slice).cloned().unwrap_or_default();
-                let rec = self.mechanical(ctx, StepKind::Merge, &s, |reg, c| mech::merge(reg, c, &slice, &title));
+                let mut conflicts = Vec::new();
+                let mut rec = self.mechanical(ctx, StepKind::Merge, &s, |reg, c| {
+                    mech::merge_noting(reg, c, &slice, &title, &mut conflicts)
+                });
+                // The paths its stage left conflicted, for the fix step that serves the merge next (E3).
+                if !conflicts.is_empty() {
+                    rec.conflicts = conflicts;
+                    self.persist(&rec);
+                }
                 let merged = rec.state == StepState::Done;
                 ids.push(rec.step);
                 // A merge without a slice has no lane to clean up.
@@ -1164,7 +1283,7 @@ impl Engine {
                 }
             }
             kind => {
-                // A plan, a brief and a decide run in the main checkout; a build, a review or a fix without its lane
+                // A plan and a brief run in the main checkout; a build, a review, a decide or a fix without its lane
                 // fails.
                 let cwd = if kind.in_main_checkout() {
                     Ok(p.main_root.clone())
@@ -1183,8 +1302,8 @@ impl Engine {
         ids
     }
 
-    /// The lane's worktree for a review or a build: the engine's own, else the one `lanes.json` records for the
-    /// slice; `NOT_FOUND` when there is neither.
+    /// The lane's worktree for a build, a review, a decide or a fix: the engine's own, else the one `lanes.json`
+    /// records for the slice; `NOT_FOUND` when there is neither.
     fn lane_cwd(&self, p: &ProjectHandle, id: &str) -> Result<PathBuf, CasterError> {
         if let Ok(own) = mech::checked_lane_dir(p, id)
             && own.is_dir()
@@ -1265,14 +1384,20 @@ impl Engine {
         let role = kind.role().unwrap_or(Role::Lane);
         let model = role_model(&p.config, role).model.clone();
         let id = rec.slice.clone().unwrap_or_default();
-        // A decide step reads the lane's worktree from the main checkout; a fix step after a conflict learns the
-        // merge's error (E3).
-        let lane = (kind == StepKind::Decide).then(|| self.lane_cwd(p, &id).ok()).flatten();
+        // A fix step after a conflict learns the merge's error, and keeps the paths its stage left conflicted, which
+        // its fix may change (E3).
         let note = if kind == StepKind::Fix {
             let steps = files::read_steps(&self.ops);
-            last_conflict(&steps, &id)
-                .map(|e| format!("The engine's last merge of {id} failed: {e}"))
-                .unwrap_or_default()
+            match last_conflict(&steps, &id) {
+                Some(merge) => {
+                    rec.conflicts = merge.conflicts.clone();
+                    format!(
+                        "The engine's last merge of {id} failed: {}",
+                        merge.error.as_deref().unwrap_or_default()
+                    )
+                }
+                None => String::new(),
+            }
         } else {
             String::new()
         };
@@ -1286,7 +1411,6 @@ impl Engine {
             stream: files::stream_path(&self.ops, &rec.step),
             attempt: rec.attempt,
             action: action.clone(),
-            lane,
             note,
         };
         match self.agents.start(ctx, &task) {
@@ -1371,6 +1495,8 @@ impl Engine {
             .collect();
         s.last_tick = Some(now);
         s.limited_until = self.limited_until.filter(|u| *u > now);
+        s.limit_hits = self.limit_hits;
+        s.limit_stuck = self.limit_stuck;
         store::write_state(&self.ops, &s)
     }
 }

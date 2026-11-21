@@ -383,6 +383,13 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "conflicts": {
+          "description": "For a merge step whose stage conflicted, the paths the stage left conflicted; for the fix step that serves\nit, the same paths, which its fix may change (E3).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -522,7 +529,7 @@
           "const": "planner"
         },
         {
-          "description": "The engine's decide step: reads in the main checkout and returns one decision per open finding; writes\nnothing (engine §3.2, E3).",
+          "description": "The engine's decide step: reads in the lane's worktree, as a reviewer does, and returns one decision per open\nfinding; writes nothing (engine §3.2, E3).",
           "type": "string",
           "const": "decider"
         }

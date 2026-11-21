@@ -99,6 +99,12 @@ pub fn read_lock(ops_dir: &Path) -> Result<Option<MergeLock>, CasterError> {
     }
 }
 
+/// The paths a conflicted stage left unmerged in the integration worktree (E3): the engine reads them before it
+/// aborts its own stage, so the fix step that serves the merge may change them.
+pub fn conflicted_paths(ctx: &Ctx) -> Result<Vec<String>, CasterError> {
+    Repo::open(ctx)?.unmerged_paths()
+}
+
 fn write_lock(_held: &OpsLock, ops_dir: &Path, lock: &MergeLock) -> Result<(), CasterError> {
     opsfs::write_json(&lock_path(ops_dir), lock)
 }

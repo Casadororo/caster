@@ -111,8 +111,8 @@ pub(crate) fn reads_blind(role: Role) -> bool {
 }
 
 /// The worktree a role works in: the worktree holding `cwd` for the roles that work in a lane's or a reviewed
-/// lane's worktree (the planner's and decider's is the main checkout). The merger's root is the integration
-/// worktree, which the spec sets from the config; the orchestrator and interactive sessions have none.
+/// lane's worktree (the decider's is the reviewed lane's, the planner's the main checkout). The merger's root is the
+/// integration worktree, which the spec sets from the config; the orchestrator and interactive sessions have none.
 pub(crate) fn worktree_of(role: Role, cwd: &Path) -> Option<PathBuf> {
     match role {
         Role::Lane

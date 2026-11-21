@@ -35,8 +35,8 @@ pub enum Role {
     /// The engine's plan step: reads in the main checkout and returns the first milestone's slices; writes
     /// nothing (engine §3.2, E3).
     Planner,
-    /// The engine's decide step: reads in the main checkout and returns one decision per open finding; writes
-    /// nothing (engine §3.2, E3).
+    /// The engine's decide step: reads in the lane's worktree, as a reviewer does, and returns one decision per open
+    /// finding; writes nothing (engine §3.2, E3).
     Decider,
 }
 

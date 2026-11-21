@@ -6,7 +6,8 @@
 //!   starts `caster-engine run --project <id>` detached, in the main checkout, with the owner's environment plus
 //!   `CASTER_ENGINE=1` and the token's nonce. It returns once the engine holds its lock; an engine that does not
 //!   take it within [`START_WAIT`] is killed. The token is claimed under the ops lock, so a second start is
-//!   refused while one is in progress.
+//!   refused while one is in progress. A usage limit an earlier engine left in `state.json` is lifted before the
+//!   engine starts (E3): the owner's start is how a limit is cleared before its reset.
 //! - `engine stop` is an owner act: it asks the engine to stop (`@ops/engine/stop.json`) and waits for the lock to
 //!   go. The engine cancels its running agent steps, which stay resumable.
 //! - `engine status` reads the lock, `state.json` and the step records.
@@ -194,6 +195,11 @@ fn start(ctx: &Ctx) -> Result<EngineStartOutput, CasterError> {
         ));
     };
     files::clear_stop(&ops);
+    // The owner's start lifts a usage limit an earlier engine left in `state.json` (E3).
+    if let Err(e) = files::clear_limit(&ops) {
+        files::drop_start_token(&ops);
+        return Err(e);
+    }
     let opts = RunOpts {
         cwd: Some(p.main_root.clone()),
         timeout: None,

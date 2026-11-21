@@ -848,6 +848,21 @@ export interface Review {
   findings: Finding[];
   /** Notes outside the findings. */
   also: string[];
+  /**
+   * The fix of this review's FIX items (or of a conflict of its merge), when the engine's fix step made one in
+   * the lane (engine §3.2, E3): the merge then takes the lane up to `fixed.sha`. Only the engine sets it
+   * (`caster_merge::review::record_fix`); `review record` drops a reviewer's, and a reviewer's schema leaves it
+   * out.
+   */
+  fixed?: ReviewFix | null;
+}
+
+/** The engine's fix of a review (E3): the lane commit its fix step ended at, a descendant of the reviewed commit. */
+export interface ReviewFix {
+  /** The lane's head after the fix step. */
+  sha: string;
+  /** The engine's fix step. */
+  step: string;
 }
 
 /** `review show` (`caster.review.show/1`). */

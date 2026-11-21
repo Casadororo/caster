@@ -208,6 +208,9 @@ pub struct TickView {
     /// The reset of a usage limit, while it holds: no agent step starts before it (E3). The engine sets it; the
     /// project's state does not know it.
     pub limited_until: Option<chrono::DateTime<chrono::Utc>>,
+    /// Repeated uncorroborated usage-limit hits hold the engine `limited` with no reset, until `engine start` (E3).
+    /// The engine sets it.
+    pub limit_stuck: bool,
 }
 
 /// The engine's view of the project now; writes `snapshot.json` like `next`.
@@ -220,6 +223,7 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
         plan_pending,
         to_fix: c.to_fix,
         limited_until: None,
+        limit_stuck: false,
         verdict: c.budget.verdict,
         hold: c.snapshot.card.hold.clone(),
         titles: c

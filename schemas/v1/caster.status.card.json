@@ -701,7 +701,7 @@
           "const": "planner"
         },
         {
-          "description": "The engine's decide step: reads in the main checkout and returns one decision per open finding; writes\nnothing (engine §3.2, E3).",
+          "description": "The engine's decide step: reads in the lane's worktree, as a reviewer does, and returns one decision per open\nfinding; writes nothing (engine §3.2, E3).",
           "type": "string",
           "const": "decider"
         }

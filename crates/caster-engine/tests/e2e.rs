@@ -431,7 +431,8 @@ fn commits(id: &str, file: &str, summary: &str) -> Vec<(&'static str, String)> {
 fn engine_start_plans_briefs_builds_reviews_decides_fixes_merges_and_pushes() {
     const S2: &str = "G1-S2";
     const FILE2: &str = "src/farewell.txt";
-    const PERIOD: &str = "src/period.txt";
+    // The fix adds a test beside the FIX item's file: no unreviewed code, so the fix is recorded.
+    const FIX_TEST: &str = "src/greeting_test.txt";
     let project = Project::new();
     let ops = project.ops();
 
@@ -472,9 +473,14 @@ fn engine_start_plans_briefs_builds_reviews_decides_fixes_merges_and_pushes() {
         {"n": 1, "decision": "fix", "reason": "A period makes the greeting a sentence."}
     ]});
     queue_run(&queue, "05-decide", &fake_run("Decided.", Some(decisions)), &[]);
-    let mut fix = commits(SLICE, PERIOD, "end the greeting with a period");
+    let mut fix = commits(SLICE, FIX_TEST, "test the greeting's period");
     fix.push(("FAKE_EXEC_MERGE", "main".to_string()));
-    queue_run(&queue, "06-fix", &fake_run(&report_at_head(SLICE, PERIOD), None), &fix);
+    queue_run(
+        &queue,
+        "06-fix",
+        &fake_run(&report_at_head(SLICE, FIX_TEST), None),
+        &fix,
+    );
     let brief2 = json!({"brief": brief(S2, "Add the farewell", FILE2)});
     queue_run(&queue, "07-brief", &fake_run("Briefed.", Some(brief2)), &[]);
     queue_run(
@@ -590,7 +596,7 @@ fn engine_start_plans_briefs_builds_reviews_decides_fixes_merges_and_pushes() {
             StepKind::Cleanup
         ]
     );
-    for f in [FILE, PERIOD, FILE2] {
+    for f in [FILE, FIX_TEST, FILE2] {
         assert!(
             project
                 .repo

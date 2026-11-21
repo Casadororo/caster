@@ -501,39 +501,41 @@ fn ask_add_reaches_an_agent_role_only_in_an_engine_step() {
 }
 
 /// E3: the planner and the decider of engine steps, which their step tokens register, are confined as reviewers:
-/// they write nothing (R-REV-01) and read no review, decision or ops file (R-REV-02); they read the code, and may ask
-/// the owner.
+/// they write nothing (R-REV-01) and read no review, decision or ops file (R-REV-02); they read the code (the planner
+/// in the main checkout, the decider in the lane's worktree, its cwd), and may ask the owner.
 #[test]
 fn engine_planner_and_decider_sessions_read_only_as_reviewers() {
     let w = World::new();
     let ask = "mcp__plugin_caster_team__ask_add";
-    for (role, step, session) in [
-        (Role::Planner, "20261120-0001-plan", "headless-plan"),
-        (Role::Decider, "20261120-0002-decide-G1-S1", "headless-decide"),
+    for (role, step, session, in_lane) in [
+        (Role::Planner, "20261120-0001-plan", "headless-plan", false),
+        (Role::Decider, "20261120-0002-decide-G1-S1", "headless-decide", true),
     ] {
+        let cwd = if in_lane {
+            w.lane.clone()
+        } else {
+            w.root().to_path_buf()
+        };
+        let at = |rel: &str| if in_lane { w.at_lane(rel) } else { w.at_root(rel) };
         let mut token = caster_hooks::files::StepToken::default();
         token.step = step.into();
         token.session_id = Some(session.into());
         write_token_file(&w, step, token, role, 10);
-        let who = Who::session(session, w.root())
+        let who = Who::session(session, &cwd)
             .with_env("CASTER_STEP_TOKEN", step)
             .with_env("CASTER_ENGINE_STEP", step);
         w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
         assert_eq!(w.sessions().get(session).map(|e| e.role), Some(role));
-        let write = json!({"file_path": w.at_root("src/x.rs"), "content": "x"});
+        let write = json!({"file_path": at("src/x.rs"), "content": "x"});
         assert_denied(&w.pre(&who, "Write", write), "R-REV-01");
         assert_denied(&w.bash(&who, "rm -rf src"), "R-REV-01");
         assert_denied(
-            &w.pre(
-                &who,
-                "Read",
-                json!({"file_path": w.at_root("docs/process/DECISIONS.md")}),
-            ),
+            &w.pre(&who, "Read", json!({"file_path": at("docs/process/DECISIONS.md")})),
             "R-REV-02",
         );
         let ops_review = format!("{}/reviews/g1-s1.json", slash(&w.ops));
         assert_denied(&w.pre(&who, "Read", json!({"file_path": ops_review})), "R-REV-02");
-        assert_passed(&w.pre(&who, "Read", json!({"file_path": w.at_root("caster.toml")})));
+        assert_passed(&w.pre(&who, "Read", json!({"file_path": at("caster.toml")})));
         let question = json!({"title": "Scope", "question": "Which milestone?", "default": "the first"});
         assert_passed(&w.pre(&who, ask, question));
     }

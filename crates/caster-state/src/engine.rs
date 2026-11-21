@@ -351,6 +351,30 @@ pub fn clear_stop(ops: &Path) {
     let _ = std::fs::remove_file(stop_path(ops));
 }
 
+/// Lifts the usage limit `state.json` holds (E3), under the ops lock: `engine start`, an owner act, does so before
+/// its engine starts, which would otherwise keep a limit an earlier engine hit until its reset, and the hold of
+/// repeated hits forever. The run's uncorroborated hits are counted from zero again. A `limited` state word becomes
+/// `stopped`, its reason cleared. Returns the reset it lifted; `None` when no reset held.
+pub fn clear_limit(ops: &Path) -> Result<Option<DateTime<Utc>>, CasterError> {
+    let _lock = opsfs::lock(ops)?;
+    let Some(mut state) = read_state(ops) else {
+        return Ok(None);
+    };
+    let until = state.limited_until.take();
+    let held = until.is_some() || state.limit_stuck || state.limit_hits > 0;
+    if !held && state.state != EngineWord::Limited {
+        return Ok(None);
+    }
+    state.limit_hits = 0;
+    state.limit_stuck = false;
+    if state.state == EngineWord::Limited {
+        state.state = EngineWord::Stopped;
+        state.reason.clear();
+    }
+    opsfs::write_json(&state_path(ops), &state)?;
+    Ok(until)
+}
+
 fn create_dir(d: &Path) -> Result<(), CasterError> {
     std::fs::create_dir_all(d)
         .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot create {}: {}", d.display(), e.kind())))

@@ -67,6 +67,14 @@ pub struct EngineState {
     /// While the state is `limited`: the reset of the usage limit, before which no agent step starts (E3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limited_until: Option<DateTime<Utc>>,
+    /// The usage-limit hits of this engine run that the quota reader did not corroborate (E3). `engine start`
+    /// clears the count.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub limit_hits: u32,
+    /// Repeated uncorroborated usage-limit hits hold the engine `limited` with no reset (E3): only `engine start`
+    /// clears it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub limit_stuck: bool,
 }
 
 /// What a step does (engine §3).
@@ -138,10 +146,10 @@ impl StepKind {
         }
     }
 
-    /// Whether an agent step of this kind runs in the main checkout (a brief, a plan, a decide); a build, a
-    /// review and a fix need the lane's worktree.
+    /// Whether an agent step of this kind runs in the main checkout (a brief, a plan); a build, a review, a decide
+    /// and a fix need the lane's worktree.
     pub fn in_main_checkout(self) -> bool {
-        matches!(self, Self::Brief | Self::Plan | Self::Decide)
+        matches!(self, Self::Brief | Self::Plan)
     }
 }
 
@@ -267,6 +275,10 @@ pub struct StepRecord {
     /// the reset.
     #[serde(skip_serializing_if = "is_zero")]
     pub limit_cuts: u32,
+    /// For a merge step whose stage conflicted, the paths the stage left conflicted; for the fix step that serves
+    /// it, the same paths, which its fix may change (E3).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
 }
 
 fn is_zero(n: &u32) -> bool {

@@ -177,3 +177,51 @@ fn engine_start_refuses_while_another_start_is_in_progress() {
     assert_eq!(kept.nonce, "ab".repeat(16), "the other start's token stays");
     assert!(!caster_state::engine::log_path(&ops).exists(), "no engine was spawned");
 }
+
+/// E3: `engine start`, the owner's act, lifts a usage limit an earlier engine left in `state.json` before its
+/// engine starts, so the new engine does not hold the agent steps until the old reset.
+#[test]
+fn engine_start_lifts_a_usage_limit_the_state_holds() {
+    use caster_contracts::engine::{EngineState, EngineWord};
+    use caster_state::engine as files;
+    let w = adopted();
+    let ops = w.ops();
+    let mut state = EngineState::default();
+    state.state = EngineWord::Limited;
+    state.reason = "a usage limit holds the agent steps".into();
+    state.limited_until = serde_json::from_value(json!("2099-01-01T00:00:00Z")).unwrap();
+    // Repeated uncorroborated hits held it with no reset.
+    state.limit_hits = 5;
+    state.limit_stuck = true;
+    assert!(state.limited_until.is_some());
+    caster_io::opsfs::write_json(&files::state_path(&ops), &state).unwrap();
+    // A stand-in engine on PATH that exits at once, without taking the lock: the start fails after the limit went.
+    let bin = w.scratch().join("engine-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(
+        caster_testkit::built_bin("fake-exec"),
+        bin.join(caster::engine::engine_file()),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone()).chain(std::env::split_paths(facts(&w, &[]).get("PATH").unwrap_or_default())),
+    )
+    .unwrap()
+    .to_string_lossy()
+    .into_owned();
+    let c = ctx(&w, &[("PATH", path.as_str())]);
+    assert!(c.caps.owner_act);
+    let err = registry().run_json(&c, "engine.start", json!({})).unwrap_err();
+    assert_ne!(err.code, ErrorCode::NotFound, "the stand-in was found: {}", err.message);
+    let after = files::read_state(&ops).unwrap();
+    assert_eq!(after.limited_until, None);
+    assert_eq!(
+        (after.limit_hits, after.limit_stuck),
+        (0, false),
+        "the hits count from zero again"
+    );
+    assert_eq!(after.state, EngineWord::Stopped);
+    assert!(after.reason.is_empty(), "{}", after.reason);
+    // Without a limit, nothing is written.
+    assert_eq!(files::clear_limit(&ops).unwrap(), None);
+}

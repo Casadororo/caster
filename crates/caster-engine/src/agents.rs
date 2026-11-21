@@ -21,15 +21,13 @@ pub struct AgentTask {
     pub role: Role,
     /// `roles.<role>.model`.
     pub model: String,
-    /// The lane's worktree for a build or a review, else the main checkout.
+    /// The lane's worktree for a build, a review, a decide or a fix, else the main checkout.
     pub cwd: PathBuf,
     /// Where the step streams: `@ops/engine/steps/<step>.jsonl`.
     pub stream: PathBuf,
     pub attempt: u32,
     /// The `next` action the step serves, with its `do` payload.
     pub action: NextAction,
-    /// The lane's worktree a decide step reads, from the main checkout (E3).
-    pub lane: Option<PathBuf>,
     /// What the engine adds to the step's prompt: for a fix step after a conflicting merge, the merge's error (E3).
     pub note: String,
 }
