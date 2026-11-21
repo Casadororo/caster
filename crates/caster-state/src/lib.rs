@@ -208,7 +208,7 @@ pub struct TickView {
     /// The reset of a usage limit, while it holds: no agent step starts before it (E3). The engine sets it; the
     /// project's state does not know it.
     pub limited_until: Option<chrono::DateTime<chrono::Utc>>,
-    /// Repeated uncorroborated usage-limit hits hold the engine `limited` with no reset, until `engine start` (E3).
+    /// Repeated usage-limit hits hold the engine `limited` with no reset, until `engine start` (E3).
     /// The engine sets it.
     pub limit_stuck: bool,
 }

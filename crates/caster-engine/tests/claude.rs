@@ -3214,3 +3214,33 @@ fn repeated_uncorroborated_limit_hits_hold_the_engine_until_a_start() {
     assert_eq!(build_of(&project, S1).unwrap().state, StepState::Done);
     assert_eq!(queue.left(), 0);
 }
+
+/// Engine §4.4 (E3): an agent step that ends done shows the quota works, so the hits counted toward the stuck hold
+/// start again from zero: limits spread over days never wedge the engine. (A stuck hold itself waits on
+/// `engine start`.)
+#[test]
+fn an_agent_step_that_ends_done_clears_the_hit_count() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    let hits = caster_engine::LIMIT_MAX_HITS - 1;
+    for n in 1..=hits {
+        queue_cut(&queue, &format!("{n:02}-cut"));
+    }
+    queue.push("05-build", &[init(), result(REPORT_AT_HEAD, None)], &commit_env());
+    let mut engine = engine_with_wait(&project, &queue, Duration::from_millis(200));
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "four hits", 120, |_| {
+        build_of(&project, S1).is_some_and(|b| b.limit_cuts == hits)
+    });
+    // The tick that recorded the fourth cut wrote it (a resume in the same tick ends only at a later one).
+    let state = files::read_state(&project.ops()).unwrap();
+    assert_eq!((state.limit_hits, state.limit_stuck), (hits, false));
+    tick_until(&mut engine, &project, "the build ends done", 60, |_| {
+        build_of(&project, S1).is_some_and(|b| b.state == StepState::Done)
+    });
+    let state = files::read_state(&project.ops()).unwrap();
+    assert_eq!((state.limit_hits, state.limit_stuck), (0, false), "{state:?}");
+    assert!(!engine.limit_stuck());
+}

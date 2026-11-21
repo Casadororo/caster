@@ -60,6 +60,10 @@ pub struct AgentLimit {
     pub reset: Option<chrono::DateTime<chrono::Utc>>,
     /// The session to resume, when the run reported one.
     pub session_id: Option<String>,
+    /// An error result reported the hit: the run's `result`, or a `type=result` line of its stream, with `is_error`
+    /// set. Only such a hit may take a full quota window's reset when its own text names none that one corroborates
+    /// ([`crate::limit_reset`]).
+    pub from_error: bool,
 }
 
 impl AgentLimit {

@@ -28,6 +28,7 @@ pub use agents::{
 };
 pub use claude::ClaudeAgents;
 pub use engine::{
-    CtxFactory, Engine, EngineOptions, LIMIT_MAX_CUTS, LIMIT_MAX_HITS, LIMIT_STUCK_REASON, LIMIT_WAIT, MAX_WAIT_ROUNDS,
-    PLAN_WHY, Plan, Reply, SLICES_WHY, Start, VERSION, limit_reset, limit_until, plan, reply_to, wrong_project,
+    CtxFactory, Engine, EngineOptions, LIMIT_MAX_CUTS, LIMIT_MAX_HITS, LIMIT_STUCK_REASON, LIMIT_WAIT, LimitBacking,
+    MAX_WAIT_ROUNDS, PLAN_WHY, Plan, Reply, SLICES_WHY, Start, VERSION, limit_reset, limit_until, plan, reply_to,
+    wrong_project,
 };

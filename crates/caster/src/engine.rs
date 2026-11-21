@@ -490,6 +490,8 @@ mod tests {
             ("CASTER_ROLE", "lane"),
             ("CASTER_ENGINE_TOKEN", "old"),
             ("CASTER_CONFIG", "/a.toml"),
+            ("CASTER_ENGINE_STEP", "20261121-0001-fix-G1-S1"),
+            ("caster_step_token", "s1"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -501,6 +503,13 @@ mod tests {
         assert_eq!(get("CASTER_ENGINE"), Some("1"));
         assert_eq!(get("CASTER_ENGINE_TOKEN"), Some("n1"));
         assert_eq!(get("CASTER_CONFIG"), Some("/a.toml"));
+        // E3: the engine's in-process merges pass `merge.*`'s refusal of a step's variables only because the
+        // engine never carries one, in any case (`caster_op::refuse_engine_step`).
+        assert!(
+            got.iter()
+                .all(|(n, _)| !caster_op::STEP_MARKERS.iter().any(|m| m.eq_ignore_ascii_case(n))),
+            "{got:?}"
+        );
         assert_eq!((get("CASTER_UP_TOKEN"), get("CASTER_ROLE")), (None, None));
         let got = engine_env(&env, Some(Path::new("/b.toml")), "n1");
         let configs: Vec<&str> = got

@@ -356,10 +356,15 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
 /// commit is an ancestor of it (checked when the fix was recorded), and the commits after it are the fix step's.
 /// A lane whose work holds a merge commit (the fix step merged the integration branch into it) is staged whole
 /// with `merge --squash`, which keeps the merge's conflict resolution.
+///
+/// An engine step's session never stages, finishes or aborts a merge ([`caster_op::refuse_engine_step`], E3): the
+/// engine runs its merges itself, and the 0.1 flow's merger subagent keeps all three.
 pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterError> {
+    caster_op::refuse_engine_step(&ctx.env, "merge stage")?;
     let repo = Repo::open(ctx)?;
     let id = repo.slice(&input.id)?;
     repo.require_on_integration()?;
+    repo.refuse_replace_refs("merge stage")?;
     let key = repo.review_key(&id);
     if let Some(lock) = read_lock(repo.ops_dir())? {
         if lock.id != id.raw {
@@ -644,10 +649,13 @@ fn write_file(dir: &Path, rel: &str, text: &str) -> Result<(), CasterError> {
 /// no protected path the owner has not allowed in the merged tree, writes the STATUS line and the rendered
 /// review, re-runs the acceptance lines and the gate (verify from the integration HEAD before this merge) through
 /// `ctx.providers.gate`, commits with the merge subject and trailers through the hooks, and records `merged`.
+/// Refused in an engine step's session, as [`stage`] is.
 pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterError> {
+    caster_op::refuse_engine_step(&ctx.env, "merge finish")?;
     let repo = Repo::open(ctx)?;
     let id = repo.slice(&input.id)?;
     repo.require_on_integration()?;
+    repo.refuse_replace_refs("merge finish")?;
     let lock = match read_lock(repo.ops_dir())? {
         Some(l) if l.id == id.raw => l,
         Some(l) => {
@@ -859,8 +867,10 @@ pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterE
 }
 
 /// `merge abort <ID>`: drops the staged merge (every staged and unstaged change of the integration worktree)
-/// and releases the merge lock. Nothing staged for the slice is not an error: `restored` is false.
+/// and releases the merge lock. Nothing staged for the slice is not an error: `restored` is false. Refused in an
+/// engine step's session, as [`stage`] is.
 pub fn abort(ctx: &Ctx, input: MergeAbortInput) -> Result<MergeAbort, CasterError> {
+    caster_op::refuse_engine_step(&ctx.env, "merge abort")?;
     let repo = Repo::open(ctx)?;
     let id = repo.slice(&input.id)?;
     let mut out = MergeAbort::default();

@@ -16,7 +16,8 @@ answers in between.
   `caster lane commit <ID> -m "<summary>"`: the commit passes the gate. A gate that fails is yours to fix. Change
   only the files the FIX items name, the tests beside them and the files the merge's conflict left: any other change
   to reviewed content, a merge commit's included, is not merged, and the lane goes back to review. A fix that
-  changes nothing leaves the review as decided.
+  changes nothing leaves the review as decided. A FIX item may name only a file the lane itself changed, and never a
+  build, CI, caster or Claude Code file nor a protected path: otherwise the fix is refused whatever you do.
 - When a choice needs the owner, ask with the caster tool `ask_add`: a title, the question, the options, the
   `default` you would take, and in `blocks` the slice. Then take that default, go on, and name the choice under
   Deviations or Open.

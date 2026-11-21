@@ -94,28 +94,44 @@ const LIMIT_CORROBORATE_MINUTES: i64 = 15;
 /// The most usage-limit cuts one step resumes after (E3): its next cut fails it.
 pub const LIMIT_MAX_CUTS: u32 = 5;
 
-/// The uncorroborated usage-limit hits of one engine run at which the engine stays `limited` with no reset, until
-/// the owner starts it again (E3).
+/// The usage-limit hits since the last agent step that ended done, and that a full quota window did not corroborate
+/// at the reset their own text names ([`LimitBacking::Said`]), at which the engine stays `limited` with no reset,
+/// until the owner starts it again (E3).
 pub const LIMIT_MAX_HITS: u32 = 5;
 
 /// The reason of an engine that repeated uncorroborated usage-limit hits hold (E3).
 pub const LIMIT_STUCK_REASON: &str = "repeated usage-limit hits; start the engine again to clear";
 
-/// When a usage limit hit now lifts (engine §4.4, E3), and whether the quota reader corroborates the hit, among
-/// resets that lie ahead (within [`LIMIT_MAX_AHEAD_DAYS`]). Only a full Claude quota window (at least
-/// [`LIMIT_FULL`] percent used) corroborates:
+/// How the quota reader backs a usage-limit hit (engine §4.4, E3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitBacking {
+    /// A full Claude quota window resets within [`LIMIT_CORROBORATE_MINUTES`] of the reset the hit's own text names.
+    Said,
+    /// The hit's text names no reset a full window corroborates, and an error result reported it: the latest reset
+    /// of a full window.
+    Window,
+    /// Neither: the reset the text names, or the wait, capped at [`LIMIT_SAID_MAX_HOURS`] from now.
+    Unbacked,
+}
+
+/// When a usage limit hit now lifts (engine §4.4, E3), and what backs it, among resets that lie ahead (within
+/// [`LIMIT_MAX_AHEAD_DAYS`]). Only a full Claude quota window (at least [`LIMIT_FULL`] percent used) backs a hit:
 ///
-/// 1. the reset the limit's own text named, when a full window resets within [`LIMIT_CORROBORATE_MINUTES`] of it;
-/// 2. else the latest reset of a full window;
-/// 3. else, uncorroborated, the reset the text named, capped at [`LIMIT_SAID_MAX_HOURS`] from now: a text is no
-///    proof of a far reset;
-/// 4. else, uncorroborated, `now + wait`, capped the same way.
+/// 1. the reset the limit's own text named, when a full window resets within [`LIMIT_CORROBORATE_MINUTES`] of it
+///    ([`LimitBacking::Said`]);
+/// 2. else, for a hit an error result reported (`from_error`, [`crate::agents::AgentLimit::from_error`]), the
+///    latest reset of a full window ([`LimitBacking::Window`]): a window that is full for another reason does not
+///    turn any other text into a hit that holds until the week's reset;
+/// 3. else, unbacked, the reset the text named, capped at [`LIMIT_SAID_MAX_HOURS`] from now: a text is no proof of a
+///    far reset;
+/// 4. else, unbacked, `now + wait`, capped the same way.
 pub fn limit_reset(
     said: Option<DateTime<Utc>>,
     usage: &[caster_contracts::economy::Usage],
     now: DateTime<Utc>,
     wait: Duration,
-) -> (DateTime<Utc>, bool) {
+    from_error: bool,
+) -> (DateTime<Utc>, LimitBacking) {
     let ahead = |t: &DateTime<Utc>| *t > now && *t <= now + chrono::Duration::days(LIMIT_MAX_AHEAD_DAYS);
     let full: Vec<DateTime<Utc>> = usage
         .iter()
@@ -129,29 +145,29 @@ pub fn limit_reset(
     if let Some(t) = said {
         let near = chrono::Duration::minutes(LIMIT_CORROBORATE_MINUTES);
         if full.iter().any(|r| (*r - t).abs() <= near) {
-            return (t, true);
+            return (t, LimitBacking::Said);
         }
     }
-    if let Some(t) = full.iter().max() {
-        return (*t, true);
+    if from_error && let Some(t) = full.iter().max() {
+        return (*t, LimitBacking::Window);
     }
     let cap = now + chrono::Duration::hours(LIMIT_SAID_MAX_HOURS);
     let t = said.unwrap_or_else(|| now + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::minutes(30)));
-    (t.min(cap), false)
+    (t.min(cap), LimitBacking::Unbacked)
 }
 
 /// The hold after a usage-limit hit (E3): the later of the hold already set (`prev`) and the hit's reset, where an
-/// uncorroborated reset never extends the hold past [`LIMIT_SAID_MAX_HOURS`] from now.
+/// unbacked reset never extends the hold past [`LIMIT_SAID_MAX_HOURS`] from now.
 pub fn limit_until(
     prev: Option<DateTime<Utc>>,
     reset: DateTime<Utc>,
-    corroborated: bool,
+    backing: LimitBacking,
     now: DateTime<Utc>,
 ) -> DateTime<Utc> {
-    let reset = if corroborated {
-        reset
-    } else {
+    let reset = if backing == LimitBacking::Unbacked {
         reset.min(now + chrono::Duration::hours(LIMIT_SAID_MAX_HOURS))
+    } else {
+        reset
     };
     prev.map_or(reset, |p| p.max(reset))
 }
@@ -670,9 +686,9 @@ pub struct Engine {
     reason: String,
     /// The reset of the usage limit that holds the agent steps, while it holds (E3).
     limited_until: Option<DateTime<Utc>>,
-    /// The usage-limit hits of this run the quota reader did not corroborate (E3).
+    /// The usage-limit hits since the last agent step that ended done that [`LimitBacking::Said`] did not back (E3).
     limit_hits: u32,
-    /// Repeated uncorroborated hits hold the engine `limited` with no reset, until `engine start` (E3).
+    /// Repeated hits hold the engine `limited` with no reset, until `engine start` (E3).
     limit_stuck: bool,
     /// The Claude sessions every context of this engine reads, cached ([`crate::sessions`]).
     sessions: Arc<Mutex<SessionsMemo>>,
@@ -704,7 +720,7 @@ impl Engine {
         self.limited_until
     }
 
-    /// Whether repeated uncorroborated usage-limit hits hold the engine with no reset (E3).
+    /// Whether repeated usage-limit hits hold the engine with no reset (E3).
     pub fn limit_stuck(&self) -> bool {
         self.limit_stuck
     }
@@ -1054,12 +1070,13 @@ impl Engine {
 
     /// A run a usage limit cut (engine §4.4, E3): the step is `limited`, keeps its session and has no process; the
     /// engine holds every agent step until the limit's reset ([`limit_reset`]: the limit's text when a full quota
-    /// window corroborates it, else the reader's full window, else, uncorroborated, the text or
+    /// window corroborates it, else, for an error result's hit, the reader's full window, else the text or
     /// [`EngineOptions::limit_wait`] capped at 6 hours, which never extends the hold past 6 hours from now:
     /// [`limit_until`]), then resumes the step ([`Engine::resume_limited`]). The cut counts neither as a stall nor as a
     /// refusal. A step cut [`LIMIT_MAX_CUTS`] times already fails at its next cut instead, the hold set all the same.
-    /// The [`LIMIT_MAX_HITS`]th uncorroborated hit of this run holds the engine `limited` with no reset, until the
-    /// owner starts it again.
+    /// Every hit but one its own text's corroborated reset backs ([`LimitBacking::Said`]) counts; the
+    /// [`LIMIT_MAX_HITS`]th since the last agent step that ended done holds the engine `limited` with no reset, until
+    /// the owner starts it again.
     fn limited(&mut self, ctx: &Ctx, rec: &mut StepRecord, limit: crate::agents::AgentLimit) {
         let now = ctx.now();
         let usage: Vec<caster_contracts::economy::Usage> = if ctx.caps.network && ctx.caps.read_claude_data {
@@ -1071,10 +1088,10 @@ impl Engine {
         } else {
             Vec::new()
         };
-        let (reset, corroborated) = limit_reset(limit.reset, &usage, now, self.opts.limit_wait);
-        let until = limit_until(self.limited_until, reset, corroborated, now);
+        let (reset, backing) = limit_reset(limit.reset, &usage, now, self.opts.limit_wait, limit.from_error);
+        let until = limit_until(self.limited_until, reset, backing, now);
         self.limited_until = Some(until);
-        if !corroborated {
+        if backing != LimitBacking::Said {
             self.limit_hits += 1;
             if self.limit_hits >= LIMIT_MAX_HITS {
                 self.limit_stuck = true;
@@ -1455,6 +1472,11 @@ impl Engine {
 
     /// Writes an ended step and its `step.ended` line.
     fn end(&mut self, rec: &StepRecord) {
+        // An agent step that ended done shows the quota works: the usage-limit hits counted toward the stuck hold
+        // start again from zero (a stuck hold itself stays until `engine start`).
+        if rec.kind.is_agent() && rec.state == StepState::Done && self.limit_hits > 0 {
+            self.limit_hits = 0;
+        }
         self.persist(rec);
         let mut ev = StepEnded::default();
         ev.step = rec.step.clone();

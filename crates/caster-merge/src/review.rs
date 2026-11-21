@@ -29,7 +29,7 @@ use caster_io::opsfs;
 use caster_io::text::one_line;
 use caster_op::{Ctx, RenderOpts};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -365,8 +365,11 @@ fn read_input(ctx: &Ctx, input: &ReviewRecordInput) -> Result<String, CasterErro
 }
 
 /// `review record <ID> --stdin|--file F`: reads a reviewer's `caster.review/1` JSON (fenced or bare, inside a
-/// final message or alone), checks it against `[review]`, and records it.
+/// final message or alone), checks it against `[review]`, and records it. Never in an agent's environment (an
+/// engine step's, a sandbox's, a subagent role's: [`caster_op::refuse_agent_writer`], E3): the engine records its
+/// reviewers' output in its own process, and the orchestrator the rest.
 pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput, CasterError> {
+    caster_op::refuse_agent_writer(&ctx.env, "review record")?;
     let repo = Repo::open(ctx)?;
     let id = repo.slice(&input.id)?;
     let text = read_input(ctx, &input)?;
@@ -432,6 +435,7 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
 
 /// `review decide <ID> <N> fix|no-change|later [--reason T]`.
 pub fn decide(ctx: &Ctx, input: ReviewDecideInput) -> Result<ReviewDecideOutput, CasterError> {
+    caster_op::refuse_agent_writer(&ctx.env, "review decide")?;
     let repo = Repo::open(ctx)?;
     let id = repo.slice(&input.id)?;
     if input.n == 0 {
@@ -475,21 +479,27 @@ pub enum FixRecord {
     /// branch's, and none is a FIX item's file, a test beside one, or a path the stage left conflicted: nothing is
     /// recorded, so the lane's head is stale against the review and the slice goes back to review.
     Beyond(Vec<String>),
+    /// A FIX item names a file no fix may change, each given with why ([`fix_scope`]): outside the lane's own
+    /// changes, or a file no fix changes whatever a review says. Nothing is recorded: the review cannot be fixed, so
+    /// the engine fails the step, and the lane goes back to review once its head moved past the reviewed commit.
+    OutOfScope(Vec<String>),
 }
 
 /// Records the engine's fix of a slice's review (engine §3.2, E3): its fix step ended with the lane at `head`, so
 /// a merge takes the lane up to `head` as covered by the review ([`Review::covered`]). A library call of the
-/// engine's, not an op: no agent can record a fix.
+/// engine's, not an op: no agent can record a fix, and an agent's environment is refused
+/// ([`caster_op::refuse_agent_writer`]), as is a repository that holds a replace ref.
 ///
-/// The review must still be the one the fix step served (its commit `reviewed`), `head` must descend from it, and
-/// the slice's lane branch must be at `head`, not only the fix's worktree; anything else is `REVIEW_STALE`. The
-/// fix is recorded only when it carries no unreviewed content. Every path whose entry (blob, mode, type, a
-/// submodule's commit, or presence) differs between the reviewed commit and `head` must hold at `head` what the
-/// integration branch holds (at its tip, or at its commit the lane merged, the merge base of the two), so it came
-/// from merging the integration branch; else it must be a file a finding decided `fix` names, a test beside one
-/// ([`test_beside`]), or one of `conflicts`, the paths the stage of the merge this fix serves left conflicted.
-/// Otherwise nothing is recorded ([`FixRecord::Beyond`]); a fix that changed nothing records nothing either
-/// ([`FixRecord::Unchanged`]).
+/// The review must still be the one the fix step served (its commit `reviewed`); every FIX item's file must be one a
+/// fix may change ([`fix_scope`], else [`FixRecord::OutOfScope`]); `head` must descend from the reviewed commit, and
+/// the slice's lane branch must be at `head`, not only the fix's worktree; anything else is `REVIEW_STALE`. The fix
+/// is recorded only when it carries no unreviewed content. Every path whose entry (blob, mode, type, a submodule's
+/// commit, or presence) differs between the reviewed commit and `head` must hold at `head` what the integration
+/// branch holds (at its tip, or at its commit the lane merged, the merge base of the two), so it came from merging
+/// the integration branch; else it must be a file a finding decided `fix` names, a test beside one ([`test_beside`],
+/// a regular file at `head`, mode `100644`), or one of `conflicts`, the paths the stage of the merge this fix serves
+/// left conflicted. Otherwise nothing is recorded ([`FixRecord::Beyond`]); a fix that changed nothing records nothing
+/// either ([`FixRecord::Unchanged`]).
 pub fn record_fix(
     ctx: &Ctx,
     id: &str,
@@ -498,7 +508,9 @@ pub fn record_fix(
     step: &str,
     conflicts: &[String],
 ) -> Result<FixRecord, CasterError> {
+    caster_op::refuse_agent_writer(&ctx.env, "a fix record")?;
     let repo = Repo::open(ctx)?;
+    repo.refuse_replace_refs("a fix record")?;
     let id = repo.slice(id)?;
     let key = repo.review_key(&id);
     let path = review_path(repo.ops_dir(), &key);
@@ -517,6 +529,16 @@ pub fn record_fix(
     }
     let sha = repo.git.rev_parse(r.sha.trim())?;
     let head = repo.git.rev_parse(head.trim())?;
+    let base = repo.integration_head()?;
+    let fixed_files: BTreeSet<String> = fix_list(&r)
+        .iter()
+        .map(|f| repo_path(&f.file))
+        .filter(|f| !f.is_empty())
+        .collect();
+    let out = fix_scope(&repo, &base, &sha, &fixed_files)?;
+    if !out.is_empty() {
+        return Ok(FixRecord::OutOfScope(out));
+    }
     if head == sha {
         return Ok(FixRecord::Unchanged);
     }
@@ -531,7 +553,6 @@ pub fn record_fix(
             ),
         ));
     }
-    let base = repo.integration_head()?;
     let lane = Lanes::scan(&repo, &base)?.source(&repo, &id, std::slice::from_ref(&head))?;
     match lane.filter(|l| !l.reference.is_empty()) {
         Some(l) if l.head == head => {}
@@ -565,21 +586,17 @@ pub fn record_fix(
         Some(m) if m != base => Some(diff_names(&repo, &m, &head)?),
         _ => None,
     };
-    let fixed_files: Vec<String> = fix_list(&r)
-        .iter()
-        .map(|f| repo_path(&f.file))
-        .filter(|f| !f.is_empty())
-        .collect();
     let conflicted: BTreeSet<String> = conflicts
         .iter()
         .map(|p| repo_path(p))
         .filter(|p| !p.is_empty())
         .collect();
-    let beyond: Vec<String> = diff_names(&repo, &sha, &head)?
+    let beyond: Vec<String> = diff_modes(&repo, &sha, &head)?
         .into_iter()
-        .filter(|p| from_tip.contains(p) && from_merged.as_ref().is_none_or(|d| d.contains(p)))
-        .filter(|p| !conflicted.contains(p))
-        .filter(|p| !fixed_files.iter().any(|x| x == p || test_beside(p, x)))
+        .filter(|(p, _)| from_tip.contains(p) && from_merged.as_ref().is_none_or(|d| d.contains(p)))
+        .filter(|(p, _)| !conflicted.contains(p) && !fixed_files.contains(p))
+        .filter(|(p, mode)| !(mode == REGULAR_FILE && fixed_files.iter().any(|x| test_beside(p, x))))
+        .map(|(p, _)| p)
         .collect();
     if !beyond.is_empty() {
         return Ok(FixRecord::Beyond(beyond));
@@ -588,6 +605,66 @@ pub fn record_fix(
     opsfs::write_json(&path, &r)?;
     drop(lock);
     Ok(FixRecord::Recorded(Box::new(r)))
+}
+
+/// The git mode of a regular, non-executable file: the only kind a test beside a FIX file may be at a fix's head.
+const REGULAR_FILE: &str = "100644";
+
+/// The FIX items' files a fix may not change (E3), each as `<file> (<why>)`: a file no fix changes whatever a review
+/// says ([`never_fixable`], or a protected path of the integration branch's config), or a file outside the lane's
+/// own changes, one that does not differ between the merge base of the integration branch and the reviewed commit,
+/// and that commit. A reviewer's free text names a FIX item's file, so it opens no file the lane did not change.
+pub(crate) fn fix_scope(
+    repo: &Repo,
+    base: &str,
+    reviewed: &str,
+    files: &BTreeSet<String>,
+) -> Result<Vec<String>, CasterError> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let own = match repo.merge_base(base, reviewed)? {
+        Some(m) => diff_names(repo, &m, reviewed)?,
+        None => BTreeSet::new(),
+    };
+    let listed: Vec<String> = files.iter().cloned().collect();
+    let protected =
+        crate::lane::protected_touched(&caster_core::config::protected_paths(&repo.trusted_at(base)?), &listed)?;
+    let mut out = Vec::new();
+    for f in files {
+        let why = match never_fixable(f) {
+            Some(why) => why,
+            None if protected.iter().any(|p| p == f) => "a protected path",
+            None if !own.contains(f) => "not among the lane's own changes",
+            None => continue,
+        };
+        out.push(format!("{f} ({why})"));
+    }
+    Ok(out)
+}
+
+/// Why no fix may change `path`, whatever a review says (E3): build configuration (a `Cargo.toml`, a `Cargo.lock` or
+/// a `build.rs` anywhere, anything under a `.cargo/` directory), CI configuration (under `.github/`), or caster's and
+/// Claude Code's own files (under `.caster/` or `.claude/`). Names compare case-insensitively. `None` for any other
+/// path; the config's protected paths are [`fix_scope`]'s.
+pub(crate) fn never_fixable(path: &str) -> Option<&'static str> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let (name, dirs) = parts.split_last()?;
+    let is = |c: &&str, n: &str| c.eq_ignore_ascii_case(n);
+    if ["Cargo.toml", "Cargo.lock", "build.rs"]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+        || dirs.iter().any(|c| is(c, ".cargo"))
+    {
+        return Some("build configuration");
+    }
+    if dirs.iter().any(|c| is(c, ".github")) {
+        return Some("CI configuration");
+    }
+    if dirs.iter().any(|c| is(c, ".caster") || is(c, ".claude")) {
+        return Some("caster's or Claude Code's own files");
+    }
+    None
 }
 
 /// The paths whose tree entry differs between commits `a` and `b`: content, mode, type (a symlink included), a
@@ -608,24 +685,68 @@ fn diff_names(repo: &Repo, a: &str, b: &str) -> Result<BTreeSet<String>, CasterE
     Ok(out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
 }
 
+/// The paths of [`diff_names`], each with its git mode at `b` (`100644`, `100755`, `120000` for a symlink, `160000`
+/// for a submodule, `000000` when `b` lacks it), from `git diff --raw -z`.
+fn diff_modes(repo: &Repo, a: &str, b: &str) -> Result<BTreeMap<String, String>, CasterError> {
+    let out = repo.git_text(&[
+        "diff",
+        "--raw",
+        "--no-renames",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+        "--no-abbrev",
+        "-z",
+        a,
+        b,
+        "--",
+    ])?;
+    let mut map = BTreeMap::new();
+    let mut fields = out.split('\0');
+    while let Some(meta) = fields.next() {
+        let Some(meta) = meta.strip_prefix(':') else {
+            continue;
+        };
+        let Some(path) = fields.next() else {
+            break;
+        };
+        let mode = meta.split(' ').nth(1).unwrap_or_default();
+        if !path.is_empty() {
+            map.insert(path.to_string(), mode.to_string());
+        }
+    }
+    Ok(map)
+}
+
 /// A finding's file as a repository path: forward slashes, no leading `./`.
 fn repo_path(file: &str) -> String {
     let p = file.trim().replace('\\', "/");
     p.trim_start_matches("./").to_string()
 }
 
+/// The extensions a file under a crate's `tests/` may have to be a test beside a FIX file: Rust sources and their
+/// fixtures.
+const TESTS_DIR_EXTENSIONS: &[&str] = &[
+    ".rs", ".json", ".toml", ".txt", ".md", ".snap", ".jsonl", ".yaml", ".yml",
+];
+
 /// Whether `path` is a test beside `fixed`, a FIX item's file (E3). When `fixed` has a crate root, the non-empty part
-/// of its path before its nearest `src` directory: a file under `<root>/tests/`, or a test-named file
-/// ([`test_named`]) under `<root>/src/`. Without one (a file at the repository's root, or under a top-level `src`):
-/// a test-named file in `fixed`'s own directory only. Never a build or shell script (`build.rs`, `*.sh`, `*.ps1`,
-/// `*.cmd`, `*.bat`).
+/// of its path before its nearest `src` directory: a Rust source or a fixture ([`TESTS_DIR_EXTENSIONS`]) under
+/// `<root>/tests/`, or a test-named file ([`test_named`]) under `<root>/src/`. Without one (a file at the
+/// repository's root, or under a top-level `src`): a test-named file in `fixed`'s own directory only. Never a file
+/// no fix may change ([`never_fixable`]), a path with a component that starts with `.git` (`.gitattributes`,
+/// `.github/`, `.gitmodules` ...), anything under `src/bin/`, nor a shell script (`*.sh`, `*.ps1`, `*.cmd`, `*.bat`).
+/// [`record_fix`] also requires a regular file at the fix's head (mode `100644`: no symlink, submodule or executable).
 pub(crate) fn test_beside(path: &str, fixed: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let Some((name, dirs)) = parts.split_last() else {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    if lower == "build.rs" || [".sh", ".ps1", ".cmd", ".bat"].iter().any(|x| lower.ends_with(x)) {
+    if never_fixable(path).is_some()
+        || parts.iter().any(|c| c.starts_with(".git"))
+        || dirs.windows(2).any(|w| w[0] == "src" && w[1] == "bin")
+        || [".sh", ".ps1", ".cmd", ".bat"].iter().any(|x| lower.ends_with(x))
+    {
         return false;
     }
     let fixed_parts: Vec<&str> = fixed.split('/').collect();
@@ -637,7 +758,7 @@ pub(crate) fn test_beside(path: &str, fixed: &str) -> bool {
         .filter(|r| !r.is_empty());
     match root {
         Some(root) => match dirs.strip_prefix(root).and_then(|rest| rest.first()) {
-            Some(&"tests") => true,
+            Some(&"tests") => TESTS_DIR_EXTENSIONS.iter().any(|x| lower.ends_with(x)),
             Some(&"src") => test_named(name),
             _ => false,
         },
@@ -883,6 +1004,64 @@ mod tests {
         assert!(!test_beside("app/tests/view.ts", "app/lib/view.ts"));
         assert!(!test_beside("app/lib/__tests__/view.ts", "app/lib/view.ts"));
         assert_eq!(repo_path(" ./src\\x.rs "), "src/x.rs");
+    }
+
+    /// E3 (A3): what a test beside a FIX file may never be: a Rust source or a fixture is all `<root>/tests/` holds,
+    /// and no `.git*` path, nothing under `src/bin/`, no build or CI configuration, whatever its name.
+    #[test]
+    fn merge_review_a_test_beside_is_never_config_a_binary_or_a_git_file() {
+        let fixed = "crates/x/src/review.rs";
+        for ok in [
+            "crates/x/tests/flow.rs",
+            "crates/x/tests/data/case.json",
+            "crates/x/tests/data/case.jsonl",
+            "crates/x/tests/data/case.toml",
+            "crates/x/tests/data/case.txt",
+            "crates/x/tests/data/case.md",
+            "crates/x/tests/snapshots/flow.snap",
+            "crates/x/tests/data/case.yaml",
+            "crates/x/tests/data/case.yml",
+        ] {
+            assert!(test_beside(ok, fixed), "{ok}");
+        }
+        for not in [
+            "crates/x/tests/helper.py",
+            "crates/x/tests/data/blob.bin",
+            "crates/x/tests/run.exe",
+            "crates/x/tests/Cargo.toml",
+            "crates/x/tests/data/Cargo.lock",
+            "crates/x/tests/build.rs",
+            "crates/x/tests/.cargo/config.toml",
+            "crates/x/tests/.github/flow.yml",
+            "crates/x/tests/.gitattributes",
+            "crates/x/tests/.gitmodules",
+            "crates/x/tests/.git/hooks/pre-commit.rs",
+            "crates/x/tests/.claude/settings.json",
+            "crates/x/tests/.caster/hooks/flow.rs",
+            "crates/x/src/bin/tool_test.rs",
+            "crates/x/src/bin/test.rs",
+        ] {
+            assert!(!test_beside(not, fixed), "{not}");
+        }
+        assert!(
+            !test_beside("src/bin/main_test.rs", "src/bin/main.rs"),
+            "under src/bin/ at the top too"
+        );
+        assert!(!test_beside(".github/flow_test.yml", ".github/flow.yml"));
+        for (path, why) in [
+            ("Cargo.toml", Some("build configuration")),
+            ("crates/x/Cargo.toml", Some("build configuration")),
+            ("cargo.lock", Some("build configuration")),
+            ("crates/x/build.rs", Some("build configuration")),
+            (".cargo/config.toml", Some("build configuration")),
+            (".github/workflows/ci.yml", Some("CI configuration")),
+            (".caster/hooks/pre-commit", Some("caster's or Claude Code's own files")),
+            (".claude/settings.json", Some("caster's or Claude Code's own files")),
+            ("crates/x/src/review.rs", None),
+            ("docs/build.rs.md", None),
+        ] {
+            assert_eq!(never_fixable(path), why, "{path}");
+        }
     }
 
     #[test]

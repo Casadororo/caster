@@ -97,15 +97,21 @@ pub(crate) fn op<T: DeserializeOwned>(reg: &Registry, ctx: &Ctx, name: &str, inp
     })
 }
 
-/// Runs git in `dir` with exactly the context's environment (the engine's own, or a test's).
+/// Runs git in `dir` with exactly the context's environment (the engine's own, or a test's), and replace refs off:
+/// no `refs/replace/` ref stands in for an object.
 pub(crate) fn git(ctx: &Ctx, dir: &Path, args: &[&str]) -> Result<Output, CasterError> {
+    let mut set: Vec<(String, String)> = ctx
+        .env
+        .vars
+        .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("GIT_NO_REPLACE_OBJECTS"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    set.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
     let opts = RunOpts {
         cwd: Some(dir.to_path_buf()),
         timeout: Some(GIT_TIMEOUT),
-        env: EnvPolicy::Clear {
-            keep: Vec::new(),
-            set: ctx.env.vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-        },
+        env: EnvPolicy::Clear { keep: Vec::new(), set },
         stdin: None,
     };
     caster_io::proc::run("git", args, &opts)

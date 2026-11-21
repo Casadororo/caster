@@ -831,39 +831,41 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
 }
 
 /// Engine §4.4 (E3): a usage limit lifts at the reset its own text names, when it lies ahead (8 days at most) and a
-/// full Claude quota window corroborates it; else at the latest reset of a full Claude quota window; else,
-/// uncorroborated, at the reset the text names or after the wait (30 minutes by default), 6 hours ahead at most.
+/// full Claude quota window corroborates it; else, for a hit an error result reported, at the latest reset of a full
+/// Claude quota window; else, unbacked, at the reset the text names or after the wait (30 minutes by default), 6 hours
+/// ahead at most.
 #[test]
 fn a_usage_limit_lifts_at_the_reset_it_names_else_a_full_window_else_the_wait() {
     use caster_contracts::economy::{Usage, Window};
-    use caster_engine::{LIMIT_WAIT, limit_reset};
+    use caster_engine::{LIMIT_WAIT, LimitBacking, limit_reset};
     let now = Utc::now();
     let mins = chrono::Duration::minutes;
     let hours = chrono::Duration::hours;
+    let unbacked = |t| (t, LimitBacking::Unbacked);
     assert_eq!(LIMIT_WAIT, Duration::from_secs(30 * 60));
-    assert_eq!(limit_reset(None, &[], now, LIMIT_WAIT), (now + mins(30), false));
+    assert_eq!(limit_reset(None, &[], now, LIMIT_WAIT, true), unbacked(now + mins(30)));
     assert_eq!(
-        limit_reset(None, &[], now, Duration::from_secs(10 * 3600)),
-        (now + hours(6), false),
-        "an uncorroborated wait is capped at 6 hours too"
+        limit_reset(None, &[], now, Duration::from_secs(10 * 3600), true),
+        unbacked(now + hours(6)),
+        "an unbacked wait is capped at 6 hours too"
     );
     assert_eq!(
-        limit_reset(Some(now + mins(90)), &[], now, LIMIT_WAIT),
-        (now + mins(90), false)
+        limit_reset(Some(now + mins(90)), &[], now, LIMIT_WAIT, true),
+        unbacked(now + mins(90))
     );
     assert_eq!(
-        limit_reset(Some(now + chrono::Duration::days(3)), &[], now, LIMIT_WAIT),
-        (now + hours(6), false),
+        limit_reset(Some(now + chrono::Duration::days(3)), &[], now, LIMIT_WAIT, true),
+        unbacked(now + hours(6)),
         "a reset only the text names is capped at 6 hours"
     );
     assert_eq!(
-        limit_reset(Some(now - mins(1)), &[], now, LIMIT_WAIT),
-        (now + mins(30), false),
+        limit_reset(Some(now - mins(1)), &[], now, LIMIT_WAIT, true),
+        unbacked(now + mins(30)),
         "a reset in the past is not believed"
     );
     assert_eq!(
-        limit_reset(Some(now + chrono::Duration::days(9)), &[], now, LIMIT_WAIT),
-        (now + mins(30), false),
+        limit_reset(Some(now + chrono::Duration::days(9)), &[], now, LIMIT_WAIT, true),
+        unbacked(now + mins(30)),
         "nor one more than 8 days ahead"
     );
     let window = |used: f64, resets: chrono::DateTime<Utc>| {
@@ -882,69 +884,97 @@ fn a_usage_limit_lifts_at_the_reset_it_names_else_a_full_window_else_the_wait() 
     other.provider = "kimi".into();
     other.windows = vec![window(100.0, now + mins(600))];
     let usage = [claude.clone(), other];
-    assert_eq!(limit_reset(None, &usage, now, LIMIT_WAIT), (now + mins(120), true));
     assert_eq!(
-        limit_reset(Some(now + mins(45)), &usage, now, LIMIT_WAIT),
-        (now + mins(120), true),
-        "a text no full window corroborates gives way to the full window"
+        limit_reset(None, &usage, now, LIMIT_WAIT, true),
+        (now + mins(120), LimitBacking::Window)
     );
     assert_eq!(
-        limit_reset(Some(now + mins(130)), &usage, now, LIMIT_WAIT),
-        (now + mins(130), true),
+        limit_reset(Some(now + mins(45)), &usage, now, LIMIT_WAIT, true),
+        (now + mins(120), LimitBacking::Window),
+        "a text no full window corroborates gives way to the full window, for an error result's hit"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(130)), &usage, now, LIMIT_WAIT, true),
+        (now + mins(130), LimitBacking::Said),
         "a text a full window corroborates (within 15 minutes) comes first"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(130)), &usage, now, LIMIT_WAIT, false),
+        (now + mins(130), LimitBacking::Said),
+        "rule 1 backs any hit"
     );
     assert_eq!(
         limit_reset(
             Some(now + chrono::Duration::days(3) + mins(10)),
             &usage,
             now,
-            LIMIT_WAIT
+            LIMIT_WAIT,
+            true
         ),
-        (now + mins(120), true),
+        (now + mins(120), LimitBacking::Window),
         "a window that is not full corroborates nothing"
     );
     assert_eq!(
-        limit_reset(Some(now + mins(605)), &usage, now, LIMIT_WAIT),
-        (now + mins(120), true),
+        limit_reset(Some(now + mins(605)), &usage, now, LIMIT_WAIT, true),
+        (now + mins(120), LimitBacking::Window),
         "only a Claude window corroborates"
+    );
+    // B2: a hit no error result reported takes no full window's reset, even with a window full: it is capped.
+    assert_eq!(
+        limit_reset(None, &usage, now, LIMIT_WAIT, false),
+        unbacked(now + mins(30))
+    );
+    let mut weekly = claude.clone();
+    weekly.windows = vec![window(100.0, now + chrono::Duration::days(6))];
+    assert_eq!(
+        limit_reset(None, std::slice::from_ref(&weekly), now, LIMIT_WAIT, true),
+        (now + chrono::Duration::days(6), LimitBacking::Window)
+    );
+    assert_eq!(
+        limit_reset(Some(now + chrono::Duration::days(5)), &[weekly], now, LIMIT_WAIT, false),
+        unbacked(now + hours(6)),
+        "a forged far reset with the week's window full holds 6 hours at most"
     );
     claude.windows[0].used = 80.0;
     assert_eq!(
-        limit_reset(None, std::slice::from_ref(&claude), now, Duration::from_secs(5)),
-        (now + chrono::Duration::seconds(5), false),
-        "no full window: the wait, uncorroborated"
+        limit_reset(None, std::slice::from_ref(&claude), now, Duration::from_secs(5), true),
+        unbacked(now + chrono::Duration::seconds(5)),
+        "no full window: the wait, unbacked"
     );
     assert_eq!(
-        limit_reset(Some(now + mins(125)), &[claude], now, LIMIT_WAIT),
-        (now + mins(125), false),
+        limit_reset(Some(now + mins(125)), &[claude], now, LIMIT_WAIT, true),
+        unbacked(now + mins(125)),
         "a window at 80% corroborates nothing"
     );
 }
 
-/// Engine §4.4 (E3): the hold after a hit is the later of the hold already set and the hit's reset, and an
-/// uncorroborated reset never extends it past 6 hours from now, even through that maximum.
+/// Engine §4.4 (E3): the hold after a hit is the later of the hold already set and the hit's reset, and an unbacked
+/// reset never extends it past 6 hours from now, even through that maximum.
 #[test]
 fn an_uncorroborated_limit_never_extends_the_hold_past_six_hours() {
-    use caster_engine::limit_until;
+    use caster_engine::{LimitBacking, limit_until};
     let now = Utc::now();
     let hours = chrono::Duration::hours;
-    assert_eq!(limit_until(None, now + hours(72), false, now), now + hours(6));
+    let unbacked = LimitBacking::Unbacked;
+    assert_eq!(limit_until(None, now + hours(72), unbacked, now), now + hours(6));
     assert_eq!(
-        limit_until(Some(now + hours(2)), now + hours(9), false, now),
+        limit_until(Some(now + hours(2)), now + hours(9), unbacked, now),
         now + hours(6)
     );
     assert_eq!(
-        limit_until(Some(now + hours(5)), now + hours(1), false, now),
+        limit_until(Some(now + hours(5)), now + hours(1), unbacked, now),
         now + hours(5),
         "a later hold already set stays"
     );
     assert_eq!(
-        limit_until(Some(now + hours(48)), now + hours(1), false, now),
+        limit_until(Some(now + hours(48)), now + hours(1), unbacked, now),
         now + hours(48),
-        "a corroborated hold already set is not shortened, nor extended"
+        "a backed hold already set is not shortened, nor extended"
     );
-    assert_eq!(
-        limit_until(Some(now + hours(1)), now + hours(48), true, now),
-        now + hours(48)
-    );
+    for backed in [LimitBacking::Said, LimitBacking::Window] {
+        assert_eq!(
+            limit_until(Some(now + hours(1)), now + hours(48), backed, now),
+            now + hours(48)
+        );
+    }
 }

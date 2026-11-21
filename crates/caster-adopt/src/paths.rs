@@ -72,9 +72,15 @@ pub(crate) fn git_env(env: &EnvFacts) -> GitEnv {
 /// Runs `git <args>` in `dir` with the environment's git variables, `LC_ALL=C` and no terminal prompt.
 pub(crate) fn git(env: &EnvFacts, dir: &Path, args: &[&str]) -> Result<Output, CasterError> {
     let (mut set, remove) = git_overlay(env);
-    set.retain(|(k, _)| !k.eq_ignore_ascii_case("LC_ALL") && !k.eq_ignore_ascii_case("GIT_TERMINAL_PROMPT"));
+    set.retain(|(k, _)| {
+        !k.eq_ignore_ascii_case("LC_ALL")
+            && !k.eq_ignore_ascii_case("GIT_TERMINAL_PROMPT")
+            && !k.eq_ignore_ascii_case("GIT_NO_REPLACE_OBJECTS")
+    });
     set.push(("LC_ALL".into(), "C".into()));
     set.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
+    // Replace refs never stand in for an object (`git replace` would make one commit read as another).
+    set.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
     let mut all = vec!["--no-optional-locks", "-c", "core.quotePath=false"];
     all.extend_from_slice(args);
     let opts = RunOpts {

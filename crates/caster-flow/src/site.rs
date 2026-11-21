@@ -159,9 +159,15 @@ pub(crate) fn git_raw(ctx: &Ctx, dir: &Path, args: &[&str]) -> Result<Output, Ca
     let mut full: Vec<&str> = vec!["--no-optional-locks", "-c", "core.quotePath=false"];
     full.extend_from_slice(args);
     let (mut set, remove) = git_overlay(ctx);
-    set.retain(|(k, _)| !k.eq_ignore_ascii_case("LC_ALL") && !k.eq_ignore_ascii_case("GIT_TERMINAL_PROMPT"));
+    set.retain(|(k, _)| {
+        !k.eq_ignore_ascii_case("LC_ALL")
+            && !k.eq_ignore_ascii_case("GIT_TERMINAL_PROMPT")
+            && !k.eq_ignore_ascii_case("GIT_NO_REPLACE_OBJECTS")
+    });
     set.push(("LC_ALL".into(), "C".into()));
     set.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
+    // Replace refs never stand in for an object (`git replace` would make one commit read as another).
+    set.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
     let opts = RunOpts {
         cwd: Some(dir.to_path_buf()),
         timeout: Some(GIT_TIMEOUT),

@@ -695,8 +695,10 @@ fn find_slice(ctx: &Ctx, raw: &str) -> Result<(Evidence, SliceState), CasterErro
     }
 }
 
-/// `slice new <ID>`: a `[[slice]]` table appended to the plan.
+/// `slice new <ID>`: a `[[slice]]` table appended to the plan. Never in an agent's environment
+/// ([`caster_op::refuse_agent_writer`], E3): the engine adds its planner's slices in its own process.
 fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterError> {
+    caster_op::refuse_agent_writer(&ctx.env, "slice new")?;
     let p = ctx.project()?;
     let id = input.id.trim();
     if id.is_empty() {

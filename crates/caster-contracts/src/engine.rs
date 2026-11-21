@@ -67,11 +67,12 @@ pub struct EngineState {
     /// While the state is `limited`: the reset of the usage limit, before which no agent step starts (E3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limited_until: Option<DateTime<Utc>>,
-    /// The usage-limit hits of this engine run that the quota reader did not corroborate (E3). `engine start`
+    /// The usage-limit hits since the last agent step that ended done that the reset their own text names, with a
+    /// full quota window to corroborate it, did not back (E3). `engine start`
     /// clears the count.
     #[serde(skip_serializing_if = "is_zero")]
     pub limit_hits: u32,
-    /// Repeated uncorroborated usage-limit hits hold the engine `limited` with no reset (E3): only `engine start`
+    /// Repeated usage-limit hits hold the engine `limited` with no reset (E3): only `engine start`
     /// clears it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub limit_stuck: bool,

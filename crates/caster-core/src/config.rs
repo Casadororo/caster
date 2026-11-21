@@ -1101,6 +1101,7 @@ fn git_cmd(dir: &Path, env: &dyn Fn(&mut Command)) -> Command {
         .args(["-c", "core.quotePath=false"])
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(Stdio::null());
     #[cfg(windows)]
     {

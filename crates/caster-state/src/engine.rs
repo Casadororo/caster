@@ -353,7 +353,7 @@ pub fn clear_stop(ops: &Path) {
 
 /// Lifts the usage limit `state.json` holds (E3), under the ops lock: `engine start`, an owner act, does so before
 /// its engine starts, which would otherwise keep a limit an earlier engine hit until its reset, and the hold of
-/// repeated hits forever. The run's uncorroborated hits are counted from zero again. A `limited` state word becomes
+/// repeated hits forever. The hits are counted from zero again. A `limited` state word becomes
 /// `stopped`, its reason cleared. Returns the reset it lifted; `None` when no reset held.
 pub fn clear_limit(ops: &Path) -> Result<Option<DateTime<Utc>>, CasterError> {
     let _lock = opsfs::lock(ops)?;

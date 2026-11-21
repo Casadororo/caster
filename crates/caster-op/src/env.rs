@@ -23,6 +23,10 @@ pub const AGENT_MARKERS: &[&str] = &["CLAUDECODE", "CASTER_AGENT_SHELL", "CASTER
 /// marker on purpose: only the executor sets it, so the process runs for an executor, and confining it fails closed.
 pub const EXECUTOR_MARKERS: &[&str] = &["CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"];
 
+/// The variables of an engine step's session (docs/design/engine.md §5): the engine sets them on each step it spawns
+/// and never takes them into its own environment.
+pub const STEP_MARKERS: &[&str] = &["CASTER_ENGINE_STEP", "CASTER_STEP_TOKEN"];
+
 /// The process environment, captured once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -86,6 +90,36 @@ impl EnvFacts {
         self.agent_ancestor = agent_ancestor;
         self.ancestry_checked = true;
         self
+    }
+
+    /// What marks this environment as an agent's that records no review, decision, plan or lane report itself
+    /// (docs/design/engine.md §5, E3), by name: an engine step's variable ([`STEP_MARKERS`], set to any value), a
+    /// sandbox or executor marker, or a role other than the orchestrator's in `CASTER_ROLE`. `None` for the owner's
+    /// shell, the orchestrator's session and the engine: the orchestrator's Claude Code markers (`CLAUDECODE`,
+    /// `CASTER_AGENT_SHELL`) stay allowed, since the 0.1 flow records reviews and decisions there and the hooks keep
+    /// its subagents from those commands; the engine (`CASTER_ENGINE`) applies its steps' outputs in its own process.
+    pub fn agent_writer(&self) -> Option<String> {
+        if let Some(k) = self.engine_step_marker() {
+            return Some(k.to_string());
+        }
+        if self.sandbox {
+            let marker = self
+                .agent_markers
+                .iter()
+                .find(|m| m.as_str() == "CASTER_SANDBOX" || EXECUTOR_MARKERS.contains(&m.as_str()))
+                .cloned();
+            return Some(marker.unwrap_or_else(|| "CASTER_SANDBOX".to_string()));
+        }
+        match self.role_hint {
+            None | Some(Role::Orchestrator | Role::Owner | Role::Interactive) => None,
+            Some(role) => Some(format!("CASTER_ROLE={}", role.as_str())),
+        }
+    }
+
+    /// The engine step's variable set in this environment ([`STEP_MARKERS`], any value, even an empty one), by name;
+    /// `None` outside an engine step's session. The engine never carries one: `engine start` drops both.
+    pub fn engine_step_marker(&self) -> Option<&'static str> {
+        STEP_MARKERS.iter().copied().find(|k| self.get(k).is_some())
     }
 
     /// A variable's value. Names compare case-insensitively on Windows, as the OS does.
@@ -238,6 +272,36 @@ fn confinement(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Option<&'static
     in_clone.then_some("its working directory is under an executor clone")
 }
 
+/// Refuses `what`, an op that writes review, decision, plan or lane-report state, in an agent's environment
+/// ([`EnvFacts::agent_writer`]): `POLICY_DENIED`. The engine applies its steps' outputs in its own process, and the
+/// orchestrator records the rest; an engine step or a confined agent never does it from its shell or its MCP server.
+pub fn refuse_agent_writer(env: &EnvFacts, what: &str) -> Result<(), CasterError> {
+    match env.agent_writer() {
+        None => Ok(()),
+        Some(marker) => Err(CasterError::new(
+            ErrorCode::PolicyDenied,
+            format!(
+                "{what} is not an agent's to run ({marker} is set): the engine applies its steps' outputs itself, and \
+                 the orchestrator records the rest"
+            ),
+        )),
+    }
+}
+
+/// Refuses `what`, a merge op (`merge stage`, `merge finish`, `merge abort`), in an engine step's session
+/// ([`EnvFacts::engine_step_marker`]): `POLICY_DENIED`. The engine stages, finishes and aborts its merges in its own
+/// process, which carries no step variable, so no step agent needs them; only the step variables count, so the 0.1
+/// flow's merger subagent and the orchestrator keep these ops.
+pub fn refuse_engine_step(env: &EnvFacts, what: &str) -> Result<(), CasterError> {
+    match env.engine_step_marker() {
+        None => Ok(()),
+        Some(marker) => Err(CasterError::new(
+            ErrorCode::PolicyDenied,
+            format!("{what} is not an engine step's to run ({marker} is set): the engine runs its merges itself"),
+        )),
+    }
+}
+
 /// Why the desktop app may not record owner acts here, as one banner sentence (app.md §4.1), or `None` when
 /// [`Capabilities::compute_desktop`] grants `owner_act`. Every reason that holds is named, in a fixed order; the
 /// text holds marker and program names only, never a variable's value.
@@ -366,6 +430,90 @@ mod tests {
         // Any value counts, even an empty one.
         let f = EnvFacts::from_vars(vars(&[("CASTER_AGENT_SHELL", "")]), true, true);
         assert_eq!(f.agent_markers, vec!["CASTER_AGENT_SHELL"]);
+    }
+
+    /// Engine §5 (E3): an engine step's, a sandbox's or a subagent role's environment records no review, decision,
+    /// plan or lane report itself; the owner's shell, the orchestrator's Claude Code session and the engine do.
+    #[test]
+    fn agent_writer_names_step_sandbox_and_subagent_markers() {
+        let writer = |pairs: &[(&str, &str)]| EnvFacts::from_vars(vars(pairs), false, false).agent_writer();
+        assert_eq!(writer(&[]), None);
+        assert_eq!(writer(&[("CLAUDECODE", "1"), ("CASTER_AGENT_SHELL", "1")]), None);
+        assert_eq!(writer(&[("CASTER_ROLE", "orchestrator"), ("CLAUDECODE", "1")]), None);
+        assert_eq!(
+            writer(&[("CASTER_ENGINE", "1")]),
+            None,
+            "the engine applies outputs in process"
+        );
+        assert_eq!(
+            writer(&[
+                ("CASTER_ENGINE_STEP", "20261121-0004-fix-G1-S1"),
+                ("CASTER_ROLE", "fixer")
+            ])
+            .as_deref(),
+            Some("CASTER_ENGINE_STEP")
+        );
+        assert_eq!(
+            writer(&[("CASTER_ENGINE_STEP", "")]).as_deref(),
+            Some("CASTER_ENGINE_STEP")
+        );
+        assert_eq!(
+            writer(&[("CASTER_STEP_TOKEN", "n")]).as_deref(),
+            Some("CASTER_STEP_TOKEN")
+        );
+        assert_eq!(writer(&[("CASTER_SANDBOX", "1")]).as_deref(), Some("CASTER_SANDBOX"));
+        assert_eq!(
+            writer(&[("CODEX_SANDBOX", "seatbelt")]).as_deref(),
+            Some("CODEX_SANDBOX")
+        );
+        assert_eq!(writer(&[("CASTER_ROLE", "lane")]).as_deref(), Some("CASTER_ROLE=lane"));
+        let env = EnvFacts::from_vars(vars(&[("CASTER_ENGINE_STEP", "s")]), false, false);
+        let e = refuse_agent_writer(&env, "review record").unwrap_err();
+        assert_eq!(e.code, ErrorCode::PolicyDenied);
+        assert!(
+            e.message
+                .starts_with("review record is not an agent's to run (CASTER_ENGINE_STEP is set)"),
+            "{e:?}"
+        );
+        assert!(refuse_agent_writer(&EnvFacts::default(), "review record").is_ok());
+    }
+
+    /// Engine §5 (E3): only an engine step's variables refuse a merge op; the 0.1 merger subagent's and the
+    /// orchestrator's sessions keep it.
+    #[test]
+    fn merge_ops_refuse_only_an_engine_steps_variables() {
+        let refuse = |pairs: &[(&str, &str)]| {
+            refuse_engine_step(&EnvFacts::from_vars(vars(pairs), false, false), "merge finish").map_err(|e| e.message)
+        };
+        for pairs in [
+            &[][..],
+            &[
+                ("CASTER_ROLE", "merger"),
+                ("CLAUDECODE", "1"),
+                ("CASTER_AGENT_SHELL", "1"),
+            ][..],
+            &[("CASTER_ROLE", "orchestrator")][..],
+            &[("CASTER_ENGINE", "1")][..],
+        ] {
+            assert_eq!(refuse(pairs), Ok(()), "{pairs:?}");
+        }
+        for (pairs, marker) in [
+            (
+                &[("CASTER_ENGINE_STEP", "20261121-0004-fix-G1-S1")][..],
+                "CASTER_ENGINE_STEP",
+            ),
+            (&[("CASTER_ENGINE_STEP", "")][..], "CASTER_ENGINE_STEP"),
+            (&[("CASTER_STEP_TOKEN", "n")][..], "CASTER_STEP_TOKEN"),
+        ] {
+            let e = refuse_engine_step(&EnvFacts::from_vars(vars(pairs), false, false), "merge finish").unwrap_err();
+            assert_eq!(e.code, ErrorCode::PolicyDenied);
+            assert!(
+                e.message.starts_with(&format!(
+                    "merge finish is not an engine step's to run ({marker} is set)"
+                )),
+                "{e:?}"
+            );
+        }
     }
 
     #[test]

@@ -31,12 +31,14 @@
 //! resumed; a resume first marks the JSONL ([`headless::mark_resume`]), so no earlier run's result is applied
 //! twice.
 //!
-//! **Usage limits** (engine §4.4, E3). A run that did not succeed and whose result text or error starts with a
-//! limit message ([`limit_start`]), or whose stream ends with an `is_error` result whose text does (never model
-//! text nor a tool's output), is cut, not failed: [`AgentPoll::Limited`], with the reset its text names (`…|<unix
-//! seconds>`, [`said_reset`]). A run that succeeded is cut only when its whole final message is exactly
-//! `Claude AI usage limit reached|<epoch>` ([`limit_message`]). The engine holds every agent step until the
-//! reset, then resumes the step with [`Agents::resume_cut`]; neither a stall nor a refusal is counted.
+//! **Usage limits** (engine §4.4, E3). A run that did not succeed is cut, not failed, when it is an error
+//! (`is_error`) whose result text starts with a limit message ([`limit_start`]), when its stream ends with an
+//! `is_error` result whose text does, or when it ended without a result and its error does (never model text nor a
+//! tool's output): [`AgentPoll::Limited`], with the reset its text names (`…|<unix seconds>`, [`said_reset`]) and
+//! whether an error result reported it ([`AgentLimit::from_error`]). A run that succeeded is never cut: its final
+//! message is the model's to write, so the form a limit may take there waits on E6 (engine §14). The engine holds
+//! every agent step until the reset, then resumes the step with [`Agents::resume_cut`]; neither a stall nor a
+//! refusal is counted.
 //!
 //! **Questions** (engine §7). Every role may ask the owner through MCP `ask_add` ([`ASK_TOOL`]), which records the
 //! asking step from the session's registration. A run whose final message ends with the line `Status: waiting on
@@ -288,8 +290,8 @@ enum Next {
 /// The starts of a limit message, lowercased (engine §4.4, E3). The `-p` form of a limit hit is not documented, so
 /// these are the forms Claude Code prints interactively (`Claude AI usage limit reached|<reset>`, `You've hit your
 /// limit · resets 3pm`, `You've hit your 5-hour limit`, `5-hour limit reached`, `Weekly limit reached`) and the
-/// API's 429 (`API Error: 429 …`). A run that did not succeed counts only when its result text starts with one
-/// ([`limit_start`]): a phrase quoted inside other text never counts. E6 confirms the live form.
+/// API's 429 (`API Error: 429 …`). A run that did not succeed counts only when its error result's text starts with
+/// one ([`limit_start`]): a phrase quoted inside other text never counts. E6 confirms the live form.
 const LIMIT_PREFIXES: &[&str] = &[
     "claude ai usage limit reached",
     "usage limit reached",
@@ -301,10 +303,6 @@ const LIMIT_PREFIXES: &[&str] = &[
     "api error: 429",
 ];
 
-/// The one limit message a run that succeeded may end with, until E6 confirms the live form: exactly this, then the
-/// reset's epoch ([`limit_message`]).
-const LIMIT_EXACT: &str = "Claude AI usage limit reached|";
-
 /// A text trimmed and lowercased, its typographic apostrophes plain.
 fn limit_fold(text: &str) -> String {
     text.trim().to_lowercase().replace(['\u{2019}', '\u{2018}'], "'")
@@ -315,15 +313,6 @@ fn limit_fold(text: &str) -> String {
 pub fn limit_start(text: &str) -> bool {
     let t = limit_fold(text);
     LIMIT_PREFIXES.iter().any(|p| t.starts_with(p))
-}
-
-/// Whether the whole final message of a run that succeeded is a limit message: exactly
-/// `Claude AI usage limit reached|<epoch>`, 9 to 14 digits (seconds or milliseconds), nothing else but the
-/// surrounding whitespace.
-pub fn limit_message(text: &str) -> bool {
-    text.trim()
-        .strip_prefix(LIMIT_EXACT)
-        .is_some_and(|d| (9..=14).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The reset a limit text names: Claude Code's `usage limit reached|<unix seconds>` (milliseconds are read too).
@@ -368,21 +357,24 @@ fn stream_limit(jsonl: &Path) -> Option<String> {
 }
 
 /// The usage limit a run's end says it hit (E3); `None` for a run that ended any other way. A run that succeeded is
-/// cut only when it has no structured output and its whole final message is exactly
-/// `Claude AI usage limit reached|<epoch>` ([`limit_message`]). A run that did not succeed (`is_error`, a `subtype`
-/// other than `success`, or a failed exit) is cut when its result text starts with a limit message
-/// ([`limit_start`]), or when one of its stream's last lines is an `is_error` result that does ([`stream_limit`]).
+/// never cut: its final message is the model's, and a build, fix or lane step has no schema that keeps a model from
+/// ending with a limit's text; the form a limit takes in a run that succeeds waits on E6 (engine §14). A run that did
+/// not succeed is cut when it is an error (`is_error`) whose result text starts with a limit message
+/// ([`limit_start`]), or when one of its stream's last lines is an `is_error` result that does ([`stream_limit`]):
+/// either way an error result reported it ([`AgentLimit::from_error`]).
 fn limit_of(r: &StepResult, jsonl: &Path) -> Option<AgentLimit> {
-    let said = if r.ok() {
-        (r.structured_output.is_none() && limit_message(&r.result)).then(|| quote(&r.result))
-    } else if limit_start(&r.result) {
-        Some(quote(&r.result))
+    if r.ok() {
+        return None;
+    }
+    let (said, text) = if r.is_error && limit_start(&r.result) {
+        (quote(&r.result), Some(r.result.as_str()))
     } else {
-        stream_limit(jsonl)
-    }?;
+        (stream_limit(jsonl)?, None)
+    };
     let mut limit = AgentLimit::new(said.clone());
-    limit.reset = said_reset(&r.result).or_else(|| said_reset(&said));
+    limit.reset = text.and_then(said_reset).or_else(|| said_reset(&said));
     limit.session_id = Some(r.session_id.clone()).filter(|s| !s.trim().is_empty());
+    limit.from_error = true;
     Some(limit)
 }
 
@@ -1387,7 +1379,9 @@ impl ClaudeAgents {
     /// at the lane's head (`caster_merge::review::record_fix`, E3), so the engine's merge takes the lane up to it. A
     /// fix that changed files beyond its FIX items (and the tests beside them) is not recorded: the step is done, and
     /// the lane, past its review, goes back to review. A fix that changed nothing fails the step: the review stands as
-    /// decided, so the merge stays a fix step, and is left to the owner after `max_attempts`.
+    /// decided, so the merge stays a fix step, and is left to the owner after `max_attempts`. A review whose FIX
+    /// items name a file no fix may change (outside the lane's own changes, build or CI configuration, a protected
+    /// path) fails the step too, and nothing is recorded: past the reviewed commit, the lane goes back to review.
     fn apply_fix(ctx: &Ctx, rec: &StepRecord, id: &str, r: &StepResult) -> Result<String, Problem> {
         let pinned = Self::pinned(rec)?;
         let reported = Self::apply_build(ctx, rec, id, r)?.replacen("build ", "fix ", 1);
@@ -1418,6 +1412,11 @@ impl ClaudeAgents {
             FixRecord::Unchanged => Err(Problem::Fail(format!(
                 "{reported}; the fix changed nothing: the review of {id} stands as decided, its FIX items open"
             ))),
+            FixRecord::OutOfScope(files) => Err(Problem::Fail(format!(
+                "{reported}; the fix is refused: its FIX items name {}, which no fix may change, so nothing is \
+                 recorded and {id} goes back to review",
+                files.join(", ")
+            ))),
         }
     }
 
@@ -1446,7 +1445,8 @@ impl ClaudeAgents {
 
     /// A review's `id` must be the step's slice (filled in when empty), and its `sha` the review packet's commit
     /// the step pinned at its start (a 7-digit or longer prefix of it counts, and is written in full): an empty or
-    /// another sha is sent back. The engine sets `reviewer`: the step's model.
+    /// another sha is sent back. The engine sets `reviewer`: the step's model; it drops a finding's `decision` and a
+    /// `fixed`, which a reviewer never sets (E3).
     fn apply_review(ctx: &Ctx, rec: &StepRecord, id: &str, r: &StepResult) -> Result<String, Problem> {
         const AGAIN: &str = "Return the corrected caster.review/1 object as your structured output.";
         let Some(mut review) = r.structured_output.clone().filter(Value::is_object) else {
@@ -1494,6 +1494,15 @@ impl ClaudeAgents {
         review["sha"] = json!(packet_sha);
         let reviewer = rec.agent.as_ref().map(|a| a.model.clone()).unwrap_or_default();
         review["reviewer"] = json!(reviewer);
+        // A reviewer decides none of its findings (the decide step does, E3), and sets no fix.
+        if let Some(findings) = review.get_mut("findings").and_then(Value::as_array_mut) {
+            for f in findings.iter_mut().filter_map(Value::as_object_mut) {
+                f.remove("decision");
+            }
+        }
+        if let Some(obj) = review.as_object_mut() {
+            obj.remove("fixed");
+        }
         let fail = |e: CasterError| Problem::Fail(format!("{}: {}", e.code.as_str(), e.message));
         let file = scratch(ctx, &rec.step, "review.json", &review.to_string()).map_err(fail)?;
         let out = op(ctx, "review.record", json!({"id": id, "file": file}))
@@ -1664,13 +1673,21 @@ impl ClaudeAgents {
                 None,
             ),
             Run::Stopped => ended(s, AgentEnd::failed("stopped"), None),
-            // A run that ended without a result line may still say it hit a usage limit: when its error starts with
-            // a limit message, or its stream ends with an `is_error` result that does (E3).
+            // A run that ended without a result line may still say it hit a usage limit: when its stream ends with
+            // an `is_error` result that starts with a limit message (an error result's hit), or its error does (E3).
             Run::Failed(msg) => {
-                match (limit_start(&msg).then(|| quote(&msg))).or_else(|| stream_limit(&s.spec.jsonl)) {
-                    Some(said) => {
+                let hit = stream_limit(&s.spec.jsonl)
+                    .map(|said| (said, true))
+                    .or_else(|| limit_start(&msg).then(|| (quote(&msg), false)));
+                match hit {
+                    Some((said, from_error)) => {
                         let mut limit = AgentLimit::new(said.clone());
-                        limit.reset = said_reset(&msg).or_else(|| said_reset(&said));
+                        limit.reset = if from_error {
+                            said_reset(&said)
+                        } else {
+                            said_reset(&msg).or_else(|| said_reset(&said))
+                        };
+                        limit.from_error = from_error;
                         Next::Limited(limit)
                     }
                     None => ended(s, AgentEnd::failed(msg), None),
@@ -1983,8 +2000,7 @@ mod tests {
         }
     }
 
-    /// Engine §4.4 (E3): the limit messages a failed run's text must start with, the one exact message a run that
-    /// succeeded may be, and the reset a text names.
+    /// Engine §4.4 (E3): the limit messages a failed run's text must start with, and the reset a text names.
     #[test]
     fn claude_usage_limit_texts_and_their_reset() {
         for hit in [
@@ -2010,20 +2026,6 @@ mod tests {
         ] {
             assert!(!limit_start(not), "{not}");
         }
-        assert!(limit_message("Claude AI usage limit reached|1763661600"));
-        assert!(limit_message("Claude AI usage limit reached|1763661600000\n"));
-        for not in [
-            "Claude AI usage limit reached",
-            "Claude AI usage limit reached|",
-            "Claude AI usage limit reached|soon",
-            "Claude AI usage limit reached|1763661600 and more",
-            "claude ai usage limit reached|1763661600",
-            "You've hit your limit · resets 3pm",
-            "Weekly limit reached",
-            "Built the weekly limit reset handling: done.",
-        ] {
-            assert!(!limit_message(not), "{not}");
-        }
         assert_eq!(
             said_reset("Claude AI usage limit reached|1763661600"),
             DateTime::from_timestamp(1_763_661_600, 0)
@@ -2036,9 +2038,9 @@ mod tests {
         assert_eq!(said_reset("a|12"), None);
     }
 
-    /// Engine §4.4 (E3): which runs a usage limit cut. A run that succeeded only with the exact message; a failed run
-    /// only when its result text starts with a limit message, or its stream ends with an `is_error` result that does.
-    /// A phrase quoted in model text or echoed by a tool never counts.
+    /// Engine §4.4 (E3): which runs a usage limit cut. A run that succeeded never, whatever its message says; a failed
+    /// run only when it is an error whose result text starts with a limit message, or its stream ends with an
+    /// `is_error` result that does. A phrase quoted in model text or echoed by a tool never counts.
     #[test]
     fn claude_usage_limit_cuts_only_on_what_claude_code_says() {
         let dir = std::env::temp_dir().join(format!("caster-limit-{}", std::process::id()));
@@ -2063,21 +2065,29 @@ mod tests {
                           "content": "Claude AI usage limit reached|1763661600"}]}});
         let empty = stream("empty.jsonl", std::slice::from_ref(&init));
 
-        // A run that succeeded: the exact message only, and no structured output.
+        // A run that succeeded is never cut, even with the exact form a model can write (B1, until E6).
         let report = run("Built the weekly limit reset handling. Gate: passed.", true);
         assert!(limit_of(&report, &empty).is_none());
         assert!(limit_of(&run("You've hit your limit · resets 3pm", true), &empty).is_none());
-        let cut = limit_of(&run("Claude AI usage limit reached|1763661600", true), &empty).unwrap();
-        assert_eq!(cut.reset, DateTime::from_timestamp(1_763_661_600, 0));
-        assert_eq!(cut.session_id.as_deref(), Some("s-1"));
+        assert!(limit_of(&run("Claude AI usage limit reached|1999999999", true), &empty).is_none());
         let mut shaped = run("Claude AI usage limit reached|1763661600", true);
         shaped.structured_output = Some(json!({"brief": "x"}));
         assert!(limit_of(&shaped, &empty).is_none());
 
-        // A failed run: its result text must start with a limit message; a quoted phrase never counts.
+        // A failed run: an error whose result text starts with a limit message; a quoted phrase never counts.
+        let cut = limit_of(&run("Claude AI usage limit reached|1763661600", false), &empty).unwrap();
+        assert_eq!(cut.reset, DateTime::from_timestamp(1_763_661_600, 0));
+        assert_eq!(cut.session_id.as_deref(), Some("s-1"));
+        assert!(cut.from_error, "an error result reported it");
         assert!(limit_of(&run("You've hit your limit · resets 3pm", false), &empty).is_some());
         let quoted = run("The gate failed: the fixture prints \"usage limit reached\".", false);
         assert!(limit_of(&quoted, &empty).is_none());
+        // A run that failed without being an error (a failed exit, another subtype) is not cut by its text (B3).
+        let mut not_error = run("You've hit your limit · resets 3pm", false);
+        not_error.is_error = false;
+        not_error.subtype = "error_max_turns".into();
+        assert!(!not_error.ok());
+        assert!(limit_of(&not_error, &empty).is_none());
         // A tool's echo, model text, an API-error system line or an assistant error line never counts.
         let said = json!({"type": "assistant",
                           "message": {"content": [{"type": "text", "text": "usage limit reached"}]}});
@@ -2099,6 +2109,15 @@ mod tests {
         let path = stream("failed.jsonl", &[init.clone(), tool.clone(), failed.clone()]);
         let cut = limit_of(&run("", false), &path).unwrap();
         assert_eq!(cut.reset, DateTime::from_timestamp(1_763_661_600, 0));
+        assert!(cut.from_error);
+        let mut ended = run("the run ended | 1999999999", false);
+        ended.is_error = false;
+        let cut = limit_of(&ended, &path).unwrap();
+        assert_eq!(
+            cut.reset,
+            DateTime::from_timestamp(1_763_661_600, 0),
+            "the reset is the error line's, not the result text's"
+        );
         let ok_line = json!({"type": "result", "subtype": "success", "is_error": false,
                              "result": "Claude AI usage limit reached|1763661600"});
         assert!(stream_limit(&stream("ok.jsonl", &[init.clone(), ok_line])).is_none());

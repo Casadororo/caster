@@ -1,4 +1,5 @@
-# R-LANE-02: lanes, fixers and subagents never edit DECISIONS (STATUS is covered by the protected paths).
+# R-LANE-02: lanes, fixers and subagents never edit DECISIONS (STATUS is covered by the protected paths) nor record
+# reviews or decisions, and no engine step role stages, finishes or aborts a merge.
 # The protected paths are narrowed here so that this rule, not R-LANE-04, answers.
 
 rule = "R-LANE-02"
@@ -38,3 +39,99 @@ expect = "allow"
 command = "echo x >> {root}/repo/docs/process/DECISIONS.md"
 actor = "orchestrator"
 expect = "allow"
+
+# Reviews and decisions (E3): only the orchestrator and the engine record a review or decide a finding. Every engine
+# step role that writes (lane, fixer, brief writer) and every other subagent is denied; the read-only roles stay
+# under R-REV-01's allowlist.
+
+[[case]]
+command = "caster review record G1-S1 --stdin < review.json"
+actor = "fixer"
+expect = "deny"
+rule = "R-LANE-02"
+
+[[case]]
+command = "caster review decide G1-S1 2 fix --reason 'needed'"
+actor = "lane"
+expect = "deny"
+rule = "R-LANE-02"
+
+[[case]]
+command = "caster --format json review decide G1-S1 1 no-change --reason x"
+actor = "brief_writer"
+expect = "deny"
+rule = "R-LANE-02"
+
+[[case]]
+command = "env -u CASTER_ENGINE_STEP caster review record G1-S1 --file r.json"
+actor = "fixer"
+expect = "deny"
+rule = "R-LANE-02"
+note = "unsetting the step's variable does not hide the command"
+
+[[case]]
+command = "caster review record G1-S1 --stdin"
+actor = "orchestrator"
+expect = "allow"
+
+[[case]]
+command = "caster review show G1-S1"
+actor = "fixer"
+expect = "allow"
+
+# Merges (E3): the engine stages, finishes and aborts its merges itself, so no engine step role does (the planner
+# and the decider act as reviewers). The 0.1 flow's merger and the orchestrator keep them.
+
+[[case]]
+command = "caster merge finish G1-S1 --summary 'fixed'"
+actor = "fixer"
+expect = "deny"
+rule = "R-LANE-02"
+
+[[case]]
+command = "caster merge stage G1-S1"
+actor = "lane"
+expect = "deny"
+rule = "R-LANE-02"
+
+[[case]]
+command = "caster merge abort G1-S1"
+actor = "brief_writer"
+expect = "deny"
+rule = "R-LANE-02"
+
+[[case]]
+command = "caster merge stage G1-S1"
+actor = "reviewer"
+expect = "deny"
+rule = "R-LANE-02"
+
+[[case]]
+command = "caster --format json merge finish G1-S1"
+actor = "digest"
+expect = "deny"
+rule = "R-LANE-02"
+
+[[case]]
+command = "env -u CASTER_ENGINE_STEP -u CASTER_STEP_TOKEN caster merge finish G1-S1 --summary x"
+actor = "fixer"
+expect = "deny"
+rule = "R-LANE-02"
+note = "unsetting the step's variables does not hide the command"
+
+[[case]]
+command = "caster merge finish G1-S1 --summary 'merged'"
+actor = "merger"
+expect = "allow"
+note = "the 0.1 flow's merger"
+
+[[case]]
+command = "caster merge abort G1-S1"
+actor = "orchestrator"
+expect = "allow"
+
+[[case]]
+command = "caster merge plan G1-S1"
+actor = "fixer"
+expect = "allow"
+note = "a preview writes nothing"

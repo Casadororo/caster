@@ -157,6 +157,8 @@ pub(crate) fn git_command(dir: &Path, env: &GitEnv, args: &[&OsStr]) -> Command 
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0");
     env.apply(&mut cmd);
+    // Replace refs never stand in for an object (`git replace` would make one commit read as another).
+    cmd.env("GIT_NO_REPLACE_OBJECTS", "1");
     cmd
 }
 
