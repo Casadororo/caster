@@ -37,12 +37,12 @@
       "route": "#/budget?theme=light"
     },
     {
-      "file": "app-session.png",
-      "route": "#/session?theme=dark"
+      "file": "app-agents.png",
+      "route": "#/agents?theme=dark"
     }
   ],
   "inputs": {
-    "fixture_ipc": "f82d7710ad053ce193b2de32db32f8939ad2092294e1d1eab9bef39710501560",
-    "fixture_build": "56f9e459207e1facc7e91ee47aabda08024dbcc8611420827f64b0e00851aceb"
+    "fixture_ipc": "bc1337573a77c9bc28617efff2bb3a97b819ed5bea5121597c0ec78c072c4906",
+    "fixture_build": "94ceebff4d8bf8d5dcc5c7768be5d8ae20be1a2eaf462db02a44f8c82010199f"
   }
 }

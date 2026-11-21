@@ -51,12 +51,15 @@ pub const HOOK_COMMAND: &[&str] = &["caster", "hook"];
 pub const MCP_COMMAND: &[&str] = &["caster", "mcp", "serve"];
 
 /// The owner commands as argv prefixes (R-OWN-01). `decision add --from-question N` is the policy engine's one
-/// exception: it records an answer the owner already gave.
+/// exception: it records an answer the owner already gave. Starting and stopping the engine are the owner's, like
+/// `caster up` (docs/design/engine.md §9); `caster engine status` is a read.
 pub const OWNER_COMMANDS: &[&[&str]] = &[
     &["caster", "hold"],
     &["caster", "go"],
     &["caster", "signoff"],
     &["caster", "up"],
+    &["caster", "engine", "start"],
+    &["caster", "engine", "stop"],
     &["caster", "ask", "answer"],
     &["caster", "ask", "release"],
     &["caster", "allow-protected"],

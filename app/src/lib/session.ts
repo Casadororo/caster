@@ -1,4 +1,4 @@
-// Pure Session-screen transformations (§2.4): the bounded item window and folded runs of tool calls.
+// Pure feed transformations (§2.4) of the Agents screen's step streams: the bounded item window and folded runs of tool calls.
 
 import type { FeedItem } from './gen/contracts';
 

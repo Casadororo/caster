@@ -101,6 +101,25 @@ fn hook_allowed_commands_pass_without_a_decision() {
     assert_passed(&w.pre(&orch, "Read", json!({"file_path": w.at_root("caster.toml")})));
 }
 
+/// R-OWN-01 (docs/design/engine.md §9, E4): starting and stopping the engine are owner acts, like `caster up`, so no
+/// agent runs them, however the call is spelled; `caster engine status` stays a read.
+#[test]
+fn an_agents_caster_engine_start_is_denied() {
+    let w = World::new();
+    let orch = w.orchestrator();
+    let lane = w.lane_agent();
+    let reviewer = w.agent("reviewer", &w.lane);
+    for who in [&orch, &lane, &reviewer] {
+        let r = assert_denied(&w.bash(who, "caster engine start"), "R-OWN-01");
+        assert!(r.contains("caster engine start"), "{r}");
+        assert_denied(&w.bash(who, "caster engine stop --wait 5"), "R-OWN-01");
+    }
+    assert_denied(&w.bash(&lane, "cd .. && caster engine start --json"), "R-OWN-01");
+    assert_denied(&w.bash(&orch, "caster.exe engine start"), "R-OWN-01");
+    assert_passed(&w.bash(&orch, "caster engine status --json"));
+    assert_passed(&w.bash(&lane, "caster engine status"));
+}
+
 /// R-OWN-01 reads the script a Bash call runs (app.md §4.1): a script on disk that starts the desktop app is refused
 /// through the hook, by a relative or an absolute path and with or without a UTF-8 byte-order mark, and so is a
 /// script the hook cannot read in full (over the size cap) and a UTF-8 file without a `#!` line run by its path; a

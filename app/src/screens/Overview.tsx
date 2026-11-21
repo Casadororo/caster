@@ -6,6 +6,8 @@ import * as acts from '../lib/acts';
 import { clock, minutes, sha7 } from '../lib/format';
 import { loadStatus, refresh, useAppStore } from '../lib/stores/app';
 import { selected } from '../lib/stores/reads';
+import { engineStatus, engineWords, useEnginePoll } from '../lib/engine';
+import { EnginePanel } from '../components/EnginePanel';
 import { SliceDrawer } from '../components/SliceDrawer';
 import { Badge } from '../components/ds/Badge';
 import { Button } from '../components/ds/Button';
@@ -35,6 +37,8 @@ export function Overview() {
   const info = useAppStore((s) => s.info);
   const selectedId = useStore(selected);
   const acting = useStore(acts.acting);
+  const engine = useStore(engineStatus);
+  useEnginePoll();
   const [checks, setChecks] = useState<ChecksView | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -61,7 +65,8 @@ export function Overview() {
   }
 
   if (!entry || !card) return <div className="page" data-testid="screen-project"><p className="t3">Loading…</p></div>;
-  const runningEngine = Boolean(entry.badges.session);
+  const words = engineWords(engine, card.engine);
+  const engineMeta = words.reason || (card.engine ? `${card.engine.running.length} step${card.engine.running.length === 1 ? '' : 's'} running` : 'The engine has not run in this project yet');
   const budgetPct = card.budget.window_used_pct;
   const ready = [
     ['brief', card.ready.brief], ['launch', card.ready.launch], ['review', card.ready.review], ['merge', card.ready.merge],
@@ -72,15 +77,16 @@ export function Overview() {
   const passed = checkRows.filter((c) => c.check.status === 'pass' || c.check.status === 'skip');
 
   return <div className="page" data-testid="screen-project" data-ready="true" aria-labelledby="project-title"><div data-testid="project-overview">
-    <div className="phead"><div><h1 id="project-title">Overview</h1><div className="sub" data-testid="project-summary">Snapshot at <span className="num">{clock(card.at) || card.at}</span> · {entry.milestone && <>milestone {entry.milestone} · </>}budget {card.budget.verdict} · engine: {runningEngine ? 'running' : 'stopped'}</div></div><div className="acts"><Button ghost small onClick={() => void refresh()}><Icon name="refresh" size={13}/>Refresh</Button></div></div>
+    <div className="phead"><div><h1 id="project-title">Overview</h1><div className="sub" data-testid="project-summary">Snapshot at <span className="num">{clock(card.at) || card.at}</span> · {entry.milestone && <>milestone {entry.milestone} · </>}budget {card.budget.verdict} · engine: {words.label.toLowerCase()}</div></div><div className="acts"><Button ghost small onClick={() => void refresh()}><Icon name="refresh" size={13}/>Refresh</Button></div></div>
     {actionError && <p role="alert">{actionError}</p>}
     <div className="strip">
-      <div className={`cell${runningEngine ? '' : ' hot'}`}><div className="lbl"><Icon name="agent" size={13}/>Engine</div><div className="val"><span className={`pulse${runningEngine ? '' : ' off'}`}/>{runningEngine ? 'Running' : 'Stopped'}</div><div className="meta">{entry.badges.session ?? 'No live engine session'}</div><div className="foot"/></div>
+      <div className={`cell${words.live ? '' : ' hot'}`} data-testid="engine-cell"><div className="lbl"><Icon name="agent" size={13}/>Engine</div><div className="val"><span className={`pulse${words.live ? '' : ' off'}`}/>{words.label}</div><div className="meta" title={engineMeta}>{engineMeta}</div><div className="foot"/></div>
       <div className={`cell${card.hold.active ? ' hot' : ''}`}><div className="lbl"><Icon name="pause" size={13}/>Hold</div><div className={`val${card.hold.active ? ' hold-value' : ''}`}>{card.hold.active ? 'On' : 'Off'}</div><div className="meta">{card.hold.active ? `since ${clock(card.hold.since) || card.hold.since} · everything paused` : 'Work flows normally'}</div><div className="foot"><Button small primary={card.hold.active} disabled={!allowed || acting} onClick={() => void toggleHold()}>{card.hold.active ? 'Release…' : 'Hold…'}</Button></div></div>
       <div className="cell"><div className="lbl"><Icon name="gauge" size={13}/>Budget · 5h window</div><div className="bud-row">{budgetPct !== null && <Ring value={Math.round(budgetPct)}/>}<div><div className="big">{budgetPct === null ? '—' : Math.round(budgetPct)}<span className="t3 fs-14">{budgetPct === null ? '' : '%'}</span></div><div className="meta">{card.budget.resets_in_min === null ? 'No quota reading' : `resets in ${minutes(card.budget.resets_in_min)}`}</div></div></div><div className="foot"><Badge tone={card.budget.verdict === 'go' ? 'ok' : card.budget.verdict === 'slow' ? 'warn' : 'bad'} verdict>{card.budget.verdict}</Badge><span className="meta">{card.budget.pace}</span></div></div>
       <div className="cell"><div className="lbl"><Icon name="branch" size={13}/>Integration</div><div className="val">{card.integration.branch}<span className="mono t3 head-sha">{sha7(card.integration.head)}</span></div><div className="meta">{card.integration.ahead ? `not on origin/${card.integration.branch} yet` : `in sync with origin/${card.integration.branch}`}</div><div className="foot"><div className="minis"><span className={`mini${card.integration.ahead ? ' hl' : ''}`}>↑{card.integration.ahead} to push</span><span className="mini">↓{card.integration.behind}</span><span className="mini">{card.integration.dirty ? `${card.integration.dirty} dirty` : 'clean'}</span></div></div></div>
     </div>
     <div className="ov"><div className="col">
+      <EnginePanel summary={card.engine}/>
       <section><div className="sh"><h2>Next up</h2><span className="n">{card.next.length}</span><div className="r">{readyText}</div></div><List>{card.next.length ? card.next.map((a, i) => <NextRow action={a} first={i === 0} key={a.rank}/>) : <EmptyState title="No action ranked">The engine is caught up.</EmptyState>}</List></section>
       <section><div className="sh"><h2>Running now</h2><span className="n">{card.running.length}</span><div className="r"><Button ghost small onClick={() => useAppStore.setState({ screen: 'work' })}>Work map <Icon name="arrowr" size={12}/></Button></div></div><List>{card.running.length ? card.running.map((r, i) => { const slice = status?.slices.find((s) => s.id === r.id); return <button type="button" className="run-row" onClick={() => selected.setState(r.id)} aria-label={`Open ${r.id}`} key={`${r.id}-${i}`}><div className="run-top"><span className="pulse"/><Chip id={r.id}/><span className="tt">{slice?.title}</span><span className="ex"><Icon name="cpu" size={13}/>{r.kind}</span></div><div className="run-bot"><span>{slice?.stage} · <span className="t3">{r.state}</span></span><span className="age"><Icon name="clock" size={12}/>{minutes(r.age_min)}</span></div><div className="ibar"/></button>; }) : <EmptyState title="Nothing running">No lane or engine step is running.</EmptyState>}</List></section>
     </div><div className="col">

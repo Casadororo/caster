@@ -1,0 +1,152 @@
+---
+source: tests/engine.rs
+expression: "pinned(&redact(v, scratch))"
+---
+{
+  "card": {
+    "project": "demo",
+    "at": "2026-11-21T09:48:00Z",
+    "integration": {
+      "branch": "main",
+      "head": "548ebe1",
+      "ahead": 0,
+      "behind": 0,
+      "dirty": 0
+    },
+    "hold": {
+      "active": false,
+      "since": null,
+      "reason": null
+    },
+    "running": [],
+    "ready": {
+      "brief": [
+        "G1-S3"
+      ],
+      "launch": [
+        "G1-S2",
+        "G2-S1"
+      ],
+      "review": [],
+      "decide": [],
+      "merge": [],
+      "push": 0
+    },
+    "owner": {
+      "open_questions": 0,
+      "gates_waiting": [
+        "first"
+      ],
+      "needs_owner": true
+    },
+    "budget": {
+      "window_used_pct": null,
+      "pace": "",
+      "verdict": "go",
+      "resets_in_min": null
+    },
+    "executors": [],
+    "next": [
+      {
+        "rank": 1,
+        "kind": "launch",
+        "id": "G1-S2",
+        "why": "briefed, dependencies merged",
+        "do": {
+          "agent": "caster:lane",
+          "tool": "lane_plan",
+          "args": {
+            "id": "G1-S2"
+          }
+        }
+      },
+      {
+        "rank": 2,
+        "kind": "launch",
+        "id": "G2-S1",
+        "why": "briefed, dependencies merged",
+        "do": {
+          "agent": "caster:lane",
+          "tool": "lane_plan",
+          "args": {
+            "id": "G2-S1"
+          }
+        }
+      },
+      {
+        "rank": 3,
+        "kind": "brief",
+        "id": "G1-S3",
+        "why": "planned, no brief",
+        "do": {
+          "agent": "caster:brief-writer",
+          "prompt": "Brief G1-S3."
+        }
+      }
+    ],
+    "warnings": [],
+    "engine": {
+      "state": "running",
+      "reason": "",
+      "live": true,
+      "running": [
+        {
+          "step": "20261121-0004-build-G1-S2",
+          "kind": "build",
+          "slice": "G1-S2",
+          "role": "lane",
+          "age_min": 12
+        }
+      ]
+    }
+  },
+  "slices": [
+    {
+      "id": "G1-S1",
+      "title": "",
+      "track": "G1",
+      "stage": "merged",
+      "flags": [],
+      "executor": "agent",
+      "lane": "worktree-agent-g1-s1",
+      "updated": "2026-11-21T09:48:00Z"
+    },
+    {
+      "id": "G1-S2",
+      "title": "",
+      "track": "G1",
+      "stage": "briefed",
+      "flags": [],
+      "executor": "claude",
+      "lane": null,
+      "updated": "2026-11-21T09:48:00Z"
+    },
+    {
+      "id": "G1-S3",
+      "title": "",
+      "track": "G1",
+      "stage": "planned",
+      "flags": [],
+      "executor": "claude",
+      "lane": null,
+      "updated": "2026-11-21T09:48:00Z"
+    },
+    {
+      "id": "G2-S1",
+      "title": "Fixture slice G2-S1",
+      "track": "G2",
+      "stage": "briefed",
+      "flags": [],
+      "executor": "claude",
+      "lane": null,
+      "updated": "2026-11-21T09:48:00Z"
+    }
+  ],
+  "lanes": [],
+  "sessions": [],
+  "runs": [],
+  "questions": [],
+  "usage": [],
+  "stamp": "[stamp]",
+  "errors": []
+}

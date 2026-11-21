@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-act-release"
+description = "Enables the act_release command without any pre-configured scope."
+commands.allow = ["act_release"]
+
+[[permission]]
+identifier = "deny-act-release"
+description = "Denies the act_release command without any pre-configured scope."
+commands.deny = ["act_release"]

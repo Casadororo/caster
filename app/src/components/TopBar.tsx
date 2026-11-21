@@ -1,5 +1,6 @@
 import { useStore } from 'zustand';
 import * as acts from '../lib/acts';
+import { engineWords } from '../lib/engine';
 import { clock, sha7 } from '../lib/format';
 import { closeProject, loadStatus, refresh, useAppStore } from '../lib/stores/app';
 import { Button } from './ds/Button';
@@ -13,7 +14,8 @@ export function TopBar() {
   const entry = view?.projects.find((p) => p.id === view.focused);
   const card = status?.card ?? entry?.card;
   const allowed = acts.canAct(info);
-  const running = Boolean(entry?.badges.session);
+  const engine = engineWords(null, card?.engine);
+  const running = engine.live;
   const merged = status?.slices.filter((s) => ['merged', 'pushed', 'signed_off'].includes(s.stage)).length ?? 0;
   const total = status?.slices.length ?? 0;
 
@@ -30,7 +32,7 @@ export function TopBar() {
       <span className="tchip" title="Integration branch"><Icon name="branch" size={13}/><b>{card.integration.branch}</b><span className="mono t3 fs-11">{sha7(card.integration.head)}</span>{card.integration.ahead ? <span className="ahead">↑{card.integration.ahead}</span> : <span className="t3">in sync</span>}</span>
     </>}
     <span className="sp"/>
-    <span className="tchip live"><span className={`pulse${running ? '' : ' off'}`}/><b>Engine</b><span className="hide-n">{running ? 'running' : 'stopped'}</span></span>
+    <span className="tchip live" data-testid="top-engine" title={engine.reason || undefined}><span className={`pulse${running ? '' : ' off'}`}/><b>Engine</b><span className="hide-n">{engine.label.toLowerCase()}</span></span>
     {card && <button className={`holdbtn${card.hold.active ? ' on' : ''}${allowed ? '' : ' locked'}`} type="button" data-testid={card.hold.active ? 'hold-pill' : 'top-hold'} disabled={!allowed || acting} title={allowed ? (card.hold.active ? 'Release HOLD' : 'Hold all work') : info?.owner.reasons.join('\n')} onClick={() => void toggleHold()}>{!allowed && <Icon name="lock" size={12}/>}HOLD<span className="sw"/></button>}
     <Button ghost small title="Refresh now (F5)" aria-label="Refresh now" onClick={() => void refresh()}><Icon name="refresh" size={14}/></Button>
     <span className="vsep"/>

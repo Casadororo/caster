@@ -1,4 +1,5 @@
-//! `diagnostics_get` and `diagnostics_copy` (docs/design/ui.md §5).
+//! `diagnostics_get` and `diagnostics_copy` (docs/design/ui.md §5), and `frontend_error`, the crash report of a
+//! screen's error boundary (§5.5, E4).
 
 use crate::ipc::types::{DiagnosticPaths, DiagnosticVersions, Diagnostics, OwnerFact};
 use crate::state::AppCore;
@@ -136,4 +137,88 @@ pub fn copy(core: &AppCore) -> Result<(), CasterError> {
         .deliver()
         .ok_or_else(|| CasterError::new(ErrorCode::Io, "the copy service is not available in this mode"))?;
     deliver.copy(&text(core))
+}
+
+/// The longest screen name of a crash report.
+pub const SCREEN_MAX: usize = 40;
+/// The longest error name of a crash report.
+pub const CRASH_NAME_MAX: usize = 200;
+/// The longest message of a crash report.
+pub const CRASH_MESSAGE_MAX: usize = 2000;
+/// The longest stack, or component stack, of a crash report.
+pub const CRASH_STACK_MAX: usize = 8000;
+/// How many lines of a crash's stack, and of its component stack, `app.log` keeps.
+const CRASH_LINES: usize = 20;
+/// The longest line `app.log` keeps of a crash report.
+const CRASH_LINE_MAX: usize = 300;
+
+/// What a screen's error boundary caught (`frontend_error`, docs/design/ui.md §5.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CrashReport {
+    /// The screen that threw (`agents`), or `app` for the frame.
+    pub screen: String,
+    /// The error's name (`TypeError`).
+    pub name: String,
+    pub message: String,
+    /// The error's stack, as the webview gives it.
+    pub stack: String,
+    /// React's component stack.
+    pub component_stack: String,
+}
+
+/// One line of a crash report as `app.log` keeps it: control characters as spaces, trimmed, clipped.
+fn crash_line(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let s = s.trim();
+    if s.chars().count() <= CRASH_LINE_MAX {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(CRASH_LINE_MAX).collect();
+    format!("{head}…")
+}
+
+/// The lines of a crash report: a header line `<time> frontend_error <screen>: <name>: <message>`, then the first
+/// lines of the stack and of the component stack, indented. The report is secret-linted: a secret in it is redacted,
+/// never written, and the rest of the report is still kept.
+pub fn crash_report(report: &CrashReport, now: chrono::DateTime<chrono::Utc>) -> String {
+    let screen = Some(crash_line(&report.screen))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "app".into());
+    let name = Some(crash_line(&report.name))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Error".into());
+    let message = crash_line(report.message.lines().next().unwrap_or_default());
+    let mut out = format!(
+        "{} frontend_error {screen}: {name}: {message}
+",
+        now.format("%Y-%m-%dT%H:%M:%SZ")
+    );
+    for (what, text) in [("stack", &report.stack), ("component", &report.component_stack)] {
+        for l in text.lines().map(crash_line).filter(|l| !l.is_empty()).take(CRASH_LINES) {
+            let _ = writeln!(out, "  {what}: {l}");
+        }
+    }
+    caster_formats::secrets::redact(&out)
+}
+
+/// `frontend_error`: writes a screen's crash to `app.log`, where Diagnostics and Copy diagnostics read it. A text
+/// over its cap is `USAGE` and nothing is written; the front end clips before it sends.
+pub fn frontend_error(core: &AppCore, report: &CrashReport) -> Result<(), CasterError> {
+    let fields = [
+        ("screen", &report.screen, SCREEN_MAX),
+        ("name", &report.name, CRASH_NAME_MAX),
+        ("message", &report.message, CRASH_MESSAGE_MAX),
+        ("stack", &report.stack, CRASH_STACK_MAX),
+        ("component stack", &report.component_stack, CRASH_STACK_MAX),
+    ];
+    for (what, text, max) in fields {
+        if text.chars().count() > max {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("the crash report's {what} is longer than {max} characters"),
+            ));
+        }
+    }
+    crate::state::append_log_text(&core.paths, &crash_report(report, chrono::Utc::now()));
+    Ok(())
 }

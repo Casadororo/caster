@@ -1,0 +1,38 @@
+---
+source: tests/engine.rs
+expression: "pinned(&redact(v, scratch))"
+---
+{
+  "session": {
+    "short_id": "20261121",
+    "name": "20261121-0004-build-G1-S2",
+    "state": "running",
+    "live": true,
+    "busy": false,
+    "needs": "",
+    "model": "",
+    "context": null
+  },
+  "items": [
+    {
+      "seq": 63489,
+      "when": null,
+      "kind": "said",
+      "text": "Reading the brief of **G1-S2**."
+    },
+    {
+      "seq": 187393,
+      "when": null,
+      "kind": "tool",
+      "text": "Bash: Run the slice's tests"
+    },
+    {
+      "seq": 532481,
+      "when": null,
+      "kind": "said",
+      "text": "The greeting is in; running the gate."
+    }
+  ],
+  "recap": null,
+  "truncated": false
+}

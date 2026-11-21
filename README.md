@@ -61,9 +61,9 @@ The desktop app opens on a launcher: your projects with their state, **Create ne
 
 <p align="center"><img src="docs/assets/app-launcher.png" width="760" alt="The caster app's launcher: the projects with their state on the left; Create new project, Open folder as project and the owner language on the right"></p>
 
-An open project shows the orchestrator's conversation as chat. Opening its terminal requires your native confirmation; you type and send messages yourself.
+An open project shows its engine: Overview's Engine panel starts, stops or resumes it, each behind your native confirmation, and the Agents screen shows every step the engine runs, running first, with its agent's live stream.
 
-<p align="center"><img src="docs/assets/app-session.png" width="835" alt="The caster app's Session screen: the orchestrator's conversation as chat, folded tool calls, and a compose box"></p>
+<p align="center"><img src="docs/assets/app-agents.png" width="835" alt="The caster app's Agents screen: the engine's steps, running first, each with its kind, slice, role and model, and the running build step's live stream with folded tool calls"></p>
 
 The Work map shows every slice, its evidence and its stage. The Budget screen shows quota, pace and recent readings.
 

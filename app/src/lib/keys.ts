@@ -71,6 +71,7 @@ export function inTextField(t: EventTarget | null): boolean {
 export const HELP: [string, string][] = [
   ['Ctrl+K or /', 'search screens, slices and actions'],
   ['Ctrl+2', 'Project'],
+  ['Ctrl+3', 'Agents: the engine steps and their streams'],
   ['Ctrl+Shift+W', 'close the project and show the launcher'],
   ['F5 or Ctrl+R', 'refresh now'],
   ['Ctrl+Shift+L', 'cycle theme: system, dark, light'],

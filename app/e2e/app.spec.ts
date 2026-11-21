@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 const screens = [
   ['Overview', 'project'],
   ['Needs you', 'needs'],
-  ['Session', 'session'],
+  ['Agents', 'agents'],
   ['Work map', 'work'],
   ['Budget', 'budget'],
   ['Decisions', 'decisions'],
@@ -54,10 +54,57 @@ test('slice sheets open from Overview, Work map and Decisions', async ({ page })
   await expect(page.getByTestId('work-drawer')).toBeVisible();
 });
 
+test('e2e_engine_panel_agents_and_send_answers_render', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/?fixture=hold');
+  await expect(page.getByTestId('engine-state')).toHaveText('Running');
+  await expect(page.getByTestId('engine-step')).toHaveCount(2);
+  await expect(page.getByTestId('engine-step').first()).toContainText('B1-PRO');
+  await expect(page.getByTestId('engine-step').first()).toContainText('claude-sonnet-5');
+  await expect(page.getByTestId('engine-step-line').first()).toContainText('Proration is in');
+  await expect(page.getByTestId('project-overview')).toContainText('Next up');
+  await expect(page.getByTestId('side-engine')).toContainText('running');
+  await expect(page.getByTestId('top-engine')).toContainText('running');
+  await expect(page.getByTestId('engine-start')).toHaveCount(0);
+  await page.getByTestId('engine-stop').click();
+  await expect(page.getByTestId('act-result')).toContainText('Stop engine: cancelled');
+
+  await page.keyboard.press('Control+3');
+  await expect(page.getByTestId('screen-agents')).toHaveAttribute('data-ready', 'true');
+  const steps = page.getByTestId('agents-step');
+  await expect(steps).toHaveCount(4);
+  await expect(steps.nth(0)).toHaveAttribute('data-state', 'running');
+  await expect(steps.nth(1)).toHaveAttribute('data-state', 'running');
+  await expect(steps.nth(0).getByTestId('feed-item').first()).toContainText('Reading the brief');
+  await steps.nth(0).getByTestId('tool-fold').click();
+  await expect(steps.nth(0).getByTestId('tool-lines')).toContainText('Edit: src/billing/proration.ts');
+  await expect(steps.nth(2).getByTestId('agents-stream')).toHaveCount(0);
+  await expect(page.getByTestId('session-compose')).toHaveCount(0);
+  await expect(page.getByTestId('session-terminal')).toHaveCount(0);
+
+  await page.goto('/?fixture=waiting');
+  await expect(page.getByTestId('engine-state')).toHaveText('Waiting for you');
+  await page.keyboard.press('Control+1');
+  await expect(page.getByTestId('screen-needs')).toHaveAttribute('data-ready', 'true');
+  await expect(page.getByTestId('needs-step')).toContainText('waits on Q1');
+  await page.getByTestId('act-release').click();
+  await expect(page.getByTestId('act-result')).toContainText('Send answers: cancelled');
+
+  await page.goto('/?fixture=interrupted');
+  await expect(page.getByTestId('engine-reason')).toContainText('ended without a stop');
+  await expect(page.getByTestId('engine-start')).toHaveCount(0);
+  await page.getByTestId('engine-resume').click();
+  await expect(page.getByTestId('act-result')).toContainText('Resume engine: cancelled');
+  expect(errors).toEqual([]);
+});
+
 test('e2e_shortcuts_work', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto('/?fixture=hold');
+  // The shortcuts act on an open project: wait for the app to boot before the first key.
+  await expect(page.getByTestId('screen-project')).toHaveAttribute('data-ready', 'true');
   await page.evaluate(() => { (window as unknown as { marker: string }).marker = 'kept'; });
   const press = (key: string) => page.keyboard.press(key);
   const prevented = (key: string, ctrl = false, shift = false) => page.evaluate(({ key, ctrl, shift }) => {
@@ -66,7 +113,7 @@ test('e2e_shortcuts_work', async ({ page }) => {
     return event.defaultPrevented;
   }, { key, ctrl, shift });
 
-  for (const [n, id] of ['needs', 'project', 'session', 'work', 'budget', 'decisions'].entries()) {
+  for (const [n, id] of ['needs', 'project', 'agents', 'work', 'budget', 'decisions'].entries()) {
     await press(`Control+${n + 1}`);
     await expect(page.getByTestId(`screen-${id}`)).toBeVisible();
     await expect(page.getByTestId(`screen-${id}`)).toHaveAttribute('data-ready', 'true');

@@ -1100,6 +1100,179 @@
         "nothing": true
       },
       "confirm": false
+    },
+    {
+      "name": "engine_status",
+      "about": "The engine's state, the steps waiting on the owner and the newest steps (registry op `engine.status`).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        }
+      ],
+      "returns": {
+        "contract": "caster.engine.status/1"
+      },
+      "confirm": false
+    },
+    {
+      "name": "step_feed",
+      "about": "A listed engine step's stream as a feed: the latest page, or the older page before an item's sequence number.",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "step",
+          "ts": "step",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "step_id",
+            "maxLength": 96
+          }
+        },
+        {
+          "name": "before",
+          "ts": "before",
+          "optional": true,
+          "schema": {
+            "$ref": "#/schemas/FeedSequence"
+          }
+        }
+      ],
+      "returns": {
+        "contract": "caster.session.feed/1"
+      },
+      "confirm": false
+    },
+    {
+      "name": "act_engine_start",
+      "about": "Starts the project's engine, or resumes an interrupted one, after the owner check and the native confirm (registry op `engine.start`).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeEngineStart"
+      },
+      "confirm": true
+    },
+    {
+      "name": "act_engine_stop",
+      "about": "Stops the project's engine after the owner check and the native confirm; its running agent steps stay resumable (registry op `engine.stop`).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeEngineStop"
+      },
+      "confirm": true
+    },
+    {
+      "name": "act_release",
+      "about": "Send answers: the steps waiting on the owner resume now, after the owner check and the native confirm (registry op `ask.release`, provenance app).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeAskRelease"
+      },
+      "confirm": true
+    },
+    {
+      "name": "frontend_error",
+      "about": "A screen's crash, caught by its error boundary: capped, redacted and written to app.log.",
+      "args": [
+        {
+          "name": "screen",
+          "ts": "screen",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "screen",
+            "maxLength": 40
+          }
+        },
+        {
+          "name": "name",
+          "ts": "name",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "crash_name",
+            "maxLength": 200
+          }
+        },
+        {
+          "name": "message",
+          "ts": "message",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "crash_message",
+            "maxLength": 2000
+          }
+        },
+        {
+          "name": "stack",
+          "ts": "stack",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "crash_stack",
+            "maxLength": 8000
+          }
+        },
+        {
+          "name": "components",
+          "ts": "components",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "crash_stack",
+            "maxLength": 8000
+          }
+        }
+      ],
+      "returns": {
+        "nothing": true
+      },
+      "confirm": false
     }
   ],
   "events": [
@@ -5568,7 +5741,7 @@
     "ActOutcomeOwnerAct": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ActOutcome",
-      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,\n`ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).",
       "type": "object",
       "properties": {
         "cancelled": {
@@ -5817,7 +5990,7 @@
     "ActOutcomeAskAnswer": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ActOutcome",
-      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,\n`ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).",
       "type": "object",
       "properties": {
         "cancelled": {
@@ -6073,7 +6246,7 @@
     "ActOutcomeQueueNote": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ActOutcome",
-      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,\n`ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).",
       "type": "object",
       "properties": {
         "cancelled": {
@@ -6243,7 +6416,7 @@
               "default": "init"
             },
             "state": {
-              "$ref": "#/$defs/StepState",
+              "$ref": "#/$defs/AdoptStepState",
               "default": "todo"
             },
             "note": {
@@ -6278,7 +6451,8 @@
             "checks"
           ]
         },
-        "StepState": {
+        "AdoptStepState": {
+          "description": "Where a setup step is. Not the engine's `StepState` (`caster.engine.status/1`): `cargo xtask app gen` refuses two\ntypes of one name.",
           "type": "string",
           "enum": [
             "todo",
@@ -8440,7 +8614,7 @@
               "default": "init"
             },
             "state": {
-              "$ref": "#/$defs/StepState",
+              "$ref": "#/$defs/AdoptStepState",
               "default": "todo"
             },
             "note": {
@@ -8475,7 +8649,8 @@
             "checks"
           ]
         },
-        "StepState": {
+        "AdoptStepState": {
+          "description": "Where a setup step is. Not the engine's `StepState` (`caster.engine.status/1`): `cargo xtask app gen` refuses two\ntypes of one name.",
           "type": "string",
           "enum": [
             "todo",
@@ -9582,6 +9757,391 @@
             "error",
             "event"
           ]
+        }
+      }
+    },
+    "ActOutcomeEngineStart": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ActOutcome",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,\n`ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).",
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+          "default": false
+        },
+        "recorded": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineStartOutput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cancelled",
+        "recorded"
+      ],
+      "$defs": {
+        "EngineStartOutput": {
+          "description": "`engine start` (`caster.engine.start/1`).",
+          "type": "object",
+          "properties": {
+            "project": {
+              "type": "string",
+              "default": ""
+            },
+            "pid": {
+              "description": "The engine's pid; 0 under `--plan`.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0,
+              "default": 0
+            },
+            "started_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time",
+              "default": null
+            },
+            "log": {
+              "description": "The engine's log file.",
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "project",
+            "pid",
+            "started_at",
+            "log"
+          ]
+        }
+      }
+    },
+    "ActOutcomeEngineStop": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ActOutcome",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,\n`ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).",
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+          "default": false
+        },
+        "recorded": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineStopOutput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cancelled",
+        "recorded"
+      ],
+      "$defs": {
+        "EngineStopOutput": {
+          "description": "`engine stop` (`caster.engine.stop/1`).",
+          "type": "object",
+          "properties": {
+            "project": {
+              "type": "string",
+              "default": ""
+            },
+            "was_running": {
+              "description": "An engine held the lock when the stop was asked.",
+              "type": "boolean",
+              "default": false
+            },
+            "stopped": {
+              "description": "The engine released its lock within the wait. When false, the request stands: the engine stops after the\nstep it is running.",
+              "type": "boolean",
+              "default": false
+            },
+            "pid": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0,
+              "default": null
+            }
+          },
+          "required": [
+            "project",
+            "was_running",
+            "stopped",
+            "pid"
+          ]
+        }
+      }
+    },
+    "ActOutcomeAskRelease": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ActOutcome",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`, and the engine's `ActOutcomeEngineStart`,\n`ActOutcomeEngineStop` and `ActOutcomeAskRelease` (E4).",
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "boolean",
+          "default": false
+        },
+        "recorded": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AskRelease"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cancelled",
+        "recorded"
+      ],
+      "$defs": {
+        "AskRelease": {
+          "description": "`ask release` (`caster.ask.release/1`): the owner act that resumes the engine's waiting steps now (engine §7).",
+          "type": "object",
+          "properties": {
+            "act": {
+              "$ref": "#/$defs/OwnerAct",
+              "default": {
+                "act": "hold",
+                "provenance": null
+              }
+            },
+            "recorded": {
+              "type": "boolean",
+              "default": false
+            },
+            "steps": {
+              "description": "The steps waiting on the owner when the act was recorded: the engine resumes them at its next tick, each\nunanswered question with its default, or named as unanswered when it has none.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            }
+          },
+          "required": [
+            "act",
+            "recorded",
+            "steps"
+          ]
+        },
+        "OwnerAct": {
+          "description": "`owner.act`. An act without a provenance is not an owner act; readers must ignore it.",
+          "type": "object",
+          "properties": {
+            "act": {
+              "$ref": "#/$defs/ActKind",
+              "default": "hold"
+            },
+            "reason": {
+              "description": "The hold reason, or the reason given with `go` or `signoff`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "gate": {
+              "description": "The owner gate a `signoff` covers.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "question": {
+              "description": "The question an `answer` answers.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "answer": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The slice an `allow_protected` names.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paths": {
+              "description": "The protected path globs an `allow_protected` lifts.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "remote_url": {
+              "description": "The remote URL an `attest_private` names.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "description": "The session a `claim_orchestrator` registers.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provenance": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Provenance"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "act",
+            "provenance"
+          ]
+        },
+        "ActKind": {
+          "description": "The kind of an owner act.",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "hold",
+                "go",
+                "signoff",
+                "answer",
+                "claim_orchestrator",
+                "allow_protected",
+                "attest_private"
+              ]
+            },
+            {
+              "description": "`ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).",
+              "type": "string",
+              "const": "release"
+            }
+          ]
+        },
+        "Provenance": {
+          "description": "Where an owner act came from (architecture §10.5).",
+          "oneOf": [
+            {
+              "description": "The UserPromptSubmit handler, under the conditions of architecture §10.4.",
+              "type": "object",
+              "properties": {
+                "user_prompt": {
+                  "$ref": "#/$defs/UserPromptProvenance"
+                }
+              },
+              "required": [
+                "user_prompt"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "description": "An `Effect::Owner` CLI op run with `caps.owner_act`.",
+              "type": "object",
+              "properties": {
+                "tty": {
+                  "$ref": "#/$defs/TtyProvenance"
+                }
+              },
+              "required": [
+                "tty"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "description": "The cockpit's own hold key, in the owner's terminal.",
+              "type": "object",
+              "properties": {
+                "cockpit_key": {
+                  "$ref": "#/$defs/CockpitKeyProvenance"
+                }
+              },
+              "required": [
+                "cockpit_key"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "description": "The desktop app: the owner clicked the act and confirmed it in a native dialog, with the app's owner check\npassing (app.md §4.1, §4.2).",
+              "type": "object",
+              "properties": {
+                "app": {
+                  "$ref": "#/$defs/AppProvenance"
+                }
+              },
+              "required": [
+                "app"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "UserPromptProvenance": {
+          "description": "`{user_prompt: {session_id, prompt_sha}}`.",
+          "type": "object",
+          "properties": {
+            "session_id": {
+              "type": "string",
+              "default": ""
+            },
+            "prompt_sha": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "session_id",
+            "prompt_sha"
+          ]
+        },
+        "TtyProvenance": {
+          "description": "`{tty: {user}}`.",
+          "type": "object",
+          "properties": {
+            "user": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "user"
+          ]
+        },
+        "CockpitKeyProvenance": {
+          "description": "`{cockpit_key: {}}`.",
+          "type": "object"
+        },
+        "AppProvenance": {
+          "description": "`{app: {}}`.",
+          "type": "object"
         }
       }
     }

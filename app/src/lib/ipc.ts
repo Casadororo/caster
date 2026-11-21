@@ -80,6 +80,10 @@ export interface Dump {
   queue_show?: PerProject;
   next_actions?: PerProject;
   session_feed?: PerProject;
+  /** The engine of each project (E4). */
+  engine_status?: PerProject;
+  /** Per project, per listed step ID: its stream as a feed. */
+  step_feed?: Record<string, PerProject>;
   /** Per project, per slice ID. */
   slice_show?: Record<string, PerProject>;
   slice_explain?: Record<string, PerProject>;
@@ -136,6 +140,12 @@ export function fixtureIpc(dump: Dump, mode?: unknown): TestIpc {
     next_actions: per(dump.next_actions, 'next_actions'),
     session_feed: per(dump.session_feed, 'session_feed'),
     session_open_terminal: null,
+    engine_status: per(dump.engine_status, 'engine_status'),
+    step_feed: (a: Record<string, unknown>) => answered(dump.step_feed?.[String(a.project)]?.[String(a.step)], `step_feed ${String(a.step)}`),
+    act_engine_start: { cancelled: true, recorded: null },
+    act_engine_stop: { cancelled: true, recorded: null },
+    act_release: { cancelled: true, recorded: null },
+    frontend_error: null,
     slice_show: bySlice(dump.slice_show, 'slice_show'),
     slice_explain: bySlice(dump.slice_explain, 'slice_explain'),
     review_show: bySlice(dump.review_show, 'review_show'),

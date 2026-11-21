@@ -9,7 +9,8 @@ use crate::ipc::types::{
     ActOutcome, AppInfo, Diagnostics, FeedAppended, HistorySpan, Notice, OwnerCheck, ProjectsView, Settings,
     SettingsPatch, SmokePage, StatusChanged,
 };
-use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
+use caster_contracts::engine::{EngineStartOutput, EngineStopOutput};
+use caster_contracts::owner::{AskAnswer, AskRelease, OwnerActOutput, QueueNote};
 use caster_contracts::review::ReviewShow;
 use caster_contracts::state::SliceDetail;
 use schemars::JsonSchema;
@@ -52,6 +53,17 @@ pub enum Input {
     RowKey,
     /// A new project's folder name: 1 to 64 of `A-Z a-z 0-9 . _ -`, checked as `ProjectName` in Rust (§11.2).
     ProjectName,
+    /// An engine step's ID (`<date>-<seq>-<kind>[-<slice>]`) that the project's step records list, never a path:
+    /// Rust maps it to the step's stream (docs/design/engine.md §9, E4).
+    StepId,
+    /// The screen whose error boundary caught a crash (`agents`, or `app` for the frame): at most 40 characters.
+    Screen,
+    /// A crash's error name (`TypeError`): at most 200 characters, redacted before `app.log`.
+    CrashName,
+    /// A crash's message: at most 2,000 characters, redacted before `app.log`.
+    CrashMessage,
+    /// A crash's stack or component stack: at most 8,000 characters, redacted before `app.log`.
+    CrashStack,
 }
 
 impl Input {
@@ -68,6 +80,11 @@ impl Input {
             Input::Note => "note",
             Input::RowKey => "row_key",
             Input::ProjectName => "project_name",
+            Input::StepId => "step_id",
+            Input::Screen => "screen",
+            Input::CrashName => "crash_name",
+            Input::CrashMessage => "crash_message",
+            Input::CrashStack => "crash_stack",
         }
     }
 
@@ -78,6 +95,11 @@ impl Input {
             Input::Reason => Some(crate::acts::REASON_MAX),
             Input::Note => Some(crate::acts::NOTE_MAX),
             Input::RowKey => Some(crate::launcher::ROW_KEY_LEN),
+            Input::StepId => Some(crate::feed::STEP_ID_MAX),
+            Input::Screen => Some(crate::diagnostics::SCREEN_MAX),
+            Input::CrashName => Some(crate::diagnostics::CRASH_NAME_MAX),
+            Input::CrashMessage => Some(crate::diagnostics::CRASH_MESSAGE_MAX),
+            Input::CrashStack => Some(crate::diagnostics::CRASH_STACK_MAX),
             Input::ProjectName => Some(crate::launcher::ProjectName::MAX),
             Input::ProjectId | Input::SliceId | Input::Date | Input::Gate | Input::CheckId | Input::ExecutorName => {
                 None
@@ -143,6 +165,12 @@ const NAME: Arg = Arg {
 const STEP: Arg = Arg {
     name: "step",
     ty: ArgType::App("ExecutorStepKind"),
+    optional: false,
+};
+
+const ENGINE_STEP: Arg = Arg {
+    name: "step",
+    ty: ArgType::Str(Input::StepId),
     optional: false,
 };
 
@@ -646,6 +674,82 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         confirm: false,
         about: "Opens the main window's DevTools when the DevTools setting is on.",
     },
+    CommandSpec {
+        name: "engine_status",
+        args: &[PROJECT],
+        returns: Shape::Contract("caster.engine.status/1"),
+        confirm: false,
+        about: "The engine's state, the steps waiting on the owner and the newest steps (registry op `engine.status`).",
+    },
+    CommandSpec {
+        name: "step_feed",
+        args: &[
+            PROJECT,
+            ENGINE_STEP,
+            Arg {
+                name: "before",
+                ty: ArgType::App("FeedSequence"),
+                optional: true,
+            },
+        ],
+        returns: Shape::Contract("caster.session.feed/1"),
+        confirm: false,
+        about: "A listed engine step's stream as a feed: the latest page, or the older page before an item's sequence number.",
+    },
+    CommandSpec {
+        name: "act_engine_start",
+        args: &[PROJECT],
+        returns: Shape::App("ActOutcomeEngineStart"),
+        confirm: true,
+        about: "Starts the project's engine, or resumes an interrupted one, after the owner check and the native confirm (registry op `engine.start`).",
+    },
+    CommandSpec {
+        name: "act_engine_stop",
+        args: &[PROJECT],
+        returns: Shape::App("ActOutcomeEngineStop"),
+        confirm: true,
+        about: "Stops the project's engine after the owner check and the native confirm; its running agent steps stay resumable (registry op `engine.stop`).",
+    },
+    CommandSpec {
+        name: "act_release",
+        args: &[PROJECT],
+        returns: Shape::App("ActOutcomeAskRelease"),
+        confirm: true,
+        about: "Send answers: the steps waiting on the owner resume now, after the owner check and the native confirm (registry op `ask.release`, provenance app).",
+    },
+    CommandSpec {
+        name: "frontend_error",
+        args: &[
+            Arg {
+                name: "screen",
+                ty: ArgType::Str(Input::Screen),
+                optional: false,
+            },
+            Arg {
+                name: "name",
+                ty: ArgType::Str(Input::CrashName),
+                optional: false,
+            },
+            Arg {
+                name: "message",
+                ty: ArgType::Str(Input::CrashMessage),
+                optional: false,
+            },
+            Arg {
+                name: "stack",
+                ty: ArgType::Str(Input::CrashStack),
+                optional: false,
+            },
+            Arg {
+                name: "components",
+                ty: ArgType::Str(Input::CrashStack),
+                optional: false,
+            },
+        ],
+        returns: Shape::Nothing,
+        confirm: false,
+        about: "A screen's crash, caught by its error boundary: capped, redacted and written to app.log.",
+    },
 ];
 
 /// The events.
@@ -779,6 +883,9 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("OwnerLanguage", input::<crate::ipc::types::OwnerLanguage>()),
         ("ExecutorStepKind", input::<crate::ipc::types::ExecutorStepKind>()),
         ("Diagnostics", output::<Diagnostics>()),
+        ("ActOutcomeEngineStart", output::<ActOutcome<EngineStartOutput>>()),
+        ("ActOutcomeEngineStop", output::<ActOutcome<EngineStopOutput>>()),
+        ("ActOutcomeAskRelease", output::<ActOutcome<AskRelease>>()),
     ]
 }
 

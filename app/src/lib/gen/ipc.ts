@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, Diagnostics, ExecutorStepKind, ExecutorsChanged, ExecutorsView, FeedAppended, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeAskRelease, ActOutcomeEngineStart, ActOutcomeEngineStop, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, Diagnostics, EngineStatus, ExecutorStepKind, ExecutorsChanged, ExecutorsView, FeedAppended, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -282,6 +282,36 @@ export function diagnosticsCopy(): Promise<void> {
 /** Opens the main window's DevTools when the DevTools setting is on. */
 export function devtoolsOpen(): Promise<void> {
   return ipc().invoke<void>('devtools_open');
+}
+
+/** The engine's state, the steps waiting on the owner and the newest steps (registry op `engine.status`). */
+export function engineStatus(project: string): Promise<EngineStatus> {
+  return ipc().invoke<EngineStatus>('engine_status', { project });
+}
+
+/** A listed engine step's stream as a feed: the latest page, or the older page before an item's sequence number. */
+export function stepFeed(project: string, step: string, before?: FeedSequence): Promise<SessionFeed> {
+  return ipc().invoke<SessionFeed>('step_feed', { project, step, before });
+}
+
+/** Starts the project's engine, or resumes an interrupted one, after the owner check and the native confirm (registry op `engine.start`). */
+export function actEngineStart(project: string): Promise<ActOutcomeEngineStart> {
+  return ipc().invoke<ActOutcomeEngineStart>('act_engine_start', { project });
+}
+
+/** Stops the project's engine after the owner check and the native confirm; its running agent steps stay resumable (registry op `engine.stop`). */
+export function actEngineStop(project: string): Promise<ActOutcomeEngineStop> {
+  return ipc().invoke<ActOutcomeEngineStop>('act_engine_stop', { project });
+}
+
+/** Send answers: the steps waiting on the owner resume now, after the owner check and the native confirm (registry op `ask.release`, provenance app). */
+export function actRelease(project: string): Promise<ActOutcomeAskRelease> {
+  return ipc().invoke<ActOutcomeAskRelease>('act_release', { project });
+}
+
+/** A screen's crash, caught by its error boundary: capped, redacted and written to app.log. */
+export function frontendError(screen: string, name: string, message: string, stack: string, components: string): Promise<void> {
+  return ipc().invoke<void>('frontend_error', { screen, name, message, stack, components });
 }
 
 /** A project's card changed. */

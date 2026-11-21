@@ -59,4 +59,10 @@ pub const COMMANDS: &[&str] = &[
     "diagnostics_get",
     "diagnostics_copy",
     "devtools_open",
+    "engine_status",
+    "step_feed",
+    "act_engine_start",
+    "act_engine_stop",
+    "act_release",
+    "frontend_error",
 ];

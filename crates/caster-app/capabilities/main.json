@@ -62,6 +62,12 @@
     "allow-setup-open",
     "allow-diagnostics-get",
     "allow-diagnostics-copy",
-    "allow-devtools-open"
+    "allow-devtools-open",
+    "allow-engine-status",
+    "allow-step-feed",
+    "allow-act-engine-start",
+    "allow-act-engine-stop",
+    "allow-act-release",
+    "allow-frontend-error"
   ]
 }

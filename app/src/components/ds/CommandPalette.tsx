@@ -24,7 +24,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const list = useRef<HTMLDivElement>(null);
   const entry = view?.projects.find((p) => p.id === view.focused);
   const items = useMemo<Item[]>(() => {
-    const go: [ScreenId | 'settings', string, string][] = [...SCREENS.map((s) => [s.id, s.label, s.id === 'project' ? 'overview' : s.id === 'needs' ? 'inbox' : s.id === 'session' ? 'chat' : s.id === 'work' ? 'board' : s.id === 'budget' ? 'gauge' : 'timeline'] as [ScreenId, string, string]), ['settings', 'Settings', 'sliders']];
+    const go: [ScreenId | 'settings', string, string][] = [...SCREENS.map((s) => [s.id, s.label, s.id === 'project' ? 'overview' : s.id === 'needs' ? 'inbox' : s.id === 'agents' ? 'agent' : s.id === 'work' ? 'board' : s.id === 'budget' ? 'gauge' : 'timeline'] as [ScreenId, string, string]), ['settings', 'Settings', 'sliders']];
     const result: Item[] = go.map(([id, label, icon]) => ({ group: 'Go to', label, icon, run: () => useAppStore.setState({ screen: id }) }));
     result.push({ group: 'Go to', label: 'All projects', icon: 'folder', run: () => void closeProject() });
     for (const slice of status?.slices ?? []) result.push({ group: 'Slices', label: slice.id, sub: slice.title, hint: slice.stage.replace('_', ' '), icon: 'doc', run: () => { selected.setState(slice.id); useAppStore.setState({ screen: 'work' }); } });

@@ -4,8 +4,8 @@
 
 use crate::confirm::{Choice, ConfirmRequest};
 use crate::ipc::types::{
-    AdoptStep, AdoptStepKind, AdoptView, ChecksView, DiffLine, FolderView, LineKind, OwnerLanguage, PlanFile, PlanView,
-    StepResult, StepState,
+    AdoptStep, AdoptStepKind, AdoptStepState, AdoptView, ChecksView, DiffLine, FolderView, LineKind, OwnerLanguage,
+    PlanFile, PlanView, StepResult,
 };
 use crate::projects::lock;
 use crate::state::AppCore;
@@ -654,7 +654,7 @@ impl Adoption {
         self.shown = None;
         if step != AdoptStepKind::Checks {
             self.checks_view = None;
-            self.checks.state = StepState::Todo;
+            self.checks.state = AdoptStepState::Todo;
             self.checks.note.clear();
             self.checks.result = None;
             self.ready = false;
@@ -745,13 +745,13 @@ fn init_apply_output(core: &AppCore, folder: &Path, lang: OwnerLanguage) -> Resu
 fn show_init(a: &mut Adoption, out: InitOutput, lang: OwnerLanguage) {
     a.lang = lang;
     if out.plan.steps.is_empty() {
-        a.init.state = StepState::Skipped;
+        a.init.state = AdoptStepState::Skipped;
         a.init.note = "already adopted; setup comes next".into();
-        a.setup.state = StepState::Todo;
+        a.setup.state = AdoptStepState::Todo;
         a.go_to(AdoptStepKind::Setup);
     } else {
         a.current = AdoptStepKind::Init;
-        a.init.state = StepState::Todo;
+        a.init.state = AdoptStepState::Todo;
         a.init.note = steps_note(out.plan.steps.len());
         a.shown = Some(ShownPlan {
             step: AdoptStepKind::Init,
@@ -769,12 +769,12 @@ fn steps_note(n: usize) -> String {
 
 fn show_setup(a: &mut Adoption, out: SetupOutput) {
     if out.plan.steps.is_empty() {
-        a.setup.state = StepState::Skipped;
+        a.setup.state = AdoptStepState::Skipped;
         a.setup.note = "already set up on this machine".into();
         a.go_to(AdoptStepKind::Checks);
     } else {
         a.current = AdoptStepKind::Setup;
-        a.setup.state = StepState::Todo;
+        a.setup.state = AdoptStepState::Todo;
         a.setup.note = steps_note(out.plan.steps.len());
         a.shown = Some(ShownPlan {
             step: AdoptStepKind::Setup,
@@ -795,10 +795,10 @@ pub(crate) fn project_plan(
 ) -> Result<AdoptView, CasterError> {
     let mut a = Adoption::new(folder, Some(project.to_string()), core.settings().owner_language);
     for step in [&mut a.git, &mut a.init, &mut a.setup, &mut a.checks] {
-        step.state = StepState::Skipped;
+        step.state = AdoptStepState::Skipped;
         step.note = "already listed as a project".into();
     }
-    a.step_mut(step).state = StepState::Todo;
+    a.step_mut(step).state = AdoptStepState::Todo;
     a.current = step;
     *lock(&core.adoption) = Some(a);
     adopt_plan(core, step, None)
@@ -822,7 +822,7 @@ pub(crate) fn begin(
         None => None,
     };
     if let Some(result) = git_failed {
-        a.git.state = StepState::Failed;
+        a.git.state = AdoptStepState::Failed;
         a.git.note = "git init failed".into();
         a.git.result = Some(result);
         a.current = AdoptStepKind::Git;
@@ -840,11 +840,11 @@ pub(crate) fn begin(
         return Ok(adopt_view(core));
     }
     if folder.join("caster.toml").is_file() {
-        a.git.state = StepState::Skipped;
+        a.git.state = AdoptStepState::Skipped;
         a.git.note = "a git repository".into();
-        a.init.state = StepState::Skipped;
+        a.init.state = AdoptStepState::Skipped;
         a.init.note = "caster.toml is there: the project is adopted".into();
-        a.setup.state = StepState::Todo;
+        a.setup.state = AdoptStepState::Todo;
         a.go_to(AdoptStepKind::Setup);
         *lock(&core.adoption) = Some(a);
         core.mode_changed();
@@ -854,10 +854,10 @@ pub(crate) fn begin(
     match init_output(core, &folder, lang) {
         Ok(out) => {
             if created {
-                a.git.state = StepState::Done;
+                a.git.state = AdoptStepState::Done;
                 a.git.note = "git init ran when the project was created".into();
             } else {
-                a.git.state = StepState::Skipped;
+                a.git.state = AdoptStepState::Skipped;
                 a.git.note = "already a git repository".into();
             }
             show_init(&mut a, out, lang);
@@ -868,7 +868,7 @@ pub(crate) fn begin(
             a.current = AdoptStepKind::Git;
         }
         Err(e) => {
-            a.git.state = StepState::Refused;
+            a.git.state = AdoptStepState::Refused;
             a.git.result = Some(failure(e, None, false));
             a.git.note = "caster init refused this folder".into();
             a.current = AdoptStepKind::Git;
@@ -890,10 +890,10 @@ fn continue_flow(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError
                 return Ok(adopt_view_locked(&guard));
             };
             match a.current {
-                AdoptStepKind::Init if a.shown.is_none() && a.init.state == StepState::Todo => {
+                AdoptStepKind::Init if a.shown.is_none() && a.init.state == AdoptStepState::Todo => {
                     Some(AdoptStepKind::Init)
                 }
-                AdoptStepKind::Setup if a.shown.is_none() && a.setup.state == StepState::Todo => {
+                AdoptStepKind::Setup if a.shown.is_none() && a.setup.state == AdoptStepState::Todo => {
                     Some(AdoptStepKind::Setup)
                 }
                 AdoptStepKind::Checks if a.checks_view.is_none() && a.checks.result.is_none() => {
@@ -960,13 +960,13 @@ pub fn adopt_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguag
             (Some(Ok(out)), _) => show_init(a, out, lang),
             (Some(Err(e)), _) => {
                 a.shown = None;
-                a.init.state = StepState::Failed;
+                a.init.state = AdoptStepState::Failed;
                 a.init.result = Some(failure(e, None, false));
             }
             (_, Some(Ok(out))) => show_setup(a, out),
             (_, Some(Err(e))) => {
                 a.shown = None;
-                a.setup.state = StepState::Failed;
+                a.setup.state = AdoptStepState::Failed;
                 a.setup.result = Some(failure(e, None, false));
             }
             (None, None) => {}
@@ -1160,7 +1160,7 @@ fn apply_git(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
                 {
                     let mut guard = lock(&core.adoption);
                     let a = guard.as_mut().ok_or_else(flow_closed)?;
-                    a.git.state = StepState::Skipped;
+                    a.git.state = AdoptStepState::Skipped;
                     a.git.note = "the folder became a git repository".into();
                     show_init(a, out, lang);
                 }
@@ -1188,11 +1188,11 @@ fn apply_git(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
         let mut guard = lock(&core.adoption);
         let a = guard.as_mut().ok_or_else(flow_closed)?;
         if let Some(e) = out.error {
-            a.git.state = StepState::Failed;
+            a.git.state = AdoptStepState::Failed;
             a.git.result = Some(failure(e, out.exit, false));
             return Ok(a.view());
         }
-        a.git.state = StepState::Done;
+        a.git.state = AdoptStepState::Done;
         a.git.note = "initialised".into();
         a.git.result = Some(StepResult {
             ok: true,
@@ -1201,7 +1201,7 @@ fn apply_git(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
             ..StepResult::default()
         });
         // Adopt comes next; its plan is read below. No check runs before setup (§11.3).
-        a.init.state = StepState::Todo;
+        a.init.state = AdoptStepState::Todo;
         a.go_to(AdoptStepKind::Init);
     }
     continue_flow(core, folder)
@@ -1243,7 +1243,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
             raw: fresh,
         });
         let current = a.step_mut(step);
-        current.state = StepState::Refused;
+        current.state = AdoptStepState::Refused;
         current.note = "the folder changed since you read the plan; read it again".into();
         current.result = None;
         return Ok(a.view());
@@ -1281,7 +1281,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
         match answer {
             Err(e) => {
                 let current = a.step_mut(step);
-                current.state = StepState::Failed;
+                current.state = AdoptStepState::Failed;
                 current.result = Some(failure(e, None, false));
                 current.note = "apply failed".into();
                 return Ok(a.view());
@@ -1290,7 +1290,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
                 let differs = !same_plan(&shown.raw, &applied_plan);
                 let Some(result) = result else {
                     let current = a.step_mut(step);
-                    current.state = StepState::Failed;
+                    current.state = AdoptStepState::Failed;
                     current.result = Some(failure(
                         CasterError::new(ErrorCode::Internal, "the apply returned no transaction result"),
                         None,
@@ -1306,7 +1306,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
                     view.note = "applied, but the apply's plan differed from the plan shown; review the result".into();
                 }
                 let current = a.step_mut(step);
-                current.state = StepState::Done;
+                current.state = AdoptStepState::Done;
                 current.result = Some(view);
                 current.note = if differs {
                     "applied with a changed-plan warning".into()
@@ -1315,7 +1315,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
                 };
                 // The next step comes on screen: setup's plan after init, the checks after setup.
                 if step == AdoptStepKind::Init {
-                    a.setup.state = StepState::Todo;
+                    a.setup.state = AdoptStepState::Todo;
                     a.go_to(AdoptStepKind::Setup);
                 } else {
                     a.go_to(AdoptStepKind::Checks);
@@ -1332,7 +1332,7 @@ pub fn adopt_undo(core: &AppCore) -> Result<AdoptView, CasterError> {
         let a = guard
             .as_ref()
             .ok_or_else(|| CasterError::new(ErrorCode::Usage, "pick a folder first"))?;
-        if a.setup_ran || matches!(a.setup.state, StepState::Done | StepState::Failed) {
+        if a.setup_ran || matches!(a.setup.state, AdoptStepState::Done | AdoptStepState::Failed) {
             return Err(CasterError::new(
                 ErrorCode::Usage,
                 "Undo init is unavailable after setup",
@@ -1358,7 +1358,7 @@ pub fn adopt_undo(core: &AppCore) -> Result<AdoptView, CasterError> {
     let mut guard = lock(&core.adoption);
     let a = guard.as_mut().ok_or_else(flow_closed)?;
     if let Some(e) = out.error {
-        a.init.state = StepState::Failed;
+        a.init.state = AdoptStepState::Failed;
         a.init.result = Some(failure(e, out.exit, true));
         return Ok(a.view());
     }
@@ -1368,11 +1368,11 @@ pub fn adopt_undo(core: &AppCore) -> Result<AdoptView, CasterError> {
         .result
         .ok_or_else(|| CasterError::new(ErrorCode::Internal, "the rollback returned no result"))?;
     a.go_to(AdoptStepKind::Init);
-    a.init.state = StepState::Todo;
+    a.init.state = AdoptStepState::Todo;
     a.init.result = Some(applied(&result, true));
     a.init.note = "undone; read init's plan again to reapply".into();
     a.init_txn = None;
-    a.setup.state = StepState::Todo;
+    a.setup.state = AdoptStepState::Todo;
     a.setup.result = None;
     a.setup.note.clear();
     Ok(a.view())
@@ -1416,9 +1416,9 @@ fn run_checks_after(core: &AppCore, folder: &Path) {
                 .filter(|c| c.check.status == caster_contracts::adopt::CheckStatus::Fail)
                 .count();
             a.checks.state = if failing > 0 {
-                StepState::Failed
+                AdoptStepState::Failed
             } else {
-                StepState::Done
+                AdoptStepState::Done
             };
             a.checks.note = if failing > 0 {
                 format!("{failing} of {} checks fail", checks.checks.len())
@@ -1429,7 +1429,7 @@ fn run_checks_after(core: &AppCore, folder: &Path) {
             a.checks_view = Some(checks);
         }
         Err(e) => {
-            a.checks.state = StepState::Failed;
+            a.checks.state = AdoptStepState::Failed;
             a.checks.result = Some(failure(e, None, false));
             a.checks.note = "checks did not run".into();
             a.checks_view = None;
@@ -1463,7 +1463,7 @@ pub fn setup_checks(core: &AppCore) -> Result<AdoptView, CasterError> {
         let a = guard
             .as_mut()
             .ok_or_else(|| CasterError::new(ErrorCode::Usage, "no folder is being set up"))?;
-        if !matches!(a.setup.state, StepState::Done | StepState::Skipped) {
+        if !matches!(a.setup.state, AdoptStepState::Done | AdoptStepState::Skipped) {
             return Err(CasterError::new(ErrorCode::Usage, "the checks run after setup"));
         }
         a.go_to(AdoptStepKind::Checks);
@@ -1490,14 +1490,14 @@ pub fn setup_fix(core: &AppCore, check: &str) -> Result<AdoptView, CasterError> 
     match crate::checks::fix_kind(&fix) {
         Some(crate::checks::FixKind::Init) => {
             if let Some(a) = lock(&core.adoption).as_mut() {
-                a.init.state = StepState::Todo;
+                a.init.state = AdoptStepState::Todo;
                 a.go_to(AdoptStepKind::Init);
             }
             continue_flow(core, &folder)
         }
         Some(crate::checks::FixKind::Setup) => {
             if let Some(a) = lock(&core.adoption).as_mut() {
-                a.setup.state = StepState::Todo;
+                a.setup.state = AdoptStepState::Todo;
                 a.go_to(AdoptStepKind::Setup);
             }
             continue_flow(core, &folder)

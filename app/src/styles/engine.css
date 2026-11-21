@@ -1,0 +1,24 @@
+/* The engine's screens (brief E4): the Engine panel of Overview, Agents, and the waiting steps of Needs you. */
+.engine-acts{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.engine-off{font-size:12px;max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.engine-reason{display:flex;align-items:center;gap:7px;margin:-4px 0 10px;color:var(--t2);font-size:12.5px}
+.eng-row{padding:10px 14px;border-top:1px solid var(--line)}
+.eng-row:first-child{border-top:0}
+.eng-top{display:flex;align-items:center;gap:9px;min-width:0;font-size:13px;white-space:nowrap}
+.eng-top .age{display:flex;align-items:center;gap:5px;color:var(--t3);font-size:12px}
+.eng-line{margin:6px 0 0 17px;color:var(--t2);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agents .steps{display:flex;flex-direction:column;gap:14px}
+.step-card{border:1px solid var(--line);border-radius:11px;background:var(--bg2);overflow:hidden}
+.step-card.live{border-color:var(--acc-line)}
+.step-h{display:flex;align-items:center;gap:9px;padding:11px 14px 4px;min-width:0;font-size:13px;white-space:nowrap}
+.step-who,.step-age{display:inline-flex;align-items:center;gap:5px;color:var(--t2);font-size:12px}
+.step-cost{color:var(--t2);font-size:12px}
+.step-id{padding:0 14px 10px 31px;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.step-none{margin:0;padding:0 14px 12px 31px;font-size:12px}
+.step-stream{border-top:1px solid var(--line);background:var(--bg1);padding:14px 18px;display:flex;flex-direction:column;gap:12px;max-height:520px;overflow:auto}
+.steps-more{margin-top:12px;font-size:12px}
+.bad-text{color:var(--bad)}
+.needs-steps{display:flex;flex-direction:column;margin-bottom:22px}
+.needs-steps .row{display:flex;align-items:center;gap:9px;padding:9px 14px;border-top:1px solid var(--line);font-size:13px}
+.needs-steps .row:first-child{border-top:0}
+.needs-steps-f{background:var(--bg2)}

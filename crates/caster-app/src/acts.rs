@@ -1,5 +1,6 @@
 //! The owner act impls behind the commands of docs/design/app.md §3.4 (D5a's rows): hold, go, sign off, answer,
-//! allow protected paths, and the queue note.
+//! allow protected paths, and the queue note; and the engine's acts of docs/design/engine.md §9 (E4): Start and
+//! Resume engine, Stop, and Send answers.
 //!
 //! Every act runs the same steps, in this order:
 //!
@@ -23,7 +24,8 @@ use crate::projects::Slot;
 use crate::send::Target;
 use crate::state::AppCore;
 use crate::worker::Job;
-use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
+use caster_contracts::engine::{EngineStartOutput, EngineStatus, EngineStopOutput, StepKind, StepState};
+use caster_contracts::owner::{AskAnswer, AskRelease, OwnerActOutput, QueueNote};
 use caster_contracts::session::SessionInfo;
 use caster_contracts::state::OwnerState;
 use caster_contracts::{CasterError, ErrorCode};
@@ -44,7 +46,8 @@ const NAME_MAX: usize = 64;
 /// How much of a free text the dialog shows before it says how much more there is (§2.8).
 const SHOWN_MAX: usize = 1500;
 
-/// The registry ops the app may run for the owner: each `Effect::Owner`, except the queue note's `Effect::Ops`.
+/// The registry ops the app may run for the owner: each `Effect::Owner`, except the queue note's `Effect::Ops`. The
+/// engine's start (Start and Resume engine), its stop and Send answers joined in E4 (docs/design/engine.md §9).
 pub const ACT_OPS: &[&str] = &[
     "hold",
     "go",
@@ -53,7 +56,13 @@ pub const ACT_OPS: &[&str] = &[
     "allow-protected",
     "attest-private",
     "queue.note",
+    "engine.start",
+    "engine.stop",
+    "ask.release",
 ];
+
+/// How many steps the engine acts read to word their dialogs.
+const ENGINE_STEPS: u32 = 50;
 
 /// A text on one line: runs of whitespace, line breaks included, become one space.
 fn one_line(s: &str) -> String {
@@ -136,6 +145,18 @@ fn owner_gate(core: &AppCore, ctx: &Ctx) -> Result<(), CasterError> {
 fn owner_state(core: &AppCore, ctx: &Ctx) -> Result<OwnerState, CasterError> {
     let v = crate::reads::run_read(core, ctx, "owner.state", json!({}))?;
     serde_json::from_value(v).map_err(|e| CasterError::new(ErrorCode::Internal, e.to_string()))
+}
+
+/// `engine.status` on the act's context, typed.
+fn engine_status(core: &AppCore, ctx: &Ctx) -> Result<EngineStatus, CasterError> {
+    let v = crate::reads::run_read(core, ctx, "engine.status", json!({ "limit": ENGINE_STEPS }))?;
+    serde_json::from_value(v).map_err(|e| CasterError::new(ErrorCode::Internal, e.to_string()))
+}
+
+/// A step as the engine dialogs name it: `<step> (<kind> <slice>)`.
+fn step_name(step: &str, kind: StepKind, slice: Option<&str>) -> String {
+    let slice = slice.map(|s| format!(" {s}")).unwrap_or_default();
+    format!("{step} ({}{slice})", kind.as_str())
 }
 
 /// The orchestrator session of a project, when one is found and live; else why none can be opened.
@@ -437,6 +458,141 @@ pub fn queue_note(core: &AppCore, project: &str, text: &str) -> Result<ActOutcom
             verb: "Add",
             note: true,
             texts: vec![text.clone()],
+        })
+    })
+}
+
+/// `act_engine_start`: Start… on the Engine panel, or Resume engine… when `engine status` says the engine was
+/// interrupted (docs/design/engine.md §8, §9). One op either way, `engine.start`: it starts `caster-engine` detached,
+/// and the new engine resumes the steps the last one left. Refused before the dialog while an engine runs.
+pub fn act_engine_start(core: &AppCore, project: &str) -> Result<ActOutcome<EngineStartOutput>, CasterError> {
+    core.require_slot(project)?;
+    run(core, project, |slot, ctx| {
+        let status = engine_status(core, ctx)?;
+        if status.live {
+            return Err(CasterError::new(
+                ErrorCode::RunActive,
+                format!(
+                    "the engine of {} is already running (pid {})",
+                    slot.id,
+                    status.pid.unwrap_or_default()
+                ),
+            ));
+        }
+        let (title, verb, what) = if status.interrupted {
+            (
+                "Resume the engine",
+                "Resume",
+                format!(
+                    "Resume engine: {}.\nThe engine starts again and resumes the steps it left.",
+                    status.reason
+                ),
+            )
+        } else {
+            (
+                "Start the engine",
+                "Start",
+                "Start engine: it runs the next actions, starting an agent only for a step that needs reasoning, \
+                 until you stop it. A usage limit the last engine hit is lifted."
+                    .to_string(),
+            )
+        };
+        Ok(Plan {
+            op: "engine.start",
+            input: json!({}),
+            title: title.into(),
+            what,
+            writes: "Starts caster-engine as a detached process in the main checkout; the engine records \
+                     engine.started in the ledger."
+                .into(),
+            verb,
+            note: false,
+            texts: Vec::new(),
+        })
+    })
+}
+
+/// `act_engine_stop`: Stop… on the Engine panel. The engine cancels its running agent steps, which stay resumable;
+/// the op waits for its lock to go (30 s by default). Refused before the dialog when no engine runs.
+pub fn act_engine_stop(core: &AppCore, project: &str) -> Result<ActOutcome<EngineStopOutput>, CasterError> {
+    core.require_slot(project)?;
+    run(core, project, |slot, ctx| {
+        let status = engine_status(core, ctx)?;
+        if !status.live {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("the engine of {} is not running", slot.id),
+            ));
+        }
+        let running: Vec<String> = status
+            .steps
+            .iter()
+            .filter(|s| s.state == StepState::Running)
+            .map(|s| step_name(&s.step, s.kind, s.slice.as_deref()))
+            .collect();
+        let steps = if running.is_empty() {
+            "No step is running.".to_string()
+        } else {
+            format!(
+                "Its running steps are cancelled and stay resumable:\n    {}",
+                shown(&running.join("\n    "))
+            )
+        };
+        Ok(Plan {
+            op: "engine.stop",
+            input: json!({}),
+            title: "Stop the engine".into(),
+            what: format!("Stop engine (pid {}).\n{steps}", status.pid.unwrap_or_default()),
+            writes: "Writes the stop request and waits up to 30 s for the engine to stop; the next start resumes \
+                     the cancelled steps."
+                .into(),
+            verb: "Stop",
+            note: false,
+            texts: Vec::new(),
+        })
+    })
+}
+
+/// `act_release`: Send answers… on Needs you (docs/design/engine.md §7). The steps that wait on the owner resume at
+/// the engine's next tick, each unanswered question with its default, or named for the agent to choose when it has
+/// none. Refused before the dialog when no step waits.
+pub fn act_release(core: &AppCore, project: &str) -> Result<ActOutcome<AskRelease>, CasterError> {
+    core.require_slot(project)?;
+    run(core, project, |_, ctx| {
+        let status = engine_status(core, ctx)?;
+        if status.waiting.is_empty() {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "no engine step waits on your answers",
+            ));
+        }
+        let lines: Vec<String> = status
+            .waiting
+            .iter()
+            .map(|w| {
+                let on = if w.questions.is_empty() {
+                    "its questions".to_string()
+                } else {
+                    w.questions.join(", ")
+                };
+                format!("{} on {on}", step_name(&w.step, w.kind, w.slice.as_deref()))
+            })
+            .collect();
+        Ok(Plan {
+            op: "ask.release",
+            input: json!({}),
+            title: "Send answers".into(),
+            what: format!(
+                "Send answers: the steps waiting on you resume now:\n    {}\nAn unanswered question takes its \
+                 default; one without a default is named for the agent to choose.",
+                shown(&lines.join("\n    "))
+            ),
+            writes: "Records the release in the ledger (provenance: app); the engine resumes the steps at its next \
+                     tick."
+                .into(),
+            verb: "Send answers",
+            note: false,
+            texts: Vec::new(),
         })
     })
 }

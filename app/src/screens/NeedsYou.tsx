@@ -3,6 +3,7 @@ import { useStore } from 'zustand';
 import type { Question } from '../lib/gen/contracts';
 import * as acts from '../lib/acts';
 import { clock, count } from '../lib/format';
+import { KIND_TEXT, actsOff, engineStatus, sendAnswers, useEnginePoll } from '../lib/engine';
 import { useAppStore } from '../lib/stores/app';
 import { ownerState, questions } from '../lib/stores/reads';
 import { Badge } from '../components/ds/Badge';
@@ -20,6 +21,8 @@ export function NeedsYou() {
   const owner = useStore(ownerState.value);
   const asked = useStore(questions.value);
   const acting = useStore(acts.acting);
+  const engine = useStore(engineStatus);
+  useEnginePoll();
   const [focusedN, setFocusedN] = useState<number | null>(null);
   const [picks, setPicks] = useState<Record<number, string[]>>({});
   const [notes, setNotes] = useState<Record<number, string>>({});
@@ -34,7 +37,8 @@ export function NeedsYou() {
   const waiting = (status?.sessions ?? []).filter((s) => s.needs !== '');
   const verdict = status?.card.budget.verdict ?? 'go';
   const rejected = (status?.slices ?? []).filter((r) => r.flags.includes('rejected') && !r.flags.includes('diagnose'));
-  const total = (hold?.active ? 1 : 0) + open.length + readyGates.length + protectedReqs.length + waiting.length + (verdict === 'go' ? 0 : 1) + rejected.length;
+  const steps = engine?.waiting ?? [];
+  const total = (hold?.active ? 1 : 0) + (steps.length ? 1 : 0) + open.length + readyGates.length + protectedReqs.length + waiting.length + (verdict === 'go' ? 0 : 1) + rejected.length;
   const ready = owner !== null && asked !== null;
   const can = acts.canAct(info);
   const focusedQ = open.find((q) => q.n === focusedN) ?? open[0] ?? null;
@@ -95,6 +99,7 @@ export function NeedsYou() {
   return <div className="page" data-testid="screen-needs" data-ready={ready ? 'true' : undefined} aria-labelledby="needs-title"><div className="needs">
     <div className="phead"><div><h1 id="needs-title">Needs you</h1><div className="sub">{total ? `${total} item${total > 1 ? 's wait' : ' waits'} on you` : 'Nothing waits on you'}</div></div><span className="t3" data-testid="needs-count">{total} open</span></div>
     <div className={`holdbar${hold?.active ? ' on' : ''}`} data-testid="needs-hold"><div className="hi"><Icon name="pause" size={16}/></div><div className="ht"><b>HOLD is {hold?.active ? 'on' : 'off'}</b><span>{hold?.active ? `Since ${clock(hold.since) || 'the last snapshot'}${hold.reason ? ` · ${hold.reason}` : ''}. Nothing new starts until you release it.` : 'Work flows normally. HOLD pauses every lane and merge until you release it.'}</span></div>{can && !hold?.active && <input className="inp" data-testid="hold-reason" aria-label="Hold reason (optional)" placeholder="Reason (optional)" maxLength={acts.REASON_MAX} value={holdReason} onChange={(e) => setHoldReason(e.target.value)}/>} {can && <Button primary={hold?.active} data-testid={hold?.active ? 'act-go' : 'act-hold'} disabled={acting} onClick={() => hold?.active ? void acts.go(project) : void acts.hold(project, holdReason).then((ok) => { if (ok) setHoldReason(''); })}>{hold?.active ? 'Release…' : 'Hold…'}<Kbd>{hold?.active ? 'G' : 'H'}</Kbd></Button>}</div>
+    {steps.length > 0 && <><div className="sh"><h2>Engine steps waiting on you</h2><span className="n">{steps.length}</span></div><div className="box needs-steps" data-testid="needs-steps">{steps.map((w) => <div className="row" data-testid="needs-step" key={w.step}><Icon name="agent" size={14}/><b>{KIND_TEXT[w.kind] ?? w.kind}</b>{w.slice && <Chip id={w.slice}/>}<span>waits on {w.questions.length ? w.questions.join(', ') : 'your answers'}{w.since && <span className="t3"> · since {clock(w.since)}</span>}</span><span className="mono t3">{w.step}</span></div>)}<div className="row needs-steps-f"><span className="t3">Answer what you want first: an unanswered question takes its default, or is named for the agent to choose.</span><span className="sp"/>{can ? <Button primary data-testid="act-release" disabled={acting} onClick={() => void sendAnswers(project)}>Send answers…</Button> : <span className="t3" data-testid="release-off" title={actsOff(info)?.why}><Icon name="lock" size={12}/>{actsOff(info)?.label}</span>}</div></div></>}
     <div className="sh"><h2>Questions</h2><span className="n">{open.length} open</span></div>
     {!ready ? <p className="t3">Loading…</p> : open.length === 0 ? <EmptyState title="No open questions">The orchestrator asks here when a decision is yours.</EmptyState> : open.map((q) => <article className={`qcard${can && focusedQ?.n === q.n ? ' focused' : ''}`} data-testid="needs-question" aria-label={`Question ${q.n}`} key={q.n} onFocus={() => setFocusedN(q.n)} onClick={() => setFocusedN(q.n)}>
       <div className="q-top"><span className="q-id">Q{q.n}</span><b>{q.title}</b>{q.group && <span>· {q.group}</span>}<span className="sp"/>{q.blocks.length > 0 && <><span>blocks</span>{q.blocks.map((id) => <Chip id={id} key={id}/>)}</>}</div>

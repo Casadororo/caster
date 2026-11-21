@@ -12,7 +12,7 @@ mod common;
 
 use caster_app::adopt::{self, NativeCli};
 use caster_app::confirm::{Choice, FakeConfirm};
-use caster_app::ipc::types::{AdoptStepKind, ModeWord, StepState};
+use caster_app::ipc::types::{AdoptStepKind, AdoptStepState, ModeWord};
 use caster_app::launcher;
 use caster_app::paths::{AppPaths, plain};
 use caster_app::projects::LaunchOpts;
@@ -132,6 +132,9 @@ struct Rig {
     git: caster_op::fakes::GitTestEnv,
     core: AppCore,
     confirm: Arc<FakeConfirm>,
+    /// The whole environment of a process the test starts itself: the runner's system variables, the scratch
+    /// machine's and the extra ones.
+    child_env: Vec<(String, OsString)>,
 }
 
 impl Rig {
@@ -143,8 +146,15 @@ impl Rig {
 }
 
 fn rig(cli: &Path) -> Rig {
+    rig_with(cli, |_| Vec::new())
+}
+
+/// [`rig`] with `extra` variables (of the scratch dir) for the app, its CLI children and the test's own children;
+/// they win over the runner's (`PATH`).
+fn rig_with(cli: &Path, extra: impl FnOnce(&Path) -> Vec<(String, OsString)>) -> Rig {
     let tmp = tempfile::Builder::new().prefix("caster-real-cli").tempdir().unwrap();
     let scratch = plain(&std::fs::canonicalize(tmp.path()).unwrap());
+    let extra = extra(&scratch);
     let dir = |d: &str| {
         let p = scratch.join(d);
         std::fs::create_dir_all(&p).unwrap();
@@ -192,6 +202,16 @@ fn rig(cli: &Path) -> Rig {
     for (k, v) in caster_testkit::system_env() {
         facts.insert(k.to_string(), v.to_string_lossy().into_owned());
     }
+    let mut child_env: BTreeMap<String, OsString> = caster_testkit::system_env()
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    child_env.extend(vars.iter().cloned());
+    for (k, v) in &extra {
+        facts.insert(k.clone(), v.to_string_lossy().into_owned());
+        child_env.insert(k.clone(), v.clone());
+    }
+    vars.extend(extra);
     let env = caster_op::EnvFacts::from_vars(facts, false, false).with_ancestry(None);
     let launch = LaunchOpts {
         data_dir: Some(data.clone()),
@@ -216,6 +236,7 @@ fn rig(cli: &Path) -> Rig {
         git,
         core,
         confirm,
+        child_env: child_env.into_iter().collect(),
     }
 }
 
@@ -240,7 +261,7 @@ fn real_cli_create_to_open() {
     let folder = projects.join("acme");
     assert!(folder.join(".git").exists(), "git init ran in the new folder");
     let view = mode.setup.expect("the setup flow");
-    assert_eq!(view.steps[0].state, StepState::Done, "{:?}", view.steps[0]);
+    assert_eq!(view.steps[0].state, AdoptStepState::Done, "{:?}", view.steps[0]);
     assert_eq!(
         view.current,
         Some(AdoptStepKind::Init),
@@ -251,7 +272,7 @@ fn real_cli_create_to_open() {
 
     // Adopt: caster init --yes, then setup's plan.
     let view = adopt::adopt_apply(&core, AdoptStepKind::Init, None).unwrap();
-    assert_eq!(view.steps[1].state, StepState::Done, "{:?}", view.steps[1]);
+    assert_eq!(view.steps[1].state, AdoptStepState::Done, "{:?}", view.steps[1]);
     assert!(folder.join("caster.toml").is_file());
     assert_eq!(view.current, Some(AdoptStepKind::Setup), "{:?}", view.steps[2]);
     let plan = view.plan.clone().expect("setup's plan");
@@ -277,7 +298,7 @@ fn real_cli_create_to_open() {
 
     // Set up on this machine: caster setup --yes, then the checks run once.
     let view = adopt::adopt_apply(&core, AdoptStepKind::Setup, None).unwrap();
-    assert_eq!(view.steps[2].state, StepState::Done, "{:?}", view.steps[2]);
+    assert_eq!(view.steps[2].state, AdoptStepState::Done, "{:?}", view.steps[2]);
     reached("setup --yes");
     assert_eq!(view.current, Some(AdoptStepKind::Checks));
     let checks = view
@@ -343,7 +364,7 @@ fn real_cli_open_folder_without_git() {
     assert_eq!(mode.mode, ModeWord::Setup);
     let view = mode.setup.expect("the setup flow");
     assert_eq!(view.current, Some(AdoptStepKind::Git), "{:?}", view.steps);
-    assert_eq!(view.steps[0].state, StepState::Todo);
+    assert_eq!(view.steps[0].state, AdoptStepState::Todo);
     assert!(
         view.steps[0].note.contains("not a git repository"),
         "{:?}",
@@ -353,7 +374,7 @@ fn real_cli_open_folder_without_git() {
 
     let view = adopt::adopt_apply(&rig.core, AdoptStepKind::Git, None).unwrap();
     assert!(folder.join(".git").is_dir(), "git init ran in the folder");
-    assert_eq!(view.steps[0].state, StepState::Done, "{:?}", view.steps[0]);
+    assert_eq!(view.steps[0].state, AdoptStepState::Done, "{:?}", view.steps[0]);
     assert_eq!(view.current, Some(AdoptStepKind::Init), "{:?}", view.steps[1]);
     let plan = view.plan.expect("init's plan");
     assert!(plan.files.iter().any(|f| f.path == "caster.toml"), "{:?}", plan.files);
@@ -410,4 +431,510 @@ fn real_cli_open_folder_inside_a_repository() {
         plan.files
     );
     assert!(!outer.join("caster.toml").exists() && !folder.join("caster.toml").exists());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The engine's screens on the real CLI (brief E4).
+
+/// The slice the engine builds.
+const SLICE: &str = "G1-S1";
+
+/// What the walk says as it goes, for the report.
+fn walk(step: &str) {
+    eprintln!("real_cli_engine_panel_and_agents: {step}");
+}
+
+/// A run of the fake `claude` in the queue: its stream lines as `<name>.jsonl`, its settings as `<name>.env`.
+fn queue_run(queue: &Path, name: &str, lines: &[serde_json::Value], env: &[(&str, String)]) {
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    std::fs::write(queue.join(format!("{name}.jsonl")), text.join("\n") + "\n").unwrap();
+    let env: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    std::fs::write(queue.join(format!("{name}.env")), env.join("\n")).unwrap();
+}
+
+fn init_line() -> serde_json::Value {
+    serde_json::json!({"type": "system", "subtype": "init", "session_id": "{session}", "cwd": "{cwd}", "note": "{prompt}"})
+}
+
+fn said(text: &str) -> serde_json::Value {
+    serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+}
+
+fn result_line(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "session_id": "{session}", "num_turns": 2,
+        "result": text, "total_cost_usd": 0.25, "usage": {"input_tokens": 1000, "output_tokens": 200}
+    })
+}
+
+/// A complete brief for `id` whose acceptance checks that `file` exists.
+fn brief_text(id: &str, file: &str) -> String {
+    format!(
+        "# {id}: Add the greeting\n<!-- caster mode=FULL executor=claude effort=high -->\n## Goal\nThe repository holds \
+         `{file}`.\n## Inputs\n- `caster.toml`\n## Behaviours\n- `{file}` exists and holds one line.\n## Code map\n\
+         - `{file}:1` - the new file\n## Acceptance\n```acceptance\nrun: test -f {file}\nentry: tests/files.rs::file_exists\n\
+         ```\n## Out of scope\nEverything else.\n## Coordination\ntouches: {file}\n## Stop rule\nStop when the acceptance \
+         passes.\n## Effort\nOne hour.\n"
+    )
+}
+
+/// Runs `program` in `dir` with the rig's whole environment: the exit code, stdout and stderr.
+fn run_in(env: &[(String, OsString)], program: &Path, dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_os_str())))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap_or_else(|e| panic!("{} runs: {e}", program.display()));
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `caster <args> --json` of the build under test; its `data`, or a panic with the envelope.
+fn caster_json(env: &[(String, OsString)], cli: &Path, dir: &Path, args: &[&str]) -> serde_json::Value {
+    let mut all: Vec<&str> = args.to_vec();
+    all.push("--json");
+    let (code, out, err) = run_in(env, cli, dir, &all);
+    let v: serde_json::Value =
+        serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("caster {args:?}: {e}: {out}\n{err}"));
+    assert_eq!(
+        (code, &v["ok"]),
+        (Some(0), &serde_json::json!(true)),
+        "caster {args:?}: {v:#}\n{err}"
+    );
+    v["data"].clone()
+}
+
+/// Git in `dir`, hermetic, with the rig's environment (its `PATH` finds the `caster` the generated hooks run).
+fn git_in(env: &[(String, OsString)], dir: &Path, args: &[&str]) -> String {
+    let (code, out, err) = run_in(env, Path::new("git"), dir, args);
+    assert_eq!(code, Some(0), "git {args:?}: {out}\n{err}");
+    out.trim().to_string()
+}
+
+/// Polls `f` every 200 ms until it holds, for at most `secs`; panics with `what` and the engine's log tail.
+fn until(what: &str, secs: u64, ops: &Path, mut f: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while !f() {
+        if std::time::Instant::now() >= deadline {
+            let log = std::fs::read_to_string(caster_state::engine::log_path(ops)).unwrap_or_default();
+            let tail: Vec<&str> = log.lines().rev().take(40).collect();
+            panic!(
+                "{what}: not within {secs} s; engine log (newest first):\n{}",
+                tail.join("\n")
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// The newest build step of [`SLICE`], when the engine has one.
+fn build_step(ops: &Path) -> Option<caster_contracts::engine::StepRecord> {
+    caster_state::engine::read_steps(ops)
+        .into_iter()
+        .rev()
+        .find(|s| s.kind == caster_contracts::engine::StepKind::Build && s.slice.as_deref() == Some(SLICE))
+}
+
+/// Kills what the walk started, passed or not: every engine it started and every fake run that wrote its pid.
+struct Cleanup {
+    engines: std::cell::RefCell<Vec<u32>>,
+    queue: PathBuf,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let mut pids: Vec<u32> = self.engines.borrow().clone();
+        if let Ok(rd) = std::fs::read_dir(&self.queue) {
+            for e in rd
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "pid"))
+            {
+                if let Some(pid) = std::fs::read_to_string(e.path())
+                    .ok()
+                    .and_then(|t| t.trim().parse().ok())
+                {
+                    pids.push(pid);
+                }
+            }
+        }
+        for pid in pids {
+            kill_tree(pid);
+        }
+    }
+}
+
+/// Kills a process and its children.
+fn kill_tree(pid: u32) {
+    let pid = pid.to_string();
+    let _ = if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid])
+            .output()
+    } else {
+        std::process::Command::new("kill").args(["-9", &pid]).output()
+    };
+}
+
+/// The entry walk of brief E4 on the real CLI: a project adopted through the CLI under test, `caster-engine` of that
+/// build on the rig's `PATH` and its `fake-exec` as `[claude] cli` playing a `FAKE_EXEC_QUEUE` (never the real
+/// `claude`). Start… is confirmed; the Engine panel reads running; Agents shows the build step's stream; the step
+/// waits on Q1, asked as its MCP server asks; Send answers… resumes it; Stop…; `caster engine status --json` through
+/// the CLI reads stopped; a killed engine reads interrupted, and Resume engine… starts it again. Every engine act
+/// goes through `acts::run`: the owner check, the native confirm (scripted) and `ACT_OPS`.
+#[test]
+fn real_cli_engine_panel_and_agents() {
+    use caster_app::{acts, feed, reads};
+    use caster_contracts::engine::StepState;
+    use serde_json::json;
+
+    let Some(cli) = test_cli() else {
+        eprintln!("real_cli_engine_panel_and_agents: CASTER_TEST_CLI is not set; the engine walk did not run");
+        return;
+    };
+    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let build_dir = cli.parent().unwrap().to_path_buf();
+    for bin in ["caster-engine", "fake-exec"] {
+        assert!(
+            build_dir.join(exe(bin)).is_file(),
+            "{} is not built beside the CLI under test: cargo build -p caster-engine -p caster-testkit",
+            exe(bin)
+        );
+    }
+    let mut rig = rig_with(&cli, |scratch| {
+        // Copies of that build's engine and fake: a leftover process never locks the build's output.
+        let bin = scratch.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["caster-engine", "fake-exec"] {
+            std::fs::copy(build_dir.join(exe(name)), bin.join(exe(name))).unwrap();
+        }
+        let queue = scratch.join("queue");
+        std::fs::create_dir_all(&queue).unwrap();
+        let system: Vec<PathBuf> = caster_testkit::system_env()
+            .into_iter()
+            .find(|(k, _)| *k == "PATH")
+            .map(|(_, v)| std::env::split_paths(&v).collect())
+            .unwrap_or_default();
+        let path = std::env::join_paths([bin, build_dir.clone()].into_iter().chain(system)).unwrap();
+        vec![
+            ("PATH".to_string(), path),
+            ("FAKE_EXEC_QUEUE".to_string(), OsString::from(fwd(&queue))),
+        ]
+    });
+    let queue = rig.scratch.join("queue");
+    let cleanup = Cleanup {
+        engines: std::cell::RefCell::new(Vec::new()),
+        queue: queue.clone(),
+    };
+    let env = rig.child_env.clone();
+
+    // Adopt through the real CLI: Create, init, setup, the checks, Open project.
+    let mode = launcher::launcher_create(&rig.core, "acme").unwrap();
+    assert_eq!(mode.setup.as_ref().and_then(|v| v.current), Some(AdoptStepKind::Init));
+    let folder = rig.projects.join("acme");
+    let view = adopt::adopt_apply(&rig.core, AdoptStepKind::Init, None).unwrap();
+    assert_eq!(view.current, Some(AdoptStepKind::Setup), "{:?}", view.steps);
+    let root = norm(&rig.scratch.to_string_lossy());
+    let plan = view.plan.clone().expect("setup's plan");
+    let outside: Vec<&str> = plan
+        .files
+        .iter()
+        .map(|f| f.path.as_str())
+        .filter(|p| absolute(p) && !norm(p).starts_with(&root))
+        .collect();
+    if !outside.is_empty() {
+        eprintln!(
+            "real_cli_engine_panel_and_agents: stopped at setup --plan: writes outside the scratch dir: {outside:?}"
+        );
+        return;
+    }
+    std::fs::write(
+        rig.scratch.join("fake").join("version.txt"),
+        plugin_version(&view).unwrap_or_default(),
+    )
+    .unwrap();
+    let view = adopt::adopt_apply(&rig.core, AdoptStepKind::Setup, None).unwrap();
+    assert!(view.ready, "{:?}", view.steps);
+    let mode = adopt::setup_open(&rig.core).unwrap();
+    assert_eq!(mode.project.as_deref(), Some("acme"));
+    walk("adopted acme through the CLI under test (init, setup, checks, Open project)");
+
+    // The owner's settings and commit, then a planned and briefed slice, all through the CLI's own commands.
+    let toml_path = folder.join("caster.toml");
+    let text = std::fs::read_to_string(&toml_path).unwrap();
+    assert!(
+        text.contains("verify = \"\""),
+        "the generic preset leaves the gate unset: {text}"
+    );
+    let text = text
+        .replace("verify = \"\"", "verify = \"test -f caster.toml\"")
+        .replace("require_private = \"verify\"", "require_private = false");
+    std::fs::write(&toml_path, text).unwrap();
+    caster_json(&env, &cli, &folder, &["gate", "install"]);
+    git_in(&env, &folder, &["add", "-A"]);
+    git_in(
+        &env,
+        &folder,
+        &[
+            "commit",
+            "-q",
+            "--cleanup=strip",
+            "-m",
+            "Owner 2026-01-01: adopt caster\n\nCaster-Stage: owner",
+        ],
+    );
+    caster_json(
+        &env,
+        &cli,
+        &folder,
+        &["slice", "new", SLICE, "--title", "Add the greeting", "--commit"],
+    );
+    let brief = caster_json(&env, &cli, &folder, &["brief", "new", SLICE]);
+    let rel = brief["path"].as_str().unwrap().to_string();
+    std::fs::write(folder.join(&rel), brief_text(SLICE, "src/greeting.txt")).unwrap();
+    caster_json(&env, &cli, &folder, &["brief", "commit", SLICE, "-m", "brief G1-S1"]);
+    assert_eq!(git_in(&env, &folder, &["status", "--porcelain"]), "");
+    walk("G1-S1 planned and briefed through the CLI");
+
+    // `[claude] cli` is that build's fake-exec, and the queue holds its runs: the build that waits on Q1, then three
+    // slow runs (the resume after Send answers, the one after the restart, the one after the kill).
+    let fake_claude = fwd(&rig
+        .scratch
+        .join("fake")
+        .join(if cfg!(windows) { "claude.cmd" } else { "claude" }));
+    let user = std::fs::read_to_string(&rig.config).unwrap();
+    assert!(user.contains(&fake_claude), "{user}");
+    let fake_exec = fwd(&rig.scratch.join("bin").join(exe("fake-exec")));
+    std::fs::write(&rig.config, user.replace(&fake_claude, &fake_exec)).unwrap();
+    let pid_file = |n: &str| ("FAKE_EXEC_PID_FILE", fwd(&queue.join(format!("{n}.pid"))));
+    queue_run(
+        &queue,
+        "01-build",
+        &[
+            init_line(),
+            said("The wording of the greeting is the owner's call."),
+            result_line("I asked the owner.\nStatus: waiting on Q1"),
+        ],
+        &[("FAKE_EXEC_DELAY_MS", "5000".into()), pid_file("01")],
+    );
+    for n in ["02", "03", "04"] {
+        queue_run(
+            &queue,
+            &format!("{n}-resume"),
+            &[init_line(), said("Writing the greeting."), result_line("Done.")],
+            &[("FAKE_EXEC_DELAY_MS", "120000".into()), pid_file(n)],
+        );
+    }
+
+    // Start…, confirmed: the owner check, the native confirm and `engine.start`.
+    let confirm = Arc::new(FakeConfirm::new(Choice::Act));
+    rig.core.set_confirm(confirm.clone());
+    rig.confirm = confirm.clone();
+    let factory = rig.core.slot("acme").unwrap().factory().cloned().unwrap();
+    let ops = factory().unwrap().project.unwrap().ops_dir;
+    let started = acts::act_engine_start(&rig.core, "acme").unwrap();
+    let started = started.recorded.expect("Start… was confirmed and ran");
+    cleanup.engines.borrow_mut().push(started.pid);
+    assert!(started.pid > 0);
+    assert_eq!(confirm.shown()[0].title, "Start the engine · acme");
+    walk(&format!("Start… confirmed: engine pid {}", started.pid));
+
+    // The Engine panel reads running, with the build step running in it.
+    until("the build step runs with its session", 120, &ops, || {
+        build_step(&ops).is_some_and(|b| {
+            b.state == StepState::Running && b.agent.as_ref().is_some_and(|a| !a.session_id.is_empty())
+        })
+    });
+    let status = reads::engine_status(&rig.core, "acme").unwrap();
+    assert_eq!(
+        (&status["state"], &status["live"]),
+        (&json!("running"), &json!(true)),
+        "{status:#}"
+    );
+    let build = build_step(&ops).unwrap();
+    assert!(
+        status["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["step"] == build.step.as_str() && s["state"] == "running"),
+        "{status:#}"
+    );
+    walk(&format!(
+        "the Engine panel reads {} with {} running",
+        status["state"], build.step
+    ));
+
+    // Agents shows the build step's stream.
+    until("the build's stream has its first line", 30, &ops, || {
+        feed::step_page(&rig.core, "acme", &build.step, None)
+            .is_ok_and(|p| p.items.iter().any(|i| i.text.contains("owner's call")))
+    });
+    let page = feed::step_page(&rig.core, "acme", &build.step, None).unwrap();
+    assert_eq!(page.session.name, build.step);
+    walk(&format!(
+        "Agents shows {}'s stream: {:?}",
+        build.step,
+        page.items.last().map(|i| i.text.clone())
+    ));
+
+    // The step asks Q1 as its MCP server asks: the session registered for the step, `ask_add` in its environment.
+    let agent = build.agent.clone().unwrap();
+    let sessions = ops.join("sessions.json");
+    let mut file: serde_json::Value = std::fs::read_to_string(&sessions)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({"sessions": []}));
+    file["sessions"].as_array_mut().unwrap().push(json!({
+        "session_id": agent.session_id, "role": "lane", "via": "step_token",
+        "registered_at": chrono::Utc::now(), "step": build.step, "slice": SLICE, "worktree": agent.cwd,
+    }));
+    std::fs::write(&sessions, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+    let mut mcp_env = env.clone();
+    mcp_env.push(("CASTER_ENGINE_STEP".into(), OsString::from(&build.step)));
+    mcp_env.push(("CASTER_ROLE".into(), OsString::from("lane")));
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "ask_add", "arguments": {
+        "title": "Greeting", "question": "Which greeting?", "options": ["a=hello", "b=hi"], "default": "a",
+    }}});
+    let mut child = std::process::Command::new(&cli)
+        .args(["mcp", "serve"])
+        .current_dir(&folder)
+        .env_clear()
+        .envs(mcp_env.iter().map(|(k, v)| (k.as_str(), v.as_os_str())))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(format!("{call}\n").as_bytes()).unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let reply: serde_json::Value = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["id"] == 1)
+        .unwrap_or_else(|| {
+            panic!(
+                "no MCP reply: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+    assert_eq!(reply["result"]["isError"], false, "{reply:#}");
+    assert_eq!(reply["result"]["structuredContent"]["n"], 1, "{reply:#}");
+    walk("the build step asked Q1 through `caster mcp serve` in its session's environment");
+
+    // The step waits on Q1: Needs you lists it, and Send answers… is the act.
+    until("the build waits on the owner", 90, &ops, || {
+        build_step(&ops).is_some_and(|b| b.state == StepState::WaitingOwner)
+    });
+    let status = reads::engine_status(&rig.core, "acme").unwrap();
+    assert_eq!(status["waiting"][0]["step"], build.step.as_str(), "{status:#}");
+    assert_eq!(status["waiting"][0]["questions"], json!(["Q1"]), "{status:#}");
+    walk(&format!(
+        "{} waits on Q1; the engine reads {}",
+        build.step, status["state"]
+    ));
+
+    // Send answers…, confirmed: the step resumes (Q1 takes its default) and runs again.
+    let released = acts::act_release(&rig.core, "acme").unwrap();
+    let released = released.recorded.expect("Send answers… was confirmed and ran");
+    assert!(
+        released.recorded && released.steps == [build.step.clone()],
+        "{released:?}"
+    );
+    assert_eq!(confirm.shown().last().unwrap().buttons.ok.0, "Send answers");
+    until("the resumed build took the queue's second run", 90, &ops, || {
+        queue.join("02-resume.jsonl.taken").exists()
+    });
+    until("the build runs again after Send answers", 60, &ops, || {
+        build_step(&ops).is_some_and(|b| b.state == StepState::Running)
+    });
+    walk("Send answers… resumed the build: it runs again");
+
+    // Stop…, confirmed: the engine stops, and the CLI reads stopped.
+    let stopped = acts::act_engine_stop(&rig.core, "acme").unwrap();
+    let stopped = stopped.recorded.expect("Stop… was confirmed and ran");
+    assert!(stopped.was_running && stopped.stopped, "{stopped:?}");
+    let cli_status = caster_json(&env, &cli, &folder, &["engine", "status"]);
+    assert_eq!(
+        (&cli_status["state"], &cli_status["live"], &cli_status["interrupted"]),
+        (&json!("stopped"), &json!(false), &json!(false)),
+        "{cli_status:#}"
+    );
+    walk(&format!(
+        "Stop… confirmed; `caster engine status --json` reads {}",
+        cli_status["state"]
+    ));
+
+    // A killed engine reads interrupted, and Resume engine… starts it again.
+    let again = acts::act_engine_start(&rig.core, "acme")
+        .unwrap()
+        .recorded
+        .expect("Start… again");
+    cleanup.engines.borrow_mut().push(again.pid);
+    until("the build resumes after the restart", 90, &ops, || {
+        queue.join("03-resume.jsonl.taken").exists()
+    });
+    kill_tree(again.pid);
+    until("the killed engine's lock is not live", 30, &ops, || {
+        reads::engine_status(&rig.core, "acme").is_ok_and(|s| s["live"] == false)
+    });
+    let status = reads::engine_status(&rig.core, "acme").unwrap();
+    assert_eq!(
+        (&status["state"], &status["interrupted"]),
+        (&json!("stopped"), &json!(true)),
+        "{status:#}"
+    );
+    walk(&format!(
+        "killed engine pid {}: the panel reads interrupted: {}",
+        again.pid, status["reason"]
+    ));
+    let resumed = acts::act_engine_start(&rig.core, "acme")
+        .unwrap()
+        .recorded
+        .expect("Resume engine… ran");
+    cleanup.engines.borrow_mut().push(resumed.pid);
+    let shown = confirm.shown();
+    assert_eq!(shown.last().unwrap().title, "Resume the engine · acme");
+    assert_eq!(shown.last().unwrap().buttons.ok.0, "Resume");
+    let status = reads::engine_status(&rig.core, "acme").unwrap();
+    assert_eq!(
+        (&status["state"], &status["live"], &status["interrupted"]),
+        (&json!("running"), &json!(true), &json!(false)),
+        "{status:#}"
+    );
+    walk(&format!(
+        "Resume engine… confirmed: engine pid {} reads {}",
+        resumed.pid, status["state"]
+    ));
+
+    // The owner's stop ends the walk; every act asked once.
+    let last = acts::act_engine_stop(&rig.core, "acme")
+        .unwrap()
+        .recorded
+        .expect("the last Stop…");
+    assert!(last.stopped, "{last:?}");
+    let titles: Vec<String> = confirm.shown().iter().map(|r| r.title.clone()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Start the engine · acme",
+            "Send answers · acme",
+            "Stop the engine · acme",
+            "Start the engine · acme",
+            "Resume the engine · acme",
+            "Stop the engine · acme"
+        ],
+        "one confirm per act"
+    );
+    walk("the last Stop… confirmed; the walk is done");
 }

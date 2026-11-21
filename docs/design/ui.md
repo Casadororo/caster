@@ -59,9 +59,9 @@ Status: accepted by the owner, 2026-11-20. This document replaces the front-end 
 |---|---|---|
 | Launcher | `pageLauncher` (line 1342) | As drawn. Remove and Delete sit in the row menu, under D9's rules. While owner acts are off, the footer line says why. |
 | Setup | `pageSetup` (1365) | Steps: Git, Adopt (asks for the gate's verify command, E5), Set up, Check, Commit the adoption (E5), Private origin (optional, E5). |
-| Overview | `pageOverview` (972) | The strip: Engine (in place of Orchestrator), Hold, Budget, Integration. Then Next up, Running now, Needs attention, Checks. There is no Executors check. |
+| Overview | `pageOverview` (972) | The strip: Engine (in place of Orchestrator), Hold, Budget, Integration. Then the Engine panel (E4: state and reason, running steps, Start…, Stop… or Resume engine…), Next up, Running now, Needs attention, Checks. There is no Executors check. |
 | Needs you | `pageNeeds` (1050) | Answer only records it. Send answers when a step waits (E2, E4). Hold, go, sign-off and allow-protected as today. |
-| Agents | `pageSession` (1121) | E4: in place of Session. The engine's steps, each with its live stream. No compose box. |
+| Agents | `pageSession` (1121) | E4: in place of Session (Ctrl+3). The engine's steps, running first, each with its live stream in the feed's rows. No compose box, no terminal. |
 | Work map | `pageWork` (1155) | The kanban as drawn, with no executor lanes. |
 | Budget | `pageBudget` (1224) | Claude's quota only. |
 | Decisions | `pageDecisions` (1288) | As drawn. |
@@ -72,14 +72,14 @@ Status: accepted by the owner, 2026-11-20. This document replaces the front-end 
 
 **What is not ported.**
 - Start orchestrator, the Session screen's compose box, "Answer and tell", and the Executors panel.
-- These go in 0.2 (engine.md §11). Until E4, the React app shows the orchestrator session read-only.
+- These go in 0.2 (engine.md §11). E4 removed the read-only Session screen: Agents shows the engine's steps instead (engine.md §9).
 - Nobody uses the app before 0.2: hexbore restarts after it.
 
 ## 5. The debug package
 
 1. **Browser mode.**
    - `npm run dev` runs the app in the browser over the fixture IPC, with no Tauri.
-   - The default fixture is the prototype's data, translated to the IPC contracts (`app/fixture/demo.ts`). `?fixture=<name>` picks a state: hold, acts-off, empty, read errors, setup.
+   - The default fixture is the prototype's data, translated to the IPC contracts (`app/fixture/demo.ts`). `?fixture=<name>` picks a state: hold, acts-off, empty, read errors, setup, and from E4 `waiting` (a step waits on you) and `interrupted` (the engine ended without a stop).
    - Every screen and state is reachable with the browser's DevTools and React DevTools.
 2. **The IPC log.**
    - The app's Rust side writes every command and event to `ipc.log` in the app data dir: the time, the command, its arguments with secrets redacted by `caster_formats::secrets`, the duration, and `ok` or the error code. The log rotates at 5 MB and keeps 2 files.
@@ -97,7 +97,7 @@ Status: accepted by the owner, 2026-11-20. This document replaces the front-end 
    - `open_devtools` lives in `src/window.rs` (CAP011).
 5. **Error boundaries.**
    - Each screen renders inside one. A screen that throws shows `ErrorPanel` instead of a blank window: the error, the component stack and "Copy diagnostics".
-   - The error is also written to `app.log`.
+   - The error is also written to `app.log` (E4): the boundary sends the screen, the error's name, message and stack and the component stack to `frontend_error`, which caps each text, redacts secrets and appends one report (the first line of the message, at most 20 stack and 20 component lines).
 6. **Playwright.** `npm run e2e` opens the fixture build in Edge and covers every screen, every state and the keyboard shortcuts. Its screenshots replace the old fixture screenshot step.
 7. **The real path.** Before a handover, each owner flow is walked once with the real CLI: `crates/caster-app/tests/real_cli.rs` stays and grows.
 

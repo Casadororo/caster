@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-step-feed"
+description = "Enables the step_feed command without any pre-configured scope."
+commands.allow = ["step_feed"]
+
+[[permission]]
+identifier = "deny-step-feed"
+description = "Denies the step_feed command without any pre-configured scope."
+commands.deny = ["step_feed"]

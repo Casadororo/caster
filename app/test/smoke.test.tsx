@@ -34,7 +34,7 @@ describe('smoke', () => {
     await settle();
     expect(reports).toHaveLength(1);
     expect(page.screens?.find((s) => s.name === 'project')?.cards).toBe(1);
-    expect(page.screens?.map((x) => x.name)).toEqual(['needs', 'project', 'session', 'work', 'budget', 'decisions']);
+    expect(page.screens?.map((x) => x.name)).toEqual(['needs', 'project', 'agents', 'work', 'budget', 'decisions']);
     expect(page.screens?.every((x) => x.ok && (x.landmarks ?? 0) > 0)).toBe(true);
     expect(page.errors).toEqual([]);
     expect(page.csp_violations).toEqual([]);
