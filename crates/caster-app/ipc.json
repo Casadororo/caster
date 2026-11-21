@@ -356,7 +356,7 @@
     },
     {
       "name": "act_hold",
-      "about": "Puts work on hold after the native confirm (registry op `hold`, provenance app); \"tell\" hands its nudge over.",
+      "about": "Puts work on hold after the native confirm (registry op `hold`, provenance app).",
       "args": [
         {
           "name": "project",
@@ -385,7 +385,7 @@
     },
     {
       "name": "act_go",
-      "about": "Lifts the hold after the native confirm (registry op `go`, provenance app); \"tell\" hands its nudge over.",
+      "about": "Lifts the hold after the native confirm (registry op `go`, provenance app).",
       "args": [
         {
           "name": "project",
@@ -452,7 +452,7 @@
     },
     {
       "name": "act_answer",
-      "about": "Answers an open question after the native confirm (registry op `ask.answer`, provenance app).",
+      "about": "Answers an open question after the native confirm (registry op `ask.answer`, provenance app); it only records, and tells no session.",
       "args": [
         {
           "name": "project",
@@ -570,35 +570,6 @@
         "contract": "caster.session.feed/1"
       },
       "confirm": false
-    },
-    {
-      "name": "session_send",
-      "about": "Copies a sanitised message and opens its session after the native confirm; the owner pastes and presses Enter.",
-      "args": [
-        {
-          "name": "project",
-          "ts": "project",
-          "optional": false,
-          "schema": {
-            "type": "string",
-            "x-input": "project_id"
-          }
-        },
-        {
-          "name": "text",
-          "ts": "text",
-          "optional": false,
-          "schema": {
-            "type": "string",
-            "x-input": "message",
-            "maxLength": 8000
-          }
-        }
-      ],
-      "returns": {
-        "app": "SendResult"
-      },
-      "confirm": true
     },
     {
       "name": "session_open_terminal",
@@ -3969,6 +3940,13 @@
                 "null"
               ],
               "default": null
+            },
+            "step": {
+              "description": "The engine step that asked it (`<date>-<seq>-<kind>-<slice>`), taken from the registration of the session whose\nMCP server asked and from the engine's record of the running step (engine §7), never from the asker's\narguments or texts; absent for a question asked any other way (by the owner, from a shell, outside the\nengine).",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -4341,76 +4319,6 @@
               "type": "string",
               "const": "error"
             }
-          ]
-        }
-      }
-    },
-    "SendResult": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "SendResult",
-      "description": "What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.\nThe app never presses Enter for the owner before D7, so `entered` is always false.",
-      "type": "object",
-      "properties": {
-        "session": {
-          "description": "The session's short ID.",
-          "type": "string",
-          "default": ""
-        },
-        "chars": {
-          "description": "The length of the text handed over, in characters.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0,
-          "default": 0
-        },
-        "route": {
-          "$ref": "#/$defs/SendRoute",
-          "default": "handoff"
-        },
-        "copied": {
-          "type": "boolean",
-          "default": false
-        },
-        "terminal_opened": {
-          "type": "boolean",
-          "default": false
-        },
-        "entered": {
-          "type": "boolean",
-          "default": false
-        },
-        "seen_at": {
-          "description": "When the session's transcript showed the text (D5b); absent until then.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "date-time",
-          "default": null
-        },
-        "note": {
-          "description": "What the owner does next, or why a step did not happen. Fixed text and the session's ID only.",
-          "type": "string",
-          "default": ""
-        }
-      },
-      "required": [
-        "session",
-        "chars",
-        "route",
-        "copied",
-        "terminal_opened",
-        "entered",
-        "seen_at",
-        "note"
-      ],
-      "$defs": {
-        "SendRoute": {
-          "description": "How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,\nthe owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.",
-          "type": "string",
-          "enum": [
-            "handoff",
-            "enter"
           ]
         }
       }
@@ -5492,7 +5400,7 @@
     "ActOutcomeOwnerAct": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ActOutcome",
-      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or\nrecorded with the registry op's data, and what \"act and tell\" handed to the orchestrator. One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
       "type": "object",
       "properties": {
         "cancelled": {
@@ -5508,23 +5416,11 @@
               "type": "null"
             }
           ]
-        },
-        "told": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SendResult"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
         }
       },
       "required": [
         "cancelled",
-        "recorded",
-        "told"
+        "recorded"
       ],
       "$defs": {
         "OwnerActOutput": {
@@ -5632,15 +5528,24 @@
         },
         "ActKind": {
           "description": "The kind of an owner act.",
-          "type": "string",
-          "enum": [
-            "hold",
-            "go",
-            "signoff",
-            "answer",
-            "claim_orchestrator",
-            "allow_protected",
-            "attest_private"
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "hold",
+                "go",
+                "signoff",
+                "answer",
+                "claim_orchestrator",
+                "allow_protected",
+                "attest_private"
+              ]
+            },
+            {
+              "description": "`ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).",
+              "type": "string",
+              "const": "release"
+            }
           ]
         },
         "Provenance": {
@@ -5738,79 +5643,13 @@
         "AppProvenance": {
           "description": "`{app: {}}`.",
           "type": "object"
-        },
-        "SendResult": {
-          "description": "What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.\nThe app never presses Enter for the owner before D7, so `entered` is always false.",
-          "type": "object",
-          "properties": {
-            "session": {
-              "description": "The session's short ID.",
-              "type": "string",
-              "default": ""
-            },
-            "chars": {
-              "description": "The length of the text handed over, in characters.",
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "default": 0
-            },
-            "route": {
-              "$ref": "#/$defs/SendRoute",
-              "default": "handoff"
-            },
-            "copied": {
-              "type": "boolean",
-              "default": false
-            },
-            "terminal_opened": {
-              "type": "boolean",
-              "default": false
-            },
-            "entered": {
-              "type": "boolean",
-              "default": false
-            },
-            "seen_at": {
-              "description": "When the session's transcript showed the text (D5b); absent until then.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time",
-              "default": null
-            },
-            "note": {
-              "description": "What the owner does next, or why a step did not happen. Fixed text and the session's ID only.",
-              "type": "string",
-              "default": ""
-            }
-          },
-          "required": [
-            "session",
-            "chars",
-            "route",
-            "copied",
-            "terminal_opened",
-            "entered",
-            "seen_at",
-            "note"
-          ]
-        },
-        "SendRoute": {
-          "description": "How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,\nthe owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.",
-          "type": "string",
-          "enum": [
-            "handoff",
-            "enter"
-          ]
         }
       }
     },
     "ActOutcomeAskAnswer": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ActOutcome",
-      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or\nrecorded with the registry op's data, and what \"act and tell\" handed to the orchestrator. One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
       "type": "object",
       "properties": {
         "cancelled": {
@@ -5826,23 +5665,11 @@
               "type": "null"
             }
           ]
-        },
-        "told": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SendResult"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
         }
       },
       "required": [
         "cancelled",
-        "recorded",
-        "told"
+        "recorded"
       ],
       "$defs": {
         "AskAnswer": {
@@ -5957,15 +5784,24 @@
         },
         "ActKind": {
           "description": "The kind of an owner act.",
-          "type": "string",
-          "enum": [
-            "hold",
-            "go",
-            "signoff",
-            "answer",
-            "claim_orchestrator",
-            "allow_protected",
-            "attest_private"
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "hold",
+                "go",
+                "signoff",
+                "answer",
+                "claim_orchestrator",
+                "allow_protected",
+                "attest_private"
+              ]
+            },
+            {
+              "description": "`ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).",
+              "type": "string",
+              "const": "release"
+            }
           ]
         },
         "Provenance": {
@@ -6063,79 +5899,13 @@
         "AppProvenance": {
           "description": "`{app: {}}`.",
           "type": "object"
-        },
-        "SendResult": {
-          "description": "What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.\nThe app never presses Enter for the owner before D7, so `entered` is always false.",
-          "type": "object",
-          "properties": {
-            "session": {
-              "description": "The session's short ID.",
-              "type": "string",
-              "default": ""
-            },
-            "chars": {
-              "description": "The length of the text handed over, in characters.",
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "default": 0
-            },
-            "route": {
-              "$ref": "#/$defs/SendRoute",
-              "default": "handoff"
-            },
-            "copied": {
-              "type": "boolean",
-              "default": false
-            },
-            "terminal_opened": {
-              "type": "boolean",
-              "default": false
-            },
-            "entered": {
-              "type": "boolean",
-              "default": false
-            },
-            "seen_at": {
-              "description": "When the session's transcript showed the text (D5b); absent until then.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time",
-              "default": null
-            },
-            "note": {
-              "description": "What the owner does next, or why a step did not happen. Fixed text and the session's ID only.",
-              "type": "string",
-              "default": ""
-            }
-          },
-          "required": [
-            "session",
-            "chars",
-            "route",
-            "copied",
-            "terminal_opened",
-            "entered",
-            "seen_at",
-            "note"
-          ]
-        },
-        "SendRoute": {
-          "description": "How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,\nthe owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.",
-          "type": "string",
-          "enum": [
-            "handoff",
-            "enter"
-          ]
         }
       }
     },
     "ActOutcomeQueueNote": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "ActOutcome",
-      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or\nrecorded with the registry op's data, and what \"act and tell\" handed to the orchestrator. One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
+      "description": "What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry\nop's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:\n`ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.",
       "type": "object",
       "properties": {
         "cancelled": {
@@ -6151,23 +5921,11 @@
               "type": "null"
             }
           ]
-        },
-        "told": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SendResult"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
         }
       },
       "required": [
         "cancelled",
-        "recorded",
-        "told"
+        "recorded"
       ],
       "$defs": {
         "QueueNote": {
@@ -6192,72 +5950,6 @@
             "date",
             "line",
             "path"
-          ]
-        },
-        "SendResult": {
-          "description": "What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.\nThe app never presses Enter for the owner before D7, so `entered` is always false.",
-          "type": "object",
-          "properties": {
-            "session": {
-              "description": "The session's short ID.",
-              "type": "string",
-              "default": ""
-            },
-            "chars": {
-              "description": "The length of the text handed over, in characters.",
-              "type": "integer",
-              "format": "uint32",
-              "minimum": 0,
-              "default": 0
-            },
-            "route": {
-              "$ref": "#/$defs/SendRoute",
-              "default": "handoff"
-            },
-            "copied": {
-              "type": "boolean",
-              "default": false
-            },
-            "terminal_opened": {
-              "type": "boolean",
-              "default": false
-            },
-            "entered": {
-              "type": "boolean",
-              "default": false
-            },
-            "seen_at": {
-              "description": "When the session's transcript showed the text (D5b); absent until then.",
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time",
-              "default": null
-            },
-            "note": {
-              "description": "What the owner does next, or why a step did not happen. Fixed text and the session's ID only.",
-              "type": "string",
-              "default": ""
-            }
-          },
-          "required": [
-            "session",
-            "chars",
-            "route",
-            "copied",
-            "terminal_opened",
-            "entered",
-            "seen_at",
-            "note"
-          ]
-        },
-        "SendRoute": {
-          "description": "How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,\nthe owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.",
-          "type": "string",
-          "enum": [
-            "handoff",
-            "enter"
           ]
         }
       }

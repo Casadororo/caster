@@ -102,6 +102,7 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster.ask.add/1", s::<owner::AskAdd>),
     ("caster.ask.list/1", s::<owner::AskList>),
     ("caster.ask.answer/1", s::<owner::AskAnswer>),
+    ("caster.ask.release/1", s::<owner::AskRelease>),
     ("caster.ask.board/1", s::<owner::AskBoard>),
     ("caster.decision.add/1", s::<owner::DecisionAdd>),
     ("caster.decision.list/1", s::<owner::DecisionList>),

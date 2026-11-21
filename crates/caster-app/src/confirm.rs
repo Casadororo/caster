@@ -1,10 +1,11 @@
 //! The owner's confirm (docs/design/app.md §2.8, §4.3): every write the owner starts waits for a click in a native
 //! dialog that Rust opens, parented to the window. The webview cannot open, answer or skip it.
 //!
-//! [`NativeConfirm`] shows a tauri-plugin-dialog message dialog with `blocking_show_with_result()` on the blocking
-//! pool and maps the pressed button with [`choice_from`]. `blocking_show()` is never used: it returns a `bool` and
-//! cannot tell "act and tell" from "act only". [`FakeConfirm`] answers a scripted choice in tests. Closing the dialog
-//! cancels, and only one dialog is open at a time ([`ConfirmSlot`]).
+//! Every dialog has one button that does the thing, and Cancel. [`NativeConfirm`] shows a tauri-plugin-dialog
+//! message dialog with `blocking_show_with_result()` on the blocking pool and maps the pressed button with
+//! [`choice_from`]; `blocking_show()` is never used, since its `bool` cannot tell which label was pressed.
+//! [`FakeConfirm`] answers a scripted choice in tests. Closing the dialog cancels, and only one dialog is open at a
+//! time ([`ConfirmSlot`]).
 
 use crate::projects::lock;
 use crate::window::MAIN;
@@ -17,12 +18,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, Me
 /// What the owner chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
-    /// Record the act and hand its nudge to the orchestrator.
-    ActAndTell,
-    /// Record the act only.
-    ActOnly,
-    /// Hand a message to a session (D5b).
-    Send,
+    /// Record the owner act. The app tells no session: the act only records (docs/design/engine.md §7).
+    Act,
     /// Add a queue note.
     Add,
     /// Run an adoption step.
@@ -31,17 +28,20 @@ pub enum Choice {
     Cancel,
 }
 
-/// A dialog's buttons, each label with the choice it gives; the last is always Cancel.
+/// A dialog's buttons (`OkCancelCustom`): one that does the thing, its label with the choice it gives, and Cancel.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Buttons {
-    /// Two choices and Cancel: an act that can be told (`YesNoCancelCustom`).
-    Three {
-        first: (String, Choice),
-        second: (String, Choice),
-        cancel: String,
-    },
-    /// One choice and Cancel: an act no session can be told of, a send, a queue note (`OkCancelCustom`).
-    Two { ok: (String, Choice), cancel: String },
+pub struct Buttons {
+    pub ok: (String, Choice),
+    pub cancel: String,
+}
+
+impl Buttons {
+    fn one(label: impl Into<String>, choice: Choice) -> Self {
+        Self {
+            ok: (label.into(), choice),
+            cancel: CANCEL.into(),
+        }
+    }
 }
 
 /// The label of the Cancel button.
@@ -56,24 +56,12 @@ pub struct ConfirmRequest {
 }
 
 impl ConfirmRequest {
-    /// An owner act: "<verb> and tell", "<verb> only", Cancel when a session can be told; else "<verb>", Cancel.
-    pub fn act(title: impl Into<String>, message: impl Into<String>, verb: &str, tell: bool) -> Self {
-        let buttons = if tell {
-            Buttons::Three {
-                first: (format!("{verb} and tell"), Choice::ActAndTell),
-                second: (format!("{verb} only"), Choice::ActOnly),
-                cancel: CANCEL.into(),
-            }
-        } else {
-            Buttons::Two {
-                ok: (verb.to_string(), Choice::ActOnly),
-                cancel: CANCEL.into(),
-            }
-        };
+    /// An owner act: its verb ("Answer", "Hold") and Cancel. The act only records; no button tells a session.
+    pub fn act(title: impl Into<String>, message: impl Into<String>, verb: &str) -> Self {
         Self {
             title: title.into(),
             message: message.into(),
-            buttons,
+            buttons: Buttons::one(verb, Choice::Act),
         }
     }
 
@@ -82,22 +70,7 @@ impl ConfirmRequest {
         Self {
             title: title.into(),
             message: message.into(),
-            buttons: Buttons::Two {
-                ok: ("Add".into(), Choice::Add),
-                cancel: CANCEL.into(),
-            },
-        }
-    }
-
-    /// A session message: Copy and open session, Cancel.
-    pub fn session(title: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            message: message.into(),
-            buttons: Buttons::Two {
-                ok: ("Copy and open session".into(), Choice::Send),
-                cancel: CANCEL.into(),
-            },
+            buttons: Buttons::one("Add", Choice::Add),
         }
     }
 
@@ -106,51 +79,34 @@ impl ConfirmRequest {
         Self {
             title: title.into(),
             message: message.into(),
-            buttons: Buttons::Two {
-                ok: (label.into(), Choice::Run),
-                cancel: CANCEL.into(),
-            },
+            buttons: Buttons::one(label, Choice::Run),
         }
     }
 
     /// The plugin's buttons for this dialog.
     pub fn dialog_buttons(&self) -> MessageDialogButtons {
-        match &self.buttons {
-            Buttons::Three { first, second, cancel } => {
-                MessageDialogButtons::YesNoCancelCustom(first.0.clone(), second.0.clone(), cancel.clone())
-            }
-            Buttons::Two { ok, cancel } => MessageDialogButtons::OkCancelCustom(ok.0.clone(), cancel.clone()),
-        }
+        MessageDialogButtons::OkCancelCustom(self.buttons.ok.0.clone(), self.buttons.cancel.clone())
     }
 
-    /// The choices this dialog can give besides Cancel.
+    /// The choices this dialog can give besides Cancel: its one button's.
     pub fn choices(&self) -> Vec<Choice> {
-        match &self.buttons {
-            Buttons::Three { first, second, .. } => vec![first.1, second.1],
-            Buttons::Two { ok, .. } => vec![ok.1],
-        }
+        vec![self.buttons.ok.1]
     }
 }
 
-/// The choice a dialog result stands for. `Yes` or `Custom(<first label>)` is the first button, `No` or
-/// `Custom(<second label>)` the second, `Ok` or `Custom(<ok label>)` the confirm of a two-button dialog; everything
-/// else is Cancel: `Cancel`, `Custom(<cancel label>)`, a closed dialog, a label the dialog does not have, and a
-/// standard result the dialog's kind does not give (`Ok` from three buttons, `Yes` or `No` from two). Which form
-/// Windows returns for custom labels is fact VA5; both are accepted. Every variant is matched without a wildcard, so
-/// a new one in the plugin fails to compile here.
+/// The choice a dialog result stands for. `Ok` or `Custom(<ok label>)` is the dialog's button; everything else is
+/// Cancel: `Cancel`, `Custom(<cancel label>)`, a closed dialog, a label the dialog does not have, and `Yes` or `No`,
+/// which an `OkCancelCustom` dialog does not give. Which form Windows returns for custom labels is fact VA5; both are
+/// accepted. Every variant is matched without a wildcard, so a new one in the plugin fails to compile here.
 pub fn choice_from(req: &ConfirmRequest, result: &MessageDialogResult) -> Choice {
-    let label = |l: &str, (want, c): &(String, Choice)| if l == want { Some(*c) } else { None };
-    match (&req.buttons, result) {
-        (Buttons::Three { first, .. }, MessageDialogResult::Yes) => first.1,
-        (Buttons::Three { second, .. }, MessageDialogResult::No) => second.1,
-        (Buttons::Three { .. }, MessageDialogResult::Ok) => Choice::Cancel,
-        (Buttons::Three { first, second, .. }, MessageDialogResult::Custom(l)) => {
-            label(l, first).or_else(|| label(l, second)).unwrap_or(Choice::Cancel)
-        }
-        (Buttons::Two { ok, .. }, MessageDialogResult::Ok) => ok.1,
-        (Buttons::Two { .. }, MessageDialogResult::Yes | MessageDialogResult::No) => Choice::Cancel,
-        (Buttons::Two { ok, .. }, MessageDialogResult::Custom(l)) => label(l, ok).unwrap_or(Choice::Cancel),
-        (_, MessageDialogResult::Cancel) => Choice::Cancel,
+    let ok = &req.buttons.ok;
+    match result {
+        MessageDialogResult::Ok => ok.1,
+        MessageDialogResult::Custom(l) if *l == ok.0 => ok.1,
+        MessageDialogResult::Custom(_)
+        | MessageDialogResult::Yes
+        | MessageDialogResult::No
+        | MessageDialogResult::Cancel => Choice::Cancel,
     }
 }
 
@@ -299,43 +255,31 @@ mod tests {
 
     #[test]
     fn confirm_maps_every_dialog_result() {
-        let act = ConfirmRequest::act("t", "m", "Answer", true);
+        let act = ConfirmRequest::act("t", "m", "Answer");
         assert_eq!(
             act.dialog_buttons().clone_labels(),
-            ["Answer and tell", "Answer only", "Cancel"]
+            ["Answer", "Cancel"],
+            "one button and Cancel"
         );
+        assert_eq!(act.choices(), [Choice::Act]);
         let r = |x: MessageDialogResult| choice_from(&act, &x);
-        assert_eq!(r(MessageDialogResult::Yes), Choice::ActAndTell);
-        assert_eq!(
-            r(MessageDialogResult::Custom("Answer and tell".into())),
-            Choice::ActAndTell
-        );
-        assert_eq!(r(MessageDialogResult::No), Choice::ActOnly);
-        assert_eq!(r(MessageDialogResult::Custom("Answer only".into())), Choice::ActOnly);
+        assert_eq!(r(MessageDialogResult::Ok), Choice::Act);
+        assert_eq!(r(MessageDialogResult::Custom("Answer".into())), Choice::Act);
         assert_eq!(r(MessageDialogResult::Cancel), Choice::Cancel);
         assert_eq!(r(MessageDialogResult::Custom("Cancel".into())), Choice::Cancel);
         assert_eq!(
-            r(MessageDialogResult::Ok),
+            r(MessageDialogResult::Yes),
             Choice::Cancel,
-            "no Ok button on an act dialog"
+            "no Yes button on an act dialog"
         );
+        assert_eq!(r(MessageDialogResult::No), Choice::Cancel);
         assert_eq!(
-            r(MessageDialogResult::Custom("Sign off and tell".into())),
+            r(MessageDialogResult::Custom("Answer and tell".into())),
             Choice::Cancel,
             "a foreign label"
         );
         assert_eq!(r(MessageDialogResult::Custom(String::new())), Choice::Cancel);
         assert_eq!(r(MessageDialogResult::default()), Choice::Cancel, "a closed dialog");
-
-        let only = ConfirmRequest::act("t", "m", "Hold", false);
-        assert_eq!(only.dialog_buttons().clone_labels(), ["Hold", "Cancel"]);
-        let r = |x: MessageDialogResult| choice_from(&only, &x);
-        assert_eq!(r(MessageDialogResult::Ok), Choice::ActOnly);
-        assert_eq!(r(MessageDialogResult::Custom("Hold".into())), Choice::ActOnly);
-        assert_eq!(r(MessageDialogResult::Yes), Choice::Cancel);
-        assert_eq!(r(MessageDialogResult::No), Choice::Cancel);
-        assert_eq!(r(MessageDialogResult::Cancel), Choice::Cancel);
-        assert_eq!(r(MessageDialogResult::Custom("Hold and tell".into())), Choice::Cancel);
 
         let note = ConfirmRequest::note("t", "m");
         assert_eq!(note.dialog_buttons().clone_labels(), ["Add", "Cancel"]);
@@ -363,9 +307,9 @@ mod tests {
 
     #[test]
     fn fake_confirm_cannot_press_a_missing_button() {
-        let f = FakeConfirm::new(Choice::ActAndTell);
-        assert_eq!(f.ask(&ConfirmRequest::act("t", "m", "Go", true)), Choice::ActAndTell);
-        assert_eq!(f.ask(&ConfirmRequest::act("t", "m", "Go", false)), Choice::Cancel);
+        let f = FakeConfirm::new(Choice::Act);
+        assert_eq!(f.ask(&ConfirmRequest::act("t", "m", "Go")), Choice::Act);
+        assert_eq!(f.ask(&ConfirmRequest::note("t", "m")), Choice::Cancel);
         assert_eq!(f.shown().len(), 2);
     }
 
@@ -376,7 +320,6 @@ mod tests {
     impl Labels for MessageDialogButtons {
         fn clone_labels(&self) -> Vec<String> {
             match self {
-                MessageDialogButtons::YesNoCancelCustom(a, b, c) => vec![a.clone(), b.clone(), c.clone()],
                 MessageDialogButtons::OkCancelCustom(a, b) => vec![a.clone(), b.clone()],
                 other => panic!("an app dialog uses custom labels: {other:?}"),
             }

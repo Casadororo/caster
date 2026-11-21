@@ -5,6 +5,7 @@
 
 use caster_contracts::engine::{
     EngineLock, EngineState, EngineStatus, EngineStepItem, EngineSummary, EngineWord, StepRecord, StepState,
+    WaitingStep,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::opsfs;
@@ -127,7 +128,8 @@ pub fn read_steps(ops: &Path) -> Vec<StepRecord> {
     steps
 }
 
-/// `engine status`: the state word (`stopped` unless a live engine holds the lock) and the newest `limit` steps.
+/// `engine status`: the state word (`stopped` unless a live engine holds the lock), the steps that wait on the owner
+/// (engine §7), and the newest `limit` steps.
 pub fn status(p: &ProjectHandle, env: &EnvFacts, limit: usize) -> EngineStatus {
     let ops = &p.ops_dir;
     let lock = live_lock(ops, env);
@@ -166,6 +168,19 @@ pub fn status(p: &ProjectHandle, env: &EnvFacts, limit: usize) -> EngineStatus {
         }
     }
     let mut steps = read_steps(ops);
+    out.waiting = steps
+        .iter()
+        .filter(|s| s.state == StepState::WaitingOwner)
+        .map(|s| {
+            let mut w = WaitingStep::default();
+            w.step = s.step.clone();
+            w.kind = s.kind;
+            w.slice = s.slice.clone();
+            w.questions = s.questions.clone();
+            w.since = s.waiting_since;
+            w
+        })
+        .collect();
     steps.reverse();
     let total = steps.len();
     steps.truncate(limit);

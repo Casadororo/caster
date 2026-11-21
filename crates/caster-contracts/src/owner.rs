@@ -31,6 +31,12 @@ pub struct Question {
     pub blocks: Vec<String>,
     pub source: Option<String>,
     pub answer: Option<String>,
+    /// The engine step that asked it (`<date>-<seq>-<kind>-<slice>`), taken from the registration of the session whose
+    /// MCP server asked and from the engine's record of the running step (engine §7), never from the asker's
+    /// arguments or texts; absent for a question asked any other way (by the owner, from a shell, outside the
+    /// engine).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
 }
 
 impl Question {
@@ -52,6 +58,10 @@ pub struct NewQuestion {
     pub default: Option<String>,
     pub blocks: Vec<String>,
     pub source: Option<String>,
+    /// The engine step that asks it: set by the MCP server's `ask add` from the session's registration and the
+    /// engine's running record, never by the asker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
 }
 
 /// One entry of the append-only `DECISIONS.md`.
@@ -116,6 +126,18 @@ pub struct AskAnswer {
     pub n: u32,
     pub act: OwnerAct,
     pub recorded: bool,
+}
+
+/// `ask release` (`caster.ask.release/1`): the owner act that resumes the engine's waiting steps now (engine §7).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct AskRelease {
+    pub act: OwnerAct,
+    pub recorded: bool,
+    /// The steps waiting on the owner when the act was recorded: the engine resumes them at its next tick, each
+    /// unanswered question with its default, or named as unanswered when it has none.
+    pub steps: Vec<String>,
 }
 
 /// `ask board` (`caster.ask.board/1`).

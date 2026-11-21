@@ -39,7 +39,30 @@ pub enum AgentPoll {
     /// the same session (a resume after a stall, or an output sent back), or the pid of a run that was not known
     /// yet when the run was launched.
     Relaunched(StepAgent),
+    /// The run ended its turn waiting on the owner's answers (engine §7): the step keeps its session, and the engine
+    /// resumes it with [`Agents::resume_with`] once its questions are answered or released.
+    Waiting(AgentWait),
     Ended(AgentEnd),
+}
+
+/// A run that ended waiting on the owner: its final message's last line was `Status: waiting on Q<n>[, Q<m>]`,
+/// naming only questions this step asked (engine §7).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AgentWait {
+    /// The questions it waits on, by number.
+    pub questions: Vec<u32>,
+    /// The session to resume, when the run reported one.
+    pub session_id: Option<String>,
+}
+
+impl AgentWait {
+    pub fn on(questions: Vec<u32>) -> Self {
+        Self {
+            questions,
+            session_id: None,
+        }
+    }
 }
 
 /// How an agent step ended. The implementation has applied the step's output through ops before it reports the
@@ -103,6 +126,16 @@ pub trait Agents: Send {
 
     /// Resumes a stopped or lost step in its session (`claude -p --resume`) and returns its new agent.
     fn resume(&mut self, ctx: &Ctx, step: &StepRecord) -> Result<StepAgent, CasterError>;
+
+    /// Resumes a step that waited on the owner, in its session, with `message` (the owner's answers) on stdin, and
+    /// returns its new agent (engine §7). Unlike [`Agents::resume`], it never applies the session's last result: that
+    /// result is the waiting turn. An implementation that runs no agents refuses.
+    fn resume_with(&mut self, _ctx: &Ctx, _step: &StepRecord, _message: &str) -> Result<StepAgent, CasterError> {
+        Err(CasterError::new(
+            ErrorCode::ProviderUnavailable,
+            "this caster cannot resume a step with the owner's answers",
+        ))
+    }
 
     /// Whether the step's recorded process is still alive: its pid runs and started when it was recorded.
     fn alive(&self, agent: &StepAgent) -> bool {

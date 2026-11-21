@@ -56,7 +56,6 @@ deny = [
     "tauri-runtime-wry",
     "tauri-plugin-single-instance",
     "tauri-plugin-dialog",
-    "tauri-plugin-clipboard-manager",
     "tauri-plugin-notification",
     "tokio-util",
   ], reason = "Tauri's runtime; caster's own crates stay sync I/O only" },

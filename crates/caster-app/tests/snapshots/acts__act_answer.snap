@@ -15,15 +15,5 @@ expression: "redact(v, &scratch)"
       }
     },
     "recorded": true
-  },
-  "told": {
-    "session": "a3f9c2",
-    "chars": 51,
-    "route": "handoff",
-    "copied": true,
-    "terminal_opened": true,
-    "entered": false,
-    "seen_at": null,
-    "note": "Copied. Paste it in the session window (Ctrl+V or right click) and press Enter."
   }
 }

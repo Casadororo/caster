@@ -3,27 +3,34 @@
 //! [`Engine::run`] takes the lock, recovers the steps of an earlier run, then ticks every [`EngineOptions::tick`]
 //! until `engine stop` asks it to stop. Each [`Engine::tick`]:
 //!
-//! 1. reconciles the running agent steps ([`Agents::poll`]);
-//! 2. reads the hold, the budget verdict and the ranked actions of `next` ([`caster_state::tick_view`]);
-//! 3. plans what may start ([`plan`]): at most `[engine] max_agents` agent steps at once, none during an owner
-//!    hold, no agent step under a budget hold and no opus-role step under a slow verdict; mechanical steps one at
-//!    a time, after which the tick ends because the project changed;
-//! 4. starts it: a mechanical step runs to its end inside the tick, an agent step is handed to [`Agents`];
-//! 5. writes `state.json`.
+//! 1. reconciles the running agent steps ([`Agents::poll`]); a run that ends waiting on the owner leaves its step
+//!    `waiting_owner` (engine §7);
+//! 2. reads the hold, the budget verdict, the owner's questions and the ranked actions of `next`
+//!    ([`caster_state::tick_view`]);
+//! 3. resumes the waiting steps whose questions are all answered, or that an `ask release` let go, with the answers
+//!    in one message ([`reply_to`], [`Agents::resume_with`]);
+//! 4. plans what may start ([`plan`]): at most `[engine] max_agents` agent steps at once, none during an owner
+//!    hold, no agent step under a budget hold and no opus-role step under a slow verdict, no launch of a slice an
+//!    open question of a waiting step blocks; mechanical steps one at a time, after which the tick ends because the
+//!    project changed;
+//! 5. starts it: a mechanical step runs to its end inside the tick, an agent step is handed to [`Agents`];
+//! 6. writes `state.json`.
 
-use crate::agents::{AgentEnd, AgentPoll, AgentTask, Agents};
+use crate::agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents};
 use crate::sessions::{CachedSessions, SESSIONS_TTL, SessionsMemo};
 use crate::{mech, store};
 use caster_contracts::config::{ProjectConfig, RoleModel};
 use caster_contracts::economy::Verdict;
 use caster_contracts::engine::{EngineState, EngineWord, StepAgent, StepKind, StepRecord, StepState};
-use caster_contracts::ledger::{EngineStarted, EngineStopped, Event, Role, StepEnded, StepStarted};
+use caster_contracts::ledger::{EngineStarted, EngineStopped, Event, Role, StepEnded, StepStarted, StepWaiting};
+use caster_contracts::owner::Question;
 use caster_contracts::state::{ActionKind, LaneList, NextAction};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_op::{Ctx, ProjectHandle, Registry};
 use caster_state::TickView;
 use caster_state::engine as files;
 use chrono::{DateTime, Utc};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -195,6 +202,45 @@ fn left_note(what: &str, slice: Option<&str>, t: &Tries) -> String {
     s
 }
 
+/// "fourth", "fifth": the ordinal of a waiting round past the cap.
+fn ordinal(n: u32) -> String {
+    match n {
+        1 => "first".into(),
+        2 => "second".into(),
+        3 => "third".into(),
+        4 => "fourth".into(),
+        5 => "fifth".into(),
+        n => format!("{n}th"),
+    }
+}
+
+/// The tag of a question in a step record: `Q<n>`.
+fn tag(n: u32) -> String {
+    format!("Q{n}")
+}
+
+/// The slices that open questions of waiting steps block (their `blocks`): they do not launch (engine §7).
+fn blocked_slices(view: &TickView, steps: &[StepRecord]) -> BTreeSet<String> {
+    steps
+        .iter()
+        .filter(|s| s.state == StepState::WaitingOwner)
+        .flat_map(|s| s.questions.iter())
+        .filter_map(|t| view.questions.iter().find(|q| tag(q.n) == t.trim() && q.is_open()))
+        .flat_map(|q| q.blocks.iter().map(|b| b.trim().to_string()))
+        .filter(|b| !b.is_empty())
+        .collect()
+}
+
+/// "waiting on the owner: <step> (Q1, Q2); …", for the waiting steps.
+fn waiting_note(steps: &[StepRecord]) -> Option<String> {
+    let parts: Vec<String> = steps
+        .iter()
+        .filter(|s| s.state == StepState::WaitingOwner)
+        .map(|s| format!("{} ({})", s.step, s.questions.join(", ")))
+        .collect();
+    (!parts.is_empty()).then(|| format!("waiting on the owner: {}", parts.join("; ")))
+}
+
 /// What a tick starts (engine §6), in the ranking of `next`:
 ///
 /// - during an owner hold, nothing;
@@ -204,8 +250,11 @@ fn left_note(what: &str, slice: Option<&str>, t: &Tries) -> String {
 ///   hold, not for an opus role under a slow verdict, and never when `agents` is false;
 /// - a mechanical step (push, merge) or a launch ends the plan: it changes the project, so the next tick ranks
 ///   again;
-/// - no step for a slice that already has one of its kind under way, nor for an action whose attempts failed
-///   `max_attempts` times in a row: that one is left to the owner, and the plan's reason says so.
+/// - no step for a slice that already has one under way (a step waiting on the owner included), nor for an action
+///   whose attempts failed `max_attempts` times in a row: that one is left to the owner, and the plan's reason says
+///   so;
+/// - no launch of a slice that an open question of a waiting step blocks (engine §7); a waiting step does not count
+///   toward `max_agents`. When nothing starts and nothing runs while steps wait, the state word is `waiting`.
 pub fn plan(
     view: &TickView,
     steps: &[StepRecord],
@@ -265,12 +314,18 @@ pub fn plan(
         .count();
     let max = usize::try_from(cfg.engine.max_agents.max(1)).unwrap_or(usize::MAX);
     let mut free = max.saturating_sub(running);
+    let blocked = blocked_slices(view, steps);
+    let mut held_back: Vec<String> = Vec::new();
     for a in &view.actions {
         let Some((kind, launch)) = step_for(a.kind) else {
             continue;
         };
         let slice = a.id.as_deref();
         if busy(steps, kind, launch, slice) {
+            continue;
+        }
+        if launch && slice.is_some_and(|id| blocked.contains(id)) {
+            held_back.push(slice.unwrap_or_default().to_string());
             continue;
         }
         let t = tries(steps, kind, launch, slice, &a.why);
@@ -302,6 +357,18 @@ pub fn plan(
             break;
         }
     }
+    if !held_back.is_empty() {
+        left.push(format!(
+            "an open question of a waiting step blocks the launch of {}",
+            held_back.join(", ")
+        ));
+    }
+    if let Some(note) = waiting_note(steps) {
+        if out.state == EngineWord::Running && out.starts.is_empty() && running == 0 {
+            out.state = EngineWord::Waiting;
+        }
+        left.insert(0, note);
+    }
     if !left.is_empty() {
         let notes = left.join("; ");
         out.reason = if out.reason.is_empty() {
@@ -312,6 +379,67 @@ pub fn plan(
     }
     out
 }
+
+/// The message that resumes a waiting step, and what the ledger may say of it (engine §7).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Reply {
+    /// "The owner answered:", then one line per question: its answer, or that it takes its default, or that it has
+    /// none. Owner text: it goes to the agent only.
+    pub message: String,
+    /// The questions the message carries, by number.
+    pub questions: Vec<u32>,
+    /// Some question was not answered: an `ask release` let the step go.
+    pub released: bool,
+}
+
+/// The reply to a step that waits on `waits` (its `Q<n>` tags), from the questions file: `Some` once every question
+/// is answered, or when `released` (an `ask release` after the step began to wait), each unanswered question then
+/// with its default, or named as unanswered when it has none; `None` while the step still waits.
+pub fn reply_to(waits: &[String], questions: &[Question], released: bool) -> Option<Reply> {
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut lines = vec!["The owner answered:".to_string()];
+    let mut out = Reply::default();
+    for t in waits {
+        let Some(n) = t.trim().strip_prefix('Q').and_then(|d| d.parse::<u32>().ok()) else {
+            continue;
+        };
+        let q = questions.iter().find(|q| q.n == n);
+        match q
+            .and_then(|q| q.answer.as_deref())
+            .map(one_line)
+            .filter(|a| !a.is_empty())
+        {
+            Some(answer) => lines.push(format!("Q{n}: {answer}")),
+            None if !released => return None,
+            None => {
+                out.released = true;
+                match q
+                    .and_then(|q| q.default.as_deref())
+                    .map(one_line)
+                    .filter(|d| !d.is_empty())
+                {
+                    Some(d) => lines.push(format!("Q{n}: not answered; take its default: {d}.")),
+                    None => lines.push(format!(
+                        "Q{n}: not answered, and it has no default: choose yourself, and name your choice in your \
+                         final output."
+                    )),
+                }
+            }
+        }
+        out.questions.push(n);
+    }
+    if out.questions.is_empty() {
+        return None;
+    }
+    lines.push("Go on from where you stopped.".to_string());
+    out.message = lines.join("\n");
+    Some(out)
+}
+
+/// The turns a step may end waiting on the owner (engine §7). A fourth fails the step: an agent that keeps waiting
+/// is stuck, and the owner reads why.
+pub const MAX_WAIT_ROUNDS: u32 = 3;
 
 /// The first `RESULT_LINES` lines of a text.
 fn clip(text: &str) -> String {
@@ -424,6 +552,7 @@ impl Engine {
         self.reconcile(&ctx);
         let view = caster_state::tick_view(&ctx)?;
         let p = ctx.project()?.clone();
+        let mut started = self.resume_waiting(&ctx, &p, &view);
         let steps = files::read_steps(&self.ops);
         let cleanups = if view.hold.active {
             Vec::new()
@@ -440,7 +569,6 @@ impl Engine {
         );
         self.word = plan.state;
         self.reason = plan.reason;
-        let mut started = Vec::new();
         for s in plan.starts {
             started.extend(self.execute(&ctx, &p, &view, s));
         }
@@ -628,6 +756,7 @@ impl Engine {
             let before = rec.clone();
             match self.agents.poll(ctx, &mut rec) {
                 AgentPoll::Ended(end) => self.ended(&mut rec, end, ctx.now()),
+                AgentPoll::Waiting(wait) => self.waiting(&mut rec, wait, ctx.now()),
                 AgentPoll::Relaunched(agent) => {
                     rec.agent = Some(agent);
                     self.persist(&rec);
@@ -637,6 +766,94 @@ impl Engine {
                 _ => {}
             }
         }
+    }
+
+    /// A run that ended waiting on the owner: the step is `waiting_owner` on its questions, keeps its session, and
+    /// has no process; `step.waiting` names the questions by number. A step that already waited
+    /// [`MAX_WAIT_ROUNDS`] times fails instead.
+    fn waiting(&mut self, rec: &mut StepRecord, wait: AgentWait, now: DateTime<Utc>) {
+        if rec.wait_rounds >= MAX_WAIT_ROUNDS {
+            let tags: Vec<String> = wait.questions.iter().map(|n| tag(*n)).collect();
+            let mut end = AgentEnd::failed(format!(
+                "the step ended a turn waiting on the owner ({}) for the {} time; a step waits at most {MAX_WAIT_ROUNDS} \
+                 times, so it fails",
+                tags.join(", "),
+                ordinal(rec.wait_rounds + 1)
+            ));
+            end.session_id = wait.session_id;
+            self.ended(rec, end, now);
+            return;
+        }
+        rec.wait_rounds += 1;
+        rec.state = StepState::WaitingOwner;
+        rec.questions = wait.questions.iter().map(|n| tag(*n)).collect();
+        rec.waiting_since = Some(now);
+        rec.result = format!("waiting on the owner: {}", rec.questions.join(", "));
+        rec.error = None;
+        if let Some(a) = rec.agent.as_mut() {
+            a.pid = None;
+            a.pid_started = None;
+            if let Some(session) = wait.session_id.filter(|x| !x.trim().is_empty()) {
+                a.session_id = session;
+            }
+        }
+        self.persist(rec);
+        let mut ev = StepWaiting::default();
+        ev.step = rec.step.clone();
+        ev.step_kind = rec.kind;
+        ev.slice = rec.slice.clone();
+        ev.questions = wait.questions;
+        self.note(store::record(&self.ops, Event::StepWaiting(ev)));
+    }
+
+    /// Resumes the steps that wait on the owner (engine §7) once every question they wait on is answered, or once
+    /// an `ask release` was recorded after they began to wait: in their session, with the answers in one message
+    /// ([`reply_to`]). Not during an owner hold or a budget hold, and only while fewer than `[engine] max_agents`
+    /// agent steps run. A resume that cannot start fails the step. Returns the resumed steps.
+    fn resume_waiting(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView) -> Vec<String> {
+        if view.hold.active || view.verdict == Verdict::Hold || !self.agents.enabled() {
+            return Vec::new();
+        }
+        let steps = files::read_steps(&self.ops);
+        let max = usize::try_from(p.config.engine.max_agents.max(1)).unwrap_or(usize::MAX);
+        let mut running = steps
+            .iter()
+            .filter(|s| s.kind.is_agent() && s.state == StepState::Running)
+            .count();
+        let mut resumed = Vec::new();
+        for mut rec in steps.into_iter().filter(|s| s.state == StepState::WaitingOwner) {
+            if running >= max {
+                break;
+            }
+            let released = matches!((view.released_at, rec.waiting_since), (Some(r), Some(w)) if r >= w);
+            let Some(reply) = reply_to(&rec.questions, &view.questions, released) else {
+                continue;
+            };
+            match self.agents.resume_with(ctx, &rec, &reply.message) {
+                Ok(agent) => {
+                    rec.agent = Some(agent);
+                    rec.state = StepState::Running;
+                    rec.waiting_since = None;
+                    rec.ended_at = None;
+                    rec.error = None;
+                    rec.result.clear();
+                    self.persist(&rec);
+                    let mut ev = self.started_line(&rec, true);
+                    ev.answers = reply.questions;
+                    ev.released = reply.released;
+                    self.note(store::record(&self.ops, Event::StepStarted(ev)));
+                    running += 1;
+                }
+                Err(e) => {
+                    rec.state = StepState::Failed;
+                    rec.ended_at = Some(ctx.now());
+                    rec.error = Some(format!("the resume with the owner's answers failed: {}", e.message));
+                    self.end(&rec);
+                }
+            }
+            resumed.push(rec.step);
+        }
+        resumed
     }
 
     fn ended(&mut self, rec: &mut StepRecord, end: AgentEnd, now: DateTime<Utc>) {
@@ -832,6 +1049,12 @@ impl Engine {
     /// Writes a starting (or resumed) step and its `step.started` line.
     fn begin(&mut self, rec: &StepRecord, resumed: bool) {
         self.persist(rec);
+        let ev = self.started_line(rec, resumed);
+        self.note(store::record(&self.ops, Event::StepStarted(ev)));
+    }
+
+    /// The `step.started` line of a step.
+    fn started_line(&self, rec: &StepRecord, resumed: bool) -> StepStarted {
         let mut ev = StepStarted::default();
         ev.step = rec.step.clone();
         ev.step_kind = rec.kind;
@@ -839,7 +1062,7 @@ impl Engine {
         ev.attempt = rec.attempt;
         ev.role = rec.agent.as_ref().map(|a| a.role);
         ev.resumed = resumed;
-        self.note(store::record(&self.ops, Event::StepStarted(ev)));
+        ev
     }
 
     /// Writes an ended step and its `step.ended` line.

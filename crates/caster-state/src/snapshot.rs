@@ -37,6 +37,8 @@ pub(crate) struct Computed {
     pub budget: Budget,
     pub actions: Vec<NextAction>,
     pub snapshot: StatusSnapshot,
+    /// When the owner last made `ask release` (engine §7).
+    pub released_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The grammar and conventions of a project.
@@ -67,15 +69,29 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
     let usage = economy::usages(ctx, quotas);
     let budget = economy::budget_of(ctx, &usage, &e.ledger, false);
     let questions = questions(p);
+    let waiting: Vec<caster_contracts::engine::StepRecord> = crate::engine::read_steps(&p.ops_dir)
+        .into_iter()
+        .filter(|s| s.state == caster_contracts::engine::StepState::WaitingOwner)
+        .collect();
     let actions = next::rank(&Inputs {
         ctx,
         project: p,
         evidence: &e,
         slices: &slices,
         questions: &questions,
+        waiting: &waiting,
         verdict: budget.verdict,
         now,
     });
+    let released_at = e
+        .ledger
+        .iter()
+        .filter(|l| {
+            matches!(&l.event, caster_contracts::ledger::Event::OwnerAct(a)
+                if a.act == caster_contracts::ledger::ActKind::Release && a.provenance.is_some())
+        })
+        .map(|l| l.ts)
+        .max();
     let card = build_card(ctx, p, &e, &g, &slices, &questions, &budget, &usage, &actions);
     let mut snap = StatusSnapshot::default();
     snap.card = card;
@@ -102,6 +118,7 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         budget,
         actions,
         snapshot: snap,
+        released_at,
     })
 }
 

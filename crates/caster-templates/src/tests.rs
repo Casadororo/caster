@@ -443,6 +443,12 @@ fn templates_agent_tools_come_from_the_frontmatter() {
         lane.contains(&"mcp__plugin_caster_team__brief_lint".to_string()),
         "{lane:?}"
     );
+    // The lane may ask the owner from an engine step (engine §7): the engine's lane allowlist is this frontmatter.
+    // The reviewer's and brief-writer's engine allowlists are the engine's own (`caster_engine::claude::role_tools`).
+    assert!(
+        lane.contains(&"mcp__plugin_caster_team__ask_add".to_string()),
+        "{lane:?}"
+    );
     assert_eq!(agent_tools("reviewer").unwrap(), ["Read", "Grep", "Glob", "Bash"]);
     assert_eq!(
         agent_tools("brief-writer").unwrap(),
@@ -466,6 +472,14 @@ fn templates_engine_contracts_name_the_final_output() {
         assert!(text.starts_with(&format!("# Engine step: {kind}\n")), "{text}");
         assert!(text.contains("headless") && text.contains(output), "{kind}: {text}");
         assert!(text.contains("never run `claude`"), "{kind}");
+        // Engine §7: how to ask, and how to end a turn waiting on the owner.
+        assert!(
+            text.contains("`ask_add`") && text.contains("`default`"),
+            "{kind}: {text}"
+        );
+        assert!(text.contains("`Status: waiting on Q<n>`"), "{kind}: {text}");
+        assert!(text.contains("\"The owner answered:\""), "{kind}: {text}");
+        assert!(!text.contains("Never wait for an answer"), "{kind}");
         for banned in ["git push", "SendMessage", "run_in_background"] {
             assert!(!text.contains(banned), "{kind} names {banned}");
         }

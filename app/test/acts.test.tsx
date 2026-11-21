@@ -10,7 +10,7 @@ import type { Question, StatusSnapshot } from '../src/lib/gen/contracts';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 
 let ipc: TestIpc;
-const told = () => snapshot('act_answer_told', 'acts');
+const recorded = () => snapshot('act_answer', 'acts');
 const cancelled = () => snapshot('act_cancelled', 'acts');
 async function open(id: 'needs' | 'decisions', over = {}) {
   ipc = snapshotIpc({ project_status: snapshot('project_status_seeded'), ...over });
@@ -56,7 +56,7 @@ describe('Needs you acts', () => {
     expect(document.body.textContent).not.toContain('clipboard');
   });
   it('takes the default with one act_answer and records the answer', async () => {
-    await open('needs', { act_answer: told });
+    await open('needs', { act_answer: recorded });
     await fireEvent.click(dom.getByTestId('act-default'));
     await settle();
     expect(sent('act_answer')).toEqual([{ project: 'demo', n: 1, answer: 'a (Fixed delay, 3 tries)' }]);
@@ -74,7 +74,7 @@ describe('Needs you acts', () => {
     expect(dom.getByTestId('act-result').textContent).toContain('cancelled, nothing was written');
   });
   it('answers from the keyboard; letters in a text field type', async () => {
-    await open('needs', { act_answer: told, act_hold: cancelled });
+    await open('needs', { act_answer: recorded, act_hold: cancelled });
     key('2'); await settle();
     expect(dom.getAllByTestId('needs-option')[1]?.getAttribute('aria-pressed')).toBe('true');
     key('A'); await settle();
@@ -91,7 +91,7 @@ describe('Needs you acts', () => {
   it('shows Go, sign-off and allow when they apply', async () => {
     const owner = snapshot<Record<string, unknown>>('owner_state', 'acts');
     owner.hold = { active: true, since: '2026-11-10T14:05:00Z', reason: 'ci red' };
-    await open('needs', { owner_state: owner, act_go: () => snapshot('act_cancelled', 'acts'), act_signoff: told, act_allow_protected: told });
+    await open('needs', { owner_state: owner, act_go: () => snapshot('act_cancelled', 'acts'), act_signoff: recorded, act_allow_protected: recorded });
     expect(dom.queryByTestId('act-hold')).toBeNull();
     await fireEvent.click(dom.getByTestId('act-go'));
     await settle();

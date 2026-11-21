@@ -5,39 +5,36 @@
 export type Accepted = 'yes' | 'partly' | 'no';
 
 /** The kind of an owner act. */
-export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private';
+export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private' | 'release';
 
 /**
- * What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or
- * recorded with the registry op's data, and what "act and tell" handed to the orchestrator. One schema per use:
+ * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
+ * op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
  * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
  */
 export interface ActOutcomeAskAnswer {
   cancelled: boolean;
   recorded: AskAnswer | null;
-  told: SendResult | null;
 }
 
 /**
- * What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or
- * recorded with the registry op's data, and what "act and tell" handed to the orchestrator. One schema per use:
+ * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
+ * op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
  * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
  */
 export interface ActOutcomeOwnerAct {
   cancelled: boolean;
   recorded: OwnerActOutput | null;
-  told: SendResult | null;
 }
 
 /**
- * What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or
- * recorded with the registry op's data, and what "act and tell" handed to the orchestrator. One schema per use:
+ * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
+ * op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
  * `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
  */
 export interface ActOutcomeQueueNote {
   cancelled: boolean;
   recorded: QueueNote | null;
-  told: SendResult | null;
 }
 
 /**
@@ -746,6 +743,13 @@ export interface Question {
   blocks: string[];
   source: string | null;
   answer: string | null;
+  /**
+   * The engine step that asked it (`<date>-<seq>-<kind>-<slice>`), taken from the registration of the session whose
+   * MCP server asked and from the engine's record of the running step (engine §7), never from the asker's
+   * arguments or texts; absent for a question asked any other way (by the owner, from a shell, outside the
+   * engine).
+   */
+  step?: string | null;
 }
 
 /** A question's number, `Q<n>`. */
@@ -893,31 +897,6 @@ export interface RunningItem {
   state: string;
   stalled: boolean;
 }
-
-/**
- * What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.
- * The app never presses Enter for the owner before D7, so `entered` is always false.
- */
-export interface SendResult {
-  /** The session's short ID. */
-  session: string;
-  /** The length of the text handed over, in characters. */
-  chars: number;
-  route: SendRoute;
-  copied: boolean;
-  terminal_opened: boolean;
-  entered: boolean;
-  /** When the session's transcript showed the text (D5b); absent until then. */
-  seen_at: string | null;
-  /** What the owner does next, or why a step did not happen. Fixed text and the session's ID only. */
-  note: string;
-}
-
-/**
- * How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,
- * the owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.
- */
-export type SendRoute = 'handoff' | 'enter';
 
 /** A session's conversation as a feed (`caster.session.feed/1`): a page of items, oldest first. */
 export interface SessionFeed {

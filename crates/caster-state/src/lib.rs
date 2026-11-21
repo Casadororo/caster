@@ -194,6 +194,11 @@ pub struct TickView {
     pub titles: BTreeMap<String, String>,
     /// The slices at `merged` or later, whose lanes the engine may clean up.
     pub merged: Vec<String>,
+    /// The owner's questions, open and answered, in number order: a waiting step resumes when its are answered
+    /// (engine §7).
+    pub questions: Vec<caster_contracts::owner::Question>,
+    /// When the owner last made `ask release`: the steps that waited before it resume now.
+    pub released_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The engine's view of the project now; writes `snapshot.json` like `next`.
@@ -223,6 +228,8 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
             })
             .map(|r| r.id.clone())
             .collect(),
+        questions: c.snapshot.questions.clone(),
+        released_at: c.released_at,
         actions: c.actions,
     })
 }

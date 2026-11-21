@@ -60,7 +60,7 @@ pub struct AppCore {
     pub(crate) console: Mutex<Option<Arc<dyn crate::console::Console>>>,
     /// The owner's confirm: the native dialog in the window, a scripted one in tests; absent in the headless modes.
     confirm: Mutex<Option<Arc<dyn Confirm>>>,
-    /// The hand-off of "act and tell" (§3.9).
+    /// The orchestrator's terminal, opened on the owner's click (§3.9).
     deliver: Mutex<Option<Arc<dyn Deliver>>>,
     confirm_slot: ConfirmSlot,
     settings: Mutex<Settings>,
@@ -364,12 +364,12 @@ impl AppCore {
         &self.confirm_slot
     }
 
-    /// Connects the hand-off.
+    /// Connects the orchestrator's terminal.
     pub fn set_deliver(&self, d: Arc<dyn Deliver>) {
         *lock(&self.deliver) = Some(d);
     }
 
-    /// The hand-off, when connected.
+    /// The orchestrator's terminal, when connected.
     pub fn deliver(&self) -> Option<Arc<dyn Deliver>> {
         lock(&self.deliver).clone()
     }

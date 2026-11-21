@@ -5,9 +5,7 @@
 //! uses no tokio API but `spawn_blocking` through `tauri::async_runtime`. Every error is a `CasterError`.
 
 use crate::acts;
-use crate::ipc::types::{
-    ActOutcome, AppInfo, AppMode, HistorySpan, LauncherView, ProjectsView, SendResult, Settings, SmokePage,
-};
+use crate::ipc::types::{ActOutcome, AppInfo, AppMode, HistorySpan, LauncherView, ProjectsView, Settings, SmokePage};
 use crate::reads;
 use crate::state::AppCore;
 use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
@@ -222,12 +220,6 @@ pub async fn session_feed(
 ) -> Result<SessionFeed, CasterError> {
     let core = core.inner().clone();
     blocking(move || crate::feed::page(&core, &project, before)).await
-}
-
-#[tauri::command]
-pub async fn session_send(core: State<'_, Shared>, project: String, text: String) -> Result<SendResult, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || acts::session_send(&core, &project, &text)).await
 }
 
 #[tauri::command]

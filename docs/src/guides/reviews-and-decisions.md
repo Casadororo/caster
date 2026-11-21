@@ -97,7 +97,9 @@ caster ask board --html build/questions.html
 
 Questions live in the ops dir, grouped by what they block, with markers in the owner's language (`[project] owner_language`).
 
-Only the owner answers. The owner types `Q3: b` into the orchestrator's session, or runs `caster ask answer 3 b` in a terminal, or answers from the cockpit (`a`). Each is an owner act recorded with its provenance; agents cannot run `ask answer` (R-OWN-01).
+Only the owner answers. The owner types `Q3: b` into the orchestrator's session, or runs `caster ask answer 3 b` in a terminal, or answers from the cockpit (`a`) or the app. Each is an owner act recorded with its provenance; agents cannot run `ask answer` (R-OWN-01).
+
+The engine's agents ask the same way, through `ask_add`, and the question records the asking step (`**Step:**`). An agent that cannot go on without the answer ends its turn with `Status: waiting on Q3`: its step waits on the owner, the slices the question blocks do not launch, and everything else keeps running. Once every question it waits on is answered, the engine resumes it with the answers; nobody pastes anything. `caster ask release` (an owner act) resumes the waiting steps now, each unanswered question with its default, or named as unanswered when it has none. `caster next` lists those questions first, and `caster engine status` names the waiting steps.
 
 ## DECISIONS
 

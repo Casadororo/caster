@@ -4,17 +4,26 @@
 //! stdout; from the desktop app, its own owner check) and are recorded as `owner.act` ledger lines whose provenance
 //! and source follow `ctx.surface`: `tty` and `{cli, role}` from the CLI, `app` and `{app: true}` from the app
 //! (app.md §3.10). Every free text passes the secret lint before it is written anywhere (R-SECRET-01).
+//!
+//! A question asked from an engine step's session records that step (engine §7). Only the MCP server's `ask add`
+//! takes one (`ctx.mcp`): it reads the step from its environment (`CASTER_ENGINE_STEP`, which the engine set and
+//! the session's agent cannot change for the server Claude Code started), and keeps it only when a step token
+//! registered a session for that step in `sessions.json` (as the SessionStart hook writes it) and the engine's
+//! record of the step is running with the registered role. No argument names the step, and a command an agent's
+//! shell runs records none. Every text of a question is made inert first ([`caster_formats::questions::neutral`]),
+//! so no text can forge a field such as `**Step:**` or `**Blocks:**`.
 
 use crate::paths::{git_env, integration_dir, project_path, user_name};
+use caster_contracts::engine::StepState;
 use caster_contracts::flow::Plan;
 use caster_contracts::input::AskAddInput;
 use caster_contracts::ledger::{
-    ActKind, AppProvenance, AskAdded, Event, LedgerLine, MergeRefused, OwnerAct, Provenance, Role, Source,
+    ActKind, AppProvenance, AskAdded, Event, LedgerLine, MergeRefused, OwnerAct, Provenance, Role, RoleVia, Source,
     TtyProvenance,
 };
 use caster_contracts::owner::{
-    AskAdd, AskAnswer, AskBoard, AskList, DecisionAdd, DecisionEntry, DecisionList, NewQuestion, OwnerActOutput,
-    Question, QuestionOption, QueueNote, QueueShow,
+    AskAdd, AskAnswer, AskBoard, AskList, AskRelease, DecisionAdd, DecisionEntry, DecisionList, NewQuestion,
+    OwnerActOutput, Question, QuestionOption, QueueNote, QueueShow,
 };
 use caster_contracts::state::{GateState, OwnerState, ProtectedRequest, Stage};
 use caster_contracts::{CasterError, ErrorCode};
@@ -160,6 +169,57 @@ pub(crate) fn questions_path(p: &ProjectHandle) -> PathBuf {
     project_path(p, &p.config.paths.questions)
 }
 
+/// The variable the engine sets on a step's session, which its MCP server and shell inherit (engine §4.2).
+const ENGINE_STEP_VAR: &str = "CASTER_ENGINE_STEP";
+
+/// One session of `sessions.json` as the SessionStart hook writes it (`caster_hooks::files::SessionEntry`), read
+/// for its registration only.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+struct Registration {
+    role: Role,
+    via: Option<RoleVia>,
+    registered_at: Option<DateTime<Utc>>,
+    step: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+struct Registrations {
+    sessions: Vec<Registration>,
+}
+
+/// The engine step that asks, with the role its step token registered (engine §7). Only through the MCP server
+/// (`ctx.mcp`), whose environment the session's agent cannot change; only for a step that a step token registered
+/// a session of an agent role for; and only while the engine's record of that step is running, with that role.
+/// `None` otherwise, and the question records no step: a step waits only on questions that record it, so a
+/// question without one holds nothing back.
+fn asking_step(ctx: &Ctx, p: &ProjectHandle) -> Option<(String, Role)> {
+    if !ctx.mcp {
+        return None;
+    }
+    let step = ctx.env.get(ENGINE_STEP_VAR).map(str::trim).filter(|s| !s.is_empty())?;
+    if !step.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || step.starts_with('.') {
+        return None;
+    }
+    let file: Registrations = caster_io::opsfs::read_json(&p.ops_dir.join("sessions.json")).unwrap_or_default();
+    let role = file
+        .sessions
+        .iter()
+        .filter(|s| {
+            s.via == Some(RoleVia::StepToken)
+                && s.registered_at.is_some()
+                && s.role.agent_name().is_some()
+                && s.step.as_deref().map(str::trim) == Some(step)
+        })
+        .max_by_key(|s| s.registered_at)
+        .map(|s| s.role)?;
+    let rec = crate::engine::read_step(&p.ops_dir, step)?;
+    let running =
+        rec.step == step && rec.state == StepState::Running && rec.agent.as_ref().is_some_and(|a| a.role == role);
+    running.then(|| (step.to_string(), role))
+}
+
 /// `ask add`.
 pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterError> {
     let p = ctx.project()?;
@@ -169,15 +229,22 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
     if title.trim().is_empty() || question.trim().is_empty() {
         return Err(usage("caster ask add: --title and --question are required"));
     }
+    let loc = caster_core::locale::resolve(&p.config);
+    // Every text is the asker's, an agent's included: no marker in it may parse as a field (engine §7).
+    let inert = |t: &str| caster_formats::questions::neutral(t.trim(), &loc);
+    let (title, question) = (inert(title), inert(question));
+    let (context, default) = (context.map(inert), default.map(inert));
+    let group = group.map(inert);
     let mut q = NewQuestion::default();
     q.group = group
+        .as_deref()
         .map(str::trim)
         .filter(|g| !g.is_empty())
         .unwrap_or(DEFAULT_GROUP)
         .to_string();
     q.title = title.trim().to_string();
     q.question = question.trim().to_string();
-    q.context = context.unwrap_or("").trim().to_string();
+    q.context = context.as_deref().unwrap_or("").trim().to_string();
     for o in options {
         let (k, text) = o
             .split_once('=')
@@ -186,22 +253,19 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
             return Err(usage(format!("--option {o}: write it as K=TEXT")));
         }
         let mut opt = QuestionOption::default();
-        opt.key = k.trim().to_string();
-        opt.text = text.trim().to_string();
+        opt.key = inert(k);
+        opt.text = inert(text);
         q.options.push(opt);
     }
-    if let Some(d) = default.map(str::trim).filter(|d| !d.is_empty()) {
+    if let Some(d) = default.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
         if !q.options.is_empty() && !q.options.iter().any(|o| o.key == d) {
             return Err(usage(format!("--default {d} names no --option")));
         }
         q.default = Some(d.to_string());
     }
-    q.blocks = blocks
-        .iter()
-        .map(|b| b.trim().to_string())
-        .filter(|b| !b.is_empty())
-        .collect();
-    let loc = caster_core::locale::resolve(&p.config);
+    q.blocks = blocks.iter().map(|b| inert(b)).filter(|b| !b.is_empty()).collect();
+    let asker = asking_step(ctx, p);
+    q.step = asker.as_ref().map(|(step, _)| step.clone());
     let path = questions_path(p);
     let lock = caster_io::opsfs::lock(&p.ops_dir)?;
     let text = read_text(&path)?;
@@ -220,11 +284,9 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
     ev.title = q.title.clone();
     ev.group = q.group.clone();
     ev.blocks = q.blocks.clone();
-    let line = LedgerLine::new(
-        ctx.now(),
-        Source::cli("ask.add", Role::Orchestrator),
-        Event::AskAdded(ev),
-    );
+    ev.step = q.step.clone();
+    let role = asker.map_or(Role::Orchestrator, |(_, role)| role);
+    let line = LedgerLine::new(ctx.now(), Source::cli("ask.add", role), Event::AskAdded(ev));
     Ledger::open(&p.ops_dir)?.append_line_held(&lock, &line)?;
     Ok(out)
 }
@@ -299,6 +361,23 @@ pub(crate) fn ask_answer(ctx: &Ctx, n: u32, text: &str) -> Result<AskAnswer, Cas
         out.recorded = true;
     }
     out.act = a;
+    Ok(out)
+}
+
+/// `ask release` (an owner act): records `owner.act {act: release}`. The engine resumes every step that waited on
+/// the owner before this act at its next tick, each unanswered question with its default, or named as unanswered
+/// when it has none (engine §7). The output names the steps waiting now.
+pub(crate) fn ask_release(ctx: &Ctx) -> Result<AskRelease, CasterError> {
+    let p = ctx.project()?;
+    let recorded = record_act(ctx, "ask.release", act(ActKind::Release, None))?;
+    let mut out = AskRelease::default();
+    out.steps = crate::engine::read_steps(&p.ops_dir)
+        .into_iter()
+        .filter(|s| s.state == StepState::WaitingOwner)
+        .map(|s| s.step)
+        .collect();
+    out.act = recorded.act;
+    out.recorded = recorded.recorded;
     Ok(out)
 }
 

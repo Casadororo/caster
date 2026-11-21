@@ -25,8 +25,14 @@
 //! time is never followed nor killed. A lost step whose JSONL already ends with its result is applied rather than
 //! resumed; a resume first marks the JSONL ([`headless::mark_resume`]), so no earlier run's result is applied
 //! twice.
+//!
+//! **Questions** (engine §7). Every role may ask the owner through MCP `ask_add` ([`ASK_TOOL`]), which records the
+//! asking step from the session's registration. A run whose final message ends with the line `Status: waiting on
+//! Q<n>[, Q<m>]` ([`waiting_on`]), naming only questions this step asked, is not applied: the step waits on the owner
+//! ([`AgentPoll::Waiting`]) and keeps its session. [`Agents::resume_with`] resumes it later with the owner's answers
+//! in one message on stdin, through the same resume path (a fresh step token, the JSONL marked first).
 
-use crate::agents::{AgentEnd, AgentPoll, AgentTask, Agents, process_matches};
+use crate::agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents, process_matches};
 use crate::engine::role_model;
 use caster_claude::headless::{self, ProcessWatch, StepControl, StepOutcome, StepResult, StepSpec};
 use caster_contracts::config::{ClaudeAuth, RoleModel};
@@ -47,12 +53,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The message that resumes a step after a stall, a lost process or a stop (engine §4.4).
 pub const CONTINUE: &str = "Continue where you stopped.";
 
+/// MCP `ask_add`, which every engine step's role may call to ask the owner (engine §7); the PreToolUse hook lets an
+/// agent role call it only from an engine step's registered session.
+pub const ASK_TOOL: &str = "mcp__plugin_caster_team__ask_add";
+/// The caster MCP tools every engine step's role gets: [`ASK_TOOL`].
+const STEP_MCP_TOOLS: &[&str] = &[ASK_TOOL];
 /// The brief-writer's tools: it reads in the main checkout, and the engine runs its lint and its commit.
 const BRIEF_WRITER_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
 /// The reviewer's tools: it reads, with a shell the hooks confine to the reviewers' allowlist (R-REV-01).
 const REVIEWER_TOOLS: &[&str] = &["Read", "Grep", "Glob", "Bash"];
-/// The caster MCP read tools a reviewer gets: none, as architecture §9 gives reviewers no caster MCP tool.
+/// The caster MCP read tools a reviewer gets: none, as architecture §9 gives reviewers no caster MCP read tool. It
+/// may still ask the owner ([`STEP_MCP_TOOLS`]).
 const REVIEWER_MCP_TOOLS: &[&str] = &[];
+
+/// The start of the line a final message ends with when the step cannot go on without the owner (engine §7).
+pub const WAITING_LINE: &str = "Status: waiting on ";
 
 /// How long a run's thread waits for its process before it gives the run up.
 const PID_WAIT: Duration = Duration::from_secs(20);
@@ -100,7 +115,7 @@ impl ClaudeAgents {
 /// The `--allowedTools` of an engine step's role, an allowlist per role (engine §3.3): the brief-writer reads
 /// (Read, Grep, Glob); the reviewer reads with a shell the hooks confine (Read, Grep, Glob, Bash), plus its caster
 /// MCP read tools, which are none; the lane gets the `tools:` of its plugin agent, as it writes in its worktree.
-/// No other role runs an engine step.
+/// Every role also gets MCP `ask_add` (engine §7). No other role runs an engine step.
 ///
 /// The list also keeps every MCP server but caster's out of a `-p` session: under `--permission-mode dontAsk` a
 /// tool outside `--allowedTools` is refused without a prompt, while the PreToolUse hook passes an MCP tool that is
@@ -109,9 +124,17 @@ pub fn role_tools(role: Role) -> Result<Vec<String>, CasterError> {
     let listed =
         |tools: &[&[&str]]| -> Vec<String> { tools.iter().flat_map(|t| t.iter()).map(|t| (*t).to_string()).collect() };
     match role {
-        Role::BriefWriter => Ok(listed(&[BRIEF_WRITER_TOOLS])),
-        Role::Reviewer => Ok(listed(&[REVIEWER_TOOLS, REVIEWER_MCP_TOOLS])),
-        Role::Lane => caster_templates::agent_tools("lane"),
+        Role::BriefWriter => Ok(listed(&[BRIEF_WRITER_TOOLS, STEP_MCP_TOOLS])),
+        Role::Reviewer => Ok(listed(&[REVIEWER_TOOLS, REVIEWER_MCP_TOOLS, STEP_MCP_TOOLS])),
+        Role::Lane => {
+            let mut tools = caster_templates::agent_tools("lane")?;
+            for t in STEP_MCP_TOOLS {
+                if !tools.iter().any(|x| x == t) {
+                    tools.push((*t).to_string());
+                }
+            }
+            Ok(tools)
+        }
         other => Err(CasterError::new(
             ErrorCode::Usage,
             format!("{} runs no engine step", other.as_str()),
@@ -166,10 +189,31 @@ enum Run {
     Failed(String),
 }
 
-/// What the end of a run asks for: the step goes on in a new run of its session, or it ended.
+/// What the end of a run asks for: the step goes on in a new run of its session, it waits on the owner, or it ended.
 enum Next {
     Relaunched(StepAgent),
+    Waiting(AgentWait),
     Ended(AgentEnd),
+}
+
+/// The questions a final message waits on (engine §7): its last non-empty line is exactly `Status: waiting on
+/// Q<n>[, Q<m>...]`, each number positive, written without leading zeros, and separated by commas. Anything else,
+/// the line anywhere but last included, is `None`: a normal end.
+pub fn waiting_on(text: &str) -> Option<Vec<u32>> {
+    let last = text.lines().rev().map(str::trim).find(|l| !l.is_empty())?;
+    let list = last.strip_prefix(WAITING_LINE)?;
+    let mut out: Vec<u32> = Vec::new();
+    for part in list.split(',') {
+        let digits = part.trim().strip_prefix('Q')?;
+        if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u32 = digits.parse().ok()?;
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Why an output was not applied.
@@ -231,6 +275,9 @@ struct Session {
     reported: Option<u32>,
     /// When the run time was last written to the record.
     checkpoint: Instant,
+    /// A session this process rebuilt from the step's record (a step an earlier engine ran): its run's end may
+    /// have come while no engine read it, so its waiting line counts even for questions answered since (engine §7).
+    recovered: bool,
 }
 
 /// A run's step token, which the run's thread removes as soon as the run's session is registered (its hook
@@ -280,6 +327,7 @@ impl Session {
             token: None,
             reported: None,
             checkpoint: Instant::now(),
+            recovered: false,
         }
     }
 
@@ -765,7 +813,9 @@ impl ClaudeAgents {
         spec.step = rec.step.clone();
         let (timeout, stall) = self.limits(p, rm);
         let slice = rec.slice.clone().unwrap_or_default();
-        Ok(Session::new(spec, &slice, &p.ops_dir, timeout, stall, Tally::of(rec)))
+        let mut s = Session::new(spec, &slice, &p.ops_dir, timeout, stall, Tally::of(rec));
+        s.recovered = true;
+        Ok(s)
     }
 
     /// The agent of a run just launched: the record's (or the task's), with the run's pid and start time.
@@ -944,6 +994,27 @@ impl ClaudeAgents {
         Ok(format!("brief {id}: written, lint clean, committed {sha}"))
     }
 
+    /// The questions a finished run waits on: the final message's waiting line ([`waiting_on`]), when every
+    /// number it names is a question of the questions file that this step asked (its `step`) and that is still
+    /// open. `None` otherwise, and the run ends as usual: a step never waits on an answer it already has, so a
+    /// waiting line cannot make the engine resume it again and again.
+    ///
+    /// A `recovered` run (its end read back from its stream by an engine that did not see it end) also waits on
+    /// questions answered since: it did end waiting, and its answers resume it at once. So a waiting turn is never
+    /// applied as an output, whatever happened between its end and the record.
+    fn waits(ctx: &Ctx, rec: &StepRecord, r: &StepResult, recovered: bool) -> Option<Vec<u32>> {
+        let wanted = waiting_on(&r.result)?;
+        let listed = op(ctx, "ask.list", json!({})).ok()?;
+        let asked: Vec<u64> = listed["questions"]
+            .as_array()?
+            .iter()
+            .filter(|q| q["step"].as_str().map(str::trim) == Some(rec.step.as_str()))
+            .filter(|q| recovered || q["answer"].as_str().is_none_or(|a| a.trim().is_empty()))
+            .filter_map(|q| q["n"].as_u64())
+            .collect();
+        wanted.iter().all(|n| asked.contains(&u64::from(*n))).then_some(wanted)
+    }
+
     /// What the end of a run asks for: an applied output, a resume, or a failure. The run is closed already.
     fn on_run(&mut self, ctx: &Ctx, rec: &StepRecord, run: Run) -> Next {
         let Some(s) = self.running.get_mut(&rec.step) else {
@@ -979,6 +1050,11 @@ impl ClaudeAgents {
                         msg.push_str(&format!(": {said}"));
                     }
                     return ended(s, AgentEnd::failed(msg), Some(&r.session_id));
+                }
+                if let Some(questions) = Self::waits(ctx, rec, &r, s.recovered) {
+                    let mut w = AgentWait::on(questions);
+                    w.session_id = Some(r.session_id.clone()).filter(|x| !x.trim().is_empty());
+                    return Next::Waiting(w);
                 }
                 match Self::apply(ctx, rec, &r) {
                     Ok(line) => ended(s, AgentEnd::done(line), Some(&r.session_id)),
@@ -1120,6 +1196,11 @@ impl Agents for ClaudeAgents {
             }
             return match next {
                 Next::Relaunched(agent) => AgentPoll::Relaunched(agent),
+                // The run is over; the session stays on the record, for the resume with the answers.
+                Next::Waiting(wait) => {
+                    self.running.remove(&rec.step);
+                    AgentPoll::Waiting(wait)
+                }
                 Next::Ended(end) => {
                     self.running.remove(&rec.step);
                     AgentPoll::Ended(end)
@@ -1168,7 +1249,7 @@ impl Agents for ClaudeAgents {
             return Err(CasterError::new(ErrorCode::Usage, "the step has no session to resume"));
         }
         let mut agent = rec.agent.clone().unwrap_or_default();
-        // A session that ended with its result while no engine ran is applied, not run again.
+        // A session that ended with its result while no engine ran is applied (or waits), not run again.
         if let Some(r) = headless::final_result(&s.spec.jsonl) {
             s.early = Some(Run::Finished(Box::new(r)));
             agent.pid = None;
@@ -1176,7 +1257,41 @@ impl Agents for ClaudeAgents {
             self.running.insert(rec.step.clone(), s);
             return Ok(agent);
         }
-        let mut spec = s.spec.resumed(CONTINUE, true);
+        self.launch_resume(ctx, rec, s, CONTINUE, true)
+    }
+
+    fn resume_with(&mut self, ctx: &Ctx, rec: &StepRecord, message: &str) -> Result<StepAgent, CasterError> {
+        if let Some(mut old) = self.running.remove(&rec.step) {
+            old.stop();
+            old.end_run();
+        }
+        let s = self.session_from_record(ctx, rec)?;
+        if s.spec.session_id.trim().is_empty() {
+            return Err(CasterError::new(ErrorCode::Usage, "the step has no session to resume"));
+        }
+        if !s.spec.cwd.is_dir() {
+            return Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!("the step's working directory {} is gone", fwd(&s.spec.cwd)),
+            ));
+        }
+        self.launch_resume(ctx, rec, s, message, false)
+    }
+}
+
+impl ClaudeAgents {
+    /// Launches a resume of a step's session with `message` on stdin: the JSONL marked first, a fresh step token
+    /// bound to the session it resumes, then the run; the step's agent with its new process.
+    fn launch_resume(
+        &mut self,
+        ctx: &Ctx,
+        rec: &StepRecord,
+        mut s: Session,
+        message: &str,
+        interrupted: bool,
+    ) -> Result<StepAgent, CasterError> {
+        let agent = rec.agent.clone().unwrap_or_default();
+        let mut spec = s.spec.resumed(message, interrupted);
         headless::mark_resume(&spec.jsonl)?;
         spec.step_token = s.write_token(ctx, true)?;
         s.launch(spec);
@@ -1192,6 +1307,8 @@ impl Agents for ClaudeAgents {
             ));
         }
         s.reported = pid;
+        // This process launched the run, so it sees the run end.
+        s.recovered = false;
         let agent = Self::agent_of(&agent, pid, s.control.pid_started());
         self.running.insert(rec.step.clone(), s);
         Ok(agent)
@@ -1221,22 +1338,23 @@ mod tests {
     /// Engine §3.3: each role's tools are an allowlist, pinned here.
     #[test]
     fn claude_role_tools_are_an_allowlist_per_role() {
+        let ask = "mcp__plugin_caster_team__ask_add";
         assert_eq!(
             role_tools(Role::BriefWriter).unwrap(),
-            ["Read", "Grep", "Glob"],
-            "the brief-writer reads only: the engine lints and commits"
+            ["Read", "Grep", "Glob", ask],
+            "the brief-writer reads only, and may ask: the engine lints and commits"
         );
         assert_eq!(
             role_tools(Role::Reviewer).unwrap(),
-            ["Read", "Grep", "Glob", "Bash"],
-            "the reviewer reads, with a confined shell, and gets no caster MCP tool"
+            ["Read", "Grep", "Glob", "Bash", ask],
+            "the reviewer reads, with a confined shell, gets no caster MCP read tool, and may ask"
         );
         let mcp = |t: &str| format!("mcp__plugin_caster_team__{t}");
         let mut lane: Vec<String> = ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch"]
             .iter()
             .map(|t| (*t).to_string())
             .collect();
-        lane.extend(["status", "slice", "slices", "brief_lint", "gate_last"].map(mcp));
+        lane.extend(["status", "slice", "slices", "brief_lint", "gate_last", "ask_add"].map(mcp));
         assert_eq!(role_tools(Role::Lane).unwrap(), lane, "the lane plugin agent's tools");
         for other in [
             Role::Owner,
@@ -1249,6 +1367,35 @@ mod tests {
             Role::Subagent,
         ] {
             assert_eq!(role_tools(other).unwrap_err().code, ErrorCode::Usage, "{other:?}");
+        }
+    }
+
+    /// Engine §7: the waiting line is read strictly, from the final message's last line only.
+    #[test]
+    fn claude_waiting_line_is_strict_and_last() {
+        assert_eq!(waiting_on("I need the owner.\nStatus: waiting on Q3"), Some(vec![3]));
+        assert_eq!(waiting_on("Status: waiting on Q3, Q12\n\n"), Some(vec![3, 12]));
+        assert_eq!(
+            waiting_on("Status: waiting on Q3,Q4, Q3"),
+            Some(vec![3, 4]),
+            "repeats once"
+        );
+        for not in [
+            "",
+            "Done.",
+            "Status: waiting on Q3\nThen I stopped.",
+            "status: waiting on Q3",
+            "Status: waiting on 3",
+            "Status: waiting on Q",
+            "Status: waiting on Q0",
+            "Status: waiting on Q03",
+            "Status: waiting on Q3, ",
+            "Status: waiting on Q3 and Q4",
+            "Status: waiting on Q3.",
+            "**Status: waiting on Q3**",
+            "Status: waiting on Q99999999999",
+        ] {
+            assert_eq!(waiting_on(not), None, "{not:?}");
         }
     }
 

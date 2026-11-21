@@ -10,14 +10,14 @@ use crate::{Detail, Evidence, SliceState, StatusOutput, owner, recover};
 use caster_contracts::economy::{Budget, QuotaOutput, Usage};
 use caster_contracts::flow::PlannedSlice;
 use caster_contracts::input::{
-    AllowProtectedInput, AskAddInput, AskAnswerInput, AskBoardInput, AskListInput, AttestPrivateInput, BudgetInput,
-    DecisionAddInput, DecisionListInput, GoInput, HoldInput, IncludePart, NextInput, OwnerStateInput, QueueNoteInput,
-    QueueShowInput, QuotaInput, RecoverInput, SessionListInput, SignoffInput, SliceExplainInput, SliceListInput,
-    SliceNewInput, SliceShowInput, StatusInput,
+    AllowProtectedInput, AskAddInput, AskAnswerInput, AskBoardInput, AskListInput, AskReleaseInput, AttestPrivateInput,
+    BudgetInput, DecisionAddInput, DecisionListInput, GoInput, HoldInput, IncludePart, NextInput, OwnerStateInput,
+    QueueNoteInput, QueueShowInput, QuotaInput, RecoverInput, SessionListInput, SignoffInput, SliceExplainInput,
+    SliceListInput, SliceNewInput, SliceShowInput, StatusInput,
 };
 use caster_contracts::ledger::{ActKind, OwnerAct, Provenance};
 use caster_contracts::owner::{
-    AskAdd, AskAnswer, AskBoard, AskList, DecisionAdd, DecisionList, OwnerActOutput, QueueNote, QueueShow,
+    AskAdd, AskAnswer, AskBoard, AskList, AskRelease, DecisionAdd, DecisionList, OwnerActOutput, QueueNote, QueueShow,
 };
 use caster_contracts::session::SessionList;
 use caster_contracts::state::{
@@ -26,7 +26,7 @@ use caster_contracts::state::{
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::ledger::{Filter, Ledger};
-use caster_op::{Capability, Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText};
+use caster_op::{Capability, Ctx, Effect, Family, McpFamily, McpMeta, Op, Registry, RenderOpts, RenderText, Role};
 use std::fmt::Write as _;
 
 /// How many actions `next` returns without `--limit`.
@@ -372,6 +372,17 @@ impl Op for RecoverOp {
     }
 }
 
+/// The roles that may call MCP `ask_add`: the orchestrator and the owner's sessions, and the agent roles of the
+/// engine's steps (engine §7), which the PreToolUse hook lets through only from an engine step's registered session.
+pub const ASK_ROLES: &[Role] = &[
+    Role::Owner,
+    Role::Orchestrator,
+    Role::Interactive,
+    Role::Lane,
+    Role::Reviewer,
+    Role::BriefWriter,
+];
+
 /// `caster ask add` (writes the ops dir): add a question for the owner.
 pub struct AskAddOp;
 
@@ -382,7 +393,7 @@ impl Op for AskAddOp {
     const EFFECT: Effect = Effect::Ops;
     const ABOUT: &'static str = "Add a question for the owner";
     const DATA_CONTRACT: &'static str = "caster.ask.add/1";
-    const MCP: Option<McpMeta> = Some(McpMeta::new("ask_add", McpFamily::Owner, McpMeta::ORCHESTRATOR_ROLES));
+    const MCP: Option<McpMeta> = Some(McpMeta::new("ask_add", McpFamily::Owner, ASK_ROLES));
     type Input = AskAddInput;
     type Output = Out<AskAdd>;
 
@@ -425,6 +436,24 @@ impl Op for AskAnswerOp {
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
         owner::ask_answer(ctx, input.n, &input.text).map(Into::into)
+    }
+}
+
+/// `caster ask release` (an owner act): the engine's waiting steps resume now (owner act).
+pub struct AskReleaseOp;
+
+impl Op for AskReleaseOp {
+    const NAME: &'static str = "ask.release";
+    const CLI: &'static [&'static str] = &["ask", "release"];
+    const FAMILY: Family = Family::Owner;
+    const EFFECT: Effect = Effect::Owner;
+    const ABOUT: &'static str = "Resume the engine's waiting steps now, with defaults for the unanswered (owner act)";
+    const DATA_CONTRACT: &'static str = "caster.ask.release/1";
+    type Input = AskReleaseInput;
+    type Output = Out<AskRelease>;
+
+    fn run(ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::ask_release(ctx).map(Into::into)
     }
 }
 
@@ -914,6 +943,7 @@ fn act_word(a: ActKind) -> &'static str {
         ActKind::ClaimOrchestrator => "claim_orchestrator",
         ActKind::AllowProtected => "allow_protected",
         ActKind::AttestPrivate => "attest_private",
+        ActKind::Release => "release",
         _ => "act",
     }
 }
@@ -1385,6 +1415,22 @@ impl RenderText for Out<AskAnswer> {
     }
 }
 
+impl RenderText for Out<AskRelease> {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        let state = if self.0.recorded {
+            "recorded"
+        } else {
+            "not recorded (plan)"
+        };
+        let _ = writeln!(out, "{} {state}", act_line(&self.0.act));
+        if self.0.steps.is_empty() {
+            let _ = writeln!(out, "no step waits on the owner");
+        } else {
+            let _ = writeln!(out, "the engine resumes at its next tick: {}", self.0.steps.join(", "));
+        }
+    }
+}
+
 impl RenderText for Out<AskBoard> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
         let _ = writeln!(out, "{} open questions", self.0.open);
@@ -1541,6 +1587,7 @@ pub fn register(r: &mut Registry) {
     r.add::<AskAddOp>();
     r.add::<AskListOp>();
     r.add::<AskAnswerOp>();
+    r.add::<AskReleaseOp>();
     r.add::<AskBoardOp>();
     r.add::<DecisionAddOp>();
     r.add::<DecisionListOp>();

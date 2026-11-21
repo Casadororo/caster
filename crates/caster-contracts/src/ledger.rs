@@ -285,6 +285,8 @@ pub enum Event {
     StepStarted(StepStarted),
     #[serde(rename = "step.ended")]
     StepEnded(StepEnded),
+    #[serde(rename = "step.waiting")]
+    StepWaiting(StepWaiting),
     /// A line without a kind, or of a kind this version does not know.
     #[default]
     #[serde(rename = "other", other)]
@@ -319,6 +321,7 @@ impl Event {
             Self::EngineStopped(_) => "engine.stopped",
             Self::StepStarted(_) => "step.started",
             Self::StepEnded(_) => "step.ended",
+            Self::StepWaiting(_) => "step.waiting",
             Self::Other => "other",
         }
     }
@@ -487,6 +490,9 @@ pub struct AskAdded {
     pub title: String,
     pub group: String,
     pub blocks: Vec<String>,
+    /// The engine step that asked, from its session's registration (engine §7).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
 }
 
 /// The kind of an owner act.
@@ -502,6 +508,8 @@ pub enum ActKind {
     ClaimOrchestrator,
     AllowProtected,
     AttestPrivate,
+    /// `ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).
+    Release,
 }
 
 /// Where an owner act came from (architecture §10.5).
@@ -666,9 +674,31 @@ pub struct StepStarted {
     /// The role of an agent step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
-    /// A resume of an agent step after a stop or a lost process (engine §8).
+    /// A resume of an agent step after a stop or a lost process (engine §8), or of a step that waited on the owner
+    /// (engine §7).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub resumed: bool,
+    /// A waiting step's resume: the questions whose answers (or defaults) its message carries, by number. The
+    /// answers themselves are owner text and never reach the ledger.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<u32>,
+    /// The resume came from `ask release` before every question was answered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
+}
+
+/// `step.waiting`: an agent step ended its turn waiting on the owner's answers (engine §7). It keeps its session;
+/// the engine resumes it once every question is answered, or at `ask release`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepWaiting {
+    pub step: String,
+    /// The step's kind (`kind` is the line's own tag).
+    pub step_kind: crate::engine::StepKind,
+    pub slice: Option<String>,
+    /// The questions it waits on, by number.
+    pub questions: Vec<u32>,
 }
 
 /// `step.ended`: an engine step ended (done, failed or cancelled).

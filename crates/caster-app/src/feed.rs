@@ -11,16 +11,12 @@ use crate::watch::Targets;
 use caster_claude::ClaudeHome;
 use caster_claude::feed::{FeedDelta, FeedFollower};
 use caster_contracts::CasterError;
-use caster_contracts::session::{FeedKind, SessionFeed, SessionInfo};
+use caster_contracts::session::{SessionFeed, SessionInfo};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 /// Items in the first page and in each older page.
 pub const PAGE_ITEMS: usize = 100;
-/// How long a hand-off watches for the owner's message.
-pub const SEEN_WAIT: Duration = Duration::from_secs(10 * 60);
-const SEEN_POLL: Duration = Duration::from_millis(250);
 
 struct Following {
     session_id: String,
@@ -162,27 +158,6 @@ pub fn concerns(core: &AppCore, project: &str, paths: &[PathBuf]) -> bool {
     paths
         .iter()
         .any(|p| p == transcript || caster_op::same_path(p, transcript))
-}
-
-/// Waits until the feed shows the handed-off text as an owner message, at most `wait`. The timestamp comes from
-/// the transcript item, never from the app's clock.
-pub fn wait_seen(core: &AppCore, project: &str, text: &str, wait: Duration) -> Option<chrono::DateTime<chrono::Utc>> {
-    let started = Instant::now();
-    loop {
-        if let Ok(feed) = page(core, project, None)
-            && let Some(item) = feed
-                .items
-                .iter()
-                .rev()
-                .find(|i| matches!(i.kind, FeedKind::You) && i.text == text)
-        {
-            return item.when;
-        }
-        if started.elapsed() >= wait {
-            return None;
-        }
-        std::thread::sleep(SEEN_POLL.min(wait.saturating_sub(started.elapsed())));
-    }
 }
 
 #[cfg(test)]

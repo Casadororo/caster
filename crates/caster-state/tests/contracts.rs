@@ -64,6 +64,7 @@ fn every_op_output_matches_its_schema() {
         ("ask.list", json!({})),
         ("ask.board", json!({})),
         ("ask.answer", json!({"n": 1, "text": "A"})),
+        ("ask.release", json!({})),
         ("decision.add", json!({"from_question": 1})),
         ("decision.add", json!({"text": "Keep the plan in TOML."})),
         ("decision.list", json!({})),

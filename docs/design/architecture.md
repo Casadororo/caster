@@ -1276,6 +1276,7 @@ Abbreviations: **E** = effect (R Read, O Ops, P rePo, M Machine, Rm Remote, W Ow
 | `ask add` | `--title --question --context --option K=TEXT… --default K --blocks ID… --group G` | O | `caster.ask.add/1` | `ask_add` (owner) | |
 | `ask list` | `--open --cursor C --limit N` | R | `caster.ask.list/1` | `questions` (owner) | |
 | `ask answer <N> <TEXT>` | | W | `caster.ask.answer/1` | | 6 |
+| `ask release` | | W | `caster.ask.release/1` (the engine's waiting steps resume now, docs/design/engine.md §7) | | 6 |
 | `ask board` | `--html OUT` | R | `caster.ask.board/1` | | |
 | `decision add` | `--from-question N` (O) or `TEXT` (W) | O/W | `caster.decision.add/1` | | 6 |
 | `decision list` | | R | `caster.decision.list/1` | | |
@@ -1429,9 +1430,10 @@ Each tool's input schema is the op's `Input` and its output schema is the op's `
 
 | Role | May call |
 |---|---|
-| lanes | `status`, `slice`, `slices`, `brief_lint`, `gate_last` |
+| lanes | `status`, `slice`, `slices`, `brief_lint`, `gate_last`; `ask_add` in an engine step's session only (engine §7, E2) |
 | scribe | the lane tools plus `queue_note` |
-| reviewer, digest | none |
+| reviewer, brief-writer | `ask_add` in an engine step's session only (engine §7, E2); none otherwise |
+| digest | none |
 | orchestrator | everything |
 
 **Outside an caster repo** (no known project, §4.3), `tools/list` returns an empty list and `initialize` says so in `instructions`. **Binary resolution.** In the default local distribution (§10.1), `setup` writes the absolute path of the `caster` binary into the materialised `.mcp.json` and `hooks.json`, so neither depends on the `PATH` that a GUI-launched Claude Code inherits. The `github` distribution relies on `PATH` (V1); doctor `MCP001` and `HK001` check that the configured command resolves.
