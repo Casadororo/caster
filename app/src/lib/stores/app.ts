@@ -12,7 +12,7 @@ import type {
 } from '../gen/contracts';
 import * as api from '../gen/ipc';
 
-export type ScreenId = 'needs' | 'project' | 'session' | 'work' | 'budget' | 'decisions' | 'settings';
+export type ScreenId = 'needs' | 'project' | 'session' | 'work' | 'budget' | 'decisions' | 'settings' | 'diagnostics';
 
 export const SCREENS: { id: ScreenId; label: string; ready: boolean }[] = [
   { id: 'needs', label: 'Needs you', ready: true },

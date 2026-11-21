@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import * as api from './lib/gen/ipc';
 import { action, inTextField } from './lib/keys';
 import { pressActKey } from './lib/acts';
@@ -16,6 +16,7 @@ import { WorkMap } from './screens/WorkMap';
 import { Budget } from './screens/Budget';
 import { Decisions } from './screens/Decisions';
 import { Settings } from './screens/Settings';
+import { Diagnostics } from './screens/Diagnostics';
 import { SetupFlow } from './components/SetupFlow';
 
 export function App() {
@@ -23,10 +24,45 @@ export function App() {
   const screen = useAppStore((s) => s.screen);
   const helpOpen = useAppStore((s) => s.helpOpen);
   const paletteOpen = useAppStore((s) => s.paletteOpen);
+  const [devtoolsMessage, setDevtoolsMessage] = useState<string | null>(null);
 
   useEffect(() => { void boot(); }, []);
 
   useEffect(() => {
+    if (!devtoolsMessage) return undefined;
+    const timer = setTimeout(() => setDevtoolsMessage(null), 6000);
+    return () => clearTimeout(timer);
+  }, [devtoolsMessage]);
+
+  useEffect(() => {
+    let last = useAppStore.getState().info?.settings.devtools;
+    return useAppStore.subscribe((s) => {
+      const next = s.info?.settings.devtools;
+      if (next !== last) { last = next; setDevtoolsMessage(null); }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!devtoolsMessage) return undefined;
+    const onEsc = (e: KeyboardEvent) => { if (e.key === 'Escape') setDevtoolsMessage(null); };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [devtoolsMessage]);
+
+  useEffect(() => {
+    async function openDevtools() {
+      if (!useAppStore.getState().info?.settings.devtools) {
+        setDevtoolsMessage('DevTools are off. Enable Allow DevTools (F12) in Settings → Developer.');
+        return;
+      }
+      try {
+        await api.devtoolsOpen();
+        setDevtoolsMessage(null);
+      } catch (e) {
+        const message = e && typeof e === 'object' && 'message' in e ? String(e.message) : String(e);
+        setDevtoolsMessage(message);
+      }
+    }
     function onKey(e: KeyboardEvent) {
       const inProject = useAppStore.getState().mode?.mode === 'project';
       if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
@@ -47,6 +83,7 @@ export function App() {
         case 'closeProject': e.preventDefault(); if (inProject) void closeProject(); break;
         case 'theme': e.preventDefault(); void cycleTheme(); break;
         case 'settings': e.preventDefault(); if (inProject) useAppStore.setState({ screen: 'settings', paletteOpen: false }); break;
+        case 'devtools': e.preventDefault(); void openDevtools(); break;
         case 'close': e.preventDefault(); void api.windowClose(); break;
         case 'quit': e.preventDefault(); void api.appQuit(); break;
         case 'help': e.preventDefault(); if (inProject) useAppStore.setState({ helpOpen: true, paletteOpen: false }); break;
@@ -79,8 +116,8 @@ export function App() {
   else if (mode.mode === 'launcher') content = <ErrorBoundary><Launcher note={mode.note}/></ErrorBoundary>;
   else if (mode.mode === 'setup' && mode.setup) content = <ErrorBoundary><SetupFlow view={mode.setup}/></ErrorBoundary>;
   else {
-    const pages: Record<string, React.ReactNode> = { project: <Overview/>, needs: <NeedsYou/>, session: <Session/>, work: <WorkMap/>, budget: <Budget/>, decisions: <Decisions/>, settings: <Settings/> };
+    const pages: Record<string, React.ReactNode> = { project: <Overview/>, needs: <NeedsYou/>, session: <Session/>, work: <WorkMap/>, budget: <Budget/>, decisions: <Decisions/>, settings: <Settings/>, diagnostics: <Diagnostics/> };
     content = <AppFrame><ErrorBoundary key={screen}>{pages[screen] ?? <Overview/>}</ErrorBoundary></AppFrame>;
   }
-  return <ErrorBoundary>{content}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>} {paletteOpen && mode?.mode === 'project' && <CommandPalette onClose={() => useAppStore.setState({ paletteOpen: false })}/>}</ErrorBoundary>;
+  return <ErrorBoundary>{content}{devtoolsMessage && <div className="devtools-notice" role="status" data-testid="devtools-status" onClick={() => setDevtoolsMessage(null)}>{devtoolsMessage}</div>}{helpOpen && <Help onClose={() => useAppStore.setState({ helpOpen: false })}/>} {paletteOpen && mode?.mode === 'project' && <CommandPalette onClose={() => useAppStore.setState({ paletteOpen: false })}/>}</ErrorBoundary>;
 }
