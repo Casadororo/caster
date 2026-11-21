@@ -10,7 +10,7 @@ import { resetEngine } from '../src/lib/engine';
 import { setIpc, type TestIpc } from '../src/lib/ipc';
 import { reset, useAppStore } from '../src/lib/stores/app';
 import { resetReads } from '../src/lib/stores/reads';
-import type { AppInfo, EngineStatus, SessionFeed, StepRecord } from '../src/lib/gen/contracts';
+import type { AppInfo, EngineStatus, ProjectsView, SessionFeed, StatusSnapshot, StepRecord } from '../src/lib/gen/contracts';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 
 const BUILD = '20261121-0004-build-G1-S2';
@@ -205,6 +205,49 @@ describe('Agents', () => {
     await settle();
     expect(dom.getByTestId('screen-agents').dataset.ready).toBe('true');
     expect(dom.getByTestId('screen-agents').textContent).toContain('No engine step yet');
+  });
+});
+
+describe('a project switch', () => {
+  it('drops the last project engine: no screen shows its steps and no step_feed asks for them', async () => {
+    const view = snapshot<ProjectsView>('projects_list');
+    const demo = snapshot<StatusSnapshot>('project_status', 'engine');
+    let lists: ProjectsView = view;
+    let answer: (v: EngineStatus) => void = () => undefined;
+    await mount({
+      projects_list: () => lists,
+      project_status: (a: Record<string, unknown>) => (a.project === 'demo' ? demo : { ...demo, card: { ...demo.card, engine: null } }),
+      engine_status: (a: Record<string, unknown>) => (a.project === 'demo' ? engine('waiting') : new Promise<EngineStatus>((resolve) => { answer = resolve; })),
+    });
+    useAppStore.setState({ screen: 'agents' });
+    await settle();
+    expect(dom.getAllByTestId('agents-step').length).toBeGreaterThan(0);
+    const demoFeeds = ipc.calls.filter((c) => c.cmd === 'step_feed').length;
+    expect(demoFeeds).toBeGreaterThan(0);
+
+    // The owner opens another project; its engine is still being read.
+    lists = { ...view, focused: 'other' };
+    ipc.emit('mode:changed', { mode: 'project', project: 'other', setup: null, note: '' });
+    await settle();
+    expect(useAppStore.getState().view?.focused).toBe('other');
+    for (const screen of ['project', 'agents', 'needs'] as const) {
+      useAppStore.setState({ screen });
+      await settle();
+      expect(dom.queryAllByTestId('engine-step'), screen).toHaveLength(0);
+      expect(dom.queryAllByTestId('agents-step'), screen).toHaveLength(0);
+      expect(dom.queryByTestId('needs-step'), screen).toBeNull();
+    }
+    // One read of the other engine at a time, however many screens asked for it meanwhile.
+    expect(ipc.calls.filter((c) => c.cmd === 'engine_status' && c.args.project === 'other')).toHaveLength(1);
+    // The last project's steps are never asked for again, under any project.
+    expect(ipc.calls.filter((c) => c.cmd === 'step_feed')).toHaveLength(demoFeeds);
+
+    answer(engine('none'));
+    await settle();
+    useAppStore.setState({ screen: 'agents' });
+    await settle();
+    expect(dom.getByTestId('screen-agents').textContent).toContain('No engine step yet');
+    expect(ipc.calls.filter((c) => c.cmd === 'step_feed')).toHaveLength(demoFeeds);
   });
 });
 

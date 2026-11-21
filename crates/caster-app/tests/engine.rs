@@ -463,11 +463,21 @@ fn step_arguments_are_listed_step_ids() {
         "x".repeat(97),
         format!("{BUILD}.jsonl"),
         "20261121-0099-build-G9-S9".to_string(),
+        "CON".to_string(),
+        "NUL".to_string(),
+        "con.x".to_string(),
+        "com1".to_string(),
+        "a:b".to_string(),
     ];
     for b in &bad {
         let e = feed::step_page(&t.core, "demo", b, None).unwrap_err();
         assert_eq!(e.code, ErrorCode::Usage, "{b:?}: {e:?}");
         assert!(e.message.chars().count() < 140, "the echo is clipped: {}", e.message);
+    }
+    // A Windows device name is refused by its shape, before any record is looked up.
+    for b in ["CON", "NUL", "con.x", "com1", "a:b"] {
+        let e = feed::step_page(&t.core, "demo", b, None).unwrap_err();
+        assert!(e.message.ends_with("is not a step ID"), "{b:?}: {}", e.message);
     }
     assert_eq!(
         feed::step_page(&t.core, "nope", BUILD, None).unwrap_err().code,

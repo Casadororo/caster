@@ -534,7 +534,6 @@ fn cli_gets_user_config_flag() {
         CliCall::GateInstallPlan,
         CliCall::UninstallMachinePlan,
         CliCall::UninstallMachine,
-        CliCall::LoginStatus,
     ] {
         let args = call.args(Some(&file));
         assert_eq!(&args[..args.len() - 2], call.argv().as_slice(), "{call:?}");

@@ -1241,7 +1241,11 @@ Status: design for wave 6, dated 2026-11-19. It adds to §1 to §9 without renum
 - **`caster up` stays an owner act, gated twice.** The app's owner check, with its launch proof, and the native confirm come before the console opens. Inside it, the CLI's own check for `Effect::Owner` runs: a terminal on stdin and stdout, no agent marker, no agent host among its ancestors (VA19).
 - **Provenance and the record.** `up` writes no `owner.act` line on any surface. Its authority is the one-time token, and the SessionStart hook records the registration once (`session.role` via `up_token`, A§8.3, A§10.4). Starting from the app changes neither. The app records nothing of its own: the act is done by the CLI in the console under the CLI's check, and an `{app:{}}` line would claim an act the app did not perform. The start therefore has the one record the terminal path has (Q-A12).
 
-### 10.8 Executors
+### 10.8 Secondary executors removed in 0.2
+
+The app has no secondary-executor surface in 0.2. Adoption asks no executor question and runs no executor step; Checks has no executor fix; the console has no executor login. The read allowlist and quota schedule cover Claude only, and the React screens and fixtures show no executor panel, run or label. The shared CLI contracts retain their executor fields until the contract-removal step, but the app does not read secondary-executor configuration or quota.
+
+#### Historical D8c design
 
 - **Where.** The Executors section of the focused project on Projects. Kimi comes first; the code is generic over the preset kinds `kimi` and `codex`. A `generic` executor needs a command template and stays in the terminal (`docs/src/guides/adding-an-executor.md`).
 - **The list** is the registry op `executor.list`, run in-process: it is `Effect::Read` and joins the read allowlist (`READ_OPS`). Each row shows the name and kind, then allowed, configured, cloned, installed, logged in and running. "Add an executor…" offers the preset kinds that are not listed yet.
@@ -1340,7 +1344,7 @@ New files in `crates/caster-app/src/`: `adopt.rs` (the runner and the folder's s
 | R-OWN-02 tests | add `adopt_refused_without_owner_check` (D8a) and `app_start_refused_without_owner_check` (D8b) | D8a, D8b |
 | R-CLAUDE-01 tests | add `open_console_refuses_claude` and `app_has_no_claude_session_flags` | D8b |
 | R-SEND-01 | text unchanged; test added: `app_start_cancel_opens_nothing` | D8b |
-| R-CRED-01 tests | add `executor_login_polls_status_only` | D8c |
+| R-CRED-01 tests | none: the executor login was removed in E7a (0.2), and its test with it | D8c |
 | A§8.1 | the app's process still writes no repository file; on a confirmed click it runs the `caster` CLI (and `git init`) with fixed arguments, which write what the same command writes from a terminal (§10.3) | D8a |
 | A§21 | names wave 6 and its slices | D8a |
 | A§8.2, A§16 | `setup` gains `--executor N…` and the `[[executors]]` entries it adds | D8c |

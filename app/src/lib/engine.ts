@@ -3,44 +3,73 @@
 // acts. The acts only ask: Rust runs the owner check and the native confirm (`acts::run`), and Cancel writes nothing.
 
 import { useEffect } from 'react';
-import { createStore } from 'zustand/vanilla';
+import { useStore } from 'zustand';
 import type { AppInfo, EngineStatus, EngineSummary, FeedItem, StepKind, StepRecord, StepState } from './gen/contracts';
 import * as api from './gen/ipc';
 import { acting, actResult, message } from './acts';
 import { loadStatus, read, useAppStore } from './stores/app';
+import { current, engineFor, engineState, nextRead, resetEngine } from './stores/engine';
 
-/** How often an open Engine panel, Agents or Needs you reads the engine again. */
+export { engineState, resetEngine } from './stores/engine';
+
+/** How often an open Engine panel, Agents or Needs you reads the engine again, counted from the end of a read. */
 export const ENGINE_POLL_MS = 2500;
 
-/** The last `engine_status` of the focused project. */
-export const engineStatus = createStore<EngineStatus | null>()(() => null);
-let seq = 0;
+// Any change of the focused project drops the last one's engine (`showMode` drops it too, before the switch).
+useAppStore.subscribe((s, prev) => {
+  if ((s.view?.focused ?? null) !== (prev.view?.focused ?? null)) resetEngine();
+});
 
-/** Reads `engine_status` for the focused project; a failed read keeps the last value and names the error. */
-export async function syncEngine(): Promise<void> {
+/** The focused project's last `engine_status`; null before it is read, and for another project's. */
+export function useEngineStatus(): EngineStatus | null {
+  const project = useAppStore((s) => s.view?.focused ?? null);
+  return engineFor(useStore(engineState), project);
+}
+
+/** The latest `engine_status` read still in flight: its project and number. */
+let inFlight: { project: string; read: number } | null = null;
+
+/**
+ * Reads `engine_status` for the focused project; a failed read keeps the last value and names the error. A `poll`
+ * skips its tick while a read of the same project is still in flight; an act's read after it always runs, and the
+ * later read wins.
+ */
+export async function syncEngine(poll = false): Promise<void> {
   const project = useAppStore.getState().view?.focused;
   if (!project) return;
-  const mine = ++seq;
-  const v = await read('engine_status', () => api.engineStatus(project));
-  if (mine !== seq || !v) return;
-  if (useAppStore.getState().view?.focused === project) engineStatus.setState(v, true);
+  if (poll && inFlight?.project === project) return;
+  const mine = nextRead();
+  inFlight = { project, read: mine };
+  try {
+    const v = await read('engine_status', () => api.engineStatus(project));
+    if (mine !== current() || !v) return;
+    if (useAppStore.getState().view?.focused === project) engineState.setState({ project, status: v }, true);
+  } finally {
+    if (inFlight?.read === mine) inFlight = null;
+  }
 }
 
-export function resetEngine(): void {
-  seq += 1;
-  engineStatus.setState(null, true);
-}
-
-/** Reads the engine now, again on each refresh and each new card, and every [`ENGINE_POLL_MS`] while mounted. */
+/**
+ * Reads the engine now, again on each refresh and each new card, and [`ENGINE_POLL_MS`] after each read ends while
+ * mounted, so two polls never overlap.
+ */
 export function useEnginePoll(): void {
   const project = useAppStore((s) => s.view?.focused ?? '');
   const tick = useAppStore((s) => s.refreshTick);
   const card = useAppStore((s) => JSON.stringify(s.status?.card.engine ?? null));
   useEffect(() => {
     if (!project) return undefined;
-    void syncEngine();
-    const timer = setInterval(() => void syncEngine(), ENGINE_POLL_MS);
-    return () => clearInterval(timer);
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      await syncEngine(true);
+      if (alive) timer = setTimeout(() => void poll(), ENGINE_POLL_MS);
+    };
+    void poll();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
   }, [project, tick, card]);
 }
 

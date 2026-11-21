@@ -12,7 +12,7 @@ export interface Route {
   slice: string | null;
 }
 
-const SCREEN_IDS: ScreenId[] = ['needs', 'project', 'agents', 'work', 'budget', 'decisions'];
+const SCREEN_IDS: ScreenId[] = ['needs', 'project', 'agents', 'work', 'budget', 'decisions', 'settings', 'diagnostics'];
 const THEMES: Theme[] = ['system', 'dark', 'light'];
 
 /** The route of a location hash; anything unknown falls back to the Project screen in the system theme. */

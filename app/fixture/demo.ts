@@ -1,4 +1,4 @@
-import type { AdoptView, AppInfo, AppMode, LauncherView, ProjectsView, StatusSnapshot } from '../src/lib/gen/contracts';
+import type { AdoptView, AppInfo, AppMode, Diagnostics, LauncherView, ProjectsView, StatusSnapshot } from '../src/lib/gen/contracts';
 import { fixtureIpc, setIpc, type Dump, type TestIpc } from '../src/lib/ipc';
 import { withEngine } from './engine';
 
@@ -19,7 +19,7 @@ const launcher: LauncherView = {
   ],
 };
 
-const status: StatusSnapshot = {
+const status = {
   card: {
     project: 'acme-api', at: '2026-11-20T15:04:00Z',
     integration: { branch: 'main', head: 'dd66232', ahead: 3, behind: 0, dirty: 0 },
@@ -31,7 +31,6 @@ const status: StatusSnapshot = {
     ready: { brief: ['B1-TAX', 'P1-OBS'], launch: ['W1-DLQ'], review: [], decide: [], merge: ['W1-SIG'], push: 3 },
     owner: { open_questions: 1, gates_waiting: ['billing-beta'], needs_owner: true, protected_waiting: [] },
     budget: { verdict: 'go', window_used_pct: 62, pace: 'steady', resets_in_min: 100 },
-    executors: [],
     next: [
       { rank: 1, kind: 'push', why: '3 commits on main not on origin/main', do: { cmd: 'caster push' } },
       { rank: 2, kind: 'merge', id: 'W1-SIG', why: 'reviewed at cd8b71a, 2/2 findings decided', do: { agent: 'caster:lane', prompt: 'Merge W1-SIG: stage, apply FIX items, finish' } },
@@ -42,14 +41,14 @@ const status: StatusSnapshot = {
     warnings: ['1 merged worktree not cleaned (worktree-agent-a1f4c2e9b07d44a51)'],
   },
   slices: [
-    { id: 'B1-PRO', title: 'Prorate plan changes', track: 'B1', stage: 'building', flags: [], executor: 'claude', lane: null, updated: '2026-11-20T14:52:00Z' },
-    { id: 'P1-LOG', title: 'Structured request logs', track: 'P1', stage: 'built', flags: [], executor: 'claude', lane: null, updated: '2026-11-20T14:59:00Z' },
-    { id: 'W1-SIG', title: 'Signed webhook payloads', track: 'W1', stage: 'reviewed', flags: [], executor: 'claude', lane: null, updated: '2026-11-20T14:30:00Z' },
+    { id: 'B1-PRO', title: 'Prorate plan changes', track: 'B1', stage: 'building', flags: [], lane: null, updated: '2026-11-20T14:52:00Z' },
+    { id: 'P1-LOG', title: 'Structured request logs', track: 'P1', stage: 'built', flags: [], lane: null, updated: '2026-11-20T14:59:00Z' },
+    { id: 'W1-SIG', title: 'Signed webhook payloads', track: 'W1', stage: 'reviewed', flags: [], lane: null, updated: '2026-11-20T14:30:00Z' },
   ],
   lanes: [], sessions: [], runs: [],
   questions: [{ n: 1, group: 'Milestone', title: 'Billing beta audience', question: 'Who gets the billing beta first?', context: 'The beta opens once both slices are merged.', options: [{ key: '1', text: 'Internal accounts only, for one week', recommended: true }, { key: '2', text: 'Ten pilot customers', recommended: false }], default: '1', blocks: ['B1-TAX'], source: 'engine', answer: null }],
   usage: [], stamp: 'dd66232', errors: [],
-};
+} as unknown as StatusSnapshot;
 
 const projects: ProjectsView = {
   at: '2026-11-20T15:04:00Z', focused: 'acme-api',
@@ -84,6 +83,23 @@ const DEMO: Dump = {
   launcher_list: launcher,
   projects_list: projects,
   settings_get: info.settings,
+  diagnostics_get: {
+    versions: { app: '0.1.0', cli: '0.1.0', plugin_tree: 'a3f9c2e1b07d44a51' },
+    paths: { data_dir: 'D:/demo/home/AppData/Local/caster/app', user_config: 'D:/demo/userconf/config.toml', ops_dir: 'D:/demo/acme-api/@ops' },
+    owner: info.owner,
+    owner_facts: [
+      { name: 'agent_markers', ok: true, detail: 'none' },
+      { name: 'agent_ancestor', ok: true, detail: 'none' },
+      { name: 'confined', ok: true, detail: 'not confined' },
+      { name: 'cli_version', ok: true, detail: '0.1.0' },
+      { name: 'launch', ok: true, detail: 'caster app' },
+    ],
+    trace: [
+      { at: '2026-11-20T15:03:58Z', command: 'project_status', args: { project: 'acme-api' }, duration_ms: 18, ok: false, error: 'GIT_FAILED', event: false },
+      { at: '2026-11-20T15:03:57Z', command: 'app_info', args: {}, duration_ms: 2, ok: true, error: null, event: false },
+    ],
+    app_log: ['2026-11-20T15:03:58Z WARN project_status retry scheduled', '2026-11-20T15:03:58Z ERROR GIT_FAILED git log failed in the demo fixture'],
+  },
   project_status: { 'acme-api': status },
   owner_state: { 'acme-api': { hold: status.card.hold, open_questions: [1], gates: [{ name: 'billing-beta', covers: ['B1-TAX', 'P1-OBS'], signed_off: false, waiting_on: ['B1-TAX'] }], recent: [], protected: [] } },
   questions: { 'acme-api': { questions: status.questions, open: 1, next_cursor: null } },
@@ -93,7 +109,7 @@ const DEMO: Dump = {
   queue_show: { 'acme-api': { date: '2026-11-20', notes: ['- 15:00 rerun the billing checks'] } },
   next_actions: { 'acme-api': { verdict: 'go', actions: status.card.next, waiting: [] } },
   session_feed: { 'acme-api': { session: { short_id: 'a3f9c2', name: 'main', state: 'running', live: true, busy: true, needs: '', model: 'claude-opus', context: 42000 }, recap: null, truncated: false, items: [{ seq: 1, when: '2026-11-20T14:55:00Z', kind: 'you', text: 'Continue with the billing beta.' }, { seq: 2, when: '2026-11-20T14:56:00Z', kind: 'said', text: 'I am **building B1-PRO** and checking the webhook review.' }, { seq: 3, when: '2026-11-20T14:57:00Z', kind: 'tool', text: 'Bash: cargo test -p caster-core' }, { seq: 4, when: '2026-11-20T14:58:00Z', kind: 'tool', text: 'Bash: cargo clippy -p caster-core' }, { seq: 5, when: '2026-11-20T15:00:00Z', kind: 'notice', text: 'The billing-beta gate still waits on B1-TAX.' }] } },
-  slice_show: { 'acme-api': { 'B1-PRO': { row: status.slices[0], planned: { id: 'B1-PRO', title: 'Prorate plan changes', depends: [], executor: 'claude', gate: 'billing-beta', touches: ['src/billing.ts'] }, brief_path: 'docs/process/briefs/B1-PRO.md', brief_commit: 'a1f4c2e9b07d44a51', lane_head: 'b2f4c2e9b07d44a51', merge_sha: null, report: null, review: null, gate: null, evidence: [{ stage: 'planned', source: 'plan', detail: 'B1-PRO is in the plan', matched: true }, { stage: 'briefed', source: 'brief', detail: 'brief commit a1f4c2e', matched: true }, { stage: 'building', source: 'run', detail: 'lane is running', matched: true }] }, 'P1-LOG': { row: status.slices[1], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] }, 'W1-SIG': { row: status.slices[2], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] } } },
+  slice_show: { 'acme-api': { 'B1-PRO': { row: status.slices[0], planned: { id: 'B1-PRO', title: 'Prorate plan changes', depends: [], gate: 'billing-beta', touches: ['src/billing.ts'] }, brief_path: 'docs/process/briefs/B1-PRO.md', brief_commit: 'a1f4c2e9b07d44a51', lane_head: 'b2f4c2e9b07d44a51', merge_sha: null, report: null, review: null, gate: null, evidence: [{ stage: 'planned', source: 'plan', detail: 'B1-PRO is in the plan', matched: true }, { stage: 'briefed', source: 'brief', detail: 'brief commit a1f4c2e', matched: true }, { stage: 'building', source: 'run', detail: 'lane is running', matched: true }] }, 'P1-LOG': { row: status.slices[1], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] }, 'W1-SIG': { row: status.slices[2], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] } } },
   slice_explain: { 'acme-api': { 'B1-PRO': { id: 'B1-PRO', stage: 'building', flags: [], chain: [{ stage: 'planned', source: 'plan', detail: 'B1-PRO is in the plan', matched: true }, { stage: 'briefed', source: 'brief', detail: 'brief commit a1f4c2e', matched: true }] } } },
   review_show: { 'acme-api': {} },
 };
@@ -116,6 +132,12 @@ export function demoIpc(name: DemoFixture = 'default'): TestIpc {
     const app = dump.app_info as AppInfo;
     app.owner = { acts: false, reasons: ['this window was not started by you (an agent launched it)', 'Reopen caster from the Start menu'], launch: 'other' };
     const list = dump.launcher_list as LauncherView;
+    const diag = dump.diagnostics_get as Diagnostics;
+    diag.owner = app.owner;
+    for (const fact of diag.owner_facts) {
+      if (fact.name === 'launch') { fact.ok = false; fact.detail = 'started by another program'; }
+      if (fact.name === 'agent_ancestor') { fact.ok = false; fact.detail = 'started under an agent'; }
+    }
     list.acts = false;
     list.note = 'Owner acts are off: this window was not started by you. Reopen caster from the Start menu.';
   }

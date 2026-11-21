@@ -5,10 +5,10 @@
 //! A change marks the project dirty; a round runs after 300 ms of quiet for the focused project (2 s for the
 //! others), and at the latest 2 s (10 s) after the first change. Rounds go through the worker, like every other.
 //!
-//! **No read loops.** caster's own reads and running executors write some files all the time, so these never count:
+//! **No read loops.** caster's own reads and running agents write some files all the time, so these never count:
 //! `snapshot.json` (the `status`, `card` and `next` ops store it on every call), the ops lock `.lock`, `hooks.log`,
-//! everything under `txn/`, and under `runs/` everything but `runs/<executor>/<ID>.summary.json` and
-//! `runs/<executor>/<ID>.lock` (an executor's growing `*.jsonl` stream among them). The atomic writer's temporary
+//! everything under `txn/`, and under `runs/` everything but `runs/<agent>/<ID>.summary.json` and
+//! `runs/<agent>/<ID>.lock` (an agent's growing `*.jsonl` stream among them). The atomic writer's temporary
 //! files (`.<name>.<pid>-<seq>.tmp`) count as the file they replace. Access events never count.
 //!
 //! **Folders that come and go.** `.git/worktrees` (the first lane), `.git/caster` (the first gate run), the ops dir
@@ -495,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn watch_ignores_what_reads_and_running_executors_write() {
+    fn watch_ignores_what_reads_and_running_agents_write() {
         for counts in [
             "ledger.jsonl",
             "questions.md",
@@ -503,8 +503,8 @@ mod tests {
             "lanes.json",
             "reviews/G1-S1.md",
             "queue/2026-11-15.md",
-            "runs/kimi/G1-S1.summary.json",
-            "runs/kimi/G1-S1.lock",
+            "runs/claude/G1-S1.summary.json",
+            "runs/claude/G1-S1.lock",
             ".ledger.jsonl.42-0.tmp",
         ] {
             assert!(ops_change_counts(&parts(counts)), "{counts}");
@@ -516,9 +516,9 @@ mod tests {
             "hooks.log",
             "txn/abc/journal.json",
             "txn",
-            "runs/kimi/G1-S1.jsonl",
-            "runs/kimi/deep/G1-S1.summary.json",
-            "runs/kimi",
+            "runs/claude/G1-S1.jsonl",
+            "runs/claude/deep/G1-S1.summary.json",
+            "runs/claude",
         ] {
             assert!(!ops_change_counts(&parts(ignored)), "{ignored}");
         }

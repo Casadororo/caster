@@ -6,7 +6,7 @@ import * as acts from '../lib/acts';
 import { clock, minutes, sha7 } from '../lib/format';
 import { loadStatus, refresh, useAppStore } from '../lib/stores/app';
 import { selected } from '../lib/stores/reads';
-import { engineStatus, engineWords, useEnginePoll } from '../lib/engine';
+import { engineWords, useEnginePoll, useEngineStatus } from '../lib/engine';
 import { EnginePanel } from '../components/EnginePanel';
 import { SliceDrawer } from '../components/SliceDrawer';
 import { Badge } from '../components/ds/Badge';
@@ -37,7 +37,7 @@ export function Overview() {
   const info = useAppStore((s) => s.info);
   const selectedId = useStore(selected);
   const acting = useStore(acts.acting);
-  const engine = useStore(engineStatus);
+  const engine = useEngineStatus();
   useEnginePoll();
   const [checks, setChecks] = useState<ChecksView | null>(null);
   const [busy, setBusy] = useState(false);

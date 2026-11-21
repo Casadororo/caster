@@ -523,6 +523,7 @@ fn slot(
                 // comes from `Capabilities::compute_desktop`, which needs the ancestor walk the app ran at start.
                 s.factory = Some(Arc::new(move || {
                     let mut ctx = caster::app_context(&opts, env.clone())?;
+                    ctx.providers.quotas.retain(|q| q.name() == "claude");
                     sessions.adopt(&mut ctx);
                     ctx.set_surface(Surface::App);
                     Ok(ctx)

@@ -3,7 +3,7 @@ import { useStore } from 'zustand';
 import type { EngineStatus, EngineStepItem, EngineSummary, StepRecord } from '../lib/gen/contracts';
 import * as api from '../lib/gen/ipc';
 import * as acts from '../lib/acts';
-import { ENGINE_POLL_MS, KIND_TEXT, type EngineWords, actsOff, engineStatus, engineWords, lastLine, roleText, startEngine, stepElapsed, stopEngine, usd } from '../lib/engine';
+import { ENGINE_POLL_MS, KIND_TEXT, type EngineWords, actsOff, engineWords, lastLine, roleText, startEngine, stepElapsed, stopEngine, usd, useEngineStatus } from '../lib/engine';
 import { minutes } from '../lib/format';
 import { useAppStore } from '../lib/stores/app';
 import { Badge } from './ds/Badge';
@@ -64,16 +64,16 @@ function useLastLines(project: string, key: string): Record<string, string> {
     const steps = key ? key.split(',') : [];
     if (!project || steps.length === 0) return undefined;
     let alive = true;
-    const load = () => {
-      for (const step of steps) {
-        api.stepFeed(project, step).then((page) => {
-          if (alive) setLines((old) => ({ ...old, [step]: lastLine(page.items) }));
-        }).catch(() => undefined);
-      }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // One round at a time: the next starts ENGINE_POLL_MS after every read of this one has ended.
+    const load = async () => {
+      await Promise.all(steps.map((step) => api.stepFeed(project, step).then((page) => {
+        if (alive) setLines((old) => ({ ...old, [step]: lastLine(page.items) }));
+      }).catch(() => undefined)));
+      if (alive) timer = setTimeout(() => void load(), ENGINE_POLL_MS);
     };
-    load();
-    const timer = setInterval(load, ENGINE_POLL_MS);
-    return () => { alive = false; clearInterval(timer); };
+    void load();
+    return () => { alive = false; clearTimeout(timer); };
   }, [project, key]);
   return lines;
 }
@@ -85,7 +85,7 @@ function useLastLines(project: string, key: string): Record<string, string> {
  */
 export function EnginePanel({ summary }: { summary: EngineSummary | null | undefined }) {
   const project = useAppStore((s) => s.view?.focused ?? '');
-  const status = useStore(engineStatus);
+  const status = useEngineStatus();
   const words = engineWords(status, summary);
   const running = rows(status, summary);
   const lines = useLastLines(project, running.filter((r) => r.role !== '').map((r) => r.step).join(','));

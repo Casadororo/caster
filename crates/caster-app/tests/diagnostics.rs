@@ -271,6 +271,39 @@ fn a_screen_crash_is_written_to_app_log() {
     diagnostics::copy(&core).unwrap();
     assert!(deliver.copies()[0].contains("frontend_error agents: TypeError"));
 
+    // A secret across the 300-character cut of a line is redacted whole before the cut, so no part of it is kept;
+    // bidi controls and the Unicode line separators become spaces, so they neither reorder nor split a line.
+    let cut = format!("{}{token} after", "word ".repeat(58));
+    assert!(cut.find("ghp_").unwrap() < 300 && cut.chars().count() > 300);
+    let spoof = json!({
+        "screen": "needs",
+        "name": "Range\u{2066}Error\u{2069}",
+        "message": "evil\u{202E}txt.exe\u{2028}spoofed line",
+        "stack": format!("{cut}\n    at x\u{202A}y\u{202C}\u{2029}z"),
+        "components": "",
+    });
+    assert!(call("frontend_error", spoof).is_ok());
+    let log = std::fs::read_to_string(core.paths.log()).unwrap();
+    let ours: Vec<&str> = log
+        .lines()
+        .skip_while(|l| !l.contains("frontend_error needs:"))
+        .collect();
+    assert!(ours.len() >= 3, "{log}");
+    assert!(!log.contains("ghp_"), "a part of the secret reached app.log: {log}");
+    assert!(
+        ours[0].ends_with("frontend_error needs: Range Error: evil txt.exe spoofed line"),
+        "{}",
+        ours[0]
+    );
+    assert!(ours[1].starts_with("  stack: word word "), "{}", ours[1]);
+    assert!(ours[1].ends_with('…'), "{}", ours[1]);
+    assert_eq!(ours[2], "  stack: at x y  z");
+    for c in [
+        '\u{2028}', '\u{2029}', '\u{202A}', '\u{202C}', '\u{202E}', '\u{2066}', '\u{2069}',
+    ] {
+        assert!(!log.contains(c), "{c:?} reached app.log: {log}");
+    }
+
     // A text over its cap: refused before anything is written.
     let before = std::fs::read_to_string(core.paths.log()).unwrap();
     let empty = json!({ "screen": "", "name": "", "message": "", "stack": "", "components": "" });

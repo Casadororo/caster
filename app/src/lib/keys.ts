@@ -9,6 +9,7 @@ export type Action =
   | { kind: 'refresh' }
   | { kind: 'theme' }
   | { kind: 'settings' }
+  | { kind: 'devtools' }
   | { kind: 'close' }
   | { kind: 'quit' }
   | { kind: 'help' }
@@ -48,6 +49,7 @@ export function action(k: KeyInput): Action | null {
   if (k.alt && !k.ctrl && !k.meta) return null;
   if (k.meta) return null;
   if (key === 'F5') return { kind: 'refresh' };
+  if (key === 'F12') return { kind: 'devtools' };
   if (key === 'Escape') return { kind: 'escape' };
   if (k.inText) return null;
   if (key === '?') return { kind: 'help' };
@@ -74,6 +76,7 @@ export const HELP: [string, string][] = [
   ['Ctrl+3', 'Agents: the engine steps and their streams'],
   ['Ctrl+Shift+W', 'close the project and show the launcher'],
   ['F5 or Ctrl+R', 'refresh now'],
+  ['F12', 'open DevTools when allowed in Settings → Developer'],
   ['Ctrl+Shift+L', 'cycle theme: system, dark, light'],
   ['Ctrl+,', 'settings'],
   ['Ctrl+W', 'close to the tray'],

@@ -18,8 +18,8 @@ The app is built in slices. This guide describes the whole app as designed and m
 | The Agents screen (in place of Session): the engine's steps, running first, each with its live stream | E4 |
 | Send answers… on Needs you when an engine step waits on you | E4 |
 | Tray icon with the count, close to tray, `--hidden`, Settings, notifications (only if you allow them) | available |
+| Diagnostics, command-backed Copy diagnostics, and the DevTools setting with F12 | available |
 | Set up a folder from the launcher, one step at a time: git init, init and setup plans, Undo init, then doctor checks | D8a, D9 |
-| Add a secondary executor from Project: allow, configure, clone, install, log in, smoke | D8c |
 
 Until D5a lands, the app only shows: no button in it writes anything.
 
@@ -75,7 +75,7 @@ caster app --project acme-api
 
 `caster app --help` prints these; the app itself has no console. The Start menu entry and a double click on the exe start the app too, on the launcher. A project whose `caster.toml` does not load, a missing folder or an unknown ID opens the launcher with the reason in one line.
 
-**Only you can act through the app.** The app records owner acts only while its owner check passes (from D5a): no agent marker in its environment, no agent host among its ancestors, not in a sandbox or an executor clone, a `caster` CLI with the same major.minor version beside it or on `PATH`, the project's config loaded, and a launch proof. The launch proof holds when the app was started by `caster app` from your own terminal (which runs the CLI's full owner check first and hands the result over a one-line handshake) or by Windows Explorer (the Start menu, a shortcut, a double click). Started any other way, by a script, a scheduler, another program or a terminal an agent opened, the app is a read-only viewer: the rail footer says `owner acts: off`, the act buttons are hidden, and Needs you and Project name the reason where the buttons would be (Project also says how to reopen the app so it acts). Restart it from the Start menu or with `caster app` to act. Agents are denied launching the app at all (R-OWN-01).
+**Only you can act through the app.** The app records owner acts only while its owner check passes (from D5a): no agent marker in its environment, no agent host among its ancestors, not in a sandbox, a `caster` CLI with the same major.minor version beside it or on `PATH`, the project's config loaded, and a launch proof. The launch proof holds when the app was started by `caster app` from your own terminal (which runs the CLI's full owner check first and hands the result over a one-line handshake) or by Windows Explorer (the Start menu, a shortcut, a double click). Started any other way, by a script, a scheduler, another program or a terminal an agent opened, the app is a read-only viewer: the rail footer says `owner acts: off`, the act buttons are hidden, and Needs you and Project name the reason where the buttons would be (Project also says how to reopen the app so it acts). Restart it from the Start menu or with `caster app` to act. Agents are denied launching the app at all (R-OWN-01).
 
 A second launch while the app runs hands only `--project` and `-C` to the running app, which switches to that project (or its setup flow); it never acts.
 
@@ -116,28 +116,21 @@ Changes on disk (the ledger, the ops files, git refs, the orchestrator's transcr
 
 **Project.** The open project: a summary line (needs you, hold, branch, what is running, the budget, the orchestrator's state), then an overview with its status card, the **Engine panel** (E4), the `next` actions with their reasons (shown for your information; the app never runs them), and warnings. Below, **Checks**: **Run checks** shows doctor's findings with their status, evidence and fix as text, and D8b adds buttons only for the fixes in its closed table, each behind a native confirm.
 
-From D8c, the project's **Executors** section lists each secondary executor with its state (allowed, configured, cloned, installed, logged in, running) and offers the next step only when the one before holds. **Add an executor…** offers the preset kinds not listed yet (`kimi`, then `codex`); a `generic` executor needs its command template and stays in the terminal ([Adding an executor](adding-an-executor.md)). The steps, each a fixed `caster` command in the project's main root:
-
-- **Allow**: `caster init --executor <N>`, its plan shown first, then a native confirm. The `[executors.<N>]` block stays uncommitted, like the adoption; the orchestrator commits it.
-- **Configure**: `caster setup --executor <N>`, the same way. It writes the machine entry: the clone beside the main root (`<project id>-<N>`) and the home `~/.<N>-<project id>`.
-- **Clone**: `caster executor clone <N>` after a native confirm; the result names its sparse patterns and any leak finding.
-- **Install**: `caster executor install <N>`, its plan, then a native confirm; the result keeps the vendor's notes (Codex: its hook fails open).
-- **Log in**: after a native confirm, a terminal window runs the launcher `executor install` wrote, in the executor's clone. You log the vendor CLI in there (Kimi: its device code), then quit it. The app types nothing into that window and reads nothing of the executor home: every 10 s, for at most 15 minutes, it asks `caster doctor --check EXE002` whether a login exists, shows "logged in: yes" or "no", then runs the smoke once.
-- **Smoke**: `caster executor smoke <N>`, a read with no confirm. Exit 10 shows in red: the guard let a write through, so stop and fix the install.
-
-The checks' **Executors** button (a clone or install fix) now runs that executor's step: the clone with its confirm, or the install plan to review in this section.
+Executors were removed in 0.2: the app uses Claude, and Project has no executor section or login.
 
 **Engine panel** (E4, on Project). The engine's state with its reason: stopped, running, held, waiting for you, or limited until HH:MM. Below it, the running steps, each with its kind, slice, role, model, elapsed time, cost so far and the last line of its stream. One button acts, each behind a native confirm: **Start…** does what `caster engine start` does, **Stop…** what `caster engine stop` does (the running steps are cancelled and stay resumable), and **Resume engine…** takes Start's place when the engine ended without a stop, so its steps resume. The app never runs the loop itself.
 
 **Agents** (E4, Ctrl+3, in place of Session). The engine's steps, running first, then those waiting on you, queued, and the rest. Each running or waiting step shows its live stream as a conversation: the agent's answers rendered as Markdown (no raw HTML, links shown as text), tool calls folded into one line per run, notices and turn ends. A mechanical step, such as a push or a merge, has no agent and no stream. There is no compose box: to steer an agent, answer its questions on Needs you.
 
-**Work map.** Slices by stage, with flags (held, rejected, stalled, cut, undecided, stale review, missing gate, dead run); lanes, reviews to decide, merges ready and executor runs. Selecting a slice opens a read-only drawer with its evidence, review and brief summary.
+**Work map.** Slices by stage, with flags (held, rejected, stalled, cut, undecided, stale review, missing gate, dead run); lanes, reviews to decide and merges ready. Selecting a slice opens a read-only drawer with its evidence, review and brief summary.
 
 **Budget.** The verdict, a gauge per provider and window with time to reset, the burn rate, the calibration, and a chart of recent readings with the projection to reset. A stale reading says why.
 
 **Decisions and queue.** Decisions, newest first, read-only. The queue of a chosen date; from D5a, "Add…" writes a queue note after a confirm.
 
-**Settings** (D6b, Ctrl+,). Theme, close to tray, and notifications when you have allowed them.
+**Settings** (D6b, Ctrl+,). Theme, close to tray, and notifications when you have allowed them. Developer contains **Allow DevTools (F12)**, off by default and applied to windows opened after the change, and a link to **Diagnostics**.
+
+**Diagnostics** (U3) shows the app, CLI and plugin-tree versions; the data, user-config and ops paths; every owner-check fact with its reason and the launch proof; the last 200 IPC calls, errors first, with arguments, duration and outcome; and the last `app.log` lines. **Refresh** reads the package again. **Copy diagnostics**, there and in a screen's error panel, asks the Rust side to put the redacted report on the clipboard; the page never uses a clipboard API.
 
 ## Owner acts and confirms (D5a)
 
@@ -165,6 +158,7 @@ Single letters never act inside a text field, and every key that would act only 
 | Ctrl+1 … Ctrl+6 | Needs you, Project, Agents, Work map, Budget, Decisions | now (Agents: E4) |
 | Ctrl+Shift+W | close the project and go back to the launcher | D9 |
 | F5 or Ctrl+R | refresh now | now |
+| F12 | open DevTools when allowed; otherwise explain why | U3 |
 | Ctrl+Shift+L | cycle the theme: system, dark, light | now |
 | ? | shortcut help | now |
 | Up/Down or j/k, Enter, Esc | move in a list, open, close a drawer or leave a field | now |
@@ -182,7 +176,7 @@ Single letters never act inside a text field, and every key that would act only 
 
 | Location | Contents |
 |---|---|
-| `%LOCALAPPDATA%\caster\app\settings.json` | theme, close to tray, notifications, the owner language, compose drafts |
+| `%LOCALAPPDATA%\caster\app\settings.json` | theme, close to tray, notifications, DevTools permission, the owner language, compose drafts |
 | `%LOCALAPPDATA%\caster\app\window.json` | the project window's position and size, the last screen and project |
 | `%LOCALAPPDATA%\caster\app\launcher.json` | the launcher's recent folders (unfinished setups among them) and Create's last location |
 | `%LOCALAPPDATA%\caster\app\webview2\` | the WebView2 profile (the page runs private, so it keeps no browsing data) |
@@ -193,12 +187,12 @@ Single letters never act inside a text field, and every key that would act only 
 
 ## What it never does
 
-- It never sends a message, a keypress or an Enter into a session, and it puts nothing on the clipboard: an act only records (R-SEND-01). "Open in terminal" opens a session's console on your click, with no text.
+- It never sends a message, a keypress or an Enter into a session, and its page never writes the clipboard: an act only records (R-SEND-01). Only a click on Copy diagnostics asks the Rust side to copy its redacted report. "Open in terminal" opens a session's console on your click, with no text.
 - It never launches lanes, merges, pushes, reviews or edits code, and never runs the `do` of a `next` action. Starting an orchestrator opens a visible terminal for `caster up` only after your native confirm; the app types nothing into it.
 - It opens no port, serves nothing, registers no URL scheme, and accepts no act from the command line or from a second launch.
 - It loads no remote content: no CDN, fonts or images from the network, and no link navigation. Agent-written text is rendered without HTML, under a strict content security policy.
 - It has no auto-update, telemetry, crash upload or analytics. Its only network traffic is caster's existing quota reader, to its pinned host.
-- It never reads a credential or opens a file under the Claude home itself, and never writes a secret to disk. An executor's login happens in the vendor's own terminal; the app only asks the CLI whether a credential file exists.
+- It never reads a credential or opens a file under the Claude home itself, and never writes a secret to disk.
 
 ## The residual risk, stated plainly
 
@@ -214,7 +208,6 @@ Some facts can only be confirmed by hand on your desktop. Until you have done th
 | The installer | now | Run `caster_<version>_x64-setup.exe` from `build/dist/`: no administrator prompt, the app under `%LOCALAPPDATA%\caster\`, a "caster" Start menu entry; then uninstall it from Settings > Apps. |
 | VA5, the confirm dialogs | after D5a | In a scratch project, answer a question with each button. The act is recorded once with provenance `app` (or not at all on Cancel), and nothing reaches the clipboard or a session. Note which button has the default focus. |
 | VA4, notifications | after D6b, if you allow them | A toast from the installed app and from the portable exe, and what clicking one does. |
-| VA20, the executor login | after D8c | In a scratch project, add Kimi from the Executors section up to a passing smoke. The launcher's terminal shows Kimi Code, its device-code login works there, and the section says "logged in: yes" without your typing anything into the app. Cancel at each confirm runs nothing. |
 
 ## When something goes wrong
 

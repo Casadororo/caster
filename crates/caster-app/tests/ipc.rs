@@ -112,6 +112,15 @@ fn check_arg(schema: &Value, schemas: &Value, at: &str, seen: &mut Vec<String>) 
 }
 
 #[test]
+fn the_app_has_no_executor_command() {
+    let names: Vec<&str> = COMMAND_SPECS.iter().map(|c| c.name).collect();
+    assert!(!names.is_empty() && !COMMANDS.is_empty());
+    for name in COMMANDS.iter().copied().chain(names) {
+        assert!(!name.to_lowercase().contains("executor"), "executor command: {name}");
+    }
+}
+
+#[test]
 fn app_ipc_takes_no_paths() {
     let m = manifest();
     let schemas = &m["schemas"];
@@ -324,7 +333,6 @@ fn rust_type(a: &Arg) -> String {
         ArgType::App("FeedSequence") => "u64",
         ArgType::App("AdoptStepKind") => "crate::ipc::types::AdoptStepKind",
         ArgType::App("OwnerLanguage") => "crate::ipc::types::OwnerLanguage",
-        ArgType::App("ExecutorStepKind") => "crate::ipc::types::ExecutorStepKind",
         ArgType::App(other) => panic!("no handler type is allowed for {other}"),
     };
     if a.optional {

@@ -18,8 +18,8 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The registry ops the app may run, all `Effect::Read`: the quota tick's, the read screens' (D2), the Executors
-/// section's list (D8c), and the Engine panel's and the Agents screen's `engine.status` (E4).
+/// The registry ops the app may run, all `Effect::Read`: the quota tick's, the read screens' (D2), and the Engine
+/// panel's and the Agents screen's `engine.status` (E4).
 pub const READ_OPS: &[&str] = &[
     "quota",
     "owner.state",
@@ -31,7 +31,6 @@ pub const READ_OPS: &[&str] = &[
     "decision.list",
     "queue.show",
     "next",
-    "executor.list",
     "engine.status",
 ];
 

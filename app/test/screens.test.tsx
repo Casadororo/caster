@@ -121,13 +121,12 @@ describe('Settings', () => {
 });
 
 describe('Work map', () => {
-  it('shows a stage kanban without executor panels', async () => {
+  it('shows a stage kanban', async () => {
     await open('work');
     expect(dom.getByTestId('screen-work').dataset.ready).toBe('true');
     expect(dom.getAllByTestId('work-tile')).toHaveLength(4);
     expect(dom.getByTestId('work-counts').textContent).toContain('pushed1');
     expect(dom.queryByTestId('work-runs')).toBeNull();
-    expect(document.body.textContent).not.toContain('Executor runs');
   });
   it('opens a read-only sheet with evidence, and explains the stage on demand', async () => {
     await open('work');

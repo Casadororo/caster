@@ -69,7 +69,6 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
     act_engine_stop: { cancelled: true, recorded: null },
     act_release: { cancelled: true, recorded: null },
     frontend_error: null,
-    executors_list: { list: { executors: [] }, add: ['kimi', 'codex'], steps: {} },
     settings_get: snapshot('settings_get'),
     settings_set: (a: Record<string, unknown>) => ({
       ...(snapshot('settings_get') as object),

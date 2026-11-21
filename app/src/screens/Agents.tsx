@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { useStore } from 'zustand';
 import type { EngineStatus, FeedItem, SessionFeed, StepRecord } from '../lib/gen/contracts';
 import * as api from '../lib/gen/ipc';
-import { ENGINE_POLL_MS, KIND_TEXT, STATE_TEXT, engineStatus, engineWords, roleText, runningFirst, stepElapsed, useEnginePoll, usd } from '../lib/engine';
+import { ENGINE_POLL_MS, KIND_TEXT, STATE_TEXT, engineWords, roleText, runningFirst, stepElapsed, useEnginePoll, useEngineStatus, usd } from '../lib/engine';
 import { minutes } from '../lib/format';
 import { appended, prepended } from '../lib/session';
 import { read, useAppStore } from '../lib/stores/app';
@@ -20,7 +19,7 @@ import { Icon } from '../components/ds/Icon';
 export function Agents() {
   const project = useAppStore((s) => s.view?.focused ?? '');
   const summary = useAppStore((s) => s.status?.card.engine ?? s.view?.projects.find((p) => p.id === s.view?.focused)?.card?.engine ?? null);
-  const status = useStore(engineStatus);
+  const status = useEngineStatus();
   useEnginePoll();
   const words = engineWords(status, summary);
   const steps = runningFirst(status?.steps ?? []);
@@ -64,18 +63,25 @@ function StepStream({ project, step, who }: { project: string; step: StepRecord;
   const live = step.state === 'running';
   useEffect(() => {
     if (!project) return undefined;
-    const load = () => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // One read at a time: the next starts ENGINE_POLL_MS after this one ends, and only while the step runs.
+    const load = async () => {
       const mine = ++request.current;
-      void read('step_feed', () => api.stepFeed(project, step.step)).then((page) => {
-        if (!page || mine !== request.current) return;
+      const page = await read('step_feed', () => api.stepFeed(project, step.step));
+      if (!alive || mine !== request.current) return;
+      if (page) {
         setFeed((old) => ({ ...page, truncated: old ? old.truncated : page.truncated }));
         setItems((old) => appended(old, page.items, false));
-      });
+      }
+      if (live) timer = setTimeout(() => void load(), ENGINE_POLL_MS);
     };
-    load();
-    if (!live) return undefined;
-    const timer = setInterval(load, ENGINE_POLL_MS);
-    return () => clearInterval(timer);
+    void load();
+    return () => {
+      alive = false;
+      request.current += 1;
+      clearTimeout(timer);
+    };
   }, [project, step.step, live]);
   async function earlier() {
     const first = items[0]?.seq;

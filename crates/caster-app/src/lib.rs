@@ -24,7 +24,6 @@ pub mod commands;
 pub mod confirm;
 pub mod console;
 pub mod diagnostics;
-pub mod executors;
 pub mod feed;
 pub mod geometry;
 pub mod launch;
@@ -106,11 +105,6 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
                 checks_fix(core, project, check),
                 session_start(core, project),
                 session_start_state(core, project),
-                executors_list(core, project),
-                executor_plan(core, project, name, step),
-                executor_apply(core, project, name, step),
-                executor_smoke(core, project, name),
-                executor_login(core, project, name),
                 app_mode(core),
                 launcher_list(core),
                 launcher_open(core, key),

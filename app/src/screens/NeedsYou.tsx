@@ -3,7 +3,7 @@ import { useStore } from 'zustand';
 import type { Question } from '../lib/gen/contracts';
 import * as acts from '../lib/acts';
 import { clock, count } from '../lib/format';
-import { KIND_TEXT, actsOff, engineStatus, sendAnswers, useEnginePoll } from '../lib/engine';
+import { KIND_TEXT, actsOff, sendAnswers, useEnginePoll, useEngineStatus } from '../lib/engine';
 import { useAppStore } from '../lib/stores/app';
 import { ownerState, questions } from '../lib/stores/reads';
 import { Badge } from '../components/ds/Badge';
@@ -21,7 +21,7 @@ export function NeedsYou() {
   const owner = useStore(ownerState.value);
   const asked = useStore(questions.value);
   const acting = useStore(acts.acting);
-  const engine = useStore(engineStatus);
+  const engine = useEngineStatus();
   useEnginePoll();
   const [focusedN, setFocusedN] = useState<number | null>(null);
   const [picks, setPicks] = useState<Record<number, string[]>>({});

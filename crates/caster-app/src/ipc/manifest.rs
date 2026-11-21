@@ -41,8 +41,6 @@ pub enum Input {
     Gate,
     /// A check ID from the project's last doctor run.
     CheckId,
-    /// An executor `executor.list` shows for the project, or a preset kind (`kimi`, `codex`) for allow.
-    ExecutorName,
     /// An answer to a question: free text of at most 2,000 characters, secret-linted.
     Answer,
     /// A hold, go or sign-off reason: free text of at most 200 characters, secret-linted.
@@ -74,7 +72,6 @@ impl Input {
             Input::Date => "date",
             Input::Gate => "gate",
             Input::CheckId => "check_id",
-            Input::ExecutorName => "executor_name",
             Input::Answer => "answer",
             Input::Reason => "reason",
             Input::Note => "note",
@@ -101,9 +98,7 @@ impl Input {
             Input::CrashMessage => Some(crate::diagnostics::CRASH_MESSAGE_MAX),
             Input::CrashStack => Some(crate::diagnostics::CRASH_STACK_MAX),
             Input::ProjectName => Some(crate::launcher::ProjectName::MAX),
-            Input::ProjectId | Input::SliceId | Input::Date | Input::Gate | Input::CheckId | Input::ExecutorName => {
-                None
-            }
+            Input::ProjectId | Input::SliceId | Input::Date | Input::Gate | Input::CheckId => None,
         }
     }
 }
@@ -153,18 +148,6 @@ const PROJECT: Arg = Arg {
 const CHECK: Arg = Arg {
     name: "check",
     ty: ArgType::Str(Input::CheckId),
-    optional: false,
-};
-
-const NAME: Arg = Arg {
-    name: "name",
-    ty: ArgType::Str(Input::ExecutorName),
-    optional: false,
-};
-
-const STEP: Arg = Arg {
-    name: "step",
-    ty: ArgType::App("ExecutorStepKind"),
     optional: false,
 };
 
@@ -531,41 +514,6 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         about: "The project's orchestrator start state and console exit status.",
     },
     CommandSpec {
-        name: "executors_list",
-        args: &[PROJECT],
-        returns: Shape::App("ExecutorsView"),
-        confirm: false,
-        about: "The project's executors (registry read `executor.list`) and each one's steps.",
-    },
-    CommandSpec {
-        name: "executor_plan",
-        args: &[PROJECT, NAME, STEP],
-        returns: Shape::App("ExecutorsView"),
-        confirm: false,
-        about: "Reads the plan of an executor's allow, configure or install step without writing.",
-    },
-    CommandSpec {
-        name: "executor_apply",
-        args: &[PROJECT, NAME, STEP],
-        returns: Shape::App("ExecutorsView"),
-        confirm: true,
-        about: "Re-reads and compares the step's plan (not for clone), then runs the step after the owner checks and a native confirm.",
-    },
-    CommandSpec {
-        name: "executor_smoke",
-        args: &[PROJECT, NAME],
-        returns: Shape::App("ExecutorsView"),
-        confirm: false,
-        about: "Runs `caster executor smoke`: the login and whether the guard blocks a write outside the clone.",
-    },
-    CommandSpec {
-        name: "executor_login",
-        args: &[PROJECT, NAME],
-        returns: Shape::App("ExecutorsView"),
-        confirm: true,
-        about: "Opens the executor's launcher in a visible console after the owner checks and a native confirm, then follows the login with `doctor --check EXE002`.",
-    },
-    CommandSpec {
         name: "app_mode",
         args: &[],
         returns: Shape::App("AppMode"),
@@ -780,11 +728,6 @@ pub const EVENT_SPECS: &[EventSpec] = &[
         about: "A project's orchestrator start state changed.",
     },
     EventSpec {
-        name: "executors:changed",
-        payload: Shape::App("ExecutorsChanged"),
-        about: "An executor login the app follows changed: logged in, or its console closed, then the smoke ran.",
-    },
-    EventSpec {
         name: "owner:changed",
         payload: Shape::App("OwnerCheck"),
         about: "The owner check changed: the CLI's version, read again before an act, no longer matches (or matches again).",
@@ -875,13 +818,10 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("ChecksView", output::<crate::ipc::types::ChecksView>()),
         ("StartState", output::<crate::ipc::types::StartState>()),
         ("StartChanged", output::<crate::ipc::types::StartChanged>()),
-        ("ExecutorsView", output::<crate::ipc::types::ExecutorsView>()),
-        ("ExecutorsChanged", output::<crate::ipc::types::ExecutorsChanged>()),
         ("AppMode", output::<crate::ipc::types::AppMode>()),
         ("LauncherView", output::<crate::ipc::types::LauncherView>()),
         ("AdoptStepKind", input::<crate::ipc::types::AdoptStepKind>()),
         ("OwnerLanguage", input::<crate::ipc::types::OwnerLanguage>()),
-        ("ExecutorStepKind", input::<crate::ipc::types::ExecutorStepKind>()),
         ("Diagnostics", output::<Diagnostics>()),
         ("ActOutcomeEngineStart", output::<ActOutcome<EngineStartOutput>>()),
         ("ActOutcomeEngineStop", output::<ActOutcome<EngineStopOutput>>()),

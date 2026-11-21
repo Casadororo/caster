@@ -18,6 +18,7 @@ use caster_contracts::session::{SessionFeed, SessionInfo};
 use caster_contracts::{CasterError, ErrorCode};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Items in the first page and in each older page.
 pub const PAGE_ITEMS: usize = 100;
@@ -148,19 +149,33 @@ pub const STEP_ID_MAX: usize = 96;
 /// The most step followers kept; past it the cache starts over with the step asked for.
 const STEPS_KEPT: usize = 32;
 
-/// The followers of the engine steps' streams the Agents screen opened, keyed by project and step (E4).
+/// The followers of the engine steps' streams the Agents screen opened, keyed by project and step (E4). Each has its
+/// own lock: the cache's lock is held only to find or add a follower, never while a stream is read, so one slow
+/// stream holds up only the requests for that step.
 #[derive(Default)]
 pub struct StepCache {
-    by: BTreeMap<(String, String), FeedFollower>,
+    by: BTreeMap<(String, String), Arc<Mutex<FeedFollower>>>,
 }
 
-/// Whether `s` has the shape of a step ID: 1 to [`STEP_ID_MAX`] of `A-Z a-z 0-9 - _ .`, not starting with a dot. A
-/// shape is never enough: [`listed_step`] also needs a record of that ID.
+/// Whether `s` has the shape of a step ID: 1 to [`STEP_ID_MAX`] of `A-Z a-z 0-9 - _ .`, not starting with a dot,
+/// and not a Windows device name (`CON`, `NUL`, `COM1`, ... with or without an extension), which would name a device
+/// rather than a stream file. A shape is never enough: [`listed_step`] also needs a record of that ID.
 fn step_shaped(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= STEP_ID_MAX
         && !s.starts_with('.')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        && !device_name(s)
+}
+
+/// Whether the part of `s` before its first dot is a Windows reserved device name, in any case.
+fn device_name(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
 }
 
 /// A step argument (docs/design/app.md §3.4 input rules, E4): the project is a slot, the ID has a step's shape and
@@ -204,12 +219,20 @@ fn step_info(rec: &StepRecord) -> SessionInfo {
 pub fn step_page(core: &AppCore, project: &str, step: &str, before: Option<u64>) -> Result<SessionFeed, CasterError> {
     let (rec, ops) = listed_step(core, project, step)?;
     let path = caster_state::engine::stream_path(&ops, &rec.step);
-    let mut cache = lock(&core.steps);
-    let key = (project.to_string(), rec.step.clone());
-    if !cache.by.contains_key(&key) && cache.by.len() >= STEPS_KEPT {
-        cache.by.clear();
-    }
-    let f = cache.by.entry(key).or_insert_with(|| FeedFollower::at(path));
+    let follower = {
+        let mut cache = lock(&core.steps);
+        let key = (project.to_string(), rec.step.clone());
+        if !cache.by.contains_key(&key) && cache.by.len() >= STEPS_KEPT {
+            cache.by.clear();
+        }
+        Arc::clone(
+            cache
+                .by
+                .entry(key)
+                .or_insert_with(|| Arc::new(Mutex::new(FeedFollower::at(path)))),
+        )
+    };
+    let mut f = lock(&follower);
     f.set_session(&step_info(&rec));
     Ok(match before {
         Some(seq) => f.before(seq, PAGE_ITEMS),

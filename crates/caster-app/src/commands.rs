@@ -305,57 +305,6 @@ pub async fn session_start_state(
 }
 
 #[tauri::command]
-pub async fn executors_list(
-    core: State<'_, Shared>,
-    project: String,
-) -> Result<crate::ipc::types::ExecutorsView, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || crate::executors::executors_list(&core, &project)).await
-}
-
-#[tauri::command]
-pub async fn executor_plan(
-    core: State<'_, Shared>,
-    project: String,
-    name: String,
-    step: crate::ipc::types::ExecutorStepKind,
-) -> Result<crate::ipc::types::ExecutorsView, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || crate::executors::executor_plan(&core, &project, &name, step)).await
-}
-
-#[tauri::command]
-pub async fn executor_apply(
-    core: State<'_, Shared>,
-    project: String,
-    name: String,
-    step: crate::ipc::types::ExecutorStepKind,
-) -> Result<crate::ipc::types::ExecutorsView, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || crate::executors::executor_apply(&core, &project, &name, step)).await
-}
-
-#[tauri::command]
-pub async fn executor_smoke(
-    core: State<'_, Shared>,
-    project: String,
-    name: String,
-) -> Result<crate::ipc::types::ExecutorsView, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || crate::executors::executor_smoke(&core, &project, &name)).await
-}
-
-#[tauri::command]
-pub async fn executor_login(
-    core: State<'_, Shared>,
-    project: String,
-    name: String,
-) -> Result<crate::ipc::types::ExecutorsView, CasterError> {
-    let core = core.inner().clone();
-    blocking(move || crate::executors::executor_login(&core, &project, &name)).await
-}
-
-#[tauri::command]
 pub async fn app_mode(core: State<'_, Shared>) -> Result<AppMode, CasterError> {
     let core = core.inner().clone();
     blocking(move || Ok(crate::launcher::app_mode(&core))).await

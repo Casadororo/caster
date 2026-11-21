@@ -37,7 +37,6 @@ describe('Overview', () => {
     expect(screen.getByTestId('top-bar').textContent).toContain('HOLD');
     expect(screen.getByTestId('project-name').textContent).toContain('Demo');
     expect(project.textContent).toContain('Engine');
-    expect(project.textContent).not.toContain('Executors');
   });
 
   it('project_view_has_one_project: no switcher, no project list, Close project', async () => {
