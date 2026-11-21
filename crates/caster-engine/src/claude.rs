@@ -275,6 +275,9 @@ struct Session {
     reported: Option<u32>,
     /// When the run time was last written to the record.
     checkpoint: Instant,
+    /// A session this process rebuilt from the step's record (a step an earlier engine ran): its run's end may
+    /// have come while no engine read it, so its waiting line counts even for questions answered since (engine §7).
+    recovered: bool,
 }
 
 /// A run's step token, which the run's thread removes as soon as the run's session is registered (its hook
@@ -324,6 +327,7 @@ impl Session {
             token: None,
             reported: None,
             checkpoint: Instant::now(),
+            recovered: false,
         }
     }
 
@@ -809,7 +813,9 @@ impl ClaudeAgents {
         spec.step = rec.step.clone();
         let (timeout, stall) = self.limits(p, rm);
         let slice = rec.slice.clone().unwrap_or_default();
-        Ok(Session::new(spec, &slice, &p.ops_dir, timeout, stall, Tally::of(rec)))
+        let mut s = Session::new(spec, &slice, &p.ops_dir, timeout, stall, Tally::of(rec));
+        s.recovered = true;
+        Ok(s)
     }
 
     /// The agent of a run just launched: the record's (or the task's), with the run's pid and start time.
@@ -989,15 +995,21 @@ impl ClaudeAgents {
     }
 
     /// The questions a finished run waits on: the final message's waiting line ([`waiting_on`]), when every
-    /// number it names is a question of the questions file that this step asked (its `step`). `None` otherwise, and
-    /// the run ends as usual.
-    fn waits(ctx: &Ctx, rec: &StepRecord, r: &StepResult) -> Option<Vec<u32>> {
+    /// number it names is a question of the questions file that this step asked (its `step`) and that is still
+    /// open. `None` otherwise, and the run ends as usual: a step never waits on an answer it already has, so a
+    /// waiting line cannot make the engine resume it again and again.
+    ///
+    /// A `recovered` run (its end read back from its stream by an engine that did not see it end) also waits on
+    /// questions answered since: it did end waiting, and its answers resume it at once. So a waiting turn is never
+    /// applied as an output, whatever happened between its end and the record.
+    fn waits(ctx: &Ctx, rec: &StepRecord, r: &StepResult, recovered: bool) -> Option<Vec<u32>> {
         let wanted = waiting_on(&r.result)?;
         let listed = op(ctx, "ask.list", json!({})).ok()?;
         let asked: Vec<u64> = listed["questions"]
             .as_array()?
             .iter()
             .filter(|q| q["step"].as_str().map(str::trim) == Some(rec.step.as_str()))
+            .filter(|q| recovered || q["answer"].as_str().is_none_or(|a| a.trim().is_empty()))
             .filter_map(|q| q["n"].as_u64())
             .collect();
         wanted.iter().all(|n| asked.contains(&u64::from(*n))).then_some(wanted)
@@ -1039,7 +1051,7 @@ impl ClaudeAgents {
                     }
                     return ended(s, AgentEnd::failed(msg), Some(&r.session_id));
                 }
-                if let Some(questions) = Self::waits(ctx, rec, &r) {
+                if let Some(questions) = Self::waits(ctx, rec, &r, s.recovered) {
                     let mut w = AgentWait::on(questions);
                     w.session_id = Some(r.session_id.clone()).filter(|x| !x.trim().is_empty());
                     return Next::Waiting(w);
@@ -1237,7 +1249,7 @@ impl Agents for ClaudeAgents {
             return Err(CasterError::new(ErrorCode::Usage, "the step has no session to resume"));
         }
         let mut agent = rec.agent.clone().unwrap_or_default();
-        // A session that ended with its result while no engine ran is applied, not run again.
+        // A session that ended with its result while no engine ran is applied (or waits), not run again.
         if let Some(r) = headless::final_result(&s.spec.jsonl) {
             s.early = Some(Run::Finished(Box::new(r)));
             agent.pid = None;
@@ -1256,6 +1268,12 @@ impl Agents for ClaudeAgents {
         let s = self.session_from_record(ctx, rec)?;
         if s.spec.session_id.trim().is_empty() {
             return Err(CasterError::new(ErrorCode::Usage, "the step has no session to resume"));
+        }
+        if !s.spec.cwd.is_dir() {
+            return Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!("the step's working directory {} is gone", fwd(&s.spec.cwd)),
+            ));
         }
         self.launch_resume(ctx, rec, s, message, false)
     }
@@ -1289,6 +1307,8 @@ impl ClaudeAgents {
             ));
         }
         s.reported = pid;
+        // This process launched the run, so it sees the run end.
+        s.recovered = false;
         let agent = Self::agent_of(&agent, pid, s.control.pid_started());
         self.running.insert(rec.step.clone(), s);
         Ok(agent)

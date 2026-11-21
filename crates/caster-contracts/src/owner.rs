@@ -31,9 +31,10 @@ pub struct Question {
     pub blocks: Vec<String>,
     pub source: Option<String>,
     pub answer: Option<String>,
-    /// The engine step that asked it (`<date>-<seq>-<kind>-<slice>`), taken from the asking session's registration
-    /// (engine §7), never from the asker's arguments; absent for a question the owner or a session outside the
-    /// engine asked.
+    /// The engine step that asked it (`<date>-<seq>-<kind>-<slice>`), taken from the registration of the session whose
+    /// MCP server asked and from the engine's record of the running step (engine §7), never from the asker's
+    /// arguments or texts; absent for a question asked any other way (by the owner, from a shell, outside the
+    /// engine).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
 }
@@ -57,7 +58,8 @@ pub struct NewQuestion {
     pub default: Option<String>,
     pub blocks: Vec<String>,
     pub source: Option<String>,
-    /// The engine step that asks it: set by `ask add` from the session's registration, never by the asker.
+    /// The engine step that asks it: set by the MCP server's `ask add` from the session's registration and the
+    /// engine's running record, never by the asker.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
 }

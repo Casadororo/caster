@@ -372,7 +372,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
             "sonnet",
             None,
             None,
-            [base(&["Read", "Grep", "Glob", "Bash", "Write"]), mcp(&["ask_add"])].concat(),
+            base(&["Read", "Grep", "Glob", "Bash", "Write"]),
         ),
         ("digest", "haiku", None, None, base(&["Read", "Grep", "Glob", "Bash"])),
         (
@@ -395,7 +395,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
             "sonnet",
             None,
             None,
-            [base(&["Read", "Grep", "Glob", "Bash"]), mcp(&["ask_add"])].concat(),
+            base(&["Read", "Grep", "Glob", "Bash"]),
         ),
         ("scribe", "haiku", None, None, scribe_tools),
     ];

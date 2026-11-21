@@ -1,13 +1,5 @@
-// Vite builds the frontend into dist/, which the Rust build embeds (docs/design/app.md §5.3); vitest runs the
-// frontend tests in jsdom (§6.3). The tests read the Rust insta snapshots from crates/caster-app/tests/snapshots/,
-// so in test mode only the dev server may read the repository above app/.
-//
-// Mode `fixture` (`npm run build:fixture`, §6.5) builds the screenshot page instead: fixture/index.html over the
-// fixture IPC, with the dump `caster-app --dump-ipc` wrote (CASTER_FIXTURE_IPC, an absolute path) and everything
-// inlined into one HTML file (CASTER_FIXTURE_OUT), which headless Edge opens over file:// with no server.
 import { defineConfig, loadEnv, type Plugin } from 'vite';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
-import { svelteTesting } from '@testing-library/svelte/vite';
+import react from '@vitejs/plugin-react';
 
 /** Inlines the entry script and the stylesheets into the HTML page, and drops their files. */
 function inlineIntoHtml(): Plugin {
@@ -48,10 +40,9 @@ export default defineConfig(({ mode }) => {
     return {
       root: 'fixture',
       base: './',
-      plugins: [svelte(), inlineIntoHtml()],
+      plugins: [react(), inlineIntoHtml()],
       clearScreen: false,
       resolve: {
-        // A relative alias is used as written, from fixture/main.ts: the repository's build/app/.
         alias: { 'caster-fixture-dump': env.CASTER_FIXTURE_IPC || '../../build/app/fixture-ipc.json' },
       },
       build: {
@@ -66,7 +57,7 @@ export default defineConfig(({ mode }) => {
     };
   }
   return {
-    plugins: [svelte(), svelteTesting()],
+    plugins: [react()],
     clearScreen: false,
     server: {
       host: '127.0.0.1',
@@ -78,14 +69,13 @@ export default defineConfig(({ mode }) => {
       outDir: 'dist',
       emptyOutDir: true,
       target: 'es2022',
-      // No inline assets: everything is a file served from the app's own origin (CSP `'self'`).
       assetsInlineLimit: 0,
       modulePreload: { polyfill: false },
       sourcemap: false,
     },
     test: {
       environment: 'jsdom',
-      include: ['test/**/*.test.ts'],
+      include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],
     },
   };
 });

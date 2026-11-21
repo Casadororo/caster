@@ -443,13 +443,16 @@ fn templates_agent_tools_come_from_the_frontmatter() {
         lane.contains(&"mcp__plugin_caster_team__brief_lint".to_string()),
         "{lane:?}"
     );
-    // Each may ask the owner from an engine step (engine §7).
-    let ask = "mcp__plugin_caster_team__ask_add";
-    assert!(lane.contains(&ask.to_string()), "{lane:?}");
-    assert_eq!(agent_tools("reviewer").unwrap(), ["Read", "Grep", "Glob", "Bash", ask]);
+    // The lane may ask the owner from an engine step (engine §7): the engine's lane allowlist is this frontmatter.
+    // The reviewer's and brief-writer's engine allowlists are the engine's own (`caster_engine::claude::role_tools`).
+    assert!(
+        lane.contains(&"mcp__plugin_caster_team__ask_add".to_string()),
+        "{lane:?}"
+    );
+    assert_eq!(agent_tools("reviewer").unwrap(), ["Read", "Grep", "Glob", "Bash"]);
     assert_eq!(
         agent_tools("brief-writer").unwrap(),
-        ["Read", "Grep", "Glob", "Bash", "Write", ask]
+        ["Read", "Grep", "Glob", "Bash", "Write"]
     );
     assert_eq!(agent_tools("planner").unwrap_err().code, ErrorCode::NotFound);
 }

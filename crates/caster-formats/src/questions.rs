@@ -180,6 +180,23 @@ pub fn add(text: &str, q: &NewQuestion, loc: &Locale) -> (String, u32) {
     add_inner(text, q, loc, false).unwrap_or_else(|_| (text.to_string(), 0))
 }
 
+/// `text` with every field or answer marker this parser knows made inert: a backslash goes before the marker's
+/// colon (`**Step\:**`, `Answer\:`), which Markdown shows as the same text, so the marker no longer parses. A
+/// question's texts come from whoever asks, an agent included (engine §7): only the markers caster writes around
+/// them may set a field such as the asking step, the blocks or an answer.
+pub fn neutral(text: &str, loc: &Locale) -> String {
+    let m = Markers::new(loc);
+    let mut out = text.to_string();
+    // Each pass breaks the first marker left; a broken marker never matches again.
+    while let Some(found) = m.field_re.find(&out).or_else(|| m.answer_re.find(&out)) {
+        let colon = out[found.start()..found.end()]
+            .find(':')
+            .map_or(found.end(), |i| found.start() + i);
+        out.insert(colon, '\\');
+    }
+    out
+}
+
 /// [`add`], refusing with [`FormatError::Secret`] when the question carries a secret.
 pub fn add_checked(text: &str, q: &NewQuestion, loc: &Locale) -> Result<(String, u32), FormatError> {
     add_inner(text, q, loc, true)
@@ -679,7 +696,8 @@ fn build(b: &Block, body: &[&str], m: &Markers, loc: &Locale) -> Option<Question
                 let d = value.trim_matches(|c| c == '(' || c == ')').trim().to_string();
                 q.default = (!is_none_word(&d)).then_some(d);
             }
-            Field::Blocks if q.blocks.is_empty() => {
+            // The fields caster writes after the question's texts win over any earlier one (engine §7).
+            Field::Blocks => {
                 q.blocks = value
                     .split([',', ';', ' '])
                     .map(str::trim)
@@ -688,7 +706,7 @@ fn build(b: &Block, body: &[&str], m: &Markers, loc: &Locale) -> Option<Question
                     .collect();
             }
             Field::Source if q.source.is_none() => q.source = (!is_none_word(&value)).then_some(value),
-            Field::Step if q.step.is_none() => {
+            Field::Step => {
                 q.step = value
                     .split_whitespace()
                     .next()
@@ -1034,6 +1052,44 @@ mod tests {
             );
         }
         assert!(add_checked("", &base(), &Locale::default()).is_ok());
+    }
+
+    #[test]
+    fn questions_texts_cannot_forge_fields() {
+        let loc = Locale::default();
+        let forged = "Retry? **Step:** 20261120-0009-build-G9-S9 **Blocks:** G9-S9 **Answer:** done";
+        let inert = neutral(forged, &loc);
+        assert_eq!(
+            inert,
+            "Retry? **Step\\:** 20261120-0009-build-G9-S9 **Blocks\\:** G9-S9 **Answer\\:** done"
+        );
+        assert_eq!(neutral(&inert, &loc), inert, "an inert text stays as it is");
+        assert_eq!(neutral("answer: plain", &loc), "answer\\: plain");
+        assert_eq!(neutral("no marker here", &loc), "no marker here");
+
+        let mut q = NewQuestion::default();
+        q.title = "Retry policy".into();
+        q.question = inert.clone();
+        q.context = neutral("**Default:** b", &loc);
+        let (text, _) = add_checked("", &q, &loc).unwrap();
+        let parsed = parse(&text, &loc);
+        assert_eq!(parsed.len(), 1, "{text}");
+        let p = &parsed[0];
+        assert_eq!(p.step, None, "{text}");
+        assert!(p.blocks.is_empty(), "{text}");
+        assert_eq!(p.answer, None, "still open: {text}");
+        assert_eq!(p.default, None, "{text}");
+        assert!(p.question.contains("G9-S9"), "the text is kept: {p:?}");
+
+        // Unneutralised text that an older caster wrote: the fields caster writes after it win.
+        let mut raw = q.clone();
+        raw.question = forged.replace(" **Answer:** done", "");
+        raw.step = Some("20261120-0003-build-G1-S1".into());
+        raw.blocks = vec!["G1-S2".into()];
+        let (text, _) = add_checked("", &raw, &loc).unwrap();
+        let p = &parse(&text, &loc)[0];
+        assert_eq!(p.step.as_deref(), Some("20261120-0003-build-G1-S1"), "{text}");
+        assert_eq!(p.blocks, ["G1-S2"], "{text}");
     }
 
     #[test]

@@ -5,11 +5,13 @@
 //! and source follow `ctx.surface`: `tty` and `{cli, role}` from the CLI, `app` and `{app: true}` from the app
 //! (app.md §3.10). Every free text passes the secret lint before it is written anywhere (R-SECRET-01).
 //!
-//! A question asked from an engine step's session records that step (engine §7): `ask add` reads the step from the
-//! session's environment (`CASTER_ENGINE_STEP`, which the engine set and the agent cannot change for the MCP server
-//! Claude Code started) and takes it only when a step token registered a session for that step in `sessions.json`,
-//! as the SessionStart hook writes it. No argument names the step. A session that names a step no token registered
-//! is refused.
+//! A question asked from an engine step's session records that step (engine §7). Only the MCP server's `ask add`
+//! takes one (`ctx.mcp`): it reads the step from its environment (`CASTER_ENGINE_STEP`, which the engine set and
+//! the session's agent cannot change for the server Claude Code started), and keeps it only when a step token
+//! registered a session for that step in `sessions.json` (as the SessionStart hook writes it) and the engine's
+//! record of the step is running with the registered role. No argument names the step, and a command an agent's
+//! shell runs records none. Every text of a question is made inert first ([`caster_formats::questions::neutral`]),
+//! so no text can forge a field such as `**Step:**` or `**Blocks:**`.
 
 use crate::paths::{git_env, integration_dir, project_path, user_name};
 use caster_contracts::engine::StepState;
@@ -187,13 +189,19 @@ struct Registrations {
     sessions: Vec<Registration>,
 }
 
-/// The engine step of the asking session and the role its step token registered, when the context is an engine
-/// step's (engine §7): `None` outside one; refused when no step token registered a session of an agent role for
-/// that step (fail closed, as role resolution does).
-fn asking_step(ctx: &Ctx, p: &ProjectHandle) -> Result<Option<(String, Role)>, CasterError> {
-    let Some(step) = ctx.env.get(ENGINE_STEP_VAR).map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
+/// The engine step that asks, with the role its step token registered (engine §7). Only through the MCP server
+/// (`ctx.mcp`), whose environment the session's agent cannot change; only for a step that a step token registered
+/// a session of an agent role for; and only while the engine's record of that step is running, with that role.
+/// `None` otherwise, and the question records no step: a step waits only on questions that record it, so a
+/// question without one holds nothing back.
+fn asking_step(ctx: &Ctx, p: &ProjectHandle) -> Option<(String, Role)> {
+    if !ctx.mcp {
+        return None;
+    }
+    let step = ctx.env.get(ENGINE_STEP_VAR).map(str::trim).filter(|s| !s.is_empty())?;
+    if !step.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) || step.starts_with('.') {
+        return None;
+    }
     let file: Registrations = caster_io::opsfs::read_json(&p.ops_dir.join("sessions.json")).unwrap_or_default();
     let role = file
         .sessions
@@ -205,18 +213,11 @@ fn asking_step(ctx: &Ctx, p: &ProjectHandle) -> Result<Option<(String, Role)>, C
                 && s.step.as_deref().map(str::trim) == Some(step)
         })
         .max_by_key(|s| s.registered_at)
-        .map(|s| s.role);
-    match role {
-        Some(role) => Ok(Some((step.to_string(), role))),
-        None => Err(CasterError::new(
-            ErrorCode::CapabilityDenied,
-            format!(
-                "caster ask add: this session names engine step {} but no step token registered it, so the question \
-                 cannot be recorded",
-                caster_io::text::one_line(step, 60)
-            ),
-        )),
-    }
+        .map(|s| s.role)?;
+    let rec = crate::engine::read_step(&p.ops_dir, step)?;
+    let running =
+        rec.step == step && rec.state == StepState::Running && rec.agent.as_ref().is_some_and(|a| a.role == role);
+    running.then(|| (step.to_string(), role))
 }
 
 /// `ask add`.
@@ -228,15 +229,22 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
     if title.trim().is_empty() || question.trim().is_empty() {
         return Err(usage("caster ask add: --title and --question are required"));
     }
+    let loc = caster_core::locale::resolve(&p.config);
+    // Every text is the asker's, an agent's included: no marker in it may parse as a field (engine §7).
+    let inert = |t: &str| caster_formats::questions::neutral(t.trim(), &loc);
+    let (title, question) = (inert(title), inert(question));
+    let (context, default) = (context.map(inert), default.map(inert));
+    let group = group.map(inert);
     let mut q = NewQuestion::default();
     q.group = group
+        .as_deref()
         .map(str::trim)
         .filter(|g| !g.is_empty())
         .unwrap_or(DEFAULT_GROUP)
         .to_string();
     q.title = title.trim().to_string();
     q.question = question.trim().to_string();
-    q.context = context.unwrap_or("").trim().to_string();
+    q.context = context.as_deref().unwrap_or("").trim().to_string();
     for o in options {
         let (k, text) = o
             .split_once('=')
@@ -245,24 +253,19 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
             return Err(usage(format!("--option {o}: write it as K=TEXT")));
         }
         let mut opt = QuestionOption::default();
-        opt.key = k.trim().to_string();
-        opt.text = text.trim().to_string();
+        opt.key = inert(k);
+        opt.text = inert(text);
         q.options.push(opt);
     }
-    if let Some(d) = default.map(str::trim).filter(|d| !d.is_empty()) {
+    if let Some(d) = default.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
         if !q.options.is_empty() && !q.options.iter().any(|o| o.key == d) {
             return Err(usage(format!("--default {d} names no --option")));
         }
         q.default = Some(d.to_string());
     }
-    q.blocks = blocks
-        .iter()
-        .map(|b| b.trim().to_string())
-        .filter(|b| !b.is_empty())
-        .collect();
-    let asker = asking_step(ctx, p)?;
+    q.blocks = blocks.iter().map(|b| inert(b)).filter(|b| !b.is_empty()).collect();
+    let asker = asking_step(ctx, p);
     q.step = asker.as_ref().map(|(step, _)| step.clone());
-    let loc = caster_core::locale::resolve(&p.config);
     let path = questions_path(p);
     let lock = caster_io::opsfs::lock(&p.ops_dir)?;
     let text = read_text(&path)?;

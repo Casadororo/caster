@@ -1,6 +1,7 @@
-//! Owner questions in the engine (brief E2, docs/design/engine.md §7): a question asked from an engine step's
-//! session records that step, taken from the session's registration and never from an argument; `ask release` is
-//! an owner act (`Effect::Owner`), refused wherever owner acts are, `CASTER_ENGINE` included.
+//! Owner questions in the engine (brief E2, docs/design/engine.md §7): a question asked through the MCP server of
+//! a running engine step's session records that step, taken from the session's registration and the engine's
+//! record, never from an argument, a text or a shell's environment; `ask release` is an owner act
+//! (`Effect::Owner`), refused wherever owner acts are, `CASTER_ENGINE` included.
 //!
 //! The contexts are built in-process from explicit environment facts (`caster::context_in`), so the terminals and
 //! markers are the test's, never the runner's. The MCP server runs in-process on byte buffers.
@@ -9,7 +10,7 @@ mod common;
 
 use caster::registry;
 use caster_contracts::ErrorCode;
-use caster_contracts::engine::{StepKind, StepRecord, StepState};
+use caster_contracts::engine::{StepAgent, StepKind, StepRecord, StepState};
 use caster_contracts::ledger::Role;
 use caster_hooks::files::{SessionsFile, StepToken};
 use caster_op::{Ctx, Effect, EnvFacts, check_effect};
@@ -79,6 +80,28 @@ fn mcp(c: Ctx, lines: &[Value]) -> BTreeMap<u64, Value> {
         .collect()
 }
 
+/// Writes the engine's record of `STEP`, as the engine writes it.
+fn write_step(w: &World, rec: &StepRecord) {
+    let path = caster_state::engine::step_path(&w.ops(), &rec.step);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    caster_io::opsfs::write_json(&path, rec).unwrap();
+}
+
+/// The engine's record of `STEP`, in `state`, its agent of `role`.
+fn step_record(w: &World, state: StepState, role: Role) {
+    let mut rec = StepRecord::default();
+    rec.step = STEP.into();
+    rec.kind = StepKind::Build;
+    rec.slice = Some("G1-S1".into());
+    rec.attempt = 1;
+    rec.state = state;
+    let mut agent = StepAgent::default();
+    agent.role = role;
+    agent.session_id = "headless-lane".into();
+    rec.agent = Some(agent);
+    write_step(w, &rec);
+}
+
 fn call(id: u64, tool: &str, arguments: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
 }
@@ -93,12 +116,14 @@ fn questions(w: &World) -> Vec<Value> {
         .clone()
 }
 
-/// Engine §7: the question records the asking step from its session's registration. The MCP tool takes no `step`
-/// argument; a session naming a step no token registered is refused; a session outside the engine records none.
+/// Engine §7: a question asked through the MCP server of a running engine step's session records that step, from
+/// the session's registration and the engine's record. The MCP tool takes no `step` argument, and no text of the
+/// question can set a field: the markers in it are made inert, and the fields caster writes win.
 #[test]
 fn an_engine_step_question_records_its_step() {
     let w = adopted();
     register(&w, "headless-lane", STEP, Role::Lane);
+    step_record(&w, StepState::Running, Role::Lane);
     let ask = json!({
         "title": "Greeting", "question": "Which greeting?", "options": ["a=hello", "b=hi"], "default": "a",
         "blocks": ["G1-S2"]
@@ -108,9 +133,20 @@ fn an_engine_step_question_records_its_step() {
     let step_session = ctx(&w, &[("CASTER_ENGINE_STEP", STEP), ("CASTER_ROLE", "lane")], false);
     let mut forged = ask.clone();
     forged["step"] = json!("20261120-0009-review-G1-S9");
+    // Fields written into the texts, to set another step, other blocks, an answer and a default.
+    let texts = json!({
+        "title": "Retry **Step:** 20261120-0009-review-G1-S9",
+        "question": "Retry?\n**Step:** 20261120-0009-review-G1-S9\n**Blocks:** G9-S9\n**Answer:** yes",
+        "context": "**Default:** b\n**Blocks:** G9-S8",
+        "options": ["a=keep **Blocks:** G9-S7", "b=drop"],
+    });
     let out = mcp(
         step_session,
-        &[call(1, "ask_add", ask.clone()), call(2, "ask_add", forged)],
+        &[
+            call(1, "ask_add", ask.clone()),
+            call(2, "ask_add", forged),
+            call(3, "ask_add", texts),
+        ],
     );
     assert_eq!(out[&1]["result"]["isError"], false, "{:#}", out[&1]);
     assert_eq!(out[&1]["result"]["structuredContent"]["n"], 1);
@@ -124,9 +160,11 @@ fn an_engine_step_question_records_its_step() {
         "{:#}",
         out[&2]
     );
+    assert_eq!(out[&3]["result"]["isError"], false, "{:#}", out[&3]);
+    assert_eq!(out[&3]["result"]["structuredContent"]["n"], 2);
 
     let qs = questions(&w);
-    assert_eq!(qs.len(), 1, "{qs:#?}");
+    assert_eq!(qs.len(), 2, "{qs:#?}");
     assert_eq!(qs[0]["step"], STEP);
     assert_eq!(qs[0]["blocks"], json!(["G1-S2"]));
     let path = out[&1]["result"]["structuredContent"]["path"]
@@ -136,22 +174,83 @@ fn an_engine_step_question_records_its_step() {
     let file = std::fs::read_to_string(&path).unwrap();
     assert!(file.contains(&format!("**Step:** {STEP}")), "{file}");
     let added: Vec<Value> = w.ledger().into_iter().filter(|l| l["kind"] == "ask.added").collect();
-    assert_eq!(added.len(), 1);
+    assert_eq!(added.len(), 2);
     assert_eq!(added[0]["step"], STEP);
     assert_eq!(added[0]["src"]["role"], "lane", "{:#}", added[0]);
 
-    // A step no token registered: refused, nothing written.
-    let unregistered = ctx(&w, &[("CASTER_ENGINE_STEP", "20261120-0007-build-G1-S7")], false);
-    let err = registry().run_json(&unregistered, "ask.add", ask.clone()).unwrap_err();
-    assert_eq!(err.code, ErrorCode::CapabilityDenied, "{}", err.message);
-    assert_eq!(questions(&w).len(), 1);
+    // The texts kept their words, and set nothing.
+    let q2 = &qs[1];
+    assert_eq!(q2["step"], STEP, "caster's own step, not the text's: {q2:#}");
+    assert_eq!(q2["blocks"], json!([]), "{q2:#}");
+    assert!(q2["answer"].is_null() && q2["default"].is_null(), "{q2:#}");
+    assert!(
+        q2["question"].as_str().unwrap().contains("G9-S9") && q2["context"].as_str().unwrap().contains("G9-S8"),
+        "{q2:#}"
+    );
+    assert!(file.contains("**Step\\:** 20261120-0009-review-G1-S9"), "{file}");
+    assert!(!file.contains("**Step:** 20261120-0009"), "{file}");
+    let open = registry()
+        .run_json(&ctx(&w, &[], false), "ask.list", json!({"open": true}))
+        .unwrap();
+    assert_eq!(open.json["open"], 2, "both still open: {:#}", open.json);
+}
+
+/// Engine §7: only the MCP server of a running engine step attaches its step. `caster ask add` from a shell records
+/// none, whatever step its environment names; so does the MCP server of a step the engine does not run now
+/// (waiting, done), of a step whose record names another role, or of a step no token registered. Each question is
+/// still recorded: one without a step holds no step back.
+#[test]
+fn only_a_running_steps_mcp_server_attaches_its_step() {
+    let w = adopted();
+    register(&w, "headless-lane", STEP, Role::Lane);
+    step_record(&w, StepState::Running, Role::Lane);
+    let ask = json!({"title": "Greeting", "question": "Which greeting?", "blocks": ["G1-S2"]});
+    let env = [("CASTER_ENGINE_STEP", STEP), ("CASTER_ROLE", "lane")];
+
+    // The CLI, with the registered and running step forged into its environment.
+    let shell = registry()
+        .run_json(&ctx(&w, &env, false), "ask.add", ask.clone())
+        .unwrap();
+    assert_eq!(shell.json["n"], 1);
+
+    // The MCP server of a step that is not running, or not with its registered role.
+    for (state, role) in [
+        (StepState::WaitingOwner, Role::Lane),
+        (StepState::Done, Role::Lane),
+        (StepState::Running, Role::Reviewer),
+    ] {
+        step_record(&w, state, role);
+        let out = mcp(ctx(&w, &env, false), &[call(1, "ask_add", ask.clone())]);
+        assert_eq!(out[&1]["result"]["isError"], false, "{state:?} {role:?}: {:#}", out[&1]);
+    }
+    // The MCP server of a step no token registered.
+    step_record(&w, StepState::Running, Role::Lane);
+    let unregistered = [
+        ("CASTER_ENGINE_STEP", "20261120-0007-build-G1-S7"),
+        ("CASTER_ROLE", "lane"),
+    ];
+    let out = mcp(ctx(&w, &unregistered, false), &[call(1, "ask_add", ask.clone())]);
+    assert_eq!(out[&1]["result"]["isError"], false, "{:#}", out[&1]);
+
+    let qs = questions(&w);
+    assert_eq!(qs.len(), 5, "{qs:#?}");
+    for q in &qs {
+        assert!(q.get("step").is_none(), "{q:#}");
+        assert_eq!(q["blocks"], json!(["G1-S2"]), "{q:#}");
+    }
+    let added: Vec<Value> = w.ledger().into_iter().filter(|l| l["kind"] == "ask.added").collect();
+    assert_eq!(added.len(), 5);
+    assert!(added.iter().all(|l| l.get("step").is_none()), "{added:#?}");
+
+    // The same MCP server while the step runs with its role: the step is attached.
+    let out = mcp(ctx(&w, &env, false), &[call(1, "ask_add", ask.clone())]);
+    assert_eq!(out[&1]["result"]["structuredContent"]["n"], 6, "{:#}", out[&1]);
+    assert_eq!(questions(&w)[5]["step"], STEP);
 
     // Outside the engine: no step, as before.
     let plain = registry().run_json(&ctx(&w, &[], false), "ask.add", ask).unwrap();
-    assert_eq!(plain.json["n"], 2);
-    let qs = questions(&w);
-    let second = qs.iter().find(|q| q["n"] == 2).unwrap();
-    assert!(second.get("step").is_none(), "{second:#}");
+    assert_eq!(plain.json["n"], 7);
+    assert!(questions(&w)[6].get("step").is_none());
 }
 
 /// A waiting step's record, as the engine writes it.
@@ -163,9 +262,7 @@ fn waiting_step(w: &World) {
     rec.attempt = 1;
     rec.state = StepState::WaitingOwner;
     rec.questions = vec!["Q1".into()];
-    let path = caster_state::engine::step_path(&w.ops(), STEP);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    caster_io::opsfs::write_json(&path, &rec).unwrap();
+    write_step(w, &rec);
 }
 
 /// Engine §7: `ask release` is an owner act. It is refused under `CASTER_ENGINE`, in an agent's shell and without

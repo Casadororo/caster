@@ -149,6 +149,10 @@ pub struct Ctx {
     pub plugin_tree: Option<String>,
     /// The surface this context serves: [`Surface::Cli`] unless [`Ctx::set_surface`] chose the app.
     pub surface: Surface,
+    /// Whether the MCP server (`caster mcp serve`) runs the ops of this context. Its environment is then the one
+    /// Claude Code started the server with, which the session's agent cannot change, so `ask add` may take the
+    /// engine step it names (docs/design/engine.md §7); a command an agent's shell runs never may.
+    pub mcp: bool,
 }
 
 impl Ctx {
@@ -171,6 +175,7 @@ impl Ctx {
             project_error: None,
             plugin_tree: None,
             surface: Surface::Cli,
+            mcp: false,
         }
     }
 

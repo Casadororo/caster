@@ -4,9 +4,9 @@
 //!
 //! The policy crate names no tool: every deny list comes from here. This is the one place outside caster-claude
 //! that names Claude Code paths and commands, and only to deny them (architecture §2): the session commands of
-//! R-CLAUDE-01 ([`SESSION_FLAGS`], and caster's own [`HOOK_COMMAND`]), the owner commands of R-OWN-01
-//! ([`OWNER_COMMANDS`]) and the credential paths of R-PATH-01 ([`builtin_secret_paths`], and the engine's step
-//! tokens for every agent).
+//! R-CLAUDE-01 ([`SESSION_FLAGS`], and caster's own [`HOOK_COMMAND`] and [`MCP_COMMAND`]), the owner commands of
+//! R-OWN-01 ([`OWNER_COMMANDS`]) and the credential paths of R-PATH-01 ([`builtin_secret_paths`], and the engine's
+//! step tokens for every agent).
 
 use crate::util::{self, canon_or, join_rel};
 use caster_contracts::config::{ContextGuard, ProjectConfig};
@@ -44,6 +44,11 @@ const SESSION_NAMES: &[&str] = &["claude", "claude-code"];
 /// caster's hook entry, which Claude Code runs with the hook input on stdin (R-CLAUDE-01): an agent that ran it by
 /// hand could forge a session's start, and with a step token register or spend a session's role (engine §5).
 pub const HOOK_COMMAND: &[&str] = &["caster", "hook"];
+
+/// caster's MCP server entry, which Claude Code starts with the session's environment (R-CLAUDE-01): an agent that
+/// ran it by hand could serve itself `ask_add` with an engine step it names, which only the session's own server
+/// may record (engine §7).
+pub const MCP_COMMAND: &[&str] = &["caster", "mcp", "serve"];
 
 /// The owner commands as argv prefixes (R-OWN-01). `decision add --from-question N` is the policy engine's one
 /// exception: it records an answer the owner already gave.
@@ -366,8 +371,8 @@ fn roots(cfg: &ProjectConfig, worktree: Option<&Path>, main_root: &Path, integ: 
     r
 }
 
-/// The session commands denied to an actor (R-CLAUDE-01): Claude Code's session modes and caster's hook entry,
-/// for every agent; an interactive session is a person's.
+/// The session commands denied to an actor (R-CLAUDE-01): Claude Code's session modes and caster's hook and MCP
+/// server entries, for every agent; an interactive session is a person's.
 fn session_commands(actor: Actor) -> Vec<CommandMatch> {
     if actor == Actor::Interactive {
         return Vec::new();
@@ -381,10 +386,12 @@ fn session_commands(actor: Actor) -> Vec<CommandMatch> {
             })
         })
         .collect();
-    out.push(CommandMatch::Name {
-        name: HOOK_COMMAND[0].into(),
-        args: HOOK_COMMAND[1..].iter().map(|w| (*w).to_string()).collect(),
-    });
+    for entry in [HOOK_COMMAND, MCP_COMMAND] {
+        out.push(CommandMatch::Name {
+            name: entry[0].into(),
+            args: entry[1..].iter().map(|w| (*w).to_string()).collect(),
+        });
+    }
     out
 }
 
@@ -409,7 +416,7 @@ mod tests {
     fn session_commands_spare_the_interactive_session() {
         assert!(session_commands(Actor::Interactive).is_empty());
         let lane = session_commands(Actor::Lane);
-        assert_eq!(lane.len(), SESSION_FLAGS.len() * SESSION_NAMES.len() + 1);
+        assert_eq!(lane.len(), SESSION_FLAGS.len() * SESSION_NAMES.len() + 2);
         assert!(lane.contains(&CommandMatch::Name {
             name: "claude".into(),
             args: vec!["--bg".into()],
@@ -417,6 +424,10 @@ mod tests {
         assert!(lane.contains(&CommandMatch::Name {
             name: "caster".into(),
             args: vec!["hook".into()],
+        }));
+        assert!(lane.contains(&CommandMatch::Name {
+            name: "caster".into(),
+            args: vec!["mcp".into(), "serve".into()],
         }));
     }
 

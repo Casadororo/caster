@@ -202,6 +202,18 @@ fn left_note(what: &str, slice: Option<&str>, t: &Tries) -> String {
     s
 }
 
+/// "fourth", "fifth": the ordinal of a waiting round past the cap.
+fn ordinal(n: u32) -> String {
+    match n {
+        1 => "first".into(),
+        2 => "second".into(),
+        3 => "third".into(),
+        4 => "fourth".into(),
+        5 => "fifth".into(),
+        n => format!("{n}th"),
+    }
+}
+
 /// The tag of a question in a step record: `Q<n>`.
 fn tag(n: u32) -> String {
     format!("Q{n}")
@@ -424,6 +436,10 @@ pub fn reply_to(waits: &[String], questions: &[Question], released: bool) -> Opt
     out.message = lines.join("\n");
     Some(out)
 }
+
+/// The turns a step may end waiting on the owner (engine §7). A fourth fails the step: an agent that keeps waiting
+/// is stuck, and the owner reads why.
+pub const MAX_WAIT_ROUNDS: u32 = 3;
 
 /// The first `RESULT_LINES` lines of a text.
 fn clip(text: &str) -> String {
@@ -753,8 +769,22 @@ impl Engine {
     }
 
     /// A run that ended waiting on the owner: the step is `waiting_owner` on its questions, keeps its session, and
-    /// has no process; `step.waiting` names the questions by number.
+    /// has no process; `step.waiting` names the questions by number. A step that already waited
+    /// [`MAX_WAIT_ROUNDS`] times fails instead.
     fn waiting(&mut self, rec: &mut StepRecord, wait: AgentWait, now: DateTime<Utc>) {
+        if rec.wait_rounds >= MAX_WAIT_ROUNDS {
+            let tags: Vec<String> = wait.questions.iter().map(|n| tag(*n)).collect();
+            let mut end = AgentEnd::failed(format!(
+                "the step ended a turn waiting on the owner ({}) for the {} time; a step waits at most {MAX_WAIT_ROUNDS} \
+                 times, so it fails",
+                tags.join(", "),
+                ordinal(rec.wait_rounds + 1)
+            ));
+            end.session_id = wait.session_id;
+            self.ended(rec, end, now);
+            return;
+        }
+        rec.wait_rounds += 1;
         rec.state = StepState::WaitingOwner;
         rec.questions = wait.questions.iter().map(|n| tag(*n)).collect();
         rec.waiting_since = Some(now);

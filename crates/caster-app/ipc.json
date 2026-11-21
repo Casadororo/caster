@@ -3942,7 +3942,7 @@
               "default": null
             },
             "step": {
-              "description": "The engine step that asked it (`<date>-<seq>-<kind>-<slice>`), taken from the asking session's registration\n(engine §7), never from the asker's arguments; absent for a question the owner or a session outside the\nengine asked.",
+              "description": "The engine step that asked it (`<date>-<seq>-<kind>-<slice>`), taken from the registration of the session whose\nMCP server asked and from the engine's record of the running step (engine §7), never from the asker's\narguments or texts; absent for a question asked any other way (by the owner, from a shell, outside the\nengine).",
               "type": [
                 "string",
                 "null"

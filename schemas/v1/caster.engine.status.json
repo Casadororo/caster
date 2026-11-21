@@ -343,6 +343,12 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "wait_rounds": {
+          "description": "The times the step ended a turn waiting on the owner (engine §7): three at most, a fourth fails the step.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [

@@ -24,4 +24,6 @@ pub mod store;
 
 pub use agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents, NoAgents, process_matches, process_started};
 pub use claude::ClaudeAgents;
-pub use engine::{CtxFactory, Engine, EngineOptions, Plan, Reply, Start, VERSION, plan, reply_to, wrong_project};
+pub use engine::{
+    CtxFactory, Engine, EngineOptions, MAX_WAIT_ROUNDS, Plan, Reply, Start, VERSION, plan, reply_to, wrong_project,
+};

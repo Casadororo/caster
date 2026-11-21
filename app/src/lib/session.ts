@@ -50,11 +50,6 @@ export function foldTools(items: FeedItem[]): ChatRow[] {
   return rows;
 }
 
-/** The owner-act forms the Session compose box warns about; Rust makes the authoritative check for the confirm. */
-export function looksLikeOwnerAct(text: string): boolean {
-  return /^(?:go\s*$|hold(?:\s|$)|signoff\s+\S|Q\d+\s*:)/i.test(text.trim());
-}
-
 /** A tool run's folded label: `4 tool calls: Bash ×3, Agent`. */
 export function toolLabel(items: FeedItem[]): string {
   const counts = new Map<string, number>();

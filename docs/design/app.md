@@ -624,7 +624,7 @@ Two more layers keep an agent from driving the app:
 }
 ```
 
-- No `core:default` (it would grant app, window, webview, path, image, resources, menu and tray APIs to the webview). No plugin permission at all: dialog, notification and single-instance are used from Rust only (the clipboard plugin, used by the hand-off of §3.9 until E2, is no longer registered), and the shell, fs, http, opener, process and updater plugins are not dependencies.
+- No `core:default` (it would grant app, window, webview, path, image, resources, menu and tray APIs to the webview). No plugin permission at all: dialog, notification and single-instance are used from Rust only (the clipboard plugin, used by the hand-off of §3.9 until E2, is no longer a dependency), and the shell, fs, http, opener, process and updater plugins are not dependencies.
 - `AppManifest::commands` makes each app command require its `allow-<command>` permission (the exact identifier form is checked at build, VA2). The test `app_capability_grants_only_app_commands` asserts that the capability's permission list is exactly the two event permissions plus one per entry of `COMMANDS`, and that `COMMANDS` equals the commands in `generate_handler!`.
 
 **`tauri.conf.json`** (the parts that matter):

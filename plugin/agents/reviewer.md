@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: Blind reviewer of one caster slice. Checks each claim of a review packet against the code at its sha, read-only, and returns caster.review/1 JSON. Use only with a prompt that is exactly the text of `caster review packet <ID>`. Not for fixing, merging or general code review.
-tools: Read, Grep, Glob, Bash, mcp__plugin_caster_team__ask_add
+tools: Read, Grep, Glob, Bash
 model: sonnet
 color: blue
 ---

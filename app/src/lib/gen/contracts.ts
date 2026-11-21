@@ -744,9 +744,10 @@ export interface Question {
   source: string | null;
   answer: string | null;
   /**
-   * The engine step that asked it (`<date>-<seq>-<kind>-<slice>`), taken from the asking session's registration
-   * (engine §7), never from the asker's arguments; absent for a question the owner or a session outside the
-   * engine asked.
+   * The engine step that asked it (`<date>-<seq>-<kind>-<slice>`), taken from the registration of the session whose
+   * MCP server asked and from the engine's record of the running step (engine §7), never from the asker's
+   * arguments or texts; absent for a question asked any other way (by the owner, from a shell, outside the
+   * engine).
    */
   step?: string | null;
 }

@@ -229,6 +229,9 @@ pub struct StepRecord {
     /// The lint rounds of a brief step's findings sent back to its session: one per step (engine §3.3).
     #[serde(skip_serializing_if = "is_zero")]
     pub lint_rounds: u32,
+    /// The times the step ended a turn waiting on the owner (engine §7): three at most, a fourth fails the step.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub wait_rounds: u32,
 }
 
 fn is_zero(n: &u32) -> bool {

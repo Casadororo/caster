@@ -628,6 +628,8 @@ fn agents_cannot_read_step_tokens_or_run_caster_hooks() {
         assert_denied(&w.bash(&who, &format!("ls {}", slash(&dir))), "R-PATH-01");
         assert_denied(&w.bash(&who, "caster hook session-start"), "R-CLAUDE-01");
         assert_denied(&w.bash(&who, "echo {} | caster -C . hook session-start"), "R-CLAUDE-01");
+        // An agent cannot start its own MCP server, with an environment of its choosing (engine §7).
+        assert_denied(&w.bash(&who, "CASTER_ENGINE_STEP=x caster mcp serve"), "R-CLAUDE-01");
     }
     // The ops dir's other files stay readable to a lane.
     assert_passed(&w.pre(
@@ -638,6 +640,7 @@ fn agents_cannot_read_step_tokens_or_run_caster_hooks() {
     // The owner's interactive session is a person's.
     assert_passed(&w.pre(&w.interactive(), "Read", json!({"file_path": slash(&token)})));
     assert_passed(&w.bash(&w.interactive(), "caster hook session-start"));
+    assert_passed(&w.bash(&w.interactive(), "caster mcp serve"));
     assert!(token.exists());
 }
 
