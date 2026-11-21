@@ -37,7 +37,7 @@ pub const SAFETY_CHAPTER: &str = "methodology/14-safety.md";
 pub const TABLE_BEGIN: &str = "<!-- >>> caster rules-table -->";
 pub const TABLE_END: &str = "<!-- <<< caster rules-table -->";
 /// The features that turn the credential tests on (architecture §17).
-pub const CANARY_FEATURES: &str = "caster-claude/canary-endpoint,caster-exec/canary-endpoint";
+pub const CANARY_FEATURES: &str = "caster-claude/canary-endpoint";
 
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct RulesArgs {

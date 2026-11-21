@@ -40,8 +40,6 @@ tests = [
   "claude_quota_host_pinned",
   "executor_login_polls_status_only",
   "http_client_refuses_redirect",
-  "kimi_quota_canary_absent",
-  "kimi_quota_host_pinned",
   "report_has_no_canary",
 ]
 

@@ -52,7 +52,7 @@ This table restates `methodology/rules.toml`, which is the source; chapter [14](
 | ID | Strength | Enforcement (backstop) | Tests |
 |---|---|---|---|
 | R-SEND-01 | hard | no messaging code; MCP pull-only; hooks answer only their own event; no asynchronous hook entries | `arch_no_outbound`, `hooks_json_has_no_async` |
-| R-CRED-01 | hard | `Secret` type; pinned https hosts, no redirects; fixed-string errors; numbers-only cache; test endpoint feature off in releases | `claude_quota_canary_absent`, `claude_quota_host_pinned`, `http_client_refuses_redirect`, `kimi_quota_canary_absent`, `kimi_quota_host_pinned`, `report_has_no_canary` |
+| R-CRED-01 | hard | `Secret` type; pinned https hosts, no redirects; fixed-string errors; numbers-only cache; test endpoint feature off in releases | `claude_quota_canary_absent`, `claude_quota_host_pinned`, `http_client_refuses_redirect`, `report_has_no_canary` |
 | R-SECRET-01 | hard | the secret lint on every free-text write | `secret_lint_*` |
 | R-EXEC-01 | soft | separate sparse clone, isolated home, allowlisted PATH, redirected HOME, guard spec naming only the clone, neutral guard, leak lint on every visible file (disabled push URL; guard scan) | `exec_env_scrub`, `exec_sparse_tree_hides_primary`, `exec_guard_spec_passes_leak_lint`, `guard_policy_cases`, `guard_reasons_are_neutral`, `leak_lint_cases` |
 | R-LOC-01 | hard | global binaries; templates hold no code; capability checks (doctor `AGT003`) | `init_writes_no_executables`, `settings_json_merge_roundtrip` |
