@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AskRelease",
+  "description": "`ask release` (`caster.ask.release/1`): the owner act that resumes the engine's waiting steps now (engine §7).",
+  "type": "object",
+  "properties": {
+    "act": {
+      "$ref": "#/$defs/OwnerAct",
+      "default": {
+        "act": "hold",
+        "provenance": null
+      }
+    },
+    "recorded": {
+      "type": "boolean",
+      "default": false
+    },
+    "steps": {
+      "description": "The steps waiting on the owner when the act was recorded: the engine resumes them at its next tick, each\nunanswered question with its default, or named as unanswered when it has none.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    }
+  },
+  "required": [
+    "act",
+    "recorded",
+    "steps"
+  ],
+  "$defs": {
+    "OwnerAct": {
+      "description": "`owner.act`. An act without a provenance is not an owner act; readers must ignore it.",
+      "type": "object",
+      "properties": {
+        "act": {
+          "$ref": "#/$defs/ActKind",
+          "default": "hold"
+        },
+        "reason": {
+          "description": "The hold reason, or the reason given with `go` or `signoff`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gate": {
+          "description": "The owner gate a `signoff` covers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "description": "The question an `answer` answers.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The slice an `allow_protected` names.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paths": {
+          "description": "The protected path globs an `allow_protected` lifts.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remote_url": {
+          "description": "The remote URL an `attest_private` names.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "description": "The session a `claim_orchestrator` registers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Provenance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "act",
+        "provenance"
+      ]
+    },
+    "ActKind": {
+      "description": "The kind of an owner act.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "hold",
+            "go",
+            "signoff",
+            "answer",
+            "claim_orchestrator",
+            "allow_protected",
+            "attest_private"
+          ]
+        },
+        {
+          "description": "`ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).",
+          "type": "string",
+          "const": "release"
+        }
+      ]
+    },
+    "Provenance": {
+      "description": "Where an owner act came from (architecture §10.5).",
+      "oneOf": [
+        {
+          "description": "The UserPromptSubmit handler, under the conditions of architecture §10.4.",
+          "type": "object",
+          "properties": {
+            "user_prompt": {
+              "$ref": "#/$defs/UserPromptProvenance"
+            }
+          },
+          "required": [
+            "user_prompt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "An `Effect::Owner` CLI op run with `caps.owner_act`.",
+          "type": "object",
+          "properties": {
+            "tty": {
+              "$ref": "#/$defs/TtyProvenance"
+            }
+          },
+          "required": [
+            "tty"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The cockpit's own hold key, in the owner's terminal.",
+          "type": "object",
+          "properties": {
+            "cockpit_key": {
+              "$ref": "#/$defs/CockpitKeyProvenance"
+            }
+          },
+          "required": [
+            "cockpit_key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "The desktop app: the owner clicked the act and confirmed it in a native dialog, with the app's owner check\npassing (app.md §4.1, §4.2).",
+          "type": "object",
+          "properties": {
+            "app": {
+              "$ref": "#/$defs/AppProvenance"
+            }
+          },
+          "required": [
+            "app"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "UserPromptProvenance": {
+      "description": "`{user_prompt: {session_id, prompt_sha}}`.",
+      "type": "object",
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "default": ""
+        },
+        "prompt_sha": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "session_id",
+        "prompt_sha"
+      ]
+    },
+    "TtyProvenance": {
+      "description": "`{tty: {user}}`.",
+      "type": "object",
+      "properties": {
+        "user": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "user"
+      ]
+    },
+    "CockpitKeyProvenance": {
+      "description": "`{cockpit_key: {}}`.",
+      "type": "object"
+    },
+    "AppProvenance": {
+      "description": "`{app: {}}`.",
+      "type": "object"
+    }
+  }
+}

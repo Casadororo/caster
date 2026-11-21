@@ -1,0 +1,1119 @@
+//! The engine's loop (docs/design/engine.md §2, §6, §8).
+//!
+//! [`Engine::run`] takes the lock, recovers the steps of an earlier run, then ticks every [`EngineOptions::tick`]
+//! until `engine stop` asks it to stop. Each [`Engine::tick`]:
+//!
+//! 1. reconciles the running agent steps ([`Agents::poll`]); a run that ends waiting on the owner leaves its step
+//!    `waiting_owner` (engine §7);
+//! 2. reads the hold, the budget verdict, the owner's questions and the ranked actions of `next`
+//!    ([`caster_state::tick_view`]);
+//! 3. resumes the waiting steps whose questions are all answered, or that an `ask release` let go, with the answers
+//!    in one message ([`reply_to`], [`Agents::resume_with`]);
+//! 4. plans what may start ([`plan`]): at most `[engine] max_agents` agent steps at once, none during an owner
+//!    hold, no agent step under a budget hold and no opus-role step under a slow verdict, no launch of a slice an
+//!    open question of a waiting step blocks; mechanical steps one at a time, after which the tick ends because the
+//!    project changed;
+//! 5. starts it: a mechanical step runs to its end inside the tick, an agent step is handed to [`Agents`];
+//! 6. writes `state.json`.
+
+use crate::agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents};
+use crate::sessions::{CachedSessions, SESSIONS_TTL, SessionsMemo};
+use crate::{mech, store};
+use caster_contracts::config::{ProjectConfig, RoleModel};
+use caster_contracts::economy::Verdict;
+use caster_contracts::engine::{EngineState, EngineWord, StepAgent, StepKind, StepRecord, StepState};
+use caster_contracts::ledger::{EngineStarted, EngineStopped, Event, Role, StepEnded, StepStarted, StepWaiting};
+use caster_contracts::owner::Question;
+use caster_contracts::state::{ActionKind, LaneList, NextAction};
+use caster_contracts::{CasterError, ErrorCode};
+use caster_op::{Ctx, ProjectHandle, Registry};
+use caster_state::TickView;
+use caster_state::engine as files;
+use chrono::{DateTime, Utc};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The caster version the engine records in its lock and its `engine.started` line.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The most lines a step's result keeps (engine §3).
+const RESULT_LINES: usize = 10;
+
+/// Builds the context of an op run in a directory: the main checkout, or a lane's worktree.
+pub type CtxFactory = Box<dyn Fn(&Path) -> Result<Ctx, CasterError> + Send>;
+
+/// How the engine paces itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EngineOptions {
+    /// The time between ticks (engine §2: 2 s).
+    pub tick: Duration,
+    /// The attempts at one action (one kind, slice and `why`) that may fail in a row before the engine stops
+    /// starting them and leaves the action to the owner; an attempt that does not fail resets the count.
+    pub max_attempts: u32,
+}
+
+impl Default for EngineOptions {
+    fn default() -> Self {
+        Self {
+            tick: Duration::from_secs(2),
+            max_attempts: 2,
+        }
+    }
+}
+
+/// One step a tick starts.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Start {
+    /// `push`, `merge`, `brief`, `build` or `review`.
+    pub kind: StepKind,
+    /// A launch: the lane's worktree first (a mechanical step), then the build.
+    pub launch: bool,
+    pub slice: Option<String>,
+    pub attempt: u32,
+    pub action: NextAction,
+}
+
+/// What a tick starts, and the state word it leaves.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Plan {
+    pub starts: Vec<Start>,
+    pub state: EngineWord,
+    pub reason: String,
+}
+
+/// The step that serves an action of `next`, and whether it is a launch; `None` for the actions the engine does
+/// not act on in this version (decide, resume, checks, executor launches, owner questions).
+fn step_for(kind: ActionKind) -> Option<(StepKind, bool)> {
+    match kind {
+        ActionKind::Push => Some((StepKind::Push, false)),
+        ActionKind::Merge => Some((StepKind::Merge, false)),
+        ActionKind::Review => Some((StepKind::Review, false)),
+        ActionKind::Launch => Some((StepKind::Build, true)),
+        ActionKind::Brief => Some((StepKind::Brief, false)),
+        _ => None,
+    }
+}
+
+/// The `[roles]` entry of an agent step's role.
+pub(crate) fn role_model(cfg: &ProjectConfig, role: Role) -> &RoleModel {
+    match role {
+        Role::Reviewer => &cfg.roles.reviewer,
+        Role::BriefWriter => &cfg.roles.brief_writer,
+        Role::Fixer => &cfg.roles.fixer,
+        _ => &cfg.roles.lane,
+    }
+}
+
+fn is_opus(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("opus")
+}
+
+/// Whether a step is under way for the slice: any step of the slice, since a slice with a running step gets no
+/// second one (a build whose report went back to its session must not get a review meanwhile). For an action
+/// without a slice (a push), a step of this kind (a launch counts its worktree too).
+fn busy(steps: &[StepRecord], kind: StepKind, launch: bool, slice: Option<&str>) -> bool {
+    steps.iter().any(|s| {
+        let under_way = matches!(
+            s.state,
+            StepState::Queued | StepState::Running | StepState::WaitingOwner
+        );
+        let same = match slice {
+            Some(_) => s.slice.as_deref() == slice,
+            None => s.slice.is_none() && (s.kind == kind || (launch && s.kind == StepKind::Worktree)),
+        };
+        under_way && same
+    })
+}
+
+/// The `why` of every cleanup step, so the cleanup after a merge and its retries count as one action's attempts.
+pub const CLEANUP_WHY: &str = "merged: the lane's worktree and branch go";
+
+/// The action a cleanup step serves.
+fn cleanup_action(slice: &str) -> NextAction {
+    let mut a = NextAction::default();
+    a.id = Some(slice.to_string());
+    a.why = CLEANUP_WHY.to_string();
+    a
+}
+
+/// What already served one action (same slice and `why`; a launch: its worktree and build steps).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Tries {
+    /// The attempts so far (a launch's attempt starts with its worktree step).
+    all: u32,
+    /// The attempts that failed in a row since the last one that did not fail (done or cancelled). A launch's
+    /// worktree that worked is part of the same attempt as its build, so it neither counts nor resets.
+    failed_in_row: u32,
+    /// The error of the last failure.
+    last_error: Option<String>,
+}
+
+fn tries(steps: &[StepRecord], kind: StepKind, launch: bool, slice: Option<&str>, why: &str) -> Tries {
+    let first = if launch { StepKind::Worktree } else { kind };
+    let mut t = Tries::default();
+    let mine = steps.iter().filter(|s| {
+        (s.kind == kind || (launch && s.kind == StepKind::Worktree)) && s.slice.as_deref() == slice && s.action == why
+    });
+    for s in mine {
+        if s.kind == first {
+            t.all += 1;
+        }
+        match s.state {
+            StepState::Failed => {
+                t.failed_in_row += 1;
+                t.last_error = s.error.clone();
+            }
+            StepState::Done if launch && s.kind == StepKind::Worktree => {}
+            StepState::Done | StepState::Cancelled => {
+                t.failed_in_row = 0;
+                t.last_error = None;
+            }
+            _ => {}
+        }
+    }
+    t
+}
+
+/// "once", "twice", "3 times".
+fn times(n: u32) -> String {
+    match n {
+        1 => "once".into(),
+        2 => "twice".into(),
+        n => format!("{n} times"),
+    }
+}
+
+/// The note for an action left to the owner: `left to the owner: <kind> <slice>: failed twice (<last error>)`.
+fn left_note(what: &str, slice: Option<&str>, t: &Tries) -> String {
+    let mut s = format!("left to the owner: {what}");
+    if let Some(id) = slice.filter(|s| !s.is_empty()) {
+        s.push(' ');
+        s.push_str(id);
+    }
+    s.push_str(&format!(": failed {}", times(t.failed_in_row)));
+    if let Some(e) = t.last_error.as_deref().filter(|e| !e.trim().is_empty()) {
+        s.push_str(&format!(" ({})", e.lines().next().unwrap_or_default().trim()));
+    }
+    s
+}
+
+/// "fourth", "fifth": the ordinal of a waiting round past the cap.
+fn ordinal(n: u32) -> String {
+    match n {
+        1 => "first".into(),
+        2 => "second".into(),
+        3 => "third".into(),
+        4 => "fourth".into(),
+        5 => "fifth".into(),
+        n => format!("{n}th"),
+    }
+}
+
+/// The tag of a question in a step record: `Q<n>`.
+fn tag(n: u32) -> String {
+    format!("Q{n}")
+}
+
+/// The slices that open questions of waiting steps block (their `blocks`): they do not launch (engine §7).
+fn blocked_slices(view: &TickView, steps: &[StepRecord]) -> BTreeSet<String> {
+    steps
+        .iter()
+        .filter(|s| s.state == StepState::WaitingOwner)
+        .flat_map(|s| s.questions.iter())
+        .filter_map(|t| view.questions.iter().find(|q| tag(q.n) == t.trim() && q.is_open()))
+        .flat_map(|q| q.blocks.iter().map(|b| b.trim().to_string()))
+        .filter(|b| !b.is_empty())
+        .collect()
+}
+
+/// "waiting on the owner: <step> (Q1, Q2); …", for the waiting steps.
+fn waiting_note(steps: &[StepRecord]) -> Option<String> {
+    let parts: Vec<String> = steps
+        .iter()
+        .filter(|s| s.state == StepState::WaitingOwner)
+        .map(|s| format!("{} ({})", s.step, s.questions.join(", ")))
+        .collect();
+    (!parts.is_empty()).then(|| format!("waiting on the owner: {}", parts.join("; ")))
+}
+
+/// What a tick starts (engine §6), in the ranking of `next`:
+///
+/// - during an owner hold, nothing;
+/// - first, at most one cleanup, for a slice of `cleanups` (merged, its engine lane still there); it does not end
+///   the plan;
+/// - an agent step (a launch's build included) only while fewer than `[engine] max_agents` run, not under a budget
+///   hold, not for an opus role under a slow verdict, and never when `agents` is false;
+/// - a mechanical step (push, merge) or a launch ends the plan: it changes the project, so the next tick ranks
+///   again;
+/// - no step for a slice that already has one under way (a step waiting on the owner included), nor for an action
+///   whose attempts failed `max_attempts` times in a row: that one is left to the owner, and the plan's reason says
+///   so;
+/// - no launch of a slice that an open question of a waiting step blocks (engine §7); a waiting step does not count
+///   toward `max_agents`. When nothing starts and nothing runs while steps wait, the state word is `waiting`.
+pub fn plan(
+    view: &TickView,
+    steps: &[StepRecord],
+    cfg: &ProjectConfig,
+    agents: bool,
+    max_attempts: u32,
+    cleanups: &[String],
+) -> Plan {
+    let mut out = Plan {
+        state: EngineWord::Running,
+        ..Plan::default()
+    };
+    if view.hold.active {
+        out.state = EngineWord::Held;
+        out.reason = match view.hold.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+            Some(r) => format!("the owner's hold is active ({}): no new step starts", r.trim()),
+            None => "the owner's hold is active: no new step starts".to_string(),
+        };
+        return out;
+    }
+    match view.verdict {
+        Verdict::Hold => {
+            out.state = EngineWord::Held;
+            out.reason = "the budget verdict is hold: no new agent step starts".into();
+        }
+        Verdict::Slow => out.reason = "the budget verdict is slow: no new opus step starts".into(),
+        _ => {}
+    }
+    // The budget hold's reason stays: it says why no agent step starts whatever this caster can run.
+    if !agents && view.verdict != Verdict::Hold {
+        out.reason = "this caster runs no agent steps yet: mechanical steps only".into();
+    }
+    let max_attempts = max_attempts.max(1);
+    let mut left: Vec<String> = Vec::new();
+    for id in cleanups {
+        let slice = Some(id.as_str());
+        if busy(steps, StepKind::Cleanup, false, slice) {
+            continue;
+        }
+        let t = tries(steps, StepKind::Cleanup, false, slice, CLEANUP_WHY);
+        if t.failed_in_row >= max_attempts {
+            left.push(left_note(StepKind::Cleanup.as_str(), slice, &t));
+            continue;
+        }
+        out.starts.push(Start {
+            kind: StepKind::Cleanup,
+            launch: false,
+            slice: Some(id.clone()),
+            attempt: t.all + 1,
+            action: cleanup_action(id),
+        });
+        break;
+    }
+    let running = steps
+        .iter()
+        .filter(|s| s.kind.is_agent() && s.state == StepState::Running)
+        .count();
+    let max = usize::try_from(cfg.engine.max_agents.max(1)).unwrap_or(usize::MAX);
+    let mut free = max.saturating_sub(running);
+    let blocked = blocked_slices(view, steps);
+    let mut held_back: Vec<String> = Vec::new();
+    for a in &view.actions {
+        let Some((kind, launch)) = step_for(a.kind) else {
+            continue;
+        };
+        let slice = a.id.as_deref();
+        if busy(steps, kind, launch, slice) {
+            continue;
+        }
+        if launch && slice.is_some_and(|id| blocked.contains(id)) {
+            held_back.push(slice.unwrap_or_default().to_string());
+            continue;
+        }
+        let t = tries(steps, kind, launch, slice, &a.why);
+        if t.failed_in_row >= max_attempts {
+            let what = if launch { "launch" } else { kind.as_str() };
+            left.push(left_note(what, slice, &t));
+            continue;
+        }
+        let start = Start {
+            kind,
+            launch,
+            slice: a.id.clone(),
+            attempt: t.all + 1,
+            action: a.clone(),
+        };
+        if kind.is_agent() {
+            let role = kind.role().unwrap_or(Role::Lane);
+            let opus_slowed = view.verdict == Verdict::Slow && is_opus(&role_model(cfg, role).model);
+            if !agents || view.verdict == Verdict::Hold || opus_slowed || free == 0 {
+                continue;
+            }
+            free -= 1;
+            out.starts.push(start);
+            if launch {
+                break;
+            }
+        } else {
+            out.starts.push(start);
+            break;
+        }
+    }
+    if !held_back.is_empty() {
+        left.push(format!(
+            "an open question of a waiting step blocks the launch of {}",
+            held_back.join(", ")
+        ));
+    }
+    if let Some(note) = waiting_note(steps) {
+        if out.state == EngineWord::Running && out.starts.is_empty() && running == 0 {
+            out.state = EngineWord::Waiting;
+        }
+        left.insert(0, note);
+    }
+    if !left.is_empty() {
+        let notes = left.join("; ");
+        out.reason = if out.reason.is_empty() {
+            notes
+        } else {
+            format!("{}; {notes}", out.reason)
+        };
+    }
+    out
+}
+
+/// The message that resumes a waiting step, and what the ledger may say of it (engine §7).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Reply {
+    /// "The owner answered:", then one line per question: its answer, or that it takes its default, or that it has
+    /// none. Owner text: it goes to the agent only.
+    pub message: String,
+    /// The questions the message carries, by number.
+    pub questions: Vec<u32>,
+    /// Some question was not answered: an `ask release` let the step go.
+    pub released: bool,
+}
+
+/// The reply to a step that waits on `waits` (its `Q<n>` tags), from the questions file: `Some` once every question
+/// is answered, or when `released` (an `ask release` after the step began to wait), each unanswered question then
+/// with its default, or named as unanswered when it has none; `None` while the step still waits.
+pub fn reply_to(waits: &[String], questions: &[Question], released: bool) -> Option<Reply> {
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut lines = vec!["The owner answered:".to_string()];
+    let mut out = Reply::default();
+    for t in waits {
+        let Some(n) = t.trim().strip_prefix('Q').and_then(|d| d.parse::<u32>().ok()) else {
+            continue;
+        };
+        let q = questions.iter().find(|q| q.n == n);
+        match q
+            .and_then(|q| q.answer.as_deref())
+            .map(one_line)
+            .filter(|a| !a.is_empty())
+        {
+            Some(answer) => lines.push(format!("Q{n}: {answer}")),
+            None if !released => return None,
+            None => {
+                out.released = true;
+                match q
+                    .and_then(|q| q.default.as_deref())
+                    .map(one_line)
+                    .filter(|d| !d.is_empty())
+                {
+                    Some(d) => lines.push(format!("Q{n}: not answered; take its default: {d}.")),
+                    None => lines.push(format!(
+                        "Q{n}: not answered, and it has no default: choose yourself, and name your choice in your \
+                         final output."
+                    )),
+                }
+            }
+        }
+        out.questions.push(n);
+    }
+    if out.questions.is_empty() {
+        return None;
+    }
+    lines.push("Go on from where you stopped.".to_string());
+    out.message = lines.join("\n");
+    Some(out)
+}
+
+/// The turns a step may end waiting on the owner (engine §7). A fourth fails the step: an agent that keeps waiting
+/// is stuck, and the owner reads why.
+pub const MAX_WAIT_ROUNDS: u32 = 3;
+
+/// The first `RESULT_LINES` lines of a text.
+fn clip(text: &str) -> String {
+    text.lines().take(RESULT_LINES).collect::<Vec<_>>().join("\n")
+}
+
+/// The engine of one project.
+pub struct Engine {
+    root: PathBuf,
+    ops: PathBuf,
+    ctx_for: CtxFactory,
+    agents: Box<dyn Agents>,
+    registry: Registry,
+    opts: EngineOptions,
+    pid: u32,
+    started_at: Option<DateTime<Utc>>,
+    word: EngineWord,
+    reason: String,
+    /// The Claude sessions every context of this engine reads, cached ([`crate::sessions`]).
+    sessions: Arc<Mutex<SessionsMemo>>,
+}
+
+impl Engine {
+    /// The engine of the project whose main checkout is `root` and ops dir `ops`.
+    pub fn new(root: PathBuf, ops: PathBuf, ctx_for: CtxFactory, agents: Box<dyn Agents>, opts: EngineOptions) -> Self {
+        Self {
+            root,
+            ops,
+            ctx_for,
+            agents,
+            registry: caster::registry(),
+            opts,
+            pid: std::process::id(),
+            started_at: None,
+            word: EngineWord::Stopped,
+            reason: String::new(),
+            sessions: Arc::new(Mutex::new(SessionsMemo::default())),
+        }
+    }
+
+    /// A context of the project, its Claude sessions read at most once per [`SESSIONS_TTL`].
+    fn ctx(&self) -> Result<Ctx, CasterError> {
+        (self.ctx_for)(&self.root).map(|ctx| CachedSessions::wrap(ctx, &self.sessions, SESSIONS_TTL))
+    }
+
+    /// The state word and its reason now.
+    pub fn state(&self) -> (EngineWord, &str) {
+        (self.word, &self.reason)
+    }
+
+    /// Takes the lock, records `engine.started`, and recovers the steps an earlier engine left running or
+    /// cancelled (engine §8). The engine runs while the guard lives.
+    pub fn open(&mut self) -> Result<store::EngineLockGuard, CasterError> {
+        let ctx = self.ctx()?;
+        let now = ctx.now();
+        let (guard, note) = store::take_lock(&self.ops, &ctx.env, now, VERSION)?;
+        self.started_at = Some(now);
+        self.word = EngineWord::Running;
+        self.reason.clear();
+        let mut ev = EngineStarted::default();
+        ev.pid = self.pid;
+        ev.version = VERSION.to_string();
+        ev.note = note;
+        store::record(&self.ops, Event::EngineStarted(ev))?;
+        self.recover(&ctx);
+        self.write_state(&ctx)?;
+        Ok(guard)
+    }
+
+    /// The loop: ticks until a stop is asked, then stops (cancelling the running agent steps) and releases the
+    /// lock.
+    pub fn run(&mut self) -> Result<(), CasterError> {
+        let guard = self.open()?;
+        while !files::stop_requested(&self.ops) {
+            if let Err(e) = self.tick() {
+                self.reason = format!("the last tick failed: {}", e.message);
+                eprintln!("caster-engine: {}", self.reason);
+                if let Ok(ctx) = self.ctx() {
+                    let _ = self.write_state(&ctx);
+                }
+            }
+            if self.wait_tick() {
+                break;
+            }
+        }
+        self.shutdown("stopped by the owner")?;
+        files::clear_stop(&self.ops);
+        drop(guard);
+        Ok(())
+    }
+
+    /// Waits for the next tick; true when a stop was asked meanwhile.
+    fn wait_tick(&self) -> bool {
+        let deadline = Instant::now() + self.opts.tick;
+        loop {
+            if files::stop_requested(&self.ops) {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            std::thread::sleep((deadline - now).min(Duration::from_millis(100)));
+        }
+    }
+
+    /// One tick; returns the steps it started.
+    pub fn tick(&mut self) -> Result<Vec<String>, CasterError> {
+        let ctx = self.ctx()?;
+        self.reconcile(&ctx);
+        let view = caster_state::tick_view(&ctx)?;
+        let p = ctx.project()?.clone();
+        let mut started = self.resume_waiting(&ctx, &p, &view);
+        let steps = files::read_steps(&self.ops);
+        let cleanups = if view.hold.active {
+            Vec::new()
+        } else {
+            self.cleanups(&ctx, &p, &view, &steps)
+        };
+        let plan = plan(
+            &view,
+            &steps,
+            &p.config,
+            self.agents.enabled(),
+            self.opts.max_attempts,
+            &cleanups,
+        );
+        self.word = plan.state;
+        self.reason = plan.reason;
+        for s in plan.starts {
+            started.extend(self.execute(&ctx, &p, &view, s));
+        }
+        self.write_state(&ctx)?;
+        Ok(started)
+    }
+
+    /// Stops: every running agent step is cancelled ([`Agents::cancel`]) and stays resumable; `engine.stopped` is
+    /// recorded and `state.json` says stopped. Returns the cancelled steps.
+    pub fn shutdown(&mut self, reason: &str) -> Result<Vec<String>, CasterError> {
+        let now = self.ctx().map_or_else(|_| Utc::now(), |c| c.now());
+        let mut cancelled = Vec::new();
+        for mut rec in files::read_steps(&self.ops)
+            .into_iter()
+            .filter(|s| s.state == StepState::Running && s.agent.is_some())
+        {
+            self.agents.cancel(&mut rec);
+            rec.state = StepState::Cancelled;
+            rec.resumable = true;
+            rec.ended_at = Some(now);
+            rec.error = Some(format!("cancelled: {reason}; the next start resumes it"));
+            self.end(&rec);
+            cancelled.push(rec.step);
+        }
+        self.word = EngineWord::Stopped;
+        self.reason = reason.to_string();
+        // Best effort: `engine.stopped` is recorded even when `state.json` cannot be written.
+        let written = self.write_state_at(now);
+        self.note(written);
+        let mut ev = EngineStopped::default();
+        ev.pid = self.pid;
+        ev.reason = reason.to_string();
+        ev.cancelled = cancelled.clone();
+        store::record(&self.ops, Event::EngineStopped(ev))?;
+        Ok(cancelled)
+    }
+
+    /// Recovery (engine §8): a running agent step whose process is alive (pid and start time) is followed again; a
+    /// dead one is resumed once, then failed; a running agent step with no agent was lost before its agent started,
+    /// and starts again (not a recovery); a running mechanical step failed with the engine; a step a stop cancelled
+    /// is resumed.
+    pub fn recover(&mut self, ctx: &Ctx) {
+        let now = ctx.now();
+        for mut rec in files::read_steps(&self.ops) {
+            let resumable = rec.state == StepState::Cancelled && rec.resumable && rec.agent.is_some();
+            if rec.state != StepState::Running && !resumable {
+                continue;
+            }
+            let Some(agent) = rec.agent.clone() else {
+                if rec.kind.is_agent() {
+                    self.start_again(ctx, rec, now);
+                    continue;
+                }
+                rec.state = StepState::Failed;
+                rec.ended_at = Some(now);
+                rec.error = Some("the engine stopped during this mechanical step".into());
+                self.end(&rec);
+                continue;
+            };
+            if resumable {
+                rec.resumable = false;
+                self.resume(ctx, rec, now);
+                continue;
+            }
+            if self.agents.alive(&agent) {
+                continue;
+            }
+            if rec.recoveries >= 1 || !self.agents.enabled() {
+                rec.state = StepState::Failed;
+                rec.ended_at = Some(now);
+                rec.error = Some(if rec.recoveries >= 1 {
+                    "the agent's process ended again after its one resume".into()
+                } else {
+                    "the agent's process ended while the engine was stopped".into()
+                });
+                self.end(&rec);
+                continue;
+            }
+            rec.recoveries += 1;
+            self.resume(ctx, rec, now);
+        }
+    }
+
+    /// Starts again an agent step whose record was written but whose agent never started (the engine ended in
+    /// between): same step, same attempt, no recovery counted. Without agents, or without its worktree, it fails.
+    fn start_again(&mut self, ctx: &Ctx, mut rec: StepRecord, now: DateTime<Utc>) {
+        let cwd = if !self.agents.enabled() {
+            Err(CasterError::new(
+                ErrorCode::ProviderUnavailable,
+                "this caster runs no agent steps",
+            ))
+        } else {
+            ctx.project().cloned().and_then(|p| {
+                let dir = match rec.kind {
+                    StepKind::Brief => Ok(p.main_root.clone()),
+                    _ => self.lane_cwd(&p, rec.slice.as_deref().unwrap_or_default()),
+                };
+                dir.map(|d| (p, d))
+            })
+        };
+        match cwd {
+            Ok((p, dir)) => {
+                let mut action = NextAction::default();
+                action.kind = match rec.kind {
+                    StepKind::Build => ActionKind::Launch,
+                    StepKind::Brief => ActionKind::Brief,
+                    _ => ActionKind::Review,
+                };
+                action.id = rec.slice.clone();
+                action.why = rec.action.clone();
+                self.launch_agent(ctx, &p, rec, &action, dir);
+            }
+            Err(e) => {
+                rec.state = StepState::Failed;
+                rec.ended_at = Some(now);
+                rec.error = Some(format!(
+                    "the agent never started, and cannot start again: {}",
+                    e.message
+                ));
+                self.end(&rec);
+            }
+        }
+    }
+
+    /// The merged slices whose engine lane is still there (its dir under `[engine] worktrees`, or its `lane/<ID>`
+    /// branch), for a cleanup: only slices the engine launched (a worktree step), and not once a cleanup is done.
+    /// One whose cleanups failed `max_attempts` times in a row stays listed without a check, so the plan says it
+    /// is left to the owner.
+    fn cleanups(&self, ctx: &Ctx, p: &ProjectHandle, view: &TickView, steps: &[StepRecord]) -> Vec<String> {
+        let mut out = Vec::new();
+        for id in &view.merged {
+            let slice = Some(id.as_str());
+            if !mech::lane_id_ok(id)
+                || !steps
+                    .iter()
+                    .any(|s| s.kind == StepKind::Worktree && s.slice.as_deref() == slice)
+            {
+                continue;
+            }
+            let last = steps
+                .iter()
+                .rev()
+                .find(|s| s.kind == StepKind::Cleanup && s.slice.as_deref() == slice);
+            if last.is_some_and(|s| s.state == StepState::Done) {
+                continue;
+            }
+            let t = tries(steps, StepKind::Cleanup, false, slice, CLEANUP_WHY);
+            if t.failed_in_row >= self.opts.max_attempts.max(1) {
+                out.push(id.clone());
+                continue;
+            }
+            let dir_left = mech::checked_lane_dir(p, id).is_ok_and(|d| d.exists());
+            if dir_left || mech::branch_exists(ctx, &p.main_root, id) {
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
+    /// Resumes an agent step in its session; a resume that cannot start fails the step.
+    fn resume(&mut self, ctx: &Ctx, mut rec: StepRecord, now: DateTime<Utc>) {
+        match self.agents.resume(ctx, &rec) {
+            Ok(agent) => {
+                rec.agent = Some(agent);
+                rec.state = StepState::Running;
+                rec.ended_at = None;
+                rec.error = None;
+                self.begin(&rec, true);
+            }
+            Err(e) => {
+                rec.state = StepState::Failed;
+                rec.ended_at = Some(now);
+                rec.error = Some(format!("the resume failed: {}", e.message));
+                self.end(&rec);
+            }
+        }
+    }
+
+    /// Polls every running agent step and records the ones that ended.
+    fn reconcile(&mut self, ctx: &Ctx) {
+        for mut rec in files::read_steps(&self.ops)
+            .into_iter()
+            .filter(|s| s.state == StepState::Running && s.agent.is_some())
+        {
+            let before = rec.clone();
+            match self.agents.poll(ctx, &mut rec) {
+                AgentPoll::Ended(end) => self.ended(&mut rec, end, ctx.now()),
+                AgentPoll::Waiting(wait) => self.waiting(&mut rec, wait, ctx.now()),
+                AgentPoll::Relaunched(agent) => {
+                    rec.agent = Some(agent);
+                    self.persist(&rec);
+                }
+                // The agents may have updated the step's tallies (run time, stalls, send-backs, cost).
+                _ if rec != before => self.persist(&rec),
+                _ => {}
+            }
+        }
+    }
+
+    /// A run that ended waiting on the owner: the step is `waiting_owner` on its questions, keeps its session, and
+    /// has no process; `step.waiting` names the questions by number. A step that already waited
+    /// [`MAX_WAIT_ROUNDS`] times fails instead.
+    fn waiting(&mut self, rec: &mut StepRecord, wait: AgentWait, now: DateTime<Utc>) {
+        if rec.wait_rounds >= MAX_WAIT_ROUNDS {
+            let tags: Vec<String> = wait.questions.iter().map(|n| tag(*n)).collect();
+            let mut end = AgentEnd::failed(format!(
+                "the step ended a turn waiting on the owner ({}) for the {} time; a step waits at most {MAX_WAIT_ROUNDS} \
+                 times, so it fails",
+                tags.join(", "),
+                ordinal(rec.wait_rounds + 1)
+            ));
+            end.session_id = wait.session_id;
+            self.ended(rec, end, now);
+            return;
+        }
+        rec.wait_rounds += 1;
+        rec.state = StepState::WaitingOwner;
+        rec.questions = wait.questions.iter().map(|n| tag(*n)).collect();
+        rec.waiting_since = Some(now);
+        rec.result = format!("waiting on the owner: {}", rec.questions.join(", "));
+        rec.error = None;
+        if let Some(a) = rec.agent.as_mut() {
+            a.pid = None;
+            a.pid_started = None;
+            if let Some(session) = wait.session_id.filter(|x| !x.trim().is_empty()) {
+                a.session_id = session;
+            }
+        }
+        self.persist(rec);
+        let mut ev = StepWaiting::default();
+        ev.step = rec.step.clone();
+        ev.step_kind = rec.kind;
+        ev.slice = rec.slice.clone();
+        ev.questions = wait.questions;
+        self.note(store::record(&self.ops, Event::StepWaiting(ev)));
+    }
+
+    /// Resumes the steps that wait on the owner (engine §7) once every question they wait on is answered, or once
+    /// an `ask release` was recorded after they began to wait: in their session, with the answers in one message
+    /// ([`reply_to`]). Not during an owner hold or a budget hold, and only while fewer than `[engine] max_agents`
+    /// agent steps run. A resume that cannot start fails the step. Returns the resumed steps.
+    fn resume_waiting(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView) -> Vec<String> {
+        if view.hold.active || view.verdict == Verdict::Hold || !self.agents.enabled() {
+            return Vec::new();
+        }
+        let steps = files::read_steps(&self.ops);
+        let max = usize::try_from(p.config.engine.max_agents.max(1)).unwrap_or(usize::MAX);
+        let mut running = steps
+            .iter()
+            .filter(|s| s.kind.is_agent() && s.state == StepState::Running)
+            .count();
+        let mut resumed = Vec::new();
+        for mut rec in steps.into_iter().filter(|s| s.state == StepState::WaitingOwner) {
+            if running >= max {
+                break;
+            }
+            let released = matches!((view.released_at, rec.waiting_since), (Some(r), Some(w)) if r >= w);
+            let Some(reply) = reply_to(&rec.questions, &view.questions, released) else {
+                continue;
+            };
+            match self.agents.resume_with(ctx, &rec, &reply.message) {
+                Ok(agent) => {
+                    rec.agent = Some(agent);
+                    rec.state = StepState::Running;
+                    rec.waiting_since = None;
+                    rec.ended_at = None;
+                    rec.error = None;
+                    rec.result.clear();
+                    self.persist(&rec);
+                    let mut ev = self.started_line(&rec, true);
+                    ev.answers = reply.questions;
+                    ev.released = reply.released;
+                    self.note(store::record(&self.ops, Event::StepStarted(ev)));
+                    running += 1;
+                }
+                Err(e) => {
+                    rec.state = StepState::Failed;
+                    rec.ended_at = Some(ctx.now());
+                    rec.error = Some(format!("the resume with the owner's answers failed: {}", e.message));
+                    self.end(&rec);
+                }
+            }
+            resumed.push(rec.step);
+        }
+        resumed
+    }
+
+    fn ended(&mut self, rec: &mut StepRecord, end: AgentEnd, now: DateTime<Utc>) {
+        rec.state = if end.ok { StepState::Done } else { StepState::Failed };
+        rec.result = clip(&end.result);
+        rec.error = end.error.filter(|e| !e.is_empty());
+        if end.cost.is_some() {
+            rec.cost = end.cost;
+        }
+        if let (Some(s), Some(a)) = (end.session_id.filter(|s| !s.is_empty()), rec.agent.as_mut()) {
+            a.session_id = s;
+        }
+        rec.ended_at = Some(now);
+        self.end(rec);
+    }
+
+    /// Runs what the plan started; returns the step IDs.
+    fn execute(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView, s: Start) -> Vec<String> {
+        let slice = s.slice.clone().unwrap_or_default();
+        let mut ids = Vec::new();
+        match s.kind {
+            StepKind::Push => {
+                let rec = self.mechanical(ctx, StepKind::Push, &s, mech::push);
+                ids.push(rec.step);
+            }
+            StepKind::Merge => {
+                let title = view.titles.get(&slice).cloned().unwrap_or_default();
+                let rec = self.mechanical(ctx, StepKind::Merge, &s, |reg, c| mech::merge(reg, c, &slice, &title));
+                let merged = rec.state == StepState::Done;
+                ids.push(rec.step);
+                // A merge without a slice has no lane to clean up.
+                if merged && !slice.is_empty() {
+                    let steps = files::read_steps(&self.ops);
+                    let t = tries(&steps, StepKind::Cleanup, false, Some(&slice), CLEANUP_WHY);
+                    let after = Start {
+                        kind: StepKind::Cleanup,
+                        launch: false,
+                        slice: Some(slice.clone()),
+                        attempt: t.all + 1,
+                        action: cleanup_action(&slice),
+                    };
+                    let rec = self.mechanical(ctx, StepKind::Cleanup, &after, |_, c| mech::cleanup(c, &slice));
+                    ids.push(rec.step);
+                }
+            }
+            StepKind::Cleanup => {
+                let rec = self.mechanical(ctx, StepKind::Cleanup, &s, |_, c| mech::cleanup(c, &slice));
+                ids.push(rec.step);
+            }
+            StepKind::Build if s.launch => {
+                let mut dir = None;
+                let rec = self.mechanical(ctx, StepKind::Worktree, &s, |reg, c| {
+                    let (d, line) = mech::worktree(reg, c, &slice)?;
+                    dir = Some(d);
+                    Ok(line)
+                });
+                ids.push(rec.step);
+                if let Some(d) = dir.filter(|_| rec.state == StepState::Done) {
+                    ids.push(self.start_agent(ctx, p, &s, d));
+                }
+            }
+            kind => {
+                // Only a brief runs in the main checkout; a build or a review without its lane fails.
+                let cwd = match kind {
+                    StepKind::Brief => Ok(p.main_root.clone()),
+                    _ => self.lane_cwd(p, &slice),
+                };
+                match cwd {
+                    Ok(dir) => ids.push(self.start_agent(ctx, p, &s, dir)),
+                    Err(e) => {
+                        let rec = self.mechanical(ctx, kind, &s, |_, _| Err(e));
+                        ids.push(rec.step);
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    /// The lane's worktree for a review or a build: the engine's own, else the one `lanes.json` records for the
+    /// slice; `NOT_FOUND` when there is neither.
+    fn lane_cwd(&self, p: &ProjectHandle, id: &str) -> Result<PathBuf, CasterError> {
+        if let Ok(own) = mech::checked_lane_dir(p, id)
+            && own.is_dir()
+        {
+            return Ok(own);
+        }
+        let recorded = caster_io::opsfs::read_json::<LaneList>(&p.ops_dir.join("lanes.json"))
+            .and_then(|l| {
+                l.lanes
+                    .into_iter()
+                    .rev()
+                    .find(|l| !id.is_empty() && l.id.as_deref() == Some(id))
+                    .and_then(|l| l.worktree)
+            })
+            .map(PathBuf::from)
+            .filter(|d| d.is_dir());
+        recorded.ok_or_else(|| CasterError::new(ErrorCode::NotFound, format!("no worktree for lane {id}")))
+    }
+
+    /// A new step record, running from now.
+    fn record_for(&self, ctx: &Ctx, kind: StepKind, s: &Start) -> StepRecord {
+        let now = ctx.now();
+        let mut rec = StepRecord::default();
+        rec.step = store::next_step_id(&self.ops, now, kind, s.slice.as_deref());
+        rec.kind = kind;
+        rec.slice = s.slice.clone();
+        rec.attempt = s.attempt.max(1);
+        rec.state = StepState::Running;
+        rec.started_at = Some(now);
+        rec.action = s.action.why.clone();
+        rec
+    }
+
+    /// Runs a mechanical step to its end, recording it before and after.
+    fn mechanical(
+        &mut self,
+        ctx: &Ctx,
+        kind: StepKind,
+        s: &Start,
+        body: impl FnOnce(&Registry, &Ctx) -> Result<String, CasterError>,
+    ) -> StepRecord {
+        let mut rec = self.record_for(ctx, kind, s);
+        self.begin(&rec, false);
+        match body(&self.registry, ctx) {
+            Ok(line) => {
+                rec.state = StepState::Done;
+                rec.result = clip(&line);
+            }
+            Err(e) => {
+                rec.state = StepState::Failed;
+                rec.error = Some(format!("{}: {}", e.code.as_str(), e.message));
+            }
+        }
+        rec.ended_at = Some(ctx.now());
+        self.end(&rec);
+        rec
+    }
+
+    /// Starts an agent step: its record is written first, running with no agent, so an engine that ends before
+    /// the agent is known leaves a step that recovery starts again ([`Engine::recover`]); then [`Agents::start`].
+    fn start_agent(&mut self, ctx: &Ctx, p: &ProjectHandle, s: &Start, cwd: PathBuf) -> String {
+        let rec = self.record_for(ctx, s.kind, s);
+        self.persist(&rec);
+        self.launch_agent(ctx, p, rec, &s.action, cwd)
+    }
+
+    /// Hands a written agent step to [`Agents::start`] and records it running with its agent; a start that fails
+    /// fails the step.
+    fn launch_agent(
+        &mut self,
+        ctx: &Ctx,
+        p: &ProjectHandle,
+        mut rec: StepRecord,
+        action: &NextAction,
+        cwd: PathBuf,
+    ) -> String {
+        let kind = rec.kind;
+        let role = kind.role().unwrap_or(Role::Lane);
+        let model = role_model(&p.config, role).model.clone();
+        let task = AgentTask {
+            step: rec.step.clone(),
+            kind,
+            slice: rec.slice.clone(),
+            role,
+            model: model.clone(),
+            cwd: cwd.clone(),
+            stream: files::stream_path(&self.ops, &rec.step),
+            attempt: rec.attempt,
+            action: action.clone(),
+        };
+        match self.agents.start(ctx, &task) {
+            Ok(agent) => {
+                rec.agent = Some(agent);
+                self.begin(&rec, false);
+            }
+            Err(e) => {
+                let mut agent = StepAgent::default();
+                agent.role = role;
+                agent.model = model;
+                agent.cwd = cwd.to_string_lossy().replace('\\', "/");
+                rec.agent = Some(agent);
+                self.begin(&rec, false);
+                rec.state = StepState::Failed;
+                rec.ended_at = Some(ctx.now());
+                rec.error = Some(format!("the agent did not start: {}", e.message));
+                self.end(&rec);
+            }
+        }
+        rec.step
+    }
+
+    /// Writes a starting (or resumed) step and its `step.started` line.
+    fn begin(&mut self, rec: &StepRecord, resumed: bool) {
+        self.persist(rec);
+        let ev = self.started_line(rec, resumed);
+        self.note(store::record(&self.ops, Event::StepStarted(ev)));
+    }
+
+    /// The `step.started` line of a step.
+    fn started_line(&self, rec: &StepRecord, resumed: bool) -> StepStarted {
+        let mut ev = StepStarted::default();
+        ev.step = rec.step.clone();
+        ev.step_kind = rec.kind;
+        ev.slice = rec.slice.clone();
+        ev.attempt = rec.attempt;
+        ev.role = rec.agent.as_ref().map(|a| a.role);
+        ev.resumed = resumed;
+        ev
+    }
+
+    /// Writes an ended step and its `step.ended` line.
+    fn end(&mut self, rec: &StepRecord) {
+        self.persist(rec);
+        let mut ev = StepEnded::default();
+        ev.step = rec.step.clone();
+        ev.step_kind = rec.kind;
+        ev.slice = rec.slice.clone();
+        ev.state = rec.state;
+        ev.error = rec.error.clone();
+        ev.cost = rec.cost.clone();
+        self.note(store::record(&self.ops, Event::StepEnded(ev)));
+    }
+
+    fn persist(&mut self, rec: &StepRecord) {
+        self.note(store::write_step(&self.ops, rec));
+    }
+
+    /// A write that failed: said in the log and in the state's reason; the loop goes on.
+    fn note(&mut self, r: Result<(), CasterError>) {
+        if let Err(e) = r {
+            self.reason = format!("a write failed: {}", e.message);
+            eprintln!("caster-engine: {}", self.reason);
+        }
+    }
+
+    fn write_state(&self, ctx: &Ctx) -> Result<(), CasterError> {
+        self.write_state_at(ctx.now())
+    }
+
+    fn write_state_at(&self, now: DateTime<Utc>) -> Result<(), CasterError> {
+        let mut s = EngineState::default();
+        s.state = self.word;
+        s.reason = self.reason.clone();
+        s.pid = self.pid;
+        s.started_at = self.started_at;
+        s.running = files::read_steps(&self.ops)
+            .into_iter()
+            .filter(|r| r.state == StepState::Running)
+            .map(|r| r.step)
+            .collect();
+        s.last_tick = Some(now);
+        store::write_state(&self.ops, &s)
+    }
+}
+
+/// The error of an engine that is asked to run in another project than its `--project`.
+pub fn wrong_project(want: &str, found: &str) -> CasterError {
+    CasterError::new(
+        ErrorCode::Usage,
+        format!("caster-engine run --project {want}: the project here is {found}"),
+    )
+}

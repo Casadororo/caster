@@ -35,7 +35,7 @@ mod spec;
 mod util;
 
 pub use pre_tool::take_engine_time;
-pub use role::{actor_of, resolve_role};
+pub use role::{CONFINED, actor_of, engine_step, resolve_role};
 pub use spec::{OWNER_COMMANDS, SESSION_FLAGS, builtin_secret_paths};
 
 use caster_contracts::hook::{HookEvent, HookInput, HookOutput, PreToolUseOutput};
@@ -43,7 +43,7 @@ use caster_contracts::ledger::Role;
 use caster_contracts::measure::AgentCost;
 use caster_contracts::state::StatusCard;
 use caster_contracts::{CasterError, ErrorCode};
-use caster_op::{ConfigSource, Ctx, PolicySource, ProjectHandle, Registry};
+use caster_op::{ConfigSource, Ctx, EnvFacts, PolicySource, ProjectHandle, Registry};
 use caster_policy::{Actor, PolicySpec};
 use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -153,15 +153,24 @@ impl Call<'_> {
     }
 }
 
-/// Handles one hook event. Outside a known project it returns the empty output at once.
+/// Handles one hook event. Outside a known project it returns the empty output at once, except for an engine
+/// step's tool call (`CASTER_ENGINE_STEP` set), which is denied: no role can be resolved there, and an engine
+/// step never falls back to the interactive default (engine §5).
 pub fn handle(event: HookEvent, input: HookInput, deps: &HookDeps) -> HookOutput {
     let ctx = deps.ctx;
     let Some(project) = ctx.project.as_ref() else {
+        if event == HookEvent::PreToolUse && role::engine_step(&ctx.env).is_some() {
+            return PreToolUseOutput::deny(
+                "caster found no project for this engine step, so its tool calls are denied; run the step from the \
+                 project's main checkout or one of its lanes",
+            )
+            .into();
+        }
         return HookOutput::default();
     };
     match catch_unwind(AssertUnwindSafe(|| dispatch(event, &input, deps, project))) {
         Ok(out) => out,
-        Err(panic) => on_failure(event, &input, Some(ctx), &util::panic_reason(panic.as_ref())),
+        Err(panic) => on_failure(event, &input, Some(ctx), &ctx.env, &util::panic_reason(panic.as_ref())),
     }
 }
 
@@ -233,12 +242,19 @@ fn trusted_project<'a>(ctx: &Ctx, p: &'a ProjectHandle) -> (Cow<'a, ProjectHandl
 /// whenever the input carries an `agent_id` but no role was resolved); the orchestrator and interactive sessions
 /// get an allow plus a `systemMessage` "caster guard degraded: <reason>"; other events get a `systemMessage`.
 ///
+/// `env` holds the environment facts the hook captured at its start: when its `CASTER_ENGINE_STEP` is set, the
+/// session is an engine step's, and PreToolUse denies as for a subagent whatever role was resolved (engine §5).
+///
 /// The allow is the absence of a decision: an explicit `permissionDecision: allow` would also skip the user's own
 /// permission prompt (the reason §10.4 gives for never rewriting input).
-pub fn on_failure(event: HookEvent, input: &HookInput, ctx: Option<&Ctx>, reason: &str) -> HookOutput {
+pub fn on_failure(event: HookEvent, input: &HookInput, ctx: Option<&Ctx>, env: &EnvFacts, reason: &str) -> HookOutput {
+    let engine_step = role::engine_step(env).is_some();
     let role = ctx
         .and_then(|c| catch_unwind(AssertUnwindSafe(|| resolve_role(c, input))).ok())
-        .unwrap_or_else(|| role::role_from_input(input));
+        .unwrap_or_else(|| match role::role_from_input(input) {
+            Role::Interactive if engine_step => CONFINED,
+            r => r,
+        });
     let reason = util::one_line_redacted(reason, 300);
     if let Some(ops) = ctx.and_then(|c| c.project.as_ref()).and_then(util::ops_dir) {
         let now = ctx.map(Ctx::now).unwrap_or_else(chrono::Utc::now);
@@ -249,7 +265,7 @@ pub fn on_failure(event: HookEvent, input: &HookInput, ctx: Option<&Ctx>, reason
         return HookOutput::system_message(message);
     }
     let unresolved_subagent = input.agent_id.as_deref().is_some_and(|a| !a.trim().is_empty());
-    if role::is_subagent(role) || unresolved_subagent {
+    if engine_step || role::is_subagent(role) || unresolved_subagent {
         let mut out = PreToolUseOutput::deny(
             "caster could not check this tool call, so it is denied until the guard works again; the error is in \
              hooks.log",

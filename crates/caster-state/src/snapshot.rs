@@ -37,6 +37,8 @@ pub(crate) struct Computed {
     pub budget: Budget,
     pub actions: Vec<NextAction>,
     pub snapshot: StatusSnapshot,
+    /// When the owner last made `ask release` (engine §7).
+    pub released_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The grammar and conventions of a project.
@@ -67,15 +69,29 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
     let usage = economy::usages(ctx, quotas);
     let budget = economy::budget_of(ctx, &usage, &e.ledger, false);
     let questions = questions(p);
+    let waiting: Vec<caster_contracts::engine::StepRecord> = crate::engine::read_steps(&p.ops_dir)
+        .into_iter()
+        .filter(|s| s.state == caster_contracts::engine::StepState::WaitingOwner)
+        .collect();
     let actions = next::rank(&Inputs {
         ctx,
         project: p,
         evidence: &e,
         slices: &slices,
         questions: &questions,
+        waiting: &waiting,
         verdict: budget.verdict,
         now,
     });
+    let released_at = e
+        .ledger
+        .iter()
+        .filter(|l| {
+            matches!(&l.event, caster_contracts::ledger::Event::OwnerAct(a)
+                if a.act == caster_contracts::ledger::ActKind::Release && a.provenance.is_some())
+        })
+        .map(|l| l.ts)
+        .max();
     let card = build_card(ctx, p, &e, &g, &slices, &questions, &budget, &usage, &actions);
     let mut snap = StatusSnapshot::default();
     snap.card = card;
@@ -102,6 +118,7 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         budget,
         actions,
         snapshot: snap,
+        released_at,
     })
 }
 
@@ -256,6 +273,7 @@ fn build_card(
         })
         .collect();
 
+    card.engine = crate::engine::summary(p, &ctx.env, now);
     card.next = actions.iter().take(CARD_NEXT_MAX).cloned().collect();
     card.warnings = warnings(e, g, slices);
     card
@@ -446,6 +464,26 @@ pub fn card_text(c: &StatusCard) -> String {
             .map(|r| format!("{} ({}, {} min, {})", r.id, kind_word(r.kind), r.age_min, r.state))
             .collect();
         lines.push((2, format!("Running: {}.", items.join("; "))));
+    }
+    if let Some(e) = &c.engine {
+        let mut line = format!("Engine: {}", e.state.as_str());
+        if !e.reason.is_empty() {
+            line.push_str(&format!(" ({})", one_line(&e.reason, 120)));
+        }
+        if !e.running.is_empty() {
+            let steps: Vec<String> = e
+                .running
+                .iter()
+                .take(CARD_LIST_MAX)
+                .map(|r| match &r.slice {
+                    Some(id) => format!("{} {id} ({} min)", r.kind.as_str(), r.age_min),
+                    None => format!("{} ({} min)", r.kind.as_str(), r.age_min),
+                })
+                .collect();
+            line.push_str(&format!(", running {}", steps.join("; ")));
+        }
+        line.push('.');
+        lines.push((2, line));
     }
     let r = &c.ready;
     let mut ready: Vec<String> = Vec::new();

@@ -1,0 +1,519 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EngineStatus",
+  "description": "`engine status` (`caster.engine.status/1`).",
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "default": ""
+    },
+    "state": {
+      "description": "`stopped` whenever no live engine holds the lock.",
+      "$ref": "#/$defs/EngineWord",
+      "default": "stopped"
+    },
+    "reason": {
+      "type": "string",
+      "default": ""
+    },
+    "live": {
+      "description": "Whether an engine holds the lock now.",
+      "type": "boolean",
+      "default": false
+    },
+    "interrupted": {
+      "description": "`state.json` says the engine runs but no live engine holds the lock: it ended without a stop (a crash or\na reboot), and starting it again resumes its steps (engine §8).",
+      "type": "boolean",
+      "default": false
+    },
+    "pid": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0,
+      "default": null
+    },
+    "started_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "default": null
+    },
+    "last_tick": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "default": null
+    },
+    "waiting": {
+      "description": "The steps waiting on the owner's answers (engine §7), oldest first, each with its questions.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/WaitingStep"
+      },
+      "default": []
+    },
+    "steps": {
+      "description": "The steps, newest first.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StepRecord"
+      },
+      "default": []
+    },
+    "more": {
+      "description": "Steps not listed (older than the newest `--limit`).",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "default": 0
+    }
+  },
+  "required": [
+    "project",
+    "state",
+    "reason",
+    "live",
+    "interrupted",
+    "pid",
+    "started_at",
+    "last_tick",
+    "waiting",
+    "steps",
+    "more"
+  ],
+  "$defs": {
+    "EngineWord": {
+      "description": "The engine's state word (engine §9).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "stopped",
+            "running"
+          ]
+        },
+        {
+          "description": "An owner hold or a budget hold: no new step starts.",
+          "type": "string",
+          "const": "held"
+        },
+        {
+          "description": "Every step left waits on the owner's answers (E2).",
+          "type": "string",
+          "const": "waiting"
+        },
+        {
+          "description": "A usage limit: no agent step starts until the reset (E3).",
+          "type": "string",
+          "const": "limited"
+        }
+      ]
+    },
+    "WaitingStep": {
+      "description": "A step that waits on the owner, in `engine status`.",
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "$ref": "#/$defs/StepKind",
+          "default": "push"
+        },
+        "slice": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "questions": {
+          "description": "The questions it waits on (`Q<n>`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "since": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        }
+      },
+      "required": [
+        "step",
+        "kind",
+        "slice",
+        "questions",
+        "since"
+      ]
+    },
+    "StepKind": {
+      "description": "What a step does (engine §3).",
+      "oneOf": [
+        {
+          "description": "Mechanical: the `push` op.",
+          "type": "string",
+          "const": "push"
+        },
+        {
+          "description": "Mechanical: a clean merge, `merge stage` then `merge finish`.",
+          "type": "string",
+          "const": "merge"
+        },
+        {
+          "description": "Mechanical: a lane's worktree on `lane/<ID>` and `lane setup`.",
+          "type": "string",
+          "const": "worktree"
+        },
+        {
+          "description": "Mechanical: after `merged`, the lane's worktree, branch and scratch dir removed.",
+          "type": "string",
+          "const": "cleanup"
+        },
+        {
+          "description": "An agent step: the brief-writer writes the brief.",
+          "type": "string",
+          "const": "brief"
+        },
+        {
+          "description": "An agent step: the lane builds the slice in its worktree.",
+          "type": "string",
+          "const": "build"
+        },
+        {
+          "description": "An agent step: the reviewer reviews the lane.",
+          "type": "string",
+          "const": "review"
+        }
+      ]
+    },
+    "StepRecord": {
+      "description": "`@ops/engine/steps/<step>.json`: one unit of the engine's work (engine §3).",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "step": {
+          "description": "`<date>-<seq>-<kind>[-<slice>]`, also the file name.",
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "$ref": "#/$defs/StepKind",
+          "default": "push"
+        },
+        "slice": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "attempt": {
+          "description": "1 for the first step of this kind for this slice and action, 2 for its retry.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "state": {
+          "$ref": "#/$defs/StepState",
+          "default": "queued"
+        },
+        "started_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "default": null
+        },
+        "action": {
+          "description": "The `next` action the step serves (its `why`): a failed step is retried only for the same action.",
+          "type": "string",
+          "default": ""
+        },
+        "agent": {
+          "description": "Absent for a mechanical step.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepAgent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "questions": {
+          "description": "The owner questions (`Q<n>`) a waiting step waits on: the ones its final message named, all of them asked by\nthis step (engine §7).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "waiting_since": {
+          "description": "When the step began to wait on the owner; an `ask release` recorded after it resumes the step.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "result": {
+          "description": "What the step did, in 10 lines or fewer.",
+          "type": "string",
+          "default": ""
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepCost"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "recoveries": {
+          "description": "Resumes after the agent's process was found gone (engine §8): one at most, then the step fails.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "resumable": {
+          "description": "A stop cancelled the step while its agent ran: the next start resumes it.",
+          "type": "boolean",
+          "default": false
+        },
+        "ran_ms": {
+          "description": "How long the step's agent runs have run, in milliseconds. The role's timeout counts this run time only,\nnever the time while no engine ran (engine §4.3).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stalls": {
+          "description": "The stalls the step resumed: the first is resumed once, a second fails the step (engine §4.4).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "refused": {
+          "description": "The outputs an op refused that the step sent back to its session: one per step (engine §3.3).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "lint_rounds": {
+          "description": "The lint rounds of a brief step's findings sent back to its session: one per step (engine §3.3).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "wait_rounds": {
+          "description": "The times the step ended a turn waiting on the owner (engine §7): three at most, a fourth fails the step.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "v",
+        "step",
+        "kind",
+        "slice",
+        "attempt",
+        "state",
+        "started_at",
+        "ended_at",
+        "action",
+        "questions",
+        "result",
+        "error",
+        "recoveries",
+        "resumable"
+      ]
+    },
+    "StepState": {
+      "description": "Where a step is.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "queued",
+            "running",
+            "done",
+            "failed"
+          ]
+        },
+        {
+          "description": "It asked the owner and cannot go on with the default (E2).",
+          "type": "string",
+          "const": "waiting_owner"
+        },
+        {
+          "description": "Stopped by `engine stop`; an agent step with a session stays resumable.",
+          "type": "string",
+          "const": "cancelled"
+        }
+      ]
+    },
+    "StepAgent": {
+      "description": "The agent of an agent step.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/Role",
+          "default": "interactive"
+        },
+        "model": {
+          "type": "string",
+          "default": ""
+        },
+        "session_id": {
+          "type": "string",
+          "default": ""
+        },
+        "pid": {
+          "description": "The agent's process, while it runs.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        },
+        "pid_started": {
+          "description": "When that process started, in Unix seconds: with the pid, it tells the same process from a reused pid.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "default": null
+        },
+        "cwd": {
+          "type": "string",
+          "default": ""
+        },
+        "review_sha": {
+          "description": "A review step's: the review packet's commit at the step's start, which its review must name (engine §3.3).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "model",
+        "session_id",
+        "pid",
+        "pid_started",
+        "cwd"
+      ]
+    },
+    "Role": {
+      "description": "A role in a caster project (architecture §3.1, §10.5).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "owner",
+            "orchestrator",
+            "lane",
+            "reviewer",
+            "fixer",
+            "brief_writer",
+            "merger",
+            "scribe",
+            "digest",
+            "executor"
+          ]
+        },
+        {
+          "description": "Any other subagent: the lane restrictions except worktree confinement.",
+          "type": "string",
+          "const": "subagent"
+        },
+        {
+          "description": "A session that is none of the above.",
+          "type": "string",
+          "const": "interactive"
+        }
+      ]
+    },
+    "StepCost": {
+      "description": "What an agent step cost, from its final result message.",
+      "type": "object",
+      "properties": {
+        "usd_estimate": {
+          "description": "Claude Code's estimate (`total_cost_usd`), not a bill.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "input": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "output": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cache_read": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "usd_estimate",
+        "input",
+        "output",
+        "cache_read"
+      ]
+    }
+  }
+}

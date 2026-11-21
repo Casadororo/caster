@@ -1,5 +1,6 @@
-//! The Session screen's Rust side (D5b): feed pages and deltas, the confirmed hand-off and its transcript
-//! acknowledgement, and drafts whose caps and secret guard are enforced by Rust rather than by the webview.
+//! The Session screen's Rust side (D5b): feed pages and deltas, the orchestrator's terminal on a click, and drafts
+//! whose caps and secret guard are enforced by Rust rather than by the webview. The app hands no text to a session
+//! (brief E2, docs/design/engine.md §7).
 
 mod common;
 
@@ -7,14 +8,12 @@ use caster_app::acts;
 use caster_app::confirm::{Choice, FakeConfirm};
 use caster_app::feed;
 use caster_app::ipc::types::FeedAppended;
-use caster_app::launch::LaunchProof;
-use caster_app::owner::OwnerFacts;
 use caster_app::projects::LaunchOpts;
 use caster_app::reads;
 use caster_app::send::RecordingDeliver;
 use caster_app::state::AppCore;
 use caster_app::worker::Emit;
-use caster_contracts::{CasterError, ErrorCode};
+use caster_contracts::ErrorCode;
 use caster_testkit::worlds::StatusDemo;
 use common::*;
 use serde_json::json;
@@ -70,53 +69,11 @@ fn owner_message(text: &str, at: &str) -> String {
 }
 
 #[test]
-fn app_send_two_line_message_hands_off_once_and_reads_seen_at() {
-    let t = Sessions::new(Choice::Send);
-    let text = "Review G2-S1 now.\nKeep the evidence with the decision.";
-    t.write_transcript(&owner_message(text, "2026-11-15T15:03:00Z"));
-    let out = acts::session_send(&t.core, "demo", text).unwrap();
-    assert!(out.copied && out.terminal_opened && !out.entered, "{out:?}");
-    assert_eq!(out.chars, text.chars().count() as u32);
-    assert_eq!(
-        out.seen_at.map(|at| at.to_rfc3339()),
-        Some("2026-11-15T15:03:00+00:00".into())
-    );
-    assert_eq!(t.deliver.copies(), [text], "the two lines stay in one clipboard write");
-    assert_eq!(t.deliver.opened().len(), 1, "one terminal, no keystrokes");
-    let shown = t.confirm.shown();
-    assert_eq!(shown.len(), 1);
-    assert!(shown[0].message.contains(text) && shown[0].message.contains("main (a3f9c2)"));
-}
-
-#[test]
-fn app_send_cancel_delivers_nothing() {
-    let t = Sessions::new(Choice::Cancel);
-    let out = acts::session_send(&t.core, "demo", "first line\nsecond line").unwrap();
-    assert!(
-        !out.copied && !out.terminal_opened && !out.entered && out.seen_at.is_none(),
-        "{out:?}"
-    );
-    assert_eq!(t.confirm.shown().len(), 1, "the owner was asked");
-    assert!(t.deliver.copies().is_empty() && t.deliver.opened().is_empty());
-}
-
-#[test]
-fn app_send_refuses_secrets() {
-    let t = Sessions::new(Choice::Send);
-    let secret = format!("{}{}", "gsk_", "abcdefghijklmnopqrstuvwxyz012345");
-    let e = acts::session_send(&t.core, "demo", &format!("use {secret}")).unwrap_err();
-    assert_eq!(e.code, ErrorCode::SecretDetected);
-    assert!(!e.message.contains(&secret));
-    assert!(t.confirm.shown().is_empty(), "refused before the native confirm");
-    assert!(t.deliver.copies().is_empty() && t.deliver.opened().is_empty());
-}
-
-#[test]
 fn app_open_terminal_needs_a_click_and_copies_nothing() {
     let t = Sessions::new(Choice::Cancel);
     acts::session_open_terminal(&t.core, "demo").unwrap();
-    assert_eq!(t.deliver.opened().len(), 1);
-    assert!(t.deliver.copies().is_empty() && t.confirm.shown().is_empty());
+    assert_eq!(t.deliver.opened(), [vec!["caster-test-no-claude", "attach", "a3f9c2"]]);
+    assert!(t.confirm.shown().is_empty(), "a click, no confirm and no text");
 }
 
 #[test]
@@ -198,24 +155,4 @@ fn app_dump_fixture_feed_snapshot() {
     let core = core_for(&world, launch);
     let value = json(&feed::page(&core, "demo", None).unwrap());
     insta::assert_json_snapshot!("feed", redact(&value, world.scratch()));
-}
-
-#[test]
-fn app_owner_act_hint_appears_in_the_send_confirm() {
-    let t = Sessions::new(Choice::Cancel);
-    acts::session_send(&t.core, "demo", "go").unwrap();
-    assert!(t.confirm.shown()[0].message.contains("owner act (user prompt)"));
-}
-
-#[test]
-fn app_send_owner_gate_still_applies() {
-    let world = acts_world();
-    let mut facts = OwnerFacts {
-        agent_markers: vec!["KIMI_CODE".into()],
-        ..owner_facts()
-    };
-    facts.launch = LaunchProof::None("test");
-    let core = act_core(&world, &facts);
-    let e: CasterError = acts::session_send(&core, "demo", "text").unwrap_err();
-    assert_eq!(e.code, ErrorCode::OwnerOnly);
 }

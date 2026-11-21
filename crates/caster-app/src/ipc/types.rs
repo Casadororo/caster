@@ -385,39 +385,8 @@ impl Notice {
     }
 }
 
-/// How a text reaches a session (§3.9): the hand-off (the text copied, the session opened in a visible terminal,
-/// the owner pastes and presses Enter), or, only after the owner's answer to Q-A2 (D7), with Enter.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum SendRoute {
-    #[default]
-    Handoff,
-    Enter,
-}
-
-/// What a hand-off to a session did (§3.6, §3.9): whether the text was copied and the session's terminal opened.
-/// The app never presses Enter for the owner before D7, so `entered` is always false.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct SendResult {
-    /// The session's short ID.
-    pub session: String,
-    /// The length of the text handed over, in characters.
-    pub chars: u32,
-    pub route: SendRoute,
-    pub copied: bool,
-    pub terminal_opened: bool,
-    pub entered: bool,
-    /// When the session's transcript showed the text (D5b); absent until then.
-    pub seen_at: Option<DateTime<Utc>>,
-    /// What the owner does next, or why a step did not happen. Fixed text and the session's ID only.
-    pub note: String,
-}
-
-/// What an act command did (§3.6): cancelled at the native confirm (nothing written, nothing handed over), or
-/// recorded with the registry op's data, and what "act and tell" handed to the orchestrator. One schema per use:
+/// What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
+/// op's data. An act only records: the app tells no session (docs/design/engine.md §7). One schema per use:
 /// `ActOutcomeOwnerAct`, `ActOutcomeAskAnswer`, `ActOutcomeQueueNote`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -425,7 +394,6 @@ pub struct SendResult {
 pub struct ActOutcome<T> {
     pub cancelled: bool,
     pub recorded: Option<T>,
-    pub told: Option<SendResult>,
 }
 
 // By hand: nothing in the default needs `T: Default`.
@@ -434,7 +402,6 @@ impl<T> Default for ActOutcome<T> {
         Self {
             cancelled: false,
             recorded: None,
-            told: None,
         }
     }
 }
@@ -445,27 +412,14 @@ impl<T> ActOutcome<T> {
         Self {
             cancelled: true,
             recorded: None,
-            told: None,
         }
     }
 
-    /// The op ran; `told` is the hand-off of "act and tell".
-    pub fn recorded(value: T, told: Option<SendResult>) -> Self {
+    /// The op ran.
+    pub fn recorded(value: T) -> Self {
         Self {
             cancelled: false,
             recorded: Some(value),
-            told,
-        }
-    }
-}
-
-impl SendResult {
-    /// A hand-off to session `session` of `chars` characters, nothing done yet.
-    pub fn to(session: &str, chars: usize) -> Self {
-        Self {
-            session: session.to_string(),
-            chars: u32::try_from(chars).unwrap_or(u32::MAX),
-            ..Self::default()
         }
     }
 }

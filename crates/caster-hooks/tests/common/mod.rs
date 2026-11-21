@@ -9,7 +9,7 @@
 use caster_contracts::config::{LaneKind, ProjectConfig};
 use caster_contracts::flow::ReviewPacket;
 use caster_contracts::hook::{HookEvent, HookInput, HookOutput, PermissionDecision};
-use caster_contracts::input::{HoldInput, NextInput, QueueNoteInput, SliceShowInput, StatusInput};
+use caster_contracts::input::{AskAddInput, HoldInput, NextInput, QueueNoteInput, SliceShowInput, StatusInput};
 use caster_contracts::ledger::{LedgerLine, Role, RoleVia};
 use caster_contracts::measure::AgentCost;
 use caster_contracts::state::{LaneInfo, LaneList, SliceRow, Stage, StatusCard, StatusSnapshot};
@@ -532,13 +532,33 @@ fake_op!(
 );
 fake_op!(HoldOp, "hold", ["hold"], Effect::Owner, None, HoldInput);
 
-/// The fake registry: `status`, `slice show`, `next`, `queue note` and `hold`.
+/// The roles of caster-state's `ask.add` (engine §7): the orchestrator's and the owner's sessions, and the agent
+/// roles of the engine's steps.
+pub const ASK_ROLES: &[Role] = &[
+    Role::Owner,
+    Role::Orchestrator,
+    Role::Interactive,
+    Role::Lane,
+    Role::Reviewer,
+    Role::BriefWriter,
+];
+fake_op!(
+    AskAddOp,
+    "ask.add",
+    ["ask", "add"],
+    Effect::Ops,
+    Some(McpMeta::new("ask_add", McpFamily::Owner, ASK_ROLES)),
+    AskAddInput
+);
+
+/// The fake registry: `status`, `slice show`, `next`, `queue note`, `ask add` and `hold`.
 pub fn registry() -> Registry {
     let mut r = Registry::new();
     r.add::<StatusOp>();
     r.add::<SliceShowOp>();
     r.add::<NextOp>();
     r.add::<QueueNoteOp>();
+    r.add::<AskAddOp>();
     r.add::<HoldOp>();
     r
 }

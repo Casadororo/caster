@@ -3,7 +3,7 @@
 
 use crate::config::KeyDoc;
 use crate::{
-    adopt, economy, envelope, error, exec, flow, ledger, measure, meta, owner, report, review, session, state,
+    adopt, economy, engine, envelope, error, exec, flow, ledger, measure, meta, owner, report, review, session, state,
 };
 use schemars::{JsonSchema, Schema};
 
@@ -102,6 +102,7 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster.ask.add/1", s::<owner::AskAdd>),
     ("caster.ask.list/1", s::<owner::AskList>),
     ("caster.ask.answer/1", s::<owner::AskAnswer>),
+    ("caster.ask.release/1", s::<owner::AskRelease>),
     ("caster.ask.board/1", s::<owner::AskBoard>),
     ("caster.decision.add/1", s::<owner::DecisionAdd>),
     ("caster.decision.list/1", s::<owner::DecisionList>),
@@ -123,6 +124,10 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster.measure.context/1", s::<measure::InitContext>),
     ("caster.measure.forks/1", s::<measure::ForkReport>),
     ("caster.workflow.render/1", s::<flow::WorkflowRender>),
+    // engine
+    ("caster.engine.start/1", s::<engine::EngineStartOutput>),
+    ("caster.engine.stop/1", s::<engine::EngineStopOutput>),
+    ("caster.engine.status/1", s::<engine::EngineStatus>),
 ];
 
 /// `(contract name, schema)` for every data contract, in catalog order.

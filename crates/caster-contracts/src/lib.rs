@@ -9,6 +9,7 @@
 pub mod adopt;
 pub mod config;
 pub mod economy;
+pub mod engine;
 pub mod envelope;
 pub mod error;
 pub mod exec;

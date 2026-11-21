@@ -115,7 +115,11 @@ fn orchestrate(c: &Call, ops: &Path, prompt: &str, nonce: &str) -> String {
         return "Orchestrator not registered: the prompt carries no session ID.".into();
     }
     if !nonce.is_empty() {
-        if nonce.split_whitespace().count() != 1 || c.agent_id().is_some() {
+        if nonce.split_whitespace().count() != 1
+            || c.agent_id().is_some()
+            || crate::role::is_subagent(c.role)
+            || crate::role::engine_step(&c.ctx.env).is_some()
+        {
             return "Orchestrator not registered: the prompt is not `/caster:orchestrate <nonce>`.".into();
         }
         let now = c.now();
@@ -337,7 +341,7 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(str::to_string);
-        let engine_step = c.ctx.env.get("CASTER_ENGINE_STEP").map(str::to_string);
+        let engine_step = crate::role::engine_step(&c.ctx.env).map(str::to_string);
         let r = files::lock(ops).and_then(|lock| {
             files::update_sessions(ops, &lock, |f| f.seen(&session, now, source.as_deref(), Some(&cwd)))?;
             let src = Source::hook(HookEvent::SessionStart.event_name(), &session, None);
@@ -345,23 +349,43 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
             ev.session_id = session.clone();
             if let Some(t) = step_token.as_deref() {
                 // A step token never falls back to the up token: a spent or wrong one leaves the session
-                // interactive.
-                let Some(step) = files::consume_step_token(ops, &lock, t, engine_step.as_deref(), now) else {
+                // unregistered, which its `CASTER_ENGINE_STEP` confines (`role::resolve_role`).
+                let consumed =
+                    files::consume_step_token(ops, &lock, t, engine_step.as_deref(), &session, source.as_deref(), now);
+                let Some(step) = consumed else {
                     files::log_error(
                         ops,
                         now,
                         "session-start",
                         c.role,
-                        "the step token is missing, used, expired or for another step: the session stays interactive",
+                        "the step token is missing, used, expired, for another step or session, or a resume token \
+                         outside a resume of its step's session: the session stays unregistered, confined as an \
+                         unregistered engine step",
                     );
                     return Ok(false);
                 };
-                files::update_sessions(ops, &lock, |f| f.register_step(&session, &step, now))?;
+                let mut registered = false;
+                files::update_sessions(ops, &lock, |f| registered = f.register_step(&session, &step, now))?;
+                if !registered {
+                    files::log_error(
+                        ops,
+                        now,
+                        "session-start",
+                        c.role,
+                        "the step token's session is registered another way or for another step: nothing was \
+                         registered, and the session stays as it was",
+                    );
+                    return Ok(false);
+                }
                 ev.role = step.role;
                 ev.via = RoleVia::StepToken;
                 ev.step = Some(step.step);
                 ev.slice = Some(step.slice);
                 files::append(ops, &lock, now, &src, Event::SessionRole(ev))?;
+                return Ok(false);
+            }
+            // An engine step's session never registers as the orchestrator, whatever token its environment holds.
+            if engine_step.is_some() {
                 return Ok(false);
             }
             if let Some(t) = up_token.as_deref()

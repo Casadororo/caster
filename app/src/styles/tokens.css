@@ -1,0 +1,54 @@
+:root{
+  --font:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --font-d:"Segoe UI Variable Display","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,monospace;
+}
+:root,[data-theme=dark],[data-theme=system]{
+  color-scheme:dark;
+  --bg0:#08090a; --bg1:#0e0f11; --bg2:#131417; --bg3:#191a1e; --bg4:#222329;
+  --line:rgba(255,255,255,.065); --line2:rgba(255,255,255,.105); --line3:rgba(255,255,255,.17);
+  --t1:#eeeff1; --t2:#a3a6ae; --t3:#6f727b; --t4:#474a52;
+  --hover:rgba(255,255,255,.035); --active:rgba(255,255,255,.065);
+  --acc:#f0b54a; --acc-h:#f6c66b; --acc-ink:#1b1305; --acc-t:#f0b54a; --acc-soft:rgba(240,181,74,.10); --acc-line:rgba(240,181,74,.38);
+  --ok:#4cc38a; --ok-soft:rgba(76,195,138,.11); --ok-ink:#04140b;
+  --bad:#ef6b5b; --bad-soft:rgba(239,107,91,.11);
+  --info:#5ec8d8; --info-soft:rgba(94,200,216,.10);
+  --tB1:#3987e5; --tP1:#86a032; --tW1:#d9609a;
+  --grid:#202127; --axis:#34363d;
+  --shadow:0 0 0 1px rgba(255,255,255,.04),0 16px 48px rgba(0,0,0,.6);
+  --scrim:rgba(0,0,0,.5);
+  --logo-bg:#1d1f24; --logo-fg:#f1f1f3;
+}
+[data-theme=light]{
+  color-scheme:light;
+  --bg0:#f1f1f3; --bg1:#ffffff; --bg2:#f9f9fa; --bg3:#ffffff; --bg4:#ececef;
+  --line:rgba(16,17,22,.08); --line2:rgba(16,17,22,.13); --line3:rgba(16,17,22,.22);
+  --t1:#16171b; --t2:#565962; --t3:#868993; --t4:#b4b6bd;
+  --hover:rgba(16,17,22,.035); --active:rgba(16,17,22,.06);
+  --acc:#f0b54a; --acc-h:#f4c264; --acc-ink:#1b1305; --acc-t:#a56800; --acc-soft:rgba(240,181,74,.16); --acc-line:rgba(196,132,10,.5);
+  --ok:#1f9a5e; --ok-soft:rgba(31,154,94,.10); --ok-ink:#ffffff;
+  --bad:#d4453a; --bad-soft:rgba(212,69,58,.09);
+  --info:#14889c; --info-soft:rgba(20,136,156,.09);
+  --tB1:#2a78d6; --tP1:#76891f; --tW1:#cf4d8b;
+  --grid:#ededf0; --axis:#d4d5da;
+  --shadow:0 0 0 1px rgba(16,17,22,.06),0 16px 40px rgba(16,17,22,.14);
+  --scrim:rgba(16,17,22,.22);
+  --logo-bg:#1d1f24; --logo-fg:#f1f1f3;
+}
+@media (prefers-color-scheme:light){
+  [data-theme=system]{
+    color-scheme:light;
+    --bg0:#f1f1f3; --bg1:#ffffff; --bg2:#f9f9fa; --bg3:#ffffff; --bg4:#ececef;
+    --line:rgba(16,17,22,.08); --line2:rgba(16,17,22,.13); --line3:rgba(16,17,22,.22);
+    --t1:#16171b; --t2:#565962; --t3:#868993; --t4:#b4b6bd;
+    --hover:rgba(16,17,22,.035); --active:rgba(16,17,22,.06);
+    --acc:#f0b54a; --acc-h:#f4c264; --acc-ink:#1b1305; --acc-t:#a56800; --acc-soft:rgba(240,181,74,.16); --acc-line:rgba(196,132,10,.5);
+    --ok:#1f9a5e; --ok-soft:rgba(31,154,94,.10); --ok-ink:#ffffff;
+    --bad:#d4453a; --bad-soft:rgba(212,69,58,.09);
+    --info:#14889c; --info-soft:rgba(20,136,156,.09);
+    --tB1:#2a78d6; --tP1:#76891f; --tW1:#cf4d8b;
+    --grid:#ededf0; --axis:#d4d5da;
+    --shadow:0 0 0 1px rgba(16,17,22,.06),0 16px 40px rgba(16,17,22,.14);
+    --scrim:rgba(16,17,22,.22);
+  }
+}

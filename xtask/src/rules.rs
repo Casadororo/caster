@@ -91,7 +91,7 @@ pub fn scan_tests(root: &Path) -> Result<BTreeSet<String>> {
 /// The desktop app's frontend tests, relative to the root.
 pub const APP_TESTS: &str = "app/test";
 
-/// The names of the frontend tests: the first argument of every `it(…)` and `test(…)` in `app/test/**/*.ts`,
+/// The names of the frontend tests: the first argument of every `it(…)` and `test(…)` in `app/test/**/*.ts(x)`,
 /// outside `//` comment lines.
 pub fn scan_frontend_tests(root: &Path) -> Result<BTreeSet<String>> {
     let call = Regex::new(r#"\b(?:it|test)(?:\.\w+)?\(\s*(['"`])([^'"`]+)['"`]"#).expect("test call regex");
@@ -100,7 +100,10 @@ pub fn scan_frontend_tests(root: &Path) -> Result<BTreeSet<String>> {
     if !dir.is_dir() {
         return Ok(out);
     }
-    for path in files_with_ext(&dir, "ts") {
+    for path in files_with_ext(&dir, "ts")
+        .into_iter()
+        .chain(files_with_ext(&dir, "tsx"))
+    {
         let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         let code: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
         out.extend(call.captures_iter(&code.join("\n")).map(|c| c[2].to_string()));

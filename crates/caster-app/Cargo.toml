@@ -78,8 +78,8 @@ tauri = { version = "2.12.5", features = ["tray-icon", "image-png", "devtools"] 
 tauri-plugin-single-instance = "2.5.5"
 # Rust-only local toasts; delivery stays disabled while Q-A1 is unanswered (app.md §4.7).
 tauri-plugin-notification = "2.3.3"
-# The native confirm of every write the owner starts (app.md §2.8, §4.3) and the hand-off of a nudge (§3.9). Both are
-# used from Rust only: the webview is granted no plugin permission (§4.4). Licences: Apache-2.0 OR MIT.
+# The native confirm of every write the owner starts (app.md §2.8, §4.3) and the diagnostics clipboard copy (ui.md
+# §5). Both are used from Rust only: the webview is granted no plugin permission (§4.4). Licences: Apache-2.0 OR MIT.
 tauri-plugin-clipboard-manager = "2.5.0"
 tauri-plugin-dialog = "2.8.4"
 

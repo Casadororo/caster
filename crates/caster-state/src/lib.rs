@@ -11,6 +11,7 @@
 mod collector;
 mod derive;
 mod economy;
+pub mod engine;
 mod evidence;
 mod next;
 mod ops;
@@ -157,14 +158,21 @@ pub fn derive(e: &Evidence, g: &IdGrammar, c: &Conventions, now: DateTime<Utc>) 
     derive::derive_all(e, g, c, now)
 }
 
-/// The snapshot at this detail, from `snapshot.json` when its git stamp is current.
+/// The snapshot at this detail, from `snapshot.json` when its git stamp is current. The engine's summary is read
+/// fresh every time: the engine changes its files without a git-visible change.
 pub fn snapshot(ctx: &Ctx, detail: Detail) -> Result<StatusSnapshot, CasterError> {
-    if let Some(s) = snapshot::cached(ctx, detail) {
-        return Ok(snapshot::trim(s, detail));
+    let mut s = match snapshot::cached(ctx, detail) {
+        Some(s) => snapshot::trim(s, detail),
+        None => {
+            let c = snapshot::compute(ctx, &mut evidence::Readers::default(), economy::QuotaMode::Live)?;
+            snapshot::store(ctx, &c.snapshot);
+            snapshot::trim(c.snapshot, detail)
+        }
+    };
+    if let Ok(p) = ctx.project() {
+        s.card.engine = engine::summary(p, &ctx.env, ctx.now());
     }
-    let c = snapshot::compute(ctx, &mut evidence::Readers::default(), economy::QuotaMode::Live)?;
-    snapshot::store(ctx, &c.snapshot);
-    Ok(snapshot::trim(c.snapshot, detail))
+    Ok(s)
 }
 
 /// The StatusCard; writes `snapshot.json`.
@@ -172,6 +180,58 @@ pub fn card(ctx: &Ctx) -> Result<StatusCard, CasterError> {
     let c = snapshot::compute(ctx, &mut evidence::Readers::default(), economy::QuotaMode::Live)?;
     snapshot::store(ctx, &c.snapshot);
     Ok(c.snapshot.card)
+}
+
+/// What one engine tick reads (docs/design/engine.md §2): every ranked action of `next`, the budget verdict, the
+/// owner's hold, the slices' titles and the merged slices.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct TickView {
+    pub actions: Vec<NextAction>,
+    pub verdict: caster_contracts::economy::Verdict,
+    pub hold: caster_contracts::state::HoldState,
+    /// Each known slice's title, by ID.
+    pub titles: BTreeMap<String, String>,
+    /// The slices at `merged` or later, whose lanes the engine may clean up.
+    pub merged: Vec<String>,
+    /// The owner's questions, open and answered, in number order: a waiting step resumes when its are answered
+    /// (engine §7).
+    pub questions: Vec<caster_contracts::owner::Question>,
+    /// When the owner last made `ask release`: the steps that waited before it resume now.
+    pub released_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The engine's view of the project now; writes `snapshot.json` like `next`.
+pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
+    let c = snapshot::compute(ctx, &mut evidence::Readers::default(), economy::QuotaMode::Live)?;
+    snapshot::store(ctx, &c.snapshot);
+    Ok(TickView {
+        verdict: c.budget.verdict,
+        hold: c.snapshot.card.hold.clone(),
+        titles: c
+            .snapshot
+            .slices
+            .iter()
+            .map(|r| (r.id.clone(), r.title.clone()))
+            .collect(),
+        merged: c
+            .snapshot
+            .slices
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.stage,
+                    caster_contracts::state::Stage::Merged
+                        | caster_contracts::state::Stage::Pushed
+                        | caster_contracts::state::Stage::SignedOff
+                )
+            })
+            .map(|r| r.id.clone())
+            .collect(),
+        questions: c.snapshot.questions.clone(),
+        released_at: c.released_at,
+        actions: c.actions,
+    })
 }
 
 /// The ranked next actions, at most `limit`.

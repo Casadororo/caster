@@ -1801,6 +1801,31 @@ static ROWS: &[Row] = &[
         Leaf,
         "An older snapshot.json is recomputed before a launch check.",
     ),
+    p(
+        "engine",
+        Section,
+        "The engine: how many agents it runs, where it makes lanes, and what its agents get.",
+    ),
+    p(
+        "engine.max_agents",
+        Leaf,
+        "The most agent steps (headless Claude sessions) the engine runs at once.",
+    ),
+    p(
+        "engine.worktrees",
+        Leaf,
+        "Where the engine makes lane worktrees, relative to the main checkout; {project} is the project ID.",
+    ),
+    p(
+        "engine.claude_auth",
+        Leaf,
+        "How agent steps sign in: subscription (no ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN) or inherit.",
+    ),
+    p(
+        "engine.cargo_jobs",
+        Leaf,
+        "CARGO_BUILD_JOBS of every agent step: the cargo jobs one step runs at once.",
+    ),
     p("policy", Section, "Project rules added to the built-in policy."),
     p(
         "policy.deny_bash",

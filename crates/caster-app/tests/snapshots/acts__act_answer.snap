@@ -1,0 +1,19 @@
+---
+source: tests/acts.rs
+expression: "redact(v, &scratch)"
+---
+{
+  "cancelled": false,
+  "recorded": {
+    "n": 1,
+    "act": {
+      "act": "answer",
+      "question": 1,
+      "answer": "b (Exponential backoff, 5 tries)",
+      "provenance": {
+        "app": {}
+      }
+    },
+    "recorded": true
+  }
+}

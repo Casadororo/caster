@@ -256,7 +256,6 @@ pub fn settings_set(core: &AppCore, patch: &Value) -> Result<Settings, CasterErr
             "Enable DevTools",
             "Enable native DevTools for windows opened after this change.",
             "Enable",
-            false,
         );
         let choice = {
             let confirm = core.confirm()?;

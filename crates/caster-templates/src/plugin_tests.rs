@@ -361,6 +361,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
     let lane_tools = [
         base(&["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch"]),
         mcp(LANE_MCP),
+        mcp(&["ask_add"]),
     ]
     .concat();
     let scribe_tools = [base(&["Bash", "Read", "Write"]), mcp(LANE_MCP), mcp(&["queue_note"])].concat();

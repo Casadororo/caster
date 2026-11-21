@@ -1,0 +1,2328 @@
+//! The agent steps of brief E1c through `ClaudeAgents`: brief, build and review as `claude -p` sessions whose
+//! `claude` is the `fake-exec` binary, playing a queue of scripted runs (`FAKE_EXEC_QUEUE`), with real ops in a
+//! real repository. No test starts the real `claude`: every engine here is given `fake-exec` as its CLI.
+
+mod common;
+
+use caster_contracts::engine::{StepCost, StepKind, StepRecord, StepState};
+use caster_contracts::ledger::Role;
+use caster_engine::claude::{ASK_TOOL, CONTINUE, role_tools};
+use caster_engine::{ClaudeAgents, CtxFactory, Engine, EngineOptions, MAX_WAIT_ROUNDS, mech, process_matches, store};
+use caster_state::engine as files;
+use common::*;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const S1: &str = "G1-S1";
+const FILE: &str = "src/greeting.txt";
+
+/// The fake `claude`.
+fn fake_exec() -> String {
+    fwd(&caster_testkit::built_bin("fake-exec"))
+}
+
+/// The runs the fake plays, in order: `<name>.jsonl` scripts and their `<name>.env` settings.
+struct Queue {
+    dir: PathBuf,
+}
+
+impl Queue {
+    fn new(project: &Project) -> Self {
+        let dir = project.repo.scratch().join("queue");
+        std::fs::create_dir_all(&dir).unwrap();
+        Self { dir }
+    }
+
+    fn push(&self, name: &str, lines: &[Value], env: &[(&str, String)]) {
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(self.dir.join(format!("{name}.jsonl")), text.join("\n") + "\n").unwrap();
+        let env: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        std::fs::write(self.dir.join(format!("{name}.env")), env.join("\n")).unwrap();
+    }
+
+    /// The file the run `name` dumps its arguments and environment to (`FAKE_EXEC_ENV_FILE`).
+    fn dump(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.dump.json"))
+    }
+
+    fn read_dump(&self, name: &str) -> Value {
+        let path = self.dump(name);
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+            .unwrap()
+    }
+
+    fn left(&self) -> usize {
+        std::fs::read_dir(&self.dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+            .count()
+    }
+}
+
+fn init() -> Value {
+    json!({"type": "system", "subtype": "init", "session_id": "{session}", "cwd": "{cwd}", "note": "{prompt}"})
+}
+
+fn said(text: &str) -> Value {
+    json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+}
+
+/// A successful result message: `text` as its final message, `structured` as its structured output.
+fn result(text: &str, structured: Option<Value>) -> Value {
+    let mut v = json!({
+        "type": "result", "subtype": "success", "is_error": false, "session_id": "{session}", "num_turns": 3,
+        "result": text, "total_cost_usd": 0.25,
+        "usage": {"input_tokens": 1000, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 500,
+                  "output_tokens": 200}
+    });
+    if let Some(s) = structured {
+        v["structured_output"] = s;
+    }
+    v
+}
+
+const REPORT_AT_HEAD: &str = "Slice: G1-S1\nCommit: {head}\nAccepted: yes\nChanged: src/greeting.txt (+1 -0)\n\
+                              Numbers: 1 check\nDeviations: none\nOpen: none\nGate: passed full 0m01s";
+
+/// The settings of a build run that commits the greeting as a lane commit.
+fn commit_env() -> Vec<(&'static str, String)> {
+    vec![
+        ("FAKE_EXEC_COMMIT", FILE.to_string()),
+        ("FAKE_EXEC_COMMIT_MESSAGE", format!("{S1}: add the greeting")),
+    ]
+}
+
+/// An engine of the project with `agents`, its environment pointing the fake at `queue`.
+fn engine_for(project: &Project, agents: ClaudeAgents, queue: &Queue) -> Engine {
+    engine_with_env(project, agents, queue, &[])
+}
+
+/// [`engine_for`] with `extra` variables in the engine's environment.
+fn engine_with_env(project: &Project, agents: ClaudeAgents, queue: &Queue, extra: &[(&str, &str)]) -> Engine {
+    let q = fwd(&queue.dir);
+    let mut vars = vec![("CASTER_ENGINE", "1"), ("FAKE_EXEC_QUEUE", q.as_str())];
+    vars.extend_from_slice(extra);
+    let env = project.env_with(&vars);
+    let factory: CtxFactory = Box::new(move |d: &Path| caster::context_in(d, env.clone()));
+    let mut opts = EngineOptions::default();
+    opts.tick = Duration::from_millis(100);
+    Engine::new(
+        project.root().to_path_buf(),
+        project.ops(),
+        factory,
+        Box::new(agents),
+        opts,
+    )
+}
+
+fn agents() -> ClaudeAgents {
+    ClaudeAgents::new(fake_exec())
+}
+
+fn summary(steps: &[StepRecord]) -> Vec<(String, StepState, Option<String>)> {
+    steps
+        .iter()
+        .map(|s| (s.step.clone(), s.state, s.error.clone()))
+        .collect()
+}
+
+/// The pid a fake wrote to `pid_file`, waiting up to 5 s for the file.
+fn read_pid(pid_file: &Path) -> u32 {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(pid) = std::fs::read_to_string(pid_file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            return pid;
+        }
+        assert!(Instant::now() < until, "no pid in {}", pid_file.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether the `fake-exec` whose pid is in `pid_file` has ended, waiting up to 5 s. A process that holds the pid
+/// now but is not `fake-exec` took the pid over: Windows reuses pids quickly.
+fn fake_exec_gone(pid_file: &Path) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(read_pid(pid_file));
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut sys = System::new().unwrap();
+    loop {
+        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
+        let fake = sys.process(pid).is_some_and(|x| {
+            !matches!(x.status(), ProcessStatus::Zombie | ProcessStatus::Dead)
+                && x.name().to_string_lossy().starts_with("fake-exec")
+        });
+        if !fake {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The step token of a run, read from the engine's token directory while the run runs (the fake runs no hook,
+/// and the engine removes a run's unused token when the run ends).
+fn token_of(project: &Project, nonce: &str) -> Value {
+    let path = project.ops().join("engine/tokens").join(format!("{nonce}.json"));
+    serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))).unwrap()
+}
+
+/// The token files left in the engine's token directory.
+fn tokens_left(project: &Project) -> Vec<PathBuf> {
+    std::fs::read_dir(project.ops().join("engine/tokens"))
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default()
+}
+
+/// The `CASTER_STEP_TOKEN` of a dumped run.
+fn nonce_of(dump: &Value) -> String {
+    dump["env"]["CASTER_STEP_TOKEN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no step token: {dump:#}"))
+        .to_string()
+}
+
+/// Ticks until `ok` holds for the step records (at most `secs`); the records.
+fn tick_until(engine: &mut Engine, project: &Project, what: &str, secs: u64, ok: impl Fn(&[StepRecord]) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        engine.tick().unwrap_or_else(|e| panic!("tick: {e:?}"));
+        let steps = files::read_steps(&project.ops());
+        if ok(&steps) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}: {:#?}", summary(&steps));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The first step of a kind.
+fn first(project: &Project, kind: StepKind) -> Option<StepRecord> {
+    files::read_steps(&project.ops()).into_iter().find(|s| s.kind == kind)
+}
+
+fn ended(project: &Project, kind: StepKind) -> impl Fn(&[StepRecord]) -> bool + '_ {
+    move |_| first(project, kind).is_some_and(|s| s.state.is_final())
+}
+
+/// The stream lines of a step.
+fn stream(project: &Project, step: &str) -> Vec<Value> {
+    std::fs::read_to_string(files::stream_path(&project.ops(), step))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn of_type<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    lines.iter().filter(|l| l["type"] == kind).collect()
+}
+
+/// The ledger lines of a kind.
+fn ledger(project: &Project, kind: &str) -> Vec<Value> {
+    std::fs::read_to_string(project.ops().join("ledger.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|l| l["kind"] == kind)
+        .collect()
+}
+
+/// A slice built on its lane branch without the engine, and not yet reviewed: worktree, `lane setup`,
+/// `lane commit`, `lane report`. Returns the lane's head.
+fn built_by_hand(project: &Project, id: &str, file: &str) -> String {
+    project.briefed(id, &format!("Add {file}"), file);
+    project.push();
+    let ctx = project.ctx();
+    let lane = mech::lane_dir(ctx.project().unwrap(), id);
+    let lane_text = fwd(&lane);
+    std::fs::create_dir_all(lane.parent().unwrap()).unwrap();
+    project.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        &mech::lane_branch(id),
+        &lane_text,
+        "main",
+    ]);
+    project.op("lane.setup", json!({"dir": lane_text, "id": id}));
+    std::fs::create_dir_all(lane.join(file).parent().unwrap()).unwrap();
+    std::fs::write(lane.join(file), "hello\n").unwrap();
+    let mut here = project.ctx();
+    here.cwd = lane.clone();
+    let sha = caster::registry()
+        .run_json(
+            &here,
+            "lane.commit",
+            json!({"id": id, "summary": format!("add {file}")}),
+        )
+        .unwrap()
+        .json["sha"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let report = project.ops().join(format!("{id}.report.md"));
+    std::fs::write(&report, REPORT.replace("{id}", id).replace("{sha7}", &sha[..7])).unwrap();
+    project.op("lane.report", json!({"id": id, "file": report}));
+    sha
+}
+
+/// A review whose `id` and `reviewer` the engine fills in, naming the lane's HEAD (`{head}`, which the fake
+/// writes), the commit the step pinned.
+fn review_at_head() -> Value {
+    let mut r = clean_review();
+    let o = r.as_object_mut().unwrap();
+    o.remove("id");
+    o.insert("sha".into(), json!("{head}"));
+    o.insert("reviewer".into(), json!(""));
+    r
+}
+
+/// A hook's event line, which the CLI may write while the SessionStart hook runs: it is no stream line yet. Its
+/// `note` is the run's stdin, as the fake writes it.
+fn hook_line() -> Value {
+    json!({"type": "system", "subtype": "hook_started", "hook_event": "SessionStart", "note": "{prompt}"})
+}
+
+#[test]
+fn build_step_records_the_lane_report() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-build",
+        &[init(), said("Building."), result(REPORT_AT_HEAD, None)],
+        &commit_env(),
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+
+    let build = first(&project, StepKind::Build).unwrap();
+    assert_eq!(build.state, StepState::Done, "{build:#?}");
+    let lane = mech::lane_dir(project.ctx().project().unwrap(), S1);
+    let head = project.git(&["-C", &fwd(&lane), "rev-parse", "HEAD"]);
+    assert_eq!(
+        project.git(&["-C", &fwd(&lane), "log", "-1", "--format=%s"]),
+        "G1-S1: add the greeting"
+    );
+    assert_eq!(
+        build.result,
+        format!("build {S1}: report recorded (accepted yes, commit {})", &head[..7])
+    );
+    // The final message went to `lane report`: the ledger has the report, at the lane's head.
+    let reported = ledger(&project, "lane.reported");
+    assert_eq!(reported.len(), 1, "{reported:#?}");
+    assert_eq!(reported[0]["id"], S1);
+    assert_eq!(reported[0]["report"]["sha"], head.as_str());
+    assert_eq!(reported[0]["report"]["accepted"], "yes");
+    // The cost is the result's, and it is on the step's `step.ended` line too.
+    let mut cost = StepCost::default();
+    cost.usd_estimate = 0.25;
+    cost.input = 1100;
+    cost.output = 200;
+    cost.cache_read = 500;
+    assert_eq!(build.cost, Some(cost));
+    let agent = build.agent.unwrap();
+    assert_eq!(
+        (agent.role, agent.session_id.as_str()),
+        (Role::Lane, "fake-session-0001")
+    );
+    assert_eq!(agent.cwd, fwd(&lane));
+    let ended_line = ledger(&project, "step.ended")
+        .into_iter()
+        .find(|l| l["step"] == build.step.as_str())
+        .unwrap();
+    assert_eq!(ended_line["cost"]["usd_estimate"], 0.25);
+    assert_eq!(ended_line["cost"]["input"], 1100);
+    // The prompt on stdin was `lane plan`'s.
+    let plan = project.op("lane.plan", json!({"id": S1}));
+    assert_eq!(
+        of_type(&stream(&project, &build.step), "system")[0]["note"],
+        plan["prompt"]
+    );
+}
+
+#[test]
+fn review_step_records_the_structured_review() {
+    let project = Project::new();
+    let head = built_by_hand(&project, S1, FILE);
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-review",
+        &[init(), said("Reviewing."), result("Done.", Some(review_at_head()))],
+        &[],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the review ends",
+        120,
+        ended(&project, StepKind::Review),
+    );
+
+    let review = first(&project, StepKind::Review).unwrap();
+    assert_eq!(review.state, StepState::Done, "{review:#?}");
+    assert_eq!(
+        review.result,
+        format!("review {S1}: merge at {}, 0 finding(s)", &head[..7])
+    );
+    assert_eq!(
+        review.agent.as_ref().unwrap().cwd,
+        fwd(&mech::lane_dir(project.ctx().project().unwrap(), S1))
+    );
+    // The packet's commit was pinned at the start; the review named it.
+    assert_eq!(
+        review.agent.as_ref().unwrap().review_sha.as_deref(),
+        Some(head.as_str())
+    );
+    // The structured output went to `review record`, its id and reviewer filled in.
+    let recorded = ledger(&project, "review.recorded");
+    assert_eq!(recorded.len(), 1, "{recorded:#?}");
+    assert_eq!(
+        (&recorded[0]["id"], &recorded[0]["sha"], &recorded[0]["reviewer"]),
+        (&json!(S1), &json!(head), &json!("sonnet"))
+    );
+    let shown = project.op("review.show", json!({"id": S1}));
+    assert_eq!(shown["review"]["verdict"], "merge", "{shown:#}");
+    // The prompt on stdin was the review packet's.
+    let packet = project.op("review.packet", json!({"id": S1}));
+    assert_eq!(
+        of_type(&stream(&project, &review.step), "system")[0]["note"],
+        packet["prompt"]
+    );
+}
+
+#[test]
+fn brief_step_writes_lints_sends_findings_back_and_commits() {
+    let project = Project::new();
+    project.plan_slice(S1, "Add the greeting");
+    project.push();
+    let good = brief(S1, "Add the greeting", FILE);
+    let placeholder = good.replace("# G1-S1: Add the greeting", "# G1-S1: <title>");
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-brief",
+        &[init(), result("Here it is.", Some(json!({"brief": placeholder})))],
+        &[("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-brief")))],
+    );
+    queue.push(
+        "02-brief-again",
+        &[init(), result("{prompt}", Some(json!({"brief": good})))],
+        &[],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the brief ends",
+        120,
+        ended(&project, StepKind::Brief),
+    );
+
+    let step = first(&project, StepKind::Brief).unwrap();
+    assert_eq!(step.state, StepState::Done, "{step:#?}");
+    assert!(
+        step.result
+            .starts_with(&format!("brief {S1}: written, lint clean, committed ")),
+        "{}",
+        step.result
+    );
+    // The first brief's lint findings went back once, by `--resume`; the second brief was committed.
+    let lines = stream(&project, &step.step);
+    let inits = of_type(&lines, "system");
+    assert_eq!(inits.len(), 2, "two runs of one session: {lines:#?}");
+    let first_prompt = inits[0]["note"].as_str().unwrap();
+    assert!(
+        first_prompt.starts_with(&format!("Write the brief of slice {S1}: Add the greeting.")),
+        "{first_prompt}"
+    );
+    assert!(
+        first_prompt.contains("## Acceptance"),
+        "the skeleton's sections: {first_prompt}"
+    );
+    let sent_back = inits[1]["note"].as_str().unwrap();
+    assert!(
+        sent_back.contains(&format!("`caster brief lint {S1}` found")),
+        "{sent_back}"
+    );
+    assert!(sent_back.contains("PLACEHOLDER"), "{sent_back}");
+    let rel = project.op("brief.show", json!({"id": S1}))["path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        project.git(&["show", &format!("HEAD:{rel}")]).replace("\r\n", "\n"),
+        good.trim_end()
+    );
+    let subject = project.git(&["log", "-1", "--format=%s"]);
+    assert!(
+        subject.contains(S1) && subject.contains("Add the greeting"),
+        "{subject}"
+    );
+    assert!(
+        project.git(&["status", "--porcelain", "--", &rel]).is_empty(),
+        "the brief is committed"
+    );
+    assert_eq!(step.cost.as_ref().map(|c| c.usd_estimate), Some(0.5), "both runs count");
+    assert_eq!((step.lint_rounds, step.refused), (1, 0), "{step:#?}");
+    // The brief-writer reads only: no shell, no write tool; the engine writes, lints and commits.
+    let args = queue.read_dump("01-brief")["args"].clone();
+    let tools = args
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip_while(|a| *a != "--allowedTools")
+        .nth(1)
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string();
+    assert_eq!(tools, "Read,Grep,Glob,mcp__plugin_caster_team__ask_add", "{args}");
+    assert_eq!(args[7], "caster:brief-writer", "{args}");
+}
+
+#[test]
+fn step_argv_env_and_token_follow_the_role() {
+    let project = Project::new();
+    built_by_hand(&project, S1, FILE);
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-review",
+        &[hook_line(), init(), result("Done.", Some(review_at_head()))],
+        &[
+            ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-review"))),
+            ("FAKE_EXEC_DELAY_MS", "1500".into()),
+        ],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the review runs", 60, |_| {
+        queue.dump("01-review").is_file()
+    });
+    // The run's token, read while the SessionStart hook would still run (a hook's event line is no stream line):
+    // the fake runs no hook, so nothing consumes it.
+    let nonce = nonce_of(&queue.read_dump("01-review"));
+    let token = token_of(&project, &nonce);
+    // Engine §5: the first stream line came and the token is still there, so no registration happened: the
+    // engine removes it while the run goes on, and the session stays confined.
+    tick_until(
+        &mut engine,
+        &project,
+        "the first stream line removes the token",
+        60,
+        |_| tokens_left(&project).is_empty(),
+    );
+    assert!(
+        !first(&project, StepKind::Review).unwrap().state.is_final(),
+        "the token went with the first stream line, not with the run's end"
+    );
+    tick_until(
+        &mut engine,
+        &project,
+        "the review ends",
+        120,
+        ended(&project, StepKind::Review),
+    );
+    let review = first(&project, StepKind::Review).unwrap();
+    assert_eq!(review.state, StepState::Done, "{review:#?}");
+    assert!(
+        tokens_left(&project).is_empty(),
+        "a run's unused token goes with the run: {:?}",
+        tokens_left(&project)
+    );
+
+    let dump = queue.read_dump("01-review");
+    let args: Vec<String> = dump["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_string())
+        .collect();
+    let agent = review.agent.clone().unwrap();
+    let session = args[5].clone();
+    let ops = project.ops();
+    let shown = |a: &String| {
+        if a.starts_with('{') {
+            "<schema>".to_string()
+        } else if a.replace('\\', "/").ends_with("/engine/contracts/review.md") {
+            "<contract>".to_string()
+        } else {
+            a.clone()
+        }
+    };
+    assert_eq!(
+        args.iter().map(shown).collect::<Vec<_>>(),
+        [
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--session-id",
+            &session,
+            "--agent",
+            "caster:reviewer",
+            "--model",
+            "sonnet",
+            "--permission-mode",
+            "dontAsk",
+            "--allowedTools",
+            "Read,Grep,Glob,Bash,mcp__plugin_caster_team__ask_add",
+            "--max-turns",
+            "60",
+            "--json-schema",
+            "<schema>",
+            "--append-system-prompt-file",
+            "<contract>",
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&args[19]).unwrap(),
+        std::fs::read_to_string(files::dir(&ops).join("contracts").join("review.md")).unwrap()
+    );
+    // The session is a fresh UUID, picked before the spawn.
+    let parts: Vec<usize> = session.split('-').map(str::len).collect();
+    assert_eq!(parts, [8, 4, 4, 4, 12], "{session}");
+    let schema: Value = serde_json::from_str(&args[17]).unwrap();
+    assert_eq!(schema["title"], "Review");
+    assert_eq!(schema["required"], json!(["sha"]), "the review must name its commit");
+    assert!(
+        std::fs::read_to_string(files::dir(&ops).join("contracts").join("review.md"))
+            .unwrap()
+            .starts_with("# Engine step: review\n")
+    );
+    // The environment: the role, the step, the one-time token, two cargo jobs, and no API key.
+    let env = dump["env"].as_object().unwrap();
+    let get = |k: &str| env.get(k).and_then(Value::as_str).map(str::to_string);
+    assert_eq!(get("CASTER_ROLE").as_deref(), Some("reviewer"));
+    assert_eq!(get("CASTER_ENGINE_STEP"), Some(review.step.clone()));
+    assert_eq!(get("CARGO_BUILD_JOBS").as_deref(), Some("2"));
+    assert_eq!(
+        get("CASTER_ENGINE").as_deref(),
+        Some("1"),
+        "the agent marker reaches the step"
+    );
+    assert!(!env.keys().any(|k| k.eq_ignore_ascii_case("ANTHROPIC_API_KEY")));
+    assert_eq!(get("CASTER_STEP_TOKEN"), Some(nonce.clone()));
+    assert_eq!(nonce.len(), 32, "{nonce}");
+    // The token was written before the spawn, for this step and role, bound to the session the run starts.
+    assert_eq!(
+        (&token["step"], &token["role"], &token["slice"], &token["worktree"]),
+        (&json!(review.step), &json!("reviewer"), &json!(S1), &json!(agent.cwd))
+    );
+    assert_eq!(token["session_id"], session.as_str(), "{token:#}");
+    assert!(token.get("resume_of").is_none(), "{token:#}");
+    let created = chrono::DateTime::parse_from_rfc3339(token["created"].as_str().unwrap()).unwrap();
+    let expires = chrono::DateTime::parse_from_rfc3339(token["expires"].as_str().unwrap()).unwrap();
+    assert_eq!((expires - created).num_minutes(), 10);
+    assert_eq!(
+        fwd(Path::new(dump["cwd"].as_str().unwrap())).to_lowercase(),
+        agent.cwd.to_lowercase(),
+        "the review runs in the lane's worktree"
+    );
+    // The roles' tools: the lane writes in its worktree, the reviewer reads with a shell the hooks confine, and
+    // the brief-writer only reads; each may ask the owner (engine §7).
+    let lane = role_tools(Role::Lane).unwrap();
+    assert!(
+        lane.contains(&"Write".to_string()) && lane.contains(&"Edit".to_string()),
+        "{lane:?}"
+    );
+    assert!(lane.contains(&ASK_TOOL.to_string()), "{lane:?}");
+    assert_eq!(
+        role_tools(Role::Reviewer).unwrap(),
+        ["Read", "Grep", "Glob", "Bash", ASK_TOOL]
+    );
+    assert_eq!(
+        role_tools(Role::BriefWriter).unwrap(),
+        ["Read", "Grep", "Glob", ASK_TOOL]
+    );
+}
+
+#[test]
+fn bad_output_is_sent_back_once_then_fails() {
+    let project = Project::new();
+    built_by_hand(&project, S1, FILE);
+    let bad = json!({"sha": "{head}", "verdict": "ship it", "lenses": []});
+    let queue = Queue::new(&project);
+    queue.push("01-review", &[init(), result("First.", Some(bad.clone()))], &[]);
+    queue.push(
+        "02-review-again",
+        &[init(), result("Second.", Some(bad))],
+        &[("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02")))],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the review ends",
+        120,
+        ended(&project, StepKind::Review),
+    );
+
+    let review = first(&project, StepKind::Review).unwrap();
+    assert_eq!(review.state, StepState::Failed, "{review:#?}");
+    let error = review.error.clone().unwrap();
+    assert!(
+        error.contains("sent back once") && error.contains("review record"),
+        "{error}"
+    );
+    assert!(ledger(&project, "review.recorded").is_empty());
+    let inits = stream(&project, &review.step);
+    let inits = of_type(&inits, "system");
+    assert_eq!(inits.len(), 2, "one send-back");
+    let sent_back = inits[1]["note"].as_str().unwrap();
+    assert!(
+        sent_back.starts_with("`caster review record` refused your output: "),
+        "{sent_back}"
+    );
+    let session = review.agent.as_ref().map(|a| a.session_id.clone()).unwrap();
+    let args = queue.read_dump("02")["args"].clone();
+    assert_eq!(args[1], "--resume", "{args}");
+    assert_eq!(args[2], session.as_str(), "the same session: {args}");
+
+    // A result with is_error, or a subtype other than success, fails the step at once: nothing goes back.
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    let mut cut = result("Reached the turn limit.", None);
+    cut["subtype"] = json!("error_max_turns");
+    cut["is_error"] = json!(true);
+    queue.push("01-build", &[init(), cut], &[]);
+    queue.push("02-never", &[init(), result(REPORT_AT_HEAD, None)], &[]);
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let build = first(&project, StepKind::Build).unwrap();
+    assert_eq!(build.state, StepState::Failed);
+    assert_eq!(
+        build.error.as_deref(),
+        Some("the session ended with error_max_turns, is_error: Reached the turn limit.")
+    );
+    assert_eq!(of_type(&stream(&project, &build.step), "system").len(), 1, "no resume");
+    assert!(ledger(&project, "lane.reported").is_empty());
+}
+
+#[test]
+fn a_stall_is_resumed_once_then_fails() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    for (name, pid) in [("01-build", "01.pid"), ("02-build-resumed", "02.pid")] {
+        // The resume stalls while its SessionStart hook would still run, so its token is still there to read.
+        let first = if name == "01-build" { init() } else { hook_line() };
+        queue.push(
+            name,
+            &[first, init(), said("Thinking."), result(REPORT_AT_HEAD, None)],
+            &[
+                ("FAKE_EXEC_DELAY_MS", "60000".into()),
+                ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join(pid))),
+                ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump(name))),
+                // Each run starts a sleeping child: the stall kills the whole tree.
+                ("FAKE_EXEC_CHILD_PID_FILE", fwd(&queue.dir.join(format!("{pid}.child")))),
+            ],
+        );
+    }
+    let mut agents = agents();
+    agents.stall = Some(Duration::from_millis(1500));
+    let mut engine = engine_for(&project, agents, &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the resume runs", 60, |_| {
+        queue.dump("02-build-resumed").is_file()
+    });
+    let resume_token = token_of(&project, &nonce_of(&queue.read_dump("02-build-resumed")));
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+
+    let build = first(&project, StepKind::Build).unwrap();
+    assert_eq!(build.state, StepState::Failed, "{build:#?}");
+    assert!(
+        build.error.as_deref().unwrap().starts_with("stalled twice"),
+        "{build:#?}"
+    );
+    let lines = stream(&project, &build.step);
+    let inits = of_type(&lines, "system");
+    assert_eq!(inits.len(), 2, "one resume: {lines:#?}");
+    assert_eq!(inits[1]["note"], CONTINUE);
+    let resumed = queue.read_dump("02-build-resumed");
+    assert_eq!(resumed["args"][1], "--resume");
+    assert_eq!(resumed["env"]["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"], "1");
+    // The resume carried a fresh token of its own, bound to the session it resumes.
+    let first_nonce = nonce_of(&queue.read_dump("01-build"));
+    assert_ne!(nonce_of(&resumed), first_nonce, "a fresh token for each run");
+    let session = build.agent.as_ref().unwrap().session_id.clone();
+    assert_eq!(resumed["args"][2], session.as_str());
+    assert_eq!(
+        (&resume_token["resume_of"], &resume_token["step"], &resume_token["role"]),
+        (&json!(session), &json!(build.step), &json!("lane")),
+        "{resume_token:#}"
+    );
+    assert!(resume_token.get("session_id").is_none(), "{resume_token:#}");
+    assert!(tokens_left(&project).is_empty(), "{:?}", tokens_left(&project));
+    assert_eq!(build.stalls, 2, "{build:#?}");
+    for pid in ["01.pid", "02.pid", "01.pid.child", "02.pid.child"] {
+        assert!(
+            fake_exec_gone(&queue.dir.join(pid)),
+            "the stalled tree's process of {pid} was killed"
+        );
+    }
+}
+
+#[test]
+fn a_step_past_its_timeout_fails() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-build",
+        &[init(), result(REPORT_AT_HEAD, None)],
+        &[
+            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join("01.pid"))),
+        ],
+    );
+    queue.push("02-never", &[init(), result(REPORT_AT_HEAD, None)], &[]);
+    let mut agents = agents();
+    agents.timeout = Some(Duration::from_secs(2));
+    let mut engine = engine_for(&project, agents, &queue);
+    let _guard = engine.open().unwrap();
+    let started = Instant::now();
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+
+    let build = first(&project, StepKind::Build).unwrap();
+    assert_eq!(build.state, StepState::Failed, "{build:#?}");
+    assert!(build.error.as_deref().unwrap().starts_with("timed out"), "{build:#?}");
+    assert!(started.elapsed() < Duration::from_secs(60), "{:?}", started.elapsed());
+    assert!(build.ran_ms >= 1500, "the run time is on the record: {build:#?}");
+    assert_eq!(of_type(&stream(&project, &build.step), "system").len(), 1, "no resume");
+    assert!(fake_exec_gone(&queue.dir.join("01.pid")), "the process was killed");
+}
+
+#[test]
+fn restart_follows_a_live_step_and_applies_its_result() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-build",
+        &[
+            init(),
+            said("Building."),
+            said("Still building."),
+            result(REPORT_AT_HEAD, None),
+        ],
+        &[("FAKE_EXEC_DELAY_MS", "3000".into())],
+    );
+    // The first engine starts the build, then ends without a stop (a crash): its lock goes, the build goes on.
+    let mut first_engine = engine_for(&project, agents(), &queue);
+    let guard = first_engine.open().unwrap();
+    tick_until(&mut first_engine, &project, "the build runs", 60, |_| {
+        first(&project, StepKind::Build).is_some_and(|s| s.agent.is_some_and(|a| a.pid.is_some()))
+    });
+    drop(guard);
+    drop(first_engine);
+    let build = first(&project, StepKind::Build).unwrap();
+    let agent = build.agent.clone().unwrap();
+    assert!(process_matches(agent.pid, agent.pid_started), "the build still runs");
+
+    // The next engine finds it alive, follows it by its pid, and applies its result from the stream.
+    let mut next = engine_for(&project, agents(), &queue);
+    let _guard = next.open().unwrap();
+    let rec = files::read_step(&project.ops(), &build.step).unwrap();
+    assert_eq!(
+        (rec.state, rec.recoveries),
+        (StepState::Running, 0),
+        "followed, not resumed"
+    );
+    tick_until(
+        &mut next,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let rec = files::read_step(&project.ops(), &build.step).unwrap();
+    assert_eq!(rec.state, StepState::Done, "{rec:#?}");
+    assert!(
+        rec.result
+            .starts_with(&format!("build {S1}: report recorded (accepted yes")),
+        "{}",
+        rec.result
+    );
+    assert_eq!(rec.recoveries, 0);
+    assert_eq!(ledger(&project, "lane.reported").len(), 1);
+    assert_eq!(of_type(&stream(&project, &build.step), "system").len(), 1, "one run");
+    assert!(
+        ledger(&project, "step.started")
+            .iter()
+            .filter(|l| l["step"] == build.step.as_str())
+            .count()
+            == 1,
+        "the build started once"
+    );
+}
+
+#[test]
+fn stop_cancels_and_the_next_start_resumes_the_session() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-build",
+        &[init(), said("Building."), result(REPORT_AT_HEAD, None)],
+        &[
+            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join("01.pid"))),
+        ],
+    );
+    queue.push(
+        "02-build-resumed",
+        &[init(), said("Going on."), result(REPORT_AT_HEAD, None)],
+        &[("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02")))],
+    );
+    let mut engine_a = engine_for(&project, agents(), &queue);
+    let guard = engine_a.open().unwrap();
+    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+        first(&project, StepKind::Build).is_some_and(|s| s.state == StepState::Running && s.agent.is_some())
+    });
+    let build = first(&project, StepKind::Build).unwrap().step;
+
+    // The owner's stop: the build's process tree is killed and the step stays resumable.
+    let cancelled = engine_a.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    assert_eq!(cancelled, std::slice::from_ref(&build));
+    let rec = files::read_step(&project.ops(), &build).unwrap();
+    assert_eq!((rec.state, rec.resumable), (StepState::Cancelled, true), "{rec:#?}");
+    assert!(fake_exec_gone(&queue.dir.join("01.pid")), "the stop killed the build");
+    let session = rec.agent.as_ref().unwrap().session_id.clone();
+
+    // The next start resumes it in its session, and it ends with its report.
+    let mut engine_b = engine_for(&project, agents(), &queue);
+    let _guard = engine_b.open().unwrap();
+    let rec = files::read_step(&project.ops(), &build).unwrap();
+    assert_eq!((rec.state, rec.recoveries), (StepState::Running, 0), "{rec:#?}");
+    tick_until(
+        &mut engine_b,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let rec = files::read_step(&project.ops(), &build).unwrap();
+    assert_eq!(rec.state, StepState::Done, "{rec:#?}");
+    let dump = queue.read_dump("02");
+    assert_eq!(
+        (&dump["args"][1], &dump["args"][2]),
+        (&json!("--resume"), &json!(session)),
+        "{dump:#}"
+    );
+    assert_eq!(dump["env"]["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"], "1");
+    let lines = stream(&project, &build);
+    let inits = of_type(&lines, "system");
+    assert_eq!(inits.len(), 2);
+    assert_eq!(inits[1]["note"], CONTINUE);
+    assert_eq!(
+        of_type(&lines, "caster").len(),
+        1,
+        "the resume marked the stream: {lines:#?}"
+    );
+    assert_eq!(queue.left(), 0);
+    let token = dump["env"]["CASTER_STEP_TOKEN"].as_str().unwrap_or_default();
+    assert_eq!(token.len(), 32, "the resume carried a fresh token: {dump:#}");
+}
+
+/// A review naming `id` and `sha`.
+fn review_with(id: &str, sha: &str) -> Value {
+    let mut r = review_at_head();
+    r["id"] = json!(id);
+    r["sha"] = json!(sha);
+    r
+}
+
+/// Ticks a fresh engine of `project` until its first step of `kind` ends; the step.
+fn run_until_ended(project: &Project, agents: ClaudeAgents, queue: &Queue, kind: StepKind) -> StepRecord {
+    let mut engine = engine_for(project, agents, queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, project, "the step ends", 120, ended(project, kind));
+    first(project, kind).unwrap()
+}
+
+#[test]
+fn a_review_of_another_commit_or_slice_is_sent_back() {
+    // Another commit goes back once; the corrected review is recorded, its sha in full and its reviewer the
+    // engine's, whatever the model wrote there.
+    let project = Project::new();
+    let head = built_by_hand(&project, S1, FILE);
+    let queue = Queue::new(&project);
+    let other = "0123456789abcdef0123456789abcdef01234567";
+    let mut wrong = review_with(S1, other);
+    wrong["reviewer"] = json!("someone else");
+    queue.push("01-review", &[init(), result("First.", Some(wrong))], &[]);
+    let mut right = review_with(S1, &head[..8]);
+    right["reviewer"] = json!("someone else");
+    queue.push("02-review-again", &[init(), result("Second.", Some(right))], &[]);
+    let review = run_until_ended(&project, agents(), &queue, StepKind::Review);
+    assert_eq!(review.state, StepState::Done, "{review:#?}");
+    assert_eq!(review.refused, 1, "{review:#?}");
+    let lines = stream(&project, &review.step);
+    let sent_back = of_type(&lines, "system")[1]["note"].as_str().unwrap().to_string();
+    assert!(
+        sent_back.starts_with(&format!(
+            "Your review names commit {other}, but the review packet's commit is {head}."
+        )),
+        "{sent_back}"
+    );
+    let recorded = ledger(&project, "review.recorded");
+    assert_eq!(recorded.len(), 1, "{recorded:#?}");
+    assert_eq!(
+        (&recorded[0]["sha"], &recorded[0]["reviewer"]),
+        (&json!(head), &json!("sonnet"))
+    );
+
+    // Another slice goes back once, then fails the step.
+    let project = Project::new();
+    built_by_hand(&project, S1, FILE);
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-review",
+        &[init(), result("First.", Some(review_with("G9-S9", "")))],
+        &[],
+    );
+    queue.push(
+        "02-review-again",
+        &[init(), result("Second.", Some(review_with("G9-S9", "")))],
+        &[],
+    );
+    let review = run_until_ended(&project, agents(), &queue, StepKind::Review);
+    assert_eq!(review.state, StepState::Failed, "{review:#?}");
+    let error = review.error.clone().unwrap();
+    assert!(
+        error.starts_with(
+            "the output still fails after it was sent back once: Your review names slice G9-S9, but this step \
+             reviews G1-S1."
+        ),
+        "{error}"
+    );
+    let lines = stream(&project, &review.step);
+    assert!(
+        of_type(&lines, "system")[1]["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("Your review names slice G9-S9"),
+        "{lines:#?}"
+    );
+    assert!(ledger(&project, "review.recorded").is_empty());
+
+    // A review that names no commit goes back once, then fails the step: the engine never fills it in.
+    let project = Project::new();
+    let head = built_by_hand(&project, S1, FILE);
+    let queue = Queue::new(&project);
+    queue.push("01-review", &[init(), result("First.", Some(review_with(S1, "")))], &[]);
+    queue.push(
+        "02-review-again",
+        &[init(), result("Second.", Some(review_with(S1, " ")))],
+        &[],
+    );
+    let review = run_until_ended(&project, agents(), &queue, StepKind::Review);
+    assert_eq!(review.state, StepState::Failed, "{review:#?}");
+    let error = review.error.clone().unwrap();
+    assert!(
+        error.starts_with(&format!(
+            "the output still fails after it was sent back once: Your review names no commit; the review \
+             packet's commit is {head}."
+        )),
+        "{error}"
+    );
+    assert!(ledger(&project, "review.recorded").is_empty());
+}
+
+/// Engine §5: a run's token goes as soon as a step token registered the run's session (its hook consumed it),
+/// before any stream line.
+#[test]
+fn a_runs_token_goes_once_its_session_is_registered() {
+    let project = Project::new();
+    built_by_hand(&project, S1, FILE);
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-review",
+        &[hook_line(), init(), result("Done.", Some(review_at_head()))],
+        &[
+            ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-review"))),
+            ("FAKE_EXEC_DELAY_MS", "4000".into()),
+        ],
+    );
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the review runs", 60, |_| {
+        queue.dump("01-review").is_file()
+    });
+    let nonce = nonce_of(&queue.read_dump("01-review"));
+    token_of(&project, &nonce);
+    let review = first(&project, StepKind::Review).unwrap();
+
+    // The registration the run's SessionStart hook writes (the fake runs none).
+    let mut entry = caster_hooks::files::SessionEntry::default();
+    entry.session_id = review.agent.as_ref().unwrap().session_id.clone();
+    entry.role = Role::Reviewer;
+    entry.via = Some(caster_contracts::ledger::RoleVia::StepToken);
+    entry.registered_at = Some(chrono::Utc::now());
+    entry.step = Some(review.step.clone());
+    entry.slice = Some(S1.into());
+    let mut sessions = caster_hooks::files::SessionsFile::default();
+    sessions.sessions.push(entry);
+    std::fs::write(
+        project.ops().join("sessions.json"),
+        serde_json::to_string(&sessions).unwrap(),
+    )
+    .unwrap();
+
+    tick_until(&mut engine, &project, "the registration removes the token", 60, |_| {
+        tokens_left(&project).is_empty()
+    });
+    let lines = stream(&project, &review.step);
+    assert!(
+        !lines.iter().any(|l| l["subtype"] == "init"),
+        "the token went before the first stream line: {lines:#?}"
+    );
+    tick_until(
+        &mut engine,
+        &project,
+        "the review ends",
+        120,
+        ended(&project, StepKind::Review),
+    );
+    assert_eq!(first(&project, StepKind::Review).unwrap().state, StepState::Done);
+}
+
+#[test]
+fn a_refused_build_report_is_sent_back_once() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-build",
+        &[init(), result("I am done, trust me.", None)],
+        &commit_env(),
+    );
+    queue.push(
+        "02-build-again",
+        &[init(), result(REPORT_AT_HEAD, None)],
+        &[("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02")))],
+    );
+    let build = run_until_ended(&project, agents(), &queue, StepKind::Build);
+    assert_eq!(
+        build.state,
+        StepState::Done,
+        "{build:#?}
+{:#?}",
+        stream(&project, &build.step)
+    );
+    assert_eq!(build.refused, 1, "{build:#?}");
+    // The run 01 committed in the lane, yet no review started while the report went back: the slice was busy.
+    let args = queue.read_dump("02")["args"].clone();
+    let session = build.agent.as_ref().unwrap().session_id.clone();
+    assert_eq!((&args[1], &args[2]), (&json!("--resume"), &json!(session)), "{args}");
+    assert!(first(&project, StepKind::Review).is_none_or(|r| r.started_at >= build.ended_at));
+    let lines = stream(&project, &build.step);
+    let inits = of_type(&lines, "system");
+    assert_eq!(inits.len(), 2, "one send-back: {lines:#?}");
+    let sent_back = inits[1]["note"].as_str().unwrap();
+    assert!(
+        sent_back.starts_with("`caster lane report` refused your output: "),
+        "{sent_back}"
+    );
+    assert!(
+        sent_back.ends_with("End with the lane report of your contract as your final message, and nothing else."),
+        "{sent_back}"
+    );
+    assert_eq!(of_type(&lines, "caster").len(), 1, "the send-back marked the stream");
+    assert_eq!(ledger(&project, "lane.reported").len(), 1);
+}
+
+#[test]
+fn a_brief_refused_twice_fails() {
+    let project = Project::new();
+    project.plan_slice(S1, "Add the greeting");
+    project.push();
+    let before = project.git(&["rev-parse", "HEAD"]);
+    let queue = Queue::new(&project);
+    queue.push("01-brief", &[init(), result("Here it is, in prose.", None)], &[]);
+    queue.push("02-brief-again", &[init(), result("Again in prose.", None)], &[]);
+    let step = run_until_ended(&project, agents(), &queue, StepKind::Brief);
+    assert_eq!(step.state, StepState::Failed, "{step:#?}");
+    let error = step.error.clone().unwrap();
+    assert!(
+        error.starts_with(
+            "the output still fails after it was sent back once: Your session ended without the brief's text"
+        ),
+        "{error}"
+    );
+    assert_eq!((step.refused, step.lint_rounds), (1, 0), "{step:#?}");
+    assert_eq!(
+        of_type(&stream(&project, &step.step), "system").len(),
+        2,
+        "no third run of the step"
+    );
+    assert_eq!(project.git(&["rev-parse", "HEAD"]), before, "nothing committed");
+}
+
+#[test]
+fn a_failed_start_removes_its_token() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    let missing = fwd(&project.repo.scratch().join("no-such-claude.exe"));
+    let build = run_until_ended(&project, ClaudeAgents::new(missing), &queue, StepKind::Build);
+    assert_eq!(build.state, StepState::Failed, "{build:#?}");
+    let error = build.error.clone().unwrap();
+    assert!(
+        error.starts_with("the agent did not start: claude did not start: "),
+        "{error}"
+    );
+    assert!(
+        tokens_left(&project).is_empty(),
+        "the token of a start that failed is removed: {:?}",
+        tokens_left(&project)
+    );
+}
+
+#[test]
+fn claude_auth_and_cargo_jobs_shape_the_step_environment() {
+    let engine_env = [
+        ("ANTHROPIC_API_KEY", "test-api-key-value"),
+        ("ANTHROPIC_AUTH_TOKEN", "test-auth-token-value"),
+        ("CASTER_UP_TOKEN", "test-up-token-value"),
+        ("CASTER_ENGINE_TOKEN", "test-engine-token-value"),
+    ];
+    let inherit = "\n[engine]\nclaude_auth = \"inherit\"\ncargo_jobs = 3\n";
+    for (config, inherits, jobs) in [(None, false, "2"), (Some(inherit), true, "3")] {
+        let project = Project::new();
+        if let Some(c) = config {
+            project.configure(c);
+        }
+        project.briefed(S1, "Add the greeting", FILE);
+        project.push();
+        let queue = Queue::new(&project);
+        let mut env = commit_env();
+        env.push(("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-build"))));
+        queue.push("01-build", &[init(), result(REPORT_AT_HEAD, None)], &env);
+        let mut engine = engine_with_env(&project, agents(), &queue, &engine_env);
+        let _guard = engine.open().unwrap();
+        tick_until(
+            &mut engine,
+            &project,
+            "the build ends",
+            120,
+            ended(&project, StepKind::Build),
+        );
+        let build = first(&project, StepKind::Build).unwrap();
+        assert_eq!(build.state, StepState::Done, "{build:#?}");
+        let dump = queue.read_dump("01-build");
+        let env = dump["env"].as_object().unwrap();
+        let get = |k: &str| {
+            env.iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(k))
+                .and_then(|(_, v)| v.as_str())
+                .map(str::to_string)
+        };
+        if inherits {
+            assert_eq!(get("ANTHROPIC_API_KEY").as_deref(), Some("test-api-key-value"));
+            assert_eq!(get("ANTHROPIC_AUTH_TOKEN").as_deref(), Some("test-auth-token-value"));
+        } else {
+            assert_eq!(get("ANTHROPIC_API_KEY"), None, "the subscription: no API key");
+            assert_eq!(get("ANTHROPIC_AUTH_TOKEN"), None);
+        }
+        assert_eq!(get("CASTER_UP_TOKEN"), None, "never a session's token");
+        assert_eq!(get("CASTER_ENGINE_TOKEN"), None, "never the engine's token");
+        assert_eq!(get("CARGO_BUILD_JOBS").as_deref(), Some(jobs));
+    }
+}
+
+#[test]
+fn the_timeout_counts_run_time_not_downtime() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-build",
+        &[init(), said("Building."), result(REPORT_AT_HEAD, None)],
+        &[("FAKE_EXEC_DELAY_MS", "60000".into())],
+    );
+    let mut resumed = commit_env();
+    resumed.push(("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02"))));
+    queue.push("02-build-resumed", &[init(), result(REPORT_AT_HEAD, None)], &resumed);
+    let limited = || {
+        let mut a = agents();
+        a.timeout = Some(Duration::from_secs(60));
+        a
+    };
+    let mut engine_a = engine_for(&project, limited(), &queue);
+    let guard = engine_a.open().unwrap();
+    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+        first(&project, StepKind::Build).is_some_and(|s| s.agent.is_some_and(|a| a.pid.is_some()))
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    engine_a.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    let mut rec = first(&project, StepKind::Build).unwrap();
+    assert!(
+        rec.ran_ms >= 500 && rec.ran_ms < 60_000,
+        "the stop wrote the run's time: {rec:#?}"
+    );
+    // Three hours pass while no engine runs: the step started long before its 60 s timeout, but ran a second.
+    rec.started_at = Some(chrono::Utc::now() - chrono::Duration::hours(3));
+    store::write_step(&project.ops(), &rec).unwrap();
+
+    let mut engine_b = engine_for(&project, limited(), &queue);
+    let _guard = engine_b.open().unwrap();
+    tick_until(
+        &mut engine_b,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let rec = first(&project, StepKind::Build).unwrap();
+    assert_eq!(rec.state, StepState::Done, "resumed, not timed out: {rec:#?}");
+    assert!(queue.dump("02").is_file(), "the resume ran");
+    assert!(rec.ran_ms < 60_000, "{rec:#?}");
+}
+
+#[test]
+fn a_refusal_before_a_restart_counts_after_it() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    queue.push("01-build", &[init(), result("Not a report.", None)], &[]);
+    queue.push(
+        "02-build-again",
+        &[init(), said("Fixing it."), result(REPORT_AT_HEAD, None)],
+        &[
+            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02"))),
+        ],
+    );
+    queue.push("03-build-resumed", &[init(), result("Still not a report.", None)], &[]);
+    queue.push("04-never", &[init(), result(REPORT_AT_HEAD, None)], &[]);
+
+    // The first engine sends the bad report back once; a stop cuts the second run.
+    let mut engine_a = engine_for(&project, agents(), &queue);
+    let guard = engine_a.open().unwrap();
+    tick_until(&mut engine_a, &project, "the send-back runs", 60, |_| {
+        queue.dump("02").is_file()
+            && first(&project, StepKind::Build)
+                .is_some_and(|s| s.refused == 1 && s.agent.is_some_and(|a| a.pid.is_some()))
+    });
+    engine_a.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    let rec = first(&project, StepKind::Build).unwrap();
+    assert_eq!(
+        (rec.state, rec.resumable, rec.refused),
+        (StepState::Cancelled, true, 1),
+        "{rec:#?}"
+    );
+
+    // The next engine resumes it; a second refusal fails the step: once means once per step.
+    let mut engine_b = engine_for(&project, agents(), &queue);
+    let _guard = engine_b.open().unwrap();
+    tick_until(
+        &mut engine_b,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let rec = first(&project, StepKind::Build).unwrap();
+    assert_eq!(rec.state, StepState::Failed, "{rec:#?}");
+    let error = rec.error.clone().unwrap();
+    assert!(
+        error.starts_with("the output still fails after it was sent back once: `caster lane report` refused"),
+        "{error}"
+    );
+    assert_eq!(rec.refused, 1);
+    assert_eq!(queue.left(), 1, "no fourth run");
+    let lines = stream(&project, &rec.step);
+    assert_eq!(of_type(&lines, "system").len(), 3, "{lines:#?}");
+    assert_eq!(of_type(&lines, "caster").len(), 2, "each resume marked the stream");
+}
+
+/// A build that a first engine starts and leaves running (it ends without a stop): its run streams its first
+/// lines, then waits a minute per line. Returns the second engine, opened with `agents`, and the step.
+fn followed_build(
+    project: &Project,
+    queue: &Queue,
+    agents_b: ClaudeAgents,
+) -> (Engine, store::EngineLockGuard, StepRecord) {
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    queue.push(
+        "01-build",
+        &[
+            init(),
+            said("Building."),
+            said("Still building."),
+            result(REPORT_AT_HEAD, None),
+        ],
+        &[
+            ("FAKE_EXEC_DELAY_MS", "60000".into()),
+            ("FAKE_EXEC_PID_FILE", fwd(&queue.dir.join("01.pid"))),
+        ],
+    );
+    let mut engine_a = engine_for(project, agents(), queue);
+    let guard = engine_a.open().unwrap();
+    tick_until(&mut engine_a, project, "the build runs", 60, |_| {
+        first(project, StepKind::Build).is_some_and(|s| s.agent.is_some_and(|a| a.pid.is_some()))
+    });
+    drop(guard);
+    drop(engine_a);
+    let build = first(project, StepKind::Build).unwrap();
+    let agent = build.agent.clone().unwrap();
+    assert!(
+        agent.pid_started.is_some(),
+        "the start time was recorded at the spawn: {agent:#?}"
+    );
+    assert!(process_matches(agent.pid, agent.pid_started));
+    let mut engine_b = engine_for(project, agents_b, queue);
+    let guard_b = engine_b.open().unwrap();
+    let rec = files::read_step(&project.ops(), &build.step).unwrap();
+    assert_eq!(
+        (rec.state, rec.recoveries),
+        (StepState::Running, 0),
+        "followed: {rec:#?}"
+    );
+    (engine_b, guard_b, build)
+}
+
+#[test]
+fn a_followed_step_stalls_times_out_and_stops_by_its_pid() {
+    // A stall: the followed process is killed by its pid, and the step resumes once in its session.
+    let project = Project::new();
+    let queue = Queue::new(&project);
+    let mut stalling = agents();
+    stalling.stall = Some(Duration::from_millis(1500));
+    let (mut engine, _guard, build) = followed_build(&project, &queue, stalling);
+    queue.push(
+        "02-build-resumed",
+        &[init(), result(REPORT_AT_HEAD, None)],
+        &commit_env(),
+    );
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let rec = files::read_step(&project.ops(), &build.step).unwrap();
+    assert_eq!(rec.state, StepState::Done, "{rec:#?}");
+    assert_eq!(rec.stalls, 1, "{rec:#?}");
+    assert!(
+        fake_exec_gone(&queue.dir.join("01.pid")),
+        "the stalled process was killed"
+    );
+    let lines = stream(&project, &build.step);
+    let inits = of_type(&lines, "system");
+    assert_eq!(
+        (inits.len(), inits[1]["note"].as_str()),
+        (2, Some(CONTINUE)),
+        "{lines:#?}"
+    );
+
+    // The timeout: the followed process is killed by its pid, and the step fails.
+    let project = Project::new();
+    let queue = Queue::new(&project);
+    let mut timed = agents();
+    timed.timeout = Some(Duration::from_secs(2));
+    let (mut engine, _guard, build) = followed_build(&project, &queue, timed);
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        60,
+        ended(&project, StepKind::Build),
+    );
+    let rec = files::read_step(&project.ops(), &build.step).unwrap();
+    assert_eq!(rec.state, StepState::Failed, "{rec:#?}");
+    assert!(rec.error.as_deref().unwrap().starts_with("timed out"), "{rec:#?}");
+    assert!(
+        fake_exec_gone(&queue.dir.join("01.pid")),
+        "the timed-out process was killed"
+    );
+
+    // A stop: the followed process is killed by its pid, and the step stays resumable.
+    let project = Project::new();
+    let queue = Queue::new(&project);
+    let (mut engine, guard, build) = followed_build(&project, &queue, agents());
+    engine.tick().unwrap();
+    let cancelled = engine.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    assert_eq!(cancelled, std::slice::from_ref(&build.step));
+    let rec = files::read_step(&project.ops(), &build.step).unwrap();
+    assert_eq!((rec.state, rec.resumable), (StepState::Cancelled, true), "{rec:#?}");
+    assert!(
+        fake_exec_gone(&queue.dir.join("01.pid")),
+        "the stop killed the followed process"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Owner questions (brief E2, engine §7).
+
+const S2: &str = "G1-S2";
+const S3: &str = "G1-S3";
+const FILE3: &str = "src/third.txt";
+
+/// The registration the run's SessionStart hook writes for `rec`'s session (the fake runs no hook), added to
+/// `sessions.json`.
+fn register(project: &Project, rec: &StepRecord, role: Role) {
+    let path = project.ops().join("sessions.json");
+    let mut file: caster_hooks::files::SessionsFile = caster_io::opsfs::read_json(&path).unwrap_or_default();
+    let mut entry = caster_hooks::files::SessionEntry::default();
+    entry.session_id = rec.agent.as_ref().unwrap().session_id.clone();
+    entry.role = role;
+    entry.via = Some(caster_contracts::ledger::RoleVia::StepToken);
+    entry.registered_at = Some(chrono::Utc::now());
+    entry.step = Some(rec.step.clone());
+    entry.slice = rec.slice.clone();
+    entry.worktree = Some(rec.agent.as_ref().unwrap().cwd.clone());
+    file.sessions.push(entry);
+    caster_io::opsfs::write_json(&path, &file).unwrap();
+}
+
+/// `ask add` as the MCP server of `step`'s session runs it (`ctx.mcp`): in the session's environment
+/// (`CASTER_ENGINE_STEP`), with no argument that names the step. Returns the question's number.
+fn ask_from(project: &Project, step: &str, title: &str, default: Option<&str>, blocks: &[&str]) -> u64 {
+    let mut ctx = caster::context_in(project.root(), project.env_with(&[("CASTER_ENGINE_STEP", step)])).unwrap();
+    ctx.mcp = true;
+    let input = json!({
+        "title": title, "question": format!("{title}?"), "default": default, "blocks": blocks,
+    });
+    caster::registry()
+        .run_json(&ctx, "ask.add", input)
+        .unwrap_or_else(|e| panic!("ask add: {e:?}"))
+        .json["n"]
+        .as_u64()
+        .unwrap()
+}
+
+/// The first build step of a slice.
+fn build_of(project: &Project, id: &str) -> Option<StepRecord> {
+    files::read_steps(&project.ops())
+        .into_iter()
+        .find(|s| s.kind == StepKind::Build && s.slice.as_deref() == Some(id))
+}
+
+/// Ticks until `id`'s build runs with a process, and returns it.
+fn build_running(engine: &mut Engine, project: &Project, id: &str) -> StepRecord {
+    tick_until(engine, project, "the build runs", 60, |_| {
+        build_of(project, id)
+            .is_some_and(|b| b.state == StepState::Running && b.agent.as_ref().is_some_and(|a| a.pid.is_some()))
+    });
+    build_of(project, id).unwrap()
+}
+
+/// Ticks until `id`'s build waits on the owner, and returns it.
+fn build_waiting(engine: &mut Engine, project: &Project, id: &str) -> StepRecord {
+    tick_until(engine, project, "the build waits on the owner", 60, |_| {
+        build_of(project, id).is_some_and(|b| b.state == StepState::WaitingOwner)
+    });
+    build_of(project, id).unwrap()
+}
+
+/// A build run that ends its turn waiting on `line`, slowly enough for the test to register its session and ask.
+fn waiting_run(queue: &Queue, name: &str, line: &str) {
+    queue.push(
+        name,
+        &[
+            init(),
+            said("The wording of the greeting is the owner's call."),
+            result(&format!("I asked the owner.\n{line}"), None),
+        ],
+        &[
+            ("FAKE_EXEC_DELAY_MS", "1500".into()),
+            ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump(name))),
+        ],
+    );
+}
+
+/// The run after the answers: it commits the greeting and reports.
+fn answered_run(queue: &Queue, name: &str) {
+    let mut env = commit_env();
+    env.push(("FAKE_EXEC_ENV_FILE", fwd(&queue.dump(name))));
+    queue.push(name, &[init(), result(REPORT_AT_HEAD, None)], &env);
+}
+
+/// The stdin of a step's runs, in order: the `note` of each `init` line the fake wrote.
+fn prompts(project: &Project, step: &str) -> Vec<String> {
+    stream(project, step)
+        .iter()
+        .filter(|l| l["type"] == "system" && l["subtype"] == "init")
+        .map(|l| l["note"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// `caster <args>` through the built binary, in the project's environment (no terminal, no agent marker), with
+/// `stdin` on its standard input; the exit code and the standard output.
+fn caster_cli(project: &Project, args: &[&str], stdin: &str) -> (Option<i32>, String) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(caster_testkit::built_bin("caster"))
+        .args(args)
+        .current_dir(project.root())
+        .env_clear()
+        .envs(project.vars())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("caster runs");
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The owner's answer to `Q<n>` through the built binary, as the owner gives it: `caster ask answer` needs a
+/// terminal, which a test has not, so the binary refuses it; the owner's prompt `Q<n>: <text>` in their own
+/// Claude Code session records it, through the UserPromptSubmit hook the session runs (`caster hook user-prompt`).
+fn answer_through_the_cli(project: &Project, n: u32, text: &str) {
+    let tag = n.to_string();
+    let (code, out) = caster_cli(project, &["ask", "answer", &tag, text, "--json"], "");
+    let env: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(
+        (code, &env["ok"], &env["error"]["code"]),
+        (Some(6), &json!(false), &json!("OWNER_ONLY")),
+        "no terminal, no owner act: {env:#}"
+    );
+    let stdin = json!({
+        "session_id": "owner-session", "transcript_path": "/tmp/session.jsonl", "cwd": fwd(project.root()),
+        "hook_event_name": "UserPromptSubmit", "prompt": format!("Q{n}: {text}"),
+    });
+    let (code, out) = caster_cli(project, &["hook", "user-prompt"], &stdin.to_string());
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains(&format!("Owner act recorded: answer to Q{n}.")),
+        "the hook recorded the answer: {out}"
+    );
+}
+
+/// Waits until the `fake-exec` whose pid is in `pid_file` has ended (at most 30 s).
+fn until_fake_exec_gone(pid_file: &Path) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !fake_exec_gone(pid_file) {
+        assert!(Instant::now() < until, "the run never ended");
+    }
+}
+
+/// The ledger lines of a kind for one step.
+fn step_lines(project: &Project, kind: &str, step: &str) -> Vec<Value> {
+    ledger(project, kind)
+        .into_iter()
+        .filter(|l| l["step"] == step)
+        .collect()
+}
+
+/// Engine §7: a build whose final message ends `Status: waiting on Q1`, a question it asked, becomes
+/// `waiting_owner` and keeps its session; its question's `blocks` slice does not launch, while another slice
+/// launches although `[engine] max_agents = 1`: a waiting step is not running.
+#[test]
+fn a_step_ending_waiting_becomes_waiting_owner_and_blocks_its_slices() {
+    let project = Project::new();
+    project.configure("\n[engine]\nmax_agents = 1\n");
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    waiting_run(&queue, "01-build", "Status: waiting on Q1");
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    let build = build_running(&mut engine, &project, S1);
+    register(&project, &build, Role::Lane);
+    assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[S2]), 1);
+
+    let waiting = build_waiting(&mut engine, &project, S1);
+    assert_eq!(waiting.questions, ["Q1"]);
+    assert!(
+        waiting.waiting_since.is_some() && waiting.ended_at.is_none(),
+        "{waiting:#?}"
+    );
+    assert_eq!(waiting.result, "waiting on the owner: Q1");
+    let agent = waiting.agent.clone().unwrap();
+    assert_eq!(agent.session_id, "fake-session-0001", "the session is kept");
+    assert_eq!(
+        (agent.pid, agent.pid_started),
+        (None, None),
+        "no process while it waits"
+    );
+    assert_eq!(waiting.cost.as_ref().map(|c| c.usd_estimate), Some(0.25));
+    let line = step_lines(&project, "step.waiting", &waiting.step);
+    assert_eq!(line.len(), 1, "{line:#?}");
+    assert_eq!((&line[0]["questions"], &line[0]["slice"]), (&json!([1]), &json!(S1)));
+    assert!(step_lines(&project, "step.ended", &waiting.step).is_empty());
+    assert!(
+        ledger(&project, "lane.reported").is_empty(),
+        "the waiting turn is no report"
+    );
+
+    // `engine status` names it, and `next` lists its question first among the owner's items, naming the step.
+    let status = caster_state::engine::status(project.ctx().project().unwrap(), &project.env_with(&[]), 50);
+    assert_eq!(status.waiting.len(), 1);
+    assert_eq!(
+        (status.waiting[0].step.as_str(), &status.waiting[0].questions),
+        (waiting.step.as_str(), &vec!["Q1".to_string()])
+    );
+    let text = caster::registry()
+        .run_json(&project.ctx(), "engine.status", json!({}))
+        .unwrap()
+        .text;
+    assert!(
+        text.contains(&format!("Waiting on the owner: {} (build {S1}) on Q1", waiting.step)),
+        "{text}"
+    );
+    let next = project.op("next", json!({}));
+    let asks: Vec<&Value> = next["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["kind"] == "ask_owner")
+        .collect();
+    assert_eq!(asks.len(), 1, "{next:#}");
+    let why = asks[0]["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("question 1 open: Greeting (default hello)")
+            && why.contains(&format!("the build {S1} step {} waits on it", waiting.step)),
+        "{why}"
+    );
+
+    // Two more slices: G1-S2, which Q1 blocks, and G1-S3, which nothing blocks.
+    project.briefed(S2, "Add the second file", "src/second.txt");
+    project.briefed(S3, "Add the third file", FILE3);
+    project.push();
+    queue.push(
+        "02-build-s3",
+        &[
+            init(),
+            result(
+                &REPORT_AT_HEAD.replace("G1-S1", S3).replace("src/greeting.txt", FILE3),
+                None,
+            ),
+        ],
+        &[
+            ("FAKE_EXEC_COMMIT", FILE3.to_string()),
+            ("FAKE_EXEC_COMMIT_MESSAGE", format!("{S3}: add the third file")),
+        ],
+    );
+    tick_until(&mut engine, &project, "G1-S3 is built", 120, |_| {
+        build_of(&project, S3).is_some_and(|b| b.state.is_final())
+    });
+    assert_eq!(build_of(&project, S3).unwrap().state, StepState::Done);
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    let steps = files::read_steps(&project.ops());
+    assert!(
+        !steps.iter().any(|s| s.slice.as_deref() == Some(S2)),
+        "the blocked slice never launched: {:#?}",
+        summary(&steps)
+    );
+    assert_eq!(build_of(&project, S1).unwrap().state, StepState::WaitingOwner);
+    let reason = engine.state().1.to_string();
+    assert!(
+        reason.contains(&format!("waiting on the owner: {} (Q1)", waiting.step))
+            && reason.contains(&format!("blocks the launch of {S2}")),
+        "{reason}"
+    );
+}
+
+/// The entry of brief E2: a build asks Q1 and ends waiting; the owner's answer, through the built `caster` binary
+/// ([`answer_through_the_cli`]), makes the engine resume the step in its session, with the answer in one message,
+/// and the step finishes. The answer reaches the agent and no engine ledger line.
+#[test]
+fn answering_every_question_resumes_the_step_with_the_answers() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    waiting_run(&queue, "01-build", "Status: waiting on Q1");
+    answered_run(&queue, "02-build-answered");
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    let build = build_running(&mut engine, &project, S1);
+    register(&project, &build, Role::Lane);
+    assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    let waiting = build_waiting(&mut engine, &project, S1);
+
+    // Unanswered, it waits: no run starts.
+    for _ in 0..5 {
+        engine.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(build_of(&project, S1).unwrap().state, StepState::WaitingOwner);
+    assert_eq!(queue.left(), 1, "the answered run waits in the queue");
+
+    let answer = "Hello from the owner, in two words";
+    answer_through_the_cli(&project, 1, answer);
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let done = build_of(&project, S1).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    assert_eq!(done.step, waiting.step, "the same step, resumed");
+    assert!(
+        done.result
+            .starts_with(&format!("build {S1}: report recorded (accepted yes"))
+    );
+    assert_eq!(done.questions, ["Q1"]);
+    assert!(done.waiting_since.is_none());
+    assert_eq!(done.wait_rounds, 1, "one turn ended waiting");
+
+    // One message on stdin, in the same session, through the resume path: `--resume`, a fresh step token.
+    let prompts = prompts(&project, &done.step);
+    assert_eq!(prompts.len(), 2, "{prompts:#?}");
+    assert_eq!(
+        prompts[1],
+        format!("The owner answered:\nQ1: {answer}\nGo on from where you stopped.")
+    );
+    let first = queue.read_dump("01-build");
+    let second = queue.read_dump("02-build-answered");
+    let args: Vec<&str> = second["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let at = args.iter().position(|a| *a == "--resume").expect("a resume");
+    assert_eq!(args[at + 1], "fake-session-0001");
+    assert_ne!(nonce_of(&first), nonce_of(&second), "a fresh step token for the resume");
+    assert_eq!(second["env"]["CASTER_ENGINE_STEP"], done.step.as_str());
+    assert!(
+        second["env"].get("CLAUDE_CODE_RESUME_INTERRUPTED_TURN").is_none(),
+        "an answered turn is no interrupted one"
+    );
+
+    // The ledger: the wait and the resume by question number; the answer is the owner act's, nowhere else.
+    let started = step_lines(&project, "step.started", &done.step);
+    assert_eq!(started.len(), 2, "{started:#?}");
+    assert_eq!(
+        (&started[1]["resumed"], &started[1]["answers"]),
+        (&json!(true), &json!([1]))
+    );
+    assert!(started[1].get("released").is_none(), "{:#}", started[1]);
+    assert_eq!(step_lines(&project, "step.waiting", &done.step).len(), 1);
+    let text = std::fs::read_to_string(project.ops().join("ledger.jsonl")).unwrap();
+    for line in text.lines().filter(|l| l.contains(answer)) {
+        let v: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            (&v["kind"], &v["act"]),
+            (&json!("owner.act"), &json!("answer")),
+            "{line}"
+        );
+    }
+    let record = std::fs::read_to_string(files::step_path(&project.ops(), &done.step)).unwrap();
+    assert!(!record.contains(answer), "{record}");
+    assert_eq!(queue.left(), 0);
+}
+
+/// Engine §7: `ask release` resumes a waiting step before every question is answered. The message carries the
+/// answer given, the default of an unanswered question, and names the one with no default for the agent to choose.
+#[test]
+fn release_resumes_now_and_names_defaults_and_unanswered() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    waiting_run(&queue, "01-build", "Status: waiting on Q1, Q2, Q3");
+    answered_run(&queue, "02-build-released");
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    let build = build_running(&mut engine, &project, S1);
+    register(&project, &build, Role::Lane);
+    assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    assert_eq!(
+        ask_from(&project, &build.step, "Punctuation", Some("a full stop"), &[]),
+        2
+    );
+    assert_eq!(ask_from(&project, &build.step, "Language", None, &[]), 3);
+    let waiting = build_waiting(&mut engine, &project, S1);
+    assert_eq!(waiting.questions, ["Q1", "Q2", "Q3"]);
+
+    // One answer of three: it still waits.
+    project.op("ask.answer", json!({"n": 1, "text": "Hi there"}));
+    for _ in 0..5 {
+        engine.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(build_of(&project, S1).unwrap().state, StepState::WaitingOwner);
+
+    let released = project.op("ask.release", json!({}));
+    assert_eq!(released["steps"], json!([waiting.step]));
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let done = build_of(&project, S1).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    let prompts = prompts(&project, &done.step);
+    assert_eq!(
+        prompts[1],
+        "The owner answered:\nQ1: Hi there\nQ2: not answered; take its default: a full stop.\nQ3: not answered, and \
+         it has no default: choose yourself, and name your choice in your final output.\nGo on from where you stopped."
+    );
+    let started = step_lines(&project, "step.started", &done.step);
+    assert_eq!(
+        (&started[1]["answers"], &started[1]["released"]),
+        (&json!([1, 2, 3]), &json!(true))
+    );
+    // The questions stay open: a release answers nothing.
+    let open = project.op("ask.list", json!({"open": true}));
+    assert_eq!(open["open"], 2, "{open:#}");
+}
+
+/// Engine §7: the waiting line counts only for questions the step asked. One that names a question asked
+/// elsewhere is a normal end: the build's final message goes to `lane report`, which refuses it, and it goes back
+/// once.
+#[test]
+fn a_waiting_line_on_a_question_the_step_did_not_ask_is_a_normal_end() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    project.op(
+        "ask.add",
+        json!({"title": "Elsewhere", "question": "Asked by the owner?"}),
+    );
+    let queue = Queue::new(&project);
+    queue.push("01-build", &[init(), result("Status: waiting on Q1", None)], &[]);
+    answered_run(&queue, "02-build-again");
+    let project_ref = &project;
+    let mut engine = engine_for(project_ref, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let done = build_of(&project, S1).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    assert_eq!(done.refused, 1, "sent back once as an unreadable report");
+    assert!(done.questions.is_empty() && done.waiting_since.is_none(), "{done:#?}");
+    assert!(ledger(&project, "step.waiting").is_empty());
+}
+
+/// Engine §7: a step never waits on an answer it has. A waiting line that names a question answered before the
+/// turn ended is a normal end: the final message goes to `lane report`, which refuses it, and it goes back once.
+#[test]
+fn a_waiting_line_on_an_answered_question_is_a_normal_end() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    waiting_run(&queue, "01-build", "Status: waiting on Q1");
+    answered_run(&queue, "02-build-again");
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    let build = build_running(&mut engine, &project, S1);
+    register(&project, &build, Role::Lane);
+    assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    project.op("ask.answer", json!({"n": 1, "text": "Hi"}));
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let done = build_of(&project, S1).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    assert_eq!(done.refused, 1, "sent back once as an unreadable report");
+    assert_eq!(done.wait_rounds, 0);
+    assert!(done.questions.is_empty() && done.waiting_since.is_none(), "{done:#?}");
+    assert!(ledger(&project, "step.waiting").is_empty());
+}
+
+/// Engine §7: a step ends a turn waiting at most [`MAX_WAIT_ROUNDS`] times; one more fails it, naming its
+/// questions, so a step that keeps waiting cannot hold its slice forever.
+#[test]
+fn a_step_past_its_waiting_rounds_fails() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    waiting_run(&queue, "01-build", "Status: waiting on Q1");
+    waiting_run(&queue, "02-build-answered", "Status: waiting on Q2");
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    let build = build_running(&mut engine, &project, S1);
+    register(&project, &build, Role::Lane);
+    assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    let mut waiting = build_waiting(&mut engine, &project, S1);
+    assert_eq!(waiting.wait_rounds, 1);
+
+    // The step has waited three times (the record says so); the answer resumes it, and it asks and waits again.
+    waiting.wait_rounds = MAX_WAIT_ROUNDS;
+    store::write_step(&project.ops(), &waiting).unwrap();
+    project.op("ask.answer", json!({"n": 1, "text": "Hi"}));
+    tick_until(&mut engine, &project, "the answered run runs", 60, |_| {
+        build_of(&project, S1).is_some_and(|b| b.state == StepState::Running)
+            && prompts(&project, &build.step).len() == 2
+    });
+    assert_eq!(ask_from(&project, &build.step, "Punctuation", None, &[]), 2);
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let failed = build_of(&project, S1).unwrap();
+    assert_eq!(failed.state, StepState::Failed, "{failed:#?}");
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(
+            "the step ended a turn waiting on the owner (Q2) for the fourth time; a step waits at most 3 times, so it \
+             fails"
+        )
+    );
+    assert_eq!(failed.wait_rounds, MAX_WAIT_ROUNDS);
+    assert_eq!(failed.agent.unwrap().session_id, "fake-session-0001");
+    assert_eq!(step_lines(&project, "step.waiting", &build.step).len(), 1);
+    assert_eq!(step_lines(&project, "step.ended", &build.step).len(), 1);
+}
+
+/// Engine §7: a release counts for the steps that waited before it. One recorded while the step still ran
+/// resumes nothing; one recorded after it began to wait resumes it.
+#[test]
+fn a_release_before_the_step_waits_is_ignored() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    waiting_run(&queue, "01-build", "Status: waiting on Q1");
+    answered_run(&queue, "02-build-released");
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    let build = build_running(&mut engine, &project, S1);
+    register(&project, &build, Role::Lane);
+    assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    let early = project.op("ask.release", json!({}));
+    assert_eq!(early["steps"], json!([]), "no step waits yet");
+    build_waiting(&mut engine, &project, S1);
+    for _ in 0..5 {
+        engine.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(build_of(&project, S1).unwrap().state, StepState::WaitingOwner);
+    assert_eq!(queue.left(), 1, "the release before the wait resumed nothing");
+
+    project.op("ask.release", json!({}));
+    tick_until(
+        &mut engine,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let done = build_of(&project, S1).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    let started = step_lines(&project, "step.started", &done.step);
+    assert_eq!(started[1]["released"], json!(true), "{:#}", started[1]);
+}
+
+/// Engine §7 and §8: a waiting step has no process, so a restart leaves it waiting (no recovery, no resume, no
+/// cancel); the answer then resumes it in its session.
+#[test]
+fn a_waiting_step_stays_waiting_across_a_restart() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    waiting_run(&queue, "01-build", "Status: waiting on Q1");
+    answered_run(&queue, "02-build-answered");
+    let mut engine_a = engine_for(&project, agents(), &queue);
+    let guard = engine_a.open().unwrap();
+    let build = build_running(&mut engine_a, &project, S1);
+    register(&project, &build, Role::Lane);
+    assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    build_waiting(&mut engine_a, &project, S1);
+    let cancelled = engine_a.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    assert!(cancelled.is_empty(), "a waiting step is not cancelled: {cancelled:?}");
+
+    let mut engine_b = engine_for(&project, agents(), &queue);
+    let _guard = engine_b.open().unwrap();
+    for _ in 0..3 {
+        engine_b.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let rec = build_of(&project, S1).unwrap();
+    assert_eq!(
+        (rec.state, rec.recoveries, rec.resumable),
+        (StepState::WaitingOwner, 0, false),
+        "{rec:#?}"
+    );
+    assert_eq!(queue.left(), 1);
+
+    project.op("ask.answer", json!({"n": 1, "text": "Hi"}));
+    tick_until(
+        &mut engine_b,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let done = build_of(&project, S1).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    let second = queue.read_dump("02-build-answered");
+    let args: Vec<&str> = second["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let at = args.iter().position(|a| *a == "--resume").expect("a resume");
+    assert_eq!(args[at + 1], "fake-session-0001", "the same session");
+    assert_eq!(
+        prompts(&project, &done.step)[1],
+        "The owner answered:\nQ1: Hi\nGo on from where you stopped."
+    );
+}
+
+/// Removes a directory, retrying while a process that just ended still holds it (Windows).
+fn remove_dir(dir: &Path) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while let Err(e) = std::fs::remove_dir_all(dir) {
+        assert!(Instant::now() < until, "{}: {e}", dir.display());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Engine §7: a resume with the answers that cannot start fails the step and says why: its worktree is gone, or
+/// its record has no session.
+#[test]
+fn a_resume_without_its_worktree_or_session_fails_the_step() {
+    for gone in ["worktree", "session"] {
+        let project = Project::new();
+        project.briefed(S1, "Add the greeting", FILE);
+        project.push();
+        let queue = Queue::new(&project);
+        waiting_run(&queue, "01-build", "Status: waiting on Q1");
+        let mut engine = engine_for(&project, agents(), &queue);
+        let _guard = engine.open().unwrap();
+        let build = build_running(&mut engine, &project, S1);
+        register(&project, &build, Role::Lane);
+        assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+        let mut waiting = build_waiting(&mut engine, &project, S1);
+        let cwd = waiting.agent.as_ref().unwrap().cwd.clone();
+        let why = if gone == "worktree" {
+            remove_dir(Path::new(&cwd));
+            format!("the step's working directory {cwd} is gone")
+        } else {
+            waiting.agent.as_mut().unwrap().session_id.clear();
+            store::write_step(&project.ops(), &waiting).unwrap();
+            "the step has no session to resume".to_string()
+        };
+        project.op("ask.answer", json!({"n": 1, "text": "Hi"}));
+        tick_until(
+            &mut engine,
+            &project,
+            "the build ends",
+            60,
+            ended(&project, StepKind::Build),
+        );
+        let failed = build_of(&project, S1).unwrap();
+        assert_eq!(failed.state, StepState::Failed, "{gone}: {failed:#?}");
+        assert_eq!(
+            failed.error,
+            Some(format!("the resume with the owner's answers failed: {why}")),
+            "{gone}"
+        );
+        assert_eq!(prompts(&project, &build.step).len(), 1, "{gone}: no resume ran");
+    }
+}
+
+/// Engine §7: an answered step resumes only into a free agent slot (`[engine] max_agents`) and not during an
+/// owner hold; `go` resumes it.
+#[test]
+fn max_agents_and_a_hold_keep_an_answered_step_waiting_until_go() {
+    let project = Project::new();
+    project.configure("\n[engine]\nmax_agents = 1\n");
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    waiting_run(&queue, "01-build", "Status: waiting on Q1");
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    let build = build_running(&mut engine, &project, S1);
+    register(&project, &build, Role::Lane);
+    assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    build_waiting(&mut engine, &project, S1);
+
+    // A second slice takes the one agent slot, slowly; the answered run of the first comes after it.
+    queue.push(
+        "02-build-s3",
+        &[
+            init(),
+            said("Building."),
+            result(
+                &REPORT_AT_HEAD.replace("G1-S1", S3).replace("src/greeting.txt", FILE3),
+                None,
+            ),
+        ],
+        &[
+            ("FAKE_EXEC_COMMIT", FILE3.to_string()),
+            ("FAKE_EXEC_COMMIT_MESSAGE", format!("{S3}: add the third file")),
+            ("FAKE_EXEC_DELAY_MS", "3000".into()),
+        ],
+    );
+    answered_run(&queue, "03-build-answered");
+    project.briefed(S3, "Add the third file", FILE3);
+    project.push();
+    build_running(&mut engine, &project, S3);
+
+    project.op("ask.answer", json!({"n": 1, "text": "Hi"}));
+    for _ in 0..3 {
+        engine.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        build_of(&project, S1).unwrap().state,
+        StepState::WaitingOwner,
+        "no free agent slot"
+    );
+    assert_eq!(build_of(&project, S3).unwrap().state, StepState::Running);
+
+    // The owner holds: the running build goes on to its end, the answered one stays waiting.
+    project.op("hold", json!({"reason": "a break"}));
+    tick_until(&mut engine, &project, "G1-S3 is built", 120, |_| {
+        build_of(&project, S3).is_some_and(|b| b.state.is_final())
+    });
+    assert_eq!(build_of(&project, S3).unwrap().state, StepState::Done);
+    for _ in 0..5 {
+        engine.tick().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        build_of(&project, S1).unwrap().state,
+        StepState::WaitingOwner,
+        "the hold keeps it waiting"
+    );
+    assert_eq!(queue.left(), 1);
+
+    project.op("go", json!({}));
+    tick_until(&mut engine, &project, "the first build ends", 120, |_| {
+        build_of(&project, S1).is_some_and(|b| b.state.is_final())
+    });
+    let done = build_of(&project, S1).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    assert_eq!(
+        prompts(&project, &done.step)[1],
+        "The owner answered:\nQ1: Hi\nGo on from where you stopped."
+    );
+}
+
+/// Engine §7 and §8: a run that ended waiting while no engine read its end (the engine went down between the run's
+/// end and its record) still waits when the next engine reads that end back from the stream, although the owner
+/// answered meanwhile: the answer resumes it at once, and the waiting turn is never applied as a report.
+#[test]
+fn a_waiting_end_read_back_after_a_crash_still_waits() {
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    let pid_file = queue.dir.join("01.pid");
+    queue.push(
+        "01-build",
+        &[
+            init(),
+            said("The wording of the greeting is the owner's call."),
+            result("I asked the owner.\nStatus: waiting on Q1", None),
+        ],
+        &[
+            ("FAKE_EXEC_DELAY_MS", "1500".into()),
+            ("FAKE_EXEC_PID_FILE", fwd(&pid_file)),
+        ],
+    );
+    answered_run(&queue, "02-build-answered");
+    let mut engine_a = engine_for(&project, agents(), &queue);
+    let guard = engine_a.open().unwrap();
+    let build = build_running(&mut engine_a, &project, S1);
+    register(&project, &build, Role::Lane);
+    assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+
+    // The engine goes down without a stop (a crash) and never reads the run's end; the owner answers meanwhile.
+    drop(guard);
+    drop(engine_a);
+    until_fake_exec_gone(&pid_file);
+    project.op("ask.answer", json!({"n": 1, "text": "Hi"}));
+    assert_eq!(build_of(&project, S1).unwrap().state, StepState::Running);
+
+    let mut engine_b = engine_for(&project, agents(), &queue);
+    let _guard = engine_b.open().unwrap();
+    tick_until(
+        &mut engine_b,
+        &project,
+        "the build ends",
+        120,
+        ended(&project, StepKind::Build),
+    );
+    let done = build_of(&project, S1).unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    assert_eq!(
+        (done.wait_rounds, done.refused),
+        (1, 0),
+        "it waited, and its waiting turn never went to `lane report`: {done:#?}"
+    );
+    assert_eq!(step_lines(&project, "step.waiting", &done.step).len(), 1);
+    assert_eq!(ledger(&project, "lane.reported").len(), 1);
+    let prompts = prompts(&project, &done.step);
+    assert_eq!(prompts.len(), 2, "{prompts:#?}");
+    assert_eq!(prompts[1], "The owner answered:\nQ1: Hi\nGo on from where you stopped.");
+}

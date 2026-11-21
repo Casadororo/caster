@@ -53,7 +53,7 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
     slice_show: forSlice('slice_show'),
     slice_explain: forSlice('slice_explain'),
     review_show: forSlice('review_show'),
-    app_info: snapshot('app_info'),
+    app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
     app_mode: snapshot('app_mode'),
     launcher_list: () => launcherList(),
     projects_list: snapshot('projects_list'),
@@ -73,7 +73,7 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
   });
 }
 
-/** Lets pending promises and Svelte's updates settle. */
+/** Lets pending promises and React's updates settle. */
 export async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
 }

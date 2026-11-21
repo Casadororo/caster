@@ -4,6 +4,5 @@ expression: "redact(v, &scratch)"
 ---
 {
   "cancelled": true,
-  "recorded": null,
-  "told": null
+  "recorded": null
 }

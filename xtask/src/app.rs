@@ -55,7 +55,7 @@ pub enum AppCmd {
     },
     /// Build when needed, then start the debug app.
     Run,
-    /// Every check of the app: generated types, svelte-check, vitest, fmt, clippy, tests, capability rules, deny.
+    /// Every check of the app: generated types, TypeScript and ESLint, vitest, fmt, clippy, tests, capability rules, deny.
     Check,
     /// For the commit gate: `app check` without deny, only when an app path is staged; skips without Node.
     Gate,

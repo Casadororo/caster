@@ -3,13 +3,15 @@
 //! The order: push owed, merges ready, findings to decide, reviews to run (re-reviews of stale reviews too), cut
 //! lanes to resume or relaunch, stalled lanes and stalled or dead executor runs, launches (executor-routed first
 //! when the verdict is not `go`; none during a hold, at `max_parallel`, or when `touches` overlap a running lane),
-//! briefs to write, and owner questions, which are shown and never acted on. A launch or a brief needs every
-//! dependency merged; the slices that wait are listed apart ([`waiting`]).
+//! briefs to write, and owner questions, which are shown and never acted on: first the ones an engine step waits on
+//! (engine §7), each naming the step. A launch or a brief needs every dependency merged; the slices that wait are
+//! listed apart ([`waiting`]).
 
 use crate::derive::sha7;
 use crate::recover;
 use crate::{Evidence, SliceState};
 use caster_contracts::economy::Verdict;
+use caster_contracts::engine::StepRecord;
 use caster_contracts::owner::Question;
 use caster_contracts::state::{ActionDo, ActionKind, Flag, NextAction, RunKind, Stage};
 use caster_op::{Ctx, ProjectHandle};
@@ -24,6 +26,8 @@ pub(crate) struct Inputs<'a> {
     pub evidence: &'a Evidence,
     pub slices: &'a [SliceState],
     pub questions: &'a [Question],
+    /// The engine's steps that wait on the owner's answers (engine §7).
+    pub waiting: &'a [StepRecord],
     pub verdict: Verdict,
     pub now: DateTime<Utc>,
 }
@@ -198,11 +202,25 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         }
     }
 
-    // 9. Owner questions and gates waiting: shown, never acted on.
-    for q in i.questions.iter().filter(|q| q.is_open()) {
+    // 9. Owner questions and gates waiting: shown, never acted on. The questions an engine step waits on come first,
+    //    each naming the step (engine §7).
+    let waits_on = |q: &Question| {
+        let tag = format!("Q{}", q.n);
+        i.waiting.iter().find(|s| s.questions.iter().any(|x| x.trim() == tag))
+    };
+    let mut open: Vec<&Question> = i.questions.iter().filter(|q| q.is_open()).collect();
+    open.sort_by_key(|q| waits_on(q).is_none());
+    for q in open {
         let mut why = format!("question {} open: {}", q.n, q.title);
         if let Some(d) = q.default.as_deref().filter(|d| !d.is_empty()) {
             why.push_str(&format!(" (default {d})"));
+        }
+        if let Some(s) = waits_on(q) {
+            let what = match s.slice.as_deref().filter(|x| !x.is_empty()) {
+                Some(id) => format!("{} {id}", s.kind.as_str()),
+                None => s.kind.as_str().to_string(),
+            };
+            why.push_str(&format!("; the {what} step {} waits on it", s.step));
         }
         out.push(action(
             ActionKind::AskOwner,
@@ -586,6 +604,7 @@ mod tests {
                 evidence: &e,
                 slices: &slices,
                 questions: &[],
+                waiting: &[],
                 verdict,
                 now: Self::now(),
             })

@@ -1,0 +1,29 @@
+//! caster-engine: the engine, caster's orchestrator process (docs/design/engine.md).
+//!
+//! One engine runs per project, detached, started by the owner act `caster engine start` (in the `caster` lib)
+//! as `caster-engine run --project <id>`. It ticks every 2 s: it reads the hold, the budget verdict and the ranked
+//! actions of `next`, runs the mechanical steps itself (push, a clean merge, a lane's worktree, the cleanup after a
+//! merge) through the op registry in-process, and hands the agent steps (brief, build, review) to an [`Agents`]
+//! implementation. Its files live under `@ops/engine/` ([`caster_state::engine`] reads them).
+//!
+//! - [`Engine`]: the lock, the loop, the tick, recovery and the stop;
+//! - [`plan`]: what a tick may start (engine §6);
+//! - [`Agents`]: the agent side; [`ClaudeAgents`] runs its steps as `claude -p` sessions (`caster_claude::headless`);
+//! - [`mech`]: the mechanical steps;
+//! - [`sessions`]: the Claude sessions the engine reads, at most once a minute;
+//! - [`store`]: what the engine writes.
+
+pub mod agents;
+pub mod claude;
+mod engine;
+pub mod mech;
+#[cfg(any(test, feature = "fake-agents"))]
+pub mod scripted;
+pub mod sessions;
+pub mod store;
+
+pub use agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents, NoAgents, process_matches, process_started};
+pub use claude::ClaudeAgents;
+pub use engine::{
+    CtxFactory, Engine, EngineOptions, MAX_WAIT_ROUNDS, Plan, Reply, Start, VERSION, plan, reply_to, wrong_project,
+};

@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 use std::io::IsTerminal;
 use std::path::{Component, Path, PathBuf};
 
-/// Variables that mark an agent's or a sandbox's environment. Any of them, set to any value, removes
-/// `owner_act` (architecture §7.2).
-pub const AGENT_MARKERS: &[&str] = &["CLAUDECODE", "CASTER_AGENT_SHELL", "CASTER_SANDBOX"];
+/// Variables that mark an agent's, a sandbox's or the engine's environment. Any of them, set to any value, removes
+/// `owner_act` (architecture §7.2): `CASTER_ENGINE` is set on the engine process and everything it runs, so no
+/// owner act is ever made from inside the engine (docs/design/engine.md §5).
+pub const AGENT_MARKERS: &[&str] = &["CLAUDECODE", "CASTER_AGENT_SHELL", "CASTER_SANDBOX", "CASTER_ENGINE"];
 
 /// Variables that executor CLIs set inside their own sandboxes. They mark an executor environment like
 /// `CASTER_SANDBOX` does.

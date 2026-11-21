@@ -29,7 +29,6 @@ pub const COMMANDS: &[&str] = &[
     "act_allow_protected",
     "queue_note",
     "session_feed",
-    "session_send",
     "session_open_terminal",
     "adopt_view",
     "adopt_plan",

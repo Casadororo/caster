@@ -125,7 +125,7 @@ From D8c, the project's **Executors** section lists each secondary executor with
 
 The checks' **Executors** button (a clone or install fix) now runs that executor's step: the clone with its confirm, or the install plan to review in this section.
 
-**Session** (D5b). The orchestrator's conversation as a chat: your messages, its answers rendered as Markdown (no raw HTML, links shown as text), tool calls folded into one line per run, notices, turn ends and API errors. When no orchestrator is live, **Start orchestrator…** (also on the Project screen) shows a native confirm, then opens a terminal running `caster up` in the project's main root. The app types nothing into it, prevents a second start, and follows the start until the conversation appears or the terminal exits. The header names the session and has "Open in terminal", which opens `claude attach <short>` in a console window for whatever the chat cannot do (permission prompts, slash commands). The compose box sends nothing by itself: "Send…" (Ctrl+Enter) runs the secret check, shows the exact text and the target session in a native confirm, and only then puts the text on the clipboard and opens the session in a terminal, where you paste it and press Enter. The app never presses Enter for you. Drafts survive restarts, except a draft the secret check matches, which stays in memory only.
+**Session** (D5b). The orchestrator's conversation as a chat: your messages, its answers rendered as Markdown (no raw HTML, links shown as text), tool calls folded into one line per run, notices, turn ends and API errors. When no orchestrator is live, **Start orchestrator…** (also on the Project screen) shows a native confirm, then opens a terminal running `caster up` in the project's main root. The app types nothing into it, prevents a second start, and follows the start until the conversation appears or the terminal exits. The header names the session and has "Open in terminal", which opens `claude attach <short>` in a console window for whatever the chat cannot do (permission prompts, slash commands). The app hands no text to the session (since E2): to talk to the orchestrator, use "Open in terminal". The compose box keeps its draft, which survives restarts, except a draft the secret check matches, which stays in memory only; its "Send…" no longer reaches a session until the Agents screen replaces Session.
 
 **Work map.** Slices by stage, grouped by the project's `[[areas]]` and coloured like the cockpit, with flags (held, rejected, stalled, cut, undecided, stale review, missing gate, dead run); lanes, reviews to decide, merges ready and executor runs. Selecting a slice opens a read-only drawer with its evidence, review and brief summary.
 
@@ -137,10 +137,9 @@ The checks' **Executors** button (a clone or install fix) now runs that executor
 
 ## Owner acts and confirms (D5a)
 
-Every write you start goes through one native dialog drawn by the Rust side; the page cannot open, answer or skip it. It states exactly what will be written and what will be sent. Owner acts (answer, sign off, hold, go, allow protected paths) offer three buttons:
+Every write you start goes through one native dialog drawn by the Rust side; the page cannot open, answer or skip it. It states exactly what will be written. Owner acts (answer, sign off, hold, go, allow protected paths) offer two buttons:
 
-- **act and tell**: records the act, then hands a fixed line such as `[app] Q3 answered: b (…)` to the orchestrator the same way as a Session message (clipboard, terminal, you press Enter). The line starts with `[app]` so it is never taken for a second act;
-- **act only**: records the act and sends nothing;
+- **the act** ("Answer", "Sign off", "Hold", "Go", "Allow"): records the act and tells no session. An agent of the engine that waits on your answer is resumed by the engine with it; `caster ask release` resumes the waiting steps at once, unanswered questions with their defaults;
 - **Cancel** (or closing the dialog): writes nothing.
 
 An act is recorded through the same operations as the CLI, with the provenance `app`, so hooks, `next`, the merge and the cockpit see it at once. Every reason, answer and note passes the secret check before the dialog opens.
@@ -190,7 +189,7 @@ Single letters never act inside a text field, and every key that would act only 
 
 ## What it never does
 
-- It never sends a message, a keypress or an Enter into a session. Handing text over means the clipboard and a visible terminal, after your click in a native dialog; you paste and press Enter (R-SEND-01).
+- It never sends a message, a keypress or an Enter into a session, and it puts nothing on the clipboard: an act only records (R-SEND-01). "Open in terminal" opens a session's console on your click, with no text.
 - It never launches lanes, merges, pushes, reviews or edits code, and never runs the `do` of a `next` action. Starting an orchestrator opens a visible terminal for `caster up` only after your native confirm; the app types nothing into it.
 - It opens no port, serves nothing, registers no URL scheme, and accepts no act from the command line or from a second launch.
 - It loads no remote content: no CDN, fonts or images from the network, and no link navigation. Agent-written text is rendered without HTML, under a strict content security policy.
@@ -209,8 +208,7 @@ Some facts can only be confirmed by hand on your desktop. Until you have done th
 |---|---|---|
 | The window | now | Start the app from the Start menu (after running the installer) and from `caster app` in your own terminal. The window opens on the launcher with your projects; open one, and the rail footer says `owner acts: on` for both starts, and `off` with a reason when started from a script. |
 | The installer | now | Run `caster_<version>_x64-setup.exe` from `build/dist/`: no administrator prompt, the app under `%LOCALAPPDATA%\caster\`, a "caster" Start menu entry; then uninstall it from Settings > Apps. |
-| VA5, the confirm dialogs | after D5a | In a scratch project, answer a question with each of the three buttons. The act is recorded once with provenance `app` (or not at all on Cancel), and "Answer and tell" leaves the `[app]` line on the clipboard with the session's terminal open. Note which button has the default focus. |
-| VA6, the hand-off | after D5b | Send a two-line message to a scratch session. Paste it in the session's terminal and press Enter: it arrives as one prompt. |
+| VA5, the confirm dialogs | after D5a | In a scratch project, answer a question with each button. The act is recorded once with provenance `app` (or not at all on Cancel), and nothing reaches the clipboard or a session. Note which button has the default focus. |
 | VA4, notifications | after D6b, if you allow them | A toast from the installed app and from the portable exe, and what clicking one does. |
 | VA20, the executor login | after D8c | In a scratch project, add Kimi from the Executors section up to a passing smoke. The launcher's terminal shows Kimi Code, its device-code login works there, and the section says "logged in: yes" without your typing anything into the app. Cancel at each confirm runs nothing. |
 

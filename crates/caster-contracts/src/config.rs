@@ -36,6 +36,8 @@ pub struct ProjectConfig {
     pub owner: OwnerSection,
     pub owner_gates: Vec<OwnerGate>,
     pub orchestrator: OrchestratorSection,
+    /// The engine (docs/design/engine.md §2, §6).
+    pub engine: EngineSection,
     pub policy: PolicySection,
     pub measure: MeasureSection,
     /// Executors this project allows, by name. None by default.
@@ -66,6 +68,7 @@ impl Default for ProjectConfig {
             owner: OwnerSection::default(),
             owner_gates: Vec::new(),
             orchestrator: OrchestratorSection::default(),
+            engine: EngineSection::default(),
             policy: PolicySection::default(),
             measure: MeasureSection::default(),
             executors: BTreeMap::new(),
@@ -224,6 +227,8 @@ impl Default for GitSection {
             lane_branch_globs: vec![
                 LaneBranchGlob::new("worktree-agent-*", LaneKind::Agent),
                 LaneBranchGlob::new("worktree-wf_*", LaneKind::Workflow),
+                // The engine's lanes (engine §3.1).
+                LaneBranchGlob::new("lane/*", LaneKind::Agent),
             ],
         }
     }
@@ -724,6 +729,46 @@ impl Default for OrchestratorSection {
             snapshot_max_age_min: 10,
         }
     }
+}
+
+/// `[engine]` (docs/design/engine.md §2, §6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EngineSection {
+    /// The most agent steps (`claude -p` sessions) running at once.
+    #[schemars(range(min = 1))]
+    pub max_agents: u32,
+    /// Where the engine makes the lanes' worktrees, relative to the main checkout; `{project}` is the project ID.
+    pub worktrees: String,
+    /// How an agent step's session authenticates (engine §4.2).
+    pub claude_auth: ClaudeAuth,
+    /// `CARGO_BUILD_JOBS` of an agent step (engine §4.2).
+    #[schemars(range(min = 1))]
+    pub cargo_jobs: u32,
+}
+
+impl Default for EngineSection {
+    fn default() -> Self {
+        Self {
+            max_agents: 2,
+            worktrees: "../{project}-lanes".into(),
+            claude_auth: ClaudeAuth::Subscription,
+            cargo_jobs: 2,
+        }
+    }
+}
+
+/// `[engine] claude_auth`: what an agent step's `claude` authenticates with (engine §4.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ClaudeAuth {
+    /// The owner's subscription: the step loses `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`.
+    #[default]
+    Subscription,
+    /// The step keeps the API credentials of the engine's environment.
+    Inherit,
 }
 
 /// A project-specific Bash rule (`R-PROJ-*`).

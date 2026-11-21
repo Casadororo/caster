@@ -107,6 +107,7 @@ pub fn serve(
 ) -> Result<(), CasterError> {
     ctx.opts.json = true;
     ctx.opts.format = Format::Json;
+    ctx.mcp = true;
     let server = Server {
         reg,
         ctx,

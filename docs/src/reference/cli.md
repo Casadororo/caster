@@ -29,7 +29,7 @@ Commands:
   budget           The budget verdict, the pace and the calibration
   quota            Quota windows per provider, with their history
   recover          Recovery actions after a cut, a dead run or a stale lane
-  ask              Commands: add, list, answer, board
+  ask              Commands: add, list, answer, release, board
   decision         Commands: add, list
   owner            Commands: state
   hold             Put work on hold (owner act)
@@ -49,6 +49,7 @@ Commands:
   measure          Commands: cost, timeline, context, forks
   executor         Commands: list, runs, clone, install, smoke, fetch
   run              Run a slice on an executor, in the foreground
+  engine           Commands: start, stop, status
   completions      Print the shell completion script
   mcp              Serve the MCP tools over stdio
   cockpit          Open the owner's cockpit (the caster-cockpit binary)
@@ -973,16 +974,17 @@ Global options:
 ## `caster ask`
 
 ```text
-Commands: add, list, answer, board
+Commands: add, list, answer, release, board
 
 Usage: caster ask [OPTIONS] <COMMAND>
 
 Commands:
-  add     Add a question for the owner
-  list    List the owner's questions
-  answer  Answer a question (owner act)
-  board   The questions as a board, optionally as an HTML file
-  help    Print this message or the help of the given subcommand(s)
+  add      Add a question for the owner
+  list     List the owner's questions
+  answer   Answer a question (owner act)
+  release  Resume the engine's waiting steps now, with defaults for the unanswered (owner act)
+  board    The questions as a board, optionally as an HTML file
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -1064,6 +1066,29 @@ Usage: caster ask answer [OPTIONS] <N> <TEXT>
 Arguments:
   <N>     
   <TEXT>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --plan             Print the plan and change nothing [alias: --dry-run]
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster ask release`
+
+```text
+Resume the engine's waiting steps now, with defaults for the unanswered (owner act)
+
+Usage: caster ask release [OPTIONS]
 
 Options:
   -h, --help  Print help
@@ -2705,6 +2730,105 @@ Global options:
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
   -C, --project <DIR>    Run as if started in DIR
       --plan             Print the plan and change nothing [alias: --dry-run]
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster engine`
+
+```text
+Commands: start, stop, status
+
+Usage: caster engine [OPTIONS] <COMMAND>
+
+Commands:
+  start   Start the project's engine as a detached process (owner act)
+  stop    Stop the project's engine; its running agent steps stay resumable (owner act)
+  status  The engine's state and its steps
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster engine start`
+
+```text
+Start the project's engine as a detached process (owner act)
+
+Usage: caster engine start [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --plan             Print the plan and change nothing [alias: --dry-run]
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster engine stop`
+
+```text
+Stop the project's engine; its running agent steps stay resumable (owner act)
+
+Usage: caster engine stop [OPTIONS]
+
+Options:
+      --wait <S>  Seconds to wait for the engine to release its lock (default 30); the request
+                  stands after the wait
+  -h, --help      Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+      --plan             Print the plan and change nothing [alias: --dry-run]
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster engine status`
+
+```text
+The engine's state and its steps
+
+Usage: caster engine status [OPTIONS]
+
+Options:
+      --limit <N>  The most steps to list, newest first (default 50)
+  -h, --help       Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
       --yes              Answer yes to every confirmation
       --quiet            Print the shortest useful text

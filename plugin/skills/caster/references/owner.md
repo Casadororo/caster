@@ -18,10 +18,6 @@ A model cannot produce one, and the hooks refuse acts from nested sessions, prin
 Agents never run these commands, never type these words for the owner and never relay them. The skills
 `/caster:hold`, `/caster:go` and `/caster:signoff` exist for the owner to type; they do nothing themselves.
 
-A prompt that starts with `[app]` (`[app] Q3 answered: b`, `[app] hold recorded: <reason>`) reports an owner act
-the desktop app already recorded, with provenance `app`. Read `owner_state` (`caster owner state`) and continue;
-never record it again.
-
 ## While on hold
 
 - `owner_state` and the StatusCard show the hold, its time and its reason.

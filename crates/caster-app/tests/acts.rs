@@ -1,20 +1,18 @@
-//! The owner acts of docs/design/app.md §3.10, §4.1 to §4.3 and §6.1 (D5a): with a scripted confirm per button and
-//! a recording hand-off, Cancel writes and hands over nothing, "act only" records one act with provenance `app`
-//! and hands over nothing, "act and tell" records once and hands one `[app]` nudge over; every act is refused under
-//! agent markers, an agent ancestor, a version skew, an invalid config or without a launch proof; a secret is
-//! refused before the dialog opens; and no nudge is ever an owner act.
+//! The owner acts of docs/design/app.md §4.1 to §4.3 and §6.1 (D5a), as brief E2 left them (docs/design/engine.md
+//! §7): with a scripted confirm and a recording terminal, Cancel writes nothing, the one button records one act with
+//! provenance `app`, and no act tells a session; every act is refused under agent markers, an agent ancestor, a
+//! version skew, an invalid config or without a launch proof; and a secret is refused before the dialog opens.
 
 mod common;
 
-use caster_app::acts::{self, Lang, Told, nudge};
+use caster_app::acts;
 use caster_app::confirm::{Buttons, Choice, FakeConfirm};
 use caster_app::ipc::types::OwnerCheck;
 use caster_app::launch::{self, LaunchProof, ParentFacts};
 use caster_app::owner::OwnerFacts;
-use caster_app::send::{PASTE_NOTE, RecordingDeliver};
+use caster_app::send::RecordingDeliver;
 use caster_app::state::AppCore;
 use caster_app::worker::Emit;
-use caster_contracts::config::OwnerSection;
 use caster_contracts::ledger::{ActKind, Event, LedgerLine, MergeRefused, Provenance, Source};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_testkit::worlds::StatusDemo;
@@ -26,7 +24,7 @@ use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
 use tauri::webview::InvokeRequest;
 
-/// A world, the app over it with a scripted confirm, a recording hand-off and a live orchestrator session, and one
+/// A world, the app over it with a scripted confirm, a recording terminal and a live orchestrator session, and one
 /// open question (Q1, options a and b, default a).
 struct Acts {
     world: StatusDemo,
@@ -67,11 +65,11 @@ impl Acts {
         owner_acts(&self.world)
     }
 
-    /// Nothing was asked, written or handed over.
+    /// Nothing was asked, written or opened.
     fn untouched(&self) {
         assert!(self.confirm.shown().is_empty(), "no dialog opened");
         assert!(self.acts().is_empty(), "no act recorded");
-        assert!(self.deliver.copies().is_empty() && self.deliver.opened().is_empty());
+        assert!(self.deliver.opened().is_empty(), "no terminal opened");
     }
 }
 
@@ -129,16 +127,13 @@ fn app_act_cancel_writes_nothing() {
     let t = Acts::new(Choice::Cancel);
     let questions = std::fs::read_to_string(t.world.root().join("docs/process/questions.md")).ok();
     let out = acts::act_answer(&t.core, "demo", 1, "b (Exponential backoff, 5 tries)").unwrap();
-    assert!(out.cancelled && out.recorded.is_none() && out.told.is_none(), "{out:?}");
+    assert!(out.cancelled && out.recorded.is_none(), "{out:?}");
     assert!(acts::act_hold(&t.core, "demo", Some("ci red")).unwrap().cancelled);
     assert!(acts::act_signoff(&t.core, "demo", "first", None).unwrap().cancelled);
     assert!(acts::queue_note(&t.core, "demo", "rerun the bench").unwrap().cancelled);
     assert_eq!(t.confirm.shown().len(), 4, "each act asked once");
     assert!(t.acts().is_empty(), "Cancel records nothing");
-    assert!(
-        t.deliver.copies().is_empty() && t.deliver.opened().is_empty(),
-        "and hands nothing over"
-    );
+    assert!(t.deliver.opened().is_empty(), "and opens nothing");
     assert_eq!(
         std::fs::read_to_string(t.world.root().join("docs/process/questions.md")).ok(),
         questions,
@@ -153,13 +148,19 @@ fn app_act_cancel_writes_nothing() {
     assert!(open.cancelled, "Q1 is still open");
 }
 
+/// Engine §7 (brief E2): an answer only records. The confirm offers one button and Cancel and says what is written,
+/// never a session or a line to paste; the button records one `owner.act` with provenance app, and though an
+/// orchestrator session is live, no terminal opens and the outcome carries no hand-off. Every other act is the same.
 #[test]
-fn app_act_only_records_and_sends_nothing() {
-    let t = Acts::new(Choice::ActOnly);
+fn answer_records_only_and_tells_nobody() {
+    let t = Acts::new(Choice::Act);
     let out = acts::act_answer(&t.core, "demo", 1, "b (Exponential backoff, 5 tries)").unwrap();
-    assert!(!out.cancelled && out.told.is_none(), "{out:?}");
-    let rec = out.recorded.expect("the answer is recorded");
+    assert!(!out.cancelled, "{out:?}");
+    let rec = out.recorded.clone().expect("the answer is recorded");
     assert!(rec.recorded && rec.n == 1);
+    let value = json(&out);
+    let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["cancelled", "recorded"], "no hand-off in the outcome: {value}");
     let lines = t.acts();
     assert_eq!(lines.len(), 1, "one act");
     let a = app_act(&lines[0]);
@@ -167,34 +168,11 @@ fn app_act_only_records_and_sends_nothing() {
         (a.act, a.question, a.answer.as_deref()),
         (ActKind::Answer, Some(1), Some("b (Exponential backoff, 5 tries)"))
     );
-    assert!(
-        t.deliver.copies().is_empty() && t.deliver.opened().is_empty(),
-        "nothing handed over"
-    );
-    // The question is answered now: a second answer is refused before any dialog.
-    assert_eq!(code(acts::act_answer(&t.core, "demo", 1, "a")), ErrorCode::Usage);
-    assert_eq!(t.confirm.shown().len(), 1);
-}
+    assert!(t.deliver.opened().is_empty(), "no terminal opened");
 
-#[test]
-fn app_act_and_tell_records_once_and_hands_off_once() {
-    let t = Acts::new(Choice::ActAndTell);
-    let out = acts::act_answer(&t.core, "demo", 1, "b (Exponential backoff, 5 tries)").unwrap();
-    assert_eq!(t.acts().len(), 1, "recorded once");
-    app_act(&t.acts()[0]);
-    let told = out.told.expect("told");
-    assert!(told.copied && told.terminal_opened && !told.entered, "{told:?}");
-    assert_eq!((told.session.as_str(), told.note.as_str()), ("a3f9c2", PASTE_NOTE));
-    let line = "[app] Q1 answered: b (Exponential backoff, 5 tries)";
-    assert_eq!(t.deliver.copies(), [line], "one nudge copied");
-    assert_eq!(
-        t.deliver.opened(),
-        [vec!["caster-test-no-claude", "attach", "a3f9c2"]],
-        "one terminal: the CLI of the user config, attached to the orchestrator"
-    );
-
-    // The dialog said what is written and what is handed over, with three buttons.
+    // The dialog says what is written, with one button and Cancel.
     let shown = t.confirm.shown();
+    assert_eq!(shown.len(), 1);
     let req = &shown[0];
     assert_eq!(req.title, "Answer question 1 · demo");
     assert!(
@@ -203,84 +181,35 @@ fn app_act_and_tell_records_once_and_hands_off_once() {
         "{}",
         req.message
     );
-    assert!(req.message.contains("(provenance: app)") && req.message.contains("main (a3f9c2)"));
-    assert!(req.message.contains(line), "{}", req.message);
-    assert!(matches!(&req.buttons, Buttons::Three { first, second, .. }
-        if first.0 == "Answer and tell" && second.0 == "Answer only"));
+    assert!(req.message.contains("(provenance: app)"), "{}", req.message);
+    for word in ["tell", "paste", "a3f9c2", "[app]"] {
+        assert!(!req.message.contains(word), "{word}: {}", req.message);
+    }
+    assert_eq!(
+        req.buttons,
+        Buttons {
+            ok: ("Answer".into(), Choice::Act),
+            cancel: "Cancel".into()
+        }
+    );
 
-    // The hold, told: the nudge carries the reason.
+    // The question is answered now: a second answer is refused before any dialog.
+    assert_eq!(code(acts::act_answer(&t.core, "demo", 1, "a")), ErrorCode::Usage);
+    assert_eq!(t.confirm.shown().len(), 1);
+
+    // The other acts: one button each, and nobody told.
     acts::act_hold(&t.core, "demo", Some("ci red")).unwrap();
-    assert_eq!(t.acts().len(), 2);
-    assert_eq!(t.deliver.copies()[1], "[app] hold recorded: ci red");
-}
-
-#[test]
-fn app_act_tell_refuses_a_session_changed_during_confirm() {
-    struct ChangingSessions {
-        calls: std::sync::atomic::AtomicUsize,
-        first: caster_contracts::session::SessionInfo,
-        second: caster_contracts::session::SessionInfo,
-    }
-
-    impl caster_op::SessionSource for ChangingSessions {
-        fn sessions(&self, _all: bool) -> Result<Vec<caster_contracts::session::SessionInfo>, CasterError> {
-            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(vec![if n == 0 {
-                self.first.clone()
-            } else {
-                self.second.clone()
-            }])
-        }
-
-        fn subagents(&self, _session_id: &str) -> Result<Vec<caster_contracts::session::SubagentInfo>, CasterError> {
-            Ok(Vec::new())
-        }
-    }
-
-    let t = Acts::new(Choice::ActAndTell);
-    let first = orchestrator(t.world.root());
-    let mut second = first.clone();
-    second.session_id = "b4e5d6aa-0000-4000-8000-000000000002".into();
-    second.short_id = "b4e5d6".into();
-    second.name = "replacement".into();
-    let source = Arc::new(ChangingSessions {
-        calls: std::sync::atomic::AtomicUsize::new(0),
-        first,
-        second,
-    });
-    t.core.sessions.set_source(source.clone());
-
-    let out = acts::act_go(&t.core, "demo", None).unwrap();
-    assert_eq!(t.acts().len(), 1, "the confirmed act stays recorded");
-    let told = out.told.expect("the attempted hand-off");
-    assert!(!told.copied && !told.terminal_opened, "{told:?}");
-    assert!(told.note.contains("the orchestrator session changed"), "{told:?}");
-    assert!(t.deliver.copies().is_empty() && t.deliver.opened().is_empty());
-    assert_eq!(source.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-}
-
-#[test]
-fn app_act_without_a_session_offers_no_tell() {
-    let t = Acts::with(Choice::ActAndTell, &owner_facts(), false);
-    let out = acts::act_go(&t.core, "demo", None).unwrap();
-    assert!(out.cancelled, "the tell button is absent, so it cannot be pressed");
-    let req = &t.confirm.shown()[0];
-    assert!(
-        matches!(&req.buttons, Buttons::Two { ok, .. } if ok.0 == "Go"),
-        "{req:?}"
-    );
-    assert!(
-        req.message
-            .contains("No session can be told: no orchestrator session was found"),
-        "{}",
-        req.message
-    );
-    assert!(t.acts().is_empty() && t.deliver.copies().is_empty());
+    acts::act_go(&t.core, "demo", None).unwrap();
+    let labels: Vec<String> = t.confirm.shown().iter().map(|r| r.buttons.ok.0.clone()).collect();
+    assert_eq!(labels, ["Answer", "Hold", "Go"]);
+    assert!(t.confirm.shown().iter().all(|r| r.choices() == [Choice::Act]));
+    assert_eq!(t.acts().len(), 3);
+    assert!(t.deliver.opened().is_empty());
 }
 
 #[test]
 fn app_act_records_app_provenance() {
-    let t = Acts::new(Choice::ActOnly);
+    let t = Acts::new(Choice::Act);
     refuse_merge(&t.world, "G1-S2", &["caster.toml", "docs/process/plan.toml"]);
     acts::act_hold(&t.core, "demo", Some("waiting for CI")).unwrap();
     let state = caster_app::reads::owner_state(&t.core, "demo").unwrap();
@@ -326,12 +255,12 @@ fn app_act_records_app_provenance() {
         .unwrap();
     assert!(note.line.ends_with("rerun the bench"), "{note:?}");
     assert_eq!(t.acts().len(), 5);
-    assert!(t.deliver.copies().is_empty(), "act only: nothing handed over");
+    assert!(t.deliver.opened().is_empty(), "nothing opened");
 }
 
 #[test]
 fn app_act_inputs_are_checked_before_the_dialog() {
-    let t = Acts::new(Choice::ActOnly);
+    let t = Acts::new(Choice::Act);
     assert_eq!(code(acts::act_answer(&t.core, "nope", 1, "a")), ErrorCode::Usage);
     assert_eq!(
         code(acts::act_answer(&t.core, "demo", 7, "a")),
@@ -372,7 +301,7 @@ fn app_act_inputs_are_checked_before_the_dialog() {
 
 #[test]
 fn app_act_refuses_secrets() {
-    let t = Acts::new(Choice::ActAndTell);
+    let t = Acts::new(Choice::Act);
     // Assembled at run time, so this file holds no value the lint would refuse.
     let secret = format!("{}{}", "gsk_", "abcdefghijklmnopqrstuvwxyz012345");
     assert_eq!(
@@ -436,7 +365,7 @@ fn app_owner_acts_refused_under_agent_markers() {
     let user = caster_contracts::config::UserConfig::default();
     let facts = OwnerFacts::gather(&env, world.root(), &user, None, LaunchProof::Caster { owner: true });
     assert_eq!(facts.agent_markers, ["CLAUDECODE"]);
-    let t = Acts::with(Choice::ActAndTell, &facts, true);
+    let t = Acts::with(Choice::Act, &facts, true);
     all_refused(&t);
     assert!(t.core.owner().reasons[0].contains("CLAUDECODE"));
 
@@ -444,7 +373,7 @@ fn app_owner_acts_refused_under_agent_markers() {
     ensure_listed(&world);
     let paths = caster_app::paths::AppPaths::at(world.scratch().join("app-data"));
     let core = AppCore::new(launch_c(&world), env, paths, &owner_facts()).unwrap();
-    core.set_confirm(Arc::new(FakeConfirm::new(Choice::ActOnly)));
+    core.set_confirm(Arc::new(FakeConfirm::new(Choice::Act)));
     let e = acts::act_go(&core, "demo", None).unwrap_err();
     assert_eq!(e.code, ErrorCode::OwnerOnly);
     assert!(e.message.contains("CLAUDECODE"), "{}", e.message);
@@ -455,17 +384,17 @@ fn app_owner_acts_refused_under_agent_markers() {
 fn app_owner_acts_refused_with_an_agent_ancestor() {
     let mut facts = owner_facts();
     facts.agent_ancestor = Some("claude".into());
-    all_refused(&Acts::with(Choice::ActOnly, &facts, true));
+    all_refused(&Acts::with(Choice::Act, &facts, true));
 }
 
 #[test]
 fn app_owner_acts_refused_on_version_skew() {
     let mut facts = owner_facts();
     facts.cli_version = Some("9.9.0".into());
-    all_refused(&Acts::with(Choice::ActOnly, &facts, true));
+    all_refused(&Acts::with(Choice::Act, &facts, true));
 
     // A CLI updated while the app runs: read again before the act, refused, and the change announced.
-    let t = Acts::new(Choice::ActOnly);
+    let t = Acts::new(Choice::Act);
     let seen = Arc::new(Recorder::default());
     t.core.set_emit(seen.clone());
     assert!(t.core.owner().acts);
@@ -492,7 +421,7 @@ fn app_owner_acts_refused_on_an_invalid_config() {
     launch.project_dir = Some(bad);
     let paths = caster_app::paths::AppPaths::at(world.scratch().join("app-data"));
     let core = AppCore::new(launch, world.env_facts().with_ancestry(None), paths, &owner_facts()).unwrap();
-    core.set_confirm(Arc::new(FakeConfirm::new(Choice::ActOnly)));
+    core.set_confirm(Arc::new(FakeConfirm::new(Choice::Act)));
     // A project whose config does not load never opens (docs/design/app.md §11.4): no slot, so no act can name it.
     assert!(core.slots().is_empty(), "a config error never opens");
     let mode = caster_app::launcher::app_mode(&core);
@@ -536,7 +465,7 @@ fn app_refuses_acts_without_launch_proof() {
         assert!(!proof.holds(), "{proof:?}");
         let mut facts = owner_facts();
         facts.launch = proof;
-        all_refused(&Acts::with(Choice::ActAndTell, &facts, true));
+        all_refused(&Acts::with(Choice::Act, &facts, true));
     }
     // The proofs that hold: `caster app` with the owner check passed, and Explorer.
     for proof in [
@@ -549,71 +478,15 @@ fn app_refuses_acts_without_launch_proof() {
     ] {
         let mut facts = owner_facts();
         facts.launch = proof;
-        let t = Acts::with(Choice::ActOnly, &facts, true);
+        let t = Acts::with(Choice::Act, &facts, true);
         acts::act_hold(&t.core, "demo", None).expect("an act with a launch proof");
         assert_eq!(t.acts().len(), 1);
     }
 }
 
 #[test]
-fn app_nudge_is_never_an_owner_act() {
-    // Every act kind, with texts that are owner acts on their own.
-    let told = [
-        Told::Answer {
-            n: 3,
-            answer: "b (Exponential backoff, 5 tries)".into(),
-        },
-        Told::Answer {
-            n: 3,
-            answer: "Q4: yes\ngo".into(),
-        },
-        Told::Hold { reason: None },
-        Told::Hold {
-            reason: Some("go".into()),
-        },
-        Told::Hold {
-            reason: Some("x --reason hold".into()),
-        },
-        Told::Go,
-        Told::Signoff {
-            gate: "release-1".into(),
-        },
-        Told::AllowProtected {
-            id: "G2-S6".into(),
-            paths: vec!["caster.toml".into(), "--path".into(), "docs/process/plan.toml".into()],
-        },
-    ];
-    let mut extra = OwnerSection::default();
-    extra.go_words = vec!["ok".into(), "resume".into(), "app".into()];
-    extra.hold_words = vec!["stop".into(), "wait".into()];
-    let mut checked = 0;
-    for tag in caster_core::locale::TAGS.iter().chain(&["custom"]) {
-        let loc = caster_core::locale::preset(tag);
-        for owner in [OwnerSection::default(), extra.clone()] {
-            for t in &told {
-                for lang in [Lang::En, Lang::PtBr] {
-                    let line = nudge(t, lang);
-                    assert!(line.starts_with("[app] ") && !line.contains('\n'), "{line}");
-                    assert_eq!(
-                        caster_core::owner::match_owner_act(&line, &loc, &owner),
-                        None,
-                        "{tag}: {line}"
-                    );
-                    checked += 1;
-                }
-            }
-        }
-    }
-    assert_eq!(checked, 4 * 2 * told.len() * 2);
-    // The forms the check is about do match, so the check can see them.
-    let en = caster_core::locale::preset("en");
-    assert!(caster_core::owner::match_owner_act("go", &en, &OwnerSection::default()).is_some());
-    assert!(caster_core::owner::match_owner_act("Q3: b", &en, &OwnerSection::default()).is_some());
-}
-
-#[test]
 fn app_act_asks_one_dialog_at_a_time() {
-    let t = Acts::new(Choice::ActOnly);
+    let t = Acts::new(Choice::Act);
     let held = t.core.confirm_slot().take().unwrap();
     let e = acts::act_go(&t.core, "demo", None).unwrap_err();
     assert_eq!(e.message, "another confirmation is open");
@@ -653,14 +526,15 @@ fn app_act_answer_through_the_ipc_records_once_or_not_at_all() {
     assert_eq!(out["cancelled"], json!(true), "{out}");
     assert!(t.acts().is_empty());
 
-    // Act only: one ledger act with provenance app.
-    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::ActOnly)));
+    // The act: one ledger act with provenance app, and no hand-off.
+    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Act)));
     let out = call("act_answer", answer.clone()).expect("act_answer answers");
     assert_eq!(
         (out["cancelled"].clone(), out["recorded"]["recorded"].clone()),
         (json!(false), json!(true)),
         "{out}"
     );
+    assert!(out.get("told").is_none(), "{out}");
     let lines = t.acts();
     assert_eq!(lines.len(), 1, "one act");
     app_act(&lines[0]);
@@ -683,7 +557,7 @@ fn app_act_answer_through_the_ipc_records_once_or_not_at_all() {
     assert_eq!(out["recorded"]["act"]["act"], json!("go"), "{out}");
     t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Add)));
     let out = call("queue_note", json!({"project": "demo", "text": "rerun the bench"})).expect("queue_note");
-    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::ActOnly)));
+    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Act)));
     assert!(
         out["recorded"]["line"].as_str().unwrap().ends_with("rerun the bench"),
         "{out}"
@@ -717,15 +591,15 @@ impl Emit for Recorder {
 #[test]
 fn app_act_outcomes_snapshot() {
     // The acts' world as the frontend tests see it (§6.3): a ready gate, an open question, a protected request.
-    let t = Acts::new(Choice::ActAndTell);
+    let t = Acts::new(Choice::Act);
     refuse_merge(&t.world, "G1-S2", &["caster.toml", "docs/process/plan.toml"]);
     let scratch = t.world.scratch().to_path_buf();
     let snap = |name: &str, v: &Value| insta::assert_json_snapshot!(name, redact(v, &scratch));
     snap("owner_state", &caster_app::reads::owner_state(&t.core, "demo").unwrap());
     snap("questions", &caster_app::reads::questions(&t.core, "demo").unwrap());
 
-    let told = acts::act_answer(&t.core, "demo", 1, "b (Exponential backoff, 5 tries)").unwrap();
-    snap("act_answer_told", &json(&told));
+    let answered = acts::act_answer(&t.core, "demo", 1, "b (Exponential backoff, 5 tries)").unwrap();
+    snap("act_answer", &json(&answered));
     t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Cancel)));
     snap("act_cancelled", &json(&acts::act_go(&t.core, "demo", None).unwrap()));
     t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Add)));

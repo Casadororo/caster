@@ -120,6 +120,8 @@ empty_input!(
     DecisionListInput,
     /// `owner state`.
     OwnerStateInput,
+    /// `ask release` (an owner act): the engine's waiting steps resume now.
+    AskReleaseInput,
     /// `executor list`.
     ExecutorListInput,
 );
@@ -195,6 +197,35 @@ pub struct UpInput {
     /// A name for the session.
     #[arg(long, value_name = "N")]
     pub name: Option<String>,
+}
+
+// ----- engine -----
+
+/// `engine start`: start the project's engine as a detached process (an owner act).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EngineStartInput {}
+
+/// `engine stop`: stop the project's engine; its running agent steps are cancelled and stay resumable (an owner
+/// act).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EngineStopInput {
+    /// Seconds to wait for the engine to release its lock (default 30); the request stands after the wait.
+    #[arg(long, value_name = "S")]
+    pub wait: Option<u32>,
+}
+
+/// `engine status`: the engine's state and its steps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EngineStatusInput {
+    /// The most steps to list, newest first (default 50).
+    #[arg(long, value_name = "N")]
+    pub limit: Option<u32>,
 }
 
 // ----- doctor, config, schema, report -----

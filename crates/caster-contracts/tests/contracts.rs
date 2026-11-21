@@ -28,8 +28,8 @@ macro_rules! all_from_empty {
 #[test]
 fn every_contract_struct_round_trips_and_reads_from_empty_object() {
     use caster_contracts::{
-        adopt::*, config::*, economy::*, envelope::*, error::*, exec::*, flow::*, hook::*, ids::*, input::*, ledger::*,
-        locale::*, measure::*, meta::*, owner::*, report::*, review::*, rules::*, session::*, state::*,
+        adopt::*, config::*, economy::*, engine::*, envelope::*, error::*, exec::*, flow::*, hook::*, ids::*, input::*,
+        ledger::*, locale::*, measure::*, meta::*, owner::*, report::*, review::*, rules::*, session::*, state::*,
     };
     let tested: BTreeSet<&str> = all_from_empty![
         // adopt
@@ -67,6 +67,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         OwnerSection,
         OwnerGate,
         OrchestratorSection,
+        EngineSection,
         DenyBashRule,
         PolicySection,
         MeasureSection,
@@ -157,6 +158,9 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         UninstallInput,
         RollbackInput,
         UpInput,
+        EngineStartInput,
+        EngineStopInput,
+        EngineStatusInput,
         DoctorInput,
         ConfigShowInput,
         ConfigGetInput,
@@ -209,6 +213,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         AskAddInput,
         AskListInput,
         AskAnswerInput,
+        AskReleaseInput,
         AskBoardInput,
         DecisionAddInput,
         DecisionListInput,
@@ -235,6 +240,11 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         // ledger, locale
         Source,
         LedgerLine,
+        EngineStarted,
+        EngineStopped,
+        StepStarted,
+        StepEnded,
+        StepWaiting,
         SessionRole,
         LaneStarted,
         LaneReported,
@@ -290,6 +300,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         AskAdd,
         AskList,
         AskAnswer,
+        AskRelease,
         AskBoard,
         DecisionAdd,
         DecisionList,
@@ -344,6 +355,18 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         ProtectedRequest,
         OwnerState,
         RecoverOutput,
+        // engine
+        EngineLock,
+        EngineState,
+        StepAgent,
+        StepCost,
+        StepRecord,
+        EngineStepItem,
+        EngineSummary,
+        EngineStatus,
+        WaitingStep,
+        EngineStartOutput,
+        EngineStopOutput,
     ]
     .into_iter()
     .collect();
@@ -662,7 +685,8 @@ protected = ["main", "release/*"]
 push_refs = ["main"]
 hooks_path = ".caster/hooks"
 hooks_chain = []
-lane_branch_globs = [{ glob = "worktree-agent-*", kind = "agent" }, { glob = "worktree-wf_*", kind = "workflow" }]
+lane_branch_globs = [{ glob = "worktree-agent-*", kind = "agent" }, { glob = "worktree-wf_*", kind = "workflow" },
+  { glob = "lane/*", kind = "agent" }]
 
 [guard]
 protected_paths = ["caster.toml", ".caster/**", ".claude/settings*.json", ".claude-plugin/**",
@@ -746,6 +770,12 @@ hold_blocks = ["lane", "brief-writer", "executor"]
 context_guard = "deny"
 max_read_lines = 200
 snapshot_max_age_min = 10
+
+[engine]
+max_agents = 2
+worktrees = "../{project}-lanes"
+claude_auth = "subscription"
+cargo_jobs = 2
 
 [policy]
 deny_bash = []
@@ -995,6 +1025,7 @@ fn schemas_cover_every_data_contract() {
         "ask.add",
         "ask.list",
         "ask.answer",
+        "ask.release",
         "ask.board",
         "decision.add",
         "decision.list",
@@ -1036,6 +1067,10 @@ fn schemas_cover_every_data_contract() {
         "review",
         // The session feed (app.md §7 D3): no op serves it until D4.
         "session.feed",
+        // The engine's ops (docs/design/engine.md §2).
+        "engine.start",
+        "engine.stop",
+        "engine.status",
     ];
     let all = schemas();
     let names: Vec<&str> = all.iter().map(|(n, _)| *n).collect();

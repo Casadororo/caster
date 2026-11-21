@@ -89,7 +89,7 @@ impl Role {
 }
 
 /// Who wrote a ledger line: `{hook, session_id, agent_id?}`, `{cli: op, role}`, `{cockpit: true}`,
-/// `{import: true}` or `{app: true}`. Unset fields are omitted.
+/// `{import: true}`, `{app: true}` or `{engine: true}`. Unset fields are omitted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -111,6 +111,9 @@ pub struct Source {
     /// The desktop app (an owner act the owner clicked and confirmed there).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<bool>,
+    /// The engine (its own events, engine §2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<bool>,
 }
 
 impl Source {
@@ -153,6 +156,14 @@ impl Source {
     pub fn app() -> Self {
         Self {
             app: Some(true),
+            ..Self::default()
+        }
+    }
+
+    /// The engine's line.
+    pub fn engine() -> Self {
+        Self {
+            engine: Some(true),
             ..Self::default()
         }
     }
@@ -266,6 +277,16 @@ pub enum Event {
     Cost(CostEvent),
     #[serde(rename = "txn")]
     Txn(TxnEvent),
+    #[serde(rename = "engine.started")]
+    EngineStarted(EngineStarted),
+    #[serde(rename = "engine.stopped")]
+    EngineStopped(EngineStopped),
+    #[serde(rename = "step.started")]
+    StepStarted(StepStarted),
+    #[serde(rename = "step.ended")]
+    StepEnded(StepEnded),
+    #[serde(rename = "step.waiting")]
+    StepWaiting(StepWaiting),
     /// A line without a kind, or of a kind this version does not know.
     #[default]
     #[serde(rename = "other", other)]
@@ -296,6 +317,11 @@ impl Event {
             Self::ExecutorRun(_) => "executor.run",
             Self::Cost(_) => "cost",
             Self::Txn(_) => "txn",
+            Self::EngineStarted(_) => "engine.started",
+            Self::EngineStopped(_) => "engine.stopped",
+            Self::StepStarted(_) => "step.started",
+            Self::StepEnded(_) => "step.ended",
+            Self::StepWaiting(_) => "step.waiting",
             Self::Other => "other",
         }
     }
@@ -464,6 +490,9 @@ pub struct AskAdded {
     pub title: String,
     pub group: String,
     pub blocks: Vec<String>,
+    /// The engine step that asked, from its session's registration (engine §7).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
 }
 
 /// The kind of an owner act.
@@ -479,6 +508,8 @@ pub enum ActKind {
     ClaimOrchestrator,
     AllowProtected,
     AttestPrivate,
+    /// `ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).
+    Release,
 }
 
 /// Where an owner act came from (architecture §10.5).
@@ -605,6 +636,86 @@ pub struct CostEvent {
     pub model: Option<String>,
     pub usage: TokenUsage,
     pub cost_eq: f64,
+}
+
+/// `engine.started`: the engine took its lock (engine §2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EngineStarted {
+    pub pid: u32,
+    pub version: String,
+    /// A dead engine's lock it took over, as a note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `engine.stopped`: the engine released its lock.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EngineStopped {
+    pub pid: u32,
+    pub reason: String,
+    /// The agent steps the stop cancelled; they stay resumable.
+    pub cancelled: Vec<String>,
+}
+
+/// `step.started`: an engine step started (engine §3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepStarted {
+    pub step: String,
+    /// The step's kind (`kind` is the line's own tag).
+    pub step_kind: crate::engine::StepKind,
+    pub slice: Option<String>,
+    pub attempt: u32,
+    /// The role of an agent step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// A resume of an agent step after a stop or a lost process (engine §8), or of a step that waited on the owner
+    /// (engine §7).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resumed: bool,
+    /// A waiting step's resume: the questions whose answers (or defaults) its message carries, by number. The
+    /// answers themselves are owner text and never reach the ledger.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<u32>,
+    /// The resume came from `ask release` before every question was answered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
+}
+
+/// `step.waiting`: an agent step ended its turn waiting on the owner's answers (engine §7). It keeps its session;
+/// the engine resumes it once every question is answered, or at `ask release`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepWaiting {
+    pub step: String,
+    /// The step's kind (`kind` is the line's own tag).
+    pub step_kind: crate::engine::StepKind,
+    pub slice: Option<String>,
+    /// The questions it waits on, by number.
+    pub questions: Vec<u32>,
+}
+
+/// `step.ended`: an engine step ended (done, failed or cancelled).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepEnded {
+    pub step: String,
+    /// The step's kind (`kind` is the line's own tag).
+    pub step_kind: crate::engine::StepKind,
+    pub slice: Option<String>,
+    pub state: crate::engine::StepState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// What an agent step cost, from its sessions' result messages (engine §3.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::engine::StepCost>,
 }
 
 /// What happened to a transaction.

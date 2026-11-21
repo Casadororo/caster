@@ -3,8 +3,9 @@
 //! The app links caster's crates directly and reads the same contracts as the CLI and the cockpit. Its IPC is the
 //! command list of [`command_list::COMMANDS`]: no command takes a path, a URL, a command or a glob. The reads write
 //! nothing but the app's own settings; the owner acts ([`acts`]) write only through caster's registry ops, after the
-//! owner check and a native confirm ([`confirm`]), and "act and tell" hands a nudge over through [`send`] alone. The
-//! window is built in Rust and hardened ([`window`]); the worker runs collector rounds one at a time ([`worker`]).
+//! owner check and a native confirm ([`confirm`]), and only record: the app hands no text to any session ([`send`]
+//! only opens the orchestrator's terminal on the owner's click). The window is built in Rust and hardened
+//! ([`window`]); the worker runs collector rounds one at a time ([`worker`]).
 //!
 //! [`run`] starts the window, the worker and the file watcher ([`watch`]); with a smoke report file it also runs the
 //! `--smoke` self-test ([`smoke`]). The headless modes (`--write-ipc`, `--dump-ipc`, `--check-launch`) never build a
@@ -59,8 +60,8 @@ use std::time::Instant;
 use tauri::{Manager, Runtime};
 
 /// The app's commands, state and plugins on a builder: shared by [`run`] and the wiring tests, which build on
-/// `tauri::test::mock_builder()` with the real context. The dialog and the hand-off's plugins are used from Rust
-/// only: the capability grants the webview none of their commands (§4.4).
+/// `tauri::test::mock_builder()` with the real context. The dialog, notification and clipboard plugins are used from
+/// Rust only: the capability grants the webview none of their commands (§4.4).
 pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::Builder<R> {
     b.plugin(tauri_plugin_dialog::init())
         .plugin(notify::plugin())
@@ -95,7 +96,6 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
                 act_allow_protected(core, project, id),
                 queue_note(core, project, text),
                 session_feed(core, project, before),
-                session_send(core, project, text),
                 session_open_terminal(core, project),
                 adopt_view(core),
                 adopt_plan(core, step, lang),
@@ -299,7 +299,7 @@ pub fn run(core: Arc<AppCore>, smoke: Option<std::path::PathBuf>) -> Result<i32,
             for_setup.set_devtools_hook(window::devtools_hook(&handle));
             // Explorer and the Recycle Bin (§11.4).
             for_setup.set_shell(Arc::new(shell::NativeShell::new(&for_setup.env)));
-            // The owner's confirm and the hand-off; `--smoke` never runs an act (§6.4).
+            // The owner's confirm, diagnostics clipboard and orchestrator's terminal; `--smoke` never runs an act.
             for_setup.set_confirm(Arc::new(confirm::NativeConfirm::new(handle.clone())));
             for_setup.set_deliver(Arc::new(send::NativeDeliver::new(handle.clone())));
             for_setup.set_console(Arc::new(console::NativeConsole::new(handle.clone(), for_setup.clone())));

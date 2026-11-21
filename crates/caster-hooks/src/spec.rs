@@ -4,8 +4,9 @@
 //!
 //! The policy crate names no tool: every deny list comes from here. This is the one place outside caster-claude
 //! that names Claude Code paths and commands, and only to deny them (architecture §2): the session commands of
-//! R-CLAUDE-01 ([`SESSION_FLAGS`]), the owner commands of R-OWN-01 ([`OWNER_COMMANDS`]) and the credential paths of
-//! R-PATH-01 ([`builtin_secret_paths`]).
+//! R-CLAUDE-01 ([`SESSION_FLAGS`], and caster's own [`HOOK_COMMAND`] and [`MCP_COMMAND`]), the owner commands of
+//! R-OWN-01 ([`OWNER_COMMANDS`]) and the credential paths of R-PATH-01 ([`builtin_secret_paths`], and the engine's
+//! step tokens for every agent).
 
 use crate::util::{self, canon_or, join_rel};
 use caster_contracts::config::{ContextGuard, ProjectConfig};
@@ -40,6 +41,15 @@ pub const SESSION_FLAGS: &[&str] = &[
 /// @anthropic-ai/claude-code`, which the policy unwraps to the package's name).
 const SESSION_NAMES: &[&str] = &["claude", "claude-code"];
 
+/// caster's hook entry, which Claude Code runs with the hook input on stdin (R-CLAUDE-01): an agent that ran it by
+/// hand could forge a session's start, and with a step token register or spend a session's role (engine §5).
+pub const HOOK_COMMAND: &[&str] = &["caster", "hook"];
+
+/// caster's MCP server entry, which Claude Code starts with the session's environment (R-CLAUDE-01): an agent that
+/// ran it by hand could serve itself `ask_add` with an engine step it names, which only the session's own server
+/// may record (engine §7).
+pub const MCP_COMMAND: &[&str] = &["caster", "mcp", "serve"];
+
 /// The owner commands as argv prefixes (R-OWN-01). `decision add --from-question N` is the policy engine's one
 /// exception: it records an answer the owner already gave.
 pub const OWNER_COMMANDS: &[&[&str]] = &[
@@ -48,6 +58,7 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
     &["caster", "signoff"],
     &["caster", "up"],
     &["caster", "ask", "answer"],
+    &["caster", "ask", "release"],
     &["caster", "allow-protected"],
     &["caster", "attest-private"],
     &["caster", "decision", "add"],
@@ -286,6 +297,14 @@ fn common(
     s.hooks_path = non_empty(&cfg.git.hooks_path, ".caster/hooks");
     s.roots = roots(cfg, worktree, main_root, integ, facts);
     s.secret_paths = builtin_secret_paths(facts.claude_home.as_deref());
+    // The engine's step tokens are credentials (engine §5): an agent that read one could forge the start of the
+    // step's session. The owner's interactive session is a person's.
+    if actor != Actor::Interactive
+        && let Some(ops) = &facts.ops
+    {
+        s.secret_paths
+            .push(glob_escape(&util::display(&ops.join(crate::files::ENGINE_TOKENS_DIR))));
+    }
     s.denied_commands = session_commands(actor);
     s.owner_commands = OWNER_COMMANDS
         .iter()
@@ -299,6 +318,21 @@ fn common(
         FailMode::Closed
     };
     s
+}
+
+/// A literal path as a glob pattern: its glob metacharacters each in a class of its own.
+fn glob_escape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for ch in path.chars() {
+        if matches!(ch, '*' | '?' | '[' | ']' | '{' | '}') {
+            out.push('[');
+            out.push(ch);
+            out.push(']');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn non_empty(v: &str, default: &str) -> String {
@@ -337,12 +371,13 @@ fn roots(cfg: &ProjectConfig, worktree: Option<&Path>, main_root: &Path, integ: 
     r
 }
 
-/// The session commands denied to an actor (R-CLAUDE-01): every agent; an interactive session is a person's.
+/// The session commands denied to an actor (R-CLAUDE-01): Claude Code's session modes and caster's hook and MCP
+/// server entries, for every agent; an interactive session is a person's.
 fn session_commands(actor: Actor) -> Vec<CommandMatch> {
     if actor == Actor::Interactive {
         return Vec::new();
     }
-    SESSION_NAMES
+    let mut out: Vec<CommandMatch> = SESSION_NAMES
         .iter()
         .flat_map(|name| {
             SESSION_FLAGS.iter().map(move |flag| CommandMatch::Name {
@@ -350,7 +385,14 @@ fn session_commands(actor: Actor) -> Vec<CommandMatch> {
                 args: vec![(*flag).to_string()],
             })
         })
-        .collect()
+        .collect();
+    for entry in [HOOK_COMMAND, MCP_COMMAND] {
+        out.push(CommandMatch::Name {
+            name: entry[0].into(),
+            args: entry[1..].iter().map(|w| (*w).to_string()).collect(),
+        });
+    }
+    out
 }
 
 /// The argv prefixes of the registry's Read ops (`caster status`, `caster slice show` ...), for the reviewer
@@ -374,11 +416,46 @@ mod tests {
     fn session_commands_spare_the_interactive_session() {
         assert!(session_commands(Actor::Interactive).is_empty());
         let lane = session_commands(Actor::Lane);
-        assert_eq!(lane.len(), SESSION_FLAGS.len() * SESSION_NAMES.len());
+        assert_eq!(lane.len(), SESSION_FLAGS.len() * SESSION_NAMES.len() + 2);
         assert!(lane.contains(&CommandMatch::Name {
             name: "claude".into(),
             args: vec!["--bg".into()],
         }));
+        assert!(lane.contains(&CommandMatch::Name {
+            name: "caster".into(),
+            args: vec!["hook".into()],
+        }));
+        assert!(lane.contains(&CommandMatch::Name {
+            name: "caster".into(),
+            args: vec!["mcp".into(), "serve".into()],
+        }));
+    }
+
+    #[test]
+    fn the_step_tokens_are_a_credential_path_to_every_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let facts = Facts {
+            ops: Some(PathBuf::from("/ops/p[1]")),
+            ..Facts::default()
+        };
+        let tokens = "/ops/p[[]1[]]/engine/tokens".to_string();
+        for actor in [
+            Actor::Lane,
+            Actor::Reviewer,
+            Actor::Orchestrator,
+            Actor::Digest,
+            Actor::Subagent,
+        ] {
+            let s = universal(tmp.path(), actor, None, &facts);
+            assert!(s.secret_paths.contains(&tokens), "{actor:?}: {:?}", s.secret_paths);
+        }
+        let s = universal(tmp.path(), Actor::Interactive, None, &facts);
+        assert!(!s.secret_paths.iter().any(|p| p.contains("engine/tokens")));
+        let s = universal(tmp.path(), Actor::Lane, None, &Facts::default());
+        assert!(
+            !s.secret_paths.iter().any(|p| p.contains("engine/tokens")),
+            "no ops dir"
+        );
     }
 
     #[test]

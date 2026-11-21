@@ -69,6 +69,7 @@ Each contract's JSON Schema (draft 2020-12) is committed under `schemas/`.
 | `caster.ask.add/1` | `schemas/v1/caster.ask.add.json` |
 | `caster.ask.list/1` | `schemas/v1/caster.ask.list.json` |
 | `caster.ask.answer/1` | `schemas/v1/caster.ask.answer.json` |
+| `caster.ask.release/1` | `schemas/v1/caster.ask.release.json` |
 | `caster.ask.board/1` | `schemas/v1/caster.ask.board.json` |
 | `caster.decision.add/1` | `schemas/v1/caster.decision.add.json` |
 | `caster.decision.list/1` | `schemas/v1/caster.decision.list.json` |
@@ -88,3 +89,6 @@ Each contract's JSON Schema (draft 2020-12) is committed under `schemas/`.
 | `caster.measure.context/1` | `schemas/v1/caster.measure.context.json` |
 | `caster.measure.forks/1` | `schemas/v1/caster.measure.forks.json` |
 | `caster.workflow.render/1` | `schemas/v1/caster.workflow.render.json` |
+| `caster.engine.start/1` | `schemas/v1/caster.engine.start.json` |
+| `caster.engine.stop/1` | `schemas/v1/caster.engine.stop.json` |
+| `caster.engine.status/1` | `schemas/v1/caster.engine.status.json` |

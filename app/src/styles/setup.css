@@ -1,0 +1,51 @@
+.setup{height:100vh;display:flex;flex-direction:column;background:var(--bg0)}
+.su-top{height:52px;display:flex;align-items:center;gap:12px;padding:0 18px 0 12px;border-bottom:1px solid var(--line);flex:none}
+.su-top b{font-weight:600;font-size:13.5px}
+.su-body{flex:1;overflow:auto;padding:30px 28px 40px}
+.su-grid{display:grid;grid-template-columns:230px minmax(0,1fr);gap:36px;max-width:1020px;margin:0 auto}
+.su-steps{list-style:none;margin:0;padding:0}.setup-label{margin:6px 0 16px}
+.su-step{display:grid;grid-template-columns:24px minmax(0,1fr);gap:12px;position:relative;padding-bottom:22px}
+.su-step::before{content:"";position:absolute;left:11.5px;top:28px;bottom:2px;width:1px;background:var(--line2)}
+.su-step.done::before{background:color-mix(in oklab,var(--ok) 50%,transparent)}
+.su-step:last-child::before{display:none}
+.su-node{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--line3);font:600 11px/1 var(--font);color:var(--t3);background:var(--bg0)}
+.su-step.done .su-node{background:var(--ok);border-color:var(--ok);color:var(--ok-ink)}
+.su-step.current .su-node{border-color:var(--acc);color:var(--acc-t);box-shadow:0 0 0 4px var(--acc-soft)}
+.su-sn{font-weight:600;font-size:13px;line-height:24px}
+.su-step.todo .su-sn{color:var(--t3);font-weight:500}
+.su-sd{font-size:12px;color:var(--t3);line-height:1.45}
+.su-step.current .su-sd{color:var(--t2)}
+.su-main{min-width:0}
+.su-card{background:var(--bg1);border:1px solid var(--line);border-radius:14px;padding:24px 26px 20px}
+.kick{font:600 10.5px/1 var(--font);letter-spacing:.075em;text-transform:uppercase;color:var(--acc-t)}
+.su-card h1{font:600 22px/1.25 var(--font-d);letter-spacing:-.015em;margin:8px 0 8px}
+.su-lead{color:var(--t2);margin:0 0 18px;max-width:640px;font-size:13.5px;line-height:1.55}
+.su-opts{display:flex;gap:14px;margin-bottom:18px;flex-wrap:wrap}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-size:11.5px;color:var(--t3);font-weight:500}
+.field .ro{min-height:28px;display:flex;align-items:center;gap:7px;padding:0 10px;border:1px solid var(--line2);border-radius:6px;background:var(--bg2);font-size:12.5px}
+.diff{overflow:hidden}
+.diff-h{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.dstat{display:flex;gap:10px;font-size:12px;margin-left:auto}
+.dstat .a{color:var(--ok)} .dstat .m{color:var(--acc-t)} .dstat .c{color:var(--info)}
+.drow{display:grid;grid-template-columns:44px minmax(0,1fr) auto 64px;gap:12px;align-items:center;padding:9px 14px;border-top:1px solid var(--line);font-size:12.5px}
+.dop{font:700 9.5px/1 var(--font);letter-spacing:.07em;text-transform:uppercase;padding:4px 0;border-radius:4px;text-align:center}
+.drow.create .dop{color:var(--ok);background:var(--ok-soft)}
+.drow.change .dop{color:var(--acc-t);background:var(--acc-soft)}
+.drow.config .dop{color:var(--info);background:var(--info-soft)}
+.dpath{font:12px var(--mono);color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dpath .dir{color:var(--t3)}
+.dln{font-size:12px;color:var(--t3);text-align:right}
+.dbars{display:flex;gap:2px;justify-content:flex-end}
+.dbars i{width:8px;height:8px;border-radius:2px;background:var(--bg4)}
+.drow.create .dbars i.f{background:var(--ok)} .drow.change .dbars i.f{background:var(--acc)} .drow.config .dbars i.f{background:var(--info)}
+.su-foot{display:flex;align-items:center;gap:8px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line);flex-wrap:wrap}
+.su-foot .note2{display:flex;align-items:center;gap:7px;color:var(--t3);font-size:12px;flex:1}
+.setup-error{color:var(--bad)}
+.setup-checks{margin-top:16px}
+.setup-checks article{border-left:3px solid var(--acc);padding:4px 9px;margin:7px 0}
+.setup-checks article.fail{border-color:var(--bad)}
+.setup-checks article.warn{border-color:var(--acc)}
+.plan-diff{margin:10px 0;border:1px solid var(--line);background:var(--bg2);padding:8px 10px}
+.plan-diff pre{overflow:auto;max-height:360px;background:var(--bg0);padding:8px;white-space:pre}
+.plan-diff pre span{display:block}.plan-diff .add{color:var(--ok)}.plan-diff .del{color:var(--bad)}.plan-diff .hunk,.plan-diff .meta{color:var(--info)}

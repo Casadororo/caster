@@ -60,7 +60,7 @@ fn settings_devtools_enable_requires_native_confirm() {
     assert!(!core.paths.settings().exists(), "cancelling writes nothing");
     assert_eq!(confirm.shown().len(), 1);
 
-    let confirm = std::sync::Arc::new(FakeConfirm::new(Choice::ActOnly));
+    let confirm = std::sync::Arc::new(FakeConfirm::new(Choice::Act));
     core.set_confirm(confirm.clone());
     let enabled = reads::settings_set(core, &json!({"devtools": true})).unwrap();
     assert!(enabled.devtools);

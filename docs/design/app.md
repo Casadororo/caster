@@ -144,8 +144,7 @@ The orchestrator's conversation, rendered as chat, with a compose box. The sessi
 - Items come from `caster.session.feed/1` (§3.4): the owner's messages (right), the orchestrator's (left, Markdown, §4.5), tool calls folded into one line per run of calls ("show" expands their one-line descriptions), notices from agents, turn ends as separators with the duration, API errors as red lines.
 - The view keeps at most 300 items in the DOM; "Load earlier" asks for older items. It follows the newest item unless the owner has scrolled up; End jumps back.
 - The header shows the session's name, short ID, state, model and context size, and "Open in terminal" (§3.9), which opens a console window with `claude attach <short>` for anything the chat cannot do (permission prompts, slash commands).
-- **Compose.** A multi-line text box. "Send…" (Ctrl+Enter) runs the secret lint, then opens the native confirm showing the exact text and the target session (§2.8). Only the confirm hands the text over, by the **default delivery** of §3.9: the sanitised text goes on the clipboard and the session opens in a terminal window, where the owner pastes it and presses Enter. The app never presses Enter for the owner unless the owner answers Q-A2 yes (§9), which enables the optional delivery of §3.9 in a later slice (D7). A draft survives screen changes and app restarts (kept in the app's settings dir, §3.11), unless the secret lint matches it: such a draft stays in memory only and is never written to disk (the Rust side enforces this, §3.4). Line breaks are kept in the clipboard text; Claude Code receives a multi-line paste as one prompt.
-- When the text is itself an owner act form (`go`, `hold …`, `signoff <gate>`, `Q<n>: …`, checked with `caster_core::owner::match_owner_act`), the confirm says so: "the session's hook records this as an owner act (user prompt)". The owner can use the Needs you buttons instead.
+- **Compose** (its send removed in E2, engine §7: the app hands no text to a session; Agents replace Session in E4, engine §9). As D5b built it: a multi-line text box. "Send…" (Ctrl+Enter) ran the secret lint, then opens the native confirm showing the exact text and the target session (§2.8). Only the confirm hands the text over, by the **default delivery** of §3.9: the sanitised text goes on the clipboard and the session opens in a terminal window, where the owner pastes it and presses Enter. The app never presses Enter for the owner unless the owner answers Q-A2 yes (§9), which enables the optional delivery of §3.9 in a later slice (D7). A draft survives screen changes and app restarts (kept in the app's settings dir, §3.11), unless the secret lint matches it: such a draft stays in memory only and is never written to disk (the Rust side enforces this, §3.4). Line breaks are kept in the clipboard text; Claude Code receives a multi-line paste as one prompt.
 - When no orchestrator session is found, or it is not live, the screen says so and offers nothing to send. From D8b it offers "Start orchestrator…", which opens a visible terminal running `caster up` after a native confirm (§10.7, Q-A9 answered yes); before D8b, starting one is `caster up` in a terminal.
 
 ### 2.5 Work map
@@ -213,7 +212,7 @@ Slices by stage, lanes, reviews, merges and executor runs for the focused projec
 
 ### 2.8 Confirm dialogs
 
-Every write the owner starts goes through one **native** dialog shown by the Rust side (tauri-plugin-dialog, parented to the window, §4.3). The webview cannot open, answer or skip it. The dialog states exactly what will be written and what will be sent:
+Every write the owner starts goes through one **native** dialog shown by the Rust side (tauri-plugin-dialog, parented to the window, §4.3). The webview cannot open, answer or skip it. The dialog states exactly what will be written:
 
 ```
 +-- Answer question 3 . acme-api -----------------------------------------------+
@@ -221,21 +220,16 @@ Every write the owner starts goes through one **native** dialog shown by the Rus
 |  Answer: b (Exponential backoff, 5 tries)                                     |
 |                                                                               |
 |  Records the answer in questions.md and the ledger (provenance: app).         |
-|  "Answer and tell" also copies this line and opens session main (a3f9c2)      |
-|  in a terminal, where you paste it and press Enter:                           |
-|    [app] Q3 answered: b (Exponential backoff, 5 tries)                        |
 |                                                                               |
-|          [ Answer and tell ]      [ Answer only ]      [ Cancel ]             |
+|                              [ Answer ]      [ Cancel ]                       |
 +-------------------------------------------------------------------------------+
 ```
 
-- Owner acts (answer, sign off, hold, go, allow protected) offer three buttons: act and tell the orchestrator, act only, cancel. "Tell" hands the act's **nudge** line (§3.10) to the orchestrator through the delivery of §3.9 (by default: clipboard and terminal, the owner presses Enter); the act itself is already recorded and is the authority.
-- A session message offers two buttons: "Copy and open session" (or "Send" once D7 exists, §3.9), Cancel. The dialog shows the text (up to 1,500 characters, then "… (+N characters)") and the target session.
+- Owner acts (answer, sign off, hold, go, allow protected) offer one button and Cancel: "Answer", "Sign off", "Hold", "Go", "Allow". The act only records, and the app tells no session (brief E2, docs/design/engine.md §7): the engine resumes a step that waits on an answered question, and the orchestrator reads `owner state`. Until E2 an act offered "act and tell" too, which handed an `[app]` nudge (§3.10) to the orchestrator through the hand-off of §3.9. The dialog shows a free text up to 1,500 characters, then "… (+N characters)".
 - A queue note offers Add, Cancel.
 - A wave 6 step (§10.4) offers its verb and Cancel: "Apply init", "Run setup", "Undo init", "Clone", "Open terminal and start" and the like. The folder picker of §10.4 is a native dialog too, opened by Rust.
-- The Rust side reads which button was pressed with tauri-plugin-dialog's `blocking_show_with_result()`, which returns a `MessageDialogResult` (`Yes`, `No`, `Ok`, `Cancel` or `Custom(label)`); `blocking_show()` returns only a `bool` and cannot tell "act only" from "act and tell", so it is never used (§4.3).
+- The Rust side reads which button was pressed with tauri-plugin-dialog's `blocking_show_with_result()`, which returns a `MessageDialogResult` (`Yes`, `No`, `Ok`, `Cancel` or `Custom(label)`); `blocking_show()` returns only a `bool`, so it is never used (§4.3).
 - Closing the dialog cancels. Only one dialog is open at a time; a second request while one is open is refused ("another confirmation is open").
-- If no session can be told (none found, not live), the "tell" button is absent and the dialog says why.
 
 ### 2.9 Tray, taskbar and notifications (D6)
 
@@ -414,16 +408,15 @@ Every command is listed in `command_list.rs`; `build.rs` passes the list to `tau
 | `next_actions` | `project` | registry op `next` (limit 10) | `caster.next/1` | no | D2 |
 | `session_feed` | `project`, `before?` (item seq) | `feed.rs` over `caster_claude::feed::FeedFollower` (D4) | `caster.session.feed/1` | no | D5b |
 | `session_open_terminal` | `project` | `caster_claude::attach::open_terminal` (D4) | nothing | no | D5b |
-| `act_hold` | `project`, `reason?` | owner check, secret lint, confirm; registry op `hold` with the app surface; then, on "act and tell", `send::tell` (§3.9) | `ActOutcome` wrapping `caster.owner.act/1` | native | D5a |
+| `act_hold` | `project`, `reason?` | owner check, secret lint, confirm; registry op `hold` with the app surface (E2: nothing is handed to a session) | `ActOutcome` wrapping `caster.owner.act/1` | native | D5a |
 | `act_go` | `project`, `reason?` | same, registry op `go` | `ActOutcome` wrapping `caster.owner.act/1` | native | D5a |
 | `act_signoff` | `project`, `gate`, `reason?` | same, registry op `signoff` (the gate must be in `owner.state` gates, ready) | `ActOutcome` wrapping `caster.owner.act/1` | native | D5a |
 | `act_answer` | `project`, `n`, `answer` | same, registry op `ask.answer` | `ActOutcome` wrapping `caster.ask.answer/1` | native | D5a |
 | `act_allow_protected` | `project`, `id` | same, registry op `allow-protected` with the paths of the open request for `id` | `ActOutcome` wrapping `caster.owner.act/1` | native | D5a |
 | `queue_note` | `project`, `text` | secret lint, confirm; registry op `queue.note` | `ActOutcome` wrapping `caster.queue.note/1` | native | D5a |
-| `session_send` | `project`, `text` | owner check, secret lint, confirm; `send::handoff` (clipboard, then `caster_claude::attach::open_terminal`), §3.9 | `SendResult` (app) | native | D5b |
 | `smoke_report` | `report` | accepted only in `--smoke` mode | nothing | no | D1b |
 
-**Input rules** (checked in Rust, before anything else): `project` is a known slot id; `id` parses with the project's `IdGrammar` and is a known ID (`Ids::contains`); `n` is a question that exists and is open; `gate` is a configured owner gate; `date` matches `YYYY-MM-DD`; `history` is one of three spans; text lengths are capped (answers 2,000 characters, reasons 200, queue notes 500, messages 8,000). No argument is a path, a URL, a command or a glob.
+**Input rules** (checked in Rust, before anything else): `project` is a known slot id; `id` parses with the project's `IdGrammar` and is a known ID (`Ids::contains`); `n` is a question that exists and is open; `gate` is a configured owner gate; `date` matches `YYYY-MM-DD`; `history` is one of three spans; text lengths are capped (answers 2,000 characters, reasons 200, queue notes 500). No argument is a path, a URL, a command or a glob.
 
 **`settings_set`** accepts only the known keys with their enums (theme, notifications, close to tray) and drafts keyed by a known project id. Each draft is capped at 8,000 characters and all drafts together at 64 KB (over the cap: `INPUT_INVALID`, nothing saved). Before writing `settings.json`, Rust runs `caster_formats::secrets::guard` on every draft and leaves out each one that matches: it stays in the app's memory for the session and never reaches disk, whatever the webview asked (test `app_settings_never_persist_secret_drafts`, D5b). The webview cannot decide what is persisted.
 
@@ -454,10 +447,7 @@ pub struct ProjectEntry { pub id: String, pub name: String, pub repo: String, pu
 pub struct Badges { pub needs_you: u32, pub questions: u32, pub gates: u32, pub protected: u32, pub hold: bool,
     pub running: u32, pub merge: u32, pub review: u32, pub decide: u32, pub verdict: Verdict,
     pub session: Option<String> /* the orchestrator's state word */, pub errors: u32 }
-pub struct ActOutcome<T> { pub cancelled: bool, pub recorded: Option<T>, pub told: Option<SendResult> }
-pub struct SendResult { pub session: String /* short id */, pub chars: u32, pub route: SendRoute /* handoff|enter (D7) */,
-    pub copied: bool, pub terminal_opened: bool, pub entered: bool /* always false before D7 */,
-    pub seen_at: Option<DateTime<Utc>> /* when the transcript showed it */, pub note: String }
+pub struct ActOutcome<T> { pub cancelled: bool, pub recorded: Option<T> } // E2 removed `told` and `SendResult`
 pub struct Settings { pub theme: Theme /* system|dark|light */, pub notifications: bool, pub close_to_tray: bool,
     pub drafts: BTreeMap<String, String> /* project id -> compose draft */ }
 pub struct SmokeReport { pub screens: Vec<SmokeScreen>, pub errors: Vec<String>, pub origin: String,
@@ -501,6 +491,8 @@ Why a Rust generator rather than an npm tool: it runs without Node, so the drift
 
 ### 3.9 Delivering a message to a session
 
+**Since E2 (brief E2, docs/design/engine.md §7) the app delivers nothing.** `session_send`, the hand-off, the clipboard write and the nudges of §3.10 are removed; an owner act only records, and "Open in terminal" (below) is the one path left, an owner click that hands no text. The rest of this section records the design as D5b built it.
+
 **What the cockpit does today, and the rule that binds it.** The cockpit (A§14, `crates/caster-cockpit/src/ui/embed.rs`) runs `claude attach <short>` in a pane the owner sees, pastes the sanitised text there after the owner's y/n, and **never writes the Enter**: the owner reads the pasted text in the session's own input and presses Enter. A§1 D8 and R-SEND-01 (hard) say tools send no keypresses and no Enter. The app keeps exactly that model by default.
 
 **Default delivery: hand-off (D5b).** After the native confirm, `send::handoff`:
@@ -533,7 +525,7 @@ D7 also amends R-SEND-01's text and A§1 D8 by an owner note citing the owner's 
 Two things happen on an act, and they are separate:
 
 1. **The act is recorded** in the ledger as an `owner.act` with provenance `{app:{}}` and source `{app: true}`, through the same registry ops as the CLI (`hold`, `go`, `signoff`, `allow-protected`, `ask.answer`), run with the app's context. The ops choose provenance and source from `ctx.surface`: `Surface::Cli` keeps today's `tty` provenance and `cli` source, `Surface::App` writes `app`. The capability check stays the op's own (`Effect::Owner` needs `caps.owner_act`), and the app's context computes it with `Capabilities::compute_desktop` (§4.1). This is the authority: hooks, `next`, the merge and the cockpit read it.
-2. **The orchestrator may be told**, when the owner picks the "and tell" button: the app delivers a **nudge**, a fixed line that reports the recorded act, through §3.9. Nudges start with `[app]` so that they never match an owner act form in the UserPromptSubmit hook (A§10.4: go and hold words with an optional reason, `signoff`, `Q<n>:`), which would record the act a second time with `user_prompt` provenance. The test `app_nudge_is_never_an_owner_act` checks every nudge of every act kind, in every locale preset, with `caster_core::owner::match_owner_act`.
+2. **Until E2, the orchestrator could be told** (brief E2, docs/design/engine.md §7: removed; an act only records), when the owner picked the "and tell" button: the app delivers a **nudge**, a fixed line that reports the recorded act, through §3.9. Nudges start with `[app]` so that they never match an owner act form in the UserPromptSubmit hook (A§10.4: go and hold words with an optional reason, `signoff`, `Q<n>:`), which would record the act a second time with `user_prompt` provenance. The test `app_nudge_is_never_an_owner_act` checks every nudge of every act kind, in every locale preset, with `caster_core::owner::match_owner_act`.
 
 | Act | Nudge (en) | Nudge (pt-BR) |
 |---|---|---|
@@ -543,7 +535,7 @@ Two things happen on an act, and they are separate:
 | signoff | `[app] gate release-1 signed off` | `[app] gate release-1 aprovado` |
 | allow-protected | `[app] protected paths allowed for G2-S6: caster.toml, docs/process/plan.toml` | `[app] caminhos protegidos liberados para G2-S6: …` |
 
-The nudge language follows the project's `owner_language` (en, pt-BR; any other falls back to en). D5a adds one paragraph to the plugin's owner reference (`plugin/skills/caster/references/owner.md`): a prompt that starts with `[app]` reports an owner act already recorded by the app; the orchestrator reads `caster owner state` and continues, and never records it again.
+The nudge language followed the project's `owner_language` (en, pt-BR; any other fell back to en). D5a added one paragraph to the plugin's owner reference (`plugin/skills/caster/references/owner.md`) on `[app]` prompts; E2 removed it with the nudges.
 
 **Protected requests** (D3): `merge stage` appends a ledger event `merge.refused {id, code, paths}` when it refuses with `PROTECTED_PATH_TOUCHED`, before returning the error. `owner.state` gains `protected: [{id, paths, at, code}]`: refusals with no later `allow_protected` act for that ID covering those paths and no `merged` event for the ID. The StatusCard's `owner` gains `protected_waiting: [ID]`, and `needs_owner` counts it.
 
@@ -611,12 +603,10 @@ Two more layers keep an agent from driving the app:
 
 ### 4.3 Nothing reaches a session without the owner's click
 
-- The only code that delivers to a session is `send.rs`, and every path into it goes through `confirm::ask` first; the dialog is native, opened by Rust and parented to the window. A script in the webview (ours or an injected one) can call `session_send`, but cannot press the dialog's button.
-- `trait Confirm { fn ask(&self, req: &ConfirmRequest) -> Choice }` with `enum Choice { ActAndTell, ActOnly, Send, Add, Cancel }`. `NativeConfirm` builds a tauri-plugin-dialog `MessageDialogBuilder` (title, message, `.parent(&window)`, `.buttons(…)`) and calls **`blocking_show_with_result()`** on the blocking pool (the plugin documents both blocking calls as not for the main thread). `blocking_show()` is never used: it returns a `bool` (true for OK or Yes) and would collapse "act and tell" and "act only". Acts use `MessageDialogButtons::YesNoCancelCustom("Answer and tell", "Answer only", "Cancel")` (labels per act), sends `OkCancelCustom("Copy and open session", "Cancel")`, queue notes `OkCancelCustom("Add", "Cancel")`. The result maps by an exhaustive function, `choice_from(kind, MessageDialogResult) -> Choice`: `Yes` or `Custom(<first label>)` is the first button, `No` or `Custom(<second label>)` the second, `Ok` or `Custom(<ok label>)` the confirm of a two-button dialog, and everything else (`Cancel`, a closed dialog, an unknown label) is `Cancel` (which variant Windows returns for custom labels is VA5; the function accepts both).
-- `FakeConfirm` answers a scripted `Choice`. Tests per button and per dialog kind: `app_act_cancel_writes_nothing`, `app_act_only_records_and_sends_nothing`, `app_act_and_tell_records_once_and_hands_off_once`, `app_send_cancel_delivers_nothing`, and `confirm_maps_every_dialog_result` over every `MessageDialogResult` variant, including `Custom` with a foreign label.
-- No timer, file change, event or notification ever calls `send.rs`; a capability check (§4.8) confines the clipboard write and `attach::open_terminal` (and, with D7, `attach::deliver`) to `src/send.rs` and the "Open in terminal" command.
-- Text handed over is sanitised (§3.9): no `ESC`, no carriage return, no control character but tab and line feed. By default the app writes nothing into the session at all: the owner pastes and presses Enter. Only D7, after Q-A2, could write the one `\r`, separately, and only with `opts.enter`.
-- The dialog shows the target session's name and short ID and the text; the hand-off goes to that session, resolved again after the click (if the orchestrator changed meanwhile, it is refused, "the orchestrator session changed").
+- Since E2 (brief E2, docs/design/engine.md §7) the app hands no text to any session: `session_send`, the hand-off and the nudges are removed. `send.rs` only opens the orchestrator's terminal, on the owner's click on "Open in terminal". Every write goes through `confirm::ask` first; the dialog is native, opened by Rust and parented to the window. A script in the webview (ours or an injected one) can call an act command, but cannot press the dialog's button.
+- `trait Confirm { fn ask(&self, req: &ConfirmRequest) -> Choice }` with `enum Choice { Act, Add, Run, Cancel }` (since E2; D5a had `ActAndTell`, `ActOnly` and `Send`). `NativeConfirm` builds a tauri-plugin-dialog `MessageDialogBuilder` (title, message, `.parent(&window)`, `.buttons(…)`) and calls **`blocking_show_with_result()`** on the blocking pool (the plugin documents both blocking calls as not for the main thread). `blocking_show()` is never used: it returns a `bool` (true for OK or Yes) and cannot say which custom label was pressed. Since E2 every dialog is `MessageDialogButtons::OkCancelCustom(<verb>, "Cancel")`: acts `("Answer", "Cancel")` (labels per act), queue notes `("Add", "Cancel")`, wave 6 steps their verb. The result maps by an exhaustive function, `choice_from(req, MessageDialogResult) -> Choice`: `Ok` or `Custom(<ok label>)` is the dialog's button, and everything else (`Cancel`, `Yes`, `No`, a closed dialog, an unknown label) is `Cancel` (which variant Windows returns for custom labels is VA5; the function accepts both).
+- `FakeConfirm` answers a scripted `Choice`, and cannot press a button the dialog lacks. Tests: `app_act_cancel_writes_nothing`, `answer_records_only_and_tells_nobody` (E2), and `confirm_maps_every_dialog_result` over every `MessageDialogResult` variant, including `Custom` with a foreign label.
+- No timer, file change, event or notification ever calls `send.rs`; a capability check (§4.8) confines the clipboard (now unused) and `attach::open_terminal` to `src/send.rs` and the "Open in terminal" command.
 
 ### 4.4 Webview hardening
 
@@ -635,7 +625,7 @@ Two more layers keep an agent from driving the app:
 }
 ```
 
-- No `core:default` (it would grant app, window, webview, path, image, resources, menu and tray APIs to the webview). No plugin permission at all: dialog, notification, single-instance and clipboard (the hand-off of §3.9) are used from Rust only, and the shell, fs, http, opener, process and updater plugins are not dependencies.
+- No `core:default` (it would grant app, window, webview, path, image, resources, menu and tray APIs to the webview). No plugin permission at all: dialog, notification and single-instance are used from Rust only (the clipboard plugin, used by the hand-off of §3.9 until E2, is no longer a dependency), and the shell, fs, http, opener, process and updater plugins are not dependencies.
 - `AppManifest::commands` makes each app command require its `allow-<command>` permission (the exact identifier form is checked at build, VA2). The test `app_capability_grants_only_app_commands` asserts that the capability's permission list is exactly the two event permissions plus one per entry of `COMMANDS`, and that `COMMANDS` equals the commands in `generate_handler!`.
 
 **`tauri.conf.json`** (the parts that matter):
@@ -821,7 +811,7 @@ For comparison, an Electron app ships its own Chromium and Node: installers of 8
 - **Every command has a test** that builds the app state over that world (the impl functions of `reads.rs`, `acts.rs` and `send.rs`, not the Tauri wrappers) and snapshots its JSON with insta (timestamps, temp paths and versions redacted, A§17).
 - **Parity** (`app_reads_match_cli_data`): for each read command, the app's output equals the `data` of the same registry op run with a CLI context on the same world (`card.at` aside). `project_status` equals `caster cockpit --json`'s `caster.status/1`.
 - **Wiring**: one test per command goes through `tauri::test::mock_builder` and `get_ipc_response`. The mock app is built with `tauri::generate_context!()` on the real `tauri.conf.json` and capabilities, not with `mock_context(noop_assets())`, which carries no generated ACL and would allow every command whatever the capability says. With the real context, the test checks the handler, the argument names and the permission together, and `app_ipc_denies_unlisted_commands` calls a command that is registered but not granted and expects a denial (VA9). If the mock runtime cannot apply the generated ACL, these tests check handler and argument names only, and the permission check rests on `app_capability_grants_only_app_commands` and the smoke.
-- **Acts**: with `FakeConfirm` answering each button, and a recording fake for the hand-off (clipboard and terminal): cancel writes and hands off nothing; "act only" writes one `owner.act` with `{app:{}}` and hands off nothing; "act and tell" writes once and hands off one nudge; refused under agent markers, an agent ancestor, a version skew or an invalid config.
+- **Acts**: with `FakeConfirm` answering the button, and a recording fake for the terminal: cancel writes nothing; the act's one button writes one `owner.act` with `{app:{}}` and hands nothing to any session (E2); refused under agent markers, an agent ancestor, a version skew or an invalid config.
 - Tests never touch the process environment: they build `EnvFacts::from_vars` (A§2, A§17).
 
 ### 6.2 Mandated test names
@@ -838,6 +828,8 @@ Each slice writes its names; the ones that prove a rule are added to that rule's
 | D5b | `app_send_cancel_delivers_nothing`, `app_send_refuses_secrets`, `app_settings_never_persist_secret_drafts`, `app_markdown_renders_no_html` |
 | D6 | `app_notifications_are_facts_only`, `app_second_instance_never_acts`, `app_window_reopens_from_tray` (smoke step) |
 | D7 (conditional) | `attach_deliver_waits_for_bracketed_paste`, `attach_deliver_writes_one_cr_only_with_enter` |
+
+E2 removed `app_act_only_records_and_sends_nothing`, `app_act_and_tell_records_once_and_hands_off_once`, `app_nudge_is_never_an_owner_act`, `app_send_cancel_delivers_nothing` and `app_send_refuses_secrets` with the code they tested. R-SEND-01 maps `answer_records_only_and_tells_nobody` and `app_open_terminal_needs_a_click_and_copies_nothing` in their place.
 
 The cockpit's tracked names (`fixtures/cockpit-tests.txt`) stay exactly once, in the cockpit; no app or caster-claude test reuses one (BP§1.6).
 
@@ -1099,7 +1091,7 @@ Each fact is checked by the slice that relies on it and recorded in `fixtures/cl
 |---|---|---|---|
 | Q-A1 | May the app show Windows notifications? They are local, facts only, rate-limited and switchable, but they are the app contacting the owner by itself, which A§1 D8 and R-SEND-01 forbid today (§4.7). | Yes, on by default | built, switched off, the switch hidden; R-SEND-01 unchanged |
 | Q-A2 | Should the app press Enter for the owner after the native confirm (D7: a hidden attach pastes and submits; needs an exception to the hard rule R-SEND-01 and to A§1 D8), or keep the hand-off: the text on the clipboard and the session opened in a terminal, where the owner pastes and presses Enter (the cockpit's model, one more keystroke)? | Keep the hand-off for v1; revisit after a few weeks of use | the hand-off; D7 is not built; R-SEND-01 unchanged |
-| Q-A3 | When an owner act is confirmed, should "act and tell the orchestrator" be the first button? | Yes | yes |
+| Q-A3 | When an owner act is confirmed, should "act and tell the orchestrator" be the first button? | Yes | yes (moot since E2: an act has one button and tells nobody) |
 | Q-A4 | Distribution: the per-user NSIS installer (needed for notifications with the app's own name, a Start menu entry) and the portable exe, or the portable exe only? | Both | both when tauri-cli is installed, else portable only |
 | Q-A5 | UI language: English (as the cockpit and the docs), with nudges in the project's language? | English | English |
 | Q-A6 | Start the app with Windows (in the tray)? An autostart entry is normally started by Explorer, so it would pass the launch proof (§4.1). | No | no |
