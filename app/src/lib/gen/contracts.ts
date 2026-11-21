@@ -255,6 +255,27 @@ export interface DiffLine {
   text: string;
 }
 
+/** One running step in the StatusCard's engine summary. */
+export interface EngineStepItem {
+  step: string;
+  kind: StepKind;
+  slice: string | null;
+  role: Role | null;
+  age_min: number;
+}
+
+/** The engine in the StatusCard (`caster status`): its state and its running steps. */
+export interface EngineSummary {
+  state: EngineWord;
+  reason: string;
+  /** Whether an engine holds the lock now. */
+  live: boolean;
+  running: EngineStepItem[];
+}
+
+/** The engine's state word (engine §9). */
+export type EngineWord = 'stopped' | 'running' | 'held' | 'waiting' | 'limited';
+
 /**
  * Every error caster reports. Serialised as `SCREAMING_SNAKE_CASE` (`GATE_FAILED`).
  *
@@ -835,6 +856,9 @@ export interface ReviewShow {
 /** A review's overall verdict. */
 export type ReviewVerdict = 'merge' | 'merge_with_fixes' | 'rework' | 'diagnose';
 
+/** A role in a caster project (architecture §3.1, §10.5). */
+export type Role = 'owner' | 'orchestrator' | 'lane' | 'reviewer' | 'fixer' | 'brief_writer' | 'merger' | 'scribe' | 'digest' | 'executor' | 'subagent' | 'interactive';
+
 /** A launcher row's state (§11.1). */
 export type RowState = 'ready' | 'folder_missing' | 'needs_setup' | 'config_error';
 
@@ -1051,6 +1075,11 @@ export interface StatusCard {
   executors: ExecutorSummary[];
   next: NextAction[];
   warnings: string[];
+  /**
+   * The engine and its running steps, when the project has run one (docs/design/engine.md §2). Omitted
+   * otherwise.
+   */
+  engine?: EngineSummary | null;
 }
 
 /**
@@ -1078,6 +1107,9 @@ export interface StatusSnapshot {
   /** The slices that wait on a dependency that has not merged, as `next` lists them. Omitted when empty. */
   waiting?: WaitingSlice[];
 }
+
+/** What a step does (engine §3). */
+export type StepKind = 'push' | 'merge' | 'worktree' | 'cleanup' | 'brief' | 'build' | 'review';
 
 export interface StepResult {
   ok: boolean;
