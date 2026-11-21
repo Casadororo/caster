@@ -1,4 +1,4 @@
-//! Stage derivation (architecture §3.3): cockpit's `pipeline::build`, generalised. Known IDs only (the plan, brief
+//! Stage derivation (architecture §3.3), generalised from the legacy terminal UI. Known IDs only (the plan, brief
 //! files, trailers, ledger events and the commit templates' captures, never free text), the configured ID grammar
 //! and commit conventions, trailers before subjects, ledger evidence, and the flags.
 

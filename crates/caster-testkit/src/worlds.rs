@@ -1,9 +1,8 @@
 //! Fixture worlds shared by several crates' tests.
 //!
-//! [`status_demo`] is the cockpit's golden world (`crates/caster-cockpit/tests/frame.rs`, `World`), copied unchanged
-//! for the desktop app's tests (docs/design/app.md §6.1): the demo `caster.toml` with two areas and an owner gate,
-//! slices G1-S1 to G2-S1 planned, briefed, merged and pushed, and an isolated machine around it with an empty Claude
-//! home, a Claude CLI that resolves to nothing and quotas off. The cockpit keeps its own copy.
+//! [`status_demo`] is the desktop app's golden world (docs/design/app.md §6.1): the demo `caster.toml` with an owner
+//! gate, slices G1-S1 to G2-S1 planned, briefed, merged and pushed, and an isolated machine around it with an empty
+//! Claude home, a Claude CLI that resolves to nothing and quotas off.
 
 use crate::FixtureRepo;
 use caster_op::EnvFacts;
@@ -11,12 +10,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The fixture `caster.toml`: two areas, an owner gate, the English locale.
+/// The fixture `caster.toml`: an owner gate and the English locale.
 pub const STATUS_DEMO_CONFIG: &str = "schema = 1\n\n[project]\nid = \"demo\"\nname = \"Demo\"\nmilestone = \"first light\"\n\n\
                                       [gate]\nverify = \"echo verify\"\n\n\
-                                      [[owner_gates]]\nname = \"release-1\"\ncovers = [\"G1-*\"]\n\n\
-                                      [[areas]]\nname = \"core\"\ngroups = [\"G1\"]\n\n\
-                                      [[areas]]\nname = \"tools\"\ngroups = [\"G2\"]\n";
+                                      [[owner_gates]]\nname = \"release-1\"\ncovers = [\"G1-*\"]\n";
 
 /// A path as text with forward slashes, for the TOML written here.
 fn fwd(p: &Path) -> String {
@@ -30,7 +27,7 @@ pub struct StatusDemo {
     pub user_file: PathBuf,
 }
 
-/// The cockpit's golden world.
+/// The desktop app's golden world.
 pub fn status_demo() -> StatusDemo {
     let repo = FixtureRepo::new("main")
         .config(STATUS_DEMO_CONFIG)

@@ -46,11 +46,6 @@
         "quota": {
           "claude": true,
           "refresh_secs": 300
-        },
-        "cockpit": {
-          "refresh_secs": 5,
-          "recent_days": 3,
-          "plan_days": 30
         }
       }
     },
@@ -364,19 +359,6 @@
           },
           "default": {}
         },
-        "areas": {
-          "description": "The cockpit's work map. Default: one area, \"All\".",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Area"
-          },
-          "default": [
-            {
-              "name": "All",
-              "groups": []
-            }
-          ]
-        },
         "questions": {
           "description": "Question markers for `owner_language = \"custom\"`.",
           "anyOf": [
@@ -409,8 +391,7 @@
         "engine",
         "policy",
         "measure",
-        "executors",
-        "areas"
+        "executors"
       ]
     },
     "ProjectSection": {
@@ -1357,27 +1338,6 @@
         "hide"
       ]
     },
-    "Area": {
-      "description": "`[[areas]]`: the cockpit work map.",
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string",
-          "default": ""
-        },
-        "groups": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        }
-      },
-      "required": [
-        "name",
-        "groups"
-      ]
-    },
     "QuestionsSection": {
       "description": "`[questions]`: custom question markers, for `owner_language = \"custom\"`. Unset keys keep the `en` marker.",
       "type": "object",
@@ -1499,14 +1459,6 @@
             "claude": true,
             "refresh_secs": 300
           }
-        },
-        "cockpit": {
-          "$ref": "#/$defs/CockpitSection",
-          "default": {
-            "refresh_secs": 5,
-            "recent_days": 3,
-            "plan_days": 30
-          }
         }
       },
       "required": [
@@ -1517,8 +1469,7 @@
         "executors",
         "budget",
         "cost_weights",
-        "quota",
-        "cockpit"
+        "quota"
       ]
     },
     "ClaudeSection": {
@@ -1559,7 +1510,7 @@
       "type": "object",
       "properties": {
         "repo": {
-          "description": "Lets the cockpit and doctor find the repository from anywhere.",
+          "description": "Lets the app and doctor find the repository from anywhere.",
           "type": "string",
           "default": ""
         },
@@ -1723,35 +1674,6 @@
       "required": [
         "claude",
         "refresh_secs"
-      ]
-    },
-    "CockpitSection": {
-      "description": "`[cockpit]` in the user config.",
-      "type": "object",
-      "properties": {
-        "refresh_secs": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0,
-          "default": 5
-        },
-        "recent_days": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0,
-          "default": 3
-        },
-        "plan_days": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0,
-          "default": 30
-        }
-      },
-      "required": [
-        "refresh_secs",
-        "recent_days",
-        "plan_days"
       ]
     }
   }

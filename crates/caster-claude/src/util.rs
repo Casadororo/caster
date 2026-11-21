@@ -1,4 +1,4 @@
-//! Small readers and formatters shared by this crate's parsers (the cockpit's `sources` helpers).
+//! Small readers and formatters shared by this crate's parsers.
 
 use chrono::{DateTime, Utc};
 use std::io::{Read, Seek, SeekFrom};

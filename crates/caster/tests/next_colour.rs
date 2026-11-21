@@ -252,7 +252,7 @@ fn strip(s: &str) -> String {
     out
 }
 
-/// The waiting slices reach the data too (additively): `next --json`, `status --full --json` (what the cockpit
+/// The waiting slices reach the data too (additively): `next --json`, `status --full --json` (what the app
 /// reads) and the MCP `next` tool carry each with its stage and what it waits on; with nothing waiting, no key.
 #[test]
 fn next_json_and_mcp_carry_the_waiting_slices() {

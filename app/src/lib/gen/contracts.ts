@@ -783,7 +783,7 @@ export interface QuotaOutput {
   history: QuotaPoint[];
 }
 
-/** One past reading: (window label, percent used) pairs (the cockpit's history line). */
+/** One past reading: (window label, percent used) pairs. */
 export interface QuotaPoint {
   source: string;
   at: string;
@@ -1071,7 +1071,7 @@ export interface StatusChanged {
   marks: ReadMarks;
 }
 
-/** `status --full` (`caster.status/1`); also what the cockpit's `--json` prints. */
+/** `status --full` (`caster.status/1`); also what the app's read commands return. */
 export interface StatusSnapshot {
   card: StatusCard;
   slices: SliceRow[];
@@ -1150,7 +1150,7 @@ export interface WaitingSlice {
   on: string[];
 }
 
-/** One quota window of one provider (the cockpit's shape). */
+/** One quota window of one provider. */
 export interface Window {
   /** For example `5h` or `7d`. */
   label: string;

@@ -184,7 +184,7 @@ impl ClaudeSessions {
         }
     }
 
-    /// How far back unfinished jobs and subagents are listed (the user config's `[cockpit] recent_days`).
+    /// How far back unfinished jobs and subagents are listed.
     pub fn with_recent_days(mut self, days: i64) -> Self {
         self.recent_days = days.max(0);
         self

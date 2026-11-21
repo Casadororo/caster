@@ -7,7 +7,7 @@
 //!   (§3.2).
 //! - [`conventions`]: commit subjects, trailers and lane branch kinds (§3.4).
 //! - [`locale`]: the `en`, `pt-BR` and `legacy` presets (§6.6).
-//! - [`economy`]: `cost_eq`, calibration, the budget verdict and the cockpit's pace functions (§13).
+//! - [`economy`]: `cost_eq`, calibration, the budget verdict and the pace functions (§13).
 //! - [`owner`]: hold and sign-off state from the ledger, and owner-act recognition in prompts (§10.5).
 //!
 //! The public signatures are frozen by the bootstrap (build plan §1.2). Nothing here reads the process

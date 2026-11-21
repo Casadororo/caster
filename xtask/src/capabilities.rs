@@ -5,7 +5,7 @@
 //! | CAP001 | the crate tiers: dependencies only point down; tier-3 crates never depend on each other |
 //! | CAP002 | network clients: `ureq` only in caster-claude and caster-exec; no other HTTP client crate |
 //! | CAP003 | no async runtime anywhere, in the manifests or in `Cargo.lock` |
-//! | CAP004 | `ratatui`, `portable-pty` and `vt100` only in the cockpit |
+//! | CAP004 | terminal UI dependencies are not used |
 //! | CAP005 | environment reads (`std::env::var` and friends) only where §2 allows them |
 //! | CAP006 | only caster-claude reads the Claude home or spawns `claude` |
 //! | CAP007 | every HTTP client is built with `max_redirects(0)` and an `https_only` setting |
@@ -14,10 +14,8 @@
 //! | CAP010 | caster-guard takes caster-policy with `default-features = false` and nothing else of caster |
 //! | CAP011 | the desktop app's confinement (docs/design/app.md §4.8): each sensitive API only in its one file |
 //!
-//! Exceptions are listed in this file with their reason. The cockpit's are temporary ([`PORT_PENDING`]): they
-//! hold only while `caster-cockpit` still depends on `ureq`, and lapse by themselves once build-plan slice I1a
-//! ports the cockpit onto the provider crates and drops that dependency. A file exemption whose file no longer
-//! reads the environment is reported as unused (a note, not a finding).
+//! Exceptions are listed in this file with their reason. A file exemption whose file no longer reads the
+//! environment is reported as unused (a note, not a finding).
 
 use crate::util::{Finding, fail, report, root_or_default};
 use crate::workspace::{DepKind, Member, Source, members, source};
@@ -55,7 +53,6 @@ pub const TIERS: &[(&str, u8)] = &[
     ("caster-cli", 3),
     ("caster-mcp", 3),
     ("caster", 4),
-    ("caster-cockpit", 4),
     // The engine: the `caster` lib's ops in a loop (docs/design/engine.md §2).
     ("caster-engine", 4),
     // The desktop app: its own cargo workspace, outside the root one (docs/design/app.md §3.1).
@@ -74,16 +71,8 @@ const NARROW: &[(&str, &[&str])] = &[
     ("caster-mcp", &["caster-contracts", "caster-op"]),
 ];
 
-/// The reason of every temporary cockpit exemption. Such an entry applies only while the cockpit still depends
-/// on `ureq` (see [`cockpit_port_pending`]).
-pub const PORT_PENDING: &str = "temporary: removed by I1a";
-
-/// The crates that may use the network (through `ureq`), with the reason for each temporary entry.
-const NETWORK_CRATES: &[(&str, &str)] = &[
-    ("caster-claude", ""),
-    ("caster-exec", ""),
-    ("caster-cockpit", PORT_PENDING),
-];
+/// The crates that may use the network (through `ureq`).
+const NETWORK_CRATES: &[(&str, &str)] = &[("caster-claude", ""), ("caster-exec", "")];
 
 /// HTTP client crates other than `ureq`, refused everywhere.
 const OTHER_HTTP_CLIENTS: &[&str] = &[
@@ -107,7 +96,7 @@ const ASYNC_RUNTIMES: &[&str] = &[
     "async-global-executor",
 ];
 
-/// Terminal UI crates, allowed only in the cockpit.
+/// Terminal UI crates, refused everywhere.
 const TUI_CRATES: &[&str] = &["ratatui", "portable-pty", "vt100"];
 
 /// Where an environment read is allowed: whole crates (`*`) or one file of a crate, with the reason.
@@ -122,7 +111,6 @@ const ENV_ALLOWED: &[(&str, &str, &str)] = &[
         "src/proc.rs",
         "EnvPolicy::Clear passes kept variables through unread (CR from slice F2)",
     ),
-    ("caster-cockpit", "*", PORT_PENDING),
     (
         "caster-app",
         "tests/real_cli.rs",
@@ -130,19 +118,18 @@ const ENV_ALLOWED: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// The environment readers architecture §2 names. The other [`ENV_ALLOWED`] entries are requests from a slice
-/// (or temporary), and [`notes`] reports each one once its file stops reading the environment.
+/// The environment readers architecture §2 names. The other [`ENV_ALLOWED`] entries are requests from a slice,
+/// and [`notes`] reports each one once its file stops reading the environment.
 const ENV_BY_ARCHITECTURE: &[&str] = &["caster", "xtask", "caster-testkit", "caster-op", "caster-guard"];
 
 /// Crates allowed to read Claude Code data or spawn `claude`.
 const CLAUDE_ALLOWED: &[(&str, &str)] = &[
     ("caster-claude", "the Claude Code provider"),
     ("xtask", "dev tool (`xtask real`)"),
-    ("caster-cockpit", PORT_PENDING),
 ];
 
 /// Crates whose HTTP client predates the pinned-client rule, with the reason.
-const HTTP_CONFIG_EXEMPT: &[(&str, &str)] = &[("caster-cockpit", PORT_PENDING)];
+const HTTP_CONFIG_EXEMPT: &[(&str, &str)] = &[];
 
 /// Crates exempt from the outbound check: dev-only crates (the canary server listens on loopback).
 const OUTBOUND_EXEMPT: &[&str] = &["caster-testkit", "xtask"];
@@ -152,7 +139,6 @@ const OUTBOUND_EXEMPT: &[&str] = &["caster-testkit", "xtask"];
 /// would hide, so each one is reviewed and listed here.
 const SPAWN_ALLOWED: &[(&str, &str)] = &[
     ("caster", "src/app.rs"),
-    ("caster", "src/cockpit.rs"),
     ("caster-app", "src/adopt.rs"),
     ("caster-app", "src/shell.rs"),
     ("caster-claude", "src/cli.rs"),
@@ -240,9 +226,6 @@ const CLAP_BUILDERS: &[(&str, &str)] = &[
     ("caster-op", "src/registry.rs"),
 ];
 
-/// Crates whose every file may start a process, with the reason (the cockpit until its port).
-const SPAWN_EXEMPT: &[(&str, &str)] = &[("caster-cockpit", PORT_PENDING)];
-
 fn tier(name: &str) -> Option<u8> {
     TIERS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
 }
@@ -251,18 +234,8 @@ fn is_caster_crate(name: &str) -> bool {
     name == "caster" || name.starts_with("caster-") || name == "xtask"
 }
 
-/// Whether the cockpit port (build-plan I1a) is still pending: `caster-cockpit` exists and depends on `ureq`.
-/// While it is, the [`PORT_PENDING`] exemptions apply; afterwards the cockpit meets every rule.
-pub fn cockpit_port_pending(ms: &[Member]) -> bool {
-    ms.iter()
-        .any(|m| m.name == "caster-cockpit" && m.all_dep_names().iter().any(|d| d == "ureq"))
-}
-
-/// Whether `(crate, reason)` entries exempt `name`; a [`PORT_PENDING`] entry counts only while the port is pending.
-fn exempt(entries: &[(&str, &str)], name: &str, port_pending: bool) -> bool {
-    entries
-        .iter()
-        .any(|(c, reason)| *c == name && (port_pending || *reason != PORT_PENDING))
+fn exempt(entries: &[(&str, &str)], name: &str) -> bool {
+    entries.iter().any(|(c, _)| *c == name)
 }
 
 /// Every capability finding for the workspace at `root`.
@@ -326,12 +299,10 @@ pub fn tier_findings(ms: &[Member]) -> Vec<Finding> {
                 (Some((_, allowed)), _) => allowed.contains(&dep.as_str()),
                 (None, Some(t)) => match own {
                     3 => t < 3 && dep != "caster-testkit",
-                    // Tier 4 takes anything below it; the cockpit, the engine and the desktop app also take the
-                    // caster lib.
+                    // Tier 4 takes anything below it; the engine and desktop app also take the caster lib.
                     4 => {
                         (t < 4 && dep != "caster-testkit")
-                            || (matches!(m.name.as_str(), "caster-cockpit" | "caster-engine" | "caster-app")
-                                && dep == "caster")
+                            || (matches!(m.name.as_str(), "caster-engine" | "caster-app") && dep == "caster")
                     }
                     _ => t < own,
                 },
@@ -376,11 +347,10 @@ pub fn tier_findings(ms: &[Member]) -> Vec<Finding> {
 
 /// CAP002 to CAP004 on the manifests.
 pub fn manifest_findings(ms: &[Member]) -> Vec<Finding> {
-    let pending = cockpit_port_pending(ms);
     let mut f = Vec::new();
     for m in ms {
         for dep in m.all_dep_names() {
-            if dep == "ureq" && !exempt(NETWORK_CRATES, &m.name, pending) {
+            if dep == "ureq" && !exempt(NETWORK_CRATES, &m.name) {
                 f.push(Finding::file(
                     manifest_path(m),
                     "CAP002",
@@ -404,11 +374,11 @@ pub fn manifest_findings(ms: &[Member]) -> Vec<Finding> {
                     format!("{dep} is an async runtime; caster is sync I/O only"),
                 ));
             }
-            if TUI_CRATES.contains(&dep.as_str()) && m.name != "caster-cockpit" {
+            if TUI_CRATES.contains(&dep.as_str()) {
                 f.push(Finding::file(
                     manifest_path(m),
                     "CAP004",
-                    format!("{dep} is for the cockpit only"),
+                    format!("{dep} is a terminal UI dependency; caster has no terminal UI"),
                 ));
             }
         }
@@ -472,10 +442,10 @@ fn patterns() -> Patterns {
     }
 }
 
-fn allowed_env(crate_name: &str, file_in_crate: &str, port_pending: bool) -> bool {
-    ENV_ALLOWED.iter().any(|(c, f, reason)| {
-        *c == crate_name && (*f == "*" || *f == file_in_crate) && (port_pending || *reason != PORT_PENDING)
-    })
+fn allowed_env(crate_name: &str, file_in_crate: &str) -> bool {
+    ENV_ALLOWED
+        .iter()
+        .any(|(c, f, _)| *c == crate_name && (*f == "*" || *f == file_in_crate))
 }
 
 fn in_crate(m: &Member, src: &Source) -> String {
@@ -532,7 +502,6 @@ pub fn test_module_files(path: &Path, lines: &[String]) -> Vec<PathBuf> {
 /// CAP005, CAP006, CAP007 and CAP009 on the sources.
 pub fn source_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
     let p = patterns();
-    let pending = cockpit_port_pending(ms);
     let mut f = Vec::new();
     for m in ms {
         // Environment reads: shipped code and tests (a test builds EnvFacts instead); build scripts read
@@ -540,7 +509,7 @@ pub fn source_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
         for path in m.rust_files(&["src", "tests", "benches", "examples"]) {
             let src = source(root, &path, false)?;
             let file = in_crate(m, &src);
-            if allowed_env(&m.name, &file, pending) {
+            if allowed_env(&m.name, &file) {
                 continue;
             }
             for (n, line) in src.lines.iter().enumerate() {
@@ -558,7 +527,7 @@ pub fn source_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
         let mut uses_include_dir = false;
         for path in shipped_files(m)? {
             let src = source(root, &path, true)?;
-            let claude_ok = exempt(CLAUDE_ALLOWED, &m.name, pending);
+            let claude_ok = exempt(CLAUDE_ALLOWED, &m.name);
             let mut builds_client = 0usize;
             for (n, line) in src.lines.iter().enumerate() {
                 if !claude_ok && p.claude.iter().any(|r| r.is_match(line)) {
@@ -576,7 +545,7 @@ pub fn source_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
                     uses_include_dir = true;
                 }
             }
-            if builds_client > 0 && !exempt(HTTP_CONFIG_EXEMPT, &m.name, pending) {
+            if builds_client > 0 && !exempt(HTTP_CONFIG_EXEMPT, &m.name) {
                 let all = src.lines.join("\n");
                 if !all.contains(".max_redirects(0)") || !all.contains(".https_only(") {
                     f.push(Finding::new(
@@ -620,13 +589,12 @@ pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
     );
     let spawn = re(r"\bCommand::new\s*\(");
     let process = re(r"\bprocess::");
-    let pending = cockpit_port_pending(ms);
     let mut f = Vec::new();
     for m in ms {
         if OUTBOUND_EXEMPT.contains(&m.name.as_str()) {
             continue;
         }
-        let network = exempt(NETWORK_CRATES, &m.name, pending);
+        let network = exempt(NETWORK_CRATES, &m.name);
         for path in shipped_files(m)? {
             let src = source(root, &path, true)?;
             let in_crate = src
@@ -635,7 +603,7 @@ pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
                 .unwrap_or(&src.rel)
                 .to_string();
             let listed = |list: &[(&str, &str)]| list.iter().any(|(c, f)| *c == m.name && *f == in_crate);
-            let may_spawn = listed(SPAWN_ALLOWED) || exempt(SPAWN_EXEMPT, &m.name, pending);
+            let may_spawn = listed(SPAWN_ALLOWED);
             let clap = listed(CLAP_BUILDERS);
             for (n, line) in src.lines.iter().enumerate() {
                 let hit = if sockets.is_match(line) {
@@ -663,18 +631,10 @@ pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
     Ok(f)
 }
 
-/// What the exemptions do in this tree, for the operator: whether the cockpit's temporary exemptions still
-/// hold, and every file exemption of [`ENV_ALLOWED`] whose file no longer reads the environment.
+/// Every file exemption of [`ENV_ALLOWED`] whose file no longer reads the environment.
 pub fn notes(root: &Path, ms: &[Member]) -> Result<Vec<String>> {
     let p = patterns();
     let mut out = Vec::new();
-    if cockpit_port_pending(ms) {
-        out.push(
-            "the cockpit's temporary exemptions (network, environment, Claude data, HTTP client) hold while \
-             caster-cockpit depends on ureq; they lapse when I1a removes that dependency"
-                .to_string(),
-        );
-    }
     let requested = ENV_ALLOWED
         .iter()
         .filter(|(c, f, _)| *f != "*" && !ENV_BY_ARCHITECTURE.contains(c));
@@ -828,31 +788,22 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_cockpit_exemptions_lapse_after_the_port() {
-        let lib = "fn a() { let _ = std::env::var(\"X\"); }\n\
-                   fn b() { std::process::Command::new(\"claude\"); }\n\
-                   fn c() { let _ = ureq::get(\"https://x\"); }\n";
-        // Before I1a: the cockpit depends on ureq, and its temporary exemptions hold.
-        let before = fixture(&[("caster-cockpit", "[dependencies]\nureq = \"3\"\n", lib)]);
-        let ms = members(before.path()).unwrap();
-        assert!(cockpit_port_pending(&ms));
-        let found = check(before.path()).unwrap();
-        assert!(found.is_empty(), "{found:#?}");
-        let pending = notes(before.path(), &ms).unwrap();
-        assert!(pending.iter().any(|n| n.contains("lapse when I1a")), "{pending:?}");
-
-        // After I1a removed ureq, the same sources break the environment, Claude, spawn and network rules.
-        let after = fixture(&[("caster-cockpit", "", lib)]);
-        let ms = members(after.path()).unwrap();
-        assert!(!cockpit_port_pending(&ms));
-        let found = check(after.path()).unwrap();
-        let lines: Vec<(&str, usize)> = found.iter().map(|x| (x.rule.as_str(), x.line)).collect();
-        assert_eq!(
-            lines,
-            [("CAP005", 1), ("CAP006", 2), ("CAP008", 2), ("CAP008", 3)],
-            "{found:#?}"
-        );
-        assert!(notes(after.path(), &ms).unwrap().is_empty());
+    fn no_cockpit_remains_outside_the_ledger_compatibility_types() {
+        let root = workspace_root();
+        let ms = members(&root).unwrap();
+        assert!(ms.iter().all(|m| m.name != "caster-cockpit"));
+        for rel in [
+            "crates/caster-cockpit",
+            "crates/caster/src/cockpit.rs",
+            "docs/src/guides/cockpit.md",
+            "docs/assets/cockpit.svg",
+            "docs/assets/cockpit-conversation.svg",
+            "docs/assets/cockpit-map.svg",
+            "fixtures/cockpit-tests.txt",
+            "fixtures/legacy/origin.caster.toml",
+        ] {
+            assert!(!root.join(rel).exists(), "{rel} still exists");
+        }
     }
 
     #[test]

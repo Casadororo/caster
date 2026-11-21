@@ -1,5 +1,5 @@
 //! The orchestrator session and its transcript feed: what the owner wrote, what the orchestrator answered, its
-//! tool calls, agents reporting back, turns ending (ported from the cockpit's `orchestrator.rs`; the reader that
+//! tool calls, agents reporting back, turns ending (ported from the legacy terminal UI; the reader that
 //! feeds it incrementally is [`crate::transcript::TranscriptReader`]).
 
 use crate::subagents::describe_tool;

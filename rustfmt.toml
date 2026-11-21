@@ -1,2 +1,2 @@
-# The width the cockpit's sources were written with; `cargo fmt --all -- --check` holds every crate to it.
+# The width every crate uses; `cargo fmt --all -- --check` holds the workspace to it.
 max_width = 120

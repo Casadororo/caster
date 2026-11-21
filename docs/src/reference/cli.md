@@ -52,7 +52,6 @@ Commands:
   engine           Commands: start, stop, status
   completions      Print the shell completion script
   mcp              Serve the MCP tools over stdio
-  cockpit          Open the owner's cockpit (the caster-cockpit binary)
   help             Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2912,31 +2911,4 @@ Global options:
       --no-color         Never colour the text output
       --timings          Print timings to stderr
       --contract <N>     Serve major N of the data contract
-```
-
-## `caster cockpit`
-
-```text
-Open the owner's cockpit (the caster-cockpit binary)
-
-Usage: caster cockpit [OPTIONS] [ARGS]...
-
-Arguments:
-  [ARGS]...  
-
-Options:
-  -h, --help  Print help
-
-Global options:
-      --json             Print exactly one JSON envelope on stdout
-      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
-  -C, --project <DIR>    Run as if started in DIR
-      --config <FILE>    Read the user config from FILE
-      --yes              Answer yes to every confirmation
-      --quiet            Print the shortest useful text
-      --no-color         Never colour the text output
-      --timings          Print timings to stderr
-      --contract <N>     Serve major N of the data contract
-
-The arguments go to caster-cockpit unchanged; `caster-cockpit --help` lists its own flags.
 ```

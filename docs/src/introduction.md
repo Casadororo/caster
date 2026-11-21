@@ -18,10 +18,11 @@ Around them sit small helpers (a brief writer, a fixer, a scribe and a digest ag
 ## What ships
 
 - **The methodology** in `methodology/`: eighteen short chapters, a case study and `rules.toml`, the machine-readable rule matrix. It is the heart of the project; every rule names how it is enforced, how hard, and which tests prove it.
-- **Three binaries**, installed once per machine:
+- **Three CLI binaries**, installed once per machine:
   - `caster`: the CLI, the MCP server (`caster mcp serve`) and the hook handler (`caster hook <event>`);
+  - `caster-engine`: the engine that runs waiting agent steps;
   - `caster-guard`: the policy guard copied into each executor's home;
-  - `caster-cockpit`: the owner's terminal cockpit, launched as `caster cockpit`.
+- **The desktop app**, the owner's window onto every project, question, decision and budget.
 - **A Claude Code plugin** with skills, subagents, hooks and the MCP registration. It is embedded in the `caster` binary and installed from a local marketplace by `caster setup`.
 - **Templates** that `caster init` renders into a project: `caster.toml`, agent instructions, process docs and POSIX git hooks.
 - **JSON Schemas** for every machine output, under `schemas/v1/`.

@@ -49,7 +49,7 @@ fn pt_br() -> Locale {
     l
 }
 
-/// The legacy cockpit layout (`## 21. Title`, `(padrão: …)`): the pt-BR words with a lower-case default mark.
+/// The legacy dashboard layout (`## 21. Title`, `(padrão: …)`): the pt-BR words with a lower-case default mark.
 fn legacy() -> Locale {
     let mut l = pt_br();
     l.tag = "legacy".into();

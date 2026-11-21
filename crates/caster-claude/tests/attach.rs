@@ -101,7 +101,7 @@ fn attach_sanitize_has_no_control_characters() {
 
 #[test]
 fn attach_sanitize_keeps_lines_only_when_asked() {
-    // The cockpit's rule without newlines: one line, blank lines dropped.
+    // Without newlines: one line, blank lines dropped.
     let hostile = "go\x1b[201~\rrm -rf\x07 x\n\tnext\x7f";
     assert_eq!(sanitize(hostile, false), "go[201~ rm -rf x \tnext");
     assert_eq!(paste_bytes(hostile, false, false), "go[201~ rm -rf x \tnext");

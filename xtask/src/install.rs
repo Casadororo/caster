@@ -1,5 +1,5 @@
-//! `xtask install`: installs `caster`, `caster-cockpit` and `caster-engine` from this checkout, then `caster-guard`
-//! in its own invocation (cargo unifies features within one invocation, and the guard needs caster-policy without its
+//! `xtask install`: installs `caster` and `caster-engine` from this checkout, then `caster-guard` in its own
+//! invocation (cargo unifies features within one invocation, and the guard needs caster-policy without its
 //! `primary` feature; architecture §2). The guard is built with the path remapping of `xtask guard-scan`, so no
 //! home, cargo home or checkout path of this machine ends up in its panic strings. `--plan` prints the commands
 //! without running them.
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// The packages installed, in order, each by its own `cargo install`.
-pub const PACKAGES: &[&str] = &["caster", "caster-cockpit", "caster-engine", "caster-guard"];
+pub const PACKAGES: &[&str] = &["caster", "caster-engine", "caster-guard"];
 
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct InstallArgs {
@@ -206,7 +206,7 @@ mod tests {
             ..InstallArgs::default()
         };
         let c = commands(root, &args);
-        assert_eq!(c.len(), 4);
+        assert_eq!(c.len(), PACKAGES.len());
         for (cmd, pkg) in c.iter().zip(PACKAGES) {
             assert_eq!(cmd[0], "install");
             assert_eq!(Path::new(&cmd[2]), root.join("crates").join(pkg));

@@ -231,7 +231,7 @@ fn act_line(ts: DateTime<Utc>, a: &OwnerAct) -> String {
     let via = match &a.provenance {
         Some(Provenance::Tty(_)) => "at a terminal".to_string(),
         Some(Provenance::UserPrompt(p)) => format!("by owner prompt in session {}", short(&p.session_id)),
-        Some(Provenance::CockpitKey(_)) => "by a cockpit key".to_string(),
+        Some(Provenance::CockpitKey(_)) => "by a legacy terminal key".to_string(),
         Some(Provenance::App(_)) => "in the desktop app".to_string(),
         Some(_) => "with a provenance".to_string(),
         None => "WITHOUT provenance: ignored".to_string(),

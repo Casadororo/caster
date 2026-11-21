@@ -389,7 +389,7 @@ pub struct LaneList {
     pub lanes: Vec<LaneInfo>,
 }
 
-/// `status --full` (`caster.status/1`); also what the cockpit's `--json` prints.
+/// `status --full` (`caster.status/1`); also what the app's read commands return.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]

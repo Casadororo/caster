@@ -1,4 +1,4 @@
-//! The Kimi Code quota (R-CRED-01), the Kimi half of the cockpit's quota reader with its behaviour kept.
+//! The Kimi Code quota reader (R-CRED-01).
 //!
 //! - The token is read only at fetch time, from the CLI's own store in the executor home
 //!   (`<home>/credentials/*.json`, fields `access_token` and `expires_at`); every other field is skipped by the

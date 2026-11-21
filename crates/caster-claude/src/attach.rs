@@ -2,7 +2,7 @@
 //! visible console running `claude attach <short>` where the owner pastes it and presses Enter.
 //!
 //! Nothing here writes into a session: no PTY, no keystroke, no Enter (R-SEND-01). [`sanitize`] and
-//! [`paste_bytes`] keep the cockpit's paste rules; [`open_terminal`] opens a new console window, and the argv it
+//! [`paste_bytes`] keep the legacy terminal UI's paste rules; [`open_terminal`] opens a new console window, and the argv it
 //! runs comes from the pure [`open_terminal_argv`], so tests check it without spawning anything.
 
 use caster_contracts::{CasterError, ErrorCode};
@@ -17,7 +17,7 @@ pub const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 /// embeddings, overrides and isolates go too ([`is_bidi`]), so the console shows the text in the order it is sent;
 /// every other character stays.
 ///
-/// Without `keep_newlines` the lines are joined with a space and blank lines dropped (the cockpit's paste). With
+/// Without `keep_newlines` the lines are joined with a space and blank lines dropped (the legacy terminal UI's paste). With
 /// it, `\r\n` and a lone `\r` become `\n`, and the blank lines at the start and the end are dropped.
 pub fn sanitize(text: &str, keep_newlines: bool) -> String {
     let clean = |l: &str| {

@@ -251,7 +251,7 @@ pub struct KnownSources {
     pub ledger: Vec<String>,
 }
 
-/// The known-ID set. A short ID shared by two slices names neither (the cockpit rule).
+/// The known-ID set. A short ID shared by two slices names neither.
 ///
 /// A token names a known slice when it is a known ID, or when it is the step of exactly one known ID (`E6B` for
 /// `G28-E6B`). A known ID always names itself, even when it is also another ID's step.

@@ -1,7 +1,7 @@
 # The owner
 
 The owner is the human who decides scope, gates and sign-offs. An owner act exists only with provenance: the
-owner's own typed prompt, a terminal command, a cockpit key, or a desktop-app click confirmed in a native dialog.
+owner's own typed prompt, a terminal command, or a desktop-app click confirmed in a native dialog.
 A model cannot produce one, and the hooks refuse acts from nested sessions, print-mode sessions and relayed messages.
 
 ## Owner acts

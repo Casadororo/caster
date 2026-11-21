@@ -6,7 +6,7 @@
 
 | Role | Runs as | Default model | May | May not |
 |---|---|---|---|---|
-| owner | a human: own prompts, a terminal, the cockpit | n/a | everything; the only source of hold, go, sign-off and answers | n/a |
+| owner | a human: own prompts, a terminal, the desktop app | n/a | everything; the only source of hold, go, sign-off and answers | n/a |
 | orchestrator | the main session, a Claude Code background job | opus, high effort | decide, have briefs written, launch, record decisions, ask, push through `caster push`, run `caster run` in the background | read diffs, docs or logs in bulk; write code; make owner acts; push with raw git |
 | lane | `caster:lane` in a worktree | opus, high effort | edit inside its worktree, commit through the gate | push, edit STATUS, DECISIONS or protected paths, run background commands, leave its worktree |
 | reviewer | `caster:reviewer` | sonnet | read the code, run allowlisted read-only commands and the configured test commands | write outside its scratch dir, write to git, read other reviews or decisions |

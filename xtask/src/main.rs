@@ -67,9 +67,9 @@ enum Cmd {
     /// The hook side of `real`: records one hook input.
     #[command(hide = true)]
     RealProbe(real::ProbeArgs),
-    /// Install `caster`, `caster-cockpit` and `caster-engine`, then `caster-guard` in its own invocation.
+    /// Install `caster` and `caster-engine`, then `caster-guard` in its own invocation.
     Install(install::InstallArgs),
-    /// Draw the README's images in docs/assets/ from the real cockpit and CLI (`--check` for drift).
+    /// Draw the README's images in docs/assets/ from the real CLI and app (`--check` for drift).
     Screenshots(screenshots::ScreenshotsArgs),
     /// The desktop app: build it, generate its TypeScript (`gen --check` for drift), run it (docs/design/app.md §5.4).
     App(app::AppArgs),

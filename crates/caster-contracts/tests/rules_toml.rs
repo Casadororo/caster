@@ -103,7 +103,6 @@ const MANDATED: &[&str] = &[
     "merge_finish_reads_verify_from_integration",
     "report_has_no_canary",
     "guard_reasons_are_neutral",
-    "cockpit_paste_has_no_cr",
 ];
 
 /// The xtask checks of architecture §7.16.

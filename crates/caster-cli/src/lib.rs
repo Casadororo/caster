@@ -3,8 +3,8 @@
 //!
 //! - [`command`] builds the tree from the registry: one subcommand per CLI path, each with its op input's
 //!   arguments and, when the op's effect is not Read, `--plan` (alias `--dry-run`); the global flags of §8.1;
-//!   the adapter-level `completions`; and the `mcp`, `cockpit` and hidden `hook` stubs that the `caster` binary
-//!   dispatches before this adapter runs.
+//!   the adapter-level `completions`; and the `mcp` and hidden `hook` stubs that the `caster` binary dispatches
+//!   before this adapter runs.
 //! - [`run`] parses, builds the context, runs the op and prints the result. `--json` prints exactly one envelope
 //!   on stdout on every path: success, op failure, usage error (exit 2), `--help` (`caster.help/1`) and
 //!   `--version`. `--format jsonl` prints one envelope per item of a list result; `text` and `md` print the
@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 /// The version every envelope reports in `meta.version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The full command tree: every op's CLI path, the global flags, `completions`, and the `mcp`, `cockpit` and
-/// hidden `hook` stubs that the `caster` binary dispatches itself.
+/// The full command tree: every op's CLI path, the global flags, `completions`, and the `mcp` and hidden `hook`
+/// stubs that the `caster` binary dispatches itself.
 pub fn command(reg: &Registry) -> clap::Command {
     tree::build(reg)
 }
@@ -208,7 +208,7 @@ fn adapter_command(
     }
     let typed = path.join(" ");
     let e = match first {
-        tree::HOOK | tree::MCP | tree::COCKPIT => CasterError::new(
+        tree::HOOK | tree::MCP => CasterError::new(
             ErrorCode::Usage,
             format!("`caster {typed}` is dispatched by the binary itself and takes no global flag before it"),
         )

@@ -136,14 +136,6 @@ impl Source {
         }
     }
 
-    /// The cockpit's line.
-    pub fn cockpit() -> Self {
-        Self {
-            cockpit: Some(true),
-            ..Self::default()
-        }
-    }
-
     /// An imported line.
     pub fn import() -> Self {
         Self {

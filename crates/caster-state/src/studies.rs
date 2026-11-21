@@ -1,7 +1,7 @@
 //! Studies: the legacy fallback behind `ids.legacy_studies` (architecture §3.2). A study is an integration commit
 //! that plans slices in prose ("option B slices W3-W11", "8 slices (E1 ..."), read with its body over the plan
 //! horizon. One git call, made again when the branch head moves and at least hourly (the horizon moves too); a call
-//! that fails keeps the last result and is tried again later. Ported from the cockpit's `sources/studies.rs`.
+//! that fails keeps the last result and is tried again later. Ported from the legacy terminal UI's `sources/studies.rs`.
 
 use caster_core::conventions::{CommitKind, Conventions};
 use caster_core::ids::IdGrammar;
@@ -88,7 +88,7 @@ impl StudyReader {
     }
 }
 
-/// `%h US %cI US %s US %b RS` records (the cockpit's study log format).
+/// `%h US %cI US %s US %b RS` records (the legacy terminal UI's study log format).
 pub fn parse_log(out: &str) -> Vec<StudyCommit> {
     out.split('\x1e')
         .filter_map(|rec| {

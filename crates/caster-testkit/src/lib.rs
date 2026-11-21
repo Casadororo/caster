@@ -47,7 +47,6 @@ pub fn system_env() -> Vec<(&'static str, std::ffi::OsString)> {
 /// The package that builds each workspace binary, for the "build it first" message of [`built_bin`].
 const BIN_PACKAGES: &[(&str, &str)] = &[
     ("caster", "caster"),
-    ("caster-cockpit", "caster-cockpit"),
     ("caster-guard", "caster-guard"),
     ("fake-exec", "caster-testkit"),
     ("xtask", "xtask"),

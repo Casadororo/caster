@@ -1,6 +1,6 @@
 //! caster-app: the desktop app's Rust core (docs/design/app.md).
 //!
-//! The app links caster's crates directly and reads the same contracts as the CLI and the cockpit. Its IPC is the
+//! The app links caster's crates directly and reads the same contracts as the CLI. Its IPC is the
 //! command list of [`command_list::COMMANDS`]: no command takes a path, a URL, a command or a glob. The reads write
 //! nothing but the app's own settings; the owner acts ([`acts`]) write only through caster's registry ops, after the
 //! owner check and a native confirm ([`confirm`]), and only record: the app hands no text to any session ([`send`]

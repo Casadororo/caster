@@ -254,12 +254,12 @@ fn json_run_is_one_envelope_for_every_op() {
     );
 }
 
-/// The commands the binary dispatches before the CLI adapter (`mcp`, `mcp serve`, `cockpit`) also answer
+/// The commands the binary dispatches before the CLI adapter (`mcp`, `mcp serve`) also answer
 /// `--help --json` with one envelope, as every command does; `cargo xtask reference` walks their `--help` too.
 #[test]
 fn json_help_is_one_envelope_for_binary_dispatched_commands() {
     let w = World::new(FixtureRepo::new("main"));
-    for path in [&["mcp"][..], &["mcp", "serve"], &["cockpit"]] {
+    for path in [&["mcp"][..], &["mcp", "serve"]] {
         let mut args: Vec<&str> = path.to_vec();
         args.extend(["--help", "--json"]);
         let run = w.run_in(w.scratch(), &args, &[]);

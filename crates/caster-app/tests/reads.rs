@@ -1,4 +1,4 @@
-//! The read impls of D1a's commands over the cockpit's golden world (docs/design/app.md §6.1): each command's JSON
+//! The read impls of D1a's commands over the golden demo world (docs/design/app.md §6.1): each command's JSON
 //! is snapshotted with insta (the frontend's test IPC answers from these snapshots, §6.3), the reads equal the
 //! CLI's data, inputs are checked before anything else, and every file the app writes lies under its data dir.
 
@@ -58,8 +58,8 @@ fn app_reads_match_cli_data() {
     let ctx = caster::app_context(&opts, app.world.env_facts()).expect("a CLI context");
     let registry = caster::registry();
 
-    // `project_status` is `caster status --full`'s data, the `caster.status/1` that `caster cockpit --json` prints
-    // too (both are `caster_state::snapshot(ctx, Full)`), `card.at` aside.
+    // `project_status` is `caster status --full`'s `caster.status/1` data; both call
+    // `caster_state::snapshot(ctx, Full)`, `card.at` aside.
     let app_status = json(&reads::project_status(core, "demo").unwrap());
     let cli_status = registry.run_json(&ctx, "status", json!({"full": true})).unwrap().json;
     let without_time = |mut v: Value| {
@@ -262,7 +262,7 @@ fn app_quota_tick_writes_only_the_shared_quota_cache() {
     let core = core_for(&world, launch_c(&world));
     assert!(core.quota_period().is_some(), "quotas are on");
     // The quota tick runs the registry op `quota`, which keeps the CLI's own quota cache (architecture §5), shared
-    // with the CLI and the cockpit: the one place outside the app data dir where the D1a app may write (§3.11).
+    // with the CLI: the one place outside the app data dir where the D1a app may write (§3.11).
     let cache = caster_state::paths::quota_dir(&core.user);
     assert!(!cache.starts_with(&core.paths.root));
     assert!(

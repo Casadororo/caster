@@ -34,8 +34,6 @@ owner_commands = [
   ["caster", "allow-protected"],
   ["caster", "attest-private"],
   ["caster", "decision", "add"],
-  ["caster", "cockpit"],
-  ["caster-cockpit"],
 ]
 test_commands = ["cargo test --workspace", "cargo fmt --check"]
 orchestrator_guard = "deny"

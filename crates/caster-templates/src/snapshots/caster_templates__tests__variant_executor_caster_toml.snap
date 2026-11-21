@@ -57,4 +57,4 @@ tools = ["git", "node", "npm"]
 hide = []
 
 # Every other section keeps its defaults until it is set here: [guard] protected_paths, [ids], [commits],
-# [paths], [brief], [review], [roles], [owner], [orchestrator], [policy] and [[areas]].
+# [paths], [brief], [review], [roles], [owner], [orchestrator] and [policy].

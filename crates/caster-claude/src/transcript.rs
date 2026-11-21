@@ -1,5 +1,5 @@
 //! Incremental transcript reading: from the byte where the last read stopped, re-reading the tail when the file
-//! shrank or was replaced (the cockpit's reader).
+//! shrank or was replaced.
 //!
 //! A session's transcript (`<claude home>/projects/<project>/<session>.jsonl`) grows to hundreds of megabytes, so
 //! only its last megabytes are read at first; after that only what was appended is parsed. A line still being

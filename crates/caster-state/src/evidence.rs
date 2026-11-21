@@ -95,7 +95,7 @@ pub(crate) fn gather_with(ctx: &Ctx, readers: &mut Readers) -> Result<Evidence, 
     if let Some(git) = &git {
         read_git(git, &g, &branch, &remote, cfg, &mut e, &mut errors);
         if cfg.ids.legacy_studies {
-            let days = i64::from(ctx.user.cockpit.plan_days.max(1));
+            let days = 30;
             let head = e.integration.head.clone();
             e.studies = readers.studies.read(Some(git), &branch, &head, days);
         }

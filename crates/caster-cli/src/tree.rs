@@ -1,5 +1,5 @@
 //! The clap tree generated from the registry, the global flags of architecture §8.1, and the adapter-level
-//! commands (`completions`, and the `hook`, `mcp` and `cockpit` stubs that the `caster` binary dispatches).
+//! commands (`completions`, and the `hook` and `mcp` stubs that the `caster` binary dispatches).
 
 use caster_op::{Format, GlobalOpts, OpEntry, Registry};
 use clap::builder::EnumValueParser;
@@ -16,7 +16,6 @@ pub(crate) const ROOT_ABOUT: &str = "Run a software project with a team of AI ag
 pub(crate) const COMPLETIONS: &str = "completions";
 pub(crate) const HOOK: &str = "hook";
 pub(crate) const MCP: &str = "mcp";
-pub(crate) const COCKPIT: &str = "cockpit";
 
 /// Clap IDs of the global flags. They are prefixed so they never collide with an op input's own IDs.
 pub(crate) const ID_JSON: &str = "global.json";
@@ -74,8 +73,7 @@ fn nodes(reg: &Registry) -> Vec<Node> {
     roots
 }
 
-/// The full command tree: every op's CLI path, the global flags, `completions`, and the `hook`, `mcp` and
-/// `cockpit` stubs.
+/// The full command tree: every op's CLI path, the global flags, `completions`, and the `hook` and `mcp` stubs.
 pub(crate) fn build(reg: &Registry) -> Command {
     let mut root = Command::new("caster")
         .bin_name("caster")
@@ -94,9 +92,6 @@ pub(crate) fn build(reg: &Registry) -> Command {
     }
     if !taken(MCP) {
         root = root.subcommand(mcp_stub());
-    }
-    if !taken(COCKPIT) {
-        root = root.subcommand(cockpit_stub());
     }
     if !taken(HOOK) {
         root = root.subcommand(hook_stub());
@@ -228,20 +223,6 @@ fn mcp_stub() -> Command {
                         .value_parser(["compact", "full"])
                         .help("How much of each schema the tool listing carries"),
                 ),
-        )
-}
-
-/// `caster cockpit [args]`, dispatched by the binary to the `caster-cockpit` executable.
-fn cockpit_stub() -> Command {
-    Command::new(COCKPIT)
-        .about("Open the owner's cockpit (the caster-cockpit binary)")
-        .after_help("The arguments go to caster-cockpit unchanged; `caster-cockpit --help` lists its own flags.")
-        .arg(
-            Arg::new("args")
-                .value_name("ARGS")
-                .num_args(0..)
-                .trailing_var_arg(true)
-                .allow_hyphen_values(true),
         )
 }
 
