@@ -83,6 +83,23 @@ const DEMO: Dump = {
   launcher_list: launcher,
   projects_list: projects,
   settings_get: info.settings,
+  diagnostics_get: {
+    versions: { app: '0.1.0', cli: '0.1.0', plugin_tree: 'a3f9c2e1b07d44a51' },
+    paths: { data_dir: 'D:/demo/home/AppData/Local/caster/app', user_config: 'D:/demo/userconf/config.toml', ops_dir: 'D:/demo/acme-api/@ops' },
+    owner: info.owner,
+    owner_facts: [
+      { name: 'agent_markers', ok: true, detail: 'none' },
+      { name: 'agent_ancestor', ok: true, detail: 'none' },
+      { name: 'confined', ok: true, detail: 'not confined' },
+      { name: 'cli_version', ok: true, detail: '0.1.0' },
+      { name: 'launch', ok: true, detail: 'caster app' },
+    ],
+    trace: [
+      { at: '2026-11-20T15:03:58Z', command: 'project_status', args: { project: 'acme-api' }, duration_ms: 18, ok: false, error: 'GIT_FAILED', event: false },
+      { at: '2026-11-20T15:03:57Z', command: 'app_info', args: {}, duration_ms: 2, ok: true, error: null, event: false },
+    ],
+    app_log: ['2026-11-20T15:03:58Z WARN project_status retry scheduled', '2026-11-20T15:03:58Z ERROR GIT_FAILED git log failed in the demo fixture'],
+  },
   project_status: { 'acme-api': status },
   owner_state: { 'acme-api': { hold: status.card.hold, open_questions: [1], gates: [{ name: 'billing-beta', covers: ['B1-TAX', 'P1-OBS'], signed_off: false, waiting_on: ['B1-TAX'] }], recent: [], protected: [] } },
   questions: { 'acme-api': { questions: status.questions, open: 1, next_cursor: null } },

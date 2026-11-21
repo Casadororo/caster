@@ -24,6 +24,7 @@ describe('keys', () => {
     expect(action(k('ArrowDown', { alt: true }))).toBeNull();
     expect(action(k('W', { ctrl: true, shift: true }))).toEqual({ kind: 'closeProject' });
     expect(action(k('F5'))).toEqual({ kind: 'refresh' });
+    expect(action(k('F12'))).toEqual({ kind: 'devtools' });
     expect(action(k('r', { ctrl: true }))).toEqual({ kind: 'refresh' });
     expect(action(k('L', { ctrl: true, shift: true }))).toEqual({ kind: 'theme' });
     expect(action(k(',', { ctrl: true }))).toEqual({ kind: 'settings' });

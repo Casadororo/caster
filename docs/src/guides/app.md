@@ -16,6 +16,7 @@ The app is built in slices. This guide describes the whole app as designed and m
 | Owner acts: answer, sign off, hold, go, allow protected paths, queue notes, each through a native confirm | D5a |
 | The Session screen: the orchestrator's conversation and a box to write to it | D5b |
 | Tray icon with the count, close to tray, `--hidden`, Settings, notifications (only if you allow them) | available |
+| Diagnostics, command-backed Copy diagnostics, and the DevTools setting with F12 | available |
 | Set up a folder from the launcher, one step at a time: git init, init and setup plans, Undo init, then doctor checks | D8a, D9 |
 | Add a secondary executor from Project: allow, configure, clone, install, log in, smoke | D8c |
 
@@ -133,7 +134,9 @@ The checks' **Executors** button (a clone or install fix) now runs that executor
 
 **Decisions and queue.** Decisions, newest first, read-only. The queue of a chosen date; from D5a, "Add…" writes a queue note after a confirm.
 
-**Settings** (D6b, Ctrl+,). Theme, close to tray, and notifications when you have allowed them.
+**Settings** (D6b, Ctrl+,). Theme, close to tray, and notifications when you have allowed them. Developer contains **Allow DevTools (F12)**, off by default and applied to windows opened after the change, and a link to **Diagnostics**.
+
+**Diagnostics** (U3) shows the app, CLI and plugin-tree versions; the data, user-config and ops paths; every owner-check fact with its reason and the launch proof; the last 200 IPC calls, errors first, with arguments, duration and outcome; and the last `app.log` lines. **Refresh** reads the package again. **Copy diagnostics**, there and in a screen's error panel, asks the Rust side to put the redacted report on the clipboard; the page never uses a clipboard API.
 
 ## Owner acts and confirms (D5a)
 
@@ -161,6 +164,7 @@ Single letters never act inside a text field, and every key that would act only 
 | Ctrl+1 … Ctrl+6 | Needs you, Project, Session, Work map, Budget, Decisions | now (Session: D5b) |
 | Ctrl+Shift+W | close the project and go back to the launcher | D9 |
 | F5 or Ctrl+R | refresh now | now |
+| F12 | open DevTools when allowed; otherwise explain why | U3 |
 | Ctrl+Shift+L | cycle the theme: system, dark, light | now |
 | ? | shortcut help | now |
 | Up/Down or j/k, Enter, Esc | move in a list, open, close a drawer or leave a field | now |
@@ -178,7 +182,7 @@ Single letters never act inside a text field, and every key that would act only 
 
 | Location | Contents |
 |---|---|
-| `%LOCALAPPDATA%\caster\app\settings.json` | theme, close to tray, notifications, the owner language, compose drafts |
+| `%LOCALAPPDATA%\caster\app\settings.json` | theme, close to tray, notifications, DevTools permission, the owner language, compose drafts |
 | `%LOCALAPPDATA%\caster\app\window.json` | the project window's position and size, the last screen and project |
 | `%LOCALAPPDATA%\caster\app\launcher.json` | the launcher's recent folders (unfinished setups among them) and Create's last location |
 | `%LOCALAPPDATA%\caster\app\webview2\` | the WebView2 profile (the page runs private, so it keeps no browsing data) |
@@ -189,7 +193,7 @@ Single letters never act inside a text field, and every key that would act only 
 
 ## What it never does
 
-- It never sends a message, a keypress or an Enter into a session, and it puts nothing on the clipboard: an act only records (R-SEND-01). "Open in terminal" opens a session's console on your click, with no text.
+- It never sends a message, a keypress or an Enter into a session, and its page never writes the clipboard: an act only records (R-SEND-01). Only a click on Copy diagnostics asks the Rust side to copy its redacted report. "Open in terminal" opens a session's console on your click, with no text.
 - It never launches lanes, merges, pushes, reviews or edits code, and never runs the `do` of a `next` action. Starting an orchestrator opens a visible terminal for `caster up` only after your native confirm; the app types nothing into it.
 - It opens no port, serves nothing, registers no URL scheme, and accepts no act from the command line or from a second launch.
 - It loads no remote content: no CDN, fonts or images from the network, and no link navigation. Agent-written text is rendered without HTML, under a strict content security policy.
