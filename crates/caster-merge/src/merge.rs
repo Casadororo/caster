@@ -50,11 +50,15 @@ pub struct MergeLock {
     pub dir: String,
     /// The integration branch's head when the merge was staged.
     pub base: String,
-    /// The head of the work merged: the reviewed commit.
+    /// The head of the work merged: the reviewed commit, or the engine's fix of its review (E3).
     pub source: String,
     /// The lane branch or executor ref it came from.
     pub reference: String,
     pub executor: Option<String>,
+    /// The work holds a merge of the integration branch (an engine fix step's, E3): it is staged whole, with
+    /// `merge --squash` of `source`, rather than picked commit by commit.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub squash: bool,
     /// The commits applied, in order.
     pub picked: Vec<String>,
     /// The commits still to apply, after a conflict.
@@ -95,6 +99,12 @@ pub fn read_lock(ops_dir: &Path) -> Result<Option<MergeLock>, CasterError> {
     }
 }
 
+/// The paths a conflicted stage left unmerged in the integration worktree (E3): the engine reads them before it
+/// aborts its own stage, so the fix step that serves the merge may change them.
+pub fn conflicted_paths(ctx: &Ctx) -> Result<Vec<String>, CasterError> {
+    Repo::open(ctx)?.unmerged_paths()
+}
+
 fn write_lock(_held: &OpsLock, ops_dir: &Path, lock: &MergeLock) -> Result<(), CasterError> {
     opsfs::write_json(&lock_path(ops_dir), lock)
 }
@@ -131,9 +141,13 @@ fn staged_elsewhere(other: &MergeLock) -> CasterError {
     .with_run(&format!("caster merge finish {}", other.id))
 }
 
-/// The work of a slice and its review hints: the lane report's SHA, then the review's.
+/// The work of a slice and its review hints: the engine's fix of the review (E3), the lane report's SHA, then the
+/// review's.
 fn hints(repo: &Repo, id: &SliceId, r: Option<&Review>) -> Result<Vec<String>, CasterError> {
     let mut out = Vec::new();
+    if let Some(f) = r.and_then(|r| r.fixed.as_ref()) {
+        out.push(f.sha.clone());
+    }
     if let Some(rep) = repo.last_report(id)? {
         out.push(rep.sha);
     }
@@ -231,6 +245,11 @@ fn stage_output(lock: &MergeLock, r: &Review) -> MergeStage {
     out.picked = lock.picked.clone();
     out.regen_clean = lock.regen_clean.unwrap_or(false);
     out.fix_list = fix_list(r);
+    out.fixed = r
+        .fixed
+        .as_ref()
+        .filter(|f| f.sha.trim().eq_ignore_ascii_case(lock.source.trim()))
+        .map(|f| f.sha.clone());
     out
 }
 
@@ -287,12 +306,12 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                 .push(format!("nothing to merge: the work is already on {}", repo.branch())),
             Some(src) => {
                 if let Some(r) = &review
-                    && !src.head.eq_ignore_ascii_case(r.sha.trim())
+                    && !src.head.eq_ignore_ascii_case(r.covered())
                 {
                     row.blockers.push(format!(
                         "review stale: the lane moved to {} after the review at {}",
                         sha7(&src.head),
-                        sha7(&r.sha)
+                        sha7(r.covered())
                     ));
                 }
                 row.protected = touched(&repo, &trusted, &head, &src.head)?;
@@ -332,10 +351,20 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
 /// `merge stage <ID>`: refuses on a dirty integration worktree, while another slice is staged, without a review,
 /// on a stale review, and on protected paths the owner has not allowed; then picks the lane's commits with
 /// `cherry-pick -n`, runs `merge.regen` twice and returns the FIX list.
+///
+/// A review the engine's fix step fixed (E3, [`Review::covered`]) covers the lane up to the fix: the reviewed
+/// commit is an ancestor of it (checked when the fix was recorded), and the commits after it are the fix step's.
+/// A lane whose work holds a merge commit (the fix step merged the integration branch into it) is staged whole
+/// with `merge --squash`, which keeps the merge's conflict resolution.
+///
+/// An engine step's session never stages, finishes or aborts a merge ([`caster_op::refuse_engine_step`], E3): the
+/// engine runs its merges itself, and the 0.1 flow's merger subagent keeps all three.
 pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterError> {
+    caster_op::refuse_engine_step(&ctx.env, "merge stage")?;
     let repo = Repo::open(ctx)?;
     let id = repo.slice(&input.id)?;
     repo.require_on_integration()?;
+    repo.refuse_replace_refs("merge stage")?;
     let key = repo.review_key(&id);
     if let Some(lock) = read_lock(repo.ops_dir())? {
         if lock.id != id.raw {
@@ -373,14 +402,14 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
                 format!("no lane commits of {} found beyond {}", id.raw, repo.branch()),
             )
         })?;
-    if !src.head.eq_ignore_ascii_case(r.sha.trim()) {
+    if !src.head.eq_ignore_ascii_case(r.covered()) {
         return Err(CasterError::new(
             ErrorCode::ReviewStale,
             format!(
                 "the lane of {} moved to {} after the review at {}; review it again",
                 id.raw,
                 sha7(&src.head),
-                sha7(&r.sha)
+                sha7(r.covered())
             ),
         )
         .with_run(&format!("caster review packet {}", id.raw)));
@@ -408,10 +437,15 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
         id: id.raw.clone(),
         dir: repo.dir.display().to_string(),
         base: head,
+        squash: src.merges,
+        remaining: if src.merges {
+            vec![src.head.clone()]
+        } else {
+            src.commits
+        },
         source: src.head,
         reference: src.reference,
         executor: src.executor,
-        remaining: src.commits,
         staged_at: ctx.now(),
         ..MergeLock::default()
     };
@@ -457,7 +491,12 @@ fn continue_stage(
         save(repo, &lock)?;
     }
     while let Some(sha) = lock.remaining.first().cloned() {
-        match repo.git.cherry_pick_no_commit(std::slice::from_ref(&sha)) {
+        let applied = if lock.squash {
+            squash_no_commit(repo, &sha)
+        } else {
+            repo.git.cherry_pick_no_commit(std::slice::from_ref(&sha))
+        };
+        match applied {
             Ok(()) => {
                 lock.remaining.remove(0);
                 lock.picked.push(sha);
@@ -525,6 +564,33 @@ fn continue_stage(
     Ok(stage_output(&lock, r))
 }
 
+/// Stages the whole work up to `sha` without committing (`git merge --squash`): for a lane that merged the
+/// integration branch, so its resolution of a conflict is kept (E3). A conflict is `MERGE_CONFLICT`, as for a pick.
+fn squash_no_commit(repo: &Repo, sha: &str) -> Result<(), CasterError> {
+    let out = repo.git_raw(&["merge", "--squash", "--quiet", sha])?;
+    if out.success() {
+        return Ok(());
+    }
+    let paths = repo.unmerged_paths()?;
+    if paths.is_empty() {
+        let why = out
+            .stderr
+            .lines()
+            .chain(out.stdout.lines())
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("failed");
+        return Err(CasterError::new(
+            ErrorCode::GitFailed,
+            format!("git merge --squash {}: {}", sha7(sha), one_line(why, 200)),
+        ));
+    }
+    Err(CasterError::new(
+        ErrorCode::MergeConflict,
+        format!("merge --squash conflicts in {}", one_line(&paths.join(", "), 200)),
+    ))
+}
+
 /// Runs `merge.regen` once through `sh -c` in the integration worktree.
 fn run_regen(repo: &Repo, regen: &str, timeout: Duration) -> Result<(), CasterError> {
     let opts = RunOpts {
@@ -583,10 +649,13 @@ fn write_file(dir: &Path, rel: &str, text: &str) -> Result<(), CasterError> {
 /// no protected path the owner has not allowed in the merged tree, writes the STATUS line and the rendered
 /// review, re-runs the acceptance lines and the gate (verify from the integration HEAD before this merge) through
 /// `ctx.providers.gate`, commits with the merge subject and trailers through the hooks, and records `merged`.
+/// Refused in an engine step's session, as [`stage`] is.
 pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterError> {
+    caster_op::refuse_engine_step(&ctx.env, "merge finish")?;
     let repo = Repo::open(ctx)?;
     let id = repo.slice(&input.id)?;
     repo.require_on_integration()?;
+    repo.refuse_replace_refs("merge finish")?;
     let lock = match read_lock(repo.ops_dir())? {
         Some(l) if l.id == id.raw => l,
         Some(l) => {
@@ -637,13 +706,13 @@ pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterE
         )
         .with_run(&format!("caster review decide {} {} fix", id.raw, undecided[0])));
     }
-    if !lock.source.eq_ignore_ascii_case(r.sha.trim()) {
+    if !lock.source.eq_ignore_ascii_case(r.covered()) {
         return Err(CasterError::new(
             ErrorCode::ReviewStale,
             format!(
                 "the review of {} covers {}, but {} is staged",
                 id.raw,
-                sha7(&r.sha),
+                sha7(r.covered()),
                 sha7(&lock.source)
             ),
         )
@@ -798,8 +867,10 @@ pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterE
 }
 
 /// `merge abort <ID>`: drops the staged merge (every staged and unstaged change of the integration worktree)
-/// and releases the merge lock. Nothing staged for the slice is not an error: `restored` is false.
+/// and releases the merge lock. Nothing staged for the slice is not an error: `restored` is false. Refused in an
+/// engine step's session, as [`stage`] is.
 pub fn abort(ctx: &Ctx, input: MergeAbortInput) -> Result<MergeAbort, CasterError> {
+    caster_op::refuse_engine_step(&ctx.env, "merge abort")?;
     let repo = Repo::open(ctx)?;
     let id = repo.slice(&input.id)?;
     let mut out = MergeAbort::default();

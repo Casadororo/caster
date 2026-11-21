@@ -14,6 +14,7 @@
 //! | exit code | `--exit <n>` | `FAKE_EXEC_EXIT` | 0 |
 //! | commit a file in cwd | `--commit <path>` | `FAKE_EXEC_COMMIT` | none |
 //! | that commit's message | none | `FAKE_EXEC_COMMIT_MESSAGE` | `fake-exec: add file` |
+//! | merge a branch into cwd first (`git merge --no-edit -X ours`) | none | `FAKE_EXEC_MERGE` | none |
 //! | a queue of runs | none | `FAKE_EXEC_QUEUE` (a directory) | none |
 //! | sleeping child PID file | `--child-pid-file <path>` | `FAKE_EXEC_CHILD_PID_FILE` | none |
 //! | own PID file | `--pid-file <path>` | `FAKE_EXEC_PID_FILE` | none |
@@ -52,6 +53,7 @@ struct Opts {
     exit: u8,
     commit: Option<String>,
     commit_message: Option<String>,
+    merge: Option<String>,
     child_pid_file: Option<PathBuf>,
     pid_file: Option<PathBuf>,
     env_file: Option<PathBuf>,
@@ -119,6 +121,12 @@ fn main() -> ExitCode {
         let _ = writeln!(out, "{dump}");
         let _ = out.flush();
         return ExitCode::from(opts.exit);
+    }
+    if let Some(branch) = &opts.merge
+        && let Err(msg) = merge_branch(branch)
+    {
+        eprintln!("fake-exec: {msg}");
+        return ExitCode::from(3);
     }
     if let Some(path) = &opts.commit
         && let Err(msg) = commit_file(path, opts.commit_message.as_deref())
@@ -194,6 +202,7 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
     }
     o.commit = vars.get("FAKE_EXEC_COMMIT").filter(|v| !v.is_empty()).cloned();
     o.commit_message = vars.get("FAKE_EXEC_COMMIT_MESSAGE").filter(|v| !v.is_empty()).cloned();
+    o.merge = vars.get("FAKE_EXEC_MERGE").filter(|v| !v.is_empty()).cloned();
     o.child_pid_file = vars
         .get("FAKE_EXEC_CHILD_PID_FILE")
         .filter(|v| !v.is_empty())
@@ -338,4 +347,20 @@ fn commit_file(path: &str, message: Option<&str>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Merges `branch` into cwd's checkout, its conflicts resolved in favour of cwd (`-X ours`), as a fixer bringing
+/// the integration branch into its lane would. It runs before `FAKE_EXEC_COMMIT`.
+fn merge_branch(branch: &str) -> Result<(), String> {
+    let out = Command::new("git")
+        .args(["merge", "--no-edit", "-q", "-X", "ours", branch])
+        .output()
+        .map_err(|e| format!("spawn git: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "git merge {branch} failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
 }

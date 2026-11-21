@@ -6,7 +6,8 @@
 //!   starts `caster-engine run --project <id>` detached, in the main checkout, with the owner's environment plus
 //!   `CASTER_ENGINE=1` and the token's nonce. It returns once the engine holds its lock; an engine that does not
 //!   take it within [`START_WAIT`] is killed. The token is claimed under the ops lock, so a second start is
-//!   refused while one is in progress.
+//!   refused while one is in progress. A usage limit an earlier engine left in `state.json` is lifted before the
+//!   engine starts (E3): the owner's start is how a limit is cleared before its reset.
 //! - `engine stop` is an owner act: it asks the engine to stop (`@ops/engine/stop.json`) and waits for the lock to
 //!   go. The engine cancels its running agent steps, which stay resumable.
 //! - `engine status` reads the lock, `state.json` and the step records.
@@ -194,6 +195,11 @@ fn start(ctx: &Ctx) -> Result<EngineStartOutput, CasterError> {
         ));
     };
     files::clear_stop(&ops);
+    // The owner's start lifts a usage limit an earlier engine left in `state.json` (E3).
+    if let Err(e) = files::clear_limit(&ops) {
+        files::drop_start_token(&ops);
+        return Err(e);
+    }
     let opts = RunOpts {
         cwd: Some(p.main_root.clone()),
         timeout: None,
@@ -376,6 +382,13 @@ impl RenderText for Out<EngineStatus> {
         if !s.reason.is_empty() {
             let _ = writeln!(out, "  {}", s.reason);
         }
+        if let Some(t) = s.limited_until {
+            let _ = writeln!(
+                out,
+                "  Limited until {}: the steps a usage limit cut resume then",
+                t.format("%Y-%m-%d %H:%M:%S UTC")
+            );
+        }
         for w in &s.waiting {
             let slice = w.slice.as_deref().map(|x| format!(" {x}")).unwrap_or_default();
             let _ = writeln!(
@@ -477,6 +490,8 @@ mod tests {
             ("CASTER_ROLE", "lane"),
             ("CASTER_ENGINE_TOKEN", "old"),
             ("CASTER_CONFIG", "/a.toml"),
+            ("CASTER_ENGINE_STEP", "20261121-0001-fix-G1-S1"),
+            ("caster_step_token", "s1"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -488,6 +503,13 @@ mod tests {
         assert_eq!(get("CASTER_ENGINE"), Some("1"));
         assert_eq!(get("CASTER_ENGINE_TOKEN"), Some("n1"));
         assert_eq!(get("CASTER_CONFIG"), Some("/a.toml"));
+        // E3: the engine's in-process merges pass `merge.*`'s refusal of a step's variables only because the
+        // engine never carries one, in any case (`caster_op::refuse_engine_step`).
+        assert!(
+            got.iter()
+                .all(|(n, _)| !caster_op::STEP_MARKERS.iter().any(|m| m.eq_ignore_ascii_case(n))),
+            "{got:?}"
+        );
         assert_eq!((get("CASTER_UP_TOKEN"), get("CASTER_ROLE")), (None, None));
         let got = engine_env(&env, Some(Path::new("/b.toml")), "n1");
         let configs: Vec<&str> = got

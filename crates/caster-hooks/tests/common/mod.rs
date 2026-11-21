@@ -541,6 +541,9 @@ pub const ASK_ROLES: &[Role] = &[
     Role::Lane,
     Role::Reviewer,
     Role::BriefWriter,
+    Role::Fixer,
+    Role::Planner,
+    Role::Decider,
 ];
 fake_op!(
     AskAddOp,

@@ -2305,6 +2305,26 @@
               "description": "An agent step: the reviewer reviews the lane.",
               "type": "string",
               "const": "review"
+            },
+            {
+              "description": "An agent step: the planner returns the first milestone's slices when the plan has none (E3).",
+              "type": "string",
+              "const": "plan"
+            },
+            {
+              "description": "An agent step: the decider returns one decision per open finding (E3).",
+              "type": "string",
+              "const": "decide"
+            },
+            {
+              "description": "An agent step: the fixer merges the integration branch into the lane, applies the FIX items and passes the\ngate, in the lane's worktree (E3).",
+              "type": "string",
+              "const": "fix"
+            },
+            {
+              "description": "Mechanical: the slices a plan step returned, added to the plan with `slice new --commit`, one by one (E3).",
+              "type": "string",
+              "const": "slices"
             }
           ]
         },
@@ -2335,6 +2355,16 @@
               "description": "A session that is none of the above.",
               "type": "string",
               "const": "interactive"
+            },
+            {
+              "description": "The engine's plan step: reads in the main checkout and returns the first milestone's slices; writes\nnothing (engine §3.2, E3).",
+              "type": "string",
+              "const": "planner"
+            },
+            {
+              "description": "The engine's decide step: reads in the lane's worktree, as a reviewer does, and returns one decision per open\nfinding; writes nothing (engine §3.2, E3).",
+              "type": "string",
+              "const": "decider"
             }
           ]
         },
@@ -3417,6 +3447,26 @@
               "description": "An agent step: the reviewer reviews the lane.",
               "type": "string",
               "const": "review"
+            },
+            {
+              "description": "An agent step: the planner returns the first milestone's slices when the plan has none (E3).",
+              "type": "string",
+              "const": "plan"
+            },
+            {
+              "description": "An agent step: the decider returns one decision per open finding (E3).",
+              "type": "string",
+              "const": "decide"
+            },
+            {
+              "description": "An agent step: the fixer merges the integration branch into the lane, applies the FIX items and passes the\ngate, in the lane's worktree (E3).",
+              "type": "string",
+              "const": "fix"
+            },
+            {
+              "description": "Mechanical: the slices a plan step returned, added to the plan with `slice new --commit`, one by one (E3).",
+              "type": "string",
+              "const": "slices"
             }
           ]
         },
@@ -3447,6 +3497,16 @@
               "description": "A session that is none of the above.",
               "type": "string",
               "const": "interactive"
+            },
+            {
+              "description": "The engine's plan step: reads in the main checkout and returns the first milestone's slices; writes\nnothing (engine §3.2, E3).",
+              "type": "string",
+              "const": "planner"
+            },
+            {
+              "description": "The engine's decide step: reads in the lane's worktree, as a reviewer does, and returns one decision per open\nfinding; writes nothing (engine §3.2, E3).",
+              "type": "string",
+              "const": "decider"
             }
           ]
         },
@@ -4903,6 +4963,17 @@
                 "type": "string"
               },
               "default": []
+            },
+            "fixed": {
+              "description": "The fix of this review's FIX items (or of a conflict of its merge), when the engine's fix step made one in\nthe lane (engine §3.2, E3): the merge then takes the lane up to `fixed.sha`. Only the engine sets it\n(`caster_merge::review::record_fix`); `review record` drops a reviewer's, and a reviewer's schema leaves it\nout.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReviewFix"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -5083,6 +5154,26 @@
             }
           ]
         },
+        "ReviewFix": {
+          "description": "The engine's fix of a review (E3): the lane commit its fix step ended at, a descendant of the reviewed commit.",
+          "type": "object",
+          "properties": {
+            "sha": {
+              "description": "The lane's head after the fix step.",
+              "type": "string",
+              "default": ""
+            },
+            "step": {
+              "description": "The engine's fix step.",
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "sha",
+            "step"
+          ]
+        },
         "GateRecord": {
           "description": "One gate result; `gate.log` holds it as `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.\nA pass counts only for the same tree and the same verify digest.",
           "type": "object",
@@ -5244,6 +5335,17 @@
                 "type": "string"
               },
               "default": []
+            },
+            "fixed": {
+              "description": "The fix of this review's FIX items (or of a conflict of its merge), when the engine's fix step made one in\nthe lane (engine §3.2, E3): the merge then takes the lane up to `fixed.sha`. Only the engine sets it\n(`caster_merge::review::record_fix`); `review record` drops a reviewer's, and a reviewer's schema leaves it\nout.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReviewFix"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -5277,21 +5379,24 @@
             "score"
           ]
         },
-        "DecisionValue": {
-          "description": "The orchestrator's decision on a finding.",
-          "oneOf": [
-            {
+        "ReviewFix": {
+          "description": "The engine's fix of a review (E3): the lane commit its fix step ended at, a descendant of the reviewed commit.",
+          "type": "object",
+          "properties": {
+            "sha": {
+              "description": "The lane's head after the fix step.",
               "type": "string",
-              "enum": [
-                "fix",
-                "later"
-              ]
+              "default": ""
             },
-            {
-              "description": "`no-change` on the command line, `no_change` in JSON; each accepts the other spelling.",
+            "step": {
+              "description": "The engine's fix step.",
               "type": "string",
-              "const": "no_change"
+              "default": ""
             }
+          },
+          "required": [
+            "sha",
+            "step"
           ]
         },
         "Finding": {
@@ -5392,6 +5497,23 @@
           "required": [
             "value",
             "reason"
+          ]
+        },
+        "DecisionValue": {
+          "description": "The orchestrator's decision on a finding.",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "fix",
+                "later"
+              ]
+            },
+            {
+              "description": "`no-change` on the command line, `no_change` in JSON; each accepts the other spelling.",
+              "type": "string",
+              "const": "no_change"
+            }
           ]
         },
         "ReviewVerdict": {

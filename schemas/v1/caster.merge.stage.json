@@ -26,6 +26,13 @@
         "$ref": "#/$defs/Finding"
       },
       "default": []
+    },
+    "fixed": {
+      "description": "The lane commit the engine's fix step applied the FIX items at (E3), which the staged work includes: the\nFIX list is then done, not to do.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

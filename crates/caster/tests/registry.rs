@@ -275,6 +275,66 @@ fn machine_and_remote_ops_are_refused_before_their_body_in_a_sandbox() {
     }
 }
 
+/// Engine §5 (E3): the ops that write review, decision, plan or lane-report state refuse an agent's environment (an
+/// engine step's, a subagent role's) before their body; the orchestrator's session and the engine pass that check
+/// (and fail here only for want of a project). The engine applies its steps' outputs in its own process.
+#[test]
+fn review_decision_plan_and_report_writes_refuse_an_agents_environment() {
+    let reg = registry();
+    let writes = [
+        (
+            "review.record",
+            serde_json::json!({"id": "G1-S1", "file": "review.json"}),
+        ),
+        (
+            "review.decide",
+            serde_json::json!({"id": "G1-S1", "n": 1, "decision": "fix", "reason": "x"}),
+        ),
+        ("slice.new", serde_json::json!({"id": "G1-S9", "title": "x"})),
+        ("lane.report", serde_json::json!({"id": "G1-S1", "file": "report.md"})),
+        ("brief.new", serde_json::json!({"id": "G1-S1"})),
+        ("brief.commit", serde_json::json!({"ids": ["G1-S1"], "summary": "x"})),
+    ];
+    let ctx_with = |vars: &[(&str, &str)]| {
+        let mut ctx = fakes::ctx(Path::new("."));
+        ctx.env = EnvFacts::from_vars(
+            vars.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+            false,
+            false,
+        );
+        ctx.caps = Capabilities::all();
+        ctx
+    };
+    for vars in [
+        &[
+            ("CASTER_ENGINE_STEP", "20261121-0004-fix-G1-S1"),
+            ("CASTER_ROLE", "fixer"),
+        ][..],
+        &[("CASTER_STEP_TOKEN", "nonce")][..],
+        &[("CASTER_ROLE", "lane")][..],
+    ] {
+        let ctx = ctx_with(vars);
+        for (name, input) in &writes {
+            let err = reg.run_json(&ctx, name, input.clone()).unwrap_err();
+            assert_eq!(err.code, ErrorCode::PolicyDenied, "{name} {vars:?}: {err:?}");
+        }
+    }
+    for vars in [
+        &[
+            ("CASTER_ROLE", "orchestrator"),
+            ("CLAUDECODE", "1"),
+            ("CASTER_AGENT_SHELL", "1"),
+        ][..],
+        &[("CASTER_ENGINE", "1")][..],
+    ] {
+        let ctx = ctx_with(vars);
+        for (name, input) in &writes {
+            let err = reg.run_json(&ctx, name, input.clone()).unwrap_err();
+            assert_ne!(err.code, ErrorCode::PolicyDenied, "{name} {vars:?}: {err:?}");
+        }
+    }
+}
+
 #[test]
 fn mcp_tools_require_the_arguments_their_ops_cannot_run_without() {
     let list = caster_mcp::tool_list(&registry(), &caster_mcp::ServeOpts::default());

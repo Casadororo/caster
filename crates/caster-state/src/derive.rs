@@ -41,8 +41,13 @@ pub struct SliceFacts {
     pub review_key: String,
     /// The recorded review's sha, when the review covers a lane commit of the slice.
     pub review_sha: Option<String>,
+    /// The lane commit the engine's fix step left the review's FIX items fixed at (E3): the review then covers the
+    /// lane up to it.
+    pub fixed_sha: Option<String>,
     pub findings: u32,
     pub undecided: Vec<u32>,
+    /// The findings decided `fix`.
+    pub fix_items: u32,
     pub gate: Option<GateRecord>,
     /// The executor of the newest run of the slice.
     pub run_executor: Option<String>,
@@ -630,8 +635,19 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
                 None,
             );
             a.facts.review_sha = Some(rv.sha.clone());
+            a.facts.fixed_sha = rv
+                .fixed
+                .as_ref()
+                .map(|f| f.sha.trim().to_string())
+                .filter(|s| !s.is_empty());
             a.facts.findings = u32::try_from(rv.findings.len()).unwrap_or(u32::MAX);
             a.facts.undecided = caster_formats::review::undecided(rv);
+            let fix = |f: &&caster_contracts::review::Finding| {
+                f.decision
+                    .as_ref()
+                    .is_some_and(|d| d.value == caster_contracts::review::DecisionValue::Fix)
+            };
+            a.facts.fix_items = u32::try_from(rv.findings.iter().filter(fix).count()).unwrap_or(u32::MAX);
         } else {
             a.miss(
                 Stage::Reviewed,
@@ -707,7 +723,9 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
             if !a.facts.undecided.is_empty() {
                 a.flags.insert(Flag::Undecided);
             }
-            if let (Some(rs), Some(head)) = (&a.facts.review_sha, &a.facts.lane_head)
+            // The review covers the lane up to the engine's fix of it, when there is one (E3).
+            let covered = a.facts.fixed_sha.as_ref().or(a.facts.review_sha.as_ref());
+            if let (Some(rs), Some(head)) = (covered, &a.facts.lane_head)
                 && !sha_eq(rs, head)
             {
                 a.flags.insert(Flag::StaleReview);

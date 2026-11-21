@@ -199,13 +199,31 @@ pub struct TickView {
     pub questions: Vec<caster_contracts::owner::Question>,
     /// When the owner last made `ask release`: the steps that waited before it resume now.
     pub released_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The plan has no slice, and no slice is known otherwise: the engine plans the first milestone (E3).
+    pub plan_empty: bool,
+    /// A plan step's slices wait in `@ops/engine/plan.json` to be added to the plan (E3).
+    pub plan_pending: bool,
+    /// The slices whose review has findings decided `fix` and no fix yet: their merge is a fix step first (E3).
+    pub to_fix: Vec<String>,
+    /// The reset of a usage limit, while it holds: no agent step starts before it (E3). The engine sets it; the
+    /// project's state does not know it.
+    pub limited_until: Option<chrono::DateTime<chrono::Utc>>,
+    /// Repeated usage-limit hits hold the engine `limited` with no reset, until `engine start` (E3).
+    /// The engine sets it.
+    pub limit_stuck: bool,
 }
 
 /// The engine's view of the project now; writes `snapshot.json` like `next`.
 pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
     let c = snapshot::compute(ctx, &mut evidence::Readers::default(), economy::QuotaMode::Live)?;
     snapshot::store(ctx, &c.snapshot);
+    let plan_pending = engine::read_plan(&ctx.project()?.ops_dir).is_some();
     Ok(TickView {
+        plan_empty: c.plan_empty,
+        plan_pending,
+        to_fix: c.to_fix,
+        limited_until: None,
+        limit_stuck: false,
         verdict: c.budget.verdict,
         hold: c.snapshot.card.hold.clone(),
         titles: c

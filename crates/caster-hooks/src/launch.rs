@@ -241,6 +241,8 @@ fn role_model<'a>(c: &'a Call<'_>, r: Role) -> Option<&'a caster_contracts::conf
         Role::Merger => &roles.merger,
         Role::Scribe => &roles.scribe,
         Role::Digest => &roles.digest,
+        Role::Planner => &roles.planner,
+        Role::Decider => &roles.decider,
         Role::Orchestrator => &roles.orchestrator,
         _ => return None,
     })

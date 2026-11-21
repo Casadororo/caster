@@ -115,11 +115,17 @@ pub(crate) enum What {
     HooksPathConfig,
     GitEnv(String),
     Rewrite(String, String),
+    /// A git command that writes or swaps a replace ref (R-GIT-03, E3).
+    ReplaceRef(String),
     CheckoutProtected(String),
     Worktree(String),
     CleanOutsideScratch,
     ConfigWrite,
     Owner(String),
+    /// A `caster` command that records a review or decides a finding, run by an agent that may not (R-LANE-02, E3).
+    ReviewWrite(String),
+    /// A `caster` command that stages, finishes or aborts a merge, run by an engine step role (R-LANE-02, E3).
+    MergeWrite(String),
     /// A launch of the desktop app, described (R-OWN-01).
     AppLaunch(String),
     /// A script run whose file the reader found but could not read in full, so R-OWN-01 cannot clear it.
@@ -600,6 +606,38 @@ impl<'a> View<'a> {
         {
             return Out::Deny(hit(Rule::Own01, What::Owner(cmd.join(" "))));
         }
+        // R-LANE-02 (E3): only the orchestrator and the engine record reviews and decide findings; a lane, a fixer,
+        // a brief writer (every engine step role that is not read-only, whose allowlist R-REV-01 keeps) and every
+        // other subagent never does.
+        #[cfg(feature = "primary")]
+        if matches!(
+            self.kind,
+            Kind::Lane
+                | Kind::Fixer
+                | Kind::BriefWriter
+                | Kind::Merger
+                | Kind::Scribe
+                | Kind::Subagent
+                | Kind::Executor
+        ) && let Some(cmd) = REVIEW_WRITES.iter().find(|pat| {
+            let pat: Vec<String> = pat.iter().map(|w| (*w).to_string()).collect();
+            matches_prefix(&argv, &pat)
+        }) {
+            return Out::Deny(hit(Rule::Lane02, What::ReviewWrite(cmd.join(" "))));
+        }
+        // R-LANE-02 (E3): the engine stages, finishes and aborts its merges itself, so no engine step role does: a
+        // lane, a fixer, a brief writer, a reviewer (the planner and the decider act as one) or the digest. The 0.1
+        // flow's merger keeps them, as do the orchestrator and the owner.
+        #[cfg(feature = "primary")]
+        if matches!(
+            self.kind,
+            Kind::Lane | Kind::Fixer | Kind::BriefWriter | Kind::Reviewer | Kind::Digest
+        ) && let Some(cmd) = MERGE_WRITES.iter().find(|pat| {
+            let pat: Vec<String> = pat.iter().map(|w| (*w).to_string()).collect();
+            matches_prefix(&argv, &pat)
+        }) {
+            return Out::Deny(hit(Rule::Lane02, What::MergeWrite(cmd.join(" "))));
+        }
         if self.denied.iter().any(|cm| matches_command(cm, &argv)) {
             return Out::Deny(hit(self.denied_rule(), What::DeniedCommand(name.clone())));
         }
@@ -886,6 +924,11 @@ impl<'a> View<'a> {
         }
         if sub == "config" && config_writes_hooks_path(&call) {
             return Out::Deny(hit(Rule::Git02, What::HooksPathConfig));
+        }
+        // R-GIT-03: no replace ref, for any agent (E3). A replace ref makes one commit read as another for every git
+        // that honours it: a reviewed commit, a lane's head, a protected branch's history.
+        if self.kind != Kind::Interactive && writes_replace_ref(sub, &argv) {
+            return Out::Deny(hit(Rule::Git03, What::ReplaceRef(format!("git {sub}"))));
         }
         // R-GIT-03: no history rewrite on protected branches.
         let branch = self.branch_in(&key(&dir), at, initial);
@@ -2186,6 +2229,31 @@ fn cmd_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
         "move" | "ren" | "rename" => pos.into_iter().map(|w| (w.clone(), Reach::Tree)).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The `caster` commands that record a review or decide a finding (R-LANE-02, E3).
+#[cfg(feature = "primary")]
+const REVIEW_WRITES: [[&str; 3]; 2] = [["caster", "review", "record"], ["caster", "review", "decide"]];
+
+/// The `caster` commands that stage, finish or abort a merge, which no engine step role runs (R-LANE-02, E3).
+#[cfg(feature = "primary")]
+const MERGE_WRITES: [[&str; 3]; 3] = [
+    ["caster", "merge", "stage"],
+    ["caster", "merge", "finish"],
+    ["caster", "merge", "abort"],
+];
+
+/// Whether a git command writes or swaps a replace ref (R-GIT-03, E3): `git replace` in any form; a ref writer
+/// (`update-ref`, `fetch`, `pull`, `symbolic-ref`, `config`, `remote`) any of whose words, its global options
+/// included, names `refs/replace` (a refspec, a configured fetch); and the ref writers whose refs come from standard
+/// input, where no check reads them (`update-ref --stdin`, `fast-import`). Any other command, a commit message that
+/// names `refs/replace` say, writes none.
+fn writes_replace_ref(sub: &str, argv: &[String]) -> bool {
+    const REF_WRITERS: &[&str] = &["update-ref", "fetch", "pull", "symbolic-ref", "config", "remote"];
+    sub == "replace"
+        || sub == "fast-import"
+        || (sub == "update-ref" && argv.iter().any(|a| a == "--stdin"))
+        || (REF_WRITERS.contains(&sub) && argv.iter().any(|a| a.to_ascii_lowercase().contains("refs/replace")))
 }
 
 /// The git subcommands that only read (a `-C` into another checkout is then harmless).

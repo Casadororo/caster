@@ -153,13 +153,16 @@ tests = ["policy_table_r_git_02", "git_option_abbrev_and_bundles"]
 [[rule]]
 id = "R-GIT-03"
 tags = ["git", "history"]
-text = "Never rewrite history on a protected branch: no hard reset, rebase, amend or filter there, and no forced delete or move of one."
+text = "Never rewrite history on a protected branch: no hard reset, rebase, amend or filter there, and no forced delete or move of one. Never write a replace ref, on any branch."
 why = "Rewritten history invalidates reviews, gate records and every worktree based on it, and it can silently drop merged work."
 strength = "soft"
 applies_to = ["all"]
 audience = "all"
-enforced_by = ["hook:pre-tool-use", "sandbox:guard"]
-tests = ["policy_table_r_git_03"]
+enforced_by = ["hook:pre-tool-use", "sandbox:guard", "cli:merge.stage", "cli:merge.finish"]
+tests = [
+  "policy_table_r_git_03",
+  "a_replace_ref_is_refused_by_the_fix_record_and_the_merge",
+]
 
 [[rule]]
 id = "R-GIT-04"
@@ -317,13 +320,38 @@ tests = ["policy_table_r_lane_01"]
 [[rule]]
 id = "R-LANE-02"
 tags = ["lane", "status"]
-text = "Lanes never edit STATUS or DECISIONS. The merge writes STATUS, and only owner decisions reach DECISIONS."
+text = "Lanes never edit STATUS or DECISIONS, record reviews, decide findings nor run a merge. The merge writes STATUS, only owner decisions reach DECISIONS, only the orchestrator or the engine records reviews and decisions, and no engine step role stages, finishes or aborts a merge: the engine, the merger and the orchestrator do."
 why = "STATUS and DECISIONS are the project's record. A lane that edits them writes history from its own point of view and conflicts with every other lane."
 strength = "soft"
-applies_to = ["lane", "fixer", "subagent"]
+applies_to = [
+  "lane",
+  "fixer",
+  "brief_writer",
+  "merger",
+  "scribe",
+  "subagent",
+  "reviewer",
+  "planner",
+  "decider",
+  "digest",
+]
 audience = "claude"
-enforced_by = ["hook:pre-tool-use"]
-tests = ["hook_lane_status_edit_denied"]
+enforced_by = [
+  "hook:pre-tool-use",
+  "cli:review.record",
+  "cli:review.decide",
+  "cli:merge.stage",
+  "cli:merge.finish",
+  "cli:merge.abort",
+]
+tests = [
+  "hook_lane_status_edit_denied",
+  "policy_table_r_lane_02",
+  "engine_step_sessions_never_record_reviews_or_decisions",
+  "review_decision_plan_and_report_writes_refuse_an_agents_environment",
+  "engine_step_sessions_never_run_a_merge",
+  "merge_ops_refuse_an_engine_steps_environment",
+]
 
 [[rule]]
 id = "R-LANE-03"
@@ -386,7 +414,7 @@ tags = ["review", "readonly"]
 text = "Reviewers and digests only read: git read verbs, read-only utilities, read-only caster ops and the configured test commands, with redirections only into build/<ID>/."
 why = "A reviewer that can edit can fix what it should report, and a digest that writes is no longer a cheap and safe pair of eyes."
 strength = "soft"
-applies_to = ["reviewer", "digest"]
+applies_to = ["reviewer", "digest", "planner", "decider"]
 audience = "claude"
 enforced_by = ["hook:pre-tool-use"]
 tests = ["policy_table_r_rev_01"]
@@ -397,10 +425,10 @@ tags = ["review", "blind"]
 text = "A review never sees other reviews or decisions: the reviews dir, DECISIONS and the ops dir are unreadable to reviewers and digests."
 why = "Blind review works only while the reviewer forms its own view. Earlier findings or decisions anchor it to someone else's."
 strength = "soft"
-applies_to = ["reviewer", "digest"]
+applies_to = ["reviewer", "digest", "planner", "decider"]
 audience = "claude"
 enforced_by = ["hook:pre-tool-use"]
-tests = ["reviewer_reads_of_reviews_denied"]
+tests = ["reviewer_reads_of_reviews_denied", "engine_planner_and_decider_sessions_read_only_as_reviewers"]
 
 [[rule]]
 id = "R-REV-03"

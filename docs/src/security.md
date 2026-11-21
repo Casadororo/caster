@@ -68,7 +68,7 @@ This table restates `methodology/rules.toml`, which is the source; chapter [14](
 | R-CLAUDE-01 | soft | PreToolUse | `policy_table_r_claude_01` |
 | R-CTX-01 | soft | status card, `next`, digest agent, context guard, compact MCP (token budgets checked by `xtask check` in caster's own commit gate) | `card_under_1500_chars`, `policy_table_r_ctx_01` |
 | R-LANE-01 | soft | PreToolUse | `policy_table_r_lane_01` |
-| R-LANE-02 | soft | PreToolUse path policy (the merge writes STATUS itself) | `hook_lane_status_edit_denied` |
+| R-LANE-02 | soft | PreToolUse path policy (the merge writes STATUS itself); `caster review record` and `review decide` denied; `caster merge stage`, `finish` and `abort` denied to engine step roles, and refused with an engine step's variables set | `hook_lane_status_edit_denied`, `engine_step_sessions_never_run_a_merge` |
 | R-LANE-03 | soft | SubagentStop blocks once on a malformed report | `subagent_stop_blocks_malformed_report_once` |
 | R-LANE-04 | hard | PreToolUse path and Bash-target policy; `merge stage` refuses with `PROTECTED_PATH_TOUCHED` unless the owner allows | `policy_table_r_lane_04`, `protected_path_write_denied`, `merge_stage_refuses_protected` |
 | R-PATH-01 | soft | PreToolUse; native deny rules for credential paths | `policy_table_r_path_01` |

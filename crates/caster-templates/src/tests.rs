@@ -454,19 +454,36 @@ fn templates_agent_tools_come_from_the_frontmatter() {
         agent_tools("brief-writer").unwrap(),
         ["Read", "Grep", "Glob", "Bash", "Write"]
     );
-    assert_eq!(agent_tools("planner").unwrap_err().code, ErrorCode::NotFound);
+    // The engine's planner and decider read only (E3).
+    assert_eq!(agent_tools("planner").unwrap(), ["Read", "Grep", "Glob"]);
+    assert_eq!(agent_tools("decider").unwrap(), ["Read", "Grep", "Glob"]);
+    assert_eq!(
+        agent_tools("fixer").unwrap_err().code,
+        ErrorCode::NotFound,
+        "the fixer is not templated"
+    );
 }
 
 #[test]
 fn templates_engine_contracts_name_the_final_output() {
     assert_eq!(
         list(ENGINE_CONTRACTS_PREFIX),
-        ["engine/brief.md.j2", "engine/build.md.j2", "engine/review.md.j2"]
+        [
+            "engine/brief.md.j2",
+            "engine/build.md.j2",
+            "engine/decide.md.j2",
+            "engine/fix.md.j2",
+            "engine/plan.md.j2",
+            "engine/review.md.j2"
+        ]
     );
     for (kind, output) in [
         ("build", "caster lane report"),
         ("review", "caster review record"),
         ("brief", "caster brief lint"),
+        ("plan", "caster slice new --commit"),
+        ("decide", "caster review decide"),
+        ("fix", "caster lane report"),
     ] {
         let text = engine_contract(kind).unwrap();
         assert!(text.starts_with(&format!("# Engine step: {kind}\n")), "{text}");
@@ -485,7 +502,13 @@ fn templates_engine_contracts_name_the_final_output() {
         }
     }
     assert!(engine_contract("build").unwrap().contains("ran\n  `caster lane setup`"));
-    assert_eq!(engine_contract("plan").unwrap_err().code, ErrorCode::NotFound);
+    // E3: the fix step merges the integration branch into the lane and commits through the gate.
+    let fix = engine_contract("fix").unwrap();
+    assert!(
+        fix.contains("`git merge --no-edit <branch>`") && fix.contains("caster lane commit <ID>"),
+        "{fix}"
+    );
+    assert_eq!(engine_contract("merge").unwrap_err().code, ErrorCode::NotFound);
 }
 
 #[test]

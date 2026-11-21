@@ -42,6 +42,9 @@ const MCP_TOOLS: &[&str] = &[
 /// The MCP tools a lane may call (architecture §9); the scribe adds `queue_note`.
 const LANE_MCP: &[&str] = &["status", "slice", "slices", "brief_lint", "gate_last"];
 
+/// The plugin agents only the engine runs, headless (E3).
+const ENGINE_ONLY: &[&str] = &["planner", "decider"];
+
 /// One event of hooks.json: its name, its matchers in order, its handler, its timeout and its `onFailure`.
 type HookRow = (
     &'static str,
@@ -224,8 +227,10 @@ fn plugin_files_match_their_templates() {
         generated,
         [
             "agents/brief-writer.md",
+            "agents/decider.md",
             "agents/lane.md",
             "agents/merger.md",
+            "agents/planner.md",
             "agents/reviewer.md",
             "skills/brief/SKILL.md",
             "skills/lane-contract/SKILL.md",
@@ -374,6 +379,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
             None,
             base(&["Read", "Grep", "Glob", "Bash", "Write"]),
         ),
+        ("decider", "sonnet", None, None, base(&["Read", "Grep", "Glob"])),
         ("digest", "haiku", None, None, base(&["Read", "Grep", "Glob", "Bash"])),
         (
             "fixer",
@@ -383,6 +389,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
             base(&["Bash", "Read", "Edit", "Write", "Grep", "Glob"]),
         ),
         ("lane", "opus", Some("high"), Some("worktree"), lane_tools),
+        ("planner", "sonnet", None, None, base(&["Read", "Grep", "Glob"])),
         (
             "merger",
             "sonnet",
@@ -405,7 +412,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
     assert_eq!(
         files,
         expected.iter().map(|e| e.0.to_string()).collect::<BTreeSet<_>>(),
-        "the 7 agents of §10.3"
+        "the 9 agents of §10.3"
     );
     let colors = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"];
     let mut seen_colors = BTreeSet::new();
@@ -434,9 +441,15 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
         }
         let description = text(&m, "description", &file);
         assert!(description.contains("Not for"), "{file}: no negative trigger");
-        let color = text(&m, "color", &file).to_string();
-        assert!(colors.contains(&color.as_str()), "{file}: color {color}");
-        assert!(seen_colors.insert(color.clone()), "{file}: color {color} is taken");
+        // The engine's planner and decider run only headless (E3), where no color shows: they take none, and the
+        // eight colors stay with the agents an interactive session shows.
+        if ENGINE_ONLY.contains(name) {
+            assert!(!m.contains_key("color"), "{file}: an engine-only agent has no color");
+        } else {
+            let color = text(&m, "color", &file).to_string();
+            assert!(colors.contains(&color.as_str()), "{file}: color {color}");
+            assert!(seen_colors.insert(color.clone()), "{file}: color {color} is taken");
+        }
         // Plugin agents ignore these, and V2 is unverified: the contract is inline, so no skills field.
         for ignored in ["permissionMode", "hooks", "mcpServers", "initialPrompt", "skills"] {
             assert!(!m.contains_key(ignored), "{file}: {ignored}");

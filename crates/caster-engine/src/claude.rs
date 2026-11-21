@@ -1,7 +1,9 @@
-//! [`ClaudeAgents`]: the agent steps brief, build and review as `claude -p` sessions (docs/design/engine.md §3.3).
+//! [`ClaudeAgents`]: the agent steps plan, brief, build, review, decide and fix as `claude -p` sessions
+//! (docs/design/engine.md §3.2, §3.3).
 //!
 //! **A start** prepares the step through ops (`lane plan` for a build, `review packet` for a review, `brief new`
-//! and the plan entry for a brief), writes the step's contract to `@ops/engine/contracts/<kind>.md`, picks the
+//! and the plan entry for a brief, `review show` for a decide or a fix, the project's grammar for a plan), writes
+//! the step's contract to `@ops/engine/contracts/<kind>.md`, picks the
 //! session's UUID, writes the run's one-time step token (§5: `caster_hooks::files::write_step_token`, bound to
 //! that session), and spawns `caster_claude::headless::spawn` on a thread of its own. Every resume of the session
 //! gets a fresh token too, bound to the session it resumes. The run's thread waits for the process (at most
@@ -12,12 +14,15 @@
 //! **An end** is applied through ops on the engine's thread: `lane report` with a build's final message, `review
 //! record` with a review's structured output (its `id` and `sha` checked against the review packet, its
 //! `reviewer` set by the engine), and for a brief, the text written to its working copy, `brief lint`, then
-//! `brief commit`. An output that an op refuses goes back to the session once per step by `--resume`, with the
-//! reason; so do a brief's lint findings, once. A stall is resumed once with "Continue where you stopped." and
-//! `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A result with `is_error`, a `subtype` other than `success`, a second
-//! stall, a second refusal or the timeout fail the step. Every run's `total_cost_usd` and `usage` add up to the
-//! step's cost. These tallies live on the step record, so a restart continues from them. Model text quoted into
-//! an error or a result goes through the secret redaction first.
+//! `brief commit`. A plan's slices are checked (`mech::check_plan`) and written to `@ops/engine/plan.json`, which
+//! the engine's `slices` step adds to the plan; a decide's decisions are checked against the open findings and
+//! recorded with `review decide`; a fix's final message goes to `lane report`, then the engine records the fix of
+//! the review (`caster_merge::review::record_fix`). An output that an op refuses goes back to the session once per
+//! step by `--resume`, with the reason; so do a brief's lint findings, once. A stall is resumed once with
+//! "Continue where you stopped." and `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1`. A result with `is_error`, a
+//! `subtype` other than `success`, a second stall, a second refusal or the timeout fail the step. Every run's
+//! `total_cost_usd` and `usage` add up to the step's cost. These tallies live on the step record, so a restart
+//! continues from them. Model text quoted into an error or a result goes through the secret redaction first.
 //!
 //! **After a restart** a step whose process still runs is followed by its pid and recorded start time: a thread
 //! checks the process once a second (killing it on a stall, the timeout or a stop), then reads the `result` line
@@ -26,20 +31,31 @@
 //! resumed; a resume first marks the JSONL ([`headless::mark_resume`]), so no earlier run's result is applied
 //! twice.
 //!
+//! **Usage limits** (engine §4.4, E3). A run that did not succeed is cut, not failed, when it is an error
+//! (`is_error`) whose result text starts with a limit message ([`limit_start`]), when its stream ends with an
+//! `is_error` result whose text does, or when it ended without a result and its error does (never model text nor a
+//! tool's output): [`AgentPoll::Limited`], with the reset its text names (`…|<unix seconds>`, [`said_reset`]) and
+//! whether an error result reported it ([`AgentLimit::from_error`]). A run that succeeded is never cut: its final
+//! message is the model's to write, so the form a limit may take there waits on E6 (engine §14). The engine holds
+//! every agent step until the reset, then resumes the step with [`Agents::resume_cut`]; neither a stall nor a
+//! refusal is counted.
+//!
 //! **Questions** (engine §7). Every role may ask the owner through MCP `ask_add` ([`ASK_TOOL`]), which records the
 //! asking step from the session's registration. A run whose final message ends with the line `Status: waiting on
 //! Q<n>[, Q<m>]` ([`waiting_on`]), naming only questions this step asked, is not applied: the step waits on the owner
 //! ([`AgentPoll::Waiting`]) and keeps its session. [`Agents::resume_with`] resumes it later with the owner's answers
 //! in one message on stdin, through the same resume path (a fresh step token, the JSONL marked first).
 
-use crate::agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents, process_matches};
+use crate::agents::{AgentEnd, AgentLimit, AgentPoll, AgentTask, AgentWait, Agents, process_matches};
 use crate::engine::role_model;
+use crate::mech;
 use caster_claude::headless::{self, ProcessWatch, StepControl, StepOutcome, StepResult, StepSpec};
 use caster_contracts::config::{ClaudeAuth, RoleModel};
-use caster_contracts::engine::{StepAgent, StepCost, StepKind, StepRecord};
+use caster_contracts::engine::{EnginePlan, PlanEntry, StepAgent, StepCost, StepKind, StepRecord};
 use caster_contracts::ledger::Role;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_hooks::files::StepToken;
+use caster_merge::review::FixRecord;
 use caster_op::{Ctx, ProjectHandle};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -65,6 +81,14 @@ const REVIEWER_TOOLS: &[&str] = &["Read", "Grep", "Glob", "Bash"];
 /// The caster MCP read tools a reviewer gets: none, as architecture §9 gives reviewers no caster MCP read tool. It
 /// may still ask the owner ([`STEP_MCP_TOOLS`]).
 const REVIEWER_MCP_TOOLS: &[&str] = &[];
+/// The planner's and the decider's tools (E3): they read (the planner in the main checkout, the decider in the
+/// lane's worktree), with no shell and no write; the engine applies their structured output.
+const READER_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
+/// The fixer's tools (E3): the `tools:` of its plugin agent (`plugin/agents/fixer.md`), as it writes in the lane's
+/// worktree, merges the integration branch there and commits through `caster lane commit`.
+const FIXER_TOOLS: &[&str] = &["Bash", "Read", "Edit", "Write", "Grep", "Glob"];
+/// The most slices a plan's prompt asks for, as its contract says.
+const PLAN_HINT: &str = "three to eight slices, never more than thirty";
 
 /// The start of the line a final message ends with when the step cannot go on without the owner (engine §7).
 pub const WAITING_LINE: &str = "Status: waiting on ";
@@ -114,8 +138,9 @@ impl ClaudeAgents {
 
 /// The `--allowedTools` of an engine step's role, an allowlist per role (engine §3.3): the brief-writer reads
 /// (Read, Grep, Glob); the reviewer reads with a shell the hooks confine (Read, Grep, Glob, Bash), plus its caster
-/// MCP read tools, which are none; the lane gets the `tools:` of its plugin agent, as it writes in its worktree.
-/// Every role also gets MCP `ask_add` (engine §7). No other role runs an engine step.
+/// MCP read tools, which are none; the planner and the decider read with no shell (Read, Grep, Glob, E3); the fixer
+/// gets the `tools:` of its plugin agent and the lane those of its own, as they write in a worktree. Every role also
+/// gets MCP `ask_add` (engine §7). No other role runs an engine step.
 ///
 /// The list also keeps every MCP server but caster's out of a `-p` session: under `--permission-mode dontAsk` a
 /// tool outside `--allowedTools` is refused without a prompt, while the PreToolUse hook passes an MCP tool that is
@@ -126,6 +151,8 @@ pub fn role_tools(role: Role) -> Result<Vec<String>, CasterError> {
     match role {
         Role::BriefWriter => Ok(listed(&[BRIEF_WRITER_TOOLS, STEP_MCP_TOOLS])),
         Role::Reviewer => Ok(listed(&[REVIEWER_TOOLS, REVIEWER_MCP_TOOLS, STEP_MCP_TOOLS])),
+        Role::Planner | Role::Decider => Ok(listed(&[READER_TOOLS, STEP_MCP_TOOLS])),
+        Role::Fixer => Ok(listed(&[FIXER_TOOLS, STEP_MCP_TOOLS])),
         Role::Lane => {
             let mut tools = caster_templates::agent_tools("lane")?;
             for t in STEP_MCP_TOOLS {
@@ -152,13 +179,73 @@ pub fn brief_schema() -> Value {
     })
 }
 
+/// The schema of a plan step's structured output (E3): the milestone and its slices, in dependency order.
+pub fn plan_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "milestone": {"type": "string", "description": "The first milestone, in one line."},
+            "slices": {
+                "type": "array",
+                "description": "The milestone's slices in dependency order: each depends only on slices before it.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "An ID of the project's grammar, for example G1-S1."},
+                        "title": {"type": "string", "description": "What works afterwards, in one line."},
+                        "depends": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["id", "title", "depends"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["milestone", "slices"],
+        "additionalProperties": false
+    })
+}
+
+/// The schema of a decide step's structured output (E3): one decision per open finding.
+pub fn decide_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "decisions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "n": {"type": "integer", "minimum": 1, "description": "The finding's number."},
+                        "decision": {"type": "string", "enum": ["fix", "no_change", "later"]},
+                        "reason": {"type": "string", "description": "Why, in one or two sentences."}
+                    },
+                    "required": ["n", "decision", "reason"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["decisions"],
+        "additionalProperties": false
+    })
+}
+
 /// The `--json-schema` of a kind: `caster.review/1` for a review, its `sha` required (the engine compares it with
-/// the commit it pinned at the step's start); `{brief}` for a brief; none for a build.
+/// the commit it pinned at the step's start) and without `fixed`, which only the engine sets; `{brief}` for a brief;
+/// the plan's and the decisions' for a plan and a decide (E3); none for a build or a fix.
 fn schema_of(kind: StepKind) -> Option<String> {
     match kind {
         StepKind::Review => caster_contracts::schema::schema(caster_contracts::review::REVIEW_CONTRACT).and_then(|s| {
             let mut s = serde_json::to_value(s).ok()?;
-            let required = s.as_object_mut()?.entry("required").or_insert_with(|| json!([]));
+            let obj = s.as_object_mut()?;
+            if let Some(props) = obj.get_mut("properties").and_then(Value::as_object_mut) {
+                props.remove("fixed");
+            }
+            for defs in ["$defs", "definitions"] {
+                if let Some(d) = obj.get_mut(defs).and_then(Value::as_object_mut) {
+                    d.remove("ReviewFix");
+                }
+            }
+            let required = obj.entry("required").or_insert_with(|| json!([]));
             let list = required.as_array_mut()?;
             if !list.iter().any(|r| r == "sha") {
                 list.push(json!("sha"));
@@ -166,6 +253,8 @@ fn schema_of(kind: StepKind) -> Option<String> {
             serde_json::to_string(&s).ok()
         }),
         StepKind::Brief => Some(brief_schema().to_string()),
+        StepKind::Plan => Some(plan_schema().to_string()),
+        StepKind::Decide => Some(decide_schema().to_string()),
         _ => None,
     }
 }
@@ -189,11 +278,104 @@ enum Run {
     Failed(String),
 }
 
-/// What the end of a run asks for: the step goes on in a new run of its session, it waits on the owner, or it ended.
+/// What the end of a run asks for: the step goes on in a new run of its session, it waits on the owner, a usage
+/// limit cut it, or it ended.
 enum Next {
     Relaunched(StepAgent),
     Waiting(AgentWait),
+    Limited(AgentLimit),
     Ended(AgentEnd),
+}
+
+/// The starts of a limit message, lowercased (engine §4.4, E3). The `-p` form of a limit hit is not documented, so
+/// these are the forms Claude Code prints interactively (`Claude AI usage limit reached|<reset>`, `You've hit your
+/// limit · resets 3pm`, `You've hit your 5-hour limit`, `5-hour limit reached`, `Weekly limit reached`) and the
+/// API's 429 (`API Error: 429 …`). A run that did not succeed counts only when its error result's text starts with
+/// one ([`limit_start`]): a phrase quoted inside other text never counts. E6 confirms the live form.
+const LIMIT_PREFIXES: &[&str] = &[
+    "claude ai usage limit reached",
+    "usage limit reached",
+    "you've hit your limit",
+    "you've hit your 5-hour limit",
+    "you've hit your weekly limit",
+    "5-hour limit reached",
+    "weekly limit reached",
+    "api error: 429",
+];
+
+/// A text trimmed and lowercased, its typographic apostrophes plain.
+fn limit_fold(text: &str) -> String {
+    text.trim().to_lowercase().replace(['\u{2019}', '\u{2018}'], "'")
+}
+
+/// Whether a text starts with a limit message of [`LIMIT_PREFIXES`] (trimmed, case-insensitive). The engine asks
+/// only of a run that did not succeed (its result text or error) and of an `is_error` result line of its stream.
+pub fn limit_start(text: &str) -> bool {
+    let t = limit_fold(text);
+    LIMIT_PREFIXES.iter().any(|p| t.starts_with(p))
+}
+
+/// The reset a limit text names: Claude Code's `usage limit reached|<unix seconds>` (milliseconds are read too).
+pub fn said_reset(text: &str) -> Option<DateTime<Utc>> {
+    let (_, rest) = text.split_once('|')?;
+    let digits: String = rest.trim_start().chars().take_while(char::is_ascii_digit).collect();
+    let n: i64 = digits.parse().ok()?;
+    match digits.len() {
+        9..=11 => DateTime::from_timestamp(n, 0),
+        12..=14 => DateTime::from_timestamp_millis(n),
+        _ => None,
+    }
+}
+
+/// The usage limit a stream line reports (E3): only a `result` line with `is_error` set whose text starts with a
+/// limit message ([`limit_start`]). Model text, a tool's output and any other line never count. The text to quote,
+/// or `None`.
+fn line_limit(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    if v["type"] != "result" || !v["is_error"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let text = v["result"].as_str()?;
+    limit_start(text).then(|| quote(text))
+}
+
+/// The usage limit a stream's last lines report, after its last run boundary (a resume mark or an `init`): one of
+/// the last three lines does ([`line_limit`]). Its quoted text, or `None`.
+fn stream_limit(jsonl: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(jsonl).ok()?;
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = lines
+        .iter()
+        .rposition(|l| {
+            serde_json::from_str::<Value>(l).is_ok_and(|v| {
+                (v["type"] == "caster" && v["subtype"] == "resume") || (v["type"] == "system" && v["subtype"] == "init")
+            })
+        })
+        .map_or(0, |i| i + 1);
+    let tail = &lines[start..];
+    tail.iter().rev().take(3).find_map(|l| line_limit(l))
+}
+
+/// The usage limit a run's end says it hit (E3); `None` for a run that ended any other way. A run that succeeded is
+/// never cut: its final message is the model's, and a build, fix or lane step has no schema that keeps a model from
+/// ending with a limit's text; the form a limit takes in a run that succeeds waits on E6 (engine §14). A run that did
+/// not succeed is cut when it is an error (`is_error`) whose result text starts with a limit message
+/// ([`limit_start`]), or when one of its stream's last lines is an `is_error` result that does ([`stream_limit`]):
+/// either way an error result reported it ([`AgentLimit::from_error`]).
+fn limit_of(r: &StepResult, jsonl: &Path) -> Option<AgentLimit> {
+    if r.ok() {
+        return None;
+    }
+    let (said, text) = if r.is_error && limit_start(&r.result) {
+        (quote(&r.result), Some(r.result.as_str()))
+    } else {
+        (stream_limit(jsonl)?, None)
+    };
+    let mut limit = AgentLimit::new(said.clone());
+    limit.reset = text.and_then(said_reset).or_else(|| said_reset(&said));
+    limit.session_id = Some(r.session_id.clone()).filter(|s| !s.trim().is_empty());
+    limit.from_error = true;
+    Some(limit)
 }
 
 /// The questions a final message waits on (engine §7): its last non-empty line is exactly `Status: waiting on
@@ -716,8 +898,176 @@ fn brief_prompt(id: &str, entry: &Value, skeleton: &str) -> String {
     )
 }
 
-/// What a step starts with: its prompt, and for a review the review packet's commit, which the step pins.
-fn prompt_for(ctx: &Ctx, kind: StepKind, id: &str) -> Result<(String, Option<String>), CasterError> {
+/// A text as one line.
+fn flat(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The prompt of a plan step (E3): the project, its milestone, the slice ID grammar and the plan file.
+fn plan_prompt(ctx: &Ctx) -> Result<String, CasterError> {
+    let p = ctx.project()?;
+    let c = &p.config;
+    let name = if c.project.name.trim().is_empty() {
+        p.id.clone()
+    } else {
+        flat(&c.project.name)
+    };
+    let milestone = match c.project.milestone.trim() {
+        "" => "the owner named none: take the first deliverable the project's README, AGENTS.md and docs describe"
+            .to_string(),
+        m => flat(m),
+    };
+    Ok(format!(
+        "Plan the first milestone of the project {name} ({id}), in {PLAN_HINT}.\n\n\
+         The milestone: {milestone}.\n\n\
+         Slice IDs follow the project's grammar: a track matching the regular expression `{track}`, then `{sep}`, \
+         then a step matching `{step}`. Under the default grammar the first slices are `G1-S1`, `G1-S2` and so on.\n\
+         The plan file is `{plan}`, and it has no slice yet.\n\n\
+         Return the milestone in one line and its slices in dependency order as your structured output.",
+        id = p.id,
+        track = c.ids.track,
+        sep = c.ids.separator,
+        step = c.ids.step,
+        plan = c.paths.plan,
+    ))
+}
+
+/// The review of a slice (`review show`), with the commit it is at.
+fn review_of(ctx: &Ctx, id: &str) -> Result<(Value, String), CasterError> {
+    let show = op(ctx, "review.show", json!({"id": id}))?;
+    let review = show["review"].clone();
+    let sha = review["sha"].as_str().map(str::trim).unwrap_or_default().to_string();
+    if sha.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::Internal,
+            format!("the review of {id} names no commit"),
+        ));
+    }
+    Ok((review, sha))
+}
+
+/// A finding of a review, for a prompt: its number, severity, lens, place, summary, evidence, failure scenario and
+/// proposed fix, and its decision's reason when it has one.
+fn finding_text(f: &Value, label: &str) -> String {
+    let s = |k: &str| flat(f[k].as_str().unwrap_or_default());
+    let place = match f["line"].as_u64() {
+        Some(l) => format!("{}:{l}", s("file")),
+        None => s("file"),
+    };
+    let mut out = format!(
+        "{label} {} ({}, {}) at {place}: {}\n  Evidence: {}\n  Failure scenario: {}\n  Proposed fix: {}",
+        f["n"].as_u64().unwrap_or(0),
+        s("severity"),
+        s("lens"),
+        s("summary"),
+        s("evidence"),
+        s("failure_scenario"),
+        s("fix"),
+    );
+    if let Some(r) = f["decision"]["reason"].as_str().map(flat).filter(|r| !r.is_empty()) {
+        out.push_str(&format!("\n  Decided because: {r}"));
+    }
+    out
+}
+
+/// The findings of a review that have no decision yet, by number.
+fn open_findings(review: &Value) -> Vec<&Value> {
+    review["findings"]
+        .as_array()
+        .map(|fs| fs.iter().filter(|f| f["decision"].is_null()).collect())
+        .unwrap_or_default()
+}
+
+/// The findings of a review decided `fix`.
+fn fix_findings(review: &Value) -> Vec<&Value> {
+    review["findings"]
+        .as_array()
+        .map(|fs| fs.iter().filter(|f| f["decision"]["value"] == "fix").collect())
+        .unwrap_or_default()
+}
+
+/// The prompt of a decide step (E3): the open findings of the slice's review; its working directory is the lane's
+/// worktree.
+fn decide_prompt(id: &str, sha: &str, review: &Value, briefs: &str) -> String {
+    let open: Vec<String> = open_findings(review)
+        .iter()
+        .map(|f| finding_text(f, "Finding"))
+        .collect();
+    format!(
+        "Decide the open findings of the review of slice {id} at {sha}.\n\n\
+         Your working directory is the lane's worktree, at the reviewed commit: read the code there.\n\
+         The slice's brief is {briefs}/{id}.md.\n\n\
+         Open findings:\n\n{}\n\n\
+         Return one decision for each open finding, and for no other, as your structured output. A MUST finding is a \
+         blocker: decide it fix.",
+        open.join("\n\n")
+    )
+}
+
+/// The prompt of a fix step (E3): the integration branch to merge into the lane, why the merge stopped (a conflict),
+/// and the FIX items of the slice's review.
+fn fix_prompt(ctx: &Ctx, task: &AgentTask, id: &str, sha: &str, review: &Value) -> Result<String, CasterError> {
+    let p = ctx.project()?;
+    let branch = p.config.git.integration_branch.trim();
+    let items: Vec<String> = fix_findings(review).iter().map(|f| finding_text(f, "FIX")).collect();
+    let items = if items.is_empty() {
+        "none: the merge of the integration branch is the whole fix.".to_string()
+    } else {
+        items.join("\n\n")
+    };
+    let note = task.note.trim();
+    let why = if note.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", quote(note))
+    };
+    Ok(format!(
+        "Fix slice {id} in its lane's worktree {cwd}, on the branch {lane}, reviewed at {sha}.\n\n{why}\
+         1. Merge the integration branch into the lane: `git merge --no-edit {branch}`. On a conflict, resolve it and \
+         conclude with `caster lane commit {id} -m \"merge {branch} into the lane\"`.\n\
+         2. Apply these FIX items:\n\n{items}\n\n\
+         3. Commit with `caster lane commit {id} -m \"<summary>\"`, then end with the lane report.",
+        cwd = fwd(&task.cwd),
+        lane = mech::lane_branch(id),
+    ))
+}
+
+/// What a step starts with: its prompt, and the commit it pins: for a review the review packet's, for a decide or a
+/// fix the review's (E3).
+fn prompt_for(ctx: &Ctx, task: &AgentTask) -> Result<(String, Option<String>), CasterError> {
+    let id = task.slice.clone().unwrap_or_default();
+    let id = id.as_str();
+    match task.kind {
+        StepKind::Plan => Ok((plan_prompt(ctx)?, None)),
+        StepKind::Decide => {
+            let (review, sha) = review_of(ctx, id)?;
+            if open_findings(&review).is_empty() {
+                return Err(CasterError::new(
+                    ErrorCode::NotFound,
+                    format!("the review of {id} has no open finding to decide"),
+                ));
+            }
+            let briefs = ctx
+                .project()?
+                .config
+                .paths
+                .briefs
+                .trim()
+                .trim_end_matches(['/', '\\'])
+                .to_string();
+            Ok((decide_prompt(id, &sha, &review, &briefs), Some(sha)))
+        }
+        StepKind::Fix => {
+            let (review, sha) = review_of(ctx, id)?;
+            Ok((fix_prompt(ctx, task, id, &sha, &review)?, Some(sha)))
+        }
+        kind => prompt_of(ctx, kind, id),
+    }
+}
+
+/// What a brief, build or review step starts with: its prompt, and for a review the review packet's commit, which the
+/// step pins.
+fn prompt_of(ctx: &Ctx, kind: StepKind, id: &str) -> Result<(String, Option<String>), CasterError> {
     match kind {
         StepKind::Build => Ok((
             op(ctx, "lane.plan", json!({"id": id}))?["prompt"]
@@ -855,7 +1205,218 @@ impl ClaudeAgents {
             StepKind::Build => Self::apply_build(ctx, rec, &id, r),
             StepKind::Review => Self::apply_review(ctx, rec, &id, r),
             StepKind::Brief => Self::apply_brief(ctx, rec, &id, r),
+            StepKind::Plan => Self::apply_plan(ctx, rec, r),
+            StepKind::Decide => Self::apply_decide(ctx, rec, &id, r),
+            StepKind::Fix => Self::apply_fix(ctx, rec, &id, r),
             other => Err(Problem::Fail(format!("{} is not an agent step", other.as_str()))),
+        }
+    }
+
+    /// The commit a decide or a fix step pinned at its start: the review's (E3).
+    fn pinned(rec: &StepRecord) -> Result<String, Problem> {
+        rec.agent
+            .as_ref()
+            .and_then(|a| a.review_sha.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| Problem::Fail("the step pinned no review commit at its start".into()))
+    }
+
+    /// A plan's slices, checked (`mech::check_plan`: grammar, order, dependencies) and written to
+    /// `@ops/engine/plan.json` for the engine's `slices` step, which adds them to the plan (E3). A plan that does not
+    /// check goes back once with its problems.
+    fn apply_plan(ctx: &Ctx, rec: &StepRecord, r: &StepResult) -> Result<String, Problem> {
+        const AGAIN: &str = "Return the whole corrected plan as your structured output.";
+        let Some(out) = r.structured_output.as_ref().filter(|v| v.is_object()) else {
+            return Err(Problem::Refused(format!(
+                "Your session ended without a structured output object. {AGAIN}"
+            )));
+        };
+        let list = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default()
+        };
+        let slices: Vec<PlanEntry> = out["slices"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|s| {
+                        PlanEntry::new(
+                            s["id"].as_str().unwrap_or_default(),
+                            s["title"].as_str().unwrap_or_default(),
+                            list(&s["depends"]),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let slices = mech::check_plan(&caster::registry(), ctx, &slices).map_err(|problems| {
+            // The problems on the first line, which a step's error quotes after a second refusal.
+            Problem::Refused(format!(
+                "The engine cannot use your plan: {}.\n{AGAIN}",
+                problems.iter().map(|p| redact(p)).collect::<Vec<_>>().join("; ")
+            ))
+        })?;
+        let fail = |e: CasterError| Problem::Fail(format!("{}: {}", e.code.as_str(), e.message));
+        let mut plan = EnginePlan::default();
+        plan.v = caster_contracts::engine::ENGINE_FILES_VERSION;
+        plan.step = rec.step.clone();
+        plan.milestone = redact(&flat(out["milestone"].as_str().unwrap_or_default()));
+        plan.slices = slices;
+        let p = ctx.project().map_err(fail)?;
+        caster_io::opsfs::write_json(&caster_state::engine::plan_path(&p.ops_dir), &plan).map_err(fail)?;
+        let ids: Vec<&str> = plan.slices.iter().map(|s| s.id.as_str()).collect();
+        Ok(format!(
+            "plan: {} slice(s), {}; the engine adds them to the plan",
+            ids.len(),
+            ids.join(", ")
+        ))
+    }
+
+    /// A decide's decisions, recorded with `review decide` (E3): the review must still be at the commit the step
+    /// pinned; every decision must name an open finding, once, with a known value and a reason; every open finding
+    /// must have one, and a MUST finding (a blocker) must be decided `fix`, never `later` nor `no_change`: the fixer
+    /// verifies each FIX item and may reject it with evidence. Anything else goes back once, with the reason.
+    fn apply_decide(ctx: &Ctx, rec: &StepRecord, id: &str, r: &StepResult) -> Result<String, Problem> {
+        const AGAIN: &str = "Return every decision again as your structured output.";
+        let Some(out) = r.structured_output.as_ref().filter(|v| v.is_object()) else {
+            return Err(Problem::Refused(format!(
+                "Your session ended without a structured output object. {AGAIN}"
+            )));
+        };
+        let pinned = Self::pinned(rec)?;
+        let (review, sha) = review_of(ctx, id).map_err(|e| Problem::Fail(format!("review show: {}", e.message)))?;
+        if !sha.eq_ignore_ascii_case(&pinned) {
+            return Err(Problem::Fail(format!(
+                "the review of {id} moved from {pinned} to {sha} during the step: its decisions are not recorded"
+            )));
+        }
+        let open: Vec<u64> = open_findings(&review).iter().filter_map(|f| f["n"].as_u64()).collect();
+        let blockers: Vec<u64> = open_findings(&review)
+            .iter()
+            .filter(|f| {
+                f["severity"]
+                    .as_str()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("must"))
+            })
+            .filter_map(|f| f["n"].as_u64())
+            .collect();
+        let mut problems: Vec<String> = Vec::new();
+        let mut decided: Vec<(u64, &'static str, String)> = Vec::new();
+        for d in out["decisions"].as_array().into_iter().flatten() {
+            let Some(n) = d["n"].as_u64() else {
+                problems.push("a decision names no finding number".into());
+                continue;
+            };
+            let value = match d["decision"].as_str().map(str::trim) {
+                Some("fix") => "fix",
+                Some("no_change" | "no-change") => "no_change",
+                Some("later") => "later",
+                other => {
+                    problems.push(format!(
+                        "the decision of finding {n} is {}, not fix, no_change or later",
+                        quote(other.unwrap_or("missing"))
+                    ));
+                    continue;
+                }
+            };
+            let reason = flat(d["reason"].as_str().unwrap_or_default());
+            if !open.contains(&n) {
+                problems.push(format!(
+                    "finding {n} is not open (its open findings are {}): decide only those",
+                    open.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
+                ));
+            } else if decided.iter().any(|(m, _, _)| *m == n) {
+                problems.push(format!("finding {n} is decided twice"));
+            } else if reason.is_empty() {
+                problems.push(format!("the decision of finding {n} gives no reason"));
+            } else if caster_formats::secrets::guard(&reason).is_err() {
+                problems.push(format!("the reason of finding {n} holds a secret-like text"));
+            } else if value != "fix" && blockers.contains(&n) {
+                problems.push(format!(
+                    "finding {n} is a MUST finding, a blocker: decide it fix, never {value} (the fixer verifies it, \
+                     and may reject it with evidence)"
+                ));
+            } else {
+                decided.push((n, value, reason));
+            }
+        }
+        let missing: Vec<String> = open
+            .iter()
+            .filter(|n| !decided.iter().any(|(m, _, _)| m == *n))
+            .map(u64::to_string)
+            .collect();
+        if problems.is_empty() && !missing.is_empty() {
+            problems.push(format!("open finding(s) {} have no decision", missing.join(", ")));
+        }
+        if !problems.is_empty() {
+            return Err(Problem::Refused(format!(
+                "The engine cannot record your decisions: {}.\n{AGAIN}",
+                problems.join("; ")
+            )));
+        }
+        let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+        for (n, value, reason) in &decided {
+            op(
+                ctx,
+                "review.decide",
+                json!({"id": id, "n": n, "decision": value, "reason": reason}),
+            )
+            .map_err(|e| refused_or_fail("review decide", e, AGAIN))?;
+            *counts.entry(value).or_insert(0) += 1;
+        }
+        let counts: Vec<String> = counts.iter().map(|(v, n)| format!("{n} {v}")).collect();
+        Ok(format!(
+            "decide {id}: {} finding(s) decided ({})",
+            decided.len(),
+            counts.join(", ")
+        ))
+    }
+
+    /// A fix's final message, recorded with `lane report` like a build's; then the fix of the review the step pinned,
+    /// at the lane's head (`caster_merge::review::record_fix`, E3), so the engine's merge takes the lane up to it. A
+    /// fix that changed files beyond its FIX items (and the tests beside them) is not recorded: the step is done, and
+    /// the lane, past its review, goes back to review. A fix that changed nothing fails the step: the review stands as
+    /// decided, so the merge stays a fix step, and is left to the owner after `max_attempts`. A review whose FIX
+    /// items name a file no fix may change (outside the lane's own changes, build or CI configuration, a protected
+    /// path) fails the step too, and nothing is recorded: past the reviewed commit, the lane goes back to review.
+    fn apply_fix(ctx: &Ctx, rec: &StepRecord, id: &str, r: &StepResult) -> Result<String, Problem> {
+        let pinned = Self::pinned(rec)?;
+        let reported = Self::apply_build(ctx, rec, id, r)?.replacen("build ", "fix ", 1);
+        let cwd = rec
+            .agent
+            .as_ref()
+            .map(|a| PathBuf::from(&a.cwd))
+            .filter(|d| d.is_dir())
+            .ok_or_else(|| Problem::Fail(format!("the worktree of lane {id} is gone")))?;
+        let fail = |what: &str, e: CasterError| Problem::Fail(format!("{what}: {}: {}", e.code.as_str(), e.message));
+        let head = mech::git_ok(ctx, &cwd, &["rev-parse", "HEAD"]).map_err(|e| fail("the lane's head", e))?;
+        let sha: String = head.chars().take(7).collect();
+        match caster_merge::review::record_fix(ctx, id, &pinned, &head, &rec.step, &rec.conflicts)
+            .map_err(|e| fail("the fix", e))?
+        {
+            FixRecord::Recorded(_) => Ok(format!("{reported}; the review's fix is recorded at {sha}")),
+            FixRecord::Beyond(files) => {
+                const SHOWN: usize = 5;
+                let mut list = files.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+                if files.len() > SHOWN {
+                    list.push_str(&format!(" and {} more", files.len() - SHOWN));
+                }
+                Ok(format!(
+                    "{reported}; the fix is not recorded: at {sha} it changed {list}, beyond its FIX items and their \
+                     tests, so {id} goes back to review"
+                ))
+            }
+            FixRecord::Unchanged => Err(Problem::Fail(format!(
+                "{reported}; the fix changed nothing: the review of {id} stands as decided, its FIX items open"
+            ))),
+            FixRecord::OutOfScope(files) => Err(Problem::Fail(format!(
+                "{reported}; the fix is refused: its FIX items name {}, which no fix may change, so nothing is \
+                 recorded and {id} goes back to review",
+                files.join(", ")
+            ))),
         }
     }
 
@@ -884,7 +1445,8 @@ impl ClaudeAgents {
 
     /// A review's `id` must be the step's slice (filled in when empty), and its `sha` the review packet's commit
     /// the step pinned at its start (a 7-digit or longer prefix of it counts, and is written in full): an empty or
-    /// another sha is sent back. The engine sets `reviewer`: the step's model.
+    /// another sha is sent back. The engine sets `reviewer`: the step's model; it drops a finding's `decision` and a
+    /// `fixed`, which a reviewer never sets (E3).
     fn apply_review(ctx: &Ctx, rec: &StepRecord, id: &str, r: &StepResult) -> Result<String, Problem> {
         const AGAIN: &str = "Return the corrected caster.review/1 object as your structured output.";
         let Some(mut review) = r.structured_output.clone().filter(Value::is_object) else {
@@ -932,6 +1494,15 @@ impl ClaudeAgents {
         review["sha"] = json!(packet_sha);
         let reviewer = rec.agent.as_ref().map(|a| a.model.clone()).unwrap_or_default();
         review["reviewer"] = json!(reviewer);
+        // A reviewer decides none of its findings (the decide step does, E3), and sets no fix.
+        if let Some(findings) = review.get_mut("findings").and_then(Value::as_array_mut) {
+            for f in findings.iter_mut().filter_map(Value::as_object_mut) {
+                f.remove("decision");
+            }
+        }
+        if let Some(obj) = review.as_object_mut() {
+            obj.remove("fixed");
+        }
         let fail = |e: CasterError| Problem::Fail(format!("{}: {}", e.code.as_str(), e.message));
         let file = scratch(ctx, &rec.step, "review.json", &review.to_string()).map_err(fail)?;
         let out = op(ctx, "review.record", json!({"id": id, "file": file}))
@@ -1035,6 +1606,10 @@ impl ClaudeAgents {
                 if !r.session_id.trim().is_empty() {
                     s.spec.session_id = r.session_id.clone();
                 }
+                // A usage limit cuts the run: the step resumes after the reset, with nothing counted (E3).
+                if let Some(limit) = limit_of(&r, &s.spec.jsonl) {
+                    return Next::Limited(limit);
+                }
                 if !r.ok() {
                     let what = if r.is_error && r.subtype == "success" {
                         "is_error".to_string()
@@ -1098,7 +1673,26 @@ impl ClaudeAgents {
                 None,
             ),
             Run::Stopped => ended(s, AgentEnd::failed("stopped"), None),
-            Run::Failed(msg) => ended(s, AgentEnd::failed(msg), None),
+            // A run that ended without a result line may still say it hit a usage limit: when its stream ends with
+            // an `is_error` result that starts with a limit message (an error result's hit), or its error does (E3).
+            Run::Failed(msg) => {
+                let hit = stream_limit(&s.spec.jsonl)
+                    .map(|said| (said, true))
+                    .or_else(|| limit_start(&msg).then(|| (quote(&msg), false)));
+                match hit {
+                    Some((said, from_error)) => {
+                        let mut limit = AgentLimit::new(said.clone());
+                        limit.reset = if from_error {
+                            said_reset(&said)
+                        } else {
+                            said_reset(&msg).or_else(|| said_reset(&said))
+                        };
+                        limit.from_error = from_error;
+                        Next::Limited(limit)
+                    }
+                    None => ended(s, AgentEnd::failed(msg), None),
+                }
+            }
         }
     }
 }
@@ -1113,7 +1707,7 @@ impl Agents for ClaudeAgents {
         spec.model = task.model.clone();
         spec.cwd = task.cwd.clone();
         spec.json_schema = schema_of(task.kind);
-        let (prompt, review_sha) = prompt_for(ctx, task.kind, &slice)?;
+        let (prompt, review_sha) = prompt_for(ctx, task)?;
         spec.prompt = prompt;
         spec.contract = Some(write_contract(&p.ops_dir, task.kind)?);
         spec.jsonl = task.stream.clone();
@@ -1201,6 +1795,11 @@ impl Agents for ClaudeAgents {
                     self.running.remove(&rec.step);
                     AgentPoll::Waiting(wait)
                 }
+                // The run is over; the session stays on the record, for the resume after the reset.
+                Next::Limited(limit) => {
+                    self.running.remove(&rec.step);
+                    AgentPoll::Limited(limit)
+                }
                 Next::Ended(end) => {
                     self.running.remove(&rec.step);
                     AgentPoll::Ended(end)
@@ -1276,6 +1875,25 @@ impl Agents for ClaudeAgents {
             ));
         }
         self.launch_resume(ctx, rec, s, message, false)
+    }
+
+    fn resume_cut(&mut self, ctx: &Ctx, rec: &StepRecord) -> Result<StepAgent, CasterError> {
+        if let Some(mut old) = self.running.remove(&rec.step) {
+            old.stop();
+            old.end_run();
+        }
+        let s = self.session_from_record(ctx, rec)?;
+        if s.spec.session_id.trim().is_empty() {
+            return Err(CasterError::new(ErrorCode::Usage, "the step has no session to resume"));
+        }
+        if !s.spec.cwd.is_dir() {
+            return Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!("the step's working directory {} is gone", fwd(&s.spec.cwd)),
+            ));
+        }
+        // The cut turn continues; the limit's result line is never applied (the stream is marked first).
+        self.launch_resume(ctx, rec, s, CONTINUE, true)
     }
 }
 
@@ -1356,11 +1974,23 @@ mod tests {
             .collect();
         lane.extend(["status", "slice", "slices", "brief_lint", "gate_last", "ask_add"].map(mcp));
         assert_eq!(role_tools(Role::Lane).unwrap(), lane, "the lane plugin agent's tools");
+        // E3: the planner and the decider read with no shell; the fixer gets its plugin agent's tools.
+        for reader in [Role::Planner, Role::Decider] {
+            assert_eq!(
+                role_tools(reader).unwrap(),
+                ["Read", "Grep", "Glob", ask],
+                "{reader:?} reads only, with no shell, and may ask: the engine applies its output"
+            );
+        }
+        assert_eq!(
+            role_tools(Role::Fixer).unwrap(),
+            ["Bash", "Read", "Edit", "Write", "Grep", "Glob", ask],
+            "the fixer plugin agent's tools"
+        );
         for other in [
             Role::Owner,
             Role::Orchestrator,
             Role::Interactive,
-            Role::Fixer,
             Role::Merger,
             Role::Scribe,
             Role::Digest,
@@ -1368,6 +1998,135 @@ mod tests {
         ] {
             assert_eq!(role_tools(other).unwrap_err().code, ErrorCode::Usage, "{other:?}");
         }
+    }
+
+    /// Engine §4.4 (E3): the limit messages a failed run's text must start with, and the reset a text names.
+    #[test]
+    fn claude_usage_limit_texts_and_their_reset() {
+        for hit in [
+            "Claude AI usage limit reached|1763661600",
+            "You've hit your limit · resets 3pm (Europe/Lisbon)",
+            "  You\u{2019}ve hit your 5-hour limit",
+            "5-hour limit reached ∙ resets 3pm",
+            "Weekly limit reached",
+            "API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}",
+        ] {
+            assert!(limit_start(hit), "{hit}");
+        }
+        for not in [
+            "Done.",
+            "Reached max turns (60)",
+            "the context window is full",
+            "24-hour limit reached",
+            "15-hour limit reached",
+            "weekly limit reset handling",
+            "The tests print \"usage limit reached\" when the fixture runs out.",
+            "{\"type\":\"system\",\"subtype\":\"api_error\",\"status\":429}",
+            "rate_limit_error",
+        ] {
+            assert!(!limit_start(not), "{not}");
+        }
+        assert_eq!(
+            said_reset("Claude AI usage limit reached|1763661600"),
+            DateTime::from_timestamp(1_763_661_600, 0)
+        );
+        assert_eq!(
+            said_reset("usage limit reached|1763661600000"),
+            DateTime::from_timestamp(1_763_661_600, 0)
+        );
+        assert_eq!(said_reset("You've hit your limit · resets 3pm"), None);
+        assert_eq!(said_reset("a|12"), None);
+    }
+
+    /// Engine §4.4 (E3): which runs a usage limit cut. A run that succeeded never, whatever its message says; a failed
+    /// run only when it is an error whose result text starts with a limit message, or its stream ends with an
+    /// `is_error` result that does. A phrase quoted in model text or echoed by a tool never counts.
+    #[test]
+    fn claude_usage_limit_cuts_only_on_what_claude_code_says() {
+        let dir = std::env::temp_dir().join(format!("caster-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stream = |name: &str, lines: &[Value]| -> PathBuf {
+            let p = dir.join(name);
+            let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+            std::fs::write(&p, text.join("\n") + "\n").unwrap();
+            p
+        };
+        let run = |result: &str, ok: bool| -> StepResult {
+            let mut r = StepResult::default();
+            r.session_id = "s-1".into();
+            r.subtype = "success".into();
+            r.is_error = !ok;
+            r.exit_code = Some(if ok { 0 } else { 1 });
+            r.result = result.into();
+            r
+        };
+        let init = json!({"type": "system", "subtype": "init", "session_id": "s-1"});
+        let tool = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
+                          "content": "Claude AI usage limit reached|1763661600"}]}});
+        let empty = stream("empty.jsonl", std::slice::from_ref(&init));
+
+        // A run that succeeded is never cut, even with the exact form a model can write (B1, until E6).
+        let report = run("Built the weekly limit reset handling. Gate: passed.", true);
+        assert!(limit_of(&report, &empty).is_none());
+        assert!(limit_of(&run("You've hit your limit · resets 3pm", true), &empty).is_none());
+        assert!(limit_of(&run("Claude AI usage limit reached|1999999999", true), &empty).is_none());
+        let mut shaped = run("Claude AI usage limit reached|1763661600", true);
+        shaped.structured_output = Some(json!({"brief": "x"}));
+        assert!(limit_of(&shaped, &empty).is_none());
+
+        // A failed run: an error whose result text starts with a limit message; a quoted phrase never counts.
+        let cut = limit_of(&run("Claude AI usage limit reached|1763661600", false), &empty).unwrap();
+        assert_eq!(cut.reset, DateTime::from_timestamp(1_763_661_600, 0));
+        assert_eq!(cut.session_id.as_deref(), Some("s-1"));
+        assert!(cut.from_error, "an error result reported it");
+        assert!(limit_of(&run("You've hit your limit · resets 3pm", false), &empty).is_some());
+        let quoted = run("The gate failed: the fixture prints \"usage limit reached\".", false);
+        assert!(limit_of(&quoted, &empty).is_none());
+        // A run that failed without being an error (a failed exit, another subtype) is not cut by its text (B3).
+        let mut not_error = run("You've hit your limit · resets 3pm", false);
+        not_error.is_error = false;
+        not_error.subtype = "error_max_turns".into();
+        assert!(!not_error.ok());
+        assert!(limit_of(&not_error, &empty).is_none());
+        // A tool's echo, model text, an API-error system line or an assistant error line never counts.
+        let said = json!({"type": "assistant",
+                          "message": {"content": [{"type": "text", "text": "usage limit reached"}]}});
+        let assistant = json!({"type": "assistant", "isApiErrorMessage": true, "error": "rate_limit",
+                               "message": {"content": [{"type": "text", "text": "You've hit your 5-hour limit"}]}});
+        let system = json!({"type": "system", "subtype": "api_error", "status": 429});
+        for (name, line) in [
+            ("tool", &tool),
+            ("said", &said),
+            ("assistant", &assistant),
+            ("system", &system),
+        ] {
+            let path = stream(&format!("{name}.jsonl"), &[init.clone(), line.clone()]);
+            assert!(limit_of(&run("the gate failed", false), &path).is_none(), "{name}");
+        }
+        // An is_error result line at the stream's end that starts with a limit message does; an ok one does not.
+        let failed = json!({"type": "result", "subtype": "success", "is_error": true,
+                            "result": "Claude AI usage limit reached|1763661600"});
+        let path = stream("failed.jsonl", &[init.clone(), tool.clone(), failed.clone()]);
+        let cut = limit_of(&run("", false), &path).unwrap();
+        assert_eq!(cut.reset, DateTime::from_timestamp(1_763_661_600, 0));
+        assert!(cut.from_error);
+        let mut ended = run("the run ended | 1999999999", false);
+        ended.is_error = false;
+        let cut = limit_of(&ended, &path).unwrap();
+        assert_eq!(
+            cut.reset,
+            DateTime::from_timestamp(1_763_661_600, 0),
+            "the reset is the error line's, not the result text's"
+        );
+        let ok_line = json!({"type": "result", "subtype": "success", "is_error": false,
+                             "result": "Claude AI usage limit reached|1763661600"});
+        assert!(stream_limit(&stream("ok.jsonl", &[init.clone(), ok_line])).is_none());
+        let quoted_line = json!({"type": "result", "subtype": "success", "is_error": true,
+                                 "result": "The run said: usage limit reached"});
+        assert!(stream_limit(&stream("quoted.jsonl", &[init.clone(), quoted_line])).is_none());
+        // Before the last run boundary, nothing counts.
+        assert!(stream_limit(&stream("before.jsonl", &[failed, init])).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Engine §7: the waiting line is read strictly, from the final message's last line only.
@@ -1407,6 +2166,16 @@ mod tests {
         let brief: Value = serde_json::from_str(&schema_of(StepKind::Brief).unwrap()).unwrap();
         assert_eq!(brief["required"], json!(["brief"]));
         assert!(schema_of(StepKind::Build).is_none());
+        // E3: a reviewer never gets the engine's `fixed`; the plan and the decisions have their own.
+        assert!(review["properties"].get("fixed").is_none(), "{review:#}");
+        let plan: Value = serde_json::from_str(&schema_of(StepKind::Plan).unwrap()).unwrap();
+        assert_eq!(plan["required"], json!(["milestone", "slices"]));
+        let decide: Value = serde_json::from_str(&schema_of(StepKind::Decide).unwrap()).unwrap();
+        assert_eq!(
+            decide["properties"]["decisions"]["items"]["properties"]["decision"]["enum"],
+            json!(["fix", "no_change", "later"])
+        );
+        assert!(schema_of(StepKind::Fix).is_none(), "a fix ends with its lane report");
     }
 
     #[test]

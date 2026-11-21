@@ -39,6 +39,10 @@ pub(crate) struct Computed {
     pub snapshot: StatusSnapshot,
     /// When the owner last made `ask release` (engine §7).
     pub released_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The slices whose review has findings decided `fix` and no fix by the engine yet (E3).
+    pub to_fix: Vec<String>,
+    /// Whether the plan has no slice and no slice is known otherwise (E3: the engine plans).
+    pub plan_empty: bool,
 }
 
 /// The grammar and conventions of a project.
@@ -114,11 +118,19 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
             w
         })
         .collect();
+    let to_fix = slices
+        .iter()
+        .filter(|s| s.facts.fix_items > 0 && s.facts.fixed_sha.is_none())
+        .map(|s| s.id.raw.clone())
+        .collect();
+    let plan_empty = slices.is_empty() && e.plan.as_ref().is_none_or(|p| p.slice.is_empty());
     Ok(Computed {
         budget,
         actions,
         snapshot: snap,
         released_at,
+        to_fix,
+        plan_empty,
     })
 }
 

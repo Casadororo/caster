@@ -30,6 +30,10 @@ pub(crate) struct LaneSource {
     pub reference: String,
     /// The executor of an executor ref.
     pub executor: Option<String>,
+    /// Whether a merge commit is among the work's commits beyond the integration branch: an engine fix step merged
+    /// the integration branch into the lane (E3), so the stage takes the work whole (`merge --squash`) and keeps
+    /// the merge's resolution, which picking the other commits one by one would lose.
+    pub merges: bool,
 }
 
 /// One ref that holds work for some slices.
@@ -142,24 +146,28 @@ impl Lanes {
                 None => return Ok(None),
             },
         };
-        let commits = self.commits(repo, &head)?;
+        let (commits, merges) = self.commits(repo, &head)?;
         Ok(Some(LaneSource {
             head,
             commits,
             reference,
             executor,
+            merges,
         }))
     }
 
-    /// The commits of `head` beyond the base, oldest first, without merge commits.
-    fn commits(&self, repo: &Repo, head: &str) -> Result<Vec<String>, CasterError> {
+    /// The commits of `head` beyond the base, oldest first, without merge commits; and whether there were any.
+    fn commits(&self, repo: &Repo, head: &str) -> Result<(Vec<String>, bool), CasterError> {
         let mut log = repo.git.log(&format!("{}..{head}", self.base), None, None)?;
         log.reverse();
-        Ok(log
-            .into_iter()
-            .filter(|c| c.parents.len() <= 1)
-            .map(|c| c.sha)
-            .collect())
+        let merges = log.iter().any(|c| c.parents.len() > 1);
+        Ok((
+            log.into_iter()
+                .filter(|c| c.parents.len() <= 1)
+                .map(|c| c.sha)
+                .collect(),
+            merges,
+        ))
     }
 }
 

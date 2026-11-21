@@ -642,3 +642,339 @@ fn restart_follows_live_steps_and_resumes_dead_ones_once() {
     assert_eq!(resumes, 1);
     engine.shutdown("test over").unwrap();
 }
+
+/// A step record that ended, for a synthesised plan.
+fn ended_step(step: &str, kind: StepKind, slice: Option<&str>, state: StepState, why: &str) -> StepRecord {
+    let mut r = StepRecord::default();
+    r.step = step.into();
+    r.kind = kind;
+    r.slice = slice.map(str::to_string);
+    r.state = state;
+    r.action = why.into();
+    r
+}
+
+/// Engine §6 (E3): a merge whose review has FIX items not yet fixed, or whose last stage conflicted with no fix
+/// done since, is a fix step (an agent step); a merge that failed twice is left to the owner, fixes between them or
+/// not; an empty plan gets a plan step, a plan step's slices waiting a slices step (mechanical); a usage limit starts
+/// no agent step, says `limited`, and a step it cut keeps its slice busy.
+#[test]
+fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
+    let cfg = caster_contracts::config::ProjectConfig::default();
+    let why = "reviewed at abc1234, 1/1 decided";
+    let mut view = TickView::default();
+    view.actions = vec![action(ActionKind::Merge, Some(S1), why)];
+    assert_eq!(
+        kinds_of(&plan(&view, &[], &cfg, true, 2, &[])),
+        [(StepKind::Merge, Some(S1.into()))],
+        "a clean merge is mechanical"
+    );
+    view.to_fix = vec![S1.into()];
+    let p = plan(&view, &[], &cfg, true, 2, &[]);
+    assert_eq!(kinds_of(&p), [(StepKind::Fix, Some(S1.into()))]);
+    assert_eq!(p.starts[0].action.why, why, "the fix serves the merge's action");
+    assert!(
+        plan(&view, &[], &cfg, false, 2, &[]).starts.is_empty(),
+        "without agents, no merge of a slice whose fix is due"
+    );
+
+    // A stage that conflicted: a fix step, until one is done; then the merge again.
+    view.to_fix.clear();
+    let mut conflict = ended_step(
+        "20261120-0001-merge-G1-S1",
+        StepKind::Merge,
+        Some(S1),
+        StepState::Failed,
+        why,
+    );
+    conflict.error = Some("MERGE_CONFLICT: picking abc1234 for G1-S1: cherry-pick conflicts in a.txt".into());
+    let steps = vec![conflict.clone()];
+    assert_eq!(
+        kinds_of(&plan(&view, &steps, &cfg, true, 2, &[])),
+        [(StepKind::Fix, Some(S1.into()))]
+    );
+    let fixed = ended_step("20261120-0002-fix-G1-S1", StepKind::Fix, Some(S1), StepState::Done, why);
+    let steps = vec![conflict.clone(), fixed.clone()];
+    assert_eq!(
+        kinds_of(&plan(&view, &steps, &cfg, true, 2, &[])),
+        [(StepKind::Merge, Some(S1.into()))]
+    );
+    // Another error is no conflict: the merge is tried again as it is.
+    let mut other = conflict.clone();
+    other.error = Some("GIT_FAILED: git cherry-pick failed".into());
+    assert_eq!(
+        kinds_of(&plan(&view, &[other], &cfg, true, 2, &[])),
+        [(StepKind::Merge, Some(S1.into()))]
+    );
+    // It conflicts again after the fix: failed twice in a row, it is left to the owner, with no third attempt.
+    let mut again = conflict.clone();
+    again.step = "20261120-0003-merge-G1-S1".into();
+    let p = plan(&view, &[conflict, fixed, again], &cfg, true, 2, &[]);
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert!(
+        p.reason
+            .contains("left to the owner: merge G1-S1: failed twice (MERGE_CONFLICT"),
+        "{}",
+        p.reason
+    );
+
+    // An empty plan: a plan step, an agent step; a plan step's slices waiting: a slices step, mechanical.
+    let mut empty = TickView::default();
+    empty.plan_empty = true;
+    let p = plan(&empty, &[], &cfg, true, 2, &[]);
+    assert_eq!(kinds_of(&p), [(StepKind::Plan, None)]);
+    assert_eq!(p.starts[0].action.why, caster_engine::PLAN_WHY);
+    assert!(plan(&empty, &[], &cfg, false, 2, &[]).starts.is_empty());
+    let planning = ended_step(
+        "20261120-0004-plan",
+        StepKind::Plan,
+        None,
+        StepState::Running,
+        caster_engine::PLAN_WHY,
+    );
+    assert!(
+        plan(&empty, &[planning], &cfg, true, 2, &[]).starts.is_empty(),
+        "one plan step at a time"
+    );
+    empty.plan_pending = true;
+    let p = plan(&empty, &[], &cfg, false, 2, &[]);
+    assert_eq!(kinds_of(&p), [(StepKind::Slices, None)]);
+    assert_eq!(p.starts[0].action.why, caster_engine::SLICES_WHY);
+    let failed = |n: &str| {
+        let mut s = ended_step(n, StepKind::Slices, None, StepState::Failed, caster_engine::SLICES_WHY);
+        s.error = Some("TXN_CONFLICT: G1-S1 is planned already as another slice".into());
+        s
+    };
+    let p = plan(&empty, &[failed("a"), failed("b")], &cfg, true, 2, &[]);
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert!(
+        p.reason.contains("left to the owner: slices: failed twice"),
+        "{}",
+        p.reason
+    );
+
+    // A usage limit: no agent step, the plan step included; the mechanical push still runs; the engine is limited.
+    let mut limited = TickView::default();
+    limited.limited_until = Some(Utc::now() + chrono::Duration::minutes(30));
+    limited.plan_empty = true;
+    limited.actions = vec![
+        action(ActionKind::Review, Some(S1), "built"),
+        action(ActionKind::Brief, Some(S2), "planned"),
+    ];
+    let p = plan(&limited, &[], &cfg, true, 2, &[]);
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert_eq!(p.state, EngineWord::Limited);
+    assert!(
+        p.reason.starts_with("a usage limit holds the agent steps until "),
+        "{}",
+        p.reason
+    );
+    // A hold and a limit: the hold keeps its word, and its reason stays, the limit's joined to it.
+    let mut both = limited.clone();
+    both.verdict = Verdict::Hold;
+    let p = plan(&both, &[], &cfg, true, 2, &[]);
+    assert_eq!(p.state, EngineWord::Held);
+    assert!(
+        p.reason.starts_with(
+            "the budget verdict is hold: no new agent step starts; a usage limit holds the agent steps until "
+        ),
+        "{}",
+        p.reason
+    );
+    both.verdict = Verdict::default();
+    both.hold.active = true;
+    both.hold.reason = Some("lunch".into());
+    let p = plan(&both, &[], &cfg, true, 2, &[]);
+    assert_eq!(p.state, EngineWord::Held);
+    assert!(
+        p.reason.starts_with(
+            "the owner's hold is active (lunch): no new step starts; a usage limit holds the agent steps until "
+        ),
+        "{}",
+        p.reason
+    );
+    // Repeated uncorroborated hits: limited with no reset, whatever `limited_until` says; mechanical steps go on.
+    let mut stuck = limited.clone();
+    stuck.limited_until = None;
+    stuck.limit_stuck = true;
+    let p = plan(&stuck, &[], &cfg, true, 2, &[]);
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert_eq!(p.state, EngineWord::Limited);
+    assert_eq!(p.reason, caster_engine::LIMIT_STUCK_REASON);
+    stuck.actions.insert(0, action(ActionKind::Push, None, "1 commit"));
+    assert_eq!(
+        kinds_of(&plan(&stuck, &[], &cfg, true, 2, &[])),
+        [(StepKind::Push, None)]
+    );
+    limited.actions.insert(0, action(ActionKind::Push, None, "1 commit"));
+    assert_eq!(
+        kinds_of(&plan(&limited, &[], &cfg, true, 2, &[])),
+        [(StepKind::Push, None)]
+    );
+    // Once it lifts, a step the limit cut still keeps its slice: it resumes, and gets no second step.
+    let cut = ended_step(
+        "20261120-0005-build-G1-S1",
+        StepKind::Build,
+        Some(S1),
+        StepState::Limited,
+        "briefed",
+    );
+    let mut view = TickView::default();
+    view.actions = vec![
+        action(ActionKind::Review, Some(S1), "built"),
+        action(ActionKind::Review, Some(S2), "built"),
+    ];
+    assert_eq!(
+        kinds_of(&plan(&view, &[cut], &cfg, true, 2, &[])),
+        [(StepKind::Review, Some(S2.into()))]
+    );
+}
+
+/// Engine §4.4 (E3): a usage limit lifts at the reset its own text names, when it lies ahead (8 days at most) and a
+/// full Claude quota window corroborates it; else, for a hit an error result reported, at the latest reset of a full
+/// Claude quota window; else, unbacked, at the reset the text names or after the wait (30 minutes by default), 6 hours
+/// ahead at most.
+#[test]
+fn a_usage_limit_lifts_at_the_reset_it_names_else_a_full_window_else_the_wait() {
+    use caster_contracts::economy::{Usage, Window};
+    use caster_engine::{LIMIT_WAIT, LimitBacking, limit_reset};
+    let now = Utc::now();
+    let mins = chrono::Duration::minutes;
+    let hours = chrono::Duration::hours;
+    let unbacked = |t| (t, LimitBacking::Unbacked);
+    assert_eq!(LIMIT_WAIT, Duration::from_secs(30 * 60));
+    assert_eq!(limit_reset(None, &[], now, LIMIT_WAIT, true), unbacked(now + mins(30)));
+    assert_eq!(
+        limit_reset(None, &[], now, Duration::from_secs(10 * 3600), true),
+        unbacked(now + hours(6)),
+        "an unbacked wait is capped at 6 hours too"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(90)), &[], now, LIMIT_WAIT, true),
+        unbacked(now + mins(90))
+    );
+    assert_eq!(
+        limit_reset(Some(now + chrono::Duration::days(3)), &[], now, LIMIT_WAIT, true),
+        unbacked(now + hours(6)),
+        "a reset only the text names is capped at 6 hours"
+    );
+    assert_eq!(
+        limit_reset(Some(now - mins(1)), &[], now, LIMIT_WAIT, true),
+        unbacked(now + mins(30)),
+        "a reset in the past is not believed"
+    );
+    assert_eq!(
+        limit_reset(Some(now + chrono::Duration::days(9)), &[], now, LIMIT_WAIT, true),
+        unbacked(now + mins(30)),
+        "nor one more than 8 days ahead"
+    );
+    let window = |used: f64, resets: chrono::DateTime<Utc>| {
+        let mut w = Window::default();
+        w.used = used;
+        w.resets = Some(resets);
+        w
+    };
+    let mut claude = Usage::default();
+    claude.provider = "claude".into();
+    claude.windows = vec![
+        window(100.0, now + mins(120)),
+        window(40.0, now + chrono::Duration::days(3)),
+    ];
+    let mut other = Usage::default();
+    other.provider = "kimi".into();
+    other.windows = vec![window(100.0, now + mins(600))];
+    let usage = [claude.clone(), other];
+    assert_eq!(
+        limit_reset(None, &usage, now, LIMIT_WAIT, true),
+        (now + mins(120), LimitBacking::Window)
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(45)), &usage, now, LIMIT_WAIT, true),
+        (now + mins(120), LimitBacking::Window),
+        "a text no full window corroborates gives way to the full window, for an error result's hit"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(130)), &usage, now, LIMIT_WAIT, true),
+        (now + mins(130), LimitBacking::Said),
+        "a text a full window corroborates (within 15 minutes) comes first"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(130)), &usage, now, LIMIT_WAIT, false),
+        (now + mins(130), LimitBacking::Said),
+        "rule 1 backs any hit"
+    );
+    assert_eq!(
+        limit_reset(
+            Some(now + chrono::Duration::days(3) + mins(10)),
+            &usage,
+            now,
+            LIMIT_WAIT,
+            true
+        ),
+        (now + mins(120), LimitBacking::Window),
+        "a window that is not full corroborates nothing"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(605)), &usage, now, LIMIT_WAIT, true),
+        (now + mins(120), LimitBacking::Window),
+        "only a Claude window corroborates"
+    );
+    // B2: a hit no error result reported takes no full window's reset, even with a window full: it is capped.
+    assert_eq!(
+        limit_reset(None, &usage, now, LIMIT_WAIT, false),
+        unbacked(now + mins(30))
+    );
+    let mut weekly = claude.clone();
+    weekly.windows = vec![window(100.0, now + chrono::Duration::days(6))];
+    assert_eq!(
+        limit_reset(None, std::slice::from_ref(&weekly), now, LIMIT_WAIT, true),
+        (now + chrono::Duration::days(6), LimitBacking::Window)
+    );
+    assert_eq!(
+        limit_reset(Some(now + chrono::Duration::days(5)), &[weekly], now, LIMIT_WAIT, false),
+        unbacked(now + hours(6)),
+        "a forged far reset with the week's window full holds 6 hours at most"
+    );
+    claude.windows[0].used = 80.0;
+    assert_eq!(
+        limit_reset(None, std::slice::from_ref(&claude), now, Duration::from_secs(5), true),
+        unbacked(now + chrono::Duration::seconds(5)),
+        "no full window: the wait, unbacked"
+    );
+    assert_eq!(
+        limit_reset(Some(now + mins(125)), &[claude], now, LIMIT_WAIT, true),
+        unbacked(now + mins(125)),
+        "a window at 80% corroborates nothing"
+    );
+}
+
+/// Engine §4.4 (E3): the hold after a hit is the later of the hold already set and the hit's reset, and an unbacked
+/// reset never extends it past 6 hours from now, even through that maximum.
+#[test]
+fn an_uncorroborated_limit_never_extends_the_hold_past_six_hours() {
+    use caster_engine::{LimitBacking, limit_until};
+    let now = Utc::now();
+    let hours = chrono::Duration::hours;
+    let unbacked = LimitBacking::Unbacked;
+    assert_eq!(limit_until(None, now + hours(72), unbacked, now), now + hours(6));
+    assert_eq!(
+        limit_until(Some(now + hours(2)), now + hours(9), unbacked, now),
+        now + hours(6)
+    );
+    assert_eq!(
+        limit_until(Some(now + hours(5)), now + hours(1), unbacked, now),
+        now + hours(5),
+        "a later hold already set stays"
+    );
+    assert_eq!(
+        limit_until(Some(now + hours(48)), now + hours(1), unbacked, now),
+        now + hours(48),
+        "a backed hold already set is not shortened, nor extended"
+    );
+    for backed in [LimitBacking::Said, LimitBacking::Window] {
+        assert_eq!(
+            limit_until(Some(now + hours(1)), now + hours(48), backed, now),
+            now + hours(48)
+        );
+    }
+}

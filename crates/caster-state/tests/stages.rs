@@ -208,6 +208,55 @@ fn flag_stale_review() {
     assert_eq!(w.stage(ID), Stage::Reviewed, "the old review still counts as evidence");
 }
 
+/// Rewrites the review of [`ID`] in the world's ops dir through `edit`.
+fn edit_review(w: &World, edit: impl FnOnce(&mut serde_json::Value)) {
+    let path = w.ops.join("reviews").join("g1-s1.json");
+    let mut review: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    edit(&mut review);
+    std::fs::write(&path, review.to_string()).unwrap();
+}
+
+/// E3: a review whose fix the engine recorded at the lane's head covers that head: it is not stale. A commit after
+/// the fix makes it stale again.
+#[test]
+fn flag_stale_review_honours_a_recorded_fix() {
+    let w = reviewed();
+    let r = w.repo.lane(ID, &[("src/g1-s1.txt", "two lines\nnow\n")]);
+    let w = World::new(r);
+    assert!(w.flags(ID).contains(&Flag::StaleReview));
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    edit_review(&w, |r| {
+        r["fixed"] = serde_json::json!({"sha": head, "step": "20261120-0003-fix-G1-S1"});
+    });
+    let flags = w.flags(ID);
+    assert!(!flags.contains(&Flag::StaleReview), "{flags:?}");
+    assert_eq!(w.stage(ID), Stage::Reviewed);
+    let r = w.repo.lane(ID, &[("src/g1-s1.txt", "three\n")]);
+    let w = World::new(r);
+    assert!(w.flags(ID).contains(&Flag::StaleReview), "a commit after the fix");
+}
+
+/// E3: the engine's view of a tick names an empty plan, and the slices whose FIX items wait for a fix.
+#[test]
+fn tick_view_names_an_empty_plan_and_the_slices_to_fix() {
+    let w = World::new(repo());
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert!(view.plan_empty && !view.plan_pending, "{view:?}");
+    let w = built();
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    w.review(ID, &head, 1);
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert!(!view.plan_empty && view.to_fix.is_empty(), "undecided: {view:?}");
+    edit_review(&w, |r| {
+        r["findings"][0]["decision"] = serde_json::json!({"value": "fix", "reason": "Fix it."});
+    });
+    assert_eq!(caster_state::tick_view(&w.ctx()).unwrap().to_fix, [ID]);
+    edit_review(&w, |r| {
+        r["fixed"] = serde_json::json!({"sha": head, "step": "20261120-0003-fix-G1-S1"});
+    });
+    assert!(caster_state::tick_view(&w.ctx()).unwrap().to_fix.is_empty(), "fixed");
+}
+
 #[test]
 fn flag_gate_missing() {
     let w = World::new(building());

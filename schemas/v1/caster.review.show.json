@@ -82,6 +82,17 @@
             "type": "string"
           },
           "default": []
+        },
+        "fixed": {
+          "description": "The fix of this review's FIX items (or of a conflict of its merge), when the engine's fix step made one in\nthe lane (engine §3.2, E3): the merge then takes the lane up to `fixed.sha`. Only the engine sets it\n(`caster_merge::review::record_fix`); `review record` drops a reviewer's, and a reviewer's schema leaves it\nout.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewFix"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -240,6 +251,26 @@
           "type": "string",
           "const": "no_change"
         }
+      ]
+    },
+    "ReviewFix": {
+      "description": "The engine's fix of a review (E3): the lane commit its fix step ended at, a descendant of the reviewed commit.",
+      "type": "object",
+      "properties": {
+        "sha": {
+          "description": "The lane's head after the fix step.",
+          "type": "string",
+          "default": ""
+        },
+        "step": {
+          "description": "The engine's fix step.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "sha",
+        "step"
       ]
     }
   }

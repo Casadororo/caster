@@ -64,7 +64,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The git variables of a context: the ones to set and the ones to remove (module docs).
 pub(crate) fn git_overlay(ctx: &Ctx) -> (Vec<(String, String)>, Vec<String>) {
-    let set: Vec<(String, String)> = ctx
+    let mut set: Vec<(String, String)> = ctx
         .env
         .vars
         .iter()
@@ -74,6 +74,10 @@ pub(crate) fn git_overlay(ctx: &Ctx) -> (Vec<(String, String)>, Vec<String>) {
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    // Replace refs never stand in for an object: a `git replace` of a reviewed commit would make every diff, merge
+    // and ancestry check read another commit in its place.
+    set.retain(|(k, _)| !k.eq_ignore_ascii_case(NO_REPLACE.0));
+    set.push((NO_REPLACE.0.to_string(), NO_REPLACE.1.to_string()));
     let remove = GIT_REDIRECTS
         .iter()
         .filter(|k| ctx.env.get(k).is_none())
@@ -81,6 +85,9 @@ pub(crate) fn git_overlay(ctx: &Ctx) -> (Vec<(String, String)>, Vec<String>) {
         .collect();
     (set, remove)
 }
+
+/// The variable, set on every git child, that keeps replace refs (`refs/replace/`) from standing in for objects.
+pub(crate) const NO_REPLACE: (&str, &str) = ("GIT_NO_REPLACE_OBJECTS", "1");
 
 /// The [`GitEnv`] of a context.
 pub(crate) fn git_env(ctx: &Ctx) -> GitEnv {
@@ -332,6 +339,41 @@ impl<'a> Repo<'a> {
             Some(1) => Ok(None),
             _ => self.git_text(&["merge-base", a, b]).map(|_| None),
         }
+    }
+
+    /// The replace refs of the repository (`refs/replace/…`), by name. caster's own git calls never let one stand in
+    /// for an object (`GIT_NO_REPLACE_OBJECTS`); a merge and a fix record refuse while one exists
+    /// ([`Repo::refuse_replace_refs`]).
+    pub fn replace_refs(&self) -> Result<Vec<String>, CasterError> {
+        let out = self.git_text(&["for-each-ref", "--format=%(refname)", "refs/replace/"])?;
+        Ok(out
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Refuses `what` while the repository holds a replace ref (E3): `git replace` makes one commit read as another
+    /// for every git that honours it, the reviewed commit of a fix or the lane of a merge included. `POLICY_DENIED`,
+    /// naming the refs; the owner removes them (`git replace -d`).
+    pub(crate) fn refuse_replace_refs(&self, what: &str) -> Result<(), CasterError> {
+        const SHOWN: usize = 5;
+        let refs = self.replace_refs()?;
+        if refs.is_empty() {
+            return Ok(());
+        }
+        let mut list = refs.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+        if refs.len() > SHOWN {
+            list.push_str(&format!(" and {} more", refs.len() - SHOWN));
+        }
+        Err(CasterError::new(
+            ErrorCode::PolicyDenied,
+            format!(
+                "{what} refuses while the repository holds replace refs ({list}): a replace ref makes one commit read \
+                 as another; remove them with git replace -d"
+            ),
+        ))
     }
 
     /// The paths with unmerged index entries (a conflict not yet resolved).

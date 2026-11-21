@@ -309,6 +309,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         LaneReportOutput,
         LaneShow,
         Review,
+        ReviewFix,
         LensScore,
         Finding,
         Decision,
@@ -365,6 +366,8 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         WaitingStep,
         EngineStartOutput,
         EngineStopOutput,
+        PlanEntry,
+        EnginePlan,
     ]
     .into_iter()
     .collect();
@@ -872,7 +875,18 @@ fn partial_roles_table_keeps_the_other_roles_defaults() {
         (roles.fixer.model.as_str(), roles.fixer.effort.as_deref()),
         ("sonnet", None)
     );
-    assert_eq!((roles.fixer.max_turns, roles.fixer.timeout_min), (60, 30));
+    // The fixer's limits are an engine fix step's (E3): it merges, fixes and passes the gate.
+    assert_eq!((roles.fixer.max_turns, roles.fixer.timeout_min), (120, 60));
+    // The engine's planner and decider are sonnet roles by default, each configurable alone.
+    assert_eq!(
+        (defaults.planner.model.as_str(), defaults.decider.model.as_str()),
+        ("sonnet", "sonnet")
+    );
+    let roles = parse("[roles.decider]\nmodel = \"opus\"\n");
+    assert_eq!(
+        (roles.decider.model.as_str(), roles.planner.model.as_str()),
+        ("opus", "sonnet")
+    );
 }
 
 #[test]

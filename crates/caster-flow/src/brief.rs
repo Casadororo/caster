@@ -238,6 +238,8 @@ fn lint_row(
 
 /// `brief new <ID>`: writes the brief skeleton into the integration worktree.
 pub(crate) fn new_op(ctx: &Ctx, input: BriefNewInput) -> Result<BriefNewOutput, CasterError> {
+    // The engine's brief step writes no brief itself: the engine commits its output (E3).
+    caster_op::refuse_agent_writer(&ctx.env, "brief new")?;
     let site = Site::open(ctx)?;
     let id = site.slice(&input.id)?;
     let executor = match input.executor.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
@@ -463,6 +465,7 @@ fn extract_brief(s: &str, title: &str) -> Option<String> {
 /// `brief commit <ID>... -m SUMMARY`: commits the briefs' working copies on the integration branch, with the brief
 /// subject and trailers, through the main root's hooks.
 pub(crate) fn commit_op(ctx: &Ctx, input: BriefCommitInput) -> Result<BriefCommitOutput, CasterError> {
+    caster_op::refuse_agent_writer(&ctx.env, "brief commit")?;
     let site = Site::open(ctx)?;
     let summary = input.summary.trim();
     if summary.is_empty() {

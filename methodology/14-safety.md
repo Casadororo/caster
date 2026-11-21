@@ -29,7 +29,7 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-CFG-01 | soft | Enforcement reads only the trusted config: the main root's caster.toml, or the integration branch's for merges. A known project with a missing or invalid config runs the universal rules. |
 | R-GIT-01 | soft | Never run a raw git push. Only `caster push` reaches the remote: the private origin, the integration branch, a fast-forward, a gate pass, never forced. |
 | R-GIT-02 | soft | Never skip git hooks or swap the hooks dir: no --no-verify or -n, no core.hooksPath override, no variables that disable hooks. |
-| R-GIT-03 | soft | Never rewrite history on a protected branch: no hard reset, rebase, amend or filter there, and no forced delete or move of one. |
+| R-GIT-03 | soft | Never rewrite history on a protected branch: no hard reset, rebase, amend or filter there, and no forced delete or move of one. Never write a replace ref, on any branch. |
 | R-GIT-04 | soft | Subagents stay on their own branch and leave git config alone: no checkout of a protected branch, no worktree add or remove, no git config writes. |
 | R-GATE-01 | hard | Every commit runs the verify gate through the pre-commit hook. The merge re-runs gate and acceptance with the integration branch's config, and that run is the authority. |
 | R-ACC-01 | hard | Acceptance commands come from the brief committed on the integration branch, pass lint rule BR009, and pass the merger's policy check before they run. |
@@ -38,7 +38,7 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-CLAUDE-01 | soft | Agents never start, attach to or resume Claude Code sessions: no print, background, attach, resume, continue or respawn modes. Nor do they run caster's hook entry (caster hook) by hand, which only Claude Code runs. |
 | R-CTX-01 | soft | The orchestrator's context stays small: it reads the status card and next, never diffs, logs or long files, and sends reading to the digest agent. |
 | R-LANE-01 | soft | Subagents never run background commands. Every command runs in the foreground with a timeout of 600000 ms or less. |
-| R-LANE-02 | soft | Lanes never edit STATUS or DECISIONS. The merge writes STATUS, and only owner decisions reach DECISIONS. |
+| R-LANE-02 | soft | Lanes never edit STATUS or DECISIONS, record reviews, decide findings nor run a merge. The merge writes STATUS, only owner decisions reach DECISIONS, only the orchestrator or the engine records reviews and decisions, and no engine step role stages, finishes or aborts a merge: the engine, the merger and the orchestrator do. |
 | R-LANE-03 | soft | Every lane ends with a parseable report of at most report_max_lines Key: value lines (Slice, Commit, Accepted, Changed, Numbers, Deviations, Open, Gate). |
 | R-LANE-04 | hard | Lanes, fixers and executors never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths. |
 | R-PATH-01 | soft | Nobody reads credential paths or executor homes, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself. |

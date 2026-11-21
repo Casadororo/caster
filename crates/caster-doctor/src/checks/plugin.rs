@@ -25,6 +25,8 @@ pub(crate) const AGENTS: &[&str] = &[
     "merger",
     "scribe",
     "digest",
+    "planner",
+    "decider",
 ];
 
 const SETUP: &str = "caster setup --yes";
@@ -279,7 +281,7 @@ fn agent_problems(p: &Path, name: &str) -> Vec<String> {
     out
 }
 
-/// AGT002: the agent types load: each of the seven agents is present with well-formed frontmatter.
+/// AGT002: the agent types load: each of the nine agents is present with well-formed frontmatter.
 pub(crate) fn agent_types(_ctx: &Ctx, sh: &Shared) -> CheckResult {
     let Some(m) = local(sh) else {
         return skip("no plugin materialised by caster setup --plugin local");

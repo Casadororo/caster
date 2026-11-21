@@ -9,9 +9,10 @@ use caster_contracts::ledger::{Event, MergeRefused, Source};
 use caster_contracts::review::DecisionValue;
 use caster_io::fsx::sha256_hex;
 use caster_merge::merge::{lock_path, read_lock};
-use caster_merge::review::{packet_path, review_path};
+use caster_merge::review::{FixRecord, packet_path, review_path};
 use caster_op::fakes::GateCall;
 use common::*;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn merge_review_record_decide_stage_finish_push_on_a_fixture_repo() {
@@ -810,4 +811,532 @@ fn review_packet_names_a_missing_integration_branch() {
     assert_eq!(e.code, ErrorCode::NotFound, "{}", e.message);
     assert!(e.message.contains("integration branch main"), "{}", e.message);
     assert!(e.remediation.unwrap().command.unwrap().contains("git branch main"));
+}
+
+/// A slice whose lane changed `src/shared.txt` and `src/1.rs`, reviewed at its head with one finding (on `src/1.rs`)
+/// decided `fix`, after which the integration branch changed the shared file and added `docs/main.txt`; with the lane
+/// checked out in a worktree for the fixer. Returns the world, the reviewed commit and the worktree.
+fn fix_world() -> (World, String, PathBuf) {
+    const ID: &str = "G1-S2";
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&public_config())
+        .brief(ID)
+        .lane(
+            ID,
+            &[("src/shared.txt", "from the lane\n"), ("src/1.rs", "from the lane\n")],
+        );
+    repo.write("src/shared.txt", "from main\n");
+    repo.write("docs/main.txt", "main's notes\n");
+    repo.git(&["add", "--", "src/shared.txt", "docs/main.txt"]);
+    let repo = repo
+        .commit("Owner 2026-01-01: shared", &[("Caster-Stage", "owner")])
+        .push();
+    let w = World::new(repo);
+    w.review_at_head(ID, 1);
+    w.decide_all(ID, 1);
+    let reviewed = w.show(ID, false).unwrap().review.sha;
+    let wt = w.repo.scratch().join("wt");
+    let wt_text = wt.to_string_lossy().replace('\\', "/");
+    w.repo
+        .git(&["worktree", "add", "-q", &wt_text, &caster_testkit::lane_branch(ID)]);
+    (w, reviewed, wt)
+}
+
+/// A commit in the fixer's worktree `wt` that writes (or, for `None`, removes) `files`; returns the new head.
+fn fix_commit(w: &World, wt: &Path, files: &[(&str, Option<&str>)], message: &str) -> String {
+    let wt_text = wt.to_string_lossy().replace('\\', "/");
+    for (f, text) in files {
+        match text {
+            Some(t) => {
+                std::fs::create_dir_all(wt.join(f).parent().unwrap()).unwrap();
+                std::fs::write(wt.join(f), t).unwrap();
+                w.repo.git(&["-C", &wt_text, "add", "--", f]);
+            }
+            None => {
+                w.repo.git(&["-C", &wt_text, "rm", "-q", "--", f]);
+            }
+        }
+    }
+    w.repo.git(&["-C", &wt_text, "commit", "-q", "-m", message]);
+    w.repo.git(&["-C", &wt_text, "rev-parse", "HEAD"]).trim().to_string()
+}
+
+/// E3: the engine records the fix of a review at the lane's head (`review::record_fix`), only over the reviewed
+/// commit it names, only at a descendant of it that the lane branch is at, and only when the fix carries no
+/// unreviewed content: every path that differs from the reviewed commit must hold the integration branch's content,
+/// or be a FIX item's file or a test beside one. An evil merge, a rewrite of a reviewed file no FIX item names, an
+/// added file, or a test outside the FIX file's directory sends the lane back to review; a fix that changed nothing
+/// records nothing, and a new `review record` drops a recorded fix. The review then covers the lane's head; the
+/// stage takes the lane up to the fix, and a lane that merged the integration branch is staged as one squash.
+#[test]
+fn a_recorded_fix_covers_the_lane_and_a_merged_lane_is_squashed() {
+    const ID: &str = "G1-S2";
+    let (w, reviewed, wt) = fix_world();
+    let wt_text = wt.to_string_lossy().replace('\\', "/");
+    let step = "20261120-0003-fix-G1-S2";
+    let record = |head: &str| caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, head, step, &[]);
+    // A fix that changed nothing records nothing: the review stands as decided.
+    assert_eq!(record(&reviewed).unwrap(), FixRecord::Unchanged);
+    assert!(w.show(ID, false).unwrap().review.fixed.is_none());
+
+    // An evil merge: the merge of main changes a file no FIX item names inside the merge commit.
+    w.repo
+        .git(&["-C", &wt_text, "merge", "--no-commit", "-q", "-X", "ours", "main"]);
+    std::fs::write(wt.join("docs/main.txt"), "rewritten in the merge\n").unwrap();
+    w.repo.git(&["-C", &wt_text, "add", "--", "docs/main.txt"]);
+    w.repo.git(&["-C", &wt_text, "commit", "-q", "--no-edit"]);
+    let evil = w.repo.git(&["-C", &wt_text, "rev-parse", "HEAD"]).trim().to_string();
+    assert_eq!(
+        record(&evil).unwrap(),
+        FixRecord::Beyond(vec!["docs/main.txt".to_string()])
+    );
+    assert!(w.show(ID, false).unwrap().review.fixed.is_none());
+    assert!(
+        w.check(Some(ID)).unwrap().rows[0].stale,
+        "the lane moved past the review, so it goes back to review"
+    );
+
+    // The merge only brings main's content once the file is main's again; the lane's side of the conflict is the
+    // reviewed content. Then the fixer rewrites a reviewed file no FIX item names.
+    fix_commit(
+        &w,
+        &wt,
+        &[("docs/main.txt", Some("main's notes\n"))],
+        "G1-S2: take main's notes",
+    );
+    let rewritten = fix_commit(
+        &w,
+        &wt,
+        &[("src/shared.txt", Some("rewritten by the fixer\n"))],
+        "G1-S2: and more",
+    );
+    assert_eq!(
+        record(&rewritten).unwrap(),
+        FixRecord::Beyond(vec!["src/shared.txt".to_string()])
+    );
+    // An added file, and a test outside the FIX file's own directory (no crate root above `src/1.rs`).
+    let added = fix_commit(
+        &w,
+        &wt,
+        &[
+            ("src/shared.txt", Some("from the lane\n")),
+            ("src/extra.txt", Some("unreviewed\n")),
+            ("tests/one.rs", Some("tested\n")),
+        ],
+        "G1-S2: an extra file",
+    );
+    assert_eq!(
+        record(&added).unwrap(),
+        FixRecord::Beyond(vec!["src/extra.txt".to_string(), "tests/one.rs".to_string()])
+    );
+
+    // The fixer takes them back and fixes the FIX item's file, with a test beside it.
+    let head = fix_commit(
+        &w,
+        &wt,
+        &[
+            ("src/extra.txt", None),
+            ("tests/one.rs", None),
+            ("src/1.rs", Some("fixed\n")),
+            ("src/one_test.rs", Some("tested\n")),
+        ],
+        "G1-S2: apply the fix",
+    );
+    let e = caster_merge::review::record_fix(&w.ctx(), ID, &head, &head, step, &[]).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ReviewStale, "another reviewed commit: {}", e.message);
+    let main = w.repo.git(&["rev-parse", "main"]).trim().to_string();
+    let e = record(&main).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ReviewStale, "not a descendant: {}", e.message);
+    // A commit beyond the lane branch's tip, which the branch does not hold, is no fix of the lane.
+    let tree = format!("{head}^{{tree}}");
+    let loose = w
+        .repo
+        .git(&["-C", &wt_text, "commit-tree", &tree, "-p", &head, "-m", "G1-S2: loose"])
+        .trim()
+        .to_string();
+    let e = record(&loose).unwrap_err();
+    assert_eq!(
+        e.code,
+        ErrorCode::ReviewStale,
+        "not the lane branch's tip: {}",
+        e.message
+    );
+    assert!(e.message.contains("not at the fix's head"), "{}", e.message);
+    let FixRecord::Recorded(fixed) = record(&head).unwrap() else {
+        panic!("the fix records: main's content, the FIX file and a test beside it");
+    };
+    assert_eq!(fixed.sha, reviewed, "the review itself is unchanged");
+    assert_eq!(
+        fixed.fixed.as_ref().map(|f| (f.sha.as_str(), f.step.as_str())),
+        Some((head.as_str(), step))
+    );
+    assert_eq!(fixed.covered(), head);
+    assert!(
+        !w.check(Some(ID)).unwrap().rows[0].stale,
+        "the fix covers the lane's head"
+    );
+
+    // A review recorded again drops the engine's fix.
+    let file = w.review_file(ID, &reviewed, 1);
+    w.record(ID, &file).unwrap();
+    assert!(w.show(ID, false).unwrap().review.fixed.is_none());
+    w.decide_all(ID, 1);
+    let again = record(&head).unwrap();
+    assert!(matches!(again, FixRecord::Recorded(_)), "{again:?}");
+
+    // The stage squashes the lane (it holds a merge) up to the fix, and the finish commits it as one commit.
+    let staged = w.stage(ID).unwrap();
+    assert_eq!(staged.fixed.as_deref(), Some(head.as_str()));
+    assert_eq!(staged.picked, std::slice::from_ref(&head));
+    let done = w.finish(ID).unwrap();
+    for (f, text) in [
+        ("src/shared.txt", "from the lane"),
+        ("src/1.rs", "fixed"),
+        ("docs/main.txt", "main's notes"),
+    ] {
+        assert_eq!(w.repo.git(&["show", &format!("{}:{f}", done.sha)]).trim(), text, "{f}");
+    }
+    let parents = w.repo.git(&["rev-list", "--parents", "-n", "1", &done.sha]);
+    assert_eq!(
+        parents.split_whitespace().count(),
+        2,
+        "one commit, not a merge: {parents}"
+    );
+    assert_eq!(w.dirty(), "");
+}
+
+/// E3: a fix step that serves a conflicted stage may change the paths that stage left conflicted, to content that
+/// is neither the reviewed commit's nor the integration branch's; any other such path still sends the lane back to
+/// review. A merge of the integration branch that only brings its content records the fix as well.
+#[test]
+fn a_conflict_fix_may_change_the_conflicted_paths_only() {
+    const ID: &str = "G1-S2";
+    let (w, reviewed, wt) = fix_world();
+    let wt_text = wt.to_string_lossy().replace('\\', "/");
+    let step = "20261120-0004-fix-G1-S2";
+    let conflicted = ["src/shared.txt".to_string()];
+    // A merge of main that only brings main's content (the lane keeps its side): recorded, with no FIX file
+    // changed, since the fixer may reject the FIX item with evidence.
+    w.repo
+        .git(&["-C", &wt_text, "merge", "--no-edit", "-q", "-X", "ours", "main"]);
+    let merged = w.repo.git(&["-C", &wt_text, "rev-parse", "HEAD"]).trim().to_string();
+    let first = caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, &merged, step, &[]).unwrap();
+    assert!(matches!(first, FixRecord::Recorded(_)), "{first:?}");
+    // A new review drops it; then the fixer resolves the conflicted file by hand, and touches another file too.
+    let file = w.review_file(ID, &reviewed, 1);
+    w.record(ID, &file).unwrap();
+    w.decide_all(ID, 1);
+    let resolved = fix_commit(
+        &w,
+        &wt,
+        &[("src/shared.txt", Some("from both sides\n"))],
+        "G1-S2: resolve the shared file",
+    );
+    assert_eq!(
+        caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, &resolved, step, &[]).unwrap(),
+        FixRecord::Beyond(vec!["src/shared.txt".to_string()]),
+        "without the stage's conflicts, the resolution is unreviewed content"
+    );
+    let FixRecord::Recorded(fixed) =
+        caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, &resolved, step, &conflicted).unwrap()
+    else {
+        panic!("a conflicted path may change");
+    };
+    assert_eq!(fixed.covered(), resolved);
+    let file = w.review_file(ID, &reviewed, 1);
+    w.record(ID, &file).unwrap();
+    w.decide_all(ID, 1);
+    let more = fix_commit(
+        &w,
+        &wt,
+        &[("docs/other.txt", Some("not conflicted\n"))],
+        "G1-S2: another file",
+    );
+    assert_eq!(
+        caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, &more, step, &conflicted).unwrap(),
+        FixRecord::Beyond(vec!["docs/other.txt".to_string()])
+    );
+}
+
+/// E3: a replace ref defeats no check of caster's. Its git never lets one stand in for an object
+/// (`GIT_NO_REPLACE_OBJECTS`), and a fix record or a merge refuses while one exists, naming it: a fixer that replaces
+/// the reviewed commit with its own head records nothing, and once the ref is gone the content rule sees the rewrite.
+#[test]
+fn a_replace_ref_is_refused_by_the_fix_record_and_the_merge() {
+    const ID: &str = "G1-S2";
+    let (w, reviewed, wt) = fix_world();
+    let step = "20261121-0005-fix-G1-S2";
+    let head = fix_commit(
+        &w,
+        &wt,
+        &[("src/shared.txt", Some("rewritten by the fixer\n"))],
+        "G1-S2: beyond the FIX item",
+    );
+    // To a git that honours replace refs, the reviewed commit now reads as the fix's head.
+    w.repo.git(&["replace", &reviewed, &head]);
+    let honoured = w.repo.git(&["rev-parse", &format!("{reviewed}^{{tree}}")]);
+    let head_tree = w.repo.git(&["rev-parse", &format!("{head}^{{tree}}")]);
+    assert_eq!(
+        honoured.trim(),
+        head_tree.trim(),
+        "the fixture's git honours the replace ref"
+    );
+    let ours = caster_io::gitx::Git::open(w.root()).unwrap().tree(&reviewed).unwrap();
+    assert_ne!(
+        ours.trim(),
+        head_tree.trim(),
+        "caster's git reads the reviewed commit itself"
+    );
+
+    let e = caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, &head, step, &[]).unwrap_err();
+    assert_eq!(e.code, ErrorCode::PolicyDenied, "{}", e.message);
+    assert!(e.message.contains(&format!("refs/replace/{reviewed}")), "{}", e.message);
+    assert!(w.show(ID, false).unwrap().review.fixed.is_none());
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::PolicyDenied, "{}", e.message);
+    assert!(
+        e.message
+            .starts_with("merge stage refuses while the repository holds replace refs"),
+        "{}",
+        e.message
+    );
+
+    w.repo.git(&["replace", "-d", &reviewed]);
+    assert_eq!(
+        caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, &head, step, &[]).unwrap(),
+        FixRecord::Beyond(vec!["src/shared.txt".to_string()])
+    );
+}
+
+/// The review text of `id` at `sha`, one SHOULD finding per file of `files`, recorded; every finding decided `fix`.
+fn review_files_fix(w: &World, id: &str, sha: &str, files: &[&str]) {
+    let findings: Vec<serde_json::Value> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            serde_json::json!({"n": i + 1, "severity": "SHOULD", "lens": "correctness", "file": f, "line": 1,
+                "summary": format!("finding {}", i + 1), "evidence": "seen in the diff",
+                "failure_scenario": "a wrong result", "fix": "fix it", "decision": null})
+        })
+        .collect();
+    let review = serde_json::json!({"id": id, "sha": sha, "reviewer": "sonnet",
+        "lenses": [{"name": "correctness", "score": 8}, {"name": "tests", "score": 7}],
+        "verdict": "merge_with_fixes", "confirmed": "the change matches the brief", "findings": findings, "also": []});
+    let path = w.repo.scratch().join(format!("review-files-{id}.md"));
+    std::fs::write(&path, format!("```json\n{review}\n```\n")).unwrap();
+    w.record(id, &path).unwrap();
+    w.decide_all(id, u32::try_from(files.len()).unwrap());
+}
+
+/// E3: a reviewer's free text names a FIX item's file, so it opens only a file of the lane's own changes that no rule
+/// keeps from a fix. A finding on a file the lane did not change, or on build configuration (a `Cargo.toml` the lane
+/// changed included), makes the fix refuse whatever the fixer did, the fix that changed nothing included; decided
+/// otherwise, those findings no longer stand in the way.
+#[test]
+fn a_fix_item_outside_the_lanes_own_changes_is_refused() {
+    const ID: &str = "G1-S2";
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&public_config())
+        .brief(ID);
+    repo.write("crates/other/src/lib.rs", "pub fn other() {}\n");
+    repo.git(&["add", "--", "crates/other/src/lib.rs"]);
+    let repo = repo
+        .commit("Owner 2026-01-01: another crate", &[("Caster-Stage", "owner")])
+        .lane(
+            ID,
+            &[
+                ("src/1.rs", "from the lane\n"),
+                ("Cargo.toml", "[workspace]\nmembers = []\n"),
+            ],
+        )
+        .push();
+    let w = World::new(repo);
+    let reviewed = w.repo.lane_head(ID).expect("a lane").to_string();
+    review_files_fix(
+        &w,
+        ID,
+        &reviewed,
+        &["src/1.rs", "crates/other/src/lib.rs", "Cargo.toml"],
+    );
+    let wt = w.repo.scratch().join("wt");
+    let wt_text = wt.to_string_lossy().replace('\\', "/");
+    w.repo
+        .git(&["worktree", "add", "-q", &wt_text, &caster_testkit::lane_branch(ID)]);
+    let step = "20261121-0006-fix-G1-S2";
+    let record = |head: &str| caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, head, step, &[]);
+    let refused = FixRecord::OutOfScope(vec![
+        "Cargo.toml (build configuration)".to_string(),
+        "crates/other/src/lib.rs (not among the lane's own changes)".to_string(),
+    ]);
+    assert_eq!(record(&reviewed).unwrap(), refused, "before the fixer's change");
+    let head = fix_commit(
+        &w,
+        &wt,
+        &[
+            ("src/1.rs", Some("fixed\n")),
+            ("crates/other/src/lib.rs", Some("pub fn other() -> u8 { 1 }\n")),
+        ],
+        "G1-S2: apply the fix",
+    );
+    assert_eq!(record(&head).unwrap(), refused);
+    assert!(w.show(ID, false).unwrap().review.fixed.is_none());
+
+    // Decided otherwise, only the lane's own file is a FIX item: the other crate's file is now beyond the fix.
+    for n in [2, 3] {
+        w.decide(ID, n, DecisionValue::NoChange).unwrap();
+    }
+    assert_eq!(
+        record(&head).unwrap(),
+        FixRecord::Beyond(vec!["crates/other/src/lib.rs".to_string()])
+    );
+    let head = fix_commit(
+        &w,
+        &wt,
+        &[("crates/other/src/lib.rs", Some("pub fn other() {}\n"))],
+        "G1-S2: take the other crate back",
+    );
+    assert!(matches!(record(&head).unwrap(), FixRecord::Recorded(_)));
+}
+
+/// E3: a test beside a FIX file is a regular file at the fix's head: the same test with its executable bit set is
+/// unreviewed content.
+#[test]
+fn a_test_beside_a_fix_file_is_a_regular_file() {
+    const ID: &str = "G1-S2";
+    let (w, reviewed, wt) = fix_world();
+    let wt_text = wt.to_string_lossy().replace('\\', "/");
+    let step = "20261121-0007-fix-G1-S2";
+    let record = |head: &str| caster_merge::review::record_fix(&w.ctx(), ID, &reviewed, head, step, &[]);
+    let regular = fix_commit(
+        &w,
+        &wt,
+        &[("src/1.rs", Some("fixed\n")), ("src/one_test.rs", Some("tested\n"))],
+        "G1-S2: apply the fix",
+    );
+    assert!(matches!(record(&regular).unwrap(), FixRecord::Recorded(_)));
+    let file = w.review_file(ID, &reviewed, 1);
+    w.record(ID, &file).unwrap();
+    w.decide_all(ID, 1);
+    w.repo
+        .git(&["-C", &wt_text, "update-index", "--chmod=+x", "--", "src/one_test.rs"]);
+    w.repo
+        .git(&["-C", &wt_text, "commit", "-q", "-m", "G1-S2: make the test executable"]);
+    let executable = w.repo.git(&["-C", &wt_text, "rev-parse", "HEAD"]).trim().to_string();
+    assert_eq!(
+        record(&executable).unwrap(),
+        FixRecord::Beyond(vec!["src/one_test.rs".to_string()])
+    );
+}
+
+/// Engine §5 (E3): an agent's environment (an engine step's, a subagent role's) records no review, decides no finding
+/// and records no fix; the orchestrator's and the engine's still do.
+#[test]
+fn review_writes_refuse_an_agents_environment() {
+    const ID: &str = "G1-S2";
+    let (w, reviewed, _wt) = fix_world();
+    for extra in [
+        vec![
+            ("CASTER_ENGINE_STEP", "20261121-0008-fix-G1-S2"),
+            ("CASTER_ROLE", "fixer"),
+        ],
+        vec![("CASTER_ROLE", "lane")],
+    ] {
+        let ctx = w.ctx_with(&extra);
+        let mut decide = caster_contracts::input::ReviewDecideInput::default();
+        decide.id = ID.into();
+        decide.n = 1;
+        decide.decision = DecisionValue::NoChange;
+        decide.reason = Some("forged".into());
+        let e = caster_merge::review::decide(&ctx, decide).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PolicyDenied, "{extra:?}: {}", e.message);
+        let mut input = caster_contracts::input::ReviewRecordInput::default();
+        input.id = ID.into();
+        input.file = Some(w.review_file(ID, &reviewed, 0));
+        let e = caster_merge::review::record(&ctx, input).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PolicyDenied, "{extra:?}: {}", e.message);
+        let e = caster_merge::review::record_fix(&ctx, ID, &reviewed, &reviewed, "s", &[]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PolicyDenied, "{extra:?}: {}", e.message);
+    }
+    assert_eq!(
+        w.show(ID, false).unwrap().review.findings[0]
+            .decision
+            .as_ref()
+            .map(|d| d.value),
+        Some(DecisionValue::Fix),
+        "nothing was decided"
+    );
+    let orchestrator = w.ctx_with(&[
+        ("CASTER_ROLE", "orchestrator"),
+        ("CLAUDECODE", "1"),
+        ("CASTER_ENGINE", "1"),
+    ]);
+    let mut decide = caster_contracts::input::ReviewDecideInput::default();
+    decide.id = ID.into();
+    decide.n = 1;
+    decide.decision = DecisionValue::Fix;
+    decide.reason = Some("the orchestrator's call".into());
+    assert!(caster_merge::review::decide(&orchestrator, decide).is_ok());
+}
+
+/// Engine §5 (E3): an engine step's session (`CASTER_ENGINE_STEP` or `CASTER_STEP_TOKEN`, any value) never stages,
+/// finishes or aborts a merge: `POLICY_DENIED`, with nothing read or written. Only those variables count: the 0.1
+/// flow's merger subagent (`CASTER_ROLE=merger` in a Claude Code session) stages and finishes as before.
+#[test]
+fn merge_ops_refuse_an_engine_steps_environment() {
+    const ID: &str = "G1-S2";
+    let w = world_with_lanes(&public_config(), &[ID]);
+    w.review_at_head(ID, 1);
+    w.decide_all(ID, 1);
+    let stage = |ctx: &caster_op::Ctx| {
+        let mut i = MergeStageInput::default();
+        i.id = ID.into();
+        caster_merge::merge::stage(ctx, i).map(|_| ())
+    };
+    let finish = |ctx: &caster_op::Ctx| {
+        let mut i = caster_contracts::input::MergeFinishInput::default();
+        i.id = ID.into();
+        i.summary = Some(format!("Merge {ID} work"));
+        caster_merge::merge::finish(ctx, i).map(|_| ())
+    };
+    let abort = |ctx: &caster_op::Ctx| {
+        let mut i = caster_contracts::input::MergeAbortInput::default();
+        i.id = ID.into();
+        caster_merge::merge::abort(ctx, i).map(|_| ())
+    };
+    let steps = [
+        vec![
+            ("CASTER_ENGINE_STEP", "20261121-0009-fix-G1-S2"),
+            ("CASTER_ROLE", "fixer"),
+        ],
+        vec![("CASTER_ENGINE_STEP", "")],
+        vec![("CASTER_STEP_TOKEN", "n1"), ("CASTER_ROLE", "merger")],
+    ];
+    let refused = |what: &str, extra: &[(&str, &str)], got: Result<(), caster_contracts::CasterError>| {
+        let e = got.unwrap_err();
+        assert_eq!(e.code, ErrorCode::PolicyDenied, "{what} {extra:?}: {}", e.message);
+        assert!(
+            e.message.starts_with(&format!("{what} is not an engine step's to run")),
+            "{}",
+            e.message
+        );
+    };
+    for extra in &steps {
+        refused("merge stage", extra, stage(&w.ctx_with(extra)));
+    }
+    assert!(read_lock(&w.ops).unwrap().is_none(), "nothing staged");
+    let head = w.repo.head();
+    let merger = w.ctx_with(&[
+        ("CASTER_ROLE", "merger"),
+        ("CLAUDECODE", "1"),
+        ("CASTER_AGENT_SHELL", "1"),
+    ]);
+    stage(&merger).unwrap();
+    for extra in &steps {
+        refused("merge finish", extra, finish(&w.ctx_with(extra)));
+        refused("merge abort", extra, abort(&w.ctx_with(extra)));
+    }
+    assert!(read_lock(&w.ops).unwrap().is_some(), "the merger's stage stands");
+    assert_eq!(w.repo.head(), head, "nothing committed");
+    finish(&merger).unwrap();
+    assert!(w.repo.subject("HEAD").starts_with("G1-S2 merged"));
 }

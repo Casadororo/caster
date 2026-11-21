@@ -339,7 +339,7 @@ fn read(c: &Call, tool: &str) -> Answer {
             return a;
         }
     }
-    if matches!(c.role, Role::Reviewer | Role::Digest) && tool == "Grep" {
+    if role::reads_blind(c.role) && tool == "Grep" {
         let a = blind_search(c, &spec, ti);
         if !a.is_pass() {
             return a;
@@ -584,11 +584,7 @@ fn mcp(c: &Call, name: &str) -> Answer {
     if meta.allows(c.role) && !outside_step {
         return Answer::pass();
     }
-    let rule = if matches!(c.role, Role::Reviewer | Role::Digest) {
-        "R-REV-02"
-    } else {
-        "MCP"
-    };
+    let rule = if role::reads_blind(c.role) { "R-REV-02" } else { "MCP" };
     let who = match role::caster_agent(c.agent_type().unwrap_or("")) {
         Some(_) => c.agent_type().unwrap_or("").to_string(),
         None => c.role.as_str().to_string(),

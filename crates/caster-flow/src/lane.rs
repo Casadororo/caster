@@ -706,6 +706,8 @@ pub(crate) fn read_input(stdin: bool, file: Option<&Path>, what: &str) -> Result
 
 /// `lane report <ID>`: parses a lane report leniently and records `lane.reported`.
 pub(crate) fn report_op(ctx: &Ctx, input: LaneReportInput) -> Result<LaneReportOutput, CasterError> {
+    // An engine step's report is its final message, which the engine records in its own process (E3).
+    caster_op::refuse_agent_writer(&ctx.env, "lane report")?;
     let site = Site::open(ctx)?;
     let id = site.slice(&input.id)?;
     let text = read_input(input.stdin, input.file.as_deref(), "lane report")?;
