@@ -346,7 +346,6 @@ converter in `xtask/src/screenshots.rs` keeps ANSI colours (and masks the text b
 | [`crates/caster-policy`](crates/caster-policy) | The pure policy engine: shell lexer, git argv model, path normaliser, rules |
 | [`crates/caster-guard`](crates/caster-guard) | The executor's policy guard binary |
 | [`crates/caster-claude`](crates/caster-claude) | The only crate that reads Claude Code data or spawns `claude`: sessions, transcripts, quota, plugins, measure ops |
-| [`crates/caster-exec`](crates/caster-exec) | Secondary executors: adapters, sandbox, runs |
 | [`crates/caster-state`](crates/caster-state) | Stage derivation, status, next, budget, recovery and owner ops |
 | [`crates/caster-flow`](crates/caster-flow) | Brief, lane, gate, accept and workflow render ops |
 | [`crates/caster-merge`](crates/caster-merge) | Review, merge and push ops |

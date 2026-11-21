@@ -8,7 +8,7 @@ expression: "golden(&w, &serde_json::to_string_pretty(&card).unwrap())"
   "integration": {
     "branch": "main",
     "head": "[sha]",
-    "ahead": 0,
+    "ahead": 2,
     "behind": 0,
     "dirty": 0
   },
@@ -30,12 +30,10 @@ expression: "golden(&w, &serde_json::to_string_pretty(&card).unwrap())"
   "ready": {
     "brief": [],
     "launch": [],
-    "review": [
-      "G1-S3"
-    ],
+    "review": [],
     "decide": [],
     "merge": [],
-    "push": 0
+    "push": 2
   },
   "owner": {
     "open_questions": 0,
@@ -48,25 +46,14 @@ expression: "golden(&w, &serde_json::to_string_pretty(&card).unwrap())"
     "verdict": "go",
     "resets_in_min": null
   },
-  "executors": [
-    {
-      "name": "kimi",
-      "running": null,
-      "window_used_pct": null
-    }
-  ],
+  "executors": [],
   "next": [
     {
       "rank": 1,
-      "kind": "review",
-      "id": "G1-S3",
-      "why": "built at [sha], not reviewed",
+      "kind": "push",
+      "why": "2 commits on main not on origin/main",
       "do": {
-        "agent": "caster:reviewer",
-        "tool": "review_packet",
-        "args": {
-          "id": "G1-S3"
-        }
+        "cmd": "caster push"
       }
     },
     {

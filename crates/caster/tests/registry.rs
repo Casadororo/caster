@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
 /// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded.
-const OPS_IN_ARCHITECTURE: usize = 84;
+const OPS_IN_ARCHITECTURE: usize = 77;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[
@@ -35,7 +35,6 @@ const MCP_TOOLS: &[(&str, McpFamily)] = &[
     ("cost", McpFamily::Economy),
     ("recover", McpFamily::Recovery),
     ("doctor", McpFamily::Admin),
-    ("runs", McpFamily::Admin),
     ("merge_plan", McpFamily::Admin),
 ];
 
@@ -158,10 +157,33 @@ fn families_register_in_the_architecture_order() {
         "brief.new",
         "review.packet",
         "measure.cost",
-        "executor.list",
+        "engine.start",
     ];
     let positions: Vec<usize> = order.iter().map(|n| first(n)).collect();
     assert!(positions.windows(2).all(|w| w[0] < w[1]), "{order:?} at {positions:?}");
+}
+
+#[test]
+fn caster_executor_and_caster_run_are_unknown_commands() {
+    let reg = registry();
+    assert!(
+        reg.iter()
+            .all(|op| !op.name.starts_with("executor.") && op.name != "run")
+    );
+    let ctx = fakes::ctx(Path::new("."));
+    for name in [
+        "executor.list",
+        "executor.runs",
+        "executor.clone",
+        "executor.install",
+        "executor.smoke",
+        "executor.fetch",
+        "run",
+    ] {
+        let err = reg.run_json(&ctx, name, serde_json::json!({})).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Usage, "{name}");
+        assert!(err.message.contains("unknown op"), "{name}: {err}");
+    }
 }
 
 #[test]
@@ -258,17 +280,7 @@ fn machine_and_remote_ops_are_refused_before_their_body_in_a_sandbox() {
         .filter(|e| matches!(e.effect, Effect::Machine | Effect::Remote))
         .map(|e| e.name)
         .collect();
-    assert_eq!(
-        confined,
-        [
-            "setup",
-            "uninstall",
-            "rollback",
-            "push",
-            "executor.clone",
-            "executor.install"
-        ]
-    );
+    assert_eq!(confined, ["setup", "uninstall", "rollback", "push"]);
     for name in confined {
         let err = reg.run_json(&ctx, name, serde_json::json!({})).unwrap_err();
         assert_eq!(err.code, ErrorCode::CapabilityDenied, "{name}");

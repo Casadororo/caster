@@ -177,11 +177,11 @@ op!(
 );
 
 op!(
-    RunsOp,
-    "executor.runs",
-    ["executor", "runs"],
+    MergePlanOp,
+    "merge.plan",
+    ["merge", "plan"],
     Read,
-    tool("runs", McpFamily::Admin),
+    tool("merge_plan", McpFamily::Admin),
     SliceListInput,
     Rows,
     |_ctx, _input| Ok::<_, CasterError>(Rows::default())
@@ -205,7 +205,7 @@ fn registry() -> Registry {
     r.add::<SliceOp>();
     r.add::<QueueNoteOp>();
     r.add::<QuotaOp>();
-    r.add::<RunsOp>();
+    r.add::<MergePlanOp>();
     r.add::<HoldOp>();
     r
 }
@@ -282,7 +282,7 @@ fn mcp_conversation_golden() {
         call(5, "slice", json!({"id": 3})),
         call(6, "slice", json!({"idd": "G1-S1"})),
         call(7, "merge", json!({})),
-        call(8, "runs", json!({})),
+        call(8, "merge_plan", json!({})),
         call(9, "queue_note", json!({"text": "remember the gate"})),
         json!({"jsonrpc": "2.0", "id": "p", "method": "ping"}).to_string(),
         request(10, "resources/list", json!({})),
@@ -354,7 +354,7 @@ fn mcp_families_choose_the_tools() {
     let all = listed(project_ctx(), all_families());
     assert_eq!(
         names(&all),
-        ["status", "slices", "slice", "queue_note", "quota", "runs"]
+        ["status", "slices", "slice", "queue_note", "quota", "merge_plan"]
     );
     let mut economy = ServeOpts::default();
     economy.families = vec![McpFamily::Economy];
@@ -362,7 +362,7 @@ fn mcp_families_choose_the_tools() {
     // A tool outside the served families is unknown, as is an op with no MCP tool.
     for (opts, tool) in [
         (economy, "status"),
-        (ServeOpts::default(), "runs"),
+        (ServeOpts::default(), "merge_plan"),
         (all_families(), "hold"),
     ] {
         let r = one(project_ctx(), opts, call(1, tool, json!({})));
@@ -389,7 +389,7 @@ fn mcp_structured_content_matches_the_output_schema() {
         ("slices", json!({"stage": "merged", "cursor": "57"})),
         ("slice", json!({"id": "G1-S1", "include": ["evidence", "review"]})),
         ("queue_note", json!({"text": "x"})),
-        ("runs", json!({})),
+        ("merge_plan", json!({})),
     ];
     for profile in [SchemaProfile::Compact, SchemaProfile::Full] {
         let mut opts = all_families();

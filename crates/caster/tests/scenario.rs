@@ -1,6 +1,6 @@
-//! "A day in the project" (architecture §17): the built `caster` binary drives one project from `init` to an
-//! executor's fetched work, through the CLI and the hook stdin fixtures of `tests/fixtures/hooks/`, with the real
-//! `FlowGate` (the generated git hooks run the gate) and `fake-exec` as the executor CLI.
+//! "A day in the project" (architecture §17): the built `caster` binary drives one project from `init` through
+//! recovery, through the CLI and the hook stdin fixtures of `tests/fixtures/hooks/`, with the real `FlowGate` (the
+//! generated git hooks run the gate).
 //!
 //! 1. `init --yes`, then the owner sets the gate and commits through the generated pre-commit hook
 //! 2. `doctor` (green)
@@ -15,7 +15,6 @@
 //! 11. a simulated UserPromptSubmit `signoff`
 //! 12. a StopFailure `cut` of a second lane
 //! 13. `recover`
-//! 14. an executor `run` + `fetch`
 //!
 //! The goldens are the ledger, `status --card` and STATUS.md, with timestamps, SHAs and paths redacted. After the
 //! adoption commit only the documented ops touch the repository: no raw `git commit` plans a slice.
@@ -28,7 +27,6 @@ use std::path::PathBuf;
 
 const S1: &str = "G1-S1";
 const S2: &str = "G1-S2";
-const S3: &str = "G1-S3";
 const LANE_AGENT: &str = "a3f9c2e1b07d44a51";
 const CUT_AGENT: &str = "b4c5d6e7f8091a2b3";
 
@@ -93,7 +91,7 @@ fn adopted() -> World {
     let text = text
         .replace("verify = \"\"", &format!("verify = \"{VERIFY}\""))
         .replace("require_private = \"verify\"", "require_private = false")
-        + "\n[[owner_gates]]\nname = \"milestone-1\"\ncovers = [\"G1-*\"]\n\n[executors.kimi]\nenabled = true\n";
+        + "\n[[owner_gates]]\nname = \"milestone-1\"\ncovers = [\"G1-*\"]\n";
     std::fs::write(&toml_path, text).unwrap();
     // The hook bakes in `verify`, so a changed gate needs `gate install` (the init text says so).
     let installed = w.ok(&["gate", "install"]);
@@ -198,65 +196,10 @@ fn lanes_json(w: &World) -> Value {
     serde_json::from_str(&std::fs::read_to_string(w.ops().join("lanes.json")).unwrap()).unwrap()
 }
 
-/// A directory with a copy of the binary under test and `fake-exec` standing in for `caster-guard` beside it:
-/// `executor install` copies the guard found beside the running `caster`, and only `caster` and the testkit
-/// are built for these tests (A1's real-guard smoke covers the guard itself).
-fn bin_with_guard(w: &World) -> PathBuf {
-    let dir = w.scratch().join("bin");
-    std::fs::create_dir_all(&dir).unwrap();
-    let exe = std::env::consts::EXE_SUFFIX;
-    let caster = dir.join(format!("caster{exe}"));
-    if std::fs::hard_link(caster_bin(), &caster).is_err() {
-        std::fs::copy(caster_bin(), &caster).unwrap();
-    }
-    std::fs::copy(
-        caster_testkit::built_bin("fake-exec"),
-        dir.join(format!("caster-guard{exe}")),
-    )
-    .unwrap();
-    caster
-}
-
-/// The machine's executor entry: `fake-exec` as the CLI, with its settings passed through.
-fn executor_entry(w: &World) -> String {
-    format!(
-        "\n[[executors]]\nname = \"kimi\"\nkind = \"kimi\"\nproject = \"{PROJECT}\"\nclone = '{}'\nhome = '{}'\n\
-         cli = '{}'\nquota = false\npath_extra = ['{}']\nenv_pass = [\"FAKE_EXEC_COMMIT\", \"FAKE_EXEC_ID\"]\n",
-        fwd(&w.exec_clone),
-        fwd(&w.exec_home),
-        fwd(&caster_testkit::built_bin("fake-exec")),
-        fwd(&git_dir()),
-    )
-}
-
-/// Step 14's preparation: the executor entry, its clone and its installation. Returns `executor clone`'s data.
-fn prepare_executor(w: &mut World) -> Value {
-    w.user_config(&executor_entry(w));
-    let listed = w.ok(&["executor", "list"]);
-    let kimi = &listed["executors"][0];
-    assert_eq!(
-        (kimi["enabled"].clone(), kimi["configured"].clone()),
-        (json!(true), json!(true))
-    );
-    let cloned = w.ok(&["executor", "clone", "kimi"]);
-    assert!(
-        cloned["sparse"].as_array().unwrap().iter().any(|p| p == "!/CLAUDE.md"),
-        "{cloned:#}"
-    );
-    let bin = bin_with_guard(w);
-    let mut cmd = w.cmd_with(&bin, w.root());
-    cmd.args(["executor", "install", "kimi", "--yes", "--json"]);
-    let out = cmd.output().unwrap();
-    let env = one_json(&String::from_utf8_lossy(&out.stdout)).unwrap();
-    assert!(env["ok"] == true, "executor install: {env:#}");
-    assert!(env["data"]["plan"]["steps"].as_array().is_some_and(|s| !s.is_empty()));
-    cloned
-}
-
 #[test]
 fn scenario_a_day_in_the_project() {
     // 1. init --yes, the owner's gate, gate install, and the adoption commit through the generated hook.
-    let mut w = adopted();
+    let w = adopted();
     let root = fwd(w.root());
     let scratch = fwd(w.scratch());
     assert_eq!(w.git_in(w.root(), &["config", "core.hooksPath"]), ".caster/hooks");
@@ -500,35 +443,6 @@ fn scenario_a_day_in_the_project() {
     );
     assert_eq!(action["do"]["args"]["resume"], fwd(&lane2));
 
-    // 14. An executor runs a slice in its own clone; its work reaches the primary only by fetch.
-    prepare_executor(&mut w);
-    plan_slice(&w, S3, "Add the motto", &["--executor", "kimi"]);
-    brief_slice(
-        &w,
-        S3,
-        &brief(S3, "Add the motto", "src/motto.txt", "kimi"),
-        Some("kimi"),
-    );
-    assert_eq!(w.ok(&["push"])["pushed"], true);
-    let before = w.repo.head();
-    let run = w.ok_in(
-        w.root(),
-        &["run", S3, "--executor", "kimi"],
-        &[("FAKE_EXEC_COMMIT", "src/motto.txt"), ("FAKE_EXEC_ID", S3)],
-    );
-    assert_eq!(
-        (run["exit"].clone(), run["timed_out"].clone()),
-        (json!(0), json!(false))
-    );
-    assert_eq!(run["handoff"]["accepted"], "yes");
-    let head = run["branch_head"].as_str().unwrap().to_string();
-    assert_ne!(head, before, "the executor committed on its branch");
-    let fetched = w.ok(&["executor", "fetch", "kimi", S3]);
-    assert_eq!(fetched["git_ref"], format!("refs/caster/kimi/{S3}"));
-    assert_eq!(fetched["sha"], head.as_str());
-    assert_eq!(w.repo.sha(&format!("refs/caster/kimi/{S3}")), head);
-    assert_eq!(w.repo.head(), before, "fetch moves no branch of the primary");
-
     // The goldens: the ledger, the card and STATUS.md.
     assert_eq!(
         kind_ids(&w.ledger()),
@@ -550,9 +464,7 @@ fn scenario_a_day_in_the_project() {
             "pushed",
             "owner.act",
             "lane.started G1-S2",
-            "cut",
-            "pushed",
-            "executor.run G1-S3"
+            "cut"
         ]
         .map(String::from)
         .to_vec(),
@@ -588,57 +500,6 @@ fn golden(w: &World, text: &str) -> String {
         .replace(CUT_AGENT, "[cut-agent]")
         .replace(&CUT_AGENT[..8], "[cut-agent]");
     redact_volatile(&w.redact_paths(&named))
-}
-
-/// Step 14 in a repository adopted with the defaults and pushed: the executor's tree, cloned from the origin,
-/// does not leak the primary's agent (the agents' worktree dir is ignored from inside `.claude/`, which the
-/// sparse tree hides).
-#[test]
-fn executor_runs_in_a_default_init_repo() {
-    let mut w = adopted();
-    plan_slice(&w, S3, "Add the motto", &["--executor", "kimi"]);
-    brief_slice(
-        &w,
-        S3,
-        &brief(S3, "Add the motto", "src/motto.txt", "kimi"),
-        Some("kimi"),
-    );
-    // The executor clones the origin, so the adoption must be there.
-    assert_eq!(w.ok(&["push"])["pushed"], true);
-    let cloned = prepare_executor(&mut w);
-    assert_eq!(cloned["leaks"], json!([]), "the init-written files leak: {cloned:#}");
-    let run = w.ok_in(
-        w.root(),
-        &["run", S3, "--executor", "kimi"],
-        &[("FAKE_EXEC_COMMIT", "src/motto.txt"), ("FAKE_EXEC_ID", S3)],
-    );
-    assert_eq!(run["exit"], 0);
-}
-
-/// Step 14 when the primary's origin is a relative URL (`../origin.git`, as a clone made with a relative path
-/// leaves it): the executor's clone reaches the same origin, resolved against the main root, and `run` accepts
-/// that clone.
-#[test]
-fn executor_runs_with_a_relative_origin_url() {
-    let mut w = adopted();
-    w.git_in(w.root(), &["remote", "set-url", "origin", "../origin.git"]);
-    plan_slice(&w, S3, "Add the motto", &["--executor", "kimi"]);
-    brief_slice(
-        &w,
-        S3,
-        &brief(S3, "Add the motto", "src/motto.txt", "kimi"),
-        Some("kimi"),
-    );
-    // The executor clones the origin, so the adoption and the brief must be there.
-    assert_eq!(w.ok(&["push"])["pushed"], true);
-    prepare_executor(&mut w);
-    let run = w.ok_in(
-        w.root(),
-        &["run", S3, "--executor", "kimi"],
-        &[("FAKE_EXEC_COMMIT", "src/motto.txt"), ("FAKE_EXEC_ID", S3)],
-    );
-    assert_eq!(run["exit"], 0);
-    assert_eq!(run["handoff"]["accepted"], "yes");
 }
 
 /// `init --yes` on a repository with no toolchain writes a `caster.toml` that loads: `status` and

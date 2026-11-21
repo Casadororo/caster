@@ -11,7 +11,7 @@
 #   2,000-token result cap plus framing (4,400); the status card's is twice its 1,500 tokens (3,200).
 #   xtask makes the calls in a throw-away project with an empty home, so they reach no real provider.
 #
-# Every tool of the default families needs a budget here, and admin tools (doctor, runs, merge_plan) must not
+# Every tool of the default families needs a budget here, and admin tools (doctor, merge_plan) must not
 # have one: xtask measures the default families only.
 
 listing_max = 1800

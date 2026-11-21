@@ -121,8 +121,7 @@ struct UserEdit {
 }
 
 /// The user config with this project's `[projects.<id>]` entry and the `[[executors]]` entries of `execs` that
-/// are not there yet. An entry exists for a name when one names it with this project or with no project (the one
-/// `caster_exec::resolve` would use).
+/// are not there yet. An entry exists for a name when one names it with this project or with no project.
 fn user_config_edit(text: &str, id: &str, repo: &str, execs: &[ExecutorRec]) -> Result<UserEdit, CasterError> {
     use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
