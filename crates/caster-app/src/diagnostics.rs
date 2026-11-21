@@ -11,7 +11,7 @@ pub fn get(core: &AppCore) -> Diagnostics {
     let cli_ok = facts
         .cli_version
         .as_deref()
-        .is_none_or(|cli| crate::version::same_major_minor(&facts.app_version, cli));
+        .is_some_and(|cli| crate::version::same_major_minor(&facts.app_version, cli));
     let launch_reason = facts.launch.reason();
     let owner_facts = vec![
         OwnerFact {

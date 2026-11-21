@@ -33,19 +33,30 @@ macro_rules! generate_handler {
                         acl: __tauri_acl__,
                     } = __tauri_invoke__;
                     __tauri_resolver__.respond_async_serialized(async move {
-                        let result = $crate::commands::$command($(
-                            ::tauri::ipc::CommandArg::from_command(::tauri::ipc::CommandItem {
-                                plugin: ::core::option::Option::None,
-                                name: stringify!($command),
-                                key: stringify!($arg),
-                                message: &__tauri_message__,
-                                acl: &__tauri_acl__,
-                            })?
-                        ),*);
-                        let kind = (&result).async_kind();
-                        let response = kind.future(result).await;
-                        $crate::trace::finish(__caster_call__, &response);
-                        response
+                        let parsed: ::core::result::Result<_, ::tauri::ipc::InvokeError> = (|| {
+                            Ok($crate::commands::$command($(
+                                ::tauri::ipc::CommandArg::from_command(::tauri::ipc::CommandItem {
+                                    plugin: ::core::option::Option::None,
+                                    name: stringify!($command),
+                                    key: stringify!($arg),
+                                    message: &__tauri_message__,
+                                    acl: &__tauri_acl__,
+                                })?
+                            ),*))
+                        })();
+                        match parsed {
+                            Ok(result) => {
+                                let kind = (&result).async_kind();
+                                let response = kind.future(result).await;
+                                $crate::trace::finish(__caster_call__, &response);
+                                response
+                            }
+                            Err(error) => {
+                                let response = Err(error);
+                                $crate::trace::finish(__caster_call__, &response);
+                                response
+                            }
+                        }
                     });
                     return true;
                 }
@@ -63,6 +74,17 @@ where
     F: Fn(Invoke<R>, &Arc<AppCore>) -> bool + Send + Sync + 'static,
 {
     move |invoke| inner(invoke, &core)
+}
+
+/// Emits an event to the main window and records it without its payload.
+pub fn emit<R: Runtime, S: serde::Serialize + Clone>(
+    app: &tauri::AppHandle<R>,
+    core: &AppCore,
+    name: &str,
+    payload: S,
+) {
+    core.trace_event(name);
+    let _ = tauri::Emitter::emit_to(app, crate::window::MAIN, name, payload);
 }
 
 pub struct Call {
@@ -136,24 +158,86 @@ pub fn run<T>(
 #[derive(Default)]
 pub struct Trace {
     entries: VecDeque<TraceEntry>,
+    writer: Option<LogWriter>,
 }
 
-/// Appends to the ring and file as one critical section, so concurrent commands cannot interleave a rotation.
+enum LogWrite {
+    Entry(TraceEntry),
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+struct LogWriter {
+    tx: std::sync::mpsc::Sender<LogWrite>,
+}
+
+impl LogWriter {
+    fn start(paths: &AppPaths) -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let paths = paths.clone();
+        std::thread::Builder::new()
+            .name("caster-app-ipc-log".into())
+            .spawn(move || {
+                while let Ok(write) = rx.recv() {
+                    match write {
+                        LogWrite::Entry(entry) => append(&paths, &entry),
+                        LogWrite::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { tx })
+    }
+
+    fn flush(&self) {
+        let (done, wait) = std::sync::mpsc::sync_channel(0);
+        if self.tx.send(LogWrite::Flush(done)).is_ok() {
+            let _ = wait.recv();
+        }
+    }
+}
+
+/// Appends to the ring under the mutex; the writer thread alone does file I/O and rotation.
 pub fn record(paths: &AppPaths, trace: &Mutex<Trace>, entry: TraceEntry) {
     let mut trace = crate::projects::lock(trace);
-    append(paths, &entry);
     if trace.entries.len() == RING_MAX {
         trace.entries.pop_front();
     }
-    trace.entries.push_back(entry);
+    trace.entries.push_back(entry.clone());
+    if trace.writer.is_none() {
+        trace.writer = LogWriter::start(paths);
+    }
+    if let Some(writer) = &trace.writer {
+        let _ = writer.tx.send(LogWrite::Entry(entry));
+    }
 }
 
-/// The latest `limit` records, errors before successes and otherwise oldest to newest.
+/// Waits until every record already sent has reached `ipc.log`.
+pub fn flush(trace: &Mutex<Trace>) {
+    if let Some(writer) = &crate::projects::lock(trace).writer {
+        writer.flush();
+    }
+}
+
+/// The latest errors from the whole ring, then the latest successes, each oldest to newest.
 pub fn recent(trace: &Mutex<Trace>, limit: usize) -> Vec<TraceEntry> {
     let trace = crate::projects::lock(trace);
-    let skip = trace.entries.len().saturating_sub(limit);
-    let mut entries: Vec<_> = trace.entries.iter().skip(skip).cloned().collect();
-    entries.sort_by_key(|e| e.ok);
+    let mut entries: Vec<_> = trace.entries.iter().filter(|e| !e.ok).cloned().collect();
+    if entries.len() > limit {
+        entries.drain(..entries.len() - limit);
+    }
+    let remaining = limit - entries.len();
+    let mut successes: Vec<_> = trace
+        .entries
+        .iter()
+        .rev()
+        .filter(|e| e.ok)
+        .take(remaining)
+        .cloned()
+        .collect();
+    successes.reverse();
+    entries.extend(successes);
     entries
 }
 
@@ -193,6 +277,9 @@ fn redacted_args(command: &str, body: &Value) -> Value {
                 )
             })
     };
+    fn clean_key(key: &str) -> String {
+        caster_formats::secrets::redact(key).chars().take(STRING_MAX).collect()
+    }
     fn clean(v: &Value, text: bool, free_text: &impl Fn(&str) -> bool) -> Value {
         match v {
             Value::String(s) if text => json!({"chars": s.chars().count()}),
@@ -210,14 +297,14 @@ fn redacted_args(command: &str, body: &Value) -> Value {
                                 Value::Object(drafts) => Value::Object(
                                     drafts
                                         .iter()
-                                        .map(|(id, text)| (id.clone(), clean(text, true, free_text)))
+                                        .map(|(id, text)| (clean_key(id), clean(text, true, free_text)))
                                         .collect(),
                                 ),
                                 other => clean(other, false, free_text),
                             };
-                            (k.clone(), drafts)
+                            (clean_key(k), drafts)
                         } else {
-                            (k.clone(), clean(v, owner_text, free_text))
+                            (clean_key(k), clean(v, owner_text, free_text))
                         }
                     })
                     .collect(),
@@ -235,18 +322,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn trace_redacts_and_shortens_object_keys() {
+        let token = format!("ghp_{}", "K7q".repeat(12));
+        let long = "k".repeat(250);
+        let cleaned = redacted_args("settings_set", &json!({"patch": {token.clone(): "safe", long: "safe"}}));
+        let text = cleaned.to_string();
+        assert!(!text.contains(&token), "{text}");
+        assert!(
+            cleaned["patch"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|k| k.chars().count() <= STRING_MAX)
+        );
+    }
+
+    #[test]
     fn trace_rotates_ipc_log_past_its_cap() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::at(dir.path());
         std::fs::write(paths.ipc_log(), vec![b'x'; IPC_LOG_MAX as usize + 1]).unwrap();
+        let trace = Mutex::new(Trace::default());
         record(
             &paths,
-            &Mutex::new(Trace::default()),
+            &trace,
             TraceEntry {
                 command: "app_info".into(),
                 ..TraceEntry::default()
             },
         );
+        flush(&trace);
         assert_eq!(
             std::fs::metadata(paths.ipc_log().with_extension("log.1"))
                 .unwrap()

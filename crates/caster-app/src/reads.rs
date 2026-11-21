@@ -6,6 +6,7 @@
 //! settings patch has only the known keys. No argument is a path, a URL, a command or a glob. Registry reads go
 //! through [`run_read`], which runs only the ops of [`READ_OPS`], each of them `Effect::Read` (checked by a test).
 
+use crate::confirm::{Choice, ConfirmRequest};
 use crate::ipc::types::{AppInfo, HistorySpan, ProjectsView, Settings, SmokePage};
 use crate::projects::Slot;
 use crate::state::AppCore;
@@ -244,11 +245,28 @@ pub fn settings_get(core: &AppCore) -> Settings {
     core.settings()
 }
 
-/// `settings_set`: applies the known keys, writes `settings.json` and returns the settings.
+/// `settings_set`: applies the known keys, writes `settings.json` and returns the settings. Enabling DevTools is an
+/// owner act; cancelling its native confirm leaves every setting unchanged.
 pub fn settings_set(core: &AppCore, patch: &Value) -> Result<Settings, CasterError> {
     let patch = crate::settings::parse_patch(patch)?;
     let _write = core.settings_write_lock();
     let current = core.settings();
+    if patch.devtools == Some(true) && !current.devtools {
+        let request = ConfirmRequest::act(
+            "Enable DevTools",
+            "Enable native DevTools for windows opened after this change.",
+            "Enable",
+            false,
+        );
+        let choice = {
+            let confirm = core.confirm()?;
+            let _open = core.confirm_slot().take()?;
+            confirm.ask(&request)
+        };
+        if choice == Choice::Cancel {
+            return Ok(current);
+        }
+    }
     let with_drafts = crate::settings::check_drafts(&current, &patch, |id| core.slot(id).is_some())?;
     let next = crate::settings::apply(&with_drafts, &patch);
     crate::settings::save(&core.paths, &next)?;

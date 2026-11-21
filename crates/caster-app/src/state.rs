@@ -71,6 +71,8 @@ pub struct AppCore {
     close_hook: Mutex<Option<WindowHook>>,
     quit_hook: Mutex<Option<WindowHook>>,
     devtools_hook: Mutex<Option<WindowHook>>,
+    /// Whether the current window was built with native DevTools.
+    window_devtools: AtomicBool,
     /// Held across `settings_set`'s read, apply and write, so two quick patches cannot lose one.
     settings_write: Mutex<()>,
     /// The page's `--smoke` report, until the smoke driver takes it.
@@ -137,6 +139,7 @@ impl AppCore {
             close_hook: Mutex::new(None),
             quit_hook: Mutex::new(None),
             devtools_hook: Mutex::new(None),
+            window_devtools: AtomicBool::new(false),
             settings_write: Mutex::new(()),
             smoke_inbox: Mutex::new(None),
             open_needs: AtomicBool::new(false),
@@ -244,7 +247,6 @@ impl AppCore {
         let hook = lock(&self.mode_hook).take();
         if let Some(h) = hook {
             let m = self.mode();
-            self.trace_event("mode:changed");
             h(&m);
             let mut slot = lock(&self.mode_hook);
             if slot.is_none() {
@@ -347,7 +349,6 @@ impl AppCore {
             changed
         };
         if changed && let Some(e) = self.emitter() {
-            self.trace_event("owner:changed");
             e.owner_changed(&now);
         }
         facts
@@ -406,6 +407,10 @@ impl AppCore {
         crate::trace::recent(&self.trace, limit)
     }
 
+    pub fn flush_trace(&self) {
+        crate::trace::flush(&self.trace);
+    }
+
     /// Sets what a theme change does to the window.
     pub fn set_theme_hook(&self, hook: ThemeHook) {
         *lock(&self.theme_hook) = Some(hook);
@@ -427,11 +432,21 @@ impl AppCore {
         *lock(&self.devtools_hook) = Some(hook);
     }
 
+    pub fn set_window_devtools(&self, enabled: bool) {
+        self.window_devtools.store(enabled, Ordering::SeqCst);
+    }
+
     pub fn show_devtools(&self) -> Result<(), CasterError> {
         if !self.settings().devtools {
             return Err(CasterError::new(
                 ErrorCode::Usage,
                 "DevTools are off; enable them in Settings first",
+            ));
+        }
+        if !self.window_devtools.load(Ordering::SeqCst) {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "this window was built without DevTools; reopen the window after enabling them",
             ));
         }
         if let Some(h) = lock(&self.devtools_hook).as_ref() {

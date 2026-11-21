@@ -127,15 +127,11 @@ impl<R: tauri::Runtime> Console for NativeConsole<R> {
     }
 
     fn changed(&self, ev: &crate::ipc::types::StartChanged) {
-        use tauri::Emitter;
-        self.core.trace_event("start:changed");
-        let _ = self.app.emit_to(crate::window::MAIN, "start:changed", ev);
+        crate::trace::emit(&self.app, &self.core, "start:changed", ev);
     }
 
     fn executors_changed(&self, ev: &crate::ipc::types::ExecutorsChanged) {
-        use tauri::Emitter;
-        self.core.trace_event("executors:changed");
-        let _ = self.app.emit_to(crate::window::MAIN, "executors:changed", ev);
+        crate::trace::emit(&self.app, &self.core, "executors:changed", ev);
     }
 }
 

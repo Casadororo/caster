@@ -56,7 +56,7 @@ use crate::state::AppCore;
 use crate::worker::Emit;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tauri::{Emitter, Manager, Runtime};
+use tauri::{Manager, Runtime};
 
 /// The app's commands, state and plugins on a builder: shared by [`run`] and the wiring tests, which build on
 /// `tauri::test::mock_builder()` with the real context. The dialog and the hand-off's plugins are used from Rust
@@ -149,8 +149,7 @@ impl<R: Runtime> TauriEmit<R> {
 
 impl<R: Runtime> Emit for TauriEmit<R> {
     fn projects_changed(&self, core: &AppCore) {
-        self.core.trace_event("projects:changed");
-        let _ = self.app.emit_to(window::MAIN, "projects:changed", core.projects_view());
+        trace::emit(&self.app, &self.core, "projects:changed", core.projects_view());
         tray::update(&self.app, &self.core);
         let window_focused = self
             .app
@@ -188,26 +187,23 @@ impl<R: Runtime> Emit for TauriEmit<R> {
     }
 
     fn status_changed(&self, ev: &StatusChanged) {
-        self.core.trace_event("status:changed");
-        let _ = self.app.emit_to(window::MAIN, "status:changed", ev);
+        trace::emit(&self.app, &self.core, "status:changed", ev);
     }
 
     fn notice(&self, n: &Notice) {
-        self.core.trace_event("app:notice");
-        let _ = self.app.emit_to(window::MAIN, "app:notice", n);
+        trace::emit(&self.app, &self.core, "app:notice", n);
     }
 
     fn feed_appended(&self, ev: &crate::ipc::types::FeedAppended) {
-        self.core.trace_event("feed:appended");
-        let _ = self.app.emit_to(window::MAIN, "feed:appended", ev);
+        trace::emit(&self.app, &self.core, "feed:appended", ev);
     }
 
     fn owner_changed(&self, c: &OwnerCheck) {
-        let _ = self.app.emit_to(window::MAIN, "owner:changed", c);
+        trace::emit(&self.app, &self.core, "owner:changed", c);
     }
 
     fn mode_changed(&self, mode: &AppMode) {
-        let _ = self.app.emit_to(window::MAIN, "mode:changed", mode);
+        trace::emit(&self.app, &self.core, "mode:changed", mode);
         tray::update(&self.app, &self.core);
         if let Some(w) = self.app.get_webview_window(window::MAIN) {
             window::fit_mode(&w, &self.core, mode.mode == crate::ipc::types::ModeWord::Project);

@@ -50,6 +50,7 @@ fn trace_records_every_command_with_redacted_args() {
     let long = "x".repeat(250);
     assert!(call("project_status", json!({"project": format!("{long}{token}")})).is_err());
 
+    core.flush_trace();
     let log = std::fs::read_to_string(core.paths.ipc_log()).unwrap();
     assert!(!log.contains(&token), "the secret reached ipc.log: {log}");
     assert!(!log.contains("private answer"), "owner text reached ipc.log: {log}");
@@ -64,6 +65,29 @@ fn trace_records_every_command_with_redacted_args() {
         .deserialize::<Value>()
         .unwrap();
     assert_eq!(diagnostics["versions"]["app"], caster_app::version::APP_VERSION);
+}
+
+#[test]
+fn argument_parse_failure_is_traced_once() {
+    let app = App::new();
+    let core = Arc::new(app.core);
+    let tauri_app = caster_app::builder(core.clone(), mock_builder())
+        .build(tauri::generate_context!())
+        .expect("the mock app builds");
+    let webview = tauri::WebviewWindowBuilder::new(&tauri_app, "main", Default::default())
+        .build()
+        .expect("the main window");
+
+    assert!(get_ipc_response(&webview, request("project_status", json!({"project": 42}))).is_err());
+    let entries = core.recent_trace(500);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(!entries[0].ok && entries[0].error.as_deref() == Some("IPC"));
+    core.flush_trace();
+    let log = std::fs::read_to_string(core.paths.ipc_log()).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    let entry: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert_eq!(entry["command"], "project_status");
+    assert_eq!(entry["error"], "IPC");
 }
 
 #[test]
@@ -91,6 +115,7 @@ fn diagnostics_reports_owner_facts_and_recent_errors() {
     assert!(d.paths.user_config.is_some() && d.paths.ops_dir.is_some());
     assert_eq!(d.owner_facts.len(), 5);
     assert!(d.owner_facts.iter().any(|f| f.name == "launch" && f.ok));
+    assert!(d.owner_facts.iter().any(|f| f.name == "cli_version" && !f.ok));
     assert_eq!(d.trace.len(), 200);
     assert!(
         !d.trace[0].ok && d.trace[0].error.as_deref() == Some("USAGE"),
@@ -100,6 +125,22 @@ fn diagnostics_reports_owner_facts_and_recent_errors() {
     assert!(d.trace.iter().filter(|e| e.event).all(|e| e.args == Value::Null));
     assert_eq!(d.app_log.len(), 50);
     assert_eq!(d.app_log[0], "line 11");
+}
+
+#[test]
+fn diagnostics_keeps_an_error_before_three_hundred_events() {
+    let app = App::new();
+    let core = app.core;
+    let _ = trace::run(&core, "project_status", json!({"project": "nope"}), || {
+        reads::project_status(&core, "nope")
+    });
+    for _ in 0..300 {
+        core.trace_event("projects:changed");
+    }
+    let d = diagnostics::get(&core);
+    assert_eq!(d.trace.len(), 200);
+    assert_eq!(d.trace[0].command, "project_status");
+    assert!(!d.trace[0].ok && d.trace[0].error.as_deref() == Some("USAGE"));
 }
 
 #[test]
@@ -139,6 +180,11 @@ fn devtools_open_refuses_while_the_setting_is_off() {
     let mut settings = core.settings();
     settings.devtools = true;
     core.set_settings(settings);
+    let error = core.show_devtools().unwrap_err();
+    assert!(error.message.contains("reopen the window"), "{error}");
+    assert!(!opened.load(Ordering::SeqCst));
+
+    core.set_window_devtools(true);
     core.show_devtools().unwrap();
     assert!(opened.load(Ordering::SeqCst));
 }

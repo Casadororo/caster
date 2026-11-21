@@ -13,7 +13,7 @@ use crate::state::AppCore;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager, Runtime};
+use tauri::{Manager, Runtime};
 
 /// The longest wait for the page's report.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
@@ -208,8 +208,7 @@ pub fn start<R: Runtime>(app: tauri::AppHandle<R>, core: Arc<AppCore>, file: Pat
                 if started.elapsed() >= TIMEOUT {
                     break timed_out(origin(), &core.paths, &crate::paths::written());
                 }
-                core.trace_event("smoke:run");
-                let _ = app.emit_to(crate::window::MAIN, "smoke:run", ());
+                crate::trace::emit(&app, &core, "smoke:run", ());
                 // The page may still be loading: wait a second for its report, then nudge again.
                 let until = Instant::now() + NUDGE;
                 while Instant::now() < until && !core.smoke_waiting() {

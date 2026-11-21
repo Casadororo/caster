@@ -395,19 +395,25 @@ fn app_command_signatures_match_the_manifest() {
         let want: Vec<(String, String)> = spec.args.iter().map(|a| (a.name.to_string(), rust_type(a))).collect();
         assert_eq!(params, &want, "{name}");
     }
-    // The handler registered with Tauri lists the same commands.
+    // The handler macro lists the same commands and argument names as the manifest.
     let lib = std::fs::read_to_string(format!("{CRATE}/src/lib.rs")).unwrap();
-    let list = lib
-        .split_once("generate_handler![")
-        .and_then(|(_, r)| r.split_once(']'))
-        .map(|(l, _)| l)
-        .expect("generate_handler! in lib.rs");
-    let registered: Vec<&str> = list
-        .lines()
-        .map(|s| s.trim().split('(').next().unwrap_or_default().trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    assert_eq!(registered, COMMANDS);
+    let registered = handler_macro(&lib);
+    let names: Vec<&str> = registered.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, COMMANDS);
+    for (name, args) in registered {
+        assert_eq!(args.first().map(String::as_str), Some("core"), "{name}");
+        let spec = COMMAND_SPECS.iter().find(|c| c.name == name).unwrap();
+        let want: Vec<String> = spec.args.iter().map(|a| a.name.to_string()).collect();
+        assert_eq!(&args[1..], want, "{name}");
+    }
+    let probe = "generate_handler![ // ]\n app_info(core), /* ] */ project_status(\n core, project,\n),]";
+    assert_eq!(
+        handler_macro(probe),
+        vec![
+            ("app_info".into(), vec!["core".into()]),
+            ("project_status".into(), vec!["core".into(), "project".into()]),
+        ]
+    );
 
     // The parser sees a forbidden parameter.
     let probe = "#[tauri::command]\npub async fn focus_project(core: State<'_, Shared>, path: String) -> R {";
