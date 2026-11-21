@@ -284,6 +284,9 @@ fn app_quota_tick_writes_only_the_shared_quota_cache() {
     std::fs::write(&world.user_file, text).unwrap();
     let core = core_for(&world, launch_c(&world));
     assert!(core.quota_period().is_some(), "quotas are on");
+    let ctx = core.slot("demo").unwrap().factory().unwrap()().unwrap();
+    let providers: Vec<&str> = ctx.providers.quotas.iter().map(|q| q.name()).collect();
+    assert_eq!(providers, ["claude"], "the app reads Claude quota only");
     // The quota tick runs the registry op `quota`, which keeps the CLI's own quota cache (architecture §5), shared
     // with the CLI: the one place outside the app data dir where the D1a app may write (§3.11).
     let cache = caster_state::paths::quota_dir(&core.user);
@@ -309,6 +312,30 @@ fn app_quota_tick_writes_only_the_shared_quota_cache() {
             p.display()
         );
     }
+}
+
+#[test]
+fn project_status_reads_no_executor_quota() {
+    let world = caster_testkit::worlds::status_demo();
+    // A Kimi executor with its quota on, in the user config: the app must still read Claude's quota alone.
+    let scratch = world.scratch().display().to_string().replace('\\', "/");
+    let kimi = format!(
+        "\n[[executors]]\nname = \"kimi\"\nkind = \"kimi\"\nproject = \"demo\"\nclone = '{scratch}/clone'\n\
+         home = '{scratch}/home'\ncli = 'caster-test-no-kimi'\nquota = true\n"
+    );
+    let text = std::fs::read_to_string(&world.user_file)
+        .unwrap()
+        .replace("claude = false", "claude = true");
+    std::fs::write(&world.user_file, text + &kimi).unwrap();
+    let core = core_for(&world, launch_c(&world));
+    let ctx = core.slot("demo").unwrap().factory().unwrap()().unwrap();
+    let providers: Vec<&str> = ctx.providers.quotas.iter().map(|q| q.name()).collect();
+    assert_eq!(providers, ["claude"], "no executor quota is read, whatever the user config lists");
+    let quota = reads::run_read(&core, &ctx, "quota", json!({})).unwrap();
+    assert!(
+        !quota.to_string().to_lowercase().contains("kimi"),
+        "the quota read names no executor: {quota}"
+    );
 }
 
 #[test]

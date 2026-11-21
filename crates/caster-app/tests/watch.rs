@@ -105,12 +105,12 @@ fn app_read_ops_do_not_mark_dirty() {
         "a read marked a project dirty"
     );
 
-    // What caster's reads and running executors write all the time never counts either.
+    // What caster's reads and running agents write all the time never counts either.
     std::fs::write(ops.join("snapshot.json"), "{}").unwrap();
     std::fs::write(ops.join(".snapshot.json.1-0.tmp"), "{}").unwrap();
     std::fs::write(ops.join("hooks.log"), "x\n").unwrap();
-    std::fs::create_dir_all(ops.join("runs/kimi")).unwrap();
-    std::fs::write(ops.join("runs/kimi/G1-S1.jsonl"), "{}\n").unwrap();
+    std::fs::create_dir_all(ops.join("runs/claude")).unwrap();
+    std::fs::write(ops.join("runs/claude/G1-S1.jsonl"), "{}\n").unwrap();
     std::fs::create_dir_all(ops.join("txn/1")).unwrap();
     std::fs::write(ops.join("txn/1/journal.json"), "{}").unwrap();
     assert_eq!(
@@ -120,7 +120,7 @@ fn app_read_ops_do_not_mark_dirty() {
     );
 
     // The control: a ledger entry, a run's start and a git ref move the state, and each marks the project.
-    for change in [ops.join("ledger.jsonl"), ops.join("runs/kimi/G1-S1.lock")] {
+    for change in [ops.join("ledger.jsonl"), ops.join("runs/claude/G1-S1.lock")] {
         clear(&core);
         let mut f = std::fs::OpenOptions::new()
             .create(true)

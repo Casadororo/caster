@@ -63,7 +63,6 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
     session_start_state: { state: 'none', session: null, since: null, exit: null, note: 'No live orchestrator was found.' },
     session_start: { state: 'none', session: null, since: null, exit: null, note: 'No live orchestrator was found.' },
     session_open_terminal: null,
-    executors_list: { list: { executors: [] }, add: ['kimi', 'codex'], steps: {} },
     settings_get: snapshot('settings_get'),
     settings_set: (a: Record<string, unknown>) => ({
       ...(snapshot('settings_get') as object),

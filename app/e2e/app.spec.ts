@@ -21,7 +21,6 @@ test('e2e_every_screen_and_fixture_state_renders', async ({ page }) => {
   }
   await expect(page.getByTestId('session-compose')).toHaveCount(0);
   await expect(page.getByText('Start orchestrator')).toHaveCount(0);
-  await expect(page.getByText('Executor runs')).toHaveCount(0);
 
   const fixtures = [
     ['default', 'launcher', 'Recent projects'],

@@ -1,4 +1,4 @@
-//! Visible consoles for owner-confirmed commands (docs/design/app.md §10.7, §10.8). The closed command enum builds
+//! Visible consoles for owner-confirmed commands (docs/design/app.md §10.7). The closed command enum builds
 //! argv in Rust; the native implementation opens it directly and never writes to the child. Tests use
 //! [`RecordingConsole`].
 
@@ -13,31 +13,10 @@ use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// The launcher `caster executor install` wrote for an executor: `<home>/caster/launch.cmd` (`launch.sh` off
-/// Windows), the vendor CLI with the run's environment. Built only by [`crate::executors`] from the project's
-/// context (the executor home of its machine entry), never from the webview; the app neither reads nor writes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launcher(PathBuf);
-
-impl Launcher {
-    /// `caster_exec::paths::caster_dir(home)` joined with `caster_exec::launcher_name()`: the same two names, which
-    /// the app cannot import (it does not depend on caster-exec).
-    pub(crate) fn in_home(home: &Path) -> Self {
-        let name = if cfg!(windows) { "launch.cmd" } else { "launch.sh" };
-        Self(home.join("caster").join(name))
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleCommand {
     /// `<caster> up` in the project's main root (D8b).
     Up,
-    /// The executor's launcher, with no argument, in its clone (D8c): the owner logs the vendor CLI in there.
-    ExecutorLogin(Launcher),
 }
 
 impl ConsoleCommand {
@@ -48,7 +27,6 @@ impl ConsoleCommand {
                     .ok_or_else(|| CasterError::new(ErrorCode::NotFound, "no caster CLI beside the app or on PATH"))?;
                 Ok(vec![caster.to_string_lossy().into_owned(), "up".into()])
             }
-            ConsoleCommand::ExecutorLogin(launcher) => Ok(vec![launcher.0.to_string_lossy().into_owned()]),
         }
     }
 }
@@ -106,8 +84,6 @@ impl ConsoleChild for Child {
 pub trait Console: Send + Sync {
     fn open(&self, argv: &[String], cwd: &Path) -> Result<Box<dyn ConsoleChild>, CasterError>;
     fn changed(&self, _ev: &crate::ipc::types::StartChanged) {}
-    /// `executors:changed`, from the login polling (§10.9).
-    fn executors_changed(&self, _ev: &crate::ipc::types::ExecutorsChanged) {}
 }
 
 pub struct NativeConsole<R: tauri::Runtime> {
@@ -129,10 +105,6 @@ impl<R: tauri::Runtime> Console for NativeConsole<R> {
     fn changed(&self, ev: &crate::ipc::types::StartChanged) {
         crate::trace::emit(&self.app, &self.core, "start:changed", ev);
     }
-
-    fn executors_changed(&self, ev: &crate::ipc::types::ExecutorsChanged) {
-        crate::trace::emit(&self.app, &self.core, "executors:changed", ev);
-    }
 }
 
 pub(crate) struct Start {
@@ -153,7 +125,6 @@ pub struct RecordingConsole {
     exits: Mutex<VecDeque<i32>>,
     children: Mutex<Vec<Arc<Mutex<Option<i32>>>>>,
     events: Mutex<Vec<crate::ipc::types::StartChanged>>,
-    executor_events: Mutex<Vec<crate::ipc::types::ExecutorsChanged>>,
 }
 
 impl RecordingConsole {
@@ -171,11 +142,6 @@ impl RecordingConsole {
     /// Every `start:changed` event so far.
     pub fn events(&self) -> Vec<crate::ipc::types::StartChanged> {
         lock(&self.events).clone()
-    }
-
-    /// Every `executors:changed` event so far.
-    pub fn executor_events(&self) -> Vec<crate::ipc::types::ExecutorsChanged> {
-        lock(&self.executor_events).clone()
     }
 
     pub fn exit(&self, index: usize, code: i32) {
@@ -210,10 +176,6 @@ impl Console for RecordingConsole {
 
     fn changed(&self, ev: &crate::ipc::types::StartChanged) {
         lock(&self.events).push(ev.clone());
-    }
-
-    fn executors_changed(&self, ev: &crate::ipc::types::ExecutorsChanged) {
-        lock(&self.executor_events).push(ev.clone());
     }
 }
 

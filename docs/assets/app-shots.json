@@ -39,14 +39,10 @@
     {
       "file": "app-session.png",
       "route": "#/session?theme=dark"
-    },
-    {
-      "file": "app-diagnostics.png",
-      "route": "#/diagnostics?theme=dark"
     }
   ],
   "inputs": {
-    "fixture_ipc": "31ed7fac02bbf36804754d5e3837f5d3187f92810830796625c62c4067f27bec",
-    "fixture_build": "11f2fe2ae2deb4eb3e38701b8af46e54bdaa0e29123cc26e385585ebe61aae0a"
+    "fixture_ipc": "c30702fddf1fb46adb4c410140191b8e9e45dc311145cd96b0b0cf7df7e19183",
+    "fixture_build": "875b774556c1d5196852cbcb3d4dece14fe4bbdd718e928e8d2aea6b9429163e"
   }
 }
