@@ -6,8 +6,8 @@
 //! [`crate::command_list::COMMANDS`], in order, and that the committed `ipc.json` is current.
 
 use crate::ipc::types::{
-    ActOutcome, AppInfo, FeedAppended, HistorySpan, Notice, OwnerCheck, ProjectsView, SendResult, Settings,
-    SettingsPatch, SmokePage, StatusChanged,
+    ActOutcome, AppInfo, FeedAppended, HistorySpan, Notice, OwnerCheck, ProjectsView, Settings, SettingsPatch,
+    SmokePage, StatusChanged,
 };
 use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
 use caster_contracts::review::ReviewShow;
@@ -48,8 +48,6 @@ pub enum Input {
     Reason,
     /// A queue note: free text of at most 500 characters, secret-linted.
     Note,
-    /// A session message: free text of at most 8,000 characters, secret-linted.
-    Message,
     /// A launcher row's opaque key (`p` and 16 hex digits): Rust maps it back to the folder it listed (§11.5).
     RowKey,
     /// A new project's folder name: 1 to 64 of `A-Z a-z 0-9 . _ -`, checked as `ProjectName` in Rust (§11.2).
@@ -68,7 +66,6 @@ impl Input {
             Input::Answer => "answer",
             Input::Reason => "reason",
             Input::Note => "note",
-            Input::Message => "message",
             Input::RowKey => "row_key",
             Input::ProjectName => "project_name",
         }
@@ -80,7 +77,6 @@ impl Input {
             Input::Answer => Some(crate::acts::ANSWER_MAX),
             Input::Reason => Some(crate::acts::REASON_MAX),
             Input::Note => Some(crate::acts::NOTE_MAX),
-            Input::Message => Some(crate::acts::MESSAGE_MAX),
             Input::RowKey => Some(crate::launcher::ROW_KEY_LEN),
             Input::ProjectName => Some(crate::launcher::ProjectName::MAX),
             Input::ProjectId | Input::SliceId | Input::Date | Input::Gate | Input::CheckId | Input::ExecutorName => {
@@ -336,14 +332,14 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         args: &[PROJECT, REASON],
         returns: Shape::App("ActOutcomeOwnerAct"),
         confirm: true,
-        about: "Puts work on hold after the native confirm (registry op `hold`, provenance app); \"tell\" hands its nudge over.",
+        about: "Puts work on hold after the native confirm (registry op `hold`, provenance app).",
     },
     CommandSpec {
         name: "act_go",
         args: &[PROJECT, REASON],
         returns: Shape::App("ActOutcomeOwnerAct"),
         confirm: true,
-        about: "Lifts the hold after the native confirm (registry op `go`, provenance app); \"tell\" hands its nudge over.",
+        about: "Lifts the hold after the native confirm (registry op `go`, provenance app).",
     },
     CommandSpec {
         name: "act_signoff",
@@ -377,7 +373,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         ],
         returns: Shape::App("ActOutcomeAskAnswer"),
         confirm: true,
-        about: "Answers an open question after the native confirm (registry op `ask.answer`, provenance app).",
+        about: "Answers an open question after the native confirm (registry op `ask.answer`, provenance app); it only records, and tells no session.",
     },
     CommandSpec {
         name: "act_allow_protected",
@@ -413,20 +409,6 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         returns: Shape::Contract("caster.session.feed/1"),
         confirm: false,
         about: "The orchestrator's latest feed page, or the older page before an item's sequence number.",
-    },
-    CommandSpec {
-        name: "session_send",
-        args: &[
-            PROJECT,
-            Arg {
-                name: "text",
-                ty: ArgType::Str(Input::Message),
-                optional: false,
-            },
-        ],
-        returns: Shape::App("SendResult"),
-        confirm: true,
-        about: "Copies a sanitised message and opens its session after the native confirm; the owner pastes and presses Enter.",
     },
     CommandSpec {
         name: "session_open_terminal",
@@ -753,7 +735,6 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("SettingsPatch", input::<SettingsPatch>()),
         ("StatusChanged", output::<StatusChanged>()),
         ("FeedAppended", output::<FeedAppended>()),
-        ("SendResult", output::<SendResult>()),
         ("FeedSequence", feed_sequence()),
         ("Notice", output::<Notice>()),
         ("SmokePage", input::<SmokePage>()),

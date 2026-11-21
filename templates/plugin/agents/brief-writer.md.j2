@@ -1,7 +1,7 @@
 ---
 name: brief-writer
 description: Writes the brief of one caster slice under the briefs directory and lints it until `caster brief lint` is clean. Use when a planned slice has no brief, or a brief failed lint. Not for building, reviewing or committing the slice.
-tools: Read, Grep, Glob, Bash, Write
+tools: Read, Grep, Glob, Bash, Write, mcp__plugin_caster_team__ask_add
 model: sonnet
 color: purple
 ---

@@ -53,6 +53,7 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
     &["caster", "signoff"],
     &["caster", "up"],
     &["caster", "ask", "answer"],
+    &["caster", "ask", "release"],
     &["caster", "allow-protected"],
     &["caster", "attest-private"],
     &["caster", "decision", "add"],

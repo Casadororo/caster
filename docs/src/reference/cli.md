@@ -29,7 +29,7 @@ Commands:
   budget           The budget verdict, the pace and the calibration
   quota            Quota windows per provider, with their history
   recover          Recovery actions after a cut, a dead run or a stale lane
-  ask              Commands: add, list, answer, board
+  ask              Commands: add, list, answer, release, board
   decision         Commands: add, list
   owner            Commands: state
   hold             Put work on hold (owner act)
@@ -974,16 +974,17 @@ Global options:
 ## `caster ask`
 
 ```text
-Commands: add, list, answer, board
+Commands: add, list, answer, release, board
 
 Usage: caster ask [OPTIONS] <COMMAND>
 
 Commands:
-  add     Add a question for the owner
-  list    List the owner's questions
-  answer  Answer a question (owner act)
-  board   The questions as a board, optionally as an HTML file
-  help    Print this message or the help of the given subcommand(s)
+  add      Add a question for the owner
+  list     List the owner's questions
+  answer   Answer a question (owner act)
+  release  Resume the engine's waiting steps now, with defaults for the unanswered (owner act)
+  board    The questions as a board, optionally as an HTML file
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -1065,6 +1066,29 @@ Usage: caster ask answer [OPTIONS] <N> <TEXT>
 Arguments:
   <N>     
   <TEXT>  
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --plan             Print the plan and change nothing [alias: --dry-run]
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster ask release`
+
+```text
+Resume the engine's waiting steps now, with defaults for the unanswered (owner act)
+
+Usage: caster ask release [OPTIONS]
 
 Options:
   -h, --help  Print help

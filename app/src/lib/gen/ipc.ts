@@ -2,7 +2,7 @@
 // change the Rust types and run `cargo xtask app build` (docs/design/app.md §3.7).
 
 import { ipc, type Unlisten } from '../ipc';
-import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, ExecutorStepKind, ExecutorsChanged, ExecutorsView, FeedAppended, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SendResult, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
+import type { ActOutcomeAskAnswer, ActOutcomeOwnerAct, ActOutcomeQueueNote, AdoptStepKind, AdoptView, AppInfo, AppMode, AskList, Budget, ChecksView, DecisionList, ExecutorStepKind, ExecutorsChanged, ExecutorsView, FeedAppended, FeedSequence, HistorySpan, LauncherView, NextOutput, Notice, OwnerCheck, OwnerLanguage, OwnerState, ProjectsView, QuestionNumber, QueueShow, QuotaOutput, ReviewShow, SessionFeed, Settings, SettingsPatch, SliceDetail, SmokePage, StageExplain, StartChanged, StartState, StatusChanged, StatusSnapshot } from './contracts';
 
 /** The app's version, the owner check, the settings and the user config file. */
 export function appInfo(): Promise<AppInfo> {
@@ -99,12 +99,12 @@ export function nextActions(project: string): Promise<NextOutput> {
   return ipc().invoke<NextOutput>('next_actions', { project });
 }
 
-/** Puts work on hold after the native confirm (registry op `hold`, provenance app); "tell" hands its nudge over. */
+/** Puts work on hold after the native confirm (registry op `hold`, provenance app). */
 export function actHold(project: string, reason?: string): Promise<ActOutcomeOwnerAct> {
   return ipc().invoke<ActOutcomeOwnerAct>('act_hold', { project, reason });
 }
 
-/** Lifts the hold after the native confirm (registry op `go`, provenance app); "tell" hands its nudge over. */
+/** Lifts the hold after the native confirm (registry op `go`, provenance app). */
 export function actGo(project: string, reason?: string): Promise<ActOutcomeOwnerAct> {
   return ipc().invoke<ActOutcomeOwnerAct>('act_go', { project, reason });
 }
@@ -114,7 +114,7 @@ export function actSignoff(project: string, gate: string, reason?: string): Prom
   return ipc().invoke<ActOutcomeOwnerAct>('act_signoff', { project, gate, reason });
 }
 
-/** Answers an open question after the native confirm (registry op `ask.answer`, provenance app). */
+/** Answers an open question after the native confirm (registry op `ask.answer`, provenance app); it only records, and tells no session. */
 export function actAnswer(project: string, n: QuestionNumber, answer: string): Promise<ActOutcomeAskAnswer> {
   return ipc().invoke<ActOutcomeAskAnswer>('act_answer', { project, n, answer });
 }
@@ -132,11 +132,6 @@ export function queueNote(project: string, text: string): Promise<ActOutcomeQueu
 /** The orchestrator's latest feed page, or the older page before an item's sequence number. */
 export function sessionFeed(project: string, before?: FeedSequence): Promise<SessionFeed> {
   return ipc().invoke<SessionFeed>('session_feed', { project, before });
-}
-
-/** Copies a sanitised message and opens its session after the native confirm; the owner pastes and presses Enter. */
-export function sessionSend(project: string, text: string): Promise<SendResult> {
-  return ipc().invoke<SendResult>('session_send', { project, text });
 }
 
 /** Opens the orchestrator in a visible terminal after the owner's click, without handing over text. */

@@ -7,7 +7,8 @@
 //! marker is not a question.
 //!
 //! Two layouts parse with the same reader. The standard layout has bold field markers (`**Question:**`,
-//! `**Context:**`, `**Options:** (a) …; (b) …`, `**Default:**`, `**Blocks:**`, `**Source:**`). The legacy layout
+//! `**Context:**`, `**Options:** (a) …; (b) …`, `**Default:**`, `**Blocks:**`, `**Source:**`, and `**Step:**`, the
+//! engine step that asked, which caster writes and which no locale renames). The legacy layout
 //! has none: prose, numbered options with `(<default>: X)` and `(<recommend>)` marks, and an answer marker per
 //! option; it is read by [`parse_item`]. The marker words come from the locale (`Answer`, `Resposta` …) and are
 //! matched without case.
@@ -288,6 +289,9 @@ pub fn board_html(qs: &[Question], loc: &Locale) -> String {
             if let Some(s) = &q.source {
                 meta.push(format!("<b>{}:</b> {}", esc(&m.source), esc(s)));
             }
+            if let Some(s) = &q.step {
+                meta.push(format!("<b>{}:</b> {}", esc(&m.step), esc(s)));
+            }
             if !meta.is_empty() {
                 h.push_str(&format!("<p class=\"meta\">{}</p>\n", meta.join(" · ")));
             }
@@ -370,6 +374,9 @@ static OPTION_KEY: LazyLock<Regex> =
 static LIST_ITEM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:(\d+|[A-Za-z])[.)]|[-*])\s+(.*)$").expect("list item"));
 
+/// The marker of the engine step that asked a question (engine §7): written by caster, the same in every locale.
+const STEP_WORD: &str = "Step";
+
 /// The locale's marker words, with `en` fallbacks, and the regexes built from them.
 struct Markers {
     answer: String,
@@ -379,6 +386,8 @@ struct Markers {
     options: String,
     blocks: String,
     source: String,
+    /// The engine step that asked: caster's own field, always `Step`.
+    step: String,
     recommend: Vec<String>,
     /// An answer marker, plain or bold.
     answer_re: Regex,
@@ -427,7 +436,8 @@ impl Markers {
         let e = regex::escape;
         let (a, d) = (e(&answer), e(&default));
         let recs = recommend.iter().map(|r| e(r)).collect::<Vec<_>>().join("|");
-        let fields = [&question, &context, &options, &default, &blocks, &source]
+        let step = STEP_WORD.to_string();
+        let fields = [&question, &context, &options, &default, &blocks, &source, &step]
             .iter()
             .map(|w| e(w))
             .collect::<Vec<_>>()
@@ -452,6 +462,7 @@ impl Markers {
             options,
             blocks,
             source,
+            step,
             recommend,
         }
     }
@@ -471,6 +482,8 @@ impl Markers {
             Some(Field::Blocks)
         } else if eq(&self.source) {
             Some(Field::Source)
+        } else if eq(&self.step) {
+            Some(Field::Step)
         } else {
             None
         }
@@ -485,6 +498,7 @@ enum Field {
     Default,
     Blocks,
     Source,
+    Step,
     Answer,
 }
 
@@ -674,6 +688,13 @@ fn build(b: &Block, body: &[&str], m: &Markers, loc: &Locale) -> Option<Question
                     .collect();
             }
             Field::Source if q.source.is_none() => q.source = (!is_none_word(&value)).then_some(value),
+            Field::Step if q.step.is_none() => {
+                q.step = value
+                    .split_whitespace()
+                    .next()
+                    .filter(|s| !is_none_word(s))
+                    .map(str::to_string);
+            }
             _ => {}
         }
     }
@@ -921,6 +942,9 @@ fn render_block(n: u32, q: &NewQuestion, level: usize, m: &Markers) -> Vec<Strin
     if let Some(s) = q.source.as_deref().map(one_line).filter(|s| !s.is_empty()) {
         second.push(format!("**{}:** {s}", m.source));
     }
+    if let Some(s) = q.step.as_deref().map(one_line).filter(|s| !s.is_empty()) {
+        second.push(format!("**{}:** {s}", m.step));
+    }
     if !second.is_empty() {
         v.push(second.join("   "));
     }
@@ -1010,6 +1034,31 @@ mod tests {
             );
         }
         assert!(add_checked("", &base(), &Locale::default()).is_ok());
+    }
+
+    #[test]
+    fn questions_keep_the_asking_step() {
+        let mut q = NewQuestion::default();
+        q.title = "Retry policy".into();
+        q.question = "Retry or fail fast?".into();
+        q.default = Some("retry".into());
+        q.blocks = vec!["G1-S2".into()];
+        q.step = Some("20261120-0003-build-G1-S1".into());
+        // `Step` is caster's own marker, the same in every locale.
+        for loc in [legacy(), Locale::default()] {
+            let (text, n) = add_checked("", &q, &loc).unwrap();
+            assert!(text.contains("**Step:** 20261120-0003-build-G1-S1"), "{text}");
+            let parsed = parse(&text, &loc);
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].n, n);
+            assert_eq!(parsed[0].step.as_deref(), Some("20261120-0003-build-G1-S1"), "{text}");
+            assert_eq!(parsed[0].blocks, ["G1-S2"]);
+        }
+        let mut plain = q.clone();
+        plain.step = None;
+        let (text, _) = add_checked("", &plain, &Locale::default()).unwrap();
+        assert!(!text.contains("Step"), "{text}");
+        assert_eq!(parse(&text, &Locale::default())[0].step, None);
     }
 
     #[test]

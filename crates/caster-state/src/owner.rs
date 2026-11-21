@@ -4,17 +4,24 @@
 //! stdout; from the desktop app, its own owner check) and are recorded as `owner.act` ledger lines whose provenance
 //! and source follow `ctx.surface`: `tty` and `{cli, role}` from the CLI, `app` and `{app: true}` from the app
 //! (app.md §3.10). Every free text passes the secret lint before it is written anywhere (R-SECRET-01).
+//!
+//! A question asked from an engine step's session records that step (engine §7): `ask add` reads the step from the
+//! session's environment (`CASTER_ENGINE_STEP`, which the engine set and the agent cannot change for the MCP server
+//! Claude Code started) and takes it only when a step token registered a session for that step in `sessions.json`,
+//! as the SessionStart hook writes it. No argument names the step. A session that names a step no token registered
+//! is refused.
 
 use crate::paths::{git_env, integration_dir, project_path, user_name};
+use caster_contracts::engine::StepState;
 use caster_contracts::flow::Plan;
 use caster_contracts::input::AskAddInput;
 use caster_contracts::ledger::{
-    ActKind, AppProvenance, AskAdded, Event, LedgerLine, MergeRefused, OwnerAct, Provenance, Role, Source,
+    ActKind, AppProvenance, AskAdded, Event, LedgerLine, MergeRefused, OwnerAct, Provenance, Role, RoleVia, Source,
     TtyProvenance,
 };
 use caster_contracts::owner::{
-    AskAdd, AskAnswer, AskBoard, AskList, DecisionAdd, DecisionEntry, DecisionList, NewQuestion, OwnerActOutput,
-    Question, QuestionOption, QueueNote, QueueShow,
+    AskAdd, AskAnswer, AskBoard, AskList, AskRelease, DecisionAdd, DecisionEntry, DecisionList, NewQuestion,
+    OwnerActOutput, Question, QuestionOption, QueueNote, QueueShow,
 };
 use caster_contracts::state::{GateState, OwnerState, ProtectedRequest, Stage};
 use caster_contracts::{CasterError, ErrorCode};
@@ -160,6 +167,58 @@ pub(crate) fn questions_path(p: &ProjectHandle) -> PathBuf {
     project_path(p, &p.config.paths.questions)
 }
 
+/// The variable the engine sets on a step's session, which its MCP server and shell inherit (engine §4.2).
+const ENGINE_STEP_VAR: &str = "CASTER_ENGINE_STEP";
+
+/// One session of `sessions.json` as the SessionStart hook writes it (`caster_hooks::files::SessionEntry`), read
+/// for its registration only.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+struct Registration {
+    role: Role,
+    via: Option<RoleVia>,
+    registered_at: Option<DateTime<Utc>>,
+    step: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+struct Registrations {
+    sessions: Vec<Registration>,
+}
+
+/// The engine step of the asking session and the role its step token registered, when the context is an engine
+/// step's (engine §7): `None` outside one; refused when no step token registered a session of an agent role for
+/// that step (fail closed, as role resolution does).
+fn asking_step(ctx: &Ctx, p: &ProjectHandle) -> Result<Option<(String, Role)>, CasterError> {
+    let Some(step) = ctx.env.get(ENGINE_STEP_VAR).map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let file: Registrations = caster_io::opsfs::read_json(&p.ops_dir.join("sessions.json")).unwrap_or_default();
+    let role = file
+        .sessions
+        .iter()
+        .filter(|s| {
+            s.via == Some(RoleVia::StepToken)
+                && s.registered_at.is_some()
+                && s.role.agent_name().is_some()
+                && s.step.as_deref().map(str::trim) == Some(step)
+        })
+        .max_by_key(|s| s.registered_at)
+        .map(|s| s.role);
+    match role {
+        Some(role) => Ok(Some((step.to_string(), role))),
+        None => Err(CasterError::new(
+            ErrorCode::CapabilityDenied,
+            format!(
+                "caster ask add: this session names engine step {} but no step token registered it, so the question \
+                 cannot be recorded",
+                caster_io::text::one_line(step, 60)
+            ),
+        )),
+    }
+}
+
 /// `ask add`.
 pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterError> {
     let p = ctx.project()?;
@@ -201,6 +260,8 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
         .map(|b| b.trim().to_string())
         .filter(|b| !b.is_empty())
         .collect();
+    let asker = asking_step(ctx, p)?;
+    q.step = asker.as_ref().map(|(step, _)| step.clone());
     let loc = caster_core::locale::resolve(&p.config);
     let path = questions_path(p);
     let lock = caster_io::opsfs::lock(&p.ops_dir)?;
@@ -220,11 +281,9 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
     ev.title = q.title.clone();
     ev.group = q.group.clone();
     ev.blocks = q.blocks.clone();
-    let line = LedgerLine::new(
-        ctx.now(),
-        Source::cli("ask.add", Role::Orchestrator),
-        Event::AskAdded(ev),
-    );
+    ev.step = q.step.clone();
+    let role = asker.map_or(Role::Orchestrator, |(_, role)| role);
+    let line = LedgerLine::new(ctx.now(), Source::cli("ask.add", role), Event::AskAdded(ev));
     Ledger::open(&p.ops_dir)?.append_line_held(&lock, &line)?;
     Ok(out)
 }
@@ -299,6 +358,23 @@ pub(crate) fn ask_answer(ctx: &Ctx, n: u32, text: &str) -> Result<AskAnswer, Cas
         out.recorded = true;
     }
     out.act = a;
+    Ok(out)
+}
+
+/// `ask release` (an owner act): records `owner.act {act: release}`. The engine resumes every step that waited on
+/// the owner before this act at its next tick, each unanswered question with its default, or named as unanswered
+/// when it has none (engine §7). The output names the steps waiting now.
+pub(crate) fn ask_release(ctx: &Ctx) -> Result<AskRelease, CasterError> {
+    let p = ctx.project()?;
+    let recorded = record_act(ctx, "ask.release", act(ActKind::Release, None))?;
+    let mut out = AskRelease::default();
+    out.steps = crate::engine::read_steps(&p.ops_dir)
+        .into_iter()
+        .filter(|s| s.state == StepState::WaitingOwner)
+        .map(|s| s.step)
+        .collect();
+    out.act = recorded.act;
+    out.recorded = recorded.recorded;
     Ok(out)
 }
 

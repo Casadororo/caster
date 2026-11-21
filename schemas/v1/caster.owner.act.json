@@ -105,15 +105,24 @@
     },
     "ActKind": {
       "description": "The kind of an owner act.",
-      "type": "string",
-      "enum": [
-        "hold",
-        "go",
-        "signoff",
-        "answer",
-        "claim_orchestrator",
-        "allow_protected",
-        "attest_private"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "hold",
+            "go",
+            "signoff",
+            "answer",
+            "claim_orchestrator",
+            "allow_protected",
+            "attest_private"
+          ]
+        },
+        {
+          "description": "`ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).",
+          "type": "string",
+          "const": "release"
+        }
       ]
     },
     "Provenance": {

@@ -8,6 +8,5 @@ expression: "redact(v, &scratch)"
     "date": "[date]",
     "line": "- [time] rerun the bench",
     "path": "[scratch]/opsroot/demo/queue/[date].md"
-  },
-  "told": null
+  }
 }

@@ -201,8 +201,12 @@ pub struct StepRecord {
     /// Absent for a mechanical step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<StepAgent>,
-    /// The owner questions (`Q<n>`) the step asked.
+    /// The owner questions (`Q<n>`) a waiting step waits on: the ones its final message named, all of them asked by
+    /// this step (engine §7).
     pub questions: Vec<String>,
+    /// When the step began to wait on the owner; an `ask release` recorded after it resumes the step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<DateTime<Utc>>,
     /// What the step did, in 10 lines or fewer.
     pub result: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,10 +280,25 @@ pub struct EngineStatus {
     pub pid: Option<u32>,
     pub started_at: Option<DateTime<Utc>>,
     pub last_tick: Option<DateTime<Utc>>,
+    /// The steps waiting on the owner's answers (engine §7), oldest first, each with its questions.
+    pub waiting: Vec<WaitingStep>,
     /// The steps, newest first.
     pub steps: Vec<StepRecord>,
     /// Steps not listed (older than the newest `--limit`).
     pub more: u32,
+}
+
+/// A step that waits on the owner, in `engine status`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct WaitingStep {
+    pub step: String,
+    pub kind: StepKind,
+    pub slice: Option<String>,
+    /// The questions it waits on (`Q<n>`).
+    pub questions: Vec<String>,
+    pub since: Option<DateTime<Utc>>,
 }
 
 /// `engine start` (`caster.engine.start/1`).

@@ -22,6 +22,6 @@ pub mod scripted;
 pub mod sessions;
 pub mod store;
 
-pub use agents::{AgentEnd, AgentPoll, AgentTask, Agents, NoAgents, process_matches, process_started};
+pub use agents::{AgentEnd, AgentPoll, AgentTask, AgentWait, Agents, NoAgents, process_matches, process_started};
 pub use claude::ClaudeAgents;
-pub use engine::{CtxFactory, Engine, EngineOptions, Plan, Start, VERSION, plan, wrong_project};
+pub use engine::{CtxFactory, Engine, EngineOptions, Plan, Reply, Start, VERSION, plan, reply_to, wrong_project};

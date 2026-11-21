@@ -237,6 +237,104 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     engine.shutdown("test over").unwrap();
 }
 
+/// Engine §7: an open question of a waiting step holds back the launch of the slices it blocks, and nothing else;
+/// a waiting step takes no `max_agents` slot; with nothing to start and nothing running, the engine waits.
+#[test]
+fn plan_holds_back_the_launches_a_waiting_steps_question_blocks() {
+    let mut cfg = caster_contracts::config::ProjectConfig::default();
+    cfg.engine.max_agents = 1;
+    let mut waiting = running_agent("20261120-0002-build-G1-S1", StepKind::Build, S1);
+    waiting.state = StepState::WaitingOwner;
+    waiting.questions = vec!["Q1".into()];
+    let mut q = caster_contracts::owner::Question::default();
+    q.n = 1;
+    q.title = "Greeting".into();
+    q.blocks = vec![S2.into()];
+    let mut view = TickView::default();
+    view.questions = vec![q.clone()];
+    view.actions = vec![action(ActionKind::Launch, Some(S2), "briefed")];
+    let steps = [waiting.clone()];
+
+    let p = plan(&view, &steps, &cfg, true, 2, &[]);
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert_eq!(p.state, EngineWord::Waiting);
+    assert!(
+        p.reason
+            .contains("waiting on the owner: 20261120-0002-build-G1-S1 (Q1)")
+            && p.reason.contains(&format!("blocks the launch of {S2}")),
+        "{}",
+        p.reason
+    );
+
+    // Another slice launches, the waiting step taking no slot of `max_agents = 1`.
+    view.actions.push(action(ActionKind::Launch, Some(S3), "briefed"));
+    let p = plan(&view, &steps, &cfg, true, 2, &[]);
+    assert_eq!(kinds_of(&p), [(StepKind::Build, Some(S3.into()))]);
+    assert_eq!(p.state, EngineWord::Running);
+
+    // Answered, the question blocks nothing (the step resumes at the tick's start).
+    q.answer = Some("hello".into());
+    view.questions = vec![q];
+    view.actions.truncate(1);
+    let p = plan(&view, &steps, &cfg, true, 2, &[]);
+    assert_eq!(kinds_of(&p), [(StepKind::Build, Some(S2.into()))]);
+
+    // The waiting step's own slice gets no second step.
+    view.actions = vec![action(ActionKind::Review, Some(S1), "built")];
+    assert!(plan(&view, &steps, &cfg, true, 2, &[]).starts.is_empty());
+}
+
+/// Engine §7: the reply to a waiting step, from the questions file.
+#[test]
+fn a_waiting_steps_reply_carries_answers_defaults_and_unanswered() {
+    let q = |n: u32, answer: Option<&str>, default: Option<&str>| {
+        let mut q = caster_contracts::owner::Question::default();
+        q.n = n;
+        q.answer = answer.map(str::to_string);
+        q.default = default.map(str::to_string);
+        q
+    };
+    let waits = ["Q1".to_string(), "Q2".to_string()];
+    let qs = [
+        q(1, Some("yes"), None),
+        q(
+            2,
+            Some(
+                "  two
+ words ",
+            ),
+            Some("b"),
+        ),
+    ];
+    let r = caster_engine::reply_to(&waits, &qs, false).unwrap();
+    assert_eq!(
+        r.message,
+        "The owner answered:
+Q1: yes
+Q2: two words
+Go on from where you stopped."
+    );
+    assert_eq!((r.questions.as_slice(), r.released), ([1, 2].as_slice(), false));
+
+    let open = [q(1, Some("yes"), None), q(2, None, Some("b"))];
+    assert!(caster_engine::reply_to(&waits, &open, false).is_none(), "Q2 is open");
+    let r = caster_engine::reply_to(&waits, &open, true).unwrap();
+    assert!(
+        r.message.contains("Q2: not answered; take its default: b."),
+        "{}",
+        r.message
+    );
+    assert!(r.released);
+    let r = caster_engine::reply_to(&["Q7".to_string()], &open, true).unwrap();
+    assert!(
+        r.message
+            .contains("Q7: not answered, and it has no default: choose yourself"),
+        "a question gone from the file has no default: {}",
+        r.message
+    );
+    assert!(caster_engine::reply_to(&[], &open, true).is_none());
+}
+
 fn step_states(project: &Project) -> Vec<(StepKind, StepState, Option<String>)> {
     files::read_steps(&project.ops())
         .into_iter()

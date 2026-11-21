@@ -458,6 +458,48 @@ fn start_lane_step(w: &World) {
     assert_eq!(w.sessions().get("headless-lane").unwrap().via, Some(RoleVia::StepToken));
 }
 
+/// Engine §7: MCP `ask_add` reaches an agent role only in an engine step's session, whose role its step token
+/// registered: the lane and the reviewer of engine steps may ask; a subagent lane or reviewer of an interactive
+/// session, and an engine step's session that no token registered, may not. The other tools keep their gating.
+#[test]
+fn ask_add_reaches_an_agent_role_only_in_an_engine_step() {
+    let w = World::new();
+    let ask = "mcp__plugin_caster_team__ask_add";
+    let input = json!({"title": "Wording", "question": "Which greeting?", "default": "hello"});
+    start_lane_step(&w);
+    let lane_step = Who::session("headless-lane", &w.lane).with_env("CASTER_ENGINE_STEP", "build");
+    assert_passed(&w.pre(&lane_step, ask, input.clone()));
+    assert_denied(&w.pre(&lane_step, "mcp__plugin_caster_team__next", json!({})), "MCP");
+
+    let mut token = caster_hooks::files::StepToken::default();
+    token.step = "review".into();
+    token.session_id = Some("headless-review".into());
+    write_token_file(&w, "review-start", token, Role::Reviewer, 10);
+    let review_step = Who::session("headless-review", &w.lane)
+        .with_env("CASTER_STEP_TOKEN", "review-start")
+        .with_env("CASTER_ENGINE_STEP", "review");
+    w.run(HookEvent::SessionStart, &review_step, json!({"source": "startup"}));
+    assert_eq!(
+        w.sessions().get("headless-review").map(|e| e.role),
+        Some(Role::Reviewer)
+    );
+    assert_passed(&w.pre(&review_step, ask, input.clone()));
+    assert_denied(
+        &w.pre(&review_step, "mcp__plugin_caster_team__status", json!({})),
+        "R-REV-02",
+    );
+
+    // Outside an engine step: a subagent lane and a subagent reviewer are denied.
+    assert_denied(&w.pre(&w.lane_agent(), ask, input.clone()), "MCP");
+    assert_denied(&w.pre(&w.agent("reviewer", &w.lane), ask, input.clone()), "R-REV-02");
+    // A session that names a step no token registered for it is confined, and denied.
+    let forged = Who::session("forged", &w.lane).with_env("CASTER_ENGINE_STEP", "build");
+    assert_denied(&w.pre(&forged, ask, input.clone()), "R-REV-02");
+    // The orchestrator and the owner's session ask as before.
+    assert_passed(&w.pre(&w.orchestrator(), ask, input.clone()));
+    assert_passed(&w.pre(&w.interactive(), ask, input));
+}
+
 #[test]
 fn a_resume_token_registers_the_resumed_session() {
     let w = World::new();

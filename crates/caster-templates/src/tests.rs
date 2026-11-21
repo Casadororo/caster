@@ -443,10 +443,13 @@ fn templates_agent_tools_come_from_the_frontmatter() {
         lane.contains(&"mcp__plugin_caster_team__brief_lint".to_string()),
         "{lane:?}"
     );
-    assert_eq!(agent_tools("reviewer").unwrap(), ["Read", "Grep", "Glob", "Bash"]);
+    // Each may ask the owner from an engine step (engine §7).
+    let ask = "mcp__plugin_caster_team__ask_add";
+    assert!(lane.contains(&ask.to_string()), "{lane:?}");
+    assert_eq!(agent_tools("reviewer").unwrap(), ["Read", "Grep", "Glob", "Bash", ask]);
     assert_eq!(
         agent_tools("brief-writer").unwrap(),
-        ["Read", "Grep", "Glob", "Bash", "Write"]
+        ["Read", "Grep", "Glob", "Bash", "Write", ask]
     );
     assert_eq!(agent_tools("planner").unwrap_err().code, ErrorCode::NotFound);
 }
@@ -466,6 +469,14 @@ fn templates_engine_contracts_name_the_final_output() {
         assert!(text.starts_with(&format!("# Engine step: {kind}\n")), "{text}");
         assert!(text.contains("headless") && text.contains(output), "{kind}: {text}");
         assert!(text.contains("never run `claude`"), "{kind}");
+        // Engine §7: how to ask, and how to end a turn waiting on the owner.
+        assert!(
+            text.contains("`ask_add`") && text.contains("`default`"),
+            "{kind}: {text}"
+        );
+        assert!(text.contains("`Status: waiting on Q<n>`"), "{kind}: {text}");
+        assert!(text.contains("\"The owner answered:\""), "{kind}: {text}");
+        assert!(!text.contains("Never wait for an answer"), "{kind}");
         for banned in ["git push", "SendMessage", "run_in_background"] {
             assert!(!text.contains(banned), "{kind} names {banned}");
         }

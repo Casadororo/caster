@@ -376,6 +376,20 @@ impl RenderText for Out<EngineStatus> {
         if !s.reason.is_empty() {
             let _ = writeln!(out, "  {}", s.reason);
         }
+        for w in &s.waiting {
+            let slice = w.slice.as_deref().map(|x| format!(" {x}")).unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "  Waiting on the owner: {} ({}{slice}) on {}",
+                w.step,
+                w.kind.as_str(),
+                if w.questions.is_empty() {
+                    "its questions".to_string()
+                } else {
+                    w.questions.join(", ")
+                }
+            );
+        }
         if s.steps.is_empty() {
             let _ = writeln!(out, "No steps.");
         }

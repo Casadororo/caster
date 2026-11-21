@@ -9,8 +9,14 @@ answers in between.
 
 - The engine already made your worktree on the lane branch, and it is your working directory. It also ran
   `caster lane setup` there, so skip that step of your contract: start with `git status && git log -3`.
-- When a choice needs the owner, take the default you would propose, go on, and name the choice under
-  Deviations or Open. Never wait for an answer.
+- When a choice needs the owner, ask with the caster tool `ask_add`: a title, the question, the options, the
+  `default` you would take, and in `blocks` the slices the answer holds back. Then take that default, go on, and
+  name the choice under Deviations or Open.
+- Only when you cannot go on without the answer: ask the same way, then end your turn with a final message whose
+  last line is `Status: waiting on Q<n>` (`Status: waiting on Q3, Q4` for several), naming only questions you
+  asked in this session. Nothing follows that line. The engine keeps this session and resumes it with one message,
+  "The owner answered:" and a line per question; a question left unanswered comes with its default, or with none,
+  and then you choose and name the choice. Finish the work, then end with your lane report.
 - Never start, attach to or resume another session, and never run `claude`.
 - Your final message is the lane report of your contract and nothing else. The engine records it with
   `caster lane report`; a report it cannot read comes back to you once, with the reason.

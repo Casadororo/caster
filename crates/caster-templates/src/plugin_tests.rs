@@ -361,6 +361,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
     let lane_tools = [
         base(&["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch"]),
         mcp(LANE_MCP),
+        mcp(&["ask_add"]),
     ]
     .concat();
     let scribe_tools = [base(&["Bash", "Read", "Write"]), mcp(LANE_MCP), mcp(&["queue_note"])].concat();
@@ -371,7 +372,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
             "sonnet",
             None,
             None,
-            base(&["Read", "Grep", "Glob", "Bash", "Write"]),
+            [base(&["Read", "Grep", "Glob", "Bash", "Write"]), mcp(&["ask_add"])].concat(),
         ),
         ("digest", "haiku", None, None, base(&["Read", "Grep", "Glob", "Bash"])),
         (
@@ -394,7 +395,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
             "sonnet",
             None,
             None,
-            base(&["Read", "Grep", "Glob", "Bash"]),
+            [base(&["Read", "Grep", "Glob", "Bash"]), mcp(&["ask_add"])].concat(),
         ),
         ("scribe", "haiku", None, None, scribe_tools),
     ];

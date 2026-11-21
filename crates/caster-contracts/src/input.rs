@@ -120,6 +120,8 @@ empty_input!(
     DecisionListInput,
     /// `owner state`.
     OwnerStateInput,
+    /// `ask release` (an owner act): the engine's waiting steps resume now.
+    AskReleaseInput,
     /// `executor list`.
     ExecutorListInput,
 );

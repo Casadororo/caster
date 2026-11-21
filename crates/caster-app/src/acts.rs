@@ -8,17 +8,19 @@
 //! 2. the owner check of §4.1 ([`crate::owner::act_refusal`]) on a context of the app's surface: refused with
 //!    `OWNER_ONLY` and nothing shown when it fails;
 //! 3. the secret lint (`caster_formats::secrets::guard`) on every text the owner wrote, before the dialog opens;
-//! 4. the native confirm ([`crate::confirm`]), which states what is written and what is handed over. Cancel writes
-//!    nothing and hands over nothing;
+//! 4. the native confirm ([`crate::confirm`]), which states what is written, with one button and Cancel. Cancel
+//!    writes nothing;
 //! 5. one registry op with the app's context (`Surface::App`), so the ledger records the act once with provenance
-//!    `{app:{}}` and source `{app: true}`; `--plan` is never used, and a refused op writes nothing;
-//! 6. on "act and tell" only, the act's `[app]` nudge goes to the orchestrator through [`crate::send::tell`]. The act
-//!    is already recorded and is the authority; the nudge only reports it, and never matches an owner act form.
+//!    `{app:{}}` and source `{app: true}`; `--plan` is never used, and a refused op writes nothing.
+//!
+//! An act only records: the app tells no session. The record is the authority, and whoever needs it reads it: the
+//! engine resumes a step that waits on an answered question (docs/design/engine.md §7), the orchestrator reads
+//! `owner state`.
 
 use crate::confirm::{Choice, ConfirmRequest};
-use crate::ipc::types::{ActOutcome, SendResult};
+use crate::ipc::types::ActOutcome;
 use crate::projects::Slot;
-use crate::send::{self, Target};
+use crate::send::Target;
 use crate::state::AppCore;
 use crate::worker::Job;
 use caster_contracts::owner::{AskAnswer, OwnerActOutput, QueueNote};
@@ -53,59 +55,9 @@ pub const ACT_OPS: &[&str] = &[
     "queue.note",
 ];
 
-/// The language of a nudge: the project's `owner_language` when it is pt-BR, else English (§3.10).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lang {
-    En,
-    PtBr,
-}
-
-impl Lang {
-    /// `pt-BR` (and `pt`, `pt_BR`, any case) is pt-BR; every other tag falls back to English.
-    pub fn of(owner_language: &str) -> Self {
-        match owner_language.trim().to_ascii_lowercase().replace('_', "-").as_str() {
-            "pt-br" | "pt" => Lang::PtBr,
-            _ => Lang::En,
-        }
-    }
-}
-
-/// An act the orchestrator can be told of, with what its nudge reports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Told {
-    Answer { n: u32, answer: String },
-    Hold { reason: Option<String> },
-    Go,
-    Signoff { gate: String },
-    AllowProtected { id: String, paths: Vec<String> },
-}
-
 /// A text on one line: runs of whitespace, line breaks included, become one space.
 fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// The nudge of an act (§3.10): a fixed line that starts with `[app]`, so the UserPromptSubmit hook never reads it
-/// as an owner act.
-pub fn nudge(act: &Told, lang: Lang) -> String {
-    match (act, lang) {
-        (Told::Answer { n, answer }, Lang::En) => format!("[app] Q{n} answered: {}", one_line(answer)),
-        (Told::Answer { n, answer }, Lang::PtBr) => format!("[app] Q{n} respondida: {}", one_line(answer)),
-        (Told::Hold { reason: Some(r) }, Lang::En) => format!("[app] hold recorded: {}", one_line(r)),
-        (Told::Hold { reason: Some(r) }, Lang::PtBr) => format!("[app] pausa registrada: {}", one_line(r)),
-        (Told::Hold { reason: None }, Lang::En) => "[app] hold recorded".to_string(),
-        (Told::Hold { reason: None }, Lang::PtBr) => "[app] pausa registrada".to_string(),
-        (Told::Go, Lang::En) => "[app] go recorded".to_string(),
-        (Told::Go, Lang::PtBr) => "[app] retomada registrada".to_string(),
-        (Told::Signoff { gate }, Lang::En) => format!("[app] gate {gate} signed off"),
-        (Told::Signoff { gate }, Lang::PtBr) => format!("[app] gate {gate} aprovado"),
-        (Told::AllowProtected { id, paths }, Lang::En) => {
-            format!("[app] protected paths allowed for {id}: {}", paths.join(", "))
-        }
-        (Told::AllowProtected { id, paths }, Lang::PtBr) => {
-            format!("[app] caminhos protegidos liberados para {id}: {}", paths.join(", "))
-        }
-    }
 }
 
 /// What one act writes and how its dialog reads.
@@ -118,10 +70,10 @@ struct Plan {
     what: String,
     /// What the op writes, one sentence.
     writes: String,
-    /// The first word of the buttons: "Answer and tell", "Answer only".
+    /// The label of the act's one button: "Answer", "Hold". The queue note's is always "Add".
     verb: &'static str,
-    /// The nudge of "act and tell"; `None` for the queue note, which tells nobody.
-    told: Option<Told>,
+    /// The queue note (Add, Cancel), not an owner act (`verb`, Cancel).
+    note: bool,
     /// Every text the owner wrote, for the secret lint.
     texts: Vec<String>,
 }
@@ -186,8 +138,8 @@ fn owner_state(core: &AppCore, ctx: &Ctx) -> Result<OwnerState, CasterError> {
     serde_json::from_value(v).map_err(|e| CasterError::new(ErrorCode::Internal, e.to_string()))
 }
 
-/// The orchestrator session of a project, when one is found and live; else why none can be told.
-fn tell_target(slot: &Slot, ctx: &Ctx) -> Result<Target, String> {
+/// The orchestrator session of a project, when one is found and live; else why none can be opened.
+fn session_target(slot: &Slot, ctx: &Ctx) -> Result<Target, String> {
     let sessions: Vec<SessionInfo> = ctx
         .providers
         .sessions
@@ -208,15 +160,6 @@ fn tell_target(slot: &Slot, ctx: &Ctx) -> Result<Target, String> {
     })
 }
 
-/// A session as the dialog names it: `main (a3f9c2)`.
-fn named(t: &Target) -> String {
-    if t.name.trim().is_empty() {
-        t.short.clone()
-    } else {
-        format!("{} ({})", t.name, t.short)
-    }
-}
-
 /// The display path of a configured project file.
 fn file_of(rel: &str) -> String {
     let rel = rel.trim();
@@ -226,7 +169,7 @@ fn file_of(rel: &str) -> String {
     Path::new(rel).to_string_lossy().replace('\\', "/")
 }
 
-/// Runs one act: the owner check, the secret lint, the confirm, the op and, on "act and tell", the nudge.
+/// Runs one act: the owner check, the secret lint, the confirm and the op.
 fn run<T: DeserializeOwned>(
     core: &AppCore,
     project: &str,
@@ -238,28 +181,12 @@ fn run<T: DeserializeOwned>(
     for t in &plan.texts {
         caster_formats::secrets::guard(t)?;
     }
-    let p = ctx.project()?;
-    let lang = Lang::of(&p.config.project.owner_language);
-    let nudge_text = plan.told.as_ref().map(|t| nudge(t, lang));
-    let target = nudge_text.as_ref().map(|_| tell_target(&slot, &ctx));
-
-    let mut message = format!("{}\n\n{}", plan.what, plan.writes);
-    let request = match (&nudge_text, &target) {
-        (Some(line), Some(Ok(t))) => {
-            message.push_str(&format!(
-                "\n\n\"{} and tell\" also copies this line and opens session {} in a terminal, where you paste it \
-                 and press Enter:\n    {}",
-                plan.verb,
-                named(t),
-                shown(line)
-            ));
-            ConfirmRequest::act(format!("{} · {}", plan.title, slot.id), message, plan.verb, true)
-        }
-        (Some(_), Some(Err(why))) => {
-            message.push_str(&format!("\n\nNo session can be told: {why}."));
-            ConfirmRequest::act(format!("{} · {}", plan.title, slot.id), message, plan.verb, false)
-        }
-        _ => ConfirmRequest::note(format!("{} · {}", plan.title, slot.id), message),
+    let title = format!("{} · {}", plan.title, slot.id);
+    let message = format!("{}\n\n{}", plan.what, plan.writes);
+    let request = if plan.note {
+        ConfirmRequest::note(title, message)
+    } else {
+        ConfirmRequest::act(title, message, plan.verb)
     };
 
     let confirm = core.confirm()?;
@@ -277,36 +204,7 @@ fn run<T: DeserializeOwned>(
         force: true,
     });
     let recorded: T = serde_json::from_value(data).map_err(|e| CasterError::new(ErrorCode::Internal, e.to_string()))?;
-    let told = match (choice, nudge_text, target) {
-        (Choice::ActAndTell, Some(line), Some(Ok(before))) => Some(tell_after(core, &slot, &ctx, &before, &line)),
-        _ => None,
-    };
-    Ok(ActOutcome::recorded(recorded, told))
-}
-
-/// "Tell", after the act is recorded: to the session the dialog named, resolved again after the click (§4.3).
-fn tell_after(core: &AppCore, slot: &Slot, ctx: &Ctx, before: &Target, line: &str) -> SendResult {
-    core.sessions.invalidate();
-    let now = tell_target(slot, ctx);
-    let mut refused = SendResult::to(&before.short, line.chars().count());
-    match (now, core.deliver()) {
-        (Ok(t), Some(d)) if t.short == before.short => {
-            let (loc, owner) = ctx
-                .project
-                .as_ref()
-                .map(|p| (caster_core::locale::resolve(&p.config), p.config.owner.clone()))
-                .unwrap_or_default();
-            send::tell(d.as_ref(), &ctx.user.claude.cli, &t, line, &loc, &owner)
-        }
-        (Ok(_), Some(_)) | (Err(_), Some(_)) => {
-            refused.note = "Nothing was handed over: the orchestrator session changed.".to_string();
-            refused
-        }
-        (_, None) => {
-            refused.note = "Nothing was handed over: this mode has no hand-off.".to_string();
-            refused
-        }
-    }
+    Ok(ActOutcome::recorded(recorded))
 }
 
 /// Runs one of [`ACT_OPS`] with the app's context and returns its `data`, exactly what the CLI prints with
@@ -343,7 +241,7 @@ pub fn act_hold(core: &AppCore, project: &str, why: Option<&str>) -> Result<ActO
             ),
             writes: "Records the hold in the ledger (provenance: app).".into(),
             verb: "Hold",
-            told: Some(Told::Hold { reason: why.clone() }),
+            note: false,
             texts: why.iter().cloned().collect(),
         })
     })
@@ -366,7 +264,7 @@ pub fn act_go(core: &AppCore, project: &str, why: Option<&str>) -> Result<ActOut
             ),
             writes: "Records the go in the ledger (provenance: app).".into(),
             verb: "Go",
-            told: Some(Told::Go),
+            note: false,
             texts: why.iter().cloned().collect(),
         })
     })
@@ -427,7 +325,7 @@ pub fn act_signoff(
             ),
             writes: "Records the sign-off in the ledger (provenance: app).".into(),
             verb: "Sign off",
-            told: Some(Told::Signoff { gate: gate.clone() }),
+            note: false,
             texts: std::iter::once(gate.clone()).chain(why.iter().cloned()).collect(),
         })
     })
@@ -467,10 +365,7 @@ pub fn act_answer(core: &AppCore, project: &str, n: u32, answer: &str) -> Result
                 file_of(&p.config.paths.questions)
             ),
             verb: "Answer",
-            told: Some(Told::Answer {
-                n,
-                answer: answer.clone(),
-            }),
+            note: false,
             texts: vec![answer.clone()],
         })
     })
@@ -519,16 +414,13 @@ pub fn act_allow_protected(core: &AppCore, project: &str, id: &str) -> Result<Ac
             ),
             writes: "Records the allowance of exactly these paths in the ledger (provenance: app).".into(),
             verb: "Allow",
-            told: Some(Told::AllowProtected {
-                id: id.clone(),
-                paths: paths.clone(),
-            }),
+            note: false,
             texts: paths.clone(),
         })
     })
 }
 
-/// `queue_note`: adds a note to today's queue. It tells nobody, so its dialog has Add and Cancel only.
+/// `queue_note`: adds a note to today's queue; its dialog has Add and Cancel.
 pub fn queue_note(core: &AppCore, project: &str, text: &str) -> Result<ActOutcome<QueueNote>, CasterError> {
     core.require_slot(project)?;
     let text = capped(text, NOTE_MAX, "note")?;
@@ -543,78 +435,16 @@ pub fn queue_note(core: &AppCore, project: &str, text: &str) -> Result<ActOutcom
             what: format!("Note: {}", shown(&text)),
             writes: "Adds the note to today's queue.".into(),
             verb: "Add",
-            told: None,
+            note: true,
             texts: vec![text.clone()],
         })
     })
 }
 
-/// The longest session message (§3.4 input rules).
-pub const MESSAGE_MAX: usize = 8_000;
-
-/// `session_send`: lint and confirm first, then hand the sanitised text to the same orchestrator the dialog named.
-/// No clipboard or terminal is touched on Cancel. `seen_at` comes only from a matching owner item in the feed.
-pub fn session_send(core: &AppCore, project: &str, text: &str) -> Result<SendResult, CasterError> {
-    core.require_slot(project)?;
-    if text.chars().count() > MESSAGE_MAX {
-        return Err(CasterError::new(
-            ErrorCode::Usage,
-            format!("the message is longer than {MESSAGE_MAX} characters"),
-        ));
-    }
-    let (slot, ctx) = act_ctx(core, project)?;
-    owner_gate(core, &ctx)?;
-    caster_formats::secrets::guard(text)?;
-    let clean = caster_claude::attach::sanitize(text, true);
-    if clean.trim().is_empty() {
-        return Err(CasterError::new(ErrorCode::Usage, "the message text is required"));
-    }
-    let before = tell_target(&slot, &ctx).map_err(|why| CasterError::new(ErrorCode::NotFound, why))?;
-    let p = ctx.project()?;
-    let loc = caster_core::locale::resolve(&p.config);
-    let owner_act = caster_core::owner::match_owner_act(&clean, &loc, &p.config.owner).is_some();
-    let mut message = format!(
-        "Copy this message and open session {} in a terminal, where you paste it and press Enter:\n\n{}",
-        named(&before),
-        shown(&clean)
-    );
-    if owner_act {
-        message.push_str("\n\nThe session's hook records this as an owner act (user prompt).");
-    }
-    let request = ConfirmRequest::session(format!("Write to the orchestrator · {}", slot.id), message);
-    let confirm = core.confirm()?;
-    let choice = {
-        let _open = core.confirm_slot().take()?;
-        confirm.ask(&request)
-    };
-    if choice != Choice::Send {
-        let mut r = SendResult::to(&before.short, clean.chars().count());
-        r.note = "Cancelled. Nothing was copied and no terminal was opened.".into();
-        return Ok(r);
-    }
-
-    core.sessions.invalidate();
-    let now = tell_target(&slot, &ctx).map_err(|why| CasterError::new(ErrorCode::NotFound, why))?;
-    if now.short != before.short {
-        return Err(CasterError::new(
-            ErrorCode::Usage,
-            "the orchestrator session changed; nothing was handed over",
-        ));
-    }
-    let deliver = core
-        .deliver()
-        .ok_or_else(|| CasterError::new(ErrorCode::ProviderUnavailable, "this mode has no hand-off"))?;
-    let mut result = send::handoff(deliver.as_ref(), &ctx.user.claude.cli, &now, &clean);
-    if result.copied {
-        result.seen_at = crate::feed::wait_seen(core, project, &clean, crate::feed::SEEN_WAIT);
-    }
-    Ok(result)
-}
-
 /// `session_open_terminal`: the Session header's explicit click, with no confirm and no text handed over.
 pub fn session_open_terminal(core: &AppCore, project: &str) -> Result<(), CasterError> {
     let (slot, ctx) = act_ctx(core, project)?;
-    let target = tell_target(&slot, &ctx).map_err(|why| CasterError::new(ErrorCode::NotFound, why))?;
+    let target = session_target(&slot, &ctx).map_err(|why| CasterError::new(ErrorCode::NotFound, why))?;
     let deliver = core
         .deliver()
         .ok_or_else(|| CasterError::new(ErrorCode::ProviderUnavailable, "this mode has no terminal hand-off"))?;
@@ -628,30 +458,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nudge_texts_are_one_line_in_both_languages() {
-        let a = Told::Answer {
-            n: 3,
-            answer: "b (Exponential\nbackoff, 5 tries)".into(),
-        };
-        assert_eq!(
-            nudge(&a, Lang::En),
-            "[app] Q3 answered: b (Exponential backoff, 5 tries)"
-        );
-        assert_eq!(
-            nudge(&a, Lang::PtBr),
-            "[app] Q3 respondida: b (Exponential backoff, 5 tries)"
-        );
-        let p = Told::AllowProtected {
-            id: "G2-S6".into(),
-            paths: vec!["caster.toml".into(), "docs/process/plan.toml".into()],
-        };
-        assert_eq!(
-            nudge(&p, Lang::En),
-            "[app] protected paths allowed for G2-S6: caster.toml, docs/process/plan.toml"
-        );
-        assert_eq!(nudge(&Told::Go, Lang::PtBr), "[app] retomada registrada");
-        assert_eq!(Lang::of("pt_BR"), Lang::PtBr);
-        assert_eq!(Lang::of("legacy"), Lang::En, "any other tag falls back to English");
+    fn shown_texts_say_how_much_more_there_is() {
         assert_eq!(
             shown(&"x".repeat(1502)).chars().count(),
             1500 + "… (+2 characters)".chars().count()

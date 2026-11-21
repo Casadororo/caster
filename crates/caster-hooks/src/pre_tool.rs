@@ -8,7 +8,7 @@
 //! | `Read`, `Grep`, `Glob` | `check_path` for a read; reviewers and digests may not search a tree that holds reviews, decisions or the ops dir; the orchestrator's `Read` of a long file without `limit` (R-CTX-01) |
 //! | `Agent`, `Task`, `Workflow` | the launch checks of [`crate::launch`] |
 //! | `SendMessage` | only to a recorded Agent lane or a known session (R-WF-01) |
-//! | `mcp__plugin_caster_*__<tool>` | role gating by the registry's `McpMeta.roles` (§9) |
+//! | `mcp__plugin_caster_*__<tool>` | role gating by the registry's `McpMeta.roles` (§9); `ask_add` reaches an agent role only in an engine step's session (engine §7) |
 
 use crate::Call;
 use crate::files;
@@ -564,7 +564,14 @@ pub(crate) fn caster_mcp_tool(name: &str) -> Option<&str> {
     (ours && !tool.is_empty()).then_some(tool)
 }
 
-/// MCP role gating (§9): the tool's `McpMeta.roles` must allow the role.
+/// The caster tools an agent role reaches only from an engine step's session, whose role a step token registered
+/// (engine §5, §7): there the engine reads the step's final message and resumes it with the answers. A subagent of
+/// an interactive session gets the tool's usual answer, which denies it.
+pub(crate) const STEP_ONLY_TOOLS: &[&str] = &["ask_add"];
+
+/// MCP role gating (§9): the tool's `McpMeta.roles` must allow the role, and a tool of [`STEP_ONLY_TOOLS`] reaches an
+/// agent role only in an engine step's session (`CASTER_ENGINE_STEP`, with which the role resolves only through the
+/// step's registration).
 fn mcp(c: &Call, name: &str) -> Answer {
     let Some(tool) = caster_mcp_tool(name) else {
         return Answer::pass();
@@ -572,7 +579,9 @@ fn mcp(c: &Call, name: &str) -> Answer {
     let Some(meta) = c.deps.registry.mcp_tool(tool).and_then(|e| e.mcp) else {
         return Answer::pass();
     };
-    if meta.allows(c.role) {
+    let outside_step =
+        STEP_ONLY_TOOLS.contains(&tool) && role::is_subagent(c.role) && role::engine_step(&c.ctx.env).is_none();
+    if meta.allows(c.role) && !outside_step {
         return Answer::pass();
     }
     let rule = if matches!(c.role, Role::Reviewer | Role::Digest) {

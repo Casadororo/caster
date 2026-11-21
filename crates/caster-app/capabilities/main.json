@@ -33,7 +33,6 @@
     "allow-act-allow-protected",
     "allow-queue-note",
     "allow-session-feed",
-    "allow-session-send",
     "allow-session-open-terminal",
     "allow-adopt-view",
     "allow-adopt-plan",
