@@ -9,7 +9,7 @@ caster was extracted from a real project that one owner ran with a team of AI ag
 - **Up to four Claude lanes at once**, each a subagent in its own git worktree.
 - **A secondary executor** (Kimi Code) running narrow briefs unattended in a separate clone, started by a small runner script. Claude stayed the senior team: it reviewed and merged the executor's work.
 - **Blind reviews** of every lane commit, then **serialized merges** into one integration branch.
-- **A dashboard** for the owner, written for this one project. It became caster's cockpit; its 77 tests moved into caster under their original names.
+- **A dashboard** for the owner, written for this one project. It became caster's terminal dashboard; its 77 tests moved into caster under their original names.
 - **The method lived in prose**: a methodology document in the repository, a guard that matched command text, and rules repeated to the orchestrator in conversation and in its persistent notes.
 
 ## What was measured
@@ -20,7 +20,7 @@ caster was extracted from a real project that one owner ran with a team of AI ag
 | Parallel Claude lanes | up to 4 | the default `max_parallel = 4` ([05](05-lanes.md)) |
 | Largest orchestrator transcript | over 300 MB | transcripts are tail-read: the last 16 MiB at first, then only appended bytes ([15](15-machine-hygiene.md)) |
 | Subagents under one orchestrator session | over 200 | lane state comes from recorded evidence, not from scanning every transcript ([03](03-slices-and-ids.md)) |
-| Pace mark | 17 % per 5-hour window | the pace tick under the cockpit's 5-hour gauge ([11](11-economy.md)) |
+| Pace mark | 17 % per 5-hour window | the pace tick under the terminal dashboard's 5-hour gauge ([11](11-economy.md)) |
 | Executor quota | output plus uncached input per 5-hour window; cache reads free | per-model weights and per-provider calibration ([11](11-economy.md)) |
 | Benchmark scenarios | 7, looped on a quiet machine | the benchmark checklist ([15](15-machine-hygiene.md)) |
 | Dashboard refresh | local sources every 2 s, quotas every 5 minutes | the quota refresh default, `[quota] refresh_secs = 300` |
@@ -62,9 +62,9 @@ Each entry gives what happened, the rule it became, and the mechanism that now c
 
 **15. Spending before a reset needed an owner rule.** The owner set it: a balance given to spend before the reset is spent entirely, with no safety margin, and a cut close to the reset is acceptable. *Rule:* pace decisions use the projection at reset, not a fixed margin. *Mechanism:* `caster budget` reports the projection at reset with its verdict ([11](11-economy.md)).
 
-**16. The dashboard served one project on one machine.** Its config mixed machine paths with the project's own conventions and names. *Rule:* project facts and machine facts live in separate files. *Mechanism:* `caster.toml` and the user config, `CONFIG_SCOPE` on a misplaced key (R-SCOPE-01), and `caster cockpit --migrate-config` for the old file ([15](15-machine-hygiene.md), [17](17-adoption.md)).
+**16. The dashboard served one project on one machine.** Its config mixed machine paths with the project's own conventions and names. *Rule:* project facts and machine facts live in separate files. *Mechanism:* `caster.toml` and the user config, `CONFIG_SCOPE` on a misplaced key (R-SCOPE-01), and `caster config migrate` for the old file ([15](15-machine-hygiene.md), [17](17-adoption.md)).
 
-**17. The owner did not want Claude Code modified.** Interface modifications to Claude Code were rejected; the dashboard stayed a separate terminal program over a status contract. *Rule:* tools never initiate contact and never inject into a session. *Mechanism:* the cockpit pastes text after a y/n and never presses Enter; MCP is pull-only; hooks answer only their own events (R-SEND-01) ([01](01-principles.md)).
+**17. The owner did not want Claude Code modified.** Interface modifications to Claude Code were rejected; the dashboard stayed a separate terminal program over a status contract. *Rule:* tools never initiate contact and never inject into a session. *Mechanism:* the terminal dashboard pastes text after a y/n and never presses Enter; MCP is pull-only; hooks answer only their own events (R-SEND-01) ([01](01-principles.md)).
 
 **18. Stage tracking needed no bookkeeping, but had a blind spot.** Stages came from commit subjects, lane branches and review files, and planned slices from study commits naming a range such as `S3-S11`. This worked and is kept. Its blind spot was that an ID pattern also matches ordinary tokens in commit text. *Rule:* only known IDs exist. *Mechanism:* trailers written by caster, and the known-ID set of plan, briefs, trailers and ledger ([03](03-slices-and-ids.md)).
 

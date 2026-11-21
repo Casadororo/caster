@@ -101,7 +101,7 @@ pub fn parse(text: &str, loc: &Locale) -> Vec<Question> {
     out
 }
 
-/// Reads a question's body into context, options and tail (the legacy layout; the cockpit card).
+/// Reads a question's body into context, options and tail (the legacy dashboard layout).
 pub fn parse_item(body: &str, loc: &Locale) -> ParsedQuestion {
     let m = Markers::new(loc);
     let norm = body.replace("\r\n", "\n");

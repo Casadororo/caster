@@ -62,7 +62,7 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
     &["caster", "allow-protected"],
     &["caster", "attest-private"],
     &["caster", "decision", "add"],
-    &["caster", "cockpit"],
+    // Kept one release after the cockpit was removed, so an old `caster-cockpit` binary on PATH stays owner-only.
     &["caster-cockpit"],
 ];
 

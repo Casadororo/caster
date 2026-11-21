@@ -1,6 +1,6 @@
 //! Pace over quota readings: how fast a window fills, where it lands at its reset, how far into the window we
-//! are, and how much of the weekly limit the current 5 h window took. Ported from the cockpit's `limits.rs`
-//! with the functions unchanged.
+//! are, and how much of the weekly limit the current 5 h window took. Ported from the legacy terminal UI's
+//! `limits.rs` with the functions unchanged.
 
 use caster_contracts::economy::{QuotaPoint, Window};
 use chrono::{DateTime, Duration, Utc};

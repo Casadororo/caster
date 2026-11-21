@@ -4,7 +4,7 @@
 
 ## Rule
 
-- **Tools go on the machine, not into the project.** `caster`, `caster-guard` and the cockpit are installed once per machine. The project receives `caster.toml`, agent instructions, process docs and POSIX git hooks that run without caster installed.
+- **Tools go on the machine, not into the project.** `caster`, `caster-guard` and the desktop app are installed once per machine. The project receives `caster.toml`, agent instructions, process docs and POSIX git hooks that run without caster installed.
 - **Plan first, write second.** Every adoption step prints its plan as diffs and writes only after an explicit yes.
 - **Add, never take over.** caster writes its own text between `>>> caster` markers, merges JSON settings key by key, and never edits content it did not create.
 - **Chain what is already there.** Existing hook managers (husky, lefthook, the pre-commit framework, hooks in `.git/hooks/`) and Git LFS keep running after caster's own checks.

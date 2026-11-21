@@ -39,7 +39,6 @@
 - [Adding an executor](guides/adding-an-executor.md)
 - [Recovering from a cut](guides/recovering-from-a-cut.md)
 - [Budget and calibration](guides/budget-and-calibration.md)
-- [The cockpit](guides/cockpit.md)
 - [The desktop app](guides/app.md)
 
 # Reference

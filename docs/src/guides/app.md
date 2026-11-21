@@ -1,6 +1,6 @@
 # The desktop app
 
-The desktop app is the owner's surface in a window. It opens on a launcher with your caster projects; open one, and the window shows what needs you in it, where each slice stands, the budget, decisions, and the orchestrator's conversation. It reads the same contracts as the CLI and the [cockpit](cockpit.md), through the same crate functions, so it shows the same truth. The cockpit stays for terminal use. The full design is `docs/design/app.md`; your part in the method is in [The owner](../methodology/10-owner.md).
+The desktop app is the owner's surface in a window. It opens on a launcher with your caster projects; open one, and the window shows what needs you in it, where each slice stands, the budget, decisions, and the orchestrator's conversation. It reads the same contracts as the CLI through the same crate functions, so it shows the same truth. The full design is `docs/design/app.md`; your part in the method is in [The owner](../methodology/10-owner.md).
 
 It is a Tauri 2 app: a Rust core that links caster's crates, and a small Svelte page in the system's WebView2. There is no bundled browser and no Node at runtime. There is no server, no open port and no auto-update.
 
@@ -38,7 +38,7 @@ Then pick one of three ways.
 cargo xtask install --app
 ```
 
-It builds the page and `caster-app` in release, installs `caster`, `caster-cockpit` and `caster-guard` as `cargo xtask install` always does, and copies `caster-app.exe` into the same `bin` dir as `caster.exe`. `--install-root DIR` installs into `DIR/bin` instead of cargo's default (`~/.cargo/bin`); `--plan` prints the steps without running them. Without Node it stops before installing anything and says how to get Node.
+It builds the page and `caster-app` in release, installs `caster`, `caster-engine` and `caster-guard` as `cargo xtask install` always does, and copies `caster-app.exe` into the same `bin` dir as `caster.exe`. `--install-root DIR` installs into `DIR/bin` instead of cargo's default (`~/.cargo/bin`); `--plan` prints the steps without running them. Without Node it stops before installing anything and says how to get Node.
 
 **From a local release:**
 
@@ -106,7 +106,7 @@ Each apply shows a native confirm, reads the plan again and refuses if it change
 
 An open project fills the window with a left rail and a top bar. The top bar shows the project's name and **Close project** (Ctrl+Shift+W), which goes back to the launcher, then its integration branch, head and ahead/behind counts, the hold state (a red pill while a hold is active), the orchestrator session's state, the time of the last snapshot, and refresh (F5). One project is open at a time: opening another, from the launcher or with a second launch, replaces it. The rail switches screens and shows the Needs you count; its footer shows whether owner acts are on. Read errors show as thin amber lines under the top bar, never as dialogs, and the last good data stays on screen.
 
-Changes on disk (the ledger, the ops files, git refs, the orchestrator's transcript) show within about a second; a slow periodic refresh backs that up. The quota is read on the same schedule as the cockpit's, under the user config's `[quota]`.
+Changes on disk (the ledger, the ops files, git refs, the orchestrator's transcript) show within about a second; a slow periodic refresh backs that up. The quota refresh schedule comes from the user config's `[quota]`.
 
 ## The screens
 
@@ -127,7 +127,7 @@ The checks' **Executors** button (a clone or install fix) now runs that executor
 
 **Session** (D5b). The orchestrator's conversation as a chat: your messages, its answers rendered as Markdown (no raw HTML, links shown as text), tool calls folded into one line per run, notices, turn ends and API errors. When no orchestrator is live, **Start orchestrator…** (also on the Project screen) shows a native confirm, then opens a terminal running `caster up` in the project's main root. The app types nothing into it, prevents a second start, and follows the start until the conversation appears or the terminal exits. The header names the session and has "Open in terminal", which opens `claude attach <short>` in a console window for whatever the chat cannot do (permission prompts, slash commands). The app hands no text to the session (since E2): to talk to the orchestrator, use "Open in terminal". The compose box keeps its draft, which survives restarts, except a draft the secret check matches, which stays in memory only; its "Send…" no longer reaches a session until the Agents screen replaces Session.
 
-**Work map.** Slices by stage, grouped by the project's `[[areas]]` and coloured like the cockpit, with flags (held, rejected, stalled, cut, undecided, stale review, missing gate, dead run); lanes, reviews to decide, merges ready and executor runs. Selecting a slice opens a read-only drawer with its evidence, review and brief summary.
+**Work map.** Slices by stage, with flags (held, rejected, stalled, cut, undecided, stale review, missing gate, dead run); lanes, reviews to decide, merges ready and executor runs. Selecting a slice opens a read-only drawer with its evidence, review and brief summary.
 
 **Budget.** The verdict, a gauge per provider and window with time to reset, the burn rate, the calibration, and a chart of recent readings with the projection to reset. A stale reading says why.
 
@@ -142,7 +142,7 @@ Every write you start goes through one native dialog drawn by the Rust side; the
 - **the act** ("Answer", "Sign off", "Hold", "Go", "Allow"): records the act and tells no session. An agent of the engine that waits on your answer is resumed by the engine with it; `caster ask release` resumes the waiting steps at once, unanswered questions with their defaults;
 - **Cancel** (or closing the dialog): writes nothing.
 
-An act is recorded through the same operations as the CLI, with the provenance `app`, so hooks, `next`, the merge and the cockpit see it at once. Every reason, answer and note passes the secret check before the dialog opens.
+An act is recorded through the same operations as the CLI, with the provenance `app`, so hooks, `next` and the merge see it at once. Every reason, answer and note passes the secret check before the dialog opens.
 
 ## Tray and notifications
 
@@ -185,7 +185,7 @@ Single letters never act inside a text field, and every key that would act only 
 | `%LOCALAPPDATA%\caster\app\app.log` | errors only: operation, code, a fixed message; never your text |
 | the project's ops dir | owner acts, answers and queue notes, through caster's own operations (from D5a) |
 
-`--data-dir <dir>` or `CASTER_APP_DATA` moves the first five. Creating a project makes its folder and runs `git init`; the setup steps, Remove from list and Delete run the `caster` CLI, which writes what the same command writes from a terminal; Delete moves the folder to the Recycle Bin. The quota cache stays where the CLI and the cockpit read it.
+`--data-dir <dir>` or `CASTER_APP_DATA` moves the first five. Creating a project makes its folder and runs `git init`; the setup steps, Remove from list and Delete run the `caster` CLI, which writes what the same command writes from a terminal; Delete moves the folder to the Recycle Bin. The quota cache stays where the CLI and the app read it.
 
 ## What it never does
 
@@ -198,7 +198,7 @@ Single letters never act inside a text field, and every key that would act only 
 
 ## The residual risk, stated plainly
 
-These layers stop a script in the page and an agent that launches the app in the ordinary ways. They do not stop an agent that has a general shell on your desktop session and sets out to defeat them: it could start the exe through a route the policy does not recognise so that Explorer appears as its parent, and then press the native dialog's button with UI Automation or synthetic input. Nothing inside a user-mode app can tell such input from yours. This is the same exposure as your own terminal and the cockpit, which such an agent could type into; caster's model relies on agents running under the PreToolUse policy and without input-injection tools, and the app does not weaken it. It adds no new way in: no port, no URL scheme, no command-line act, and a second launch never acts.
+These layers stop a script in the page and an agent that launches the app in the ordinary ways. They do not stop an agent that has a general shell on your desktop session and sets out to defeat them: it could start the exe through a route the policy does not recognise so that Explorer appears as its parent, and then press the native dialog's button with UI Automation or synthetic input. Nothing inside a user-mode app can tell such input from yours. This is the same exposure as your own terminal and the app, which such an agent could type into; caster's model relies on agents running under the PreToolUse policy and without input-injection tools, and the app does not weaken it. It adds no new way in: no port, no URL scheme, no command-line act, and a second launch never acts.
 
 ## Checks only you can do
 

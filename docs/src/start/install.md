@@ -1,6 +1,6 @@
 # Install
 
-caster is three binaries installed once per machine: `caster`, `caster-guard` and `caster-cockpit`. Nothing executable goes into a project.
+caster is three CLI binaries installed once per machine: `caster`, `caster-engine` and `caster-guard`. The desktop app is installed separately. Nothing executable goes into a project.
 
 ## Requirements
 
@@ -33,7 +33,7 @@ git clone https://github.com/Casadororo/caster.git; cd caster
 
 ## From prebuilt binaries
 
-`cargo run -p xtask --locked -- dist` builds the three binaries in release, scans the guard and `caster` as `xtask guard-scan` does, and writes them with a `sha256sums.txt` to `build/dist/` (gitignored). It uploads nothing. The install scripts check the sums and copy the binaries, on this machine or on another one of the same OS and architecture that received a copy of `build/dist/`:
+`cargo run -p xtask --locked -- dist` builds the three CLI binaries in release, scans the guard and `caster` as `xtask guard-scan` does, and writes them with a `sha256sums.txt` to `build/dist/` (gitignored). It uploads nothing. The install scripts check the sums and copy the binaries, on this machine or on another one of the same OS and architecture that received a copy of `build/dist/`:
 
 ```sh
 sh scripts/install.sh --dist build/dist           # into ~/.local/bin
@@ -56,7 +56,7 @@ By hand, the guard again in its own invocation (without the scripts' path remapp
 
 ```sh
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
-cargo install --git https://github.com/Casadororo/caster.git --locked caster caster-cockpit
+cargo install --git https://github.com/Casadororo/caster.git --locked caster caster-engine
 cargo install --git https://github.com/Casadororo/caster.git --locked caster-guard
 ```
 

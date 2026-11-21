@@ -1,4 +1,4 @@
-//! The read commands of the screens D2 adds (docs/design/app.md §3.4, D2 rows) over the cockpit's golden world,
+//! The read commands of the screens D2 adds (docs/design/app.md §3.4, D2 rows) over the golden demo world,
 //! seeded through the CLI's registry with a question, a decision and a queue note: each command's JSON is
 //! snapshotted with insta (the frontend's test IPC answers from these snapshots, §6.3), equals the CLI's data, and
 //! checks its inputs before anything else.

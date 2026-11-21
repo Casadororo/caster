@@ -1,7 +1,7 @@
 //! Agent sessions: `claude agents --json [--all]` (fact V7), with the job state files as the fallback and as a
 //! source of detail (`<claude home>/jobs/<short>/state.json`), and the live sessions that hold them
 //! (`<claude home>/sessions/<pid>.json`, checked against the process table because pids get reused). Ported from
-//! the cockpit's `jobs.rs`.
+//! the legacy terminal UI's `jobs.rs`.
 
 use crate::ClaudeHome;
 use crate::util::{millis, one_line, parse_time};
@@ -16,7 +16,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 /// How far back the fallback lists jobs that are not live, when finished ones are not asked for.
 pub const RECENT_DAYS: i64 = 3;
 
-/// One background job or session, with everything the cockpit shows of it.
+/// One background job or session, with everything the legacy terminal UI shows of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Job {
     /// The short ID that `claude --bg` prints and `claude agents` lists.

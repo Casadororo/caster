@@ -8,8 +8,9 @@ this file and the generated reference disagree, the generated reference wins: [C
 
 ## 1. What caster is
 
-caster is a methodology plus a toolkit (one `caster` binary, the `caster-cockpit` TUI, the `caster-guard` policy
-binary, and a Claude Code plugin) for running three to eight AI coding agents in parallel on one git repository.
+caster is a methodology plus a toolkit (the `caster` CLI and desktop app, the `caster-engine` runner, the
+`caster-guard` policy binary, and a Claude Code plugin) for running three to eight AI coding agents in parallel on
+one git repository.
 A Claude Code orchestrator plans slices and writes briefs; lanes build them in isolated worktrees; a gate checks
 every commit; blind reviewers judge claims, not narration; every finding gets a decision; one merger integrates;
 only `caster push` reaches the remote. One human, the owner, answers questions and owns every decision.
@@ -35,12 +36,12 @@ only `caster push` reaches the remote. One human, the owner, answers questions a
 | Review record | The reviewer's `caster.review/1` JSON: lenses with scores, verdict, numbered findings | `reviews/<id>.json` at the lane commit |
 | Decision | `fix`, `no-change` or `later`, with a reason, for every finding | `caster review decide` |
 | Merger | One at a time: picks the lane's commits, applies the FIX items, re-runs gate and acceptance, records the merge | `caster:merger` |
-| Owner act | Hold, go, sign-off, answer, protected-path allowance; recorded only from the owner's typed prompt, a terminal or a cockpit key | `caster owner state` |
+| Owner act | Hold, go, sign-off, answer, protected-path allowance; recorded only from the owner's typed prompt, a terminal or a confirmed app action | `caster owner state` |
 | Owner gate | A named set of slices the owner signs off together (`covers = ["B1-*"]`) | `[[owner_gates]]` |
 | Executor | Another vendor's coding CLI that builds narrow slices unattended in a sandboxed clone | `[executors.<name>]`, `caster run <ID> --executor <N>` |
 | Ledger | The append-only record of launches, costs, cuts and owner acts; with commit trailers and review records, the only source of state | the ops dir, outside the repository |
 | Ops dir | Per-project state outside the repository: ledger, lanes, questions, queue, quota cache | `[ops] root` of the user config |
-| Cockpit | The owner's terminal view: the orchestrator, what needs the owner, the work, the budget | `caster cockpit` |
+| Desktop app | The owner's window: the orchestrator, what needs the owner, the work and the budget | `caster app` |
 
 State is derived from evidence (commit trailers such as `Caster-Slice`, `Caster-Stage`, `Caster-Plan`,
 `Caster-Source`; the ledger; review records; the remote), never narrated or kept by hand. Stages, in order:
@@ -60,7 +61,7 @@ prints the evidence behind each stage.
 | 7. Decide | orchestrator | `caster review decide <ID> <N> fix\|no-change\|later --reason "..."`; `caster review check <ID>` exits 10 while any finding is undecided |
 | 8. Merge | `caster:merger` | `caster merge plan <ID>`, `caster merge stage <ID>` (cherry-picks, prints the FIX list), apply FIX items, `caster merge finish <ID> --summary "..."` |
 | 9. Push | orchestrator | `caster push --plan`, `caster push` |
-| 10. Sign off | owner | `/caster:signoff <gate>` in the orchestrator's session, the cockpit's `s` key, or `caster signoff <gate>` in a terminal |
+| 10. Sign off | owner | `/caster:signoff <gate>` in the orchestrator's session, a confirmed app action, or `caster signoff <gate>` in a terminal |
 
 `merge finish` re-runs the acceptance `run:` lines and the gate on the merged tree with the brief and the verify
 command read from the integration branch, refuses while a finding is undecided (`REVIEW_UNDECIDED`) or the review
@@ -84,7 +85,7 @@ hooks fire, with the hard ones as backstops. caster is **not a sandbox**.
 | Work called done without tests, or commits that skip the verify hook | The commit is the verify (the pre-commit hook runs the gate); the merge is the authority (gate and acceptance again, under the integration branch's config) | R-GATE-01, R-ACC-01, hard |
 | A reviewer agrees with the builder's story | A claims-only packet whose hash is checked at launch, reads through an allowlist, no access to other reviews or decisions | R-REV-01 to R-REV-03, soft |
 | Review findings quietly dropped | Every finding gets `fix`, `no-change` or `later` with a reason; `review check` fails and `merge finish` refuses while one is undecided | the merge gate |
-| An agent acts for the owner, or reads a pause as expired | Owner acts exist only with provenance (typed prompt, terminal, cockpit key); a hold lasts until go | R-OWN-01, R-OWN-02, soft |
+| An agent acts for the owner, or reads a pause as expired | Owner acts exist only with provenance (typed prompt, terminal, confirmed app action); a hold lasts until go | R-OWN-01, R-OWN-02, soft |
 | A force-push, or a push to the wrong remote | Only `caster push`: private origin, integration branch, fast-forward, gated, never forced | R-GIT-01, soft on the client |
 | A lane edits the config, hooks or plan it is judged by | Protected paths refused at merge unless the owner allows them (`caster allow-protected <ID>`) | R-LANE-04, hard |
 | A usage cut loses half-built work | A hook records the cut; `caster recover` returns one action per lane; a relaunched lane resumes from its worktree | recovery |
@@ -108,7 +109,7 @@ live in a given project and how strong each is; until the plugin is installed mo
   sandbox: the guard sees command lines, not what a script or build step reads, and it does not restrict the
   network. The executor clone's history still contains the files its sparse checkout hides.
 - **Terminal owner acts are a heuristic (R-OWN-02).** A detached process with a new console can pass it; the
-  owner's typed prompt and the cockpit keys are the stronger provenances.
+  owner's typed prompt and confirmed app actions are the stronger provenances.
 - **Pushes are soft on the client (R-GIT-01).** `--no-verify` skips the pre-push hook and other API clients bypass
   git; remote branch protection, which the owner configures, is the hard backstop.
 - **No hosted CI.** Checks outside the commit gate hold only as far as someone runs `cargo xtask ci` or
@@ -163,7 +164,7 @@ names it.
 | Owner | `up`, `hold [--reason R]`, `go`, `signoff <GATE>`, `ask add\|list\|answer\|board`, `decision add\|list`, `allow-protected <ID>`, `attest-private`, `queue note` |
 | Budget and recovery | `quota`, `budget` (`--calibrate`), `recover`, `measure cost\|timeline\|context\|forks` |
 | Executors | `executor list\|runs\|clone\|install\|smoke\|fetch`, `run <ID> --executor <N>` |
-| Interfaces | `cockpit [ARGS]`, `mcp serve [--families F] [--schema compact\|full]`, `hook <event>` (called by Claude Code), `schema list\|show\|dump` |
+| Interfaces | `app [ARGS]`, `mcp serve [--families F] [--schema compact\|full]`, `hook <event>` (called by Claude Code), `schema list\|show\|dump` |
 
 The [CLI reference](docs/src/reference/cli.md) is generated from the binary's own `--help` and is authoritative.
 
@@ -196,7 +197,7 @@ fails on drift) and is listed by `caster schema list`. The ones an agent reads m
 | Contract | From |
 |---|---|
 | `caster.status.card/1` | `status --card`: project, integration branch, hold, running, ready sets, owner summary, budget verdict, executors, next actions |
-| `caster.status/1` | `status --full`, `cockpit --json`: the card plus slices, lanes, sessions, runs, questions and quota readings |
+| `caster.status/1` | `status --full` and the desktop app: the card plus slices, lanes, sessions, runs, questions and quota readings |
 | `caster.next/1` | `next`: the budget verdict and ranked actions; each action has `kind`, `id`, `why` and a `do` payload (`agent` + `prompt`, or `tool` + `args`, or `cmd`) |
 | `caster.slice.explain/1` | `slice explain`: each stage with its evidence |
 | `caster.review/1` | the review record a reviewer returns: `id`, `sha`, `reviewer`, `lenses`, `verdict`, `confirmed`, numbered `findings` (`severity`, `lens`, `file`, `line`, `summary`, `evidence`, `failure_scenario`, `fix`, `decision`) |
@@ -250,18 +251,14 @@ policy: what it may run, read and write; whether a launch is allowed (brief comm
 permits); report and review capture; cut recording. Hooks always exit 0 and answer in Claude Code's hook JSON. See
 the [hooks reference](docs/src/reference/hooks.md).
 
-## 9. The cockpit
+## 9. The desktop app
 
-`caster cockpit` runs `caster-cockpit`: the orchestrator's session at full height on the left; on the right
-**Needs you** (questions with their defaults, gates awaiting sign-off, the hold, budget verdicts), the **Work** map
-and the **Budget** gauges. Owner keys paste text into the orchestrator's input after a y/n and never press Enter;
-`H` writes a hold directly (provenance `cockpit_key`). The cockpit refuses owner keys when it finds agent markers
-in its own environment and never sends anything on its own.
+`caster app` starts the owner's desktop window. Its launcher creates, opens and sets up projects; an open project
+shows **Needs you**, the orchestrator's conversation, the **Work** map, **Budget**, decisions and queue. Owner acts
+require the app's owner check and a native confirmation, and are recorded with provenance `app`.
 
-Non-interactive forms, for scripts and agents: `--print` (one text snapshot), `--json` (`caster.status/1`),
-`--frame [W H]` (the main screens as plain text), `--demo [W H] [--cells]` (the same screens for a built-in demo
-project; `--cells` prints each screen as `caster.cells/1` JSON, every cell with its colours and modifiers). See
-[the cockpit guide](docs/src/guides/cockpit.md).
+The app opens a visible terminal for session interaction only after confirmation. It never sends a message,
+keypress or Enter into a session. See [the desktop app guide](docs/src/guides/app.md).
 
 ## 10. Executors
 
@@ -325,7 +322,7 @@ There is no hosted CI. caster gates its own commits with itself, and everything 
 | The pre-commit gate, on every commit | fmt, clippy with `-D warnings`, the workspace tests, and `xtask check` (schemas, manifests, rules, budgets, capabilities, genericity, hooks JSON) |
 | `cargo xtask ci`, before a push or a release | all of the above, plus the guard's own build and tests, doctests, the release guard scan, the reference pages, the README's screenshots against a fresh render, and the README quickstart; and, when their tools are installed, the MSRV build, the book and its links, `claude plugin validate`, cargo-deny, cargo-audit and cargo-machete. A missing tool is reported as skipped, never silently |
 | `cargo xtask dist`, for a release | release binaries for this machine with `sha256sums.txt` in `build/dist/`, scanned, then the README quickstart run with them. It uploads nothing |
-| `cargo xtask screenshots` | the SVG images in `docs/assets/`: the cockpit from `caster cockpit --demo --cells`, the CLI from the real binary run by `scripts/screenshots-demo.sh` in a demo repository with an isolated home; dates, SHAs and durations masked. `--check` fails on drift |
+| `cargo xtask screenshots` | the CLI SVG images in `docs/assets/`, from the real binary run by `scripts/screenshots-demo.sh` in a demo repository with an isolated home; dates, SHAs and durations masked. `--check` fails on drift |
 
 The demo script runs caster with `CLICOLOR_FORCE=1`, so the CLI images show the colours a terminal shows; the
 converter in `xtask/src/screenshots.rs` keeps ANSI colours (and masks the text between them), and only the
@@ -358,7 +355,7 @@ converter in `xtask/src/screenshots.rs` keeps ANSI colours (and masks the text b
 | [`crates/caster-hooks`](crates/caster-hooks) | Claude Code hook handlers |
 | [`crates/caster-cli`](crates/caster-cli) | The CLI adapter generated from the op registry |
 | [`crates/caster-mcp`](crates/caster-mcp) | The MCP stdio server generated from the op registry |
-| [`crates/caster-cockpit`](crates/caster-cockpit) | The owner's cockpit TUI |
+| [`crates/caster-app`](crates/caster-app) | The owner's desktop app, in its own Cargo workspace |
 | [`crates/caster-templates`](crates/caster-templates) | Embedded templates and their rendering |
 | [`crates/caster-testkit`](crates/caster-testkit) | Test support: fixture repositories, a canary vendor server, a fake executor |
 | [`xtask/`](xtask) | Codegen and repository checks, local CI, dist, screenshots |
@@ -378,7 +375,7 @@ converter in `xtask/src/screenshots.rs` keeps ANSI colours (and masks the text b
   [your first slice](docs/src/guides/first-slice.md) · [reviews and decisions](docs/src/guides/reviews-and-decisions.md) ·
   [merges](docs/src/guides/merges.md) · [adding an executor](docs/src/guides/adding-an-executor.md) ·
   [recovering from a cut](docs/src/guides/recovering-from-a-cut.md) ·
-  [budget and calibration](docs/src/guides/budget-and-calibration.md) · [the cockpit](docs/src/guides/cockpit.md)
+  [budget and calibration](docs/src/guides/budget-and-calibration.md) · [the desktop app](docs/src/guides/app.md)
 - **Reference**, generated from the code: [CLI](docs/src/reference/cli.md) · [MCP](docs/src/reference/mcp.md) ·
   [hooks](docs/src/reference/hooks.md) · [configuration](docs/src/reference/config.md) ·
   [data contracts](docs/src/reference/contracts.md) · [errors and exit codes](docs/src/reference/errors.md)

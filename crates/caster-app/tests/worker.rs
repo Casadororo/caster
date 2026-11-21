@@ -1,4 +1,4 @@
-//! The worker and the events of docs/design/app.md §3.8 over the cockpit's golden world: a round that a command
+//! The worker and the events of docs/design/app.md §3.8 over the golden demo world: a round that a command
 //! computes is announced like the worker's, a forced round (F5) always is, and a job that panics leaves the worker
 //! running.
 

@@ -72,7 +72,6 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         PolicySection,
         MeasureSection,
         ProjectExecutor,
-        Area,
         QuestionsSection,
         UserConfig,
         ClaudeSection,
@@ -80,7 +79,6 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         UserProject,
         UserExecutor,
         QuotaSection,
-        CockpitSection,
         ConfigFinding,
         KeyDoc,
         // economy
@@ -782,10 +780,6 @@ deny_bash = []
 secret_paths = []
 
 [executors]
-
-[[areas]]
-name = "All"
-groups = []
 "#;
 
 #[test]
@@ -965,11 +959,6 @@ output = 5.0
 [quota]
 claude = true
 refresh_secs = 300
-
-[cockpit]
-refresh_secs = 5
-recent_days = 3
-plan_days = 30
 "#;
     let mut parsed: config::UserConfig = toml::from_str(text).unwrap();
     assert_eq!(parsed.projects["acme-api"].repo, "C:/src/acme-api");
@@ -1113,6 +1102,18 @@ fn documented_shapes_validate_against_their_schemas() {
     let ledger_schema = schema::schema("caster.ledger/1").unwrap();
     let lv = jsonschema::validator_for(ledger_schema.as_value()).unwrap();
     assert!(lv.is_valid(&serde_json::to_value(&line).unwrap()));
+}
+
+#[test]
+fn old_ledger_lines_with_a_cockpit_source_still_parse() {
+    let raw = json!({"v":1,"ts":"2026-11-01T14:07:00Z","src":{"cockpit":true},"kind":"owner.act","act":"hold",
+        "provenance":{"cockpit_key":{}}});
+    let line: ledger::LedgerLine = serde_json::from_value(raw).unwrap();
+    assert_eq!(line.src.cockpit, Some(true));
+    let ledger::Event::OwnerAct(act) = line.event else {
+        panic!("an owner act")
+    };
+    assert!(matches!(act.provenance, Some(ledger::Provenance::CockpitKey(_))));
 }
 
 #[test]

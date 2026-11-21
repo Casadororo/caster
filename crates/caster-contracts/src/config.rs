@@ -42,8 +42,6 @@ pub struct ProjectConfig {
     pub measure: MeasureSection,
     /// Executors this project allows, by name. None by default.
     pub executors: BTreeMap<String, ProjectExecutor>,
-    /// The cockpit's work map. Default: one area, "All".
-    pub areas: Vec<Area>,
     /// Question markers for `owner_language = "custom"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub questions: Option<QuestionsSection>,
@@ -72,10 +70,6 @@ impl Default for ProjectConfig {
             policy: PolicySection::default(),
             measure: MeasureSection::default(),
             executors: BTreeMap::new(),
-            areas: vec![Area {
-                name: "All".into(),
-                groups: Vec::new(),
-            }],
             questions: None,
         }
     }
@@ -831,15 +825,6 @@ impl Default for ProjectExecutor {
     }
 }
 
-/// `[[areas]]`: the cockpit work map.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct Area {
-    pub name: String,
-    pub groups: Vec<String>,
-}
-
 /// `[questions]`: custom question markers, for `owner_language = "custom"`. Unset keys keep the `en` marker.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -877,7 +862,6 @@ pub struct UserConfig {
     /// `cost_eq` weights per model family (`[cost_weights.default]`, `[cost_weights.opus]` ...).
     pub cost_weights: BTreeMap<String, CostWeights>,
     pub quota: QuotaSection,
-    pub cockpit: CockpitSection,
 }
 
 impl Default for UserConfig {
@@ -891,7 +875,6 @@ impl Default for UserConfig {
             budget: BTreeMap::from([("claude".to_string(), BudgetCfg::default())]),
             cost_weights: BTreeMap::from([("default".to_string(), CostWeights::default())]),
             quota: QuotaSection::default(),
-            cockpit: CockpitSection::default(),
         }
     }
 }
@@ -929,7 +912,7 @@ pub struct OpsSection {
 #[serde(default)]
 #[non_exhaustive]
 pub struct UserProject {
-    /// Lets the cockpit and doctor find the repository from anywhere.
+    /// Lets the app and doctor find the repository from anywhere.
     pub repo: String,
     /// `auto`, or a job name or short ID.
     pub orchestrator: String,
@@ -998,26 +981,6 @@ impl Default for QuotaSection {
         Self {
             claude: true,
             refresh_secs: 300,
-        }
-    }
-}
-
-/// `[cockpit]` in the user config.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct CockpitSection {
-    pub refresh_secs: u64,
-    pub recent_days: u32,
-    pub plan_days: u32,
-}
-
-impl Default for CockpitSection {
-    fn default() -> Self {
-        Self {
-            refresh_secs: 5,
-            recent_days: 3,
-            plan_days: 30,
         }
     }
 }

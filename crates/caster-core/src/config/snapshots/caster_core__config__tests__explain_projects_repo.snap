@@ -6,5 +6,5 @@ expression: explain(key).unwrap()
   "key": "projects.acme-api.repo",
   "file": "user",
   "default": "",
-  "doc": "The repository's path, so the cockpit and doctor find it from anywhere."
+  "doc": "The repository's path, so the app and doctor find it from anywhere."
 }

@@ -7,7 +7,7 @@
 //! the app calls `dirs`, Tauri's path resolver or `app_data_dir()`.
 //!
 //! The one write of D1a outside this root is not the app's own file: the quota tick runs the registry op `quota`,
-//! which keeps caster's shared quota cache where the CLI and the cockpit read it (§3.11).
+//! which keeps caster's shared quota cache where the CLI reads it (§3.11).
 
 use caster_contracts::{CasterError, ErrorCode};
 use caster_op::EnvFacts;

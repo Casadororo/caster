@@ -18,7 +18,6 @@ Commands:
   queue        Commands: note
   completions  Print the shell completion script
   mcp          Serve the MCP tools over stdio
-  cockpit      Open the owner's cockpit (the caster-cockpit binary)
   help         Print this message or the help of the given subcommand(s)
 
 Options:

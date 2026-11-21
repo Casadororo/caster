@@ -1,4 +1,4 @@
-//! The Claude quota (architecture §7.7, R-CRED-01), ported from the cockpit's `quota.rs`.
+//! The Claude quota (architecture §7.7, R-CRED-01), ported from the legacy terminal UI.
 //!
 //! - The token is read only at fetch time, from the CLI's own credential store: `<claude home>/.credentials.json`,
 //!   and on macOS the Keychain when that file is absent (fact V8). `security` runs with piped output, so the token

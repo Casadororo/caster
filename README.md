@@ -18,15 +18,15 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/cockpit.svg" width="835" alt="The caster cockpit: the orchestrator waits on one owner question while three agents and an executor build; the question card with its options, the work by stage, and the quota gauges">
+  <img src="docs/assets/app-project.png" width="835" alt="The caster desktop app: project status, next actions, checks and the orchestrator in one owner window">
 </p>
-<p align="center"><sub>The owner's cockpit on a demo project: the orchestrator waits on one answer while three agents and an executor keep building.</sub></p>
+<p align="center"><sub>The owner's desktop app: project state, next actions and checks in one window.</sub></p>
 
 ## Why caster
 
 - **Parallel agents, one plan.** Three to eight Claude Code agents work at once, each on one small planned slice in its own git worktree.
 - **Proof, not stories.** Your own test command gates every commit and runs again at merge. Reviewers see the claims, never the narration.
-- **You decide, agents ask.** Questions come with their options and, where one makes sense, a default. Hold, go and sign-off are yours: caster records them only from your own prompt, terminal or cockpit key.
+- **You decide, agents ask.** Questions come with their options and, where one makes sense, a default. Hold, go and sign-off are yours: caster records them only from your own prompt, terminal or a confirmed app action.
 - **Spend you can see.** Quota windows, pace and a go, slow or hold verdict before anything launches.
 
 ## What it does
@@ -53,15 +53,7 @@ A reviewer gets the brief's goal and the lane's claims, and checks them against 
 
 One Claude Code session plans and delegates. It reads a status card of a few lines and asks `caster next`, which ranks the next actions, each with a payload ready to copy. Long logs and diffs go to a small digest agent, so the session that decides stays cheap.
 
-<p align="center"><img src="docs/assets/cockpit-conversation.svg" width="835" alt="The cockpit's orchestrator view: its state, the agents it waits on, and its conversation with the owner"></p>
-
 <p align="center"><img src="docs/assets/cli-status.svg" width="768" alt="caster status --card and caster next on the demo project: a push owed, a slice ready to merge, one to launch, two to brief, and an open question"></p>
-
-### The owner's cockpit
-
-`caster cockpit` is your terminal view of the whole team: the orchestrator and what it waits on, what needs you, every slice by area, and the budget. Answering a question pastes your reply into the orchestrator's input; you read it and press Enter yourself. The cockpit never sends anything on its own.
-
-<p align="center"><img src="docs/assets/cockpit-map.svg" width="835" alt="The cockpit's work map: slices by area, pushed, in flight and planned, with the selected slice's evidence"></p>
 
 ### The owner's app
 
@@ -69,9 +61,13 @@ The desktop app opens on a launcher: your projects with their state, **Create ne
 
 <p align="center"><img src="docs/assets/app-launcher.png" width="760" alt="The caster app's launcher: the projects with their state on the left; Create new project, Open folder as project and the owner language on the right"></p>
 
-An open project shows the orchestrator's conversation as chat. A message is copied and its terminal opens only after your native confirmation; you paste it and press Enter yourself.
+An open project shows the orchestrator's conversation as chat. Opening its terminal requires your native confirmation; you type and send messages yourself.
 
-<p align="center"><img src="docs/assets/app-session.png" width="835" alt="The caster app's Session screen: the orchestrator's conversation as chat, folded tool calls, and a compose box with a confirmed hand-off"></p>
+<p align="center"><img src="docs/assets/app-session.png" width="835" alt="The caster app's Session screen: the orchestrator's conversation as chat, folded tool calls, and a compose box"></p>
+
+The Work map shows every slice, its evidence and its stage. The Budget screen shows quota, pace and recent readings.
+
+<p align="center"><img src="docs/assets/app-work.png" width="835" alt="The caster app's Work map: slices grouped by stage, with flags, reviews, runs and evidence"></p>
 
 ### Guardrails
 
@@ -115,11 +111,11 @@ caster next
 
 `init --plan` shows every change first and writes nothing; `init --yes` applies it as one transaction you can roll back. With a known stack (`rust`, `node`, `python`, `go`, `dotnet`), drop `--preset generic`; with `generic`, set `[gate] verify` in `caster.toml` to the test command you already trust, then run `caster gate install`.
 
-When you are ready, hand the loop to Claude Code and watch it from the cockpit:
+When you are ready, hand the loop to Claude Code and watch it from the desktop app:
 
 ```sh
 caster up
-caster cockpit
+caster app
 ```
 
 [Your first slice](docs/src/guides/first-slice.md) walks one slice from brief to push, command by command.

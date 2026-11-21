@@ -52,12 +52,12 @@ impl RenderOpts {
         self.paint(SGR_DIM, s)
     }
 
-    /// The accent (amber in the cockpit): what is ready, what to do next, a warning.
+    /// The accent (amber): what is ready, what to do next, a warning.
     pub fn accent(&self, s: &str) -> String {
         self.paint(SGR_ACCENT, s)
     }
 
-    /// The owner (cyan in the cockpit): owner questions, gates and acts.
+    /// The owner (cyan): owner questions, gates and acts.
     pub fn owner(&self, s: &str) -> String {
         self.paint(SGR_OWNER, s)
     }
@@ -82,9 +82,9 @@ impl RenderOpts {
     }
 }
 
-// The CLI's one palette: the cockpit's roles in the terminal's own 16 colours, so its theme keeps them readable
-// on a dark or a light background. Bold for the subject, faint for detail, yellow for the accent (the cockpit's
-// amber), cyan for the owner, green for done and red for alarms only.
+// The CLI's one palette uses the terminal's own 16 colours, so its theme stays readable on a dark or a light
+// background. Bold for the subject, faint for detail, yellow for the accent, cyan for the owner, green for done
+// and red for alarms only.
 const SGR_STRONG: &str = "1";
 const SGR_DIM: &str = "2";
 const SGR_ACCENT: &str = "33";

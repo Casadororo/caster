@@ -1,7 +1,7 @@
 //! Project slots (docs/design/app.md §3.3, §11.4).
 //!
 //! Only the open project has a slot (wave 7): the launcher lists the user config's `[projects.<id>]` (honouring
-//! `--user-config` and `CASTER_CONFIG` as the cockpit does) without one. A slot holds the project's identity, a
+//! `--user-config` and `CASTER_CONFIG` like the CLI) without one. A slot holds the project's identity, a
 //! context factory (the CLI's context for that repository), a `caster_state::Collector` built with
 //! `Collector::new` (the app drives rounds itself, never `spawn`), the last snapshot, what it watches and its dirty
 //! mark (§3.8). The webview names the open project by its slot ID only.

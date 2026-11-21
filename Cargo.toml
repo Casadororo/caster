@@ -6,8 +6,7 @@ exclude = ["crates/caster-app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-# The design MSRV is 1.88 (architecture §2). It is raised to 1.95 because the cockpit's
-# pinned sysinfo 0.40.1 declares rust-version 1.95; every other dependency builds on 1.88.
+# The workspace MSRV (architecture §2).
 rust-version = "1.95"
 publish = false
 
@@ -52,20 +51,16 @@ caster-state = { path = "crates/caster-state" }
 caster-templates = { path = "crates/caster-templates" }
 caster-testkit = { path = "crates/caster-testkit" }
 
-# The cockpit's versions, unchanged. `serde_json` gains `preserve_order` (architecture §16).
+# `serde_json` uses `preserve_order` (architecture §16).
 anyhow = "1.0.104"
 chrono = { version = "0.4.45", features = ["serde"] }
 dirs = "7.0.0"
-portable-pty = "0.9.0"
-ratatui = "0.30.2"
 regex = "1.13.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 toml = "1.1.8"
-unicode-width = "0.2.3"
 ureq = { version = "3.5.0", features = ["json"] }
-vt100 = "0.18.1"
 
 # Added by the bootstrap (current compatible versions, resolved with `cargo add`).
 anstyle-query = "1.1.5"

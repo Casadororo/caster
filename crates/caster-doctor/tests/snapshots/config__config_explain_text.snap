@@ -12,7 +12,7 @@ The track pattern, in the subset: literals, [...] classes with ranges, ( | ) gro
 
 projects.acme.repo  (in the user config, <config_dir>/caster/config.toml)
 default: ""
-The repository's path, so the cockpit and doctor find it from anywhere.
+The repository's path, so the app and doctor find it from anywhere.
 
 executors.kimi.enabled  (in caster.toml)
 default: false

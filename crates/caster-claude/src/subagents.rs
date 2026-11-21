@@ -1,6 +1,6 @@
 //! The subagents of a session, from `<claude home>/projects/<project>/<session>/subagents/agent-<id>.jsonl` and
 //! the `agent-<id>.meta.json` beside it. Only the tail of each transcript is read, and the reader keeps what it
-//! read so a transcript that did not change is not read again (the cockpit's `agents.rs`).
+//! read so a transcript that did not change is not read again (the legacy terminal UI's `agents.rs`).
 
 use crate::ClaudeHome;
 use crate::util::{context_tokens, display_path, first_line, mtime, one_line, parse_time, tail};
@@ -39,7 +39,7 @@ impl AgentStatus {
     }
 }
 
-/// One subagent, with everything the cockpit shows of it.
+/// One subagent, with everything the legacy terminal UI shows of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Agent {
     /// The subagent's ID (`agent-<id>.jsonl`); task notifications name it as their task ID.

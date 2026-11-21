@@ -141,7 +141,7 @@ describe('Work map', () => {
     await fireEvent.click(dom.getByText('Explain the stage'));
     await settle();
     expect(calls('slice_explain')).toBe(1);
-    expect(dom.getByTestId('drawer-explain').textContent).toContain('cbc514e is on origin/main');
+    expect(dom.getByTestId('drawer-explain').textContent).toContain('57eb605 is on origin/main');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await settle();
     expect(dom.queryByTestId('work-drawer')).toBeNull();

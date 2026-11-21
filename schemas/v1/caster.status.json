@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "StatusSnapshot",
-  "description": "`status --full` (`caster.status/1`); also what the cockpit's `--json` prints.",
+  "description": "`status --full` (`caster.status/1`); also what the app's read commands return.",
   "type": "object",
   "properties": {
     "card": {
@@ -1427,7 +1427,7 @@
       ]
     },
     "Window": {
-      "description": "One quota window of one provider (the cockpit's shape).",
+      "description": "One quota window of one provider.",
       "type": "object",
       "properties": {
         "label": {

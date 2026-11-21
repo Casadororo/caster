@@ -1,6 +1,6 @@
 //! The quota cache and history, `<data_local_dir>/caster/quota/{cache,history}.jsonl`: numbers only.
 //!
-//! Ported from the cockpit's quota cache. A line holds a provider name, a time and the windows (label, percent
+//! A line holds a provider name, a time and the windows (label, percent
 //! used, reset time): never a token, a header or a note. `cache.jsonl` keeps the last good reading per
 //! provider; `history.jsonl` keeps every reading, and readers look at its last 4 MiB.
 

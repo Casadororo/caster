@@ -411,7 +411,6 @@ fn cli_help_lists_ops_and_hides_the_hook() {
         "queue",
         "completions",
         "mcp",
-        "cockpit",
         "--json",
         "--format",
         "--timings",
@@ -720,11 +719,7 @@ fn cli_version_flag() {
 
 #[test]
 fn cli_binary_dispatched_commands_need_no_global_flag_first() {
-    for args in [
-        &["--json", "hook", "PreToolUse"][..],
-        &["--json", "mcp", "serve"],
-        &["--json", "cockpit"],
-    ] {
+    for args in [&["--json", "hook", "PreToolUse"][..], &["--json", "mcp", "serve"]] {
         let r = run(args);
         assert_eq!(r.code, 2, "{args:?}");
         let env = r.envelope();
@@ -736,6 +731,14 @@ fn cli_binary_dispatched_commands_need_no_global_flag_first() {
             "{env}"
         );
     }
+}
+
+#[test]
+fn caster_cockpit_is_an_unknown_command() {
+    let r = run(&["cockpit"]);
+    assert_eq!(r.code, 2, "{r:?}");
+    assert!(r.err.contains("unrecognized subcommand 'cockpit'"), "{r:?}");
+    assert!(!run(&["--help"]).out.contains("cockpit"));
 }
 
 #[test]

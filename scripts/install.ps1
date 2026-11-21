@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Installs caster, caster-cockpit, caster-engine and caster-guard from this clone, from build\dist, or from the private remote.
+Installs caster, caster-engine and caster-guard from this clone, from build\dist, or from the private remote.
 
 .DESCRIPTION
 caster is private and distributed from source only. By default this script runs `cargo install --path` for each
@@ -41,7 +41,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Here = Split-Path -Parent $PSScriptRoot
-$Packages = @("caster", "caster-cockpit", "caster-engine", "caster-guard")
+$Packages = @("caster", "caster-engine", "caster-guard")
 
 function Fail([string]$Message) {
     Write-Error "install: $Message"
@@ -150,7 +150,7 @@ else {
     }
     if (-not $Plan) {
         $where = if ($Root) { " in $(Join-Path $Root 'bin')" } else { "" }
-        Write-Host "install: caster, caster-cockpit, caster-engine and caster-guard installed$where"
+        Write-Host "install: caster, caster-engine and caster-guard installed$where"
     }
 }
 if (-not $Plan) { Write-Host "install: next, in a project: caster setup, then caster doctor" }
