@@ -697,24 +697,39 @@ fn validate_reports_each_family() {
     assert_eq!(levels, [FindingLevel::Warn]);
 }
 
+/// One CFG020 warning on `executors`, and nothing else: no error, no scope finding.
+fn assert_only_the_executors_warning(found: &[ConfigFinding]) {
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].id, "CFG020");
+    assert_eq!(found[0].key, "executors");
+    assert_eq!(found[0].level, FindingLevel::Warn);
+    assert!(found.iter().all(|f| f.level != FindingLevel::Error), "{found:?}");
+}
+
 #[test]
 fn a_caster_toml_with_executors_loads_with_a_warning() {
-    let raw: toml::Table = "[executors.kimi]\nenabled = true\n".parse().unwrap();
-    let findings = unknown_keys(&raw, ConfigFile::Project);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].id, "CFG020");
-    assert_eq!(findings[0].key, "executors");
-    assert_eq!(findings[0].level, FindingLevel::Warn);
+    let text = format!("{MAIN_CFG}\n[executors.kimi]\nenabled = true\n");
+    let tmp = tempfile::tempdir().unwrap();
+    let f = write_cfg(tmp.path(), &text);
+    let p = Project::load(&f).expect("the file loads");
+    assert_eq!(p.cfg.project.id, "demo");
+    assert_only_the_executors_warning(&lint_project(&text, None));
+    let raw: toml::Table = text.parse().unwrap();
+    assert!(scope_check(&raw, &toml::Table::new()).is_empty());
 }
 
 #[test]
 fn a_user_config_with_executors_loads_with_a_warning() {
-    let raw: toml::Table = "[[executors]]\nname = \"kimi\"\n".parse().unwrap();
-    let findings = unknown_keys(&raw, ConfigFile::User);
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].id, "CFG020");
-    assert_eq!(findings[0].key, "executors");
-    assert_eq!(findings[0].level, FindingLevel::Warn);
+    let text = "schema = 1\n[ops]\nroot = \"ops\"\n[[executors]]\nname = \"kimi\"\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("config.toml");
+    fs::write(&f, text).unwrap();
+    let (cfg, file) = load_user(Some(&f)).expect("the file loads");
+    assert_eq!(file.as_deref(), Some(f.as_path()));
+    assert_eq!(cfg.ops.root, "ops");
+    assert_only_the_executors_warning(&lint_user(text));
+    let raw: toml::Table = text.parse().unwrap();
+    assert!(scope_check(&toml::Table::new(), &raw).is_empty());
 }
 
 #[test]

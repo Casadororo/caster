@@ -10,7 +10,7 @@
 
 ## How caster enforces it
 
-`methodology/rules.toml` is the single source. For each rule it holds the text, the reason, the strength, the roles it applies to, the audience, the mechanisms (`hook:`, `cli:`, `git:`, `sandbox:`, `xtask:`) and the test names. From it:
+`methodology/rules.toml` is the single source. For each rule it holds the text, the reason, the strength, the roles it applies to, the audience, the mechanisms (`hook:`, `cli:`, `git:`, `xtask:`) and the test names. From it:
 
 - `cargo run -p xtask -- rules` regenerates the table below, and fails when an enforced rule has no matching test, a chapter cites an unknown rule, or a policy rule ID is missing;
 - `caster init` writes the agent rule blocks: rules for all agents into `AGENTS.md`, rules that only make sense to Claude Code agents into `CLAUDE.md`;

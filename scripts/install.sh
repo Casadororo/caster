@@ -55,15 +55,6 @@ run() {
   fi
 }
 
-# A path as the native tools see it (C:\... under Git Bash on Windows).
-native() {
-  if command -v cygpath >/dev/null 2>&1; then
-    cygpath -w "$1"
-  else
-    printf '%s\n' "$1"
-  fi
-}
-
 case "$(uname -s)" in
   Linux) os=unknown-linux-gnu; ext="" ;;
   Darwin) os=apple-darwin; ext="" ;;

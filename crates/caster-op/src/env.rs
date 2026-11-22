@@ -108,8 +108,15 @@ impl EnvFacts {
             return Some(marker.unwrap_or_else(|| "CASTER_SANDBOX".to_string()));
         }
         match self.role_hint {
-            None | Some(Role::Orchestrator | Role::Owner | Role::Interactive) => None,
+            Some(Role::Orchestrator | Role::Owner | Role::Interactive) => None,
             Some(role) => Some(format!("CASTER_ROLE={}", role.as_str())),
+            // A name that is no known role (`executor`, a typo) fails closed: only the three non-agent roles
+            // and an absent or blank variable leave the writer unmarked.
+            None => self
+                .get("CASTER_ROLE")
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(|r| format!("CASTER_ROLE={r}")),
         }
     }
 
@@ -450,6 +457,12 @@ mod tests {
             Some("CODEX_SANDBOX")
         );
         assert_eq!(writer(&[("CASTER_ROLE", "lane")]).as_deref(), Some("CASTER_ROLE=lane"));
+        assert_eq!(
+            writer(&[("CASTER_ROLE", "executor")]).as_deref(),
+            Some("CASTER_ROLE=executor"),
+            "an unknown role fails closed"
+        );
+        assert_eq!(writer(&[("CASTER_ROLE", "  ")]), None, "a blank role is no role");
         let env = EnvFacts::from_vars(vars(&[("CASTER_ENGINE_STEP", "s")]), false, false);
         let e = refuse_agent_writer(&env, "review record").unwrap_err();
         assert_eq!(e.code, ErrorCode::PolicyDenied);

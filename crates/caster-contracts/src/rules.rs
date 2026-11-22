@@ -49,7 +49,7 @@ pub struct Rule {
     /// Role names (`ledger::Role`), or `all`.
     pub applies_to: Vec<String>,
     pub audience: Audience,
-    /// `hook:<handler>`, `cli:<op>`, `git:<hook>`, `sandbox:<layer>`, `xtask:<check>` or `discipline`.
+    /// `hook:<handler>`, `cli:<op>`, `git:<hook>`, `xtask:<check>` or `discipline`.
     pub enforced_by: Vec<String>,
     /// Test-name globs; a trailing `*` matches any suffix.
     pub tests: Vec<String>,

@@ -103,9 +103,9 @@ applies_to = [
   "digest",
   "subagent",
   "interactive",
-   ]
+]
 audience = "all"
-enforced_by = ["hook:pre-tool-use", "cli:push", "git:pre-push"   ]
+enforced_by = ["hook:pre-tool-use", "cli:push", "git:pre-push"]
 tests = ["policy_table_r_git_01", "git_push_uses_explicit_refspec", "push_refuses_*"]
 
 [[rule]]
@@ -116,7 +116,7 @@ why = "The pre-commit hook is the verify step. A commit that skips it hands unte
 strength = "soft"
 applies_to = ["all"]
 audience = "all"
-enforced_by = ["hook:pre-tool-use"   , "cli:merge.finish"]
+enforced_by = ["hook:pre-tool-use", "cli:merge.finish"]
 tests = ["policy_table_r_git_02", "git_option_abbrev_and_bundles"]
 
 [[rule]]
@@ -127,7 +127,7 @@ why = "Rewritten history invalidates reviews, gate records and every worktree ba
 strength = "soft"
 applies_to = ["all"]
 audience = "all"
-enforced_by = ["hook:pre-tool-use"   , "cli:merge.stage", "cli:merge.finish"]
+enforced_by = ["hook:pre-tool-use", "cli:merge.stage", "cli:merge.finish"]
 tests = [
   "policy_table_r_git_03",
   "a_replace_ref_is_refused_by_the_fix_record_and_the_merge",
@@ -188,7 +188,7 @@ applies_to = [
   "scribe",
   "digest",
   "subagent",
-   ]
+]
 audience = "claude"
 enforced_by = [
   "hook:pre-tool-use",
@@ -219,7 +219,7 @@ applies_to = [
   "digest",
   "subagent",
   "interactive",
-   ]
+]
 audience = "claude"
 enforced_by = ["hook:user-prompt", "hook:session-start", "cli:up"]
 tests = [

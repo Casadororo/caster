@@ -775,6 +775,16 @@ mod tests {
     }
 
     #[test]
+    fn the_workspace_has_no_caster_guard() {
+        let root = workspace_root();
+        let ms = members(&root).unwrap();
+        assert!(ms.iter().all(|m| m.name != "caster-guard"));
+        assert!(!root.join("crates/caster-guard").exists());
+        let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+        assert!(!lock.contains("name = \"caster-guard\""));
+    }
+
+    #[test]
     fn no_cockpit_remains_outside_the_ledger_compatibility_types() {
         let root = workspace_root();
         let ms = members(&root).unwrap();

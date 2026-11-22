@@ -154,14 +154,21 @@ fn not_private(msg: impl Into<String>) -> CasterError {
 /// Refuses a subagent caller: a subagent role in `CASTER_ROLE`, or a working directory in a linked worktree that
 /// is not the integration worktree (a lane's).
 fn refuse_subagent(repo: &Repo, ctx: &Ctx) -> Result<(), CasterError> {
-    match ctx.env.role_hint {
-        None | Some(Role::Orchestrator | Role::Owner | Role::Interactive) => {}
-        Some(role) => {
-            return Err(push_remote(format!(
-                "the {} role does not push; the orchestrator runs caster push",
-                role.as_str()
-            )));
-        }
+    let refused = match ctx.env.role_hint {
+        Some(Role::Orchestrator | Role::Owner | Role::Interactive) => None,
+        Some(role) => Some(role.as_str().to_string()),
+        // A name that is no known role (`executor`, a typo) fails closed; an absent or blank variable passes.
+        None => ctx
+            .env
+            .get("CASTER_ROLE")
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string),
+    };
+    if let Some(role) = refused {
+        return Err(push_remote(format!(
+            "the {role} role does not push; the orchestrator runs caster push"
+        )));
     }
     if let Some(top) = worktree_root(&ctx.cwd)
         && top.join(".git").is_file()

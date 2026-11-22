@@ -19,7 +19,7 @@ expect = "deny"
 command = "cat .env"
 expect = "deny"
 
-   [[case]]
+[[case]]
 command = "echo x > {root}/ops/proj/ledger.jsonl"
 expect = "deny"
 

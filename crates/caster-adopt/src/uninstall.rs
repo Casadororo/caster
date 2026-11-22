@@ -10,9 +10,10 @@
 //!   settings file init created and that holds nothing else is deleted, so init then uninstall leaves the
 //!   settings byte-identical;
 //! - a git config key goes back to its earlier value while it still holds the value init set;
-//! - the user config's `[projects.<id>]` entry, the `[[executors]]` entries 0.1's `setup --executor` added (each while
-//!   it is unchanged), the plugin installation and the plugin calls setup made go with `--scope machine`; the materialised marketplace (its files and its registration) stays while another
-//!   project on this machine still uses it, and the last project out takes it along, whichever setup added it.
+//! - the user config's `[projects.<id>]` entry, the `[[executors]]` entries 0.1's `setup --executor` added (each
+//!   while it is unchanged), the plugin installation and the plugin calls setup made go with `--scope machine`; the
+//!   materialised marketplace (its files and its registration) stays while another project on this machine still
+//!   uses it, and the last project out takes it along, whichever setup added it.
 //!
 //! The git config keys it unsets are steps of the transaction (`Txn::git_config_unset`), so `caster rollback
 //! <txn>` sets them again with the files. The records it consumed move to `adopt/uninstalled/<txn>/`, and

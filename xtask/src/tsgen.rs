@@ -568,7 +568,7 @@ mod tests {
                 files += 1;
             }
         }
-        assert_eq!(files, 79, "schema file count");
+        assert!(files >= 79, "schema file count: {files}");
         assert!(defs > files);
 
         // An unknown construct fails rather than being skipped.

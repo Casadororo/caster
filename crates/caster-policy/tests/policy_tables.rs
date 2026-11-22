@@ -266,7 +266,7 @@ fn policy_tables_are_all_run() {
     let mut files: Vec<String> = std::fs::read_dir(&dir)
         .expect("fixtures/policy")
         .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-        .filter(|n| n.ends_with(".toml") && n != "_spec.toml" && n != "guard.toml")
+        .filter(|n| n.ends_with(".toml") && n != "_spec.toml")
         .collect();
     files.sort();
     let tested = [
