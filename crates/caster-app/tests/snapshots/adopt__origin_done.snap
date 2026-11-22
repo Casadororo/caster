@@ -1,0 +1,84 @@
+---
+source: tests/adopt.rs
+expression: "redact(&json(value), scratch)"
+---
+{
+  "folder": {
+    "name": "work",
+    "shown": "[scratch]/work",
+    "project": null
+  },
+  "steps": [
+    {
+      "step": "git",
+      "state": "skipped",
+      "note": "a git repository",
+      "result": null
+    },
+    {
+      "step": "init",
+      "state": "skipped",
+      "note": "caster.toml is there: the project is adopted",
+      "result": null
+    },
+    {
+      "step": "setup",
+      "state": "done",
+      "note": "done",
+      "result": {
+        "ok": true,
+        "txn": "20261120-setup1",
+        "applied": [
+          "config.toml"
+        ],
+        "rolled_back": false,
+        "error": null,
+        "exit": null,
+        "undo": false,
+        "note": "applied as one transaction"
+      }
+    },
+    {
+      "step": "checks",
+      "state": "done",
+      "note": "0 checks, none fails",
+      "result": null
+    },
+    {
+      "step": "commit",
+      "state": "skipped",
+      "note": "nothing to commit: the adoption's files are committed",
+      "result": null
+    },
+    {
+      "step": "origin",
+      "state": "done",
+      "note": "added and attested private",
+      "result": {
+        "ok": true,
+        "txn": null,
+        "applied": [],
+        "rolled_back": false,
+        "error": null,
+        "exit": null,
+        "undo": false,
+        "note": "attest-private recorded (provenance: app)"
+      }
+    }
+  ],
+  "plan": null,
+  "checks": {
+    "at": "[time]",
+    "checks": []
+  },
+  "busy": null,
+  "current": "origin",
+  "lang": "en",
+  "ready": true,
+  "listed": true,
+  "commit": null,
+  "origin": {
+    "remote": "origin",
+    "url": "https://example.invalid/acme/acme.git"
+  }
+}

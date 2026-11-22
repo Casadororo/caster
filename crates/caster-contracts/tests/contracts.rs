@@ -47,6 +47,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         SetupOutput,
         UninstallOutput,
         RollbackOutput,
+        AdoptCommitOutput,
         UpOutput,
         // config
         ProjectConfig,
@@ -143,6 +144,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         SetupInput,
         UninstallInput,
         RollbackInput,
+        AdoptCommitInput,
         UpInput,
         EngineStartInput,
         EngineStopInput,
@@ -945,6 +947,7 @@ fn schemas_cover_every_data_contract() {
         "setup",
         "uninstall",
         "rollback",
+        "adopt.commit",
         "up",
         "doctor",
         "config.show",

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AdoptCommitOutput",
+  "description": "`adopt commit` (`caster.adopt.commit/1`).",
+  "type": "object",
+  "properties": {
+    "branch": {
+      "description": "The integration branch the commit is on.",
+      "type": "string",
+      "default": ""
+    },
+    "subject": {
+      "type": "string",
+      "default": ""
+    },
+    "paths": {
+      "description": "The paths committed (or, with `--plan`, to commit), relative to the main root with `/`.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "sha": {
+      "description": "The new commit's SHA; empty with `--plan` or when nothing was committed.",
+      "type": "string",
+      "default": ""
+    },
+    "committed": {
+      "description": "False when there was nothing to commit, and with `--plan`.",
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "required": [
+    "branch",
+    "subject",
+    "paths",
+    "sha",
+    "committed"
+  ]
+}

@@ -214,14 +214,17 @@ impl Project {
         let mut ctx = self.owner_ctx();
         ctx.opts.yes = true;
         caster::registry()
-            .run_json(&ctx, "init", json!({"preset": "generic", "id": PROJECT}))
+            .run_json(
+                &ctx,
+                "init",
+                json!({"preset": "generic", "id": PROJECT, "verify": VERIFY}),
+            )
             .unwrap_or_else(|e| panic!("init: {e:?}"));
+        // The owner's gate command goes in with init (E5a); the owner's privacy setting is set by hand.
         let toml_path = self.root().join("caster.toml");
         let text = std::fs::read_to_string(&toml_path).unwrap();
-        assert!(text.contains("verify = \"\""), "{text}");
-        let text = text
-            .replace("verify = \"\"", &format!("verify = \"{VERIFY}\""))
-            .replace("require_private = \"verify\"", "require_private = \"attest\"");
+        assert!(text.contains(&format!("verify = \"{VERIFY}\"")), "{text}");
+        let text = text.replace("require_private = \"verify\"", "require_private = \"attest\"");
         std::fs::write(&toml_path, text).unwrap();
         self.op("gate.install", json!({}));
         self.repo.git(&["config", "core.hooksPath", ".caster/hooks"]);

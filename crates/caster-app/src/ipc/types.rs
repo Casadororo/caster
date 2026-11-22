@@ -4,13 +4,11 @@
 
 use caster_contracts::CasterError;
 use caster_contracts::economy::Verdict;
-use caster_contracts::session::SessionFeed;
 use caster_contracts::state::{StatusCard, StatusSnapshot};
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 /// `app_info`: the app's version, the owner check, the settings and where the user config lives.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -181,8 +179,6 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Whether the owner allows the `devtools_open` command.
     pub devtools: bool,
-    /// Compose drafts by project ID. Secret-matching drafts are held in memory only.
-    pub drafts: BTreeMap<String, String>,
     /// The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2).
     pub owner_language: OwnerLanguage,
 }
@@ -194,7 +190,6 @@ impl Default for Settings {
             notifications: false,
             close_to_tray: true,
             devtools: false,
-            drafts: BTreeMap::new(),
             owner_language: OwnerLanguage::En,
         }
     }
@@ -213,23 +208,9 @@ pub struct SettingsPatch {
     pub close_to_tray: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub devtools: Option<bool>,
-    /// Drafts to replace by project ID; an empty draft removes that project's saved text.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub drafts: Option<BTreeMap<String, String>>,
     /// The launcher's owner language (`en` or `pt-BR`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_language: Option<OwnerLanguage>,
-}
-
-/// The `feed:appended` event: new items, or a replacement page when the transcript started a new life.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct FeedAppended {
-    pub project: String,
-    pub feed: SessionFeed,
-    /// Drop every item currently shown before applying `feed`.
-    pub replaced: bool,
 }
 
 /// The `status:changed` event: the focused project's new snapshot, and the marks of the files the snapshot does not
@@ -439,8 +420,41 @@ pub struct AdoptView {
     pub current: Option<AdoptStepKind>,
     /// The owner language init's plan was read with (the launcher's choice by default).
     pub lang: OwnerLanguage,
-    /// The folder is a project of this machine whose config loads: "Open project" is offered.
+    /// "Open project" is offered: the folder is a project of this machine whose config loads ([`AdoptView::listed`])
+    /// and the adoption's commit is done or had nothing to commit (E5a).
     pub ready: bool,
+    /// The folder is a project of this machine whose config loads (computed after the checks): the steps after the
+    /// checks can run.
+    pub listed: bool,
+    /// The Commit step's plan or result: `caster adopt commit --plan` (E5a).
+    pub commit: Option<CommitView>,
+    /// The Private origin step: the folder's `git.remote` and whether it exists (E5a).
+    pub origin: Option<OriginView>,
+}
+
+/// The adoption's commit (`caster.adopt.commit/1`) as the Commit step shows it: redacted CLI text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CommitView {
+    /// The integration branch the commit goes on.
+    pub branch: String,
+    pub subject: String,
+    /// The files init wrote that git shows as new or changed, relative to the folder.
+    pub paths: Vec<String>,
+    /// The commit made, abbreviated, once the step is done.
+    pub sha: Option<String>,
+}
+
+/// The Private origin step: the remote's name is the folder's `git.remote`, read in Rust. A remote that exists is
+/// shown, never replaced.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct OriginView {
+    pub remote: String,
+    /// The remote's URL with credentials scrubbed and secrets redacted; `None` while the folder has no such remote.
+    pub url: Option<String>,
 }
 
 /// What the window shows (§11): the launcher, a setup flow, or one open project.
@@ -535,6 +549,10 @@ pub enum AdoptStepKind {
     Init,
     Setup,
     Checks,
+    /// "Commit the adoption" (E5a): one commit of init's files on the integration branch, through the gate.
+    Commit,
+    /// "Private origin" (E5a, optional): add the remote, then attest that it is private.
+    Origin,
 }
 
 /// Where a setup step is. Not the engine's `StepState` (`caster.engine.status/1`): `cargo xtask app gen` refuses two
@@ -585,6 +603,10 @@ pub struct PlanView {
     pub hidden_lines: u32,
     /// The plan in one line ("creates 17 files, changes 2"); the per-file diff sits behind "Show what changes".
     pub summary: String,
+    /// Init's plan: the gate command `gate.verify` holds once it applies (E5a); `None` for setup's plan.
+    pub verify: Option<String>,
+    /// Init's plan: `verify` is the bootstrap, which passes until the owner sets the project's own command.
+    pub bootstrap: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -646,34 +668,4 @@ pub struct CheckView {
     pub check: caster_contracts::adopt::CheckResult,
     /// D8b's fix buttons; every other fix remains text.
     pub button: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum StartWord {
-    #[default]
-    None,
-    Starting,
-    Running,
-    Failed,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct StartState {
-    pub state: StartWord,
-    pub session: Option<String>,
-    pub since: Option<DateTime<Utc>>,
-    pub exit: Option<i32>,
-    pub note: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct StartChanged {
-    pub project: String,
-    pub state: StartState,
 }

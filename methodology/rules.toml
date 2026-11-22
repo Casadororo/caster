@@ -21,8 +21,7 @@ tests = [
   "arch_no_outbound",
   "hooks_json_has_no_async",
   "answer_records_only_and_tells_nobody",
-  "app_open_terminal_needs_a_click_and_copies_nothing",
-  "app_start_cancel_opens_nothing",
+  "the_app_has_no_session_command",
 ]
 
 [[rule]]
@@ -61,7 +60,7 @@ enforced_by = [
 tests = [
   "secret_lint_*",
   "app_act_refuses_secrets",
-  "app_settings_never_persist_secret_drafts",
+  "gate_command_and_remote_address_are_checked_texts",
 ]
 
 [[rule]]
@@ -233,7 +232,7 @@ tests = [
   "app_act_records_app_provenance",
   "adopt_refused_without_owner_check",
   "launcher_refused_without_owner_check",
-  "app_start_refused_without_owner_check",
+  "the_origin_step_adds_the_remote_and_attests_after_confirms",
   "checks_attest_private_records_app_provenance",
 ]
 

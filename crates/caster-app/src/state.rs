@@ -37,8 +37,6 @@ pub struct AppCore {
     slots: Mutex<Vec<Arc<Slot>>>,
     /// The session source every slot's context shares.
     pub sessions: Arc<SharedSessions>,
-    /// The Session screen's followers, keyed by project.
-    pub(crate) feeds: Mutex<crate::feed::Cache>,
     /// The Agents screen's step-stream followers, keyed by project and step (E4).
     pub(crate) steps: Mutex<crate::feed::StepCache>,
     focused: Mutex<Option<String>>,
@@ -53,14 +51,10 @@ pub struct AppCore {
     pub(crate) cli_call: Mutex<()>,
     pub(crate) adoption: Mutex<Option<crate::adopt::Adoption>>,
     pub(crate) checks: Mutex<std::collections::BTreeMap<String, crate::ipc::types::ChecksView>>,
-    pub(crate) starts: Mutex<std::collections::BTreeMap<String, crate::console::Start>>,
-    /// The projects whose orchestrator start is between its checks and its console: one at a time per project.
-    pub(crate) start_calls: crate::console::StartLocks,
     pub app_exe: Option<PathBuf>,
-    pub(crate) console: Mutex<Option<Arc<dyn crate::console::Console>>>,
     /// The owner's confirm: the native dialog in the window, a scripted one in tests; absent in the headless modes.
     confirm: Mutex<Option<Arc<dyn Confirm>>>,
-    /// The orchestrator's terminal, opened on the owner's click (§3.9).
+    /// The diagnostics clipboard (§3.9).
     deliver: Mutex<Option<Arc<dyn Deliver>>>,
     confirm_slot: ConfirmSlot,
     settings: Mutex<Settings>,
@@ -114,7 +108,6 @@ impl AppCore {
             smoke: false,
             slots: Mutex::new(list.slots),
             sessions: list.sessions,
-            feeds: Mutex::new(crate::feed::Cache::default()),
             steps: Mutex::new(crate::feed::StepCache::default()),
             focused: Mutex::new(focused),
             facts: Mutex::new(facts.clone()),
@@ -124,10 +117,7 @@ impl AppCore {
             cli_call: Mutex::new(()),
             adoption: Mutex::new(None),
             checks: Mutex::new(std::collections::BTreeMap::new()),
-            starts: Mutex::new(std::collections::BTreeMap::new()),
-            start_calls: crate::console::StartLocks::default(),
             app_exe: None,
-            console: Mutex::new(None),
             confirm: Mutex::new(None),
             deliver: Mutex::new(None),
             confirm_slot: ConfirmSlot::default(),
@@ -201,9 +191,7 @@ impl AppCore {
     }
 
     fn forget_project_state(&self) {
-        *lock(&self.feeds) = crate::feed::Cache::default();
         lock(&self.checks).clear();
-        lock(&self.starts).clear();
     }
 
     /// The open project's folder.
@@ -323,10 +311,6 @@ impl AppCore {
 
     pub fn set_cli(&self, cli: Arc<dyn crate::adopt::CasterCli>) {
         *lock(&self.cli) = Some(cli);
-    }
-
-    pub fn set_console(&self, console: Arc<dyn crate::console::Console>) {
-        *lock(&self.console) = Some(console);
     }
 
     /// The owner check's facts with the CLI's version read again (when a probe is set), before an act (§4.1: the

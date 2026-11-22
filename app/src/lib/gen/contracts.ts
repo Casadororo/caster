@@ -95,7 +95,7 @@ export interface AdoptStep {
   result: StepResult | null;
 }
 
-export type AdoptStepKind = 'git' | 'init' | 'setup' | 'checks';
+export type AdoptStepKind = 'git' | 'init' | 'setup' | 'checks' | 'commit' | 'origin';
 
 /**
  * Where a setup step is. Not the engine's `StepState` (`caster.engine.status/1`): `cargo xtask app gen` refuses two
@@ -114,8 +114,20 @@ export interface AdoptView {
   current: AdoptStepKind | null;
   /** The owner language init's plan was read with (the launcher's choice by default). */
   lang: OwnerLanguage;
-  /** The folder is a project of this machine whose config loads: "Open project" is offered. */
+  /**
+   * "Open project" is offered: the folder is a project of this machine whose config loads ([`AdoptView::listed`])
+   * and the adoption's commit is done or had nothing to commit (E5a).
+   */
   ready: boolean;
+  /**
+   * The folder is a project of this machine whose config loads (computed after the checks): the steps after the
+   * checks can run.
+   */
+  listed: boolean;
+  /** The Commit step's plan or result: `caster adopt commit --plan` (E5a). */
+  commit: CommitView | null;
+  /** The Private origin step: the folder's `git.remote` and whether it exists (E5a). */
+  origin: OriginView | null;
 }
 
 /** `app_info`: the app's version, the owner check, the settings and where the user config lives. */
@@ -267,6 +279,17 @@ export interface ChecksView {
 /** `{cockpit_key: {}}`. */
 export type CockpitKeyProvenance = Record<string, unknown>;
 
+/** The adoption's commit (`caster.adopt.commit/1`) as the Commit step shows it: redacted CLI text. */
+export interface CommitView {
+  /** The integration branch the commit goes on. */
+  branch: string;
+  subject: string;
+  /** The files init wrote that git shows as new or changed, relative to the folder. */
+  paths: string[];
+  /** The commit made, abbreviated, once the step is done. */
+  sha: string | null;
+}
+
 /** Whether a project's `caster.toml` loaded. */
 export type ConfigState = 'ok' | 'missing' | 'invalid';
 
@@ -413,14 +436,6 @@ export interface EvidenceItem {
   detail: string;
   /** Whether this evidence holds. */
   matched: boolean;
-}
-
-/** The `feed:appended` event: new items, or a replacement page when the transcript started a new life. */
-export interface FeedAppended {
-  project: string;
-  feed: SessionFeed;
-  /** Drop every item currently shown before applying `feed`. */
-  replaced: boolean;
 }
 
 /** One item of a session feed. */
@@ -636,6 +651,16 @@ export interface Notice {
 /** How loud an `app:notice` is. */
 export type NoticeLevel = 'info' | 'warn' | 'error';
 
+/**
+ * The Private origin step: the remote's name is the folder's `git.remote`, read in Rust. A remote that exists is
+ * shown, never replaced.
+ */
+export interface OriginView {
+  remote: string;
+  /** The remote's URL with credentials scrubbed and secrets redacted; `None` while the folder has no such remote. */
+  url: string | null;
+}
+
 /** `owner.act`. An act without a provenance is not an owner act; readers must ignore it. */
 export interface OwnerAct {
   act: ActKind;
@@ -731,6 +756,10 @@ export interface PlanView {
   hidden_lines: number;
   /** The plan in one line ("creates 17 files, changes 2"); the per-file diff sits behind "Show what changes". */
   summary: string;
+  /** Init's plan: the gate command `gate.verify` holds once it applies (E5a); `None` for setup's plan. */
+  verify: string | null;
+  /** Init's plan: `verify` is the bootstrap, which passes until the owner sets the project's own command. */
+  bootstrap: boolean;
 }
 
 /** One planned slice (`[[slice]]` in `plan.toml`). */
@@ -995,8 +1024,6 @@ export interface Settings {
   close_to_tray: boolean;
   /** Whether the owner allows the `devtools_open` command. */
   devtools: boolean;
-  /** Compose drafts by project ID. Secret-matching drafts are held in memory only. */
-  drafts: Record<string, string>;
   /** The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2). */
   owner_language: OwnerLanguage;
 }
@@ -1007,8 +1034,6 @@ export interface SettingsPatch {
   notifications?: boolean | null;
   close_to_tray?: boolean | null;
   devtools?: boolean | null;
-  /** Drafts to replace by project ID; an empty draft removes that project's saved text. */
-  drafts?: Record<string, string> | null;
   /** The launcher's owner language (`en` or `pt-BR`). */
   owner_language?: OwnerLanguage | null;
 }
@@ -1080,21 +1105,6 @@ export interface StageExplain {
   flags: Flag[];
   chain: EvidenceItem[];
 }
-
-export interface StartChanged {
-  project: string;
-  state: StartState;
-}
-
-export interface StartState {
-  state: StartWord;
-  session: string | null;
-  since: string | null;
-  exit: number | null;
-  note: string;
-}
-
-export type StartWord = 'none' | 'starting' | 'running' | 'failed';
 
 /** `status --card` (`caster.status.card/1`): 1.5k tokens or fewer. */
 export interface StatusCard {

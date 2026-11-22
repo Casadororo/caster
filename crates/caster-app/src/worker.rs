@@ -10,7 +10,7 @@
 //! A job that panics (a malformed file, an unexpected git output) is caught: the worker logs it, tells the window with
 //! an `app:notice` and goes on with the next job, so one bad round never stops the refresh of every project.
 
-use crate::ipc::types::{FeedAppended, Notice, NoticeLevel, OwnerCheck, StatusChanged};
+use crate::ipc::types::{Notice, NoticeLevel, OwnerCheck, StatusChanged};
 use crate::state::AppCore;
 use caster_contracts::state::StatusSnapshot;
 use caster_contracts::{CasterError, ErrorCode};
@@ -28,8 +28,6 @@ pub const OTHERS_EVERY: Duration = Duration::from_secs(300);
 pub const QUOTA_MIN: Duration = Duration::from_secs(60);
 /// How often the worker wakes to check its timers when no job comes.
 const TICK: Duration = Duration::from_secs(1);
-/// How often the worker follows the orchestrator starts in flight (§10.7: the session cache every 5 s).
-const START_EVERY: Duration = Duration::from_secs(5);
 
 /// A job for the worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,8 +43,6 @@ pub trait Emit: Send + Sync {
     fn projects_changed(&self, core: &AppCore);
     fn status_changed(&self, ev: &StatusChanged);
     fn notice(&self, n: &Notice);
-    /// The focused orchestrator's transcript grew or was replaced (`feed:appended`, §3.5).
-    fn feed_appended(&self, _ev: &FeedAppended) {}
     /// The owner check changed (`owner:changed`, §3.5).
     fn owner_changed(&self, _check: &OwnerCheck) {}
     /// What the window shows changed: the launcher, a setup flow or a project (`mode:changed`, §11.6).
@@ -132,7 +128,6 @@ fn run(core: &AppCore, emit: &dyn Emit, rx: &Receiver<Job>) {
     let mut queue = Queue::default();
     let quota_every = core.quota_period();
     let mut last_quota: Option<Instant> = None;
-    let mut last_start = Instant::now();
     loop {
         // Gather what arrived; wait for the next tick only when nothing is pending.
         let wait = if queue.is_empty() { TICK } else { Duration::ZERO };
@@ -159,10 +154,6 @@ fn run(core: &AppCore, emit: &dyn Emit, rx: &Receiver<Job>) {
                     force: false,
                 });
             }
-        }
-        if last_start.elapsed() >= START_EVERY {
-            last_start = Instant::now();
-            let _ = catch_unwind(AssertUnwindSafe(|| crate::console::follow(core)));
         }
         if let Some(every) = quota_every
             && last_quota.is_none_or(|t| t.elapsed() >= every)

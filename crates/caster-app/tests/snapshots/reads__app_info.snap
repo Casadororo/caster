@@ -15,7 +15,6 @@ expression: "redact(v, scratch)"
     "notifications": false,
     "close_to_tray": true,
     "devtools": false,
-    "drafts": {},
     "owner_language": "en"
   },
   "smoke": false,

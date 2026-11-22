@@ -51,6 +51,11 @@ use std::process::{Command, Stdio};
 /// The project config's file name.
 pub const PROJECT_FILE: &str = "caster.toml";
 
+/// The gate command `caster init` writes when neither the preset nor the owner gives one (E5a, engine.md §10): an
+/// `echo` that passes every commit until the owner sets the project's own. `caster doctor` warns while it is the
+/// gate (GIT003).
+pub const BOOTSTRAP_VERIFY: &str = r#"echo "caster: bootstrap gate, no build yet; set gate.verify in caster.toml""#;
+
 /// The directory under the git common dir that marks a known project (§4.3).
 pub const COMMON_MARKER_DIR: &str = "caster";
 

@@ -21,18 +21,16 @@
 use crate::confirm::{Choice, ConfirmRequest};
 use crate::ipc::types::ActOutcome;
 use crate::projects::Slot;
-use crate::send::Target;
 use crate::state::AppCore;
 use crate::worker::Job;
 use caster_contracts::engine::{EngineStartOutput, EngineStatus, EngineStopOutput, StepKind, StepState};
 use caster_contracts::owner::{AskAnswer, AskRelease, OwnerActOutput, QueueNote};
-use caster_contracts::session::SessionInfo;
 use caster_contracts::state::OwnerState;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_op::{Ctx, Effect};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 /// The longest answer (§3.4 input rules).
@@ -157,28 +155,6 @@ fn engine_status(core: &AppCore, ctx: &Ctx) -> Result<EngineStatus, CasterError>
 fn step_name(step: &str, kind: StepKind, slice: Option<&str>) -> String {
     let slice = slice.map(|s| format!(" {s}")).unwrap_or_default();
     format!("{step} ({}{slice})", kind.as_str())
-}
-
-/// The orchestrator session of a project, when one is found and live; else why none can be opened.
-fn session_target(slot: &Slot, ctx: &Ctx) -> Result<Target, String> {
-    let sessions: Vec<SessionInfo> = ctx
-        .providers
-        .sessions
-        .sessions(false)
-        .map_err(|_| "the sessions could not be read".to_string())?;
-    let s = caster_claude::orchestrator::pick(&sessions, &slot.orchestrator, &slot.repo)
-        .ok_or_else(|| "no orchestrator session was found for this project".to_string())?;
-    if !s.live {
-        return Err(format!("the orchestrator session {} is not live", s.short_id));
-    }
-    let cwd = Some(PathBuf::from(&s.cwd))
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| slot.repo.clone());
-    Ok(Target {
-        short: s.short_id.clone(),
-        name: s.name.clone(),
-        cwd,
-    })
 }
 
 /// The display path of a configured project file.
@@ -595,18 +571,6 @@ pub fn act_release(core: &AppCore, project: &str) -> Result<ActOutcome<AskReleas
             texts: Vec::new(),
         })
     })
-}
-
-/// `session_open_terminal`: the Session header's explicit click, with no confirm and no text handed over.
-pub fn session_open_terminal(core: &AppCore, project: &str) -> Result<(), CasterError> {
-    let (slot, ctx) = act_ctx(core, project)?;
-    let target = session_target(&slot, &ctx).map_err(|why| CasterError::new(ErrorCode::NotFound, why))?;
-    let deliver = core
-        .deliver()
-        .ok_or_else(|| CasterError::new(ErrorCode::ProviderUnavailable, "this mode has no terminal hand-off"))?;
-    deliver
-        .open(&ctx.user.claude.cli, &target.short, &target.cwd)
-        .map(|_| ())
 }
 
 #[cfg(test)]

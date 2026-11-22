@@ -6,8 +6,8 @@
 //! [`crate::command_list::COMMANDS`], in order, and that the committed `ipc.json` is current.
 
 use crate::ipc::types::{
-    ActOutcome, AppInfo, Diagnostics, FeedAppended, HistorySpan, Notice, OwnerCheck, ProjectsView, Settings,
-    SettingsPatch, SmokePage, StatusChanged,
+    ActOutcome, AppInfo, Diagnostics, HistorySpan, Notice, OwnerCheck, ProjectsView, Settings, SettingsPatch,
+    SmokePage, StatusChanged,
 };
 use caster_contracts::engine::{EngineStartOutput, EngineStopOutput};
 use caster_contracts::owner::{AskAnswer, AskRelease, OwnerActOutput, QueueNote};
@@ -62,6 +62,15 @@ pub enum Input {
     CrashMessage,
     /// A crash's stack or component stack: at most 8,000 characters, redacted before `app.log`.
     CrashStack,
+    /// The gate command the owner typed on the Adopt step (E5a): one line of 1 to 1,000 characters, no control
+    /// character, not starting with `-`, secret-linted; checked as `adopt::GateCommand` and handed to the CLI as
+    /// the one argument `--verify=<text>`.
+    GateCommand,
+    /// The private origin's address (E5a): 1 to 300 characters, `https://host/path`, `ssh://[user@]host[:port]/path`
+    /// or `user@host:path`, with no whitespace, no password, no `file:` URL or local path, never `::` (git's
+    /// transport helpers), not starting with `-`, secret-linted; checked as `adopt::RemoteAddress` and handed to git
+    /// after `--`.
+    RemoteAddress,
 }
 
 impl Input {
@@ -82,6 +91,8 @@ impl Input {
             Input::CrashName => "crash_name",
             Input::CrashMessage => "crash_message",
             Input::CrashStack => "crash_stack",
+            Input::GateCommand => "gate_command",
+            Input::RemoteAddress => "remote_address",
         }
     }
 
@@ -98,6 +109,8 @@ impl Input {
             Input::CrashMessage => Some(crate::diagnostics::CRASH_MESSAGE_MAX),
             Input::CrashStack => Some(crate::diagnostics::CRASH_STACK_MAX),
             Input::ProjectName => Some(crate::launcher::ProjectName::MAX),
+            Input::GateCommand => Some(crate::adopt::GateCommand::MAX),
+            Input::RemoteAddress => Some(crate::adopt::RemoteAddress::MAX),
             Input::ProjectId | Input::SliceId | Input::Date | Input::Gate | Input::CheckId => None,
         }
     }
@@ -172,6 +185,30 @@ const ROW: Arg = Arg {
 const REASON: Arg = Arg {
     name: "reason",
     ty: ArgType::Str(Input::Reason),
+    optional: true,
+};
+
+const ADOPT_STEP: Arg = Arg {
+    name: "step",
+    ty: ArgType::App("AdoptStepKind"),
+    optional: false,
+};
+
+const ADOPT_LANG: Arg = Arg {
+    name: "lang",
+    ty: ArgType::App("OwnerLanguage"),
+    optional: true,
+};
+
+const GATE_COMMAND: Arg = Arg {
+    name: "verify",
+    ty: ArgType::Str(Input::GateCommand),
+    optional: true,
+};
+
+const REMOTE_ADDRESS: Arg = Arg {
+    name: "origin",
+    ty: ArgType::Str(Input::RemoteAddress),
     optional: true,
 };
 
@@ -408,27 +445,6 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         about: "Adds a note to today's queue after the native confirm (registry op `queue.note`).",
     },
     CommandSpec {
-        name: "session_feed",
-        args: &[
-            PROJECT,
-            Arg {
-                name: "before",
-                ty: ArgType::App("FeedSequence"),
-                optional: true,
-            },
-        ],
-        returns: Shape::Contract("caster.session.feed/1"),
-        confirm: false,
-        about: "The orchestrator's latest feed page, or the older page before an item's sequence number.",
-    },
-    CommandSpec {
-        name: "session_open_terminal",
-        args: &[PROJECT],
-        returns: Shape::Nothing,
-        confirm: false,
-        about: "Opens the orchestrator in a visible terminal after the owner's click, without handing over text.",
-    },
-    CommandSpec {
         name: "adopt_view",
         args: &[],
         returns: Shape::App("AdoptView"),
@@ -437,39 +453,17 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "adopt_plan",
-        args: &[
-            Arg {
-                name: "step",
-                ty: ArgType::App("AdoptStepKind"),
-                optional: false,
-            },
-            Arg {
-                name: "lang",
-                ty: ArgType::App("OwnerLanguage"),
-                optional: true,
-            },
-        ],
+        args: &[ADOPT_STEP, ADOPT_LANG, GATE_COMMAND],
         returns: Shape::App("AdoptView"),
         confirm: false,
-        about: "Reads the init or setup plan without writing.",
+        about: "Reads the init, setup or commit plan without writing; init's with the owner's gate command (`verify`, init only).",
     },
     CommandSpec {
         name: "adopt_apply",
-        args: &[
-            Arg {
-                name: "step",
-                ty: ArgType::App("AdoptStepKind"),
-                optional: false,
-            },
-            Arg {
-                name: "lang",
-                ty: ArgType::App("OwnerLanguage"),
-                optional: true,
-            },
-        ],
+        args: &[ADOPT_STEP, ADOPT_LANG, GATE_COMMAND, REMOTE_ADDRESS],
         returns: Shape::App("AdoptView"),
         confirm: true,
-        about: "Re-reads and compares the plan, then applies it after a native confirm.",
+        about: "Re-reads and compares the step's plan, then applies it after the owner check and a native confirm: Git, Adopt (with `verify`), Set up, Commit the adoption, or Private origin (`git remote add` of `origin`, then Attest…).",
     },
     CommandSpec {
         name: "adopt_undo",
@@ -498,20 +492,6 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         returns: Shape::App("ChecksView"),
         confirm: true,
         about: "Runs the closed-table fix for a check from the project's last run after a native confirm.",
-    },
-    CommandSpec {
-        name: "session_start",
-        args: &[PROJECT],
-        returns: Shape::App("StartState"),
-        confirm: true,
-        about: "Opens a visible console running caster up after the owner checks and native confirm.",
-    },
-    CommandSpec {
-        name: "session_start_state",
-        args: &[PROJECT],
-        returns: Shape::App("StartState"),
-        confirm: false,
-        about: "The project's orchestrator start state and console exit status.",
     },
     CommandSpec {
         name: "app_mode",
@@ -599,7 +579,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         args: &[],
         returns: Shape::App("AppMode"),
         confirm: false,
-        about: "Opens the set-up project once no check fails.",
+        about: "Opens the set-up project once the adoption's commit is done or had nothing to commit.",
     },
     CommandSpec {
         name: "diagnostics_get",
@@ -713,19 +693,9 @@ pub const EVENT_SPECS: &[EventSpec] = &[
         about: "The focused project's snapshot changed.",
     },
     EventSpec {
-        name: "feed:appended",
-        payload: Shape::App("FeedAppended"),
-        about: "The focused orchestrator's transcript grew, or its replacement page starts the view over.",
-    },
-    EventSpec {
         name: "app:notice",
         payload: Shape::App("Notice"),
         about: "A background job failed or a refresh was skipped.",
-    },
-    EventSpec {
-        name: "start:changed",
-        payload: Shape::App("StartChanged"),
-        about: "A project's orchestrator start state changed.",
     },
     EventSpec {
         name: "owner:changed",
@@ -802,7 +772,6 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("Settings", output::<Settings>()),
         ("SettingsPatch", input::<SettingsPatch>()),
         ("StatusChanged", output::<StatusChanged>()),
-        ("FeedAppended", output::<FeedAppended>()),
         ("FeedSequence", feed_sequence()),
         ("Notice", output::<Notice>()),
         ("SmokePage", input::<SmokePage>()),
@@ -816,8 +785,6 @@ pub fn app_schemas() -> Vec<(&'static str, Value)> {
         ("ActOutcomeQueueNote", output::<ActOutcome<QueueNote>>()),
         ("AdoptView", output::<crate::ipc::types::AdoptView>()),
         ("ChecksView", output::<crate::ipc::types::ChecksView>()),
-        ("StartState", output::<crate::ipc::types::StartState>()),
-        ("StartChanged", output::<crate::ipc::types::StartChanged>()),
         ("AppMode", output::<crate::ipc::types::AppMode>()),
         ("LauncherView", output::<crate::ipc::types::LauncherView>()),
         ("AdoptStepKind", input::<crate::ipc::types::AdoptStepKind>()),
@@ -841,7 +808,7 @@ fn question_number() -> Value {
     })
 }
 
-/// The schema of `session_feed`'s optional `before`: a feed item's positive sequence number.
+/// The schema of `step_feed`'s optional `before`: a feed item's positive sequence number.
 fn feed_sequence() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",

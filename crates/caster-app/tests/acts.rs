@@ -69,7 +69,7 @@ impl Acts {
     fn untouched(&self) {
         assert!(self.confirm.shown().is_empty(), "no dialog opened");
         assert!(self.acts().is_empty(), "no act recorded");
-        assert!(self.deliver.opened().is_empty(), "no terminal opened");
+        assert!(self.deliver.copies().is_empty(), "nothing copied");
     }
 }
 
@@ -133,7 +133,7 @@ fn app_act_cancel_writes_nothing() {
     assert!(acts::queue_note(&t.core, "demo", "rerun the bench").unwrap().cancelled);
     assert_eq!(t.confirm.shown().len(), 4, "each act asked once");
     assert!(t.acts().is_empty(), "Cancel records nothing");
-    assert!(t.deliver.opened().is_empty(), "and opens nothing");
+    assert!(t.deliver.copies().is_empty(), "and copies nothing");
     assert_eq!(
         std::fs::read_to_string(t.world.root().join("docs/process/questions.md")).ok(),
         questions,
@@ -168,7 +168,7 @@ fn answer_records_only_and_tells_nobody() {
         (a.act, a.question, a.answer.as_deref()),
         (ActKind::Answer, Some(1), Some("b (Exponential backoff, 5 tries)"))
     );
-    assert!(t.deliver.opened().is_empty(), "no terminal opened");
+    assert!(t.deliver.copies().is_empty(), "nothing copied");
 
     // The dialog says what is written, with one button and Cancel.
     let shown = t.confirm.shown();
@@ -204,7 +204,7 @@ fn answer_records_only_and_tells_nobody() {
     assert_eq!(labels, ["Answer", "Hold", "Go"]);
     assert!(t.confirm.shown().iter().all(|r| r.choices() == [Choice::Act]));
     assert_eq!(t.acts().len(), 3);
-    assert!(t.deliver.opened().is_empty());
+    assert!(t.deliver.copies().is_empty());
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn app_act_records_app_provenance() {
         .unwrap();
     assert!(note.line.ends_with("rerun the bench"), "{note:?}");
     assert_eq!(t.acts().len(), 5);
-    assert!(t.deliver.opened().is_empty(), "nothing opened");
+    assert!(t.deliver.copies().is_empty(), "nothing copied");
 }
 
 #[test]

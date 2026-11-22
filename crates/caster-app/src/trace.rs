@@ -272,6 +272,8 @@ fn redacted_args(command: &str, body: &Value) -> Value {
                         crate::ipc::manifest::Input::Answer
                             | crate::ipc::manifest::Input::Reason
                             | crate::ipc::manifest::Input::Note
+                            | crate::ipc::manifest::Input::GateCommand
+                            | crate::ipc::manifest::Input::RemoteAddress
                     )
                 )
             })
@@ -289,23 +291,7 @@ fn redacted_args(command: &str, body: &Value) -> Value {
             Value::Array(a) => Value::Array(a.iter().map(|v| clean(v, false, free_text)).collect()),
             Value::Object(m) => Value::Object(
                 m.iter()
-                    .map(|(k, v)| {
-                        let owner_text = free_text(k) || k == "drafts";
-                        if k == "drafts" {
-                            let drafts = match v {
-                                Value::Object(drafts) => Value::Object(
-                                    drafts
-                                        .iter()
-                                        .map(|(id, text)| (clean_key(id), clean(text, true, free_text)))
-                                        .collect(),
-                                ),
-                                other => clean(other, false, free_text),
-                            };
-                            (clean_key(k), drafts)
-                        } else {
-                            (clean_key(k), clean(v, owner_text, free_text))
-                        }
-                    })
+                    .map(|(k, v)| (clean_key(k), clean(v, free_text(k), free_text)))
                     .collect(),
             ),
             _ => v.clone(),

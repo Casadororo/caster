@@ -76,6 +76,11 @@ fn review(id: &str, sha: &str) -> String {
     format!("Review done.\n\n```json\n{record}\n```\n")
 }
 
+/// The `gate.verify` line `init` writes for the generic preset: the bootstrap, as a TOML literal string (E5a).
+fn bootstrap_line() -> String {
+    format!("verify = '{}'", caster_adopt::BOOTSTRAP_VERIFY)
+}
+
 /// The scenario's world after step 1: `init --yes`, the owner's gate settings, `gate install` and the commit.
 fn adopted() -> World {
     let w = World::with_readme();
@@ -85,11 +90,11 @@ fn adopted() -> World {
     let toml_path = w.root().join("caster.toml");
     let text = std::fs::read_to_string(&toml_path).unwrap();
     assert!(
-        text.contains("verify = \"\""),
-        "the generic preset leaves the gate unset"
+        text.contains(&bootstrap_line()),
+        "the generic preset gets the bootstrap gate: {text}"
     );
     let text = text
-        .replace("verify = \"\"", &format!("verify = \"{VERIFY}\""))
+        .replace(&bootstrap_line(), &format!("verify = \"{VERIFY}\""))
         .replace("require_private = \"verify\"", "require_private = false")
         + "\n[[owner_gates]]\nname = \"milestone-1\"\ncovers = [\"G1-*\"]\n";
     std::fs::write(&toml_path, text).unwrap();
@@ -489,27 +494,41 @@ fn golden(w: &World, text: &str) -> String {
 }
 
 /// `init --yes` on a repository with no toolchain writes a `caster.toml` that loads: `status` and
-/// `config validate` work before the owner picks a gate, which validation reports as a warning.
+/// `config validate` work before the owner picks a gate. Since E5a the gate is the bootstrap, which passes until the
+/// owner sets the project's own command, so validation has nothing to report about it.
 #[test]
 fn init_writes_a_loadable_config_on_a_generic_repo() {
     let w = World::with_readme();
-    w.ok(&["init", "--yes", "--id", PROJECT]);
+    let init = w.ok(&["init", "--yes", "--id", PROJECT]);
+    assert_eq!(
+        (init["verify"].as_str(), init["bootstrap"].as_bool()),
+        (Some(caster_adopt::BOOTSTRAP_VERIFY), Some(true)),
+        "{init:#}"
+    );
+    let text = std::fs::read_to_string(w.root().join("caster.toml")).unwrap();
+    assert!(text.contains(&bootstrap_line()), "{text}");
     let validated = w.ok(&["config", "validate"]);
     assert_eq!(validated["ok"], true, "{validated:#}");
     assert!(
-        validated.to_string().contains("gate.verify is not set"),
+        !validated.to_string().contains("gate.verify is not set"),
         "{validated:#}"
     );
     assert_eq!(w.ok(&["status", "--card"])["project"], PROJECT);
 }
 
-/// `slice new --commit` refused by the gate (the generic preset's empty `gate.verify` refuses every commit)
-/// leaves nothing behind: the plan write and its staging are undone, so the same command runs again, and
-/// succeeds once the owner sets the gate.
+/// `slice new --commit` refused by the gate (a `gate.verify` that fails refuses every commit) leaves nothing
+/// behind: the plan write and its staging are undone, so the same command runs again, and succeeds once the owner
+/// sets a gate that passes.
 #[test]
 fn slice_new_commit_refused_by_the_gate_can_run_again() {
     let w = World::with_readme();
     w.ok(&["init", "--yes", "--id", PROJECT]);
+    // A gate that fails: the hook bakes in `verify`, so the changed gate needs `gate install`.
+    let toml_path = w.root().join("caster.toml");
+    let text = std::fs::read_to_string(&toml_path).unwrap();
+    assert!(text.contains(&bootstrap_line()), "{text}");
+    std::fs::write(&toml_path, text.replace(&bootstrap_line(), "verify = \"exit 1\"")).unwrap();
+    assert_eq!(w.ok(&["gate", "install"])["ok"], true);
     w.git_in(w.root(), &["add", "-A"]);
     // The refusing hook would stop the adoption commit too; the fixture's owner skips it here.
     w.git_in(
@@ -537,10 +556,9 @@ fn slice_new_commit_refused_by_the_gate_can_run_again() {
         assert_eq!(std::fs::read(&plan).ok(), plan_before, "attempt {attempt}");
     }
     // The owner sets the gate and reinstalls the hook; the same command now commits the plan.
-    let toml_path = w.root().join("caster.toml");
     let text = std::fs::read_to_string(&toml_path)
         .unwrap()
-        .replace("verify = \"\"", &format!("verify = \"{VERIFY}\""))
+        .replace("verify = \"exit 1\"", &format!("verify = \"{VERIFY}\""))
         .replace("require_private = \"verify\"", "require_private = false");
     std::fs::write(&toml_path, text).unwrap();
     assert_eq!(w.ok(&["gate", "install"])["ok"], true);

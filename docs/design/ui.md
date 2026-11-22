@@ -75,6 +75,15 @@ Status: accepted by the owner, 2026-11-20. This document replaces the front-end 
 - These go in 0.2 (engine.md §11). E4 removed the read-only Session screen: Agents shows the engine's steps instead (engine.md §9).
 - Nobody uses the app before 0.2: hexbore restarts after it.
 
+**As built in E5a** (engine.md §10, §11).
+- Setup has seven rows: Folder, Git, Adopt, Set up on this machine, Check, Commit and Private origin.
+- **Adopt** adds the Gate command field (`setup-verify`) under Preset and Owner language. A note says when the command is the bootstrap. Enter or leaving the field reads the plan again.
+- **Check** offers Continue once the project is listed. Open project comes only after the commit.
+- **Commit** lists the subject, the branch and init's files (`setup-commit`), with Commit… as its primary button.
+- **Private origin** has an address field (`setup-origin`) with Add origin…. When the remote exists, it shows the remote's URL with Attest…. Skip and open project (`setup-skip`) sits beside it.
+- While owner acts are off, Commit…, Add origin… and Attest… are disabled, and their tooltip and the banner say why.
+- The Session screen's leftovers are gone from the IPC: `session_*`, `feed:appended`, `start:changed` and the compose drafts.
+
 ## 5. The debug package
 
 1. **Browser mode.**

@@ -118,6 +118,31 @@ fn doctor_git_stale_hook_fails_git003() {
     assert_eq!(r.fix.as_deref(), Some("caster gate install"));
 }
 
+/// GIT003 warns while `gate.verify` is still the bootstrap `caster init` writes (E5a): the hook is current, but it
+/// passes every commit.
+#[test]
+fn doctor_git003_warns_while_the_gate_is_the_bootstrap() {
+    let bootstrap = caster_core::config::BOOTSTRAP_VERIFY;
+    let w = World::new(&format!(
+        "schema = 1
+
+[project]
+id = \"fixture\"
+
+[gate]
+verify = '{bootstrap}'
+
+[git]
+require_private = false
+"
+    ));
+    w.install_hooks(bootstrap);
+    let r = w.check(&w.ctx(), "GIT003");
+    assert_status(&r, Warn);
+    assert!(r.message.contains("bootstrap"), "{r:?}");
+    assert!(r.fix.as_deref().is_some_and(|f| f.contains("gate.verify")), "{r:?}");
+}
+
 #[test]
 fn doctor_git004_detects_a_hook_manager() {
     let w = World::new(&quiet_config());

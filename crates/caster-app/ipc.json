@@ -545,52 +545,6 @@
       "confirm": true
     },
     {
-      "name": "session_feed",
-      "about": "The orchestrator's latest feed page, or the older page before an item's sequence number.",
-      "args": [
-        {
-          "name": "project",
-          "ts": "project",
-          "optional": false,
-          "schema": {
-            "type": "string",
-            "x-input": "project_id"
-          }
-        },
-        {
-          "name": "before",
-          "ts": "before",
-          "optional": true,
-          "schema": {
-            "$ref": "#/schemas/FeedSequence"
-          }
-        }
-      ],
-      "returns": {
-        "contract": "caster.session.feed/1"
-      },
-      "confirm": false
-    },
-    {
-      "name": "session_open_terminal",
-      "about": "Opens the orchestrator in a visible terminal after the owner's click, without handing over text.",
-      "args": [
-        {
-          "name": "project",
-          "ts": "project",
-          "optional": false,
-          "schema": {
-            "type": "string",
-            "x-input": "project_id"
-          }
-        }
-      ],
-      "returns": {
-        "nothing": true
-      },
-      "confirm": false
-    },
-    {
       "name": "adopt_view",
       "about": "The folder being adopted, its steps and its current plan.",
       "args": [],
@@ -601,7 +555,7 @@
     },
     {
       "name": "adopt_plan",
-      "about": "Reads the init or setup plan without writing.",
+      "about": "Reads the init, setup or commit plan without writing; init's with the owner's gate command (`verify`, init only).",
       "args": [
         {
           "name": "step",
@@ -617,6 +571,16 @@
           "optional": true,
           "schema": {
             "$ref": "#/schemas/OwnerLanguage"
+          }
+        },
+        {
+          "name": "verify",
+          "ts": "verify",
+          "optional": true,
+          "schema": {
+            "type": "string",
+            "x-input": "gate_command",
+            "maxLength": 1000
           }
         }
       ],
@@ -627,7 +591,7 @@
     },
     {
       "name": "adopt_apply",
-      "about": "Re-reads and compares the plan, then applies it after a native confirm.",
+      "about": "Re-reads and compares the step's plan, then applies it after the owner check and a native confirm: Git, Adopt (with `verify`), Set up, Commit the adoption, or Private origin (`git remote add` of `origin`, then Attest…).",
       "args": [
         {
           "name": "step",
@@ -643,6 +607,26 @@
           "optional": true,
           "schema": {
             "$ref": "#/schemas/OwnerLanguage"
+          }
+        },
+        {
+          "name": "verify",
+          "ts": "verify",
+          "optional": true,
+          "schema": {
+            "type": "string",
+            "x-input": "gate_command",
+            "maxLength": 1000
+          }
+        },
+        {
+          "name": "origin",
+          "ts": "origin",
+          "optional": true,
+          "schema": {
+            "type": "string",
+            "x-input": "remote_address",
+            "maxLength": 300
           }
         }
       ],
@@ -715,44 +699,6 @@
         "app": "ChecksView"
       },
       "confirm": true
-    },
-    {
-      "name": "session_start",
-      "about": "Opens a visible console running caster up after the owner checks and native confirm.",
-      "args": [
-        {
-          "name": "project",
-          "ts": "project",
-          "optional": false,
-          "schema": {
-            "type": "string",
-            "x-input": "project_id"
-          }
-        }
-      ],
-      "returns": {
-        "app": "StartState"
-      },
-      "confirm": true
-    },
-    {
-      "name": "session_start_state",
-      "about": "The project's orchestrator start state and console exit status.",
-      "args": [
-        {
-          "name": "project",
-          "ts": "project",
-          "optional": false,
-          "schema": {
-            "type": "string",
-            "x-input": "project_id"
-          }
-        }
-      ],
-      "returns": {
-        "app": "StartState"
-      },
-      "confirm": false
     },
     {
       "name": "app_mode",
@@ -920,7 +866,7 @@
     },
     {
       "name": "setup_open",
-      "about": "Opens the set-up project once no check fails.",
+      "about": "Opens the set-up project once the adoption's commit is done or had nothing to commit.",
       "args": [],
       "returns": {
         "app": "AppMode"
@@ -1144,24 +1090,10 @@
       }
     },
     {
-      "name": "feed:appended",
-      "about": "The focused orchestrator's transcript grew, or its replacement page starts the view over.",
-      "payload": {
-        "app": "FeedAppended"
-      }
-    },
-    {
       "name": "app:notice",
       "about": "A background job failed or a refresh was skipped.",
       "payload": {
         "app": "Notice"
-      }
-    },
-    {
-      "name": "start:changed",
-      "about": "A project's orchestrator start state changed.",
-      "payload": {
-        "app": "StartChanged"
       }
     },
     {
@@ -1227,7 +1159,6 @@
             "notifications": false,
             "close_to_tray": true,
             "devtools": false,
-            "drafts": {},
             "owner_language": "en"
           }
         },
@@ -1308,14 +1239,6 @@
               "type": "boolean",
               "default": false
             },
-            "drafts": {
-              "description": "Compose drafts by project ID. Secret-matching drafts are held in memory only.",
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              },
-              "default": {}
-            },
             "owner_language": {
               "description": "The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2).",
               "$ref": "#/$defs/OwnerLanguage",
@@ -1327,7 +1250,6 @@
             "notifications",
             "close_to_tray",
             "devtools",
-            "drafts",
             "owner_language"
           ]
         },
@@ -2454,14 +2376,6 @@
           "type": "boolean",
           "default": false
         },
-        "drafts": {
-          "description": "Compose drafts by project ID. Secret-matching drafts are held in memory only.",
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {}
-        },
         "owner_language": {
           "description": "The launcher's owner language: the default `--lang` of a new project's `caster init` (§11.2).",
           "$ref": "#/$defs/OwnerLanguage",
@@ -2473,7 +2387,6 @@
         "notifications",
         "close_to_tray",
         "devtools",
-        "drafts",
         "owner_language"
       ],
       "$defs": {
@@ -2529,16 +2442,6 @@
             "boolean",
             "null"
           ]
-        },
-        "drafts": {
-          "description": "Drafts to replace by project ID; an empty draft removes that project's saved text.",
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": {
-            "type": "string"
-          }
         },
         "owner_language": {
           "description": "The launcher's owner language (`en` or `pt-BR`).",
@@ -3948,221 +3851,6 @@
           "required": [
             "decisions",
             "queue"
-          ]
-        }
-      }
-    },
-    "FeedAppended": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "FeedAppended",
-      "description": "The `feed:appended` event: new items, or a replacement page when the transcript started a new life.",
-      "type": "object",
-      "properties": {
-        "project": {
-          "type": "string",
-          "default": ""
-        },
-        "feed": {
-          "$ref": "#/$defs/SessionFeed",
-          "default": {
-            "session": {
-              "short_id": "",
-              "name": "",
-              "state": "",
-              "live": false,
-              "busy": false,
-              "needs": "",
-              "model": "",
-              "context": null
-            },
-            "items": [],
-            "recap": null,
-            "truncated": false
-          }
-        },
-        "replaced": {
-          "description": "Drop every item currently shown before applying `feed`.",
-          "type": "boolean",
-          "default": false
-        }
-      },
-      "required": [
-        "project",
-        "feed",
-        "replaced"
-      ],
-      "$defs": {
-        "SessionFeed": {
-          "description": "A session's conversation as a feed (`caster.session.feed/1`): a page of items, oldest first.",
-          "type": "object",
-          "properties": {
-            "session": {
-              "$ref": "#/$defs/FeedSession",
-              "default": {
-                "short_id": "",
-                "name": "",
-                "state": "",
-                "live": false,
-                "busy": false,
-                "needs": "",
-                "model": "",
-                "context": null
-              }
-            },
-            "items": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/FeedItem"
-              },
-              "default": []
-            },
-            "recap": {
-              "description": "A recap of what the items leave out, when the transcript holds one (for example a compaction summary).",
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            },
-            "truncated": {
-              "description": "Older items exist before the first one; ask for them before its `seq`.",
-              "type": "boolean",
-              "default": false
-            }
-          },
-          "required": [
-            "session",
-            "items",
-            "recap",
-            "truncated"
-          ]
-        },
-        "FeedSession": {
-          "description": "The session a feed follows, as its header shows it.",
-          "type": "object",
-          "properties": {
-            "short_id": {
-              "description": "The job's short ID.",
-              "type": "string",
-              "default": ""
-            },
-            "name": {
-              "type": "string",
-              "default": ""
-            },
-            "state": {
-              "description": "The provider's state word, for example `running` or `waiting`.",
-              "type": "string",
-              "default": ""
-            },
-            "live": {
-              "type": "boolean",
-              "default": false
-            },
-            "busy": {
-              "description": "A turn is in progress.",
-              "type": "boolean",
-              "default": false
-            },
-            "needs": {
-              "description": "What the session waits on, when it waits.",
-              "type": "string",
-              "default": ""
-            },
-            "model": {
-              "type": "string",
-              "default": ""
-            },
-            "context": {
-              "description": "The tokens in the session's context at its last turn, when known.",
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "uint64",
-              "minimum": 0,
-              "default": null
-            }
-          },
-          "required": [
-            "short_id",
-            "name",
-            "state",
-            "live",
-            "busy",
-            "needs",
-            "model",
-            "context"
-          ]
-        },
-        "FeedItem": {
-          "description": "One item of a session feed.",
-          "type": "object",
-          "properties": {
-            "seq": {
-              "description": "A number stable for the life of the transcript, increasing with the item's place in it.",
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0,
-              "default": 0
-            },
-            "when": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time",
-              "default": null
-            },
-            "kind": {
-              "$ref": "#/$defs/FeedKind",
-              "default": "said"
-            },
-            "text": {
-              "type": "string",
-              "default": ""
-            }
-          },
-          "required": [
-            "seq",
-            "when",
-            "kind",
-            "text"
-          ]
-        },
-        "FeedKind": {
-          "description": "The kind of one item of a session feed.",
-          "oneOf": [
-            {
-              "description": "A message the owner typed into the session.",
-              "type": "string",
-              "const": "you"
-            },
-            {
-              "description": "A message the session's model wrote (Markdown).",
-              "type": "string",
-              "const": "said"
-            },
-            {
-              "description": "A tool call, as a one-line description.",
-              "type": "string",
-              "const": "tool"
-            },
-            {
-              "description": "A notice the session received from an agent or a hook.",
-              "type": "string",
-              "const": "notice"
-            },
-            {
-              "description": "The end of a turn; the text gives its duration.",
-              "type": "string",
-              "const": "turn_end"
-            },
-            {
-              "description": "An API or session error.",
-              "type": "string",
-              "const": "error"
-            }
           ]
         }
       }
@@ -5927,9 +5615,38 @@
           "default": "en"
         },
         "ready": {
-          "description": "The folder is a project of this machine whose config loads: \"Open project\" is offered.",
+          "description": "\"Open project\" is offered: the folder is a project of this machine whose config loads ([`AdoptView::listed`])\nand the adoption's commit is done or had nothing to commit (E5a).",
           "type": "boolean",
           "default": false
+        },
+        "listed": {
+          "description": "The folder is a project of this machine whose config loads (computed after the checks): the steps after the\nchecks can run.",
+          "type": "boolean",
+          "default": false
+        },
+        "commit": {
+          "description": "The Commit step's plan or result: `caster adopt commit --plan` (E5a).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommitView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "origin": {
+          "description": "The Private origin step: the folder's `git.remote` and whether it exists (E5a).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OriginView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -5940,7 +5657,10 @@
         "busy",
         "current",
         "lang",
-        "ready"
+        "ready",
+        "listed",
+        "commit",
+        "origin"
       ],
       "$defs": {
         "FolderView": {
@@ -6004,12 +5724,26 @@
           ]
         },
         "AdoptStepKind": {
-          "type": "string",
-          "enum": [
-            "git",
-            "init",
-            "setup",
-            "checks"
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "git",
+                "init",
+                "setup",
+                "checks"
+              ]
+            },
+            {
+              "description": "\"Commit the adoption\" (E5a): one commit of init's files on the integration branch, through the gate.",
+              "type": "string",
+              "const": "commit"
+            },
+            {
+              "description": "\"Private origin\" (E5a, optional): add the remote, then attest that it is private.",
+              "type": "string",
+              "const": "origin"
+            }
           ]
         },
         "AdoptStepState": {
@@ -6340,6 +6074,19 @@
               "description": "The plan in one line (\"creates 17 files, changes 2\"); the per-file diff sits behind \"Show what changes\".",
               "type": "string",
               "default": ""
+            },
+            "verify": {
+              "description": "Init's plan: the gate command `gate.verify` holds once it applies (E5a); `None` for setup's plan.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "bootstrap": {
+              "description": "Init's plan: `verify` is the bootstrap, which passes until the owner sets the project's own command.",
+              "type": "boolean",
+              "default": false
             }
           },
           "required": [
@@ -6349,7 +6096,9 @@
             "lfs",
             "files",
             "hidden_lines",
-            "summary"
+            "summary",
+            "verify",
+            "bootstrap"
           ]
         },
         "PlanFile": {
@@ -6523,6 +6272,65 @@
             "en",
             "pt-BR"
           ]
+        },
+        "CommitView": {
+          "description": "The adoption's commit (`caster.adopt.commit/1`) as the Commit step shows it: redacted CLI text.",
+          "type": "object",
+          "properties": {
+            "branch": {
+              "description": "The integration branch the commit goes on.",
+              "type": "string",
+              "default": ""
+            },
+            "subject": {
+              "type": "string",
+              "default": ""
+            },
+            "paths": {
+              "description": "The files init wrote that git shows as new or changed, relative to the folder.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "sha": {
+              "description": "The commit made, abbreviated, once the step is done.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "branch",
+            "subject",
+            "paths",
+            "sha"
+          ]
+        },
+        "OriginView": {
+          "description": "The Private origin step: the remote's name is the folder's `git.remote`, read in Rust. A remote that exists is\nshown, never replaced.",
+          "type": "object",
+          "properties": {
+            "remote": {
+              "type": "string",
+              "default": ""
+            },
+            "url": {
+              "description": "The remote's URL with credentials scrubbed and secrets redacted; `None` while the folder has no such remote.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "remote",
+            "url"
+          ]
         }
       }
     },
@@ -6631,141 +6439,6 @@
             "skip",
             "warn",
             "fail"
-          ]
-        }
-      }
-    },
-    "StartState": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "StartState",
-      "type": "object",
-      "properties": {
-        "state": {
-          "$ref": "#/$defs/StartWord",
-          "default": "none"
-        },
-        "session": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "since": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "date-time",
-          "default": null
-        },
-        "exit": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int32",
-          "default": null
-        },
-        "note": {
-          "type": "string",
-          "default": ""
-        }
-      },
-      "required": [
-        "state",
-        "session",
-        "since",
-        "exit",
-        "note"
-      ],
-      "$defs": {
-        "StartWord": {
-          "type": "string",
-          "enum": [
-            "none",
-            "starting",
-            "running",
-            "failed"
-          ]
-        }
-      }
-    },
-    "StartChanged": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "StartChanged",
-      "type": "object",
-      "properties": {
-        "project": {
-          "type": "string",
-          "default": ""
-        },
-        "state": {
-          "$ref": "#/$defs/StartState",
-          "default": {
-            "state": "none",
-            "session": null,
-            "since": null,
-            "exit": null,
-            "note": ""
-          }
-        }
-      },
-      "required": [
-        "project",
-        "state"
-      ],
-      "$defs": {
-        "StartState": {
-          "type": "object",
-          "properties": {
-            "state": {
-              "$ref": "#/$defs/StartWord",
-              "default": "none"
-            },
-            "session": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "default": null
-            },
-            "since": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "format": "date-time",
-              "default": null
-            },
-            "exit": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "int32",
-              "default": null
-            },
-            "note": {
-              "type": "string",
-              "default": ""
-            }
-          },
-          "required": [
-            "state",
-            "session",
-            "since",
-            "exit",
-            "note"
-          ]
-        },
-        "StartWord": {
-          "type": "string",
-          "enum": [
-            "none",
-            "starting",
-            "running",
-            "failed"
           ]
         }
       }
@@ -6891,9 +6564,38 @@
               "default": "en"
             },
             "ready": {
-              "description": "The folder is a project of this machine whose config loads: \"Open project\" is offered.",
+              "description": "\"Open project\" is offered: the folder is a project of this machine whose config loads ([`AdoptView::listed`])\nand the adoption's commit is done or had nothing to commit (E5a).",
               "type": "boolean",
               "default": false
+            },
+            "listed": {
+              "description": "The folder is a project of this machine whose config loads (computed after the checks): the steps after the\nchecks can run.",
+              "type": "boolean",
+              "default": false
+            },
+            "commit": {
+              "description": "The Commit step's plan or result: `caster adopt commit --plan` (E5a).",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CommitView"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "origin": {
+              "description": "The Private origin step: the folder's `git.remote` and whether it exists (E5a).",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OriginView"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             }
           },
           "required": [
@@ -6904,7 +6606,10 @@
             "busy",
             "current",
             "lang",
-            "ready"
+            "ready",
+            "listed",
+            "commit",
+            "origin"
           ]
         },
         "FolderView": {
@@ -6968,12 +6673,26 @@
           ]
         },
         "AdoptStepKind": {
-          "type": "string",
-          "enum": [
-            "git",
-            "init",
-            "setup",
-            "checks"
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "git",
+                "init",
+                "setup",
+                "checks"
+              ]
+            },
+            {
+              "description": "\"Commit the adoption\" (E5a): one commit of init's files on the integration branch, through the gate.",
+              "type": "string",
+              "const": "commit"
+            },
+            {
+              "description": "\"Private origin\" (E5a, optional): add the remote, then attest that it is private.",
+              "type": "string",
+              "const": "origin"
+            }
           ]
         },
         "AdoptStepState": {
@@ -7304,6 +7023,19 @@
               "description": "The plan in one line (\"creates 17 files, changes 2\"); the per-file diff sits behind \"Show what changes\".",
               "type": "string",
               "default": ""
+            },
+            "verify": {
+              "description": "Init's plan: the gate command `gate.verify` holds once it applies (E5a); `None` for setup's plan.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "bootstrap": {
+              "description": "Init's plan: `verify` is the bootstrap, which passes until the owner sets the project's own command.",
+              "type": "boolean",
+              "default": false
             }
           },
           "required": [
@@ -7313,7 +7045,9 @@
             "lfs",
             "files",
             "hidden_lines",
-            "summary"
+            "summary",
+            "verify",
+            "bootstrap"
           ]
         },
         "PlanFile": {
@@ -7486,6 +7220,65 @@
           "enum": [
             "en",
             "pt-BR"
+          ]
+        },
+        "CommitView": {
+          "description": "The adoption's commit (`caster.adopt.commit/1`) as the Commit step shows it: redacted CLI text.",
+          "type": "object",
+          "properties": {
+            "branch": {
+              "description": "The integration branch the commit goes on.",
+              "type": "string",
+              "default": ""
+            },
+            "subject": {
+              "type": "string",
+              "default": ""
+            },
+            "paths": {
+              "description": "The files init wrote that git shows as new or changed, relative to the folder.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "sha": {
+              "description": "The commit made, abbreviated, once the step is done.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "branch",
+            "subject",
+            "paths",
+            "sha"
+          ]
+        },
+        "OriginView": {
+          "description": "The Private origin step: the remote's name is the folder's `git.remote`, read in Rust. A remote that exists is\nshown, never replaced.",
+          "type": "object",
+          "properties": {
+            "remote": {
+              "type": "string",
+              "default": ""
+            },
+            "url": {
+              "description": "The remote's URL with credentials scrubbed and secrets redacted; `None` while the folder has no such remote.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "remote",
+            "url"
           ]
         }
       }
@@ -7838,12 +7631,26 @@
     "AdoptStepKind": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "AdoptStepKind",
-      "type": "string",
-      "enum": [
-        "git",
-        "init",
-        "setup",
-        "checks"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "git",
+            "init",
+            "setup",
+            "checks"
+          ]
+        },
+        {
+          "description": "\"Commit the adoption\" (E5a): one commit of init's files on the integration branch, through the gate.",
+          "type": "string",
+          "const": "commit"
+        },
+        {
+          "description": "\"Private origin\" (E5a, optional): add the remote, then attest that it is private.",
+          "type": "string",
+          "const": "origin"
+        }
       ]
     },
     "OwnerLanguage": {

@@ -42,6 +42,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         SetupInput,
         UninstallInput,
         RollbackInput,
+        AdoptCommitInput,
         UpInput,
         DoctorInput,
         ConfigShowInput,
@@ -113,7 +114,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         WorkflowRenderInput,
     );
     // One input per op of the command tree (architecture §8.2).
-    assert_eq!(n, 73);
+    assert_eq!(n, 74);
 }
 
 #[test]
@@ -121,6 +122,10 @@ fn inputs_parse_the_documented_command_lines() {
     let init: InitInput = parse(&["--preset", "rust"]).unwrap();
     assert_eq!(init.preset, PresetArg::Rust);
     assert_eq!(init.hooks, HooksMode::Chain);
+    assert_eq!(init.verify, None);
+    let init: InitInput = parse(&["--yes", "--verify=cargo test --workspace"]).unwrap();
+    assert_eq!(init.verify.as_deref(), Some("cargo test --workspace"));
+    let _: AdoptCommitInput = parse(&["--plan"]).unwrap();
 
     let s: SliceNewInput = parse(&["G1-S2", "--title", "Parse", "--depends", "G1-S1", "G0-S9"]).unwrap();
     assert_eq!((s.id.as_str(), s.depends.len()), ("G1-S2", 2));

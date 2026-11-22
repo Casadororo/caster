@@ -32,6 +32,18 @@ expression: "redact(&json(value), scratch)"
       "state": "todo",
       "note": "",
       "result": null
+    },
+    {
+      "step": "commit",
+      "state": "todo",
+      "note": "",
+      "result": null
+    },
+    {
+      "step": "origin",
+      "state": "todo",
+      "note": "",
+      "result": null
     }
   ],
   "plan": {
@@ -61,11 +73,16 @@ expression: "redact(&json(value), scratch)"
       }
     ],
     "hidden_lines": 0,
-    "summary": "creates 1 file"
+    "summary": "creates 1 file",
+    "verify": null,
+    "bootstrap": false
   },
   "checks": null,
   "busy": null,
   "current": "init",
   "lang": "en",
-  "ready": false
+  "ready": false,
+  "listed": false,
+  "commit": null,
+  "origin": null
 }

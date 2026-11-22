@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
-/// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded.
-const OPS_IN_ARCHITECTURE: usize = 77;
+/// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded; plus `adopt commit`
+/// (E5a, engine.md §10).
+const OPS_IN_ARCHITECTURE: usize = 78;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[
@@ -301,6 +302,8 @@ fn review_decision_plan_and_report_writes_refuse_an_agents_environment() {
         ("lane.report", serde_json::json!({"id": "G1-S1", "file": "report.md"})),
         ("brief.new", serde_json::json!({"id": "G1-S1"})),
         ("brief.commit", serde_json::json!({"ids": ["G1-S1"], "summary": "x"})),
+        // E5a: the adoption's commit is the owner's, or the app's on the owner's confirm.
+        ("adopt.commit", serde_json::json!({})),
     ];
     let ctx_with = |vars: &[(&str, &str)]| {
         let mut ctx = fakes::ctx(Path::new("."));

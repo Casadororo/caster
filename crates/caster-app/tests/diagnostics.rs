@@ -46,7 +46,8 @@ fn trace_records_every_command_with_redacted_args() {
         .is_err()
     );
     assert!(call("queue_note", json!({"project": "demo", "text": answer.clone()})).is_err());
-    assert!(call("settings_set", json!({"patch": {"drafts": {"demo": answer.clone()}}})).is_ok());
+    // The owner's gate command is owner text too (E5a): the trace keeps its length only.
+    assert!(call("adopt_plan", json!({"step": "init", "verify": answer.clone()})).is_err());
     let long = "x".repeat(250);
     assert!(call("project_status", json!({"project": format!("{long}{token}")})).is_err());
 

@@ -352,6 +352,29 @@ These are the hexbore findings of 2026-11-20.
   - `init` writes it.
 - **A new last setup step, "Commit the adoption":** one commit of the adoption's files on the integration branch, through the gate, after a native confirm. The engine refuses to start on a branch with no commits.
 - **An optional step, "Private origin":** add a remote and attest that it is private. Until there is one, there is no push.
+- **As built in E5a.**
+  - **The gate command.**
+    - `caster init --verify <CMD>` writes `gate.verify`, and `InitOutput` carries `verify` and `bootstrap`.
+    - A preset's command is used as it is. When the preset has none (generic), init writes `init::BOOTSTRAP_VERIFY`, an `echo` that passes until the owner sets the project's own command.
+    - The presets stay as they are, so a `caster.toml` without `gate.verify` still fails validation.
+    - On an existing `caster.toml`, a `--verify` equal to its `gate.verify` changes nothing. Any other value is `USAGE`: change it in the file.
+  - **`caster adopt commit`** (`caster.adopt.commit/1`, an agent writer's refusal first, no ledger event):
+    - HEAD must be `git.integration_branch`, and an unborn branch counts.
+    - It stages the files of init's newest record that git shows as new or changed. The hooks are staged with `--chmod=+x`.
+    - Any other staged path is `DIRTY_TREE`. Nothing to commit is ok, with `committed: false`.
+    - It commits "Adopt caster (<preset> preset)" through `Git::commit` with the project's hooks path, so the pre-commit gate runs and logs its pass. `--plan` lists the paths and the subject.
+  - **The app's setup flow:** Git, Adopt, Set up, Check, Commit, Private origin.
+    - **Adopt** shows the gate command in a field (`setup-verify`) prefilled from init's plan, with a note when it is the bootstrap. An edit reads the plan again: `adopt_plan` with `verify`, which reaches the CLI as one argv element `--verify=<text>`. Apply… shows the command verbatim in its confirm.
+    - **Commit** reads `adopt commit --plan`, then commits after the owner check and a native confirm that shows the gate command that runs. Open project waits until this step is done, or skipped because there was nothing to commit. A project cloned with its `caster.toml` has no init record on the machine (`NOT_FOUND`, remedy `caster init`), so its Commit step is skipped too.
+    - **Private origin** is optional (Skip and open project).
+      - The owner types the address of the folder's `git.remote`. After the owner check and a confirm, the app runs `git remote add -- <remote> <address>`, then Attest… records `attest-private`.
+      - A remote that already exists is shown, never replaced, and only Attest… is offered.
+    - The address is a `remote_address` input of at most 300 characters.
+      - Its forms are https with no user part (so no token lands in `.git/config`), ssh, or scp-like.
+      - It is printable ASCII only, with no password, no `file:` URL or local path, never `::` and no leading `-`.
+    - The gate command is a `gate_command` input: one line of at most 1000 characters with no leading `-`. It has no control, zero-width, bidi or byte-order character.
+    - Both pass the secret guard, and the app's trace keeps only their length. A confirm shows either text exactly as typed: only the app's own part is made plain.
+    - `caster doctor` warns (GIT003) while `gate.verify` is still the bootstrap.
 
 ## 11. What goes away in 0.2
 

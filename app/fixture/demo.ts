@@ -5,7 +5,7 @@ import { withEngine } from './engine';
 const info: AppInfo = {
   version: '0.1.0', caster_cli: '0.1.0',
   owner: { acts: true, reasons: [], launch: 'caster app' },
-  settings: { theme: 'dark', notifications: false, close_to_tray: true, drafts: {}, owner_language: 'en', devtools: false },
+  settings: { theme: 'dark', notifications: false, close_to_tray: true, owner_language: 'en', devtools: false },
   smoke: false, open_needs: false, user_config: 'D:/demo/userconf/config.toml',
 };
 
@@ -62,10 +62,13 @@ const setup: AdoptView = {
     { step: 'init', state: 'todo', note: 'caster init writes the project files', result: null },
     { step: 'setup', state: 'todo', note: 'plugin, hooks and the project entry', result: null },
     { step: 'checks', state: 'todo', note: 'doctor runs every check', result: null },
+    { step: 'commit', state: 'todo', note: "one commit of init's files on main, through the gate", result: null },
+    { step: 'origin', state: 'todo', note: 'optional: the private remote, then Attest…', result: null },
   ],
   plan: {
     step: 'init', preset: 'rust', chained: [], lfs: false, hidden_lines: 0,
     summary: 'creates 2 files, changes 2 files, sets 1 git config value',
+    verify: 'cargo test --workspace', bootstrap: false,
     files: [
       { path: 'caster.toml', action: 'create', hidden_lines: 0, lines: [{ kind: 'add', text: '+schema = 1' }, { kind: 'add', text: '+[gate]' }, { kind: 'add', text: '+verify = "cargo test --workspace"' }] },
       { path: 'docs/process/plan.toml', action: 'create', hidden_lines: 0, lines: [{ kind: 'add', text: '+schema = 1' }] },
@@ -75,7 +78,46 @@ const setup: AdoptView = {
     ],
   },
   checks: null, busy: null, current: 'init', lang: 'en', ready: false,
+  listed: false, commit: null, origin: null,
 };
+
+/** Init's plan read again with the owner's gate command (E5a): caster.toml carries it. */
+function withVerify(verify: string): AdoptView {
+  const plan = structuredClone(setup.plan!);
+  plan.verify = verify;
+  plan.bootstrap = false;
+  for (const line of plan.files[0]!.lines) if (line.text.startsWith('+verify = ')) line.text = `+verify = ${JSON.stringify(verify)}`;
+  return { ...setup, plan };
+}
+
+/** The checks passed and the project is listed: Commit's plan names init's files (E5a). */
+const commitStep: AdoptView = {
+  ...setup,
+  current: 'commit', plan: null, listed: true,
+  checks: { at: '2026-11-20T15:04:00Z', checks: [] } as unknown as AdoptView['checks'],
+  steps: setup.steps.map((s) => s.step === 'commit' ? { ...s, note: '5 files to commit' } : s.step === 'origin' ? s : { ...s, state: 'done' }),
+  commit: { branch: 'main', subject: 'Adopt caster (rust preset)', paths: ['caster.toml', 'docs/process/plan.toml', '.gitignore', 'CLAUDE.md', '.caster/hooks/pre-commit'], sha: null },
+};
+
+/** Committed: Private origin, with no remote yet; Open project is offered. */
+const originStep: AdoptView = {
+  ...commitStep,
+  current: 'origin', ready: true,
+  steps: commitStep.steps.map((s) => s.step === 'commit' ? { ...s, state: 'done', note: 'committed 3c1d9e2 on main' } : s),
+  commit: { ...commitStep.commit!, sha: '3c1d9e2' },
+  origin: { remote: 'origin', url: null },
+};
+
+/** The fixture's answers to the setup flow's writes: no file is written; each answer is the next step's view. */
+function setupAnswers(a: Record<string, unknown>, cmd: string): AdoptView {
+  if (cmd === 'adopt_plan' && a.step === 'init') return typeof a.verify === 'string' ? withVerify(a.verify) : setup;
+  if (cmd === 'adopt_plan' && a.step === 'commit') return commitStep;
+  if (cmd === 'adopt_apply' && a.step === 'commit') return originStep;
+  if (cmd === 'adopt_apply' && a.step === 'origin' && typeof a.origin === 'string') {
+    return { ...originStep, origin: { remote: 'origin', url: a.origin }, steps: originStep.steps.map((s) => s.step === 'origin' ? { ...s, state: 'done', note: 'added and attested private' } : s) };
+  }
+  throw { code: 'USAGE', category: 'usage', message: `the demo fixture does not run ${cmd} ${String(a.step)}`, retryable: false };
+}
 
 const DEMO: Dump = {
   app_info: info,
@@ -108,19 +150,20 @@ const DEMO: Dump = {
   decisions: { 'acme-api': { entries: [{ date: '2026-11-20', question: 1, title: 'Billing beta starts internally', choice: '1', text: 'Internal accounts get the first week of the beta.', source: 'owner answer', affects: ['B1-PRO'] }, { date: '2026-11-19', question: null, title: 'Logs are JSON lines', choice: null, text: 'Structured logs stay machine-readable.', source: 'orchestrator', affects: ['P1-LOG'] }] } },
   queue_show: { 'acme-api': { date: '2026-11-20', notes: ['- 15:00 rerun the billing checks'] } },
   next_actions: { 'acme-api': { verdict: 'go', actions: status.card.next, waiting: [] } },
-  session_feed: { 'acme-api': { session: { short_id: 'a3f9c2', name: 'main', state: 'running', live: true, busy: true, needs: '', model: 'claude-opus', context: 42000 }, recap: null, truncated: false, items: [{ seq: 1, when: '2026-11-20T14:55:00Z', kind: 'you', text: 'Continue with the billing beta.' }, { seq: 2, when: '2026-11-20T14:56:00Z', kind: 'said', text: 'I am **building B1-PRO** and checking the webhook review.' }, { seq: 3, when: '2026-11-20T14:57:00Z', kind: 'tool', text: 'Bash: cargo test -p caster-core' }, { seq: 4, when: '2026-11-20T14:58:00Z', kind: 'tool', text: 'Bash: cargo clippy -p caster-core' }, { seq: 5, when: '2026-11-20T15:00:00Z', kind: 'notice', text: 'The billing-beta gate still waits on B1-TAX.' }] } },
   slice_show: { 'acme-api': { 'B1-PRO': { row: status.slices[0], planned: { id: 'B1-PRO', title: 'Prorate plan changes', depends: [], executor: 'claude', gate: 'billing-beta', touches: ['src/billing.ts'] }, brief_path: 'docs/process/briefs/B1-PRO.md', brief_commit: 'a1f4c2e9b07d44a51', lane_head: 'b2f4c2e9b07d44a51', merge_sha: null, report: null, review: null, gate: null, evidence: [{ stage: 'planned', source: 'plan', detail: 'B1-PRO is in the plan', matched: true }, { stage: 'briefed', source: 'brief', detail: 'brief commit a1f4c2e', matched: true }, { stage: 'building', source: 'run', detail: 'lane is running', matched: true }] }, 'P1-LOG': { row: status.slices[1], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] }, 'W1-SIG': { row: status.slices[2], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] } } },
   slice_explain: { 'acme-api': { 'B1-PRO': { id: 'B1-PRO', stage: 'building', flags: [], chain: [{ stage: 'planned', source: 'plan', detail: 'B1-PRO is in the plan', matched: true }, { stage: 'briefed', source: 'brief', detail: 'brief commit a1f4c2e', matched: true }] } } },
   review_show: { 'acme-api': {} },
 };
 
-export type DemoFixture = 'default' | 'hold' | 'acts-off' | 'empty' | 'read-errors' | 'setup' | 'waiting' | 'interrupted';
+export type DemoFixture = 'default' | 'hold' | 'acts-off' | 'empty' | 'read-errors' | 'setup' | 'setup-commit' | 'setup-origin' | 'waiting' | 'interrupted';
 
 export function demoIpc(name: DemoFixture = 'default'): TestIpc {
   const dump = withEngine(structuredClone(DEMO), name === 'waiting' || name === 'interrupted' ? name : 'running');
   let mode: AppMode = { mode: 'launcher', project: null, setup: null, note: '' };
   if (name === 'hold' || name === 'acts-off' || name === 'read-errors' || name === 'waiting' || name === 'interrupted') mode = { mode: 'project', project: 'acme-api', setup: null, note: '' };
   if (name === 'setup') mode = { mode: 'setup', project: null, setup, note: '' };
+  if (name === 'setup-commit') mode = { mode: 'setup', project: null, setup: commitStep, note: '' };
+  if (name === 'setup-origin') mode = { mode: 'setup', project: null, setup: originStep, note: '' };
   if (name === 'empty') (dump.launcher_list as LauncherView).projects = [];
   if (name === 'hold') {
     const snapshot = (dump.project_status as Record<string, StatusSnapshot>)['acme-api']!;
@@ -144,12 +187,22 @@ export function demoIpc(name: DemoFixture = 'default'): TestIpc {
   if (name === 'read-errors') {
     dump.project_status = { 'acme-api': { error: { code: 'GIT_FAILED', category: 'git', message: 'git log failed in the demo fixture', retryable: true, remediation: null, recovery: null } } };
   }
-  return fixtureIpc(dump, mode);
+  const ipc = fixtureIpc(dump, mode);
+  if (!name.startsWith('setup')) return ipc;
+  // The setup fixtures answer the flow's plan and apply commands too.
+  return {
+    ...ipc,
+    async invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+      if (cmd !== 'adopt_plan' && cmd !== 'adopt_apply') return ipc.invoke<T>(cmd, args);
+      ipc.calls.push({ cmd, args });
+      return setupAnswers(args, cmd) as T;
+    },
+  };
 }
 
 export function installDemoFixture(): TestIpc {
   const requested = new URLSearchParams(window.location.search).get('fixture') ?? 'default';
-  const names: DemoFixture[] = ['default', 'hold', 'acts-off', 'empty', 'read-errors', 'setup', 'waiting', 'interrupted'];
+  const names: DemoFixture[] = ['default', 'hold', 'acts-off', 'empty', 'read-errors', 'setup', 'setup-commit', 'setup-origin', 'waiting', 'interrupted'];
   const ipc = demoIpc(names.includes(requested as DemoFixture) ? requested as DemoFixture : 'default');
   setIpc(ipc);
   return ipc;

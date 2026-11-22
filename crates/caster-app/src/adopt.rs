@@ -1,14 +1,21 @@
 //! Adoption through fixed CLI argument lists (docs/design/app.md §10.3 to §10.5). The picked folder and the init
 //! transaction ID stay in Rust; every CLI string is redacted when converted to an IPC view.
+//!
+//! E5a (docs/design/engine.md §10) adds three owner acts to the setup flow: Adopt with the owner's gate command
+//! ([`GateCommand`], one argv element `--verify=<text>`), Commit the adoption (`caster adopt commit`), and the
+//! optional Private origin (`git remote add -- <git.remote> <address>` of a checked [`RemoteAddress`], then Attest…).
+//! Each runs the owner check before its native confirm and again after it.
 
 use crate::confirm::{Choice, ConfirmRequest};
 use crate::ipc::types::{
-    AdoptStep, AdoptStepKind, AdoptStepState, AdoptView, ChecksView, DiffLine, FolderView, LineKind, OwnerLanguage,
-    PlanFile, PlanView, StepResult,
+    AdoptStep, AdoptStepKind, AdoptStepState, AdoptView, ChecksView, CommitView, DiffLine, FolderView, LineKind,
+    OriginView, OwnerLanguage, PlanFile, PlanView, StepResult,
 };
 use crate::projects::lock;
 use crate::state::AppCore;
-use caster_contracts::adopt::{InitOutput, RollbackOutput, SetupOutput, TxnAction, TxnPlan, TxnResult};
+use caster_contracts::adopt::{
+    AdoptCommitOutput, InitOutput, RollbackOutput, SetupOutput, TxnAction, TxnPlan, TxnResult,
+};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_op::EnvFacts;
 use serde_json::Value;
@@ -45,12 +52,191 @@ impl TransactionId {
     }
 }
 
-/// Every process call the app's adoption and check fixes can make. No webview string becomes an argument.
+/// The gate command the owner typed for `gate.verify` on the Adopt step (E5a, app.md §3.4 input rules): one line of 1
+/// to [`GateCommand::MAX`] characters with no control, invisible or bidi character ([`invisible`]), not starting with
+/// `-`, and no secret. It reaches the CLI as one argv element, `--verify=<text>`, and the confirm shows it verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateCommand(String);
+
+/// A character that hides or reorders what a dialog shows: a control character, the zero-width and direction marks
+/// (U+200B-U+200F), the line and paragraph separators and the bidi embeddings and overrides (U+2028-U+202E), the
+/// word joiner, invisible operators and bidi isolates (U+2060-U+2069), and the byte order mark (U+FEFF).
+pub fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+impl GateCommand {
+    /// The longest gate command.
+    pub const MAX: usize = 1000;
+
+    /// The owner's text, trimmed and checked; `USAGE` (or `SECRET_DETECTED`) naming the problem.
+    pub fn new(text: &str) -> Result<Self, CasterError> {
+        let t = text.trim();
+        let refuse = |why: &str| Err(CasterError::new(ErrorCode::Usage, format!("the gate command {why}")));
+        if t.is_empty() {
+            return refuse("is empty");
+        }
+        if t.chars().count() > Self::MAX {
+            return refuse("is longer than 1000 characters");
+        }
+        if t.chars().any(invisible) {
+            return refuse("must be one line, with no control, invisible or direction character");
+        }
+        if t.starts_with('-') {
+            return refuse("starts with '-'");
+        }
+        caster_formats::secrets::guard(t)?;
+        Ok(Self(t.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The private origin's address the owner typed on the Private origin step (E5a, app.md §3.4 input rules): 1 to
+/// [`RemoteAddress::MAX`] printable ASCII characters (no space), not starting with `-`, in one of three forms:
+/// `https://host[:port]/path` (no user part, so no token lands in `.git/config`), `ssh://[user@]host[:port]/path` or
+/// the scp-like `user@host:path`. No password (`user:pass@`), no `file:` URL or local path, and never `::` anywhere:
+/// git's transport helpers (`ext::`) run commands. No secret either. Git gets it after `--`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteAddress(String);
+
+/// A host name: letters, digits, `.` and `-`, starting with a letter or digit.
+fn host_ok(h: &str) -> bool {
+    h.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
+/// A user name of an address: letters, digits, `.`, `_` and `-`, starting with a letter, a digit or `_`.
+fn user_ok(u: &str) -> bool {
+    u.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        && u.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// The part of a URL after its scheme: `[user@]host[:port]/path`, the user only when `user` is allowed.
+fn url_rest_ok(rest: &str, user: bool) -> bool {
+    let Some((authority, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let host_port = match authority.rsplit_once('@') {
+        Some((u, h)) => {
+            if !user || !user_ok(u) {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    let host = match host_port.split_once(':') {
+        Some((h, port)) => {
+            if port.is_empty() || port.len() > 5 || !port.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            h
+        }
+        None => host_port,
+    };
+    host_ok(host) && !path.is_empty()
+}
+
+impl RemoteAddress {
+    /// The longest address.
+    pub const MAX: usize = 300;
+
+    /// The owner's text, trimmed and checked; `USAGE` (or `SECRET_DETECTED`) naming the problem.
+    pub fn new(text: &str) -> Result<Self, CasterError> {
+        let t = text.trim();
+        let refuse = |why: &str| Err(CasterError::new(ErrorCode::Usage, format!("the remote address {why}")));
+        if t.is_empty() {
+            return refuse("is empty");
+        }
+        if t.chars().count() > Self::MAX {
+            return refuse("is longer than 300 characters");
+        }
+        if t.starts_with('-') {
+            return refuse("starts with '-'");
+        }
+        if t.contains("::") {
+            return refuse("holds '::': git's transport helpers (such as ext::) run commands");
+        }
+        if !t.chars().all(|c| c.is_ascii_graphic()) {
+            return refuse("holds a space, a control character or a character outside printable ASCII");
+        }
+        let lower = t.to_ascii_lowercase();
+        if lower.starts_with("file:") {
+            return refuse("is a local file URL: give the address of a private remote");
+        }
+        let local = t.starts_with(['/', '\\', '.', '~'])
+            || t.as_bytes().get(1) == Some(&b':') && t.as_bytes()[0].is_ascii_alphabetic();
+        if local {
+            return refuse("is a local path: give the address of a private remote");
+        }
+        let (scheme_form, rest) = match lower.split_once("://") {
+            Some((scheme, _)) => (Some(scheme.to_string()), &t[scheme.len() + 3..]),
+            None => (None, t),
+        };
+        let userinfo = rest.split('/').next().unwrap_or_default();
+        if userinfo.rsplit_once('@').is_some_and(|(u, _)| u.contains(':')) {
+            return refuse("holds a password (user:password@): use a credential helper or an SSH key instead");
+        }
+        let ok = match scheme_form.as_deref() {
+            // No user part: a user (or a token in its place) would be written to `.git/config`.
+            Some("https") => url_rest_ok(rest, false),
+            Some("ssh") => url_rest_ok(rest, true),
+            Some(_) => false,
+            // scp-like `user@host:path`.
+            None => match rest.split_once(':') {
+                Some((left, path)) => {
+                    !path.is_empty()
+                        && !left.contains('/')
+                        && left.split_once('@').is_some_and(|(u, h)| user_ok(u) && host_ok(h))
+                }
+                None => false,
+            },
+        };
+        if !ok {
+            return refuse("is not https://host/path (no user part), ssh://[user@]host[:port]/path or user@host:path");
+        }
+        caster_formats::secrets::guard(t)?;
+        Ok(Self(t.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A remote's name as `git.remote` holds it, checked before it reaches git: letters, digits, `.`, `_` and `-`, at
+/// most 64, not starting with `-` or `.`.
+pub fn remote_name(name: &str) -> Result<String, CasterError> {
+    let n = name.trim();
+    let ok = !n.is_empty()
+        && n.len() <= 64
+        && !n.starts_with(['-', '.'])
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if ok {
+        Ok(n.to_string())
+    } else {
+        Err(CasterError::new(
+            ErrorCode::ConfigInvalid,
+            "git.remote in caster.toml is not a plain remote name",
+        ))
+    }
+}
+
+/// Every process call the app's adoption and check fixes can make. No webview string becomes a free argument: the
+/// owner's gate command and remote address are checked texts ([`GateCommand`], [`RemoteAddress`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCall {
     GitInit,
-    InitPlan(OwnerLanguage),
-    InitApply(OwnerLanguage),
+    /// `init --plan`, with the owner's gate command when they typed one.
+    InitPlan(OwnerLanguage, Option<GateCommand>),
+    /// `init --yes`, with the owner's gate command when they typed one.
+    InitApply(OwnerLanguage, Option<GateCommand>),
     SetupPlan,
     SetupApply,
     Rollback(TransactionId),
@@ -61,6 +247,16 @@ pub enum CliCall {
     UninstallMachinePlan,
     /// `uninstall --scope machine --yes`: the inverse of setup; the project's files are untouched.
     UninstallMachine,
+    /// `adopt commit --plan`: the paths and the subject of the adoption's commit (E5a).
+    AdoptCommitPlan,
+    /// `adopt commit`: the adoption's one commit on the integration branch, through the gate (E5a).
+    AdoptCommit,
+    /// `git remote add -- <remote> <address>`: the private origin (E5a). The remote's name is the folder's
+    /// `git.remote`, read in Rust.
+    RemoteAdd {
+        remote: String,
+        address: RemoteAddress,
+    },
 }
 
 impl CliCall {
@@ -69,17 +265,21 @@ impl CliCall {
             OwnerLanguage::En => vec!["--lang".into(), "en".into()],
             OwnerLanguage::PtBr => vec!["--lang".into(), "pt-BR".into()],
         };
+        // The owner's gate command is one argv element, never split.
+        let verify = |v: &Option<GateCommand>| v.iter().map(|v| format!("--verify={}", v.0)).collect::<Vec<_>>();
         match self {
             CliCall::GitInit => vec!["init".into()],
-            CliCall::InitPlan(l) => ["init", "--plan", "--json"]
+            CliCall::InitPlan(l, v) => ["init", "--plan", "--json"]
                 .into_iter()
                 .map(str::to_string)
                 .chain(lang(l))
+                .chain(verify(v))
                 .collect(),
-            CliCall::InitApply(l) => ["init", "--yes", "--json"]
+            CliCall::InitApply(l, v) => ["init", "--yes", "--json"]
                 .into_iter()
                 .map(str::to_string)
                 .chain(lang(l))
+                .chain(verify(v))
                 .collect(),
             CliCall::SetupPlan => vec!["setup".into(), "--plan".into(), "--json".into()],
             CliCall::SetupApply => vec!["setup".into(), "--yes".into(), "--json".into()],
@@ -89,15 +289,29 @@ impl CliCall {
             CliCall::GateInstall => vec!["gate".into(), "install".into(), "--json".into()],
             CliCall::UninstallMachinePlan => words(&["uninstall", "--scope", "machine", "--plan", "--json"]),
             CliCall::UninstallMachine => words(&["uninstall", "--scope", "machine", "--yes", "--json"]),
+            CliCall::AdoptCommitPlan => words(&["adopt", "commit", "--plan", "--json"]),
+            CliCall::AdoptCommit => words(&["adopt", "commit", "--json"]),
+            CliCall::RemoteAdd { remote, address } => vec![
+                "remote".into(),
+                "add".into(),
+                "--".into(),
+                remote.clone(),
+                address.0.clone(),
+            ],
         }
     }
 
+    /// Whether the call runs `git` rather than `caster`.
+    pub fn is_git(&self) -> bool {
+        matches!(self, CliCall::GitInit | CliCall::RemoteAdd { .. })
+    }
+
     /// The whole argument list after the program: [`CliCall::argv`], then `--config <file>` when the app runs on a
-    /// user config other than the default one (§11.5), so the CLI writes and reads the file the app watches. `git
-    /// init` takes no caster flag.
+    /// user config other than the default one (§11.5), so the CLI writes and reads the file the app watches. A git
+    /// call takes no caster flag.
     pub fn args(&self, config: Option<&Path>) -> Vec<String> {
         let mut args = self.argv();
-        if let Some(file) = config.filter(|_| !matches!(self, CliCall::GitInit)) {
+        if let Some(file) = config.filter(|_| !self.is_git()) {
             args.push("--config".into());
             args.push(crate::paths::plain(file).to_string_lossy().into_owned());
         }
@@ -106,13 +320,15 @@ impl CliCall {
 
     fn timeout(&self) -> Duration {
         Duration::from_secs(match self {
-            CliCall::GitInit => 30,
-            CliCall::InitPlan(_) | CliCall::SetupPlan | CliCall::Rollback(_) => 60,
+            CliCall::GitInit | CliCall::RemoteAdd { .. } => 30,
+            CliCall::InitPlan(..) | CliCall::SetupPlan | CliCall::Rollback(_) => 60,
             CliCall::Doctor => 180,
-            CliCall::InitApply(_) | CliCall::GateInstall => 120,
+            CliCall::InitApply(..) | CliCall::GateInstall => 120,
             CliCall::SetupApply => 300,
-            CliCall::GateInstallPlan | CliCall::UninstallMachinePlan => 60,
+            CliCall::GateInstallPlan | CliCall::UninstallMachinePlan | CliCall::AdoptCommitPlan => 60,
             CliCall::UninstallMachine => 300,
+            // The commit runs the project's gate, which may build and test the project.
+            CliCall::AdoptCommit => 45 * 60,
         })
     }
 }
@@ -333,7 +549,7 @@ fn run_capped(
 
 impl CasterCli for NativeCli {
     fn run(&self, call: CliCall, cwd: &Path) -> Result<CliOutput, CasterError> {
-        let git = matches!(call, CliCall::GitInit);
+        let git = call.is_git();
         let program = if git {
             "git".to_string()
         } else {
@@ -497,17 +713,29 @@ pub struct Adoption {
     init: AdoptStep,
     setup: AdoptStep,
     checks: AdoptStep,
+    /// "Commit the adoption" (E5a).
+    commit: AdoptStep,
+    /// "Private origin" (E5a, optional).
+    origin: AdoptStep,
     /// The step on screen.
     current: AdoptStepKind,
     shown: Option<ShownPlan>,
     checks_view: Option<ChecksView>,
+    /// The gate command the owner typed on the Adopt step; init's plans are read with it (E5a).
+    verify: Option<GateCommand>,
+    /// The commit's plan, or the commit made.
+    commit_view: Option<CommitView>,
+    /// The folder's remote, read when the Private origin step comes on screen.
+    origin_view: Option<OriginView>,
+    /// The folder is a listed project whose config loads (computed after the checks).
+    listed: bool,
     init_txn: Option<TransactionId>,
     /// Set once setup's apply has been called for this folder, whatever its outcome: Undo init stays blocked even
     /// after a later setup plan resets the step.
     setup_ran: bool,
     lang: OwnerLanguage,
     busy: Option<String>,
-    /// The folder is a listed project whose config loads (computed after the checks).
+    /// "Open project" is offered: [`Adoption::listed`], and the commit is done or had nothing to commit.
     ready: bool,
 }
 
@@ -515,6 +743,8 @@ pub struct Adoption {
 struct ShownPlan {
     step: AdoptStepKind,
     lang: OwnerLanguage,
+    /// The owner's gate command the plan was read with (init only).
+    verify: Option<GateCommand>,
     raw: TxnPlan,
     view: PlanView,
 }
@@ -532,9 +762,15 @@ impl Adoption {
             init: step(AdoptStepKind::Init),
             setup: step(AdoptStepKind::Setup),
             checks: step(AdoptStepKind::Checks),
+            commit: step(AdoptStepKind::Commit),
+            origin: step(AdoptStepKind::Origin),
             current: AdoptStepKind::Git,
             shown: None,
             checks_view: None,
+            verify: None,
+            commit_view: None,
+            origin_view: None,
+            listed: false,
             init_txn: None,
             setup_ran: false,
             lang,
@@ -567,6 +803,8 @@ impl Adoption {
                 self.init.clone(),
                 self.setup.clone(),
                 self.checks.clone(),
+                self.commit.clone(),
+                self.origin.clone(),
             ],
             plan: self.shown.as_ref().map(|p| p.view.clone()),
             checks: self.checks_view.clone(),
@@ -574,6 +812,9 @@ impl Adoption {
             current: Some(self.current),
             lang: self.lang,
             ready: self.ready,
+            listed: self.listed,
+            commit: self.commit_view.clone(),
+            origin: self.origin_view.clone(),
         }
     }
 
@@ -582,22 +823,36 @@ impl Adoption {
             AdoptStepKind::Git => &mut self.git,
             AdoptStepKind::Init => &mut self.init,
             AdoptStepKind::Setup => &mut self.setup,
+            AdoptStepKind::Commit => &mut self.commit,
+            AdoptStepKind::Origin => &mut self.origin,
             _ => &mut self.checks,
         }
     }
 
-    /// Puts `step` on screen; when it is not the Check step, the last checks are dropped, so they run again after
-    /// setup.
+    /// Puts `step` on screen. Going back to a step before the checks drops the last checks (they run again after
+    /// setup) and the commit's plan; the Commit and Private origin steps keep them.
     fn go_to(&mut self, step: AdoptStepKind) {
         self.current = step;
         self.shown = None;
-        if step != AdoptStepKind::Checks {
+        if matches!(step, AdoptStepKind::Git | AdoptStepKind::Init | AdoptStepKind::Setup) {
             self.checks_view = None;
             self.checks.state = AdoptStepState::Todo;
             self.checks.note.clear();
             self.checks.result = None;
+            self.listed = false;
             self.ready = false;
+            self.commit_view = None;
         }
+    }
+
+    /// Whether the adoption's commit is done or had nothing to commit (E5a).
+    fn committed(&self) -> bool {
+        matches!(self.commit.state, AdoptStepState::Done | AdoptStepState::Skipped)
+    }
+
+    /// "Open project" waits for the commit (E5a); Private origin is optional.
+    fn refresh_ready(&mut self) {
+        self.ready = self.listed && self.committed();
     }
 }
 
@@ -656,8 +911,13 @@ fn no_repository(error: &CasterError) -> bool {
         && error.remediation.as_ref().and_then(|r| r.command.as_deref()) == Some("git init")
 }
 
-fn init_output(core: &AppCore, folder: &Path, lang: OwnerLanguage) -> Result<InitOutput, CasterError> {
-    let out = run(core, CliCall::InitPlan(lang), folder)?;
+fn init_output(
+    core: &AppCore,
+    folder: &Path,
+    lang: OwnerLanguage,
+    verify: Option<GateCommand>,
+) -> Result<InitOutput, CasterError> {
+    let out = run(core, CliCall::InitPlan(lang, verify), folder)?;
     if let Some(e) = out.error {
         return Err(redact_error(e));
     }
@@ -673,12 +933,34 @@ fn setup_output(core: &AppCore, folder: &Path, apply: bool) -> Result<SetupOutpu
     serde_json::from_value(out.data).map_err(|_| CasterError::new(ErrorCode::Internal, "invalid caster.setup/1 data"))
 }
 
-fn init_apply_output(core: &AppCore, folder: &Path, lang: OwnerLanguage) -> Result<InitOutput, CasterError> {
-    let out = run(core, CliCall::InitApply(lang), folder)?;
+fn init_apply_output(
+    core: &AppCore,
+    folder: &Path,
+    lang: OwnerLanguage,
+    verify: Option<GateCommand>,
+) -> Result<InitOutput, CasterError> {
+    let out = run(core, CliCall::InitApply(lang, verify), folder)?;
     if let Some(e) = out.error {
         return Err(redact_error(e));
     }
     serde_json::from_value(out.data).map_err(|_| CasterError::new(ErrorCode::Internal, "invalid caster.init/1 data"))
+}
+
+/// Init's plan as the Adopt step shows it: the plan, with the gate command it writes.
+fn init_view(out: &InitOutput, typed: Option<&GateCommand>) -> PlanView {
+    let mut view = plan_view("init", &out.plan, Some(&out.preset), &out.chained, out.lfs);
+    view.verify = shown_verify(out, typed);
+    view.bootstrap = out.bootstrap;
+    view
+}
+
+/// The gate command init's plan shows: the owner's as typed (checked, with no secret), else the CLI's (the preset's
+/// or the bootstrap), redacted like every CLI text.
+fn shown_verify(out: &InitOutput, typed: Option<&GateCommand>) -> Option<String> {
+    match typed {
+        Some(t) => Some(t.as_str().to_string()),
+        None => Some(redact(&out.verify)).filter(|v| !v.is_empty()),
+    }
 }
 
 fn show_init(a: &mut Adoption, out: InitOutput, lang: OwnerLanguage) {
@@ -695,7 +977,8 @@ fn show_init(a: &mut Adoption, out: InitOutput, lang: OwnerLanguage) {
         a.shown = Some(ShownPlan {
             step: AdoptStepKind::Init,
             lang,
-            view: plan_view("init", &out.plan, Some(&out.preset), &out.chained, out.lfs),
+            verify: a.verify.clone(),
+            view: init_view(&out, a.verify.as_ref()),
             raw: out.plan,
         });
     }
@@ -718,6 +1001,7 @@ fn show_setup(a: &mut Adoption, out: SetupOutput) {
         a.shown = Some(ShownPlan {
             step: AdoptStepKind::Setup,
             lang: a.lang,
+            verify: None,
             view: plan_view("setup", &out.plan, None, &[], false),
             raw: out.plan,
         });
@@ -733,7 +1017,14 @@ pub(crate) fn project_plan(
     step: AdoptStepKind,
 ) -> Result<AdoptView, CasterError> {
     let mut a = Adoption::new(folder, Some(project.to_string()), core.settings().owner_language);
-    for step in [&mut a.git, &mut a.init, &mut a.setup, &mut a.checks] {
+    for step in [
+        &mut a.git,
+        &mut a.init,
+        &mut a.setup,
+        &mut a.checks,
+        &mut a.commit,
+        &mut a.origin,
+    ] {
         step.state = AdoptStepState::Skipped;
         step.note = "already listed as a project".into();
     }
@@ -790,7 +1081,7 @@ pub(crate) fn begin(
         return continue_flow(core, &folder);
     }
     a.git.note = "checking the repository".into();
-    match init_output(core, &folder, lang) {
+    match init_output(core, &folder, lang, None) {
         Ok(out) => {
             if created {
                 a.git.state = AdoptStepState::Done;
@@ -838,11 +1129,16 @@ fn continue_flow(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError
                 AdoptStepKind::Checks if a.checks_view.is_none() && a.checks.result.is_none() => {
                     Some(AdoptStepKind::Checks)
                 }
+                AdoptStepKind::Commit if a.commit_view.is_none() && a.commit.state == AdoptStepState::Todo => {
+                    Some(AdoptStepKind::Commit)
+                }
+                AdoptStepKind::Origin if a.origin_view.is_none() => Some(AdoptStepKind::Origin),
                 _ => None,
             }
         };
         match next {
             Some(AdoptStepKind::Checks) => run_checks_after(core, folder),
+            Some(AdoptStepKind::Origin) => read_origin(core, folder),
             Some(step) => {
                 adopt_plan(core, step, None)?;
             }
@@ -853,9 +1149,30 @@ fn continue_flow(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError
 }
 
 pub fn adopt_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) -> Result<AdoptView, CasterError> {
-    if matches!(step, AdoptStepKind::Git | AdoptStepKind::Checks) {
-        return Err(CasterError::new(ErrorCode::Usage, "adopt_plan's step is init or setup"));
+    adopt_plan_with(core, step, lang, None)
+}
+
+/// `adopt_plan`: reads the init, setup or commit plan without writing. `verify` is the owner's gate command, for the
+/// Adopt step only: init's plan is read with it, and so are the later ones of this flow.
+pub fn adopt_plan_with(
+    core: &AppCore,
+    step: AdoptStepKind,
+    lang: Option<OwnerLanguage>,
+    verify: Option<&str>,
+) -> Result<AdoptView, CasterError> {
+    if matches!(step, AdoptStepKind::Git | AdoptStepKind::Checks | AdoptStepKind::Origin) {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "adopt_plan's step is init, setup or commit",
+        ));
     }
+    if verify.is_some() && step != AdoptStepKind::Init {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "a gate command goes with the Adopt step only",
+        ));
+    }
+    let verify = verify.map(GateCommand::new).transpose()?;
     let folder = lock(&core.adoption)
         .as_ref()
         .map(|a| a.folder.clone())
@@ -863,6 +1180,9 @@ pub fn adopt_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguag
     folder_check(core, &folder)?;
     if let Some(outer) = enclosing_repository(&folder) {
         return Err(nested_refusal(&outer));
+    }
+    if step == AdoptStepKind::Commit {
+        return plan_commit(core, &folder);
     }
     // Marked busy under the lock, which is then released for the CLI call so `adopt_view` shows `busy`; the
     // one-call-at-a-time rule stays `run`'s global call lock, and a second plan while busy is refused here.
@@ -883,9 +1203,13 @@ pub fn adopt_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguag
             }
             .into(),
         );
-        lang.unwrap_or(a.lang)
+        if step == AdoptStepKind::Init && verify.is_some() {
+            a.verify = verify;
+        }
+        (lang.unwrap_or(a.lang), a.verify.clone())
     };
-    let init = (step == AdoptStepKind::Init).then(|| init_output(core, &folder, lang));
+    let (lang, verify) = lang;
+    let init = (step == AdoptStepKind::Init).then(|| init_output(core, &folder, lang, verify));
     let setup = (step == AdoptStepKind::Setup).then(|| setup_output(core, &folder, false));
     let follow = {
         let mut guard = lock(&core.adoption);
@@ -949,6 +1273,7 @@ fn step_word(step: AdoptStepKind) -> &'static str {
     match step {
         AdoptStepKind::Init => "init",
         AdoptStepKind::Setup => "setup",
+        AdoptStepKind::Commit => "commit",
         _ => "step",
     }
 }
@@ -1020,6 +1345,8 @@ pub(crate) fn plan_view(step: &str, plan: &TxnPlan, preset: Option<&str>, chaine
         files,
         hidden_lines: total_hidden,
         summary: plan_summary(plan),
+        verify: None,
+        bootstrap: false,
     }
 }
 
@@ -1066,18 +1393,52 @@ fn summary(plan: &TxnPlan) -> String {
 }
 
 pub(crate) fn confirm_run(core: &AppCore, title: &str, message: String, label: &str) -> Result<bool, CasterError> {
+    confirm_typed(core, title, message, "", label)
+}
+
+/// A run confirm whose `typed` tail is the owner's own text (a gate command or an address), shown exactly as typed:
+/// only the app's own part, which names paths, goes through [`crate::paths::plain_text`].
+fn confirm_typed(core: &AppCore, title: &str, message: String, typed: &str, label: &str) -> Result<bool, CasterError> {
     let confirm = core.confirm()?;
     let _dialog = core.confirm_slot().take()?;
-    Ok(confirm.ask(&ConfirmRequest::run(title, crate::paths::plain_text(&message), label)) == Choice::Run)
+    let text = format!("{}{typed}", crate::paths::plain_text(&message));
+    Ok(confirm.ask(&ConfirmRequest::run(title, text, label)) == Choice::Run)
 }
 
 pub fn adopt_apply(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) -> Result<AdoptView, CasterError> {
+    adopt_apply_with(core, step, lang, None, None)
+}
+
+/// `adopt_apply`: the step on screen, after the owner check and a native confirm. `verify` (the owner's gate command)
+/// goes with the Adopt step only and `origin` (the private origin's address) with the Private origin step only; each
+/// is checked before anything else runs.
+pub fn adopt_apply_with(
+    core: &AppCore,
+    step: AdoptStepKind,
+    lang: Option<OwnerLanguage>,
+    verify: Option<&str>,
+    origin: Option<&str>,
+) -> Result<AdoptView, CasterError> {
     if matches!(step, AdoptStepKind::Checks) {
         return Err(CasterError::new(
             ErrorCode::Usage,
-            "adopt_apply's step is git, init or setup",
+            "adopt_apply's step is git, init, setup, commit or origin",
         ));
     }
+    if verify.is_some() && step != AdoptStepKind::Init {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "a gate command goes with the Adopt step only",
+        ));
+    }
+    if origin.is_some() && step != AdoptStepKind::Origin {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "a remote address goes with the Private origin step only",
+        ));
+    }
+    let verify = verify.map(GateCommand::new).transpose()?;
+    let origin = origin.map(RemoteAddress::new).transpose()?;
     let folder = lock(&core.adoption)
         .as_ref()
         .map(|a| a.folder.clone())
@@ -1085,7 +1446,9 @@ pub fn adopt_apply(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLangua
     folder_check(core, &folder)?;
     match step {
         AdoptStepKind::Git => apply_git(core, &folder),
-        _ => apply_plan(core, step, lang),
+        AdoptStepKind::Commit => apply_commit(core, &folder),
+        AdoptStepKind::Origin => apply_origin(core, &folder, origin),
+        _ => apply_plan(core, step, lang, verify),
     }
 }
 
@@ -1094,7 +1457,7 @@ fn apply_git(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
     // Inside another repository, init's plan would succeed there: the folder needs its own repository (§11.2).
     let outer = enclosing_repository(folder);
     if outer.is_none() {
-        match init_output(core, folder, lang) {
+        match init_output(core, folder, lang, None) {
             Ok(out) => {
                 {
                     let mut guard = lock(&core.adoption);
@@ -1146,7 +1509,12 @@ fn apply_git(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
     continue_flow(core, folder)
 }
 
-fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) -> Result<AdoptView, CasterError> {
+fn apply_plan(
+    core: &AppCore,
+    step: AdoptStepKind,
+    lang: Option<OwnerLanguage>,
+    verify: Option<GateCommand>,
+) -> Result<AdoptView, CasterError> {
     let (folder, shown) = {
         let guard = lock(&core.adoption);
         let a = guard.as_ref().ok_or_else(flow_closed)?;
@@ -1162,28 +1530,53 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
         ));
     };
     let lang = lang.unwrap_or(shown.lang);
-    let fresh = match step {
-        AdoptStepKind::Init => init_output(core, &folder, lang).map(|o| o.plan),
-        _ => setup_output(core, &folder, false).map(|o| o.plan),
+    // The gate command of the plan the owner read, or the one they typed since: init's plan is read again with it.
+    let verify = if step == AdoptStepKind::Init {
+        verify.or_else(|| shown.verify.clone())
+    } else {
+        None
+    };
+    let new_verify = verify != shown.verify;
+    // The fresh plan keeps the preset, chain and LFS lines the owner read; init's carries its gate command.
+    let (fresh, fresh_verify) = match step {
+        AdoptStepKind::Init => init_output(core, &folder, lang, verify.clone()).map(|o| {
+            let shown = shown_verify(&o, verify.as_ref());
+            (o.plan, Some((shown, o.bootstrap)))
+        }),
+        _ => setup_output(core, &folder, false).map(|o| (o.plan, None)),
     }?;
-    if !same_plan(&shown.raw, &fresh) {
+    if new_verify || !same_plan(&shown.raw, &fresh) {
         let mut guard = lock(&core.adoption);
         let a = guard.as_mut().ok_or_else(flow_closed)?;
+        let mut view = plan_view(
+            step_word(step),
+            &fresh,
+            shown.view.preset.as_deref(),
+            &shown.view.chained,
+            shown.view.lfs,
+        );
+        if let Some((verify, bootstrap)) = fresh_verify {
+            view.verify = verify;
+            view.bootstrap = bootstrap;
+        }
+        if new_verify {
+            a.verify = verify.clone();
+        }
         a.shown = Some(ShownPlan {
             step,
             lang,
-            view: plan_view(
-                step_word(step),
-                &fresh,
-                shown.view.preset.as_deref(),
-                &shown.view.chained,
-                shown.view.lfs,
-            ),
+            verify,
+            view,
             raw: fresh,
         });
         let current = a.step_mut(step);
-        current.state = AdoptStepState::Refused;
-        current.note = "the folder changed since you read the plan; read it again".into();
+        if new_verify {
+            current.state = AdoptStepState::Todo;
+            current.note = "the plan with your gate command: read it, then Apply… again".into();
+        } else {
+            current.state = AdoptStepState::Refused;
+            current.note = "the folder changed since you read the plan; read it again".into();
+        }
         current.result = None;
         return Ok(a.view());
     }
@@ -1191,7 +1584,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
         AdoptStepKind::Init => ("Apply caster init", "Apply init"),
         _ => ("Run caster setup", "Run setup"),
     };
-    let message = format!(
+    let mut message = format!(
         "Runs `caster {}` in {}. {}",
         if matches!(step, AdoptStepKind::Init) {
             "init --yes"
@@ -1201,7 +1594,22 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
         folder.display(),
         summary(&fresh)
     );
-    if !confirm_run(core, title, message, label)? {
+    // The gate command, verbatim when the owner typed it: every commit runs it through the pre-commit hook.
+    let mut typed = "";
+    if step == AdoptStepKind::Init {
+        match (&verify, shown.view.verify.as_deref()) {
+            (Some(v), _) => {
+                message.push_str("\n\nThe gate command you typed, written to gate.verify:\n");
+                typed = v.as_str();
+            }
+            (None, Some(v)) if shown.view.bootstrap => message.push_str(&format!(
+                "\n\nThe gate command is the bootstrap, which passes until you set gate.verify in caster.toml:\n{v}"
+            )),
+            (None, Some(v)) => message.push_str(&format!("\n\nThe gate command (gate.verify):\n{v}")),
+            (None, None) => {}
+        }
+    }
+    if !confirm_typed(core, title, message, typed, label)? {
         return Ok(adopt_view(core));
     }
     folder_check(core, &folder)?;
@@ -1211,7 +1619,7 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
         a.setup_ran = true;
     }
     let answer = match step {
-        AdoptStepKind::Init => init_apply_output(core, &folder, lang).map(|o| (o.plan, o.result)),
+        AdoptStepKind::Init => init_apply_output(core, &folder, lang, verify).map(|o| (o.plan, o.result)),
         _ => setup_output(core, &folder, true).map(|o| (o.plan, o.result)),
     };
     {
@@ -1252,9 +1660,15 @@ fn apply_plan(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) 
                 } else {
                     "done".into()
                 };
-                // The next step comes on screen: setup's plan after init, the checks after setup.
+                // The next step comes on screen: setup's plan after init, the checks after setup. A fresh init has
+                // files to commit again.
                 if step == AdoptStepKind::Init {
                     a.setup.state = AdoptStepState::Todo;
+                    if a.project.is_none() {
+                        a.commit.state = AdoptStepState::Todo;
+                        a.commit.note.clear();
+                        a.commit.result = None;
+                    }
                     a.go_to(AdoptStepKind::Setup);
                 } else {
                     a.go_to(AdoptStepKind::Checks);
@@ -1334,13 +1748,14 @@ fn run_checks_after(core: &AppCore, folder: &Path) {
         }
     }
     let result = folder_check(core, folder).and_then(|()| crate::checks::doctor(core, folder));
-    let ready = ready_to_open(core, folder);
+    let listed = listed_and_loads(core, folder);
     let mut guard = lock(&core.adoption);
     let Some(a) = guard.as_mut().filter(|a| a.folder == folder) else {
         return;
     };
     a.busy = None;
-    a.ready = ready;
+    a.listed = listed;
+    a.refresh_ready();
     match result {
         Ok(checks) => {
             let failing = checks
@@ -1370,8 +1785,9 @@ fn run_checks_after(core: &AppCore, folder: &Path) {
     }
 }
 
-/// Whether the folder is a listed project whose config loads, so "Open project" can open it.
-fn ready_to_open(core: &AppCore, folder: &Path) -> bool {
+/// Whether the folder is a listed project whose config loads: the steps after the checks can run, and "Open project"
+/// can open it once the adoption's commit is done or had nothing to commit ([`Adoption::refresh_ready`]).
+fn listed_and_loads(core: &AppCore, folder: &Path) -> bool {
     let Ok((user, _)) = crate::launcher::fresh_user(core) else {
         return false;
     };
@@ -1460,6 +1876,14 @@ pub fn setup_fix(core: &AppCore, check: &str) -> Result<AdoptView, CasterError> 
 /// `setup_open` ("Open project"): the folder, now a listed project whose config loads, becomes the open project.
 pub fn setup_open(core: &AppCore) -> Result<crate::ipc::types::AppMode, CasterError> {
     let folder = flow_folder(core)?;
+    // The engine refuses to start on a branch with no commits: Open project waits for the adoption's commit (E5a).
+    let committed = lock(&core.adoption).as_ref().is_some_and(Adoption::committed);
+    if !committed {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "commit the adoption first: Open project waits for its commit",
+        ));
+    }
     let (user, _) = crate::launcher::fresh_user(core)?;
     let (id, repo) = crate::launcher::listed_for(core, &user, &folder).ok_or_else(|| {
         CasterError::new(
@@ -1468,6 +1892,339 @@ pub fn setup_open(core: &AppCore) -> Result<crate::ipc::types::AppMode, CasterEr
         )
     })?;
     crate::launcher::open_project(core, &user, &id, &repo)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// E5a: Commit the adoption and Private origin (docs/design/engine.md §10).
+
+/// The owner check of an act on the folder the setup flow made a project (`owner::act_refusal` on the app's
+/// context there, as `acts::run` does): before the native confirm, and again after it. `OWNER_ONLY` with the reasons.
+fn owner_gate(core: &AppCore, folder: &Path) -> Result<caster_op::Ctx, CasterError> {
+    let ctx = crate::checks::folder_ctx(core, folder)?;
+    let facts = core.recheck_owner();
+    match owner::act_refusal(&facts, &ctx) {
+        Some(why) => Err(owner::refused(&why)),
+        None => Ok(ctx),
+    }
+}
+
+/// `caster adopt commit [--plan]` in the folder.
+fn commit_output(core: &AppCore, folder: &Path, apply: bool) -> Result<AdoptCommitOutput, CasterError> {
+    let call = if apply {
+        CliCall::AdoptCommit
+    } else {
+        CliCall::AdoptCommitPlan
+    };
+    let out = run(core, call, folder)?;
+    if let Some(e) = out.error {
+        return Err(redact_error(e));
+    }
+    serde_json::from_value(out.data)
+        .map_err(|_| CasterError::new(ErrorCode::Internal, "invalid caster.adopt.commit/1 data"))
+}
+
+/// The commit as the Commit step shows it: every CLI text redacted.
+fn commit_view(out: &AdoptCommitOutput) -> CommitView {
+    CommitView {
+        branch: redact(&out.branch),
+        subject: redact(&out.subject),
+        paths: out.paths.iter().map(|p| redact(p)).collect(),
+        sha: Some(out.sha.chars().take(7).collect::<String>()).filter(|s| !s.is_empty()),
+    }
+}
+
+/// The Commit step found nothing to commit: it is skipped and the Private origin step comes next.
+fn nothing_to_commit(a: &mut Adoption) {
+    skip_commit(a, "nothing to commit: the adoption's files are committed");
+}
+
+/// The Commit step is skipped for `why`, and the Private origin step comes next.
+fn skip_commit(a: &mut Adoption, why: &str) {
+    a.commit.state = AdoptStepState::Skipped;
+    a.commit.note = why.into();
+    a.commit.result = None;
+    a.commit_view = None;
+    a.refresh_ready();
+    a.origin_view = None;
+    a.go_to(AdoptStepKind::Origin);
+}
+
+/// `adopt commit`'s answer when this machine has no record of `caster init` for the folder: `NOT_FOUND` with the
+/// `caster init` remedy.
+fn no_init_record(e: &CasterError) -> bool {
+    e.code == ErrorCode::NotFound
+        && e.remediation
+            .as_ref()
+            .and_then(|r| r.command.as_deref())
+            .is_some_and(|c| c.trim() == "caster init")
+}
+
+/// The Commit step's plan (`caster adopt commit --plan`): its paths and subject, read after the checks found the
+/// folder a listed project. Nothing to commit skips the step, and so does a folder init never ran in here.
+fn plan_commit(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
+    {
+        let mut guard = lock(&core.adoption);
+        let a = guard.as_mut().filter(|a| a.folder == folder).ok_or_else(flow_closed)?;
+        if !a.listed {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "the commit comes after the checks: the folder is not set up on this machine yet",
+            ));
+        }
+        if a.busy.is_some() {
+            return Err(CasterError::new(ErrorCode::LockTimeout, "another step is running"));
+        }
+        a.busy = Some("running caster adopt commit --plan…".into());
+    }
+    let out = commit_output(core, folder, false);
+    let follow = {
+        let mut guard = lock(&core.adoption);
+        let Some(a) = guard.as_mut().filter(|a| a.folder == folder) else {
+            return Ok(adopt_view_locked(&guard));
+        };
+        a.busy = None;
+        a.current = AdoptStepKind::Commit;
+        a.shown = None;
+        match out {
+            Ok(o) if o.paths.is_empty() => nothing_to_commit(a),
+            // A project cloned with its caster.toml has no init record on this machine: init wrote nothing here, so
+            // there is nothing to commit, and Open project does not wait on it.
+            Err(e) if no_init_record(&e) => skip_commit(
+                a,
+                "nothing to commit: caster init did not run on this machine (the project came with its caster.toml)",
+            ),
+            Ok(o) => {
+                a.commit.state = AdoptStepState::Todo;
+                a.commit.note = format!(
+                    "{} file{} to commit",
+                    o.paths.len(),
+                    if o.paths.len() == 1 { "" } else { "s" }
+                );
+                a.commit.result = None;
+                a.commit_view = Some(commit_view(&o));
+            }
+            Err(e) => {
+                a.commit.state = AdoptStepState::Failed;
+                a.commit.result = Some(failure(e, None, false));
+                a.commit_view = None;
+            }
+        }
+        a.current != AdoptStepKind::Commit
+    };
+    if follow {
+        return continue_flow(core, folder);
+    }
+    Ok(adopt_view(core))
+}
+
+/// "Commit…": the owner check, the plan read again and compared, a native confirm, the owner check again, then
+/// `caster adopt commit`, which commits through the project's gate.
+fn apply_commit(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
+    let shown = {
+        let guard = lock(&core.adoption);
+        let a = guard.as_ref().ok_or_else(flow_closed)?;
+        if !a.listed {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "the commit comes after the checks: the folder is not set up on this machine yet",
+            ));
+        }
+        a.commit_view
+            .clone()
+            .filter(|_| a.current == AdoptStepKind::Commit)
+            .ok_or_else(|| CasterError::new(ErrorCode::Usage, "read the commit's plan before committing"))?
+    };
+    let ctx = owner_gate(core, folder)?;
+    // The project's gate as caster.toml holds it: verbatim, except that a secret in it is redacted.
+    let gate = caster_formats::secrets::redact(&caster_adopt::verify_command(&ctx.project()?.config.gate.verify));
+    let fresh = commit_output(core, folder, false)?;
+    let fresh_view = commit_view(&fresh);
+    {
+        let mut guard = lock(&core.adoption);
+        let a = guard.as_mut().ok_or_else(flow_closed)?;
+        if fresh.paths.is_empty() {
+            nothing_to_commit(a);
+            drop(guard);
+            return continue_flow(core, folder);
+        }
+        if fresh_view.paths != shown.paths || fresh_view.subject != shown.subject {
+            a.commit_view = Some(fresh_view);
+            a.commit.state = AdoptStepState::Refused;
+            a.commit.note = "the folder changed since you read the plan; read it again".into();
+            a.commit.result = None;
+            return Ok(a.view());
+        }
+    }
+    let n = fresh_view.paths.len();
+    let message = format!(
+        "Runs `caster adopt commit` in {}: one commit on {}, \"{}\", of the {n} file{} caster init wrote. The pre-commit \
+         hook runs the project's gate first; a failing gate refuses the commit. Nothing is pushed.\n\nThe gate command \
+         that runs (gate.verify):\n",
+        folder.display(),
+        fresh_view.branch,
+        fresh_view.subject,
+        if n == 1 { "" } else { "s" },
+    );
+    if !confirm_typed(core, "Commit the adoption", message, &gate, "Commit")? {
+        return Ok(adopt_view(core));
+    }
+    owner_gate(core, folder)?;
+    let answer = commit_output(core, folder, true);
+    {
+        let mut guard = lock(&core.adoption);
+        let a = guard.as_mut().ok_or_else(flow_closed)?;
+        match answer {
+            Ok(o) if o.committed => {
+                let view = commit_view(&o);
+                a.commit.state = AdoptStepState::Done;
+                a.commit.note = format!("committed {} on {}", view.sha.clone().unwrap_or_default(), view.branch);
+                a.commit.result = Some(StepResult {
+                    ok: true,
+                    applied: view.paths.clone(),
+                    note: "one commit on the integration branch, through the gate".into(),
+                    ..StepResult::default()
+                });
+                a.commit_view = Some(view);
+                a.refresh_ready();
+                a.origin_view = None;
+                a.go_to(AdoptStepKind::Origin);
+            }
+            Ok(_) => nothing_to_commit(a),
+            Err(e) => {
+                a.commit.state = AdoptStepState::Failed;
+                a.commit.note = "the commit did not complete".into();
+                a.commit.result = Some(failure(e, None, false));
+                return Ok(a.view());
+            }
+        }
+    }
+    continue_flow(core, folder)
+}
+
+/// The folder's remote for the Private origin step: its name is the folder's `git.remote` (read in Rust), its URL
+/// git's, scrubbed of credentials and redacted. No URL while the remote does not exist.
+fn origin_of(core: &AppCore, folder: &Path) -> OriginView {
+    let remote = crate::checks::folder_ctx(core, folder)
+        .ok()
+        .and_then(|ctx| ctx.project().ok().map(|p| p.config.git.remote.clone()))
+        .unwrap_or_else(|| "origin".into());
+    let url = remote_name(&remote)
+        .ok()
+        .and_then(|r| caster_io::gitx::Git::open(folder).ok()?.remote_url(&r, false).ok())
+        .map(|u| redact(&caster_io::gitx::scrub_urls(u.trim())));
+    OriginView {
+        remote: redact(remote.trim()),
+        url,
+    }
+}
+
+/// Reads the folder's remote onto the Private origin step.
+fn read_origin(core: &AppCore, folder: &Path) {
+    let view = origin_of(core, folder);
+    let mut guard = lock(&core.adoption);
+    if let Some(a) = guard.as_mut().filter(|a| a.folder == folder) {
+        if a.origin.state == AdoptStepState::Todo && a.origin.note.is_empty() {
+            a.origin.note = if view.url.is_some() {
+                format!("{} is there: Attest… records that it is private", view.remote)
+            } else {
+                "optional: no push until a private origin is attested".into()
+            };
+        }
+        a.origin_view = Some(view);
+    }
+}
+
+/// The Private origin step (optional): with an address and no remote yet, the owner check, a native confirm that
+/// shows the address, the owner check again, then `git remote add -- <git.remote> <address>`; then, or for a remote
+/// that is already there, Attest… records `attest-private` (its own confirm and owner check). A remote that exists is
+/// shown, never replaced. Nothing is pushed: a first push stays the owner's.
+fn apply_origin(core: &AppCore, folder: &Path, address: Option<RemoteAddress>) -> Result<AdoptView, CasterError> {
+    {
+        let guard = lock(&core.adoption);
+        let a = guard.as_ref().ok_or_else(flow_closed)?;
+        if !a.committed() {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "Private origin comes after the adoption's commit",
+            ));
+        }
+    }
+    let ctx = owner_gate(core, folder)?;
+    let remote = remote_name(&ctx.project()?.config.git.remote)?;
+    let existing = caster_io::gitx::Git::open(folder)
+        .ok()
+        .and_then(|g| g.remote_url(&remote, false).ok());
+    let added = address.is_some();
+    match (address, existing) {
+        (Some(_), Some(_)) => {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("the remote {remote} exists: it is shown, never replaced; Attest… records that it is private"),
+            ));
+        }
+        (None, None) => {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("type the address of the private remote {remote} first"),
+            ));
+        }
+        (Some(address), None) => {
+            let message = format!(
+                "Runs `git remote add -- {remote} <address>` in {}. Attest… comes next: it records that this remote \
+                 is private, so caster may push to it. Nothing is pushed: a first push stays yours.\n\nThe address \
+                 you typed:\n",
+                folder.display()
+            );
+            if !confirm_typed(core, "Add the private origin", message, address.as_str(), "Add origin")? {
+                return Ok(adopt_view(core));
+            }
+            owner_gate(core, folder)?;
+            let out = run(core, CliCall::RemoteAdd { remote, address }, folder)?;
+            if let Some(e) = out.error {
+                let view = origin_of(core, folder);
+                let mut guard = lock(&core.adoption);
+                let a = guard.as_mut().ok_or_else(flow_closed)?;
+                a.origin.state = AdoptStepState::Failed;
+                a.origin.note = "git remote add failed".into();
+                a.origin.result = Some(failure(e, out.exit, false));
+                a.origin_view = Some(view);
+                return Ok(a.view());
+            }
+        }
+        (None, Some(_)) => {}
+    }
+    let attested =
+        crate::checks::folder_ctx(core, folder).and_then(|ctx| crate::checks::attest_fix(core, &ctx, folder));
+    let view = origin_of(core, folder);
+    let mut guard = lock(&core.adoption);
+    let a = guard.as_mut().ok_or_else(flow_closed)?;
+    a.origin_view = Some(view);
+    match attested {
+        Ok(true) => {
+            a.origin.state = AdoptStepState::Done;
+            a.origin.note = if added {
+                "added and attested private".into()
+            } else {
+                "attested private".into()
+            };
+            a.origin.result = Some(StepResult {
+                ok: true,
+                note: "attest-private recorded (provenance: app)".into(),
+                ..StepResult::default()
+            });
+        }
+        Ok(false) => {
+            a.origin.state = AdoptStepState::Todo;
+            a.origin.note = "the remote is there: Attest… records that it is private".into();
+            a.origin.result = None;
+        }
+        Err(e) => {
+            a.origin.state = AdoptStepState::Failed;
+            a.origin.note = "the attestation did not complete".into();
+            a.origin.result = Some(failure(e, None, false));
+        }
+    }
+    Ok(a.view())
 }
 
 #[cfg(test)]
