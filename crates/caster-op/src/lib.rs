@@ -56,7 +56,6 @@ pub enum Family {
     Gate,
     Review,
     Merge,
-    Exec,
     Measure,
     Meta,
 }
@@ -71,7 +70,6 @@ impl Family {
         Family::Gate,
         Family::Review,
         Family::Merge,
-        Family::Exec,
         Family::Measure,
         Family::Meta,
     ];
@@ -86,7 +84,6 @@ impl Family {
             Family::Gate => "gate",
             Family::Review => "review",
             Family::Merge => "merge",
-            Family::Exec => "exec",
             Family::Measure => "measure",
             Family::Meta => "meta",
         }
@@ -106,7 +103,7 @@ pub enum Effect {
     Repo,
     /// Writes a remote.
     Remote,
-    /// Writes the machine: the user config, the plugin, an executor clone or home.
+    /// Writes the machine: the user config, the plugin.
     Machine,
     /// An owner act: needs `caps.owner_act`.
     Owner,

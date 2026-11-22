@@ -198,7 +198,6 @@ hold_words = []
 hold_blocks = [
     "lane",
     "brief-writer",
-    "executor",
 ]
 
 [orchestrator]
@@ -217,15 +216,12 @@ deny_bash = []
 secret_paths = []
 
 [measure.categories]
-
-[executors]
 ```
 
 ## User config (`<config_dir>/caster/config.toml`)
 
 ```toml
 schema = 1
-executors = []
 
 [claude]
 home = ""

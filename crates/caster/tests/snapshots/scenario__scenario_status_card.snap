@@ -46,7 +46,6 @@ expression: "golden(&w, &serde_json::to_string_pretty(&card).unwrap())"
     "verdict": "go",
     "resets_in_min": null
   },
-  "executors": [],
   "next": [
     {
       "rank": 1,

@@ -71,13 +71,11 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         DenyBashRule,
         PolicySection,
         MeasureSection,
-        ProjectExecutor,
         QuestionsSection,
         UserConfig,
         ClaudeSection,
         OpsSection,
         UserProject,
-        UserExecutor,
         QuotaSection,
         ConfigFinding,
         KeyDoc,
@@ -100,17 +98,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         Remediation,
         CasterError,
         // exec
-        Handoff,
-        RunSummary,
         ExecEvent,
-        RunLock,
-        ExecutorInfo,
-        ExecutorList,
-        ExecutorRuns,
-        ExecutorClone,
-        ExecutorInstall,
-        SmokeResult,
-        ExecutorFetch,
         // flow
         BriefSectionText,
         AcceptanceCheck,
@@ -223,13 +211,6 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         AttestPrivateInput,
         QueueNoteInput,
         QueueShowInput,
-        ExecutorListInput,
-        ExecutorRunsInput,
-        ExecutorCloneInput,
-        ExecutorInstallInput,
-        ExecutorSmokeInput,
-        ExecutorFetchInput,
-        RunInput,
         MeasureCostInput,
         MeasureTimelineInput,
         MeasureContextInput,
@@ -263,7 +244,6 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         OwnerAct,
         CutEvent,
         RecoveredEvent,
-        ExecutorRunEvent,
         CostEvent,
         TxnEvent,
         Locale,
@@ -341,7 +321,6 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         ReadySets,
         OwnerSummary,
         BudgetSummary,
-        ExecutorSummary,
         ActionDo,
         NextAction,
         NextOutput,
@@ -415,12 +394,11 @@ fn documented_examples_round_trip() {
         "ready":{"brief":["G3-S1"],"launch":["G2-S4"],"review":["G2-S1"],"decide":["G1-S5"],"merge":["G1-S4"],"push":1},
         "owner":{"open_questions":2,"gates_waiting":["milestone-1"],"needs_owner":true},
         "budget":{"window_used_pct":41,"pace":"on","verdict":"go","resets_in_min":132},
-        "executors":[{"name":"kimi","running":"G2-S7","window_used_pct":22}],
         "next":[{"rank":1,"kind":"merge","id":"G1-S4","why":"reviewed, 3/3 decided",
             "do":{"agent":"caster:merger","prompt":"Merge G1-S4: caster merge stage G1-S4, apply FIX items, caster merge finish G1-S4."}}],
         "warnings":["2 merged worktrees not cleaned"]});
-    let next = json!({"verdict":"slow","actions":[{"rank":1,"kind":"launch_executor","id":"G2-S7","why":"budget slow",
-        "do":{"cmd":"caster run G2-S7 --executor kimi","background":true},"est_window_pct":3.5}]});
+    let next = json!({"verdict":"slow","actions":[{"rank":1,"kind":"launch","id":"G2-S7","why":"budget slow",
+        "do":{"agent":"caster:lane"},"est_window_pct":3.5}]});
     // architecture §6.5
     let ledger = json!({"v":1,"ts":"2026-11-01T14:02:11Z","src":{"hook":"SubagentStop","session_id":"s-1","agent_id":"a3f9"},
         "kind":"lane.reported","id":"G1-S2","report":{"sha":"9c1e2d4","accepted":"yes","changed":["src/x.rs"],
@@ -765,7 +743,7 @@ digest = { model = "haiku" }
 [owner]
 go_words = []
 hold_words = []
-hold_blocks = ["lane", "brief-writer", "executor"]
+hold_blocks = ["lane", "brief-writer"]
 
 [orchestrator]
 context_guard = "deny"
@@ -781,8 +759,6 @@ cargo_jobs = 2
 [policy]
 deny_bash = []
 secret_paths = []
-
-[executors]
 "#;
 
 #[test]
@@ -901,13 +877,6 @@ pattern = '^\./scripts/load-test\b'
 unless = '--quick'
 reason = "Load tests run only in a quiet window."
 
-[executors.kimi]
-enabled = true
-brief_max_words = 300
-forbidden_terms = []
-tools = ["git", "cargo", "rustc"]
-hide = []
-
 [git]
 require_private = false
 
@@ -917,7 +886,6 @@ verify = ["cargo build", "cargo test"]
     let c: config::ProjectConfig = toml::from_str(text).unwrap();
     assert_eq!(c.owner_gates[0].covers, ["G3-*"]);
     assert_eq!(c.policy.deny_bash[0].unless.as_deref(), Some("--quick"));
-    assert!(c.executors["kimi"].enabled);
     assert_eq!(c.git.require_private, config::RequirePrivate::Off);
     assert_eq!(c.gate.verify.steps(), ["cargo build", "cargo test"]);
     assert!(toml::from_str::<config::ProjectConfig>("[git]\nrequire_private = true\n").is_err());
@@ -948,18 +916,7 @@ root = ""
 repo = "C:/src/acme-api"
 orchestrator = "auto"
 
-[[executors]]
-name = "kimi"
-kind = "kimi"
-project = "acme-api"
-clone = "C:/work/acme-exec"
-home = "~/.kimi-code-acme"
-cli = "kimi"
-quota = true
-path_extra = []
-env_pass = []
-
-[budget.claude]
+   [budget.claude]
 window = "5h"
 window_share_of_week = 0.0
 measured = ""
@@ -976,9 +933,7 @@ refresh_secs = 300
 "#;
     let mut parsed: config::UserConfig = toml::from_str(text).unwrap();
     assert_eq!(parsed.projects["acme-api"].repo, "C:/src/acme-api");
-    assert_eq!(parsed.executors[0].clone, "C:/work/acme-exec");
     parsed.projects.clear();
-    parsed.executors.clear();
     assert_eq!(parsed, config::UserConfig::default());
 }
 
@@ -1124,6 +1079,19 @@ fn old_ledger_lines_with_a_cockpit_source_still_parse() {
 }
 
 #[test]
+fn old_ledger_lines_with_an_executor_run_still_parse() {
+    let raw = json!({"v":1,"ts":"2026-11-01T14:07:00Z","src":{"cli":"run","role":"lane"},
+        "kind":"executor.run","id":"G1-S1","executor":"kimi","pid":42});
+    let line: ledger::LedgerLine = serde_json::from_value(raw).unwrap();
+    assert_eq!(line.event, ledger::Event::Other);
+    assert_eq!(line.src.role, Some(ledger::Role::Lane));
+
+    let old_role = json!({"v":1,"ts":"2026-11-01T14:07:00Z","src":{"cli":"run","role":"executor"},
+        "kind":"executor.run","id":"G1-S1"});
+    assert!(serde_json::from_value::<ledger::LedgerLine>(old_role).is_err());
+}
+
+#[test]
 fn error_codes_map_to_their_exit_codes() {
     // architecture §6.2: (code, category, exit code)
     let table: &[(&str, &str, u8)] = &[
@@ -1155,7 +1123,6 @@ fn error_codes_map_to_their_exit_codes() {
         ("REVIEW_STALE", "review", 5),
         ("NOT_FOUND", "flow", 4),
         ("BRIEF_LINT", "flow", 10),
-        ("BRIEF_LEAK", "flow", 3),
         ("BRIEF_UNCOMMITTED", "flow", 5),
         ("ACCEPTANCE_FAILED", "flow", 5),
         ("HOLD_ACTIVE", "flow", 5),
@@ -1206,16 +1173,12 @@ fn error_codes_map_to_their_exit_codes() {
 }
 
 #[test]
-fn roles_and_leak_terms() {
+fn roles_round_trip() {
     for r in ledger::Role::ALL {
         assert_eq!(serde_json::to_value(r).unwrap(), json!(r.as_str()));
         assert_eq!(ledger::Role::from_name(r.as_str()), Some(*r));
     }
     assert_eq!(ledger::Role::BriefWriter.agent_name(), Some("brief-writer"));
-    for t in LEAK_TERMS {
-        assert_eq!(t.to_lowercase(), *t, "leak terms are lowercase");
-    }
-    assert!(LEAK_TERMS.contains(&"orchestrat"));
 }
 
 #[test]
@@ -1235,7 +1198,6 @@ fn flag_and_decision_values_accept_both_spellings_in_both_adapters() {
         ("stale_review", Flag::StaleReview),
         ("stale-review", Flag::StaleReview),
         ("gate-missing", Flag::GateMissing),
-        ("run_dead", Flag::RunDead),
     ] {
         assert_eq!(
             serde_json::from_value::<Flag>(json!(text)).unwrap(),

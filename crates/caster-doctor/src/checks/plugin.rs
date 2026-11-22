@@ -234,7 +234,7 @@ pub(crate) fn validates(ctx: &Ctx, sh: &Shared) -> CheckResult {
         return skip("no plugin materialised by caster setup --plugin local");
     };
     if !ctx.caps.read_claude_data {
-        return skip("Claude Code is not reachable here (sandbox or executor clone)");
+        return skip("Claude Code is not reachable here (sandbox)");
     }
     match ctx.providers.plugins.validate(&m.dir) {
         Ok(findings) if findings.is_empty() => pass(format!("the plugin validates ({})", site::shown(&m.dir))),

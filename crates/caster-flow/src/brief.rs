@@ -10,7 +10,6 @@
 //! as a `SECRET` finding.
 
 use crate::site::{Site, git_raw, git_text, short, slash, usage};
-use caster_contracts::config::ProjectExecutor;
 use caster_contracts::flow::{
     Brief, BriefCommitOutput, BriefLint, BriefLintRow, BriefMode, BriefNewOutput, BriefShow, LintFinding, PlannedSlice,
 };
@@ -107,67 +106,17 @@ pub(crate) fn plan_entry(site: &Site, id: &str) -> Option<PlannedSlice> {
     plan::parse(&text).ok()?.slice.into_iter().find(|s| s.id == id)
 }
 
-/// The leak terms of an executor brief besides the static ones: the ops root, the Claude home, the user config
-/// dir and the primary repository's absolute path (architecture §12.4), in native and forward-slash forms.
-fn primary_terms(site: &Site) -> Vec<String> {
-    let ctx = site.ctx;
-    let mut paths = vec![caster_core::config::ops_root(&ctx.user), site.main_root().to_path_buf()];
-    if let Some(h) = &ctx.claude_home {
-        paths.push(h.clone());
-    }
-    if let Some(dir) = ctx.user_file.as_deref().and_then(Path::parent) {
-        paths.push(dir.to_path_buf());
-    }
-    let mut out: Vec<String> = Vec::new();
-    for p in paths {
-        for s in [p.to_string_lossy().into_owned(), slash(&p)] {
-            let s = s.trim_end_matches(['/', '\\']).to_string();
-            if s.len() > 3 && !out.contains(&s) {
-                out.push(s);
-            }
-        }
-    }
-    out
-}
-
-/// The executor a lint applies: the one asked for (which must be one of `[executors]`), else the brief's own when
-/// the project allows it.
-fn lint_executor<'a>(
-    site: &'a Site,
-    asked: Option<&str>,
-    brief: &Brief,
-) -> Result<Option<&'a ProjectExecutor>, CasterError> {
-    if let Some(name) = asked.map(str::trim).filter(|n| !n.is_empty()) {
-        return site.cfg.executors.get(name).map(Some).ok_or_else(|| {
-            CasterError::new(
-                ErrorCode::NotFound,
-                format!("no executor named {} in [executors] of caster.toml", one_line(name, 40)),
-            )
-        });
-    }
-    Ok(site.cfg.executors.get(brief.executor.trim()))
-}
-
 /// The findings of one brief: `BR001` … `BR009` under the project's `[brief]` and grammar, and the secret lint.
 pub(crate) fn lint_brief(
     site: &Site,
     brief: &Brief,
     file_id: Option<&str>,
-    executor: Option<&str>,
     text: &str,
 ) -> Result<Vec<LintFinding>, CasterError> {
     let g = site.grammar();
     let is_id = |s: &str| g.is_id(s);
-    let exec = lint_executor(site, executor, brief)?;
-    let terms = if exec.is_some() {
-        primary_terms(site)
-    } else {
-        Vec::new()
-    };
     let mut lc = LintCtx::new(&is_id);
     lc.file_id = file_id;
-    lc.executor = exec;
-    lc.forbidden = &terms;
     let mut findings = fbrief::lint(brief, &site.cfg.brief, &lc);
     findings.extend(placeholders(brief));
     for hit in secrets::scan(text) {
@@ -210,20 +159,14 @@ fn placeholders(brief: &Brief) -> Vec<LintFinding> {
 }
 
 /// The lint row of one brief text.
-fn lint_row(
-    site: &Site,
-    id: &str,
-    path: &str,
-    text: &str,
-    executor: Option<&str>,
-) -> Result<BriefLintRow, CasterError> {
+fn lint_row(site: &Site, id: &str, path: &str, text: &str) -> Result<BriefLintRow, CasterError> {
     let mut row = BriefLintRow::default();
     row.id = id.to_string();
     row.path = path.to_string();
     match fbrief::parse(text) {
         Ok(b) => {
             row.words = b.words;
-            row.findings = lint_brief(site, &b, Some(id), executor, text)?;
+            row.findings = lint_brief(site, &b, Some(id), text)?;
         }
         Err(e) => {
             let line = match &e {
@@ -242,19 +185,6 @@ pub(crate) fn new_op(ctx: &Ctx, input: BriefNewInput) -> Result<BriefNewOutput, 
     caster_op::refuse_agent_writer(&ctx.env, "brief new")?;
     let site = Site::open(ctx)?;
     let id = site.slice(&input.id)?;
-    let executor = match input.executor.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-        Some(name) => {
-            if !site.cfg.executors.contains_key(name) {
-                return Err(CasterError::new(
-                    ErrorCode::NotFound,
-                    format!("no executor named {} in [executors] of caster.toml", one_line(name, 40)),
-                )
-                .with_run("caster init --executor <N>"));
-            }
-            name.to_string()
-        }
-        None => fbrief::DEFAULT_EXECUTOR.to_string(),
-    };
     let rel = site.brief_rel(&id.raw);
     let path = site.integration.join(&rel);
     if path.exists() {
@@ -284,7 +214,7 @@ pub(crate) fn new_op(ctx: &Ctx, input: BriefNewInput) -> Result<BriefNewOutput, 
         .with("id", json!(id.raw))
         .with("title", json!(title))
         .with("mode", json!(mode))
-        .with("executor", json!(executor))
+        .with("executor", json!(fbrief::DEFAULT_EXECUTOR))
         .with("effort", json!(effort));
     let text = caster_templates::render("process/briefs/_TEMPLATE.md.j2", &tctx)?;
     secrets::guard(&text)?;
@@ -292,7 +222,6 @@ pub(crate) fn new_op(ctx: &Ctx, input: BriefNewInput) -> Result<BriefNewOutput, 
     out.id = id.raw.clone();
     out.path = rel;
     out.mode = input.mode;
-    out.executor = executor;
     if ctx.plan_only() {
         return Ok(out);
     }
@@ -332,13 +261,12 @@ fn all_briefs(site: &Site) -> Vec<(String, String)> {
 /// when a brief has no working copy).
 pub(crate) fn lint_op(ctx: &Ctx, input: BriefLintInput) -> Result<BriefLint, CasterError> {
     let site = Site::open(ctx)?;
-    let executor = input.executor.as_deref();
     let mut out = BriefLint::default();
     if input.all {
         for (id, rel) in all_briefs(&site) {
             let text = std::fs::read_to_string(site.integration.join(&rel))
                 .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot read {rel}: {}", e.kind())))?;
-            out.briefs.push(lint_row(&site, &id, &rel, &text, executor)?);
+            out.briefs.push(lint_row(&site, &id, &rel, &text)?);
         }
     } else {
         let raw = input.id.as_deref().unwrap_or("").trim();
@@ -360,7 +288,7 @@ pub(crate) fn lint_op(ctx: &Ctx, input: BriefLintInput) -> Result<BriefLint, Cas
                 Err(e) => return Err(e),
             },
         };
-        out.briefs.push(lint_row(&site, &id.raw, &rel, &text, executor)?);
+        out.briefs.push(lint_row(&site, &id.raw, &rel, &text)?);
     }
     out.ok = out.briefs.iter().all(|b| b.findings.is_empty());
     Ok(out)
@@ -506,7 +434,7 @@ pub(crate) fn commit_op(ctx: &Ctx, input: BriefCommitInput) -> Result<BriefCommi
                 .with_run(&format!("caster brief new {}", id.raw))
         })?;
         secrets::guard(&text)?;
-        let row = lint_row(&site, &id.raw, &rel, &text, None)?;
+        let row = lint_row(&site, &id.raw, &rel, &text)?;
         for f in &row.findings {
             problems.push(format!(
                 "{} {}{}: {}",

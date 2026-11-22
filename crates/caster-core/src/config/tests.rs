@@ -435,10 +435,8 @@ fn user_config_loads_with_defaults() {
     );
     assert!(cfg.cost_weights.contains_key("default"));
     assert_eq!(cfg.projects["demo"].orchestrator, "auto");
-    assert_eq!(cfg.executors[0].kind, "generic");
     for (text, code) in [
         ("schema = 1\n[gate]\nverify = \"x\"\n", ErrorCode::ConfigScope),
-        ("[[executors]]\nname = \"e\"\nenabled = true\n", ErrorCode::ConfigScope),
         (
             "[projects.demo]\nrepo = \"x\"\n[projects.demo.gate]\nverify = \"x\"\n",
             ErrorCode::ConfigScope,
@@ -523,7 +521,7 @@ fn config_scope_user_keys_in_project_file() {
         }
         n += 1;
     }
-    assert!(n >= 30, "{n} user keys");
+    assert!(n >= 20, "{n} user keys");
 }
 
 #[test]
@@ -543,21 +541,7 @@ fn config_scope_project_keys_in_user_file() {
 }
 
 #[test]
-fn config_scope_executor_shapes_and_project_entries() {
-    let project: toml::Table = "[executors.e1]\nenabled = true\nclone = \"C:/x\"\nhome = \"~/.h\"\n"
-        .parse()
-        .unwrap();
-    assert_eq!(
-        sorted_keys(scope_check(&project, &toml::Table::new())),
-        ["executors.e1.clone", "executors.e1.home"]
-    );
-    let user: toml::Table = "[[executors]]\nname = \"e1\"\nclone = \"x\"\nforbidden_terms = []\n"
-        .parse()
-        .unwrap();
-    assert_eq!(
-        sorted_keys(scope_check(&toml::Table::new(), &user)),
-        ["executors[0].forbidden_terms"]
-    );
+fn config_scope_project_entries() {
     let user: toml::Table = "[projects.demo]\nrepo = \"x\"\nids = { track = \"A\" }\n"
         .parse()
         .unwrap();
@@ -574,9 +558,7 @@ fn config_scope_executor_shapes_and_project_entries() {
     assert!(lint_user(text).is_empty(), "{:?}", lint_user(text));
     // Clean files have no findings, and the shared `schema` is in both.
     let p: toml::Table = MAIN_CFG.parse().unwrap();
-    let u: toml::Table = "schema = 1\n[ops]\nroot = \"\"\n[[executors]]\nname = \"e1\"\n"
-        .parse()
-        .unwrap();
+    let u: toml::Table = "schema = 1\n[ops]\nroot = \"\"\n".parse().unwrap();
     assert!(scope_check(&p, &u).is_empty());
 }
 
@@ -590,7 +572,6 @@ fn explain_goldens() {
         ("explain_ids_track", "ids.track"),
         ("explain_projects_repo", "projects.acme-api.repo"),
         ("explain_cost_weights_output", "cost_weights.opus.output"),
-        ("explain_executor_enabled", "executors.exec1.enabled"),
     ] {
         insta::assert_json_snapshot!(name, explain(key).unwrap());
     }
@@ -604,13 +585,6 @@ fn explain_resolves_patterns_and_files() {
     assert_eq!(explain("roles.lane.max_turns").unwrap().default, json!(200));
     assert_eq!(explain("roles.reviewer.timeout_min").unwrap().default, json!(30));
     assert!(explain("roles.janitor.model").is_none(), "no such role");
-    assert_eq!(explain("executors[2].clone").unwrap().file, ConfigFile::User);
-    assert_eq!(explain("executors[2].clone").unwrap().key, "executors[].clone");
-    assert_eq!(explain("executors").unwrap().file, ConfigFile::Project);
-    assert_eq!(
-        explain_in("executors", Some(ConfigFile::User)).unwrap().file,
-        ConfigFile::User
-    );
     assert_eq!(explain("owner_gates[0].name").unwrap().default, json!(""));
     assert_eq!(explain("questions.answer").unwrap().default, json!("Answer"));
     assert_eq!(explain("budget.claude.window").unwrap().default, json!("5h"));
@@ -724,9 +698,29 @@ fn validate_reports_each_family() {
 }
 
 #[test]
+fn a_caster_toml_with_executors_loads_with_a_warning() {
+    let raw: toml::Table = "[executors.kimi]\nenabled = true\n".parse().unwrap();
+    let findings = unknown_keys(&raw, ConfigFile::Project);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "CFG020");
+    assert_eq!(findings[0].key, "executors");
+    assert_eq!(findings[0].level, FindingLevel::Warn);
+}
+
+#[test]
+fn a_user_config_with_executors_loads_with_a_warning() {
+    let raw: toml::Table = "[[executors]]\nname = \"kimi\"\n".parse().unwrap();
+    let findings = unknown_keys(&raw, ConfigFile::User);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "CFG020");
+    assert_eq!(findings[0].key, "executors");
+    assert_eq!(findings[0].level, FindingLevel::Warn);
+}
+
+#[test]
 fn unknown_keys_and_lint() {
     let raw: toml::Table = "schema = 1\n[project]\nid = \"d\"\n[gate]\nverfy = \"x\"\n[roles.lane]\nmodle = \"o\"\n\
-                            max_turns = 300\ntimeout_min = 90\n[[owner_gates]]\nnme = \"g\"\n[executors.e1]\nenabled = true\nclone = \"x\"\n[extra]\na = 1\n"
+                            max_turns = 300\ntimeout_min = 90\n[[owner_gates]]\nnme = \"g\"\n[extra]\na = 1\n"
         .parse()
         .unwrap();
     let f = unknown_keys(&raw, ConfigFile::Project);

@@ -1,4 +1,4 @@
-# R-PATH-01: nobody reads credential paths or executor homes, or writes the ops dir or <git-common>/caster.
+# R-PATH-01: nobody reads credential paths, or writes the ops dir or <git-common>/caster.
 # Applies to every role.
 
 rule = "R-PATH-01"
@@ -19,15 +19,7 @@ expect = "deny"
 command = "cat .env"
 expect = "deny"
 
-[[case]]
-command = "cp x {root}/exec-home/y"
-expect = "deny"
-
-[[case]]
-command = "ls {root}/exec-home"
-expect = "deny"
-
-[[case]]
+   [[case]]
 command = "echo x > {root}/ops/proj/ledger.jsonl"
 expect = "deny"
 

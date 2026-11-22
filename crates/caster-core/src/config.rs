@@ -39,7 +39,7 @@ use crate::conventions::Conventions;
 use crate::ids::IdGrammar;
 use caster_contracts::config::{
     CONFIG_SCHEMA, ConfigFile, ConfigFinding, DenyBashRule, FindingLevel, KeyDoc, LaneBranchGlob, OwnerGate,
-    ProjectConfig, ProjectExecutor, UserConfig, UserExecutor, UserProject,
+    ProjectConfig, UserConfig, UserProject,
 };
 use caster_contracts::economy::{BudgetCfg, CostWeights};
 use caster_contracts::{CasterError, ErrorCode};
@@ -423,17 +423,6 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
             add("CFG011", key, Error, format!("{key} must be at least 1"));
         }
     }
-    for (name, e) in &p.executors {
-        if e.brief_max_words == 0 {
-            add(
-                "CFG011",
-                &format!("executors.{name}.brief_max_words"),
-                Error,
-                "must be at least 1".into(),
-            );
-        }
-    }
-
     // Git names.
     for (key, v) in [
         ("git.remote", &p.git.remote),
@@ -636,51 +625,16 @@ fn message_of(e: &CasterError) -> String {
 // Scope.
 
 /// `CONFIG_SCOPE` findings (`CFG002`): user-only keys in `caster.toml` and project-only keys in the user config.
-///
-/// `executors` is in both files with different shapes: `[executors.<name>]` in `caster.toml` says which executors
-/// the project allows, `[[executors]]` in the user config says where they live on this machine. A field of the
-/// one shape inside the other is out of scope. The user config's `[projects.<id>]` holds machine facts only.
+/// The user config's `[projects.<id>]` holds machine facts only.
 pub fn scope_check(raw_project: &toml::Table, raw_user: &toml::Table) -> Vec<ConfigFinding> {
     let mut out = Vec::new();
-    for (k, v) in raw_project {
-        if k == "executors" {
-            match v {
-                toml::Value::Array(_) => out.push(scope_finding("executors", ConfigFile::User)),
-                toml::Value::Table(entries) => {
-                    for (name, entry) in entries {
-                        if let toml::Value::Table(fields) = entry {
-                            for f in fields.keys() {
-                                if is_user_executor_field(f) {
-                                    out.push(scope_finding(&format!("executors.{name}.{f}"), ConfigFile::User));
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else if is_top(k, ConfigFile::User) && !is_top(k, ConfigFile::Project) {
+    for (k, _) in raw_project {
+        if is_top(k, ConfigFile::User) && !is_top(k, ConfigFile::Project) {
             out.push(scope_finding(k, ConfigFile::User));
         }
     }
     for (k, v) in raw_user {
-        if k == "executors" {
-            match v {
-                toml::Value::Table(_) => out.push(scope_finding("executors", ConfigFile::Project)),
-                toml::Value::Array(items) => {
-                    for (i, item) in items.iter().enumerate() {
-                        if let toml::Value::Table(fields) = item {
-                            for f in fields.keys() {
-                                if is_project_executor_field(f) {
-                                    out.push(scope_finding(&format!("executors[{i}].{f}"), ConfigFile::Project));
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else if k == "projects" {
+        if k == "projects" {
             if let toml::Value::Table(entries) = v {
                 for (id, entry) in entries {
                     if let toml::Value::Table(fields) = entry {
@@ -716,20 +670,9 @@ fn is_top(k: &str, file: ConfigFile) -> bool {
     ROWS.iter().any(|r| r.file == file && r.key == k)
 }
 
-fn is_user_executor_field(f: &str) -> bool {
-    ROWS.iter()
-        .any(|r| r.file == ConfigFile::User && r.key.strip_prefix("executors[].") == Some(f))
-        && !is_project_executor_field(f)
-}
-
 fn is_user_project_field(f: &str) -> bool {
     ROWS.iter()
         .any(|r| r.file == ConfigFile::User && r.key.strip_prefix("projects.<id>.") == Some(f))
-}
-
-fn is_project_executor_field(f: &str) -> bool {
-    ROWS.iter()
-        .any(|r| r.file == ConfigFile::Project && r.key.strip_prefix("executors.<name>.") == Some(f))
 }
 
 /// `CFG020` warnings: keys of `raw` that the key table does not know for `file`. Keys in the wrong file are
@@ -1568,7 +1511,7 @@ static ROWS: &[Row] = &[
     p(
         "guard.protected_paths",
         Leaf,
-        "Path globs no lane, fixer or executor may change; a lane commit touching one is refused at merge (PROTECTED_PATH_TOUCHED) unless the owner allows it. {paths.<key>} expands to that path.",
+        "Path globs no lane or fixer may change; a lane commit touching one is refused at merge (PROTECTED_PATH_TOUCHED) unless the owner allows it. {paths.<key>} expands to that path.",
     ),
     p(
         "ids",
@@ -1850,37 +1793,6 @@ static ROWS: &[Row] = &[
     ),
     p("policy.secret_paths", Leaf, "Extra path globs no agent may read."),
     p(
-        "executors",
-        Map,
-        "The executors this project allows, by name (a process fact). Where they live on a machine is the user config's [[executors]].",
-    ),
-    p("executors.<name>", Section, "One allowed executor."),
-    p(
-        "executors.<name>.enabled",
-        Leaf,
-        "Whether the project routes slices to this executor.",
-    ),
-    p(
-        "executors.<name>.brief_max_words",
-        Leaf,
-        "The most prose words of a brief for this executor.",
-    ),
-    p(
-        "executors.<name>.forbidden_terms",
-        Leaf,
-        "Terms added to the leak lint of this executor's briefs.",
-    ),
-    p(
-        "executors.<name>.tools",
-        Leaf,
-        "Toolchain binaries linked into the executor's PATH shim.",
-    ),
-    p(
-        "executors.<name>.hide",
-        Leaf,
-        "Extra paths hidden from the executor's sparse checkout.",
-    ),
-    p(
         "questions",
         Section,
         "Question markers for owner_language = \"custom\"; unset keys keep the en marker.",
@@ -1929,48 +1841,6 @@ static ROWS: &[Row] = &[
         "projects.<id>.orchestrator",
         Leaf,
         "The orchestrator session: auto, or a job name or short ID.",
-    ),
-    u(
-        "executors",
-        List,
-        "Where executors live on this machine. Which executors a project allows is caster.toml's [executors.<name>].",
-    ),
-    u(
-        "executors[].name",
-        Leaf,
-        "The executor's name, as the project's [executors.<name>] names it.",
-    ),
-    u("executors[].kind", Leaf, "The adapter: kimi, codex or generic."),
-    u(
-        "executors[].project",
-        Leaf,
-        "The project ID the executor works for; \"\" means any.",
-    ),
-    u(
-        "executors[].clone",
-        Leaf,
-        "The executor's separate clone; never a worktree of the primary.",
-    ),
-    u(
-        "executors[].home",
-        Leaf,
-        "The executor's isolated vendor home; caster records its location, never its contents.",
-    ),
-    u(
-        "executors[].cli",
-        Leaf,
-        "The executor's command; \"\" means the kind's name.",
-    ),
-    u("executors[].quota", Leaf, "Whether caster reads the executor's quota."),
-    u(
-        "executors[].path_extra",
-        Leaf,
-        "Extra directories allowed on the executor's PATH.",
-    ),
-    u(
-        "executors[].env_pass",
-        Leaf,
-        "Extra environment variable names passed through to the executor.",
     ),
     u("budget", Map, "Budget settings per provider."),
     u("budget.<provider>", Section, "One provider's budget settings."),
@@ -2078,12 +1948,10 @@ fn default_for(row: &Row, segs: &[String]) -> Option<Value> {
 /// The default of one entry of a map or list.
 fn element_default(file: ConfigFile, pattern: &str) -> Option<Value> {
     let v = match (file, pattern) {
-        (ConfigFile::Project, "executors.<name>") => serde_json::to_value(ProjectExecutor::default()),
         (ConfigFile::Project, "owner_gates[]") => serde_json::to_value(OwnerGate::default()),
         (ConfigFile::Project, "policy.deny_bash[]") => serde_json::to_value(DenyBashRule::default()),
         (ConfigFile::Project, "git.lane_branch_globs[]") => serde_json::to_value(LaneBranchGlob::default()),
         (ConfigFile::User, "projects.<id>") => serde_json::to_value(UserProject::default()),
-        (ConfigFile::User, "executors[]") => serde_json::to_value(UserExecutor::default()),
         (ConfigFile::User, "budget.<provider>") => serde_json::to_value(BudgetCfg::default()),
         (ConfigFile::User, "cost_weights.<family>") => serde_json::to_value(CostWeights::default()),
         _ => return None,
@@ -2115,8 +1983,8 @@ fn default_override(row: &Row) -> Option<Value> {
 }
 
 /// The owning file, default and documentation of a dotted key (`gate.verify`, `roles.lane.model`,
-/// `projects.<id>.repo` as `projects.acme.repo`, `executors[0].clone`). Where both files have the key
-/// (`schema`, `executors`), the project file's is returned; [`explain_in`] chooses.
+/// `projects.<id>.repo` as `projects.acme.repo`, `owner_gates[0].name`). Where both files have the key
+/// (`schema`), the project file's is returned; [`explain_in`] chooses.
 pub fn explain(key: &str) -> Option<KeyDoc> {
     explain_in(key, None)
 }

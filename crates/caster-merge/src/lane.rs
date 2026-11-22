@@ -1,13 +1,10 @@
-//! Where a slice's work is: its lane branch or executor ref, the commits a merge picks, and the protected paths
-//! they touch (architecture §3.4, §8.3 `merge stage`).
+//! Where a slice's work is: its lane branch, the commits a merge picks, and the protected paths they touch
+//! (architecture §3.4, §8.3 `merge stage`).
 //!
-//! A slice's work is found, in this order of preference, on
-//!
-//! 1. an executor ref `refs/caster/<executor>/<ID>` (§3.4);
-//! 2. a lane branch (`git.lane_branch_globs`) with a commit beyond the integration branch that classifies as a
-//!    lane commit of the slice (its trailers, else its subject);
-//! 3. failing both, a commit named by a hint (the lane report's or the review's SHA) that still resolves, for
-//!    example after the lane's worktree and branch were removed.
+//! A slice's work is found on a lane branch (`git.lane_branch_globs`) with a commit beyond the integration branch
+//! that classifies as a lane commit of the slice (its trailers, else its subject), or, failing that, on a commit
+//! named by a hint (the lane report's or the review's SHA) that still resolves, for example after the lane's
+//! worktree and branch were removed.
 //!
 //! When several refs qualify, the one whose head is a hint wins, then one that contains a hint, then the newest.
 
@@ -26,10 +23,8 @@ pub(crate) struct LaneSource {
     /// The commits beyond the integration branch, oldest first, without merge commits (their content is the
     /// integration branch's or a resolution of it).
     pub commits: Vec<String>,
-    /// The lane branch or the executor ref; empty when only a hint named the commit.
+    /// The lane branch; empty when only a hint named the commit.
     pub reference: String,
-    /// The executor of an executor ref.
-    pub executor: Option<String>,
     /// Whether a merge commit is among the work's commits beyond the integration branch: an engine fix step merged
     /// the integration branch into the lane (E3), so the stage takes the work whole (`merge --squash`) and keeps
     /// the merge's resolution, which picking the other commits one by one would lose.
@@ -42,12 +37,11 @@ struct Candidate {
     head: String,
     when: Option<DateTime<Utc>>,
     reference: String,
-    executor: Option<String>,
     /// The slices it holds work for.
     ids: Vec<String>,
 }
 
-/// Every lane branch and executor ref beyond the integration branch, scanned once.
+/// Every lane branch beyond the integration branch, scanned once.
 pub(crate) struct Lanes {
     base: String,
     candidates: Vec<Candidate>,
@@ -57,27 +51,6 @@ impl Lanes {
     /// Scans the refs against `base`, the integration branch's head.
     pub fn scan(repo: &Repo, base: &str) -> Result<Self, CasterError> {
         let mut candidates = Vec::new();
-        for r in repo.git.refs("refs/caster")? {
-            let Some(rest) = r.name.strip_prefix("refs/caster/") else {
-                continue;
-            };
-            let Some((executor, id)) = rest.split_once('/') else {
-                continue;
-            };
-            if executor.is_empty() || id.is_empty() || id.contains('/') {
-                continue;
-            }
-            if repo.git.is_ancestor(&r.sha, base)? {
-                continue;
-            }
-            candidates.push(Candidate {
-                head: r.sha.clone(),
-                when: r.when,
-                reference: r.name.clone(),
-                executor: Some(executor.to_string()),
-                ids: vec![id.to_string()],
-            });
-        }
         for r in repo.git.refs("refs/heads")? {
             let Some(branch) = r.name.strip_prefix("refs/heads/") else {
                 continue;
@@ -101,7 +74,6 @@ impl Lanes {
                     head: r.sha.clone(),
                     when: r.when,
                     reference: branch.to_string(),
-                    executor: None,
                     ids,
                 });
             }
@@ -139,10 +111,10 @@ impl Lanes {
                 .max_by(|a, b| a.when.cmp(&b.when).then_with(|| b.reference.cmp(&a.reference)))
                 .copied();
         }
-        let (head, reference, executor) = match pick {
-            Some(c) => (c.head.clone(), c.reference.clone(), c.executor.clone()),
+        let (head, reference) = match pick {
+            Some(c) => (c.head.clone(), c.reference.clone()),
             None => match hints.first() {
-                Some(sha) => (sha.clone(), String::new(), None),
+                Some(sha) => (sha.clone(), String::new()),
                 None => return Ok(None),
             },
         };
@@ -151,7 +123,6 @@ impl Lanes {
             head,
             commits,
             reference,
-            executor,
             merges,
         }))
     }

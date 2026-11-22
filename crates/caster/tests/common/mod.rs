@@ -10,7 +10,6 @@
 //! | `opsroot/` | the ops root; the project's ops dir is `opsroot/<project id>/` |
 //! | `agent/` | the Claude Code home, empty: no credentials, no sessions |
 //! | `appdata/`, `localdata/` | the platform data dirs, so nothing lands in the real ones |
-//! | `exec/` | an executor's clone and home, outside every primary dir (architecture §12.2) |
 //!
 //! Every spawned `caster` starts from an empty environment (`env_clear`): the test runner's own variables, which
 //! may hold agent markers, a session's entrypoint or a credential, never reach it. It gets the variables of
@@ -105,8 +104,6 @@ pub struct World {
     pub agent_home: PathBuf,
     pub appdata: PathBuf,
     pub localdata: PathBuf,
-    pub exec_clone: PathBuf,
-    pub exec_home: PathBuf,
     /// TOML appended to the base user config.
     user_extra: String,
     /// Extra variables for every spawned `caster`.
@@ -124,8 +121,6 @@ impl World {
             agent_home: s.join("agent"),
             appdata: s.join("appdata"),
             localdata: s.join("localdata"),
-            exec_clone: s.join("exec").join("clone"),
-            exec_home: s.join("exec").join("home"),
             repo,
             user_extra: String::new(),
             extra_env: Vec::new(),
@@ -160,7 +155,7 @@ impl World {
         self.ops_root.join(PROJECT)
     }
 
-    /// Appends `toml` to the user config (an `[[executors]]` entry, say) and rewrites the file.
+    /// Appends `toml` to the user config (a `[projects.<id>]` entry, say) and rewrites the file.
     pub fn user_config(&mut self, toml: &str) {
         self.user_extra.push_str(toml);
         self.write_user_config();
@@ -436,7 +431,7 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
-/// The directory of the `git` on `PATH`, for an executor's `path_extra`.
+/// The directory of the `git` on `PATH`, for tests that invoke it by absolute path.
 pub fn git_dir() -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let exe = format!("git{}", std::env::consts::EXE_SUFFIX);

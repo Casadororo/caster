@@ -92,15 +92,13 @@
         "resume",
         "relaunch",
         "check_stalled",
-        "check_run",
         "launch",
-        "launch_executor",
         "brief",
         "ask_owner"
       ]
     },
     "ActionDo": {
-      "description": "A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,\nor runs `cmd` (in the background when `background` is true, only for `launch_executor`).",
+      "description": "A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,\nor runs `cmd`.",
       "type": "object",
       "properties": {
         "agent": {
@@ -125,12 +123,6 @@
         "cmd": {
           "type": [
             "string",
-            "null"
-          ]
-        },
-        "background": {
-          "type": [
-            "boolean",
             "null"
           ]
         }

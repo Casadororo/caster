@@ -1,5 +1,5 @@
 //! Quota, cost and budget (architecture §13). The functions live in caster-core (`economy`) and the readers
-//! in caster-claude and caster-exec; these are the shared data.
+//! in caster-claude; these are the shared data.
 
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
@@ -23,7 +23,7 @@ pub struct Window {
 #[serde(default)]
 #[non_exhaustive]
 pub struct Usage {
-    /// The provider, for example `claude` or an executor name.
+    /// The provider, for example `claude`.
     pub provider: String,
     pub windows: Vec<Window>,
     /// When this reading was taken (it may be an older cached one).

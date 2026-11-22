@@ -52,6 +52,7 @@
           "default": []
         },
         "executor": {
+          "description": "`claude`; a 0.1 plan may name a removed executor.",
           "type": "string",
           "default": ""
         },

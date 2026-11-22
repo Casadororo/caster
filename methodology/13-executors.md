@@ -13,7 +13,7 @@
 
 ## How caster enforces it
 
-The sandbox has five layers (R-EXEC-01):
+The sandbox has five layers:
 
 1. **Separate clone.** `caster executor clone <N>` clones from origin with no alternates, sets the push URL to a disabled value, sets `core.hooksPath=.caster/hooks` so the same gate runs without caster, and uses a sparse checkout that hides `CLAUDE.md`, `.claude/`, `docs/process/` and `.caster/` (except the hooks), plus the project's `hide` list.
 2. **Isolated home.** The vendor CLI runs with its own home; caster records the location and never reads credentials there, except through the adapter's quota reader.

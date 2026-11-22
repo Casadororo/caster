@@ -1,4 +1,4 @@
-//! Running processes: no console window, UTF-8 decoded lossily, timeouts, a cleared environment for executors,
+//! Running processes: no console window, UTF-8 decoded lossily, timeouts, a cleared environment for engine steps,
 //! and detached children.
 
 use crate::err;

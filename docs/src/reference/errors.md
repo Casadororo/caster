@@ -34,7 +34,6 @@ Every error carries one code. The exit code follows from it.
 | `REVIEW_STALE` | review | 5 | no |
 | `NOT_FOUND` | flow | 4 | no |
 | `BRIEF_LINT` | flow | 10 | no |
-| `BRIEF_LEAK` | flow | 3 | no |
 | `BRIEF_UNCOMMITTED` | flow | 5 | no |
 | `ACCEPTANCE_FAILED` | flow | 5 | no |
 | `HOLD_ACTIVE` | flow | 5 | no |

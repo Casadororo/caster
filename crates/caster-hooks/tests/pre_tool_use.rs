@@ -409,7 +409,7 @@ fn reviewer_reads_of_reviews_denied() {
 }
 
 #[test]
-fn hook_credential_paths_and_executor_homes_are_never_read() {
+fn hook_credential_paths_are_never_read() {
     let w = World::new();
     for who in [w.orchestrator(), w.interactive(), w.lane_agent()] {
         let ssh = format!("{}/.ssh/id_ed25519", slash(w.scratch()));

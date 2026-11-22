@@ -22,15 +22,15 @@ pub enum Strength {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Audience {
-    /// Every agent, executors included: the AGENTS.md block, which must pass the leak lint.
+    /// Every agent: the AGENTS.md block.
     All,
-    /// Claude Code agents only: the CLAUDE.md block, hidden from executors.
+    /// Claude Code agents only: the CLAUDE.md block.
     #[default]
     Claude,
 }
 
 /// The prefixes `enforced_by` entries take, as `<prefix>:<name>`; `discipline` stands alone.
-pub const ENFORCER_PREFIXES: &[&str] = &["hook", "cli", "git", "sandbox", "xtask"];
+pub const ENFORCER_PREFIXES: &[&str] = &["hook", "cli", "git", "xtask"];
 
 /// The `applies_to` value that means every role.
 pub const ALL_ROLES: &str = "all";

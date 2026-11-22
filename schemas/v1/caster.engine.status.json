@@ -509,8 +509,7 @@
             "brief_writer",
             "merger",
             "scribe",
-            "digest",
-            "executor"
+            "digest"
           ]
         },
         {

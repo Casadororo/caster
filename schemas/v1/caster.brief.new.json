@@ -15,17 +15,12 @@
     "mode": {
       "$ref": "#/$defs/BriefMode",
       "default": "full"
-    },
-    "executor": {
-      "type": "string",
-      "default": ""
     }
   },
   "required": [
     "id",
     "path",
-    "mode",
-    "executor"
+    "mode"
   ],
   "$defs": {
     "BriefMode": {

@@ -14,10 +14,6 @@ projects.acme.repo  (in the user config, <config_dir>/caster/config.toml)
 default: ""
 The repository's path, so the app and doctor find it from anywhere.
 
-executors.kimi.enabled  (in caster.toml)
-default: false
-Whether the project routes slices to this executor.
-
 roles.lane.model  (in caster.toml)
 default: "opus"
 The model the role runs on.

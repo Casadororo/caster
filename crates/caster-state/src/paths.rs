@@ -89,17 +89,6 @@ pub fn quota_dir(user: &UserConfig) -> PathBuf {
     }
 }
 
-/// This machine's name, as run locks record it.
-pub(crate) fn host(env: &EnvFacts) -> String {
-    ["COMPUTERNAME", "HOSTNAME", "HOST"]
-        .iter()
-        .filter_map(|k| env.get(k))
-        .map(str::trim)
-        .find(|v| !v.is_empty())
-        .unwrap_or("")
-        .to_string()
-}
-
 /// The owner's login name, for a TTY provenance.
 pub(crate) fn user_name(env: &EnvFacts) -> String {
     ["USERNAME", "USER", "LOGNAME"]

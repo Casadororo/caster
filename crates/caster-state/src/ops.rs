@@ -722,21 +722,7 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
             ));
         }
     }
-    let executor = input
-        .executor
-        .as_deref()
-        .map(str::trim)
-        .filter(|x| !x.is_empty())
-        .unwrap_or(caster_core::conventions::PRIMARY_EXECUTOR)
-        .to_string();
-    if executor != caster_core::conventions::PRIMARY_EXECUTOR
-        && !p.config.executors.get(&executor).is_some_and(|x| x.enabled)
-    {
-        return Err(CasterError::new(
-            ErrorCode::Usage,
-            format!("executor {executor} is not enabled in caster.toml [executors]"),
-        ));
-    }
+    let executor = caster_core::conventions::PRIMARY_EXECUTOR.to_string();
     let gate = input.gate.as_deref().map(str::trim).unwrap_or("").to_string();
     if !gate.is_empty() && !p.config.owner_gates.iter().any(|x| x.name.trim() == gate) {
         return Err(CasterError::new(
@@ -934,7 +920,6 @@ fn flag_word(f: Flag) -> &'static str {
         Flag::Undecided => "undecided",
         Flag::StaleReview => "stale_review",
         Flag::GateMissing => "gate_missing",
-        Flag::RunDead => "run_dead",
         _ => "flag",
     }
 }
@@ -963,9 +948,7 @@ fn kind_word(k: caster_contracts::state::ActionKind) -> &'static str {
         K::Resume => "resume",
         K::Relaunch => "relaunch",
         K::CheckStalled => "check_stalled",
-        K::CheckRun => "check_run",
         K::Launch => "launch",
-        K::LaunchExecutor => "launch_executor",
         K::Brief => "brief",
         K::AskOwner => "ask_owner",
         _ => "action",
@@ -996,7 +979,7 @@ fn flags_painted(o: &RenderOpts, flags: &[Flag]) -> String {
         .map(|f| {
             let w = flag_word(*f);
             match f {
-                Flag::Rejected | Flag::Cut | Flag::RunDead | Flag::Stalled | Flag::GateMissing => o.alarm(w),
+                Flag::Rejected | Flag::Cut | Flag::Stalled | Flag::GateMissing => o.alarm(w),
                 Flag::Held => o.owner(w),
                 _ => o.accent(w),
             }
@@ -1053,7 +1036,6 @@ fn card_painted(text: &str, o: &RenderOpts) -> String {
             label(body, "Running:", &|p| o.accent(p))
                 .or_else(|| label(body, "Ready:", &|p| o.accent(p)))
                 .or_else(|| label(body, "Owner:", &|p| o.owner(p)))
-                .or_else(|| label(body, "Executors:", &|p| o.dim(p)))
                 .or_else(|| label(body, "Warning:", &|p| o.accent(p)))
         };
         out.push_str(painted.as_deref().unwrap_or(body));
@@ -1103,7 +1085,7 @@ fn kind_painted(o: &RenderOpts, k: caster_contracts::state::ActionKind) -> Strin
     let w = kind_word(k);
     match k {
         K::AskOwner => o.owner(w),
-        K::CheckStalled | K::CheckRun => o.alarm(w),
+        K::CheckStalled => o.alarm(w),
         _ => o.accent(w),
     }
 }
@@ -1127,13 +1109,7 @@ fn action_line(a: &NextAction, o: &RenderOpts) -> String {
                 None => call,
             }
         }
-        (_, _, _, Some(cmd)) => {
-            if d.background == Some(true) {
-                format!("{cmd} (background)")
-            } else {
-                cmd.clone()
-            }
-        }
+        (_, _, _, Some(cmd)) => cmd.clone(),
         _ => String::new(),
     };
     if !what.is_empty() {

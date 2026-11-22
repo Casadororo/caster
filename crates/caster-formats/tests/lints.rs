@@ -1,4 +1,4 @@
-//! The leak lint (architecture §12.4) and the secret lint (§6.6).
+//! The secret lint (§6.6).
 //!
 //! The secret samples are assembled at run time, so this file holds no literal that a secret scanner (the
 //! repository's pre-commit hook, a forge's push protection) would take for a real credential.
@@ -9,72 +9,7 @@ use caster_contracts::locale::Locale;
 use caster_contracts::owner::{DecisionEntry, NewQuestion, StatusEntry};
 use caster_contracts::review::{Decision, DecisionValue, Finding, Review};
 use caster_formats::secrets::{self, SecretHit};
-use caster_formats::{FormatError, decisions, leak, plan, questions, queue, review, status};
-
-// ---------------------------------------------------------------------------------------------------------------
-// Leak lint.
-
-#[test]
-fn leak_lint_cases() {
-    let lines = |text: &str, extra: &[String]| -> Vec<(u32, String)> {
-        leak::scan(text, extra)
-            .into_iter()
-            .map(|f| {
-                assert_eq!(f.rule, leak::RULE);
-                (f.line.unwrap(), f.message)
-            })
-            .collect()
-    };
-    let terms_of = |text: &str| -> Vec<String> {
-        leak::scan(text, &[])
-            .into_iter()
-            .map(|f| f.message.split('`').nth(1).unwrap().to_string())
-            .collect()
-    };
-
-    // Every static term, in any case.
-    assert_eq!(terms_of("Ask CLAUDE"), ["claude"]);
-    assert_eq!(terms_of("an Anthropic model"), ["anthropic"]);
-    assert_eq!(terms_of("OPUS or Sonnet or haiku"), ["opus", "sonnet", "haiku"]);
-    assert_eq!(terms_of("the Orchestrator decides"), ["orchestrat"]);
-    assert_eq!(terms_of("see Caster-Ops/ledger"), ["caster-ops"]);
-    assert_eq!(terms_of("~/.Claude/settings.json"), ["claude", ".claude"]);
-    assert_eq!(leak::TERMS, caster_contracts::LEAK_TERMS);
-
-    // Clean text, and an empty extra term that must not match everything.
-    assert!(
-        lines(
-            "Run cargo test and report the numbers.\nThen stop.",
-            &[String::new(), "  ".into()]
-        )
-        .is_empty()
-    );
-
-    // Line numbers, one finding per line and term.
-    let found = lines("ok\nclaude and claude\nok\nhaiku", &[]);
-    assert_eq!(found.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [2, 4]);
-
-    // Extra terms: a path in every spelling, and a project term.
-    let extra = vec![r"C:\Users\me\repo\".to_string(), "Project-Falcon".to_string()];
-    for text in [
-        r"open C:\Users\me\repo\src\main.rs",
-        "open c:/users/ME/Repo/src",
-        r#"{"path": "C:\\Users\\me\\repo"}"#,
-        "cd /c/Users/me/repo && ls",
-        "the PROJECT-FALCON notes",
-    ] {
-        assert_eq!(lines(text, &extra).len(), 1, "{text}");
-    }
-    assert!(lines(r"C:\Users\me\other", &extra).is_empty());
-    let msg = &lines("cd /c/Users/me/repo", &extra)[0].1;
-    assert!(
-        msg.contains(r"C:\Users\me\repo"),
-        "the term is named as configured: {msg}"
-    );
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Secret lint.
+use caster_formats::{FormatError, decisions, plan, questions, queue, review, status};
 
 /// One sample per pattern class, built at run time.
 fn samples() -> Vec<(&'static str, String, String)> {

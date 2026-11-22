@@ -121,12 +121,8 @@ fn plan_slice(w: &World, id: &str, title: &str, extra: &[&str]) {
 }
 
 /// `brief new`, the brief written in full, `brief lint` and `brief commit`; returns the brief commit.
-fn brief_slice(w: &World, id: &str, text: &str, executor: Option<&str>) -> String {
-    let mut args = vec!["brief", "new", id];
-    if let Some(e) = executor {
-        args.extend(["--executor", e]);
-    }
-    let new = w.ok(&args);
+fn brief_slice(w: &World, id: &str, text: &str) -> String {
+    let new = w.ok(&["brief", "new", id]);
     let rel = new["path"].as_str().unwrap().to_string();
     assert_eq!(rel, format!("docs/process/briefs/{id}.md"));
     // The skeleton's placeholders fail the lint (exit 10, findings).
@@ -231,12 +227,7 @@ fn scenario_a_day_in_the_project() {
     assert!(slices.to_string().contains(S1), "{slices:#}");
 
     // 4. brief new + lint, brief commit; the owner makes this session the orchestrator; lane plan and launch.
-    let brief_sha = brief_slice(
-        &w,
-        S1,
-        &brief(S1, "Add the greeting", "src/greeting.txt", "claude"),
-        None,
-    );
+    let brief_sha = brief_slice(&w, S1, &brief(S1, "Add the greeting", "src/greeting.txt", "claude"));
     let orchestrate = fill(
         &fixture("hooks/user-prompt.orchestrate.json"),
         &[("scratch", &scratch), ("root", &root)],
@@ -417,12 +408,7 @@ fn scenario_a_day_in_the_project() {
 
     // 12. A second lane is cut by a usage limit.
     plan_slice(&w, S2, "Add the farewell", &[]);
-    brief_slice(
-        &w,
-        S2,
-        &brief(S2, "Add the farewell", "src/farewell.txt", "claude"),
-        None,
-    );
+    brief_slice(&w, S2, &brief(S2, "Add the farewell", "src/farewell.txt", "claude"));
     let lane2 = launch_lane(&w, S2, CUT_AGENT);
     let cut = fill(
         &fixture("hooks/stop-failure.lane.json"),

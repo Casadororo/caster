@@ -8,7 +8,7 @@ G1-S4 is building [cut]
   + briefed    trailer  brief commit c9b5303 on main
   + briefed    brief    docs/process/briefs/G1-S4.md on main
   + building   ledger   lane.started a9f8e7d with no report since
-  - built      ledger   no accepted report, gated lane commit or finished executor run
+  - built      ledger   no accepted report or gated lane commit
   - reviewed   review   no reviews/g1-s4.json at a lane commit
   - merged     trailer  no merge commit on main
   - pushed     remote   no merge commit on origin/main

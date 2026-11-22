@@ -1,7 +1,7 @@
 //! Environment facts and capabilities (architecture §2, §7.2).
 //!
-//! [`EnvFacts::detect`] is the one place outside the `caster` lib, the guard's `main`, xtask and the testkit
-//! that reads the process environment. Tests never touch it: they build [`EnvFacts::from_vars`].
+//! [`EnvFacts::detect`] is the one place outside the `caster` lib, xtask and the testkit that reads the process
+//! environment. Tests never touch it: they build [`EnvFacts::from_vars`].
 
 use caster_contracts::config::UserConfig;
 use caster_contracts::ledger::Role;
@@ -15,12 +15,9 @@ use std::path::{Component, Path, PathBuf};
 /// owner act is ever made from inside the engine (docs/design/engine.md §5).
 pub const AGENT_MARKERS: &[&str] = &["CLAUDECODE", "CASTER_AGENT_SHELL", "CASTER_SANDBOX", "CASTER_ENGINE"];
 
-/// Variables that executor CLIs set inside their own sandboxes. They mark an executor environment like
-/// `CASTER_SANDBOX` does.
-///
-/// Unverified against the vendor's documentation (an `Open` item for A1, which owns the executor adapters).
+/// Variables that sandboxed CLIs set. They confine the environment like `CASTER_SANDBOX` does.
 /// `CODEX_SANDBOX_NETWORK_DISABLED` signals a no-network policy rather than a full sandbox; it still counts as a
-/// marker on purpose: only the executor sets it, so the process runs for an executor, and confining it fails closed.
+/// marker on purpose, so confinement fails closed.
 pub const EXECUTOR_MARKERS: &[&str] = &["CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED"];
 
 /// The variables of an engine step's session (docs/design/engine.md §5): the engine sets them on each step it spawns
@@ -40,7 +37,7 @@ pub struct EnvFacts {
     pub stdout_tty: bool,
     /// `CASTER_SANDBOX` or an executor marker is present.
     pub sandbox: bool,
-    /// `executor` in a sandbox, else the role `CASTER_ROLE` names. A hint only: it registers nothing (§10.4).
+    /// `digest` in a sandbox, else the role `CASTER_ROLE` names. A hint only: it registers nothing (§10.4).
     pub role_hint: Option<Role>,
     /// An agent host (`claude`, `codex` ...) found among the process's ancestors, which removes `owner_act` like
     /// a marker does. The `caster` lib fills it when an owner act is otherwise possible; tests set it.
@@ -77,7 +74,7 @@ impl EnvFacts {
         facts.sandbox =
             facts.get("CASTER_SANDBOX").is_some() || EXECUTOR_MARKERS.iter().any(|k| facts.get(k).is_some());
         facts.role_hint = if facts.sandbox {
-            Some(Role::Executor)
+            Some(Role::Digest)
         } else {
             facts.get("CASTER_ROLE").and_then(|r| Role::from_name(r.trim()))
         };
@@ -157,7 +154,7 @@ pub enum Capability {
     OwnerAct,
     /// Use the network.
     Network,
-    /// Write outside the repository and the ops dir: the user config, the plugin, executor clones and homes.
+    /// Write outside the repository and the ops dir: the user config, the plugin.
     WriteMachine,
 }
 
@@ -195,7 +192,7 @@ impl Capabilities {
 
     /// The capabilities of architecture §7.2:
     ///
-    /// - in a sandbox, or with `cwd` under a configured executor clone, nothing but plain reads;
+    /// - in a sandbox, nothing but plain reads;
     /// - `owner_act` also needs no agent marker, no agent host among the ancestors, and a terminal on both stdin
     ///   and stdout.
     pub fn compute(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Self {
@@ -219,7 +216,7 @@ impl Capabilities {
         caps
     }
 
-    /// Every capability, or none at all in a sandbox or under a configured executor clone.
+    /// Every capability, or none at all in a sandbox.
     fn unconfined_or_none(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Self {
         if confinement(env, cwd, user).is_some() {
             Self::default()
@@ -249,27 +246,15 @@ impl Capabilities {
             ),
             other => CasterError::new(
                 ErrorCode::CapabilityDenied,
-                format!(
-                    "capability {} is not available here (sandbox or executor clone)",
-                    other.as_str()
-                ),
+                format!("capability {} is not available here (sandbox)", other.as_str()),
             ),
         })
     }
 }
 
-/// What confines an invocation to plain reads: a sandbox, or a working directory under a configured executor clone.
-fn confinement(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Option<&'static str> {
-    if env.sandbox {
-        return Some("it runs in a sandbox");
-    }
-    let home = env.home();
-    let in_clone = user
-        .executors
-        .iter()
-        .filter_map(|e| expand_home(e.clone.trim(), home.as_deref()))
-        .any(|clone| is_within(cwd, &clone));
-    in_clone.then_some("its working directory is under an executor clone")
+/// What confines an invocation to plain reads: a sandbox.
+fn confinement(env: &EnvFacts, _cwd: &Path, _user: &UserConfig) -> Option<&'static str> {
+    env.sandbox.then_some("it runs in a sandbox")
 }
 
 /// Refuses `what`, an op that writes review, decision, plan or lane-report state, in an agent's environment
@@ -330,10 +315,8 @@ pub fn desktop_refusal(env: &EnvFacts, cwd: &Path, user: &UserConfig) -> Option<
     ))
 }
 
-/// An absolute path from a configured one (an executor clone or home, a `path_extra` entry): `~` and `~/x` expand
-/// against `home`; an empty or relative path, or `~` without a home, gives `None`. The caller trims. Shared by
-/// [`Capabilities::compute`] and the `caster` lib, so the clone that confines an invocation is the clone the
-/// executor providers use.
+/// An absolute path from a configured one (a project repo): `~` and `~/x` expand against `home`; an empty or
+/// relative path, or `~` without a home, gives `None`. The caller trims.
 pub fn expand_home(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
     if raw.is_empty() {
         return None;
@@ -425,7 +408,7 @@ mod tests {
         let f = EnvFacts::from_vars(vars(&[("CODEX_SANDBOX", "seatbelt")]), true, true);
         assert_eq!(f.agent_markers, vec!["CODEX_SANDBOX"]);
         assert!(f.sandbox);
-        assert_eq!(f.role_hint, Some(Role::Executor));
+        assert_eq!(f.role_hint, Some(Role::Digest));
 
         // Any value counts, even an empty one.
         let f = EnvFacts::from_vars(vars(&[("CASTER_AGENT_SHELL", "")]), true, true);
@@ -525,7 +508,7 @@ mod tests {
             false,
             false,
         );
-        assert_eq!(f.role_hint, Some(Role::Executor));
+        assert_eq!(f.role_hint, Some(Role::Digest));
         let f = EnvFacts::from_vars(vars(&[("CASTER_ROLE", "nonsense")]), false, false);
         assert_eq!(f.role_hint, None);
     }
@@ -573,30 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_under_an_executor_clone_allow_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let clone = tmp.path().join("exec-clone");
-        std::fs::create_dir_all(clone.join("src")).unwrap();
-        let mut user = UserConfig::default();
-        let mut exec = caster_contracts::config::UserExecutor::default();
-        exec.name = "x".into();
-        exec.clone = clone.to_string_lossy().into_owned();
-        user.executors.push(exec);
-        let e = EnvFacts::from_vars(BTreeMap::new(), true, true);
-
-        assert_eq!(
-            Capabilities::compute(&e, &clone.join("src"), &user),
-            Capabilities::default()
-        );
-        assert_eq!(Capabilities::compute(&e, &clone, &user), Capabilities::default());
-        // A sibling whose name only starts like the clone is outside it.
-        let sibling = tmp.path().join("exec-clone-2");
-        std::fs::create_dir_all(&sibling).unwrap();
-        assert_eq!(Capabilities::compute(&e, &sibling, &user), Capabilities::all());
-    }
-
-    #[test]
-    fn executor_clone_paths_expand_home_and_skip_relative_ones() {
+    fn configured_paths_expand_home_and_skip_relative_ones() {
         let home = Path::new(if cfg!(windows) {
             r"C:\Users\someone"
         } else {

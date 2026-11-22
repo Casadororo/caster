@@ -1,8 +1,8 @@
 //! `next`: the deterministic ranking of architecture §13, each action with a ready `do` payload (§6.4).
 //!
 //! The order: push owed, merges ready, findings to decide, reviews to run (re-reviews of stale reviews too), cut
-//! lanes to resume or relaunch, stalled lanes and stalled or dead executor runs, launches (executor-routed first
-//! when the verdict is not `go`; none during a hold, at `max_parallel`, or when `touches` overlap a running lane),
+//! lanes to resume or relaunch, stalled lanes, launches (none during a hold, at `max_parallel`, or when `touches`
+//! overlap a running lane),
 //! briefs to write, and owner questions, which are shown and never acted on: first the ones an engine step waits on
 //! (engine §7), each naming the step. A launch or a brief needs every dependency merged; the slices that wait are
 //! listed apart ([`waiting`]).
@@ -13,15 +13,13 @@ use crate::{Evidence, SliceState};
 use caster_contracts::economy::Verdict;
 use caster_contracts::engine::StepRecord;
 use caster_contracts::owner::Question;
-use caster_contracts::state::{ActionDo, ActionKind, Flag, NextAction, RunKind, Stage};
-use caster_op::{Ctx, ProjectHandle};
-use chrono::{DateTime, Utc};
+use caster_contracts::state::{ActionDo, ActionKind, Flag, NextAction, Stage};
+use caster_op::ProjectHandle;
 use serde_json::json;
 use std::collections::BTreeSet;
 
 /// What the ranking reads besides the derived slices.
 pub(crate) struct Inputs<'a> {
-    pub ctx: &'a Ctx,
     pub project: &'a ProjectHandle,
     pub evidence: &'a Evidence,
     pub slices: &'a [SliceState],
@@ -29,7 +27,6 @@ pub(crate) struct Inputs<'a> {
     /// The engine's steps that wait on the owner's answers (engine §7).
     pub waiting: &'a [StepRecord],
     pub verdict: Verdict,
-    pub now: DateTime<Utc>,
 }
 
 /// One action before ranking.
@@ -142,8 +139,7 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         out.push(recover::lane_action(e, s));
     }
 
-    // 6. Stalled lanes, silent or dead executor runs.
-    let stall_min = i64::from(cfg.lane.stall_min);
+    // 6. Stalled lanes.
     for s in i.slices.iter() {
         if s.row.flags.contains(&Flag::Stalled) && !s.row.flags.contains(&Flag::Cut) {
             let idle = s
@@ -161,22 +157,6 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
             ));
         }
     }
-    for run in &e.runs {
-        if run.dead() {
-            out.push(recover::run_action(run, recover::clone_commits(i.ctx, i.project, run)));
-        } else if run.active()
-            && let Some(at) = run.stream_at.or(run.lock.as_ref().map(|l| l.started_at))
-            && (i.now - at).num_minutes() > stall_min
-        {
-            out.push(action(
-                ActionKind::CheckRun,
-                Some(&run.id),
-                format!("{} run silent for {} min", run.executor, (i.now - at).num_minutes()),
-                cmd(format!("caster slice explain {}", run.id)),
-            ));
-        }
-    }
-
     // 7. Launches.
     out.extend(launches(i));
 
@@ -301,18 +281,9 @@ pub(crate) fn unmet_depends<'a>(s: &'a SliceState, slices: &[SliceState]) -> Vec
         .collect()
 }
 
-/// The executor a slice is routed to: the plan's `executor`, when it is not the primary and the project enables it.
-pub(crate) fn routed_executor(p: &ProjectHandle, s: &SliceState) -> Option<String> {
-    let name = s.facts.planned.as_ref()?.executor.trim().to_string();
-    if name.is_empty() || name == caster_core::conventions::PRIMARY_EXECUTOR {
-        return None;
-    }
-    p.config.executors.get(&name).filter(|x| x.enabled).map(|_| name)
-}
-
-/// Whether a slice occupies a lane: building on an Agent or Workflow lane (not an executor run).
-fn on_claude_lane(s: &SliceState) -> bool {
-    s.row.stage == Stage::Building && !s.facts.run_active && s.facts.lane_kind != Some(RunKind::Executor)
+/// Whether a slice is building on a lane.
+fn building_on_lane(s: &SliceState) -> bool {
+    s.row.stage == Stage::Building
 }
 
 /// The launches: briefed slices that have not started, with their dependencies merged.
@@ -321,7 +292,7 @@ fn launches(i: &Inputs) -> Vec<NextAction> {
     let cfg = &i.project.config;
     let hold = caster_core::owner::hold_state(&e.ledger);
     let blocks = |role: &str| hold.active && cfg.owner.hold_blocks.iter().any(|b| b.trim() == role);
-    let running: Vec<&SliceState> = i.slices.iter().filter(|s| on_claude_lane(s)).collect();
+    let running: Vec<&SliceState> = i.slices.iter().filter(|s| building_on_lane(s)).collect();
     let pending: BTreeSet<String> = e
         .lanes
         .iter()
@@ -335,21 +306,10 @@ fn launches(i: &Inputs) -> Vec<NextAction> {
             .count();
     let max = usize::try_from(cfg.lane.max_parallel.max(1)).unwrap_or(usize::MAX);
     let mut busy_touches: Vec<String> = running.iter().flat_map(|s| touches(i.project, s)).collect();
-    let busy_executors: BTreeSet<String> = e
-        .runs
-        .iter()
-        .filter(|r| r.active())
-        .map(|r| r.executor.clone())
-        .collect();
-
-    let mut exec_out: Vec<NextAction> = Vec::new();
     let mut claude_out: Vec<NextAction> = Vec::new();
-    let mut taken_exec: BTreeSet<String> = BTreeSet::new();
     for s in i.slices.iter().filter(|s| {
         s.row.stage == Stage::Briefed
             && !s.row.flags.contains(&Flag::Rejected)
-            // A dead run has its own action (fetch or re-run); a second launch would duplicate it.
-            && !s.row.flags.contains(&Flag::RunDead)
             && !pending.contains(&s.id.raw)
             && unmet_depends(s, i.slices).is_empty()
     }) {
@@ -357,51 +317,24 @@ fn launches(i: &Inputs) -> Vec<NextAction> {
         if overlaps(&t, &busy_touches) {
             continue;
         }
-        match routed_executor(i.project, s) {
-            Some(exec) => {
-                if blocks("executor") || busy_executors.contains(&exec) || taken_exec.contains(&exec) {
-                    continue;
-                }
-                taken_exec.insert(exec.clone());
-                let mut d = cmd(format!("caster run {} --executor {exec}", s.id.raw));
-                d.background = Some(true);
-                exec_out.push(action(
-                    ActionKind::LaunchExecutor,
-                    Some(&s.id.raw),
-                    format!("briefed, routed to {exec}"),
-                    d,
-                ));
-                busy_touches.extend(t);
-            }
-            None => {
-                if blocks("lane") || i.verdict == Verdict::Hold || claude_busy >= max {
-                    continue;
-                }
-                claude_busy += 1;
-                let why = if i.verdict == Verdict::Slow {
-                    "briefed, dependencies merged; budget slow".to_string()
-                } else {
-                    "briefed, dependencies merged".to_string()
-                };
-                claude_out.push(action(
-                    ActionKind::Launch,
-                    Some(&s.id.raw),
-                    why,
-                    agent_via_tool(Some("caster:lane"), "lane_plan", json!({"id": s.id.raw})),
-                ));
-                busy_touches.extend(t);
-            }
+        if blocks("lane") || i.verdict == Verdict::Hold || claude_busy >= max {
+            continue;
         }
+        claude_busy += 1;
+        let why = if i.verdict == Verdict::Slow {
+            "briefed, dependencies merged; budget slow".to_string()
+        } else {
+            "briefed, dependencies merged".to_string()
+        };
+        claude_out.push(action(
+            ActionKind::Launch,
+            Some(&s.id.raw),
+            why,
+            agent_via_tool(Some("caster:lane"), "lane_plan", json!({"id": s.id.raw})),
+        ));
+        busy_touches.extend(t);
     }
-    let mut out = Vec::new();
-    if i.verdict == Verdict::Go {
-        out.extend(claude_out);
-        out.extend(exec_out);
-    } else {
-        out.extend(exec_out);
-        out.extend(claude_out);
-    }
-    out
+    claude_out
 }
 
 /// The paths a slice expects to change: the plan's `touches` and its brief's `touches:` line.
@@ -448,9 +381,7 @@ fn literal_prefix(glob: &str) -> String {
 mod tests {
     use super::*;
     use crate::derive::derive_all;
-    use crate::evidence::RunEvidence;
-    use caster_contracts::config::{ProjectConfig, ProjectExecutor};
-    use caster_contracts::exec::RunLock;
+    use caster_contracts::config::ProjectConfig;
     use caster_contracts::flow::{Plan, PlannedSlice};
     use caster_contracts::ledger::{
         ActKind, CutEvent, Event, LaneReported, LaneStarted, LedgerLine, OwnerAct, Provenance, Role, Source,
@@ -462,7 +393,7 @@ mod tests {
     use caster_core::ids::IdGrammar;
     use caster_io::gitx::{CommitInfo, RefInfo};
     use caster_op::{ConfigSource, fakes};
-    use chrono::Duration;
+    use chrono::{DateTime, Duration, Utc};
 
     /// Synthetic evidence for the ranking cases; SHAs are fixed hex strings.
     struct World {
@@ -590,7 +521,6 @@ mod tests {
             e.config = self.cfg.clone();
             let slices = derive_all(&e, &g, &c, Self::now());
             let root = self.dir.path().to_path_buf();
-            let ctx = fakes::ctx(&root);
             let p = ProjectHandle::new(
                 self.cfg.clone(),
                 ConfigSource::MainRoot,
@@ -599,14 +529,12 @@ mod tests {
                 root.join("ops"),
             );
             rank(&Inputs {
-                ctx: &ctx,
                 project: &p,
                 evidence: &e,
                 slices: &slices,
                 questions: &[],
                 waiting: &[],
                 verdict,
-                now: Self::now(),
             })
         }
     }
@@ -748,34 +676,16 @@ mod tests {
     }
 
     #[test]
-    fn next_budget_slow_routes_executors_first_and_hold_launches_none() {
+    fn next_budget_slow_notes_it_and_hold_launches_none() {
         let mut w = World::new();
-        let mut x = ProjectExecutor::default();
-        x.enabled = true;
-        w.cfg.executors.insert("helper".into(), x);
-        w.plan("G1-S1", &["src/a/**"], "").brief("G1-S1");
-        w.plan("G1-S2", &["src/b/**"], "helper").brief("G1-S2");
+        w.plan("G1-S1", &[], "").brief("G1-S1");
         let go = w.rank(Verdict::Go);
-        assert_eq!(
-            kinds(&go),
-            [
-                (ActionKind::Launch, "G1-S1".to_string()),
-                (ActionKind::LaunchExecutor, "G1-S2".to_string())
-            ]
-        );
+        assert_eq!(kinds(&go), [(ActionKind::Launch, "G1-S1".to_string())]);
         let slow = w.rank(Verdict::Slow);
-        assert_eq!(
-            kinds(&slow),
-            [
-                (ActionKind::LaunchExecutor, "G1-S2".to_string()),
-                (ActionKind::Launch, "G1-S1".to_string())
-            ]
-        );
-        assert!(slow[1].why.contains("budget slow"), "{}", slow[1].why);
-        assert_eq!(slow[0].do_.cmd.as_deref(), Some("caster run G1-S2 --executor helper"));
-        assert_eq!(slow[0].do_.background, Some(true));
+        assert_eq!(kinds(&slow), [(ActionKind::Launch, "G1-S1".to_string())]);
+        assert!(slow[0].why.contains("budget slow"), "{}", slow[0].why);
         let hold = w.rank(Verdict::Hold);
-        assert_eq!(kinds(&hold), [(ActionKind::LaunchExecutor, "G1-S2".to_string())]);
+        assert!(hold.is_empty());
     }
 
     #[test]
@@ -855,24 +765,12 @@ mod tests {
     }
 
     #[test]
-    fn next_dead_run_is_checked() {
+    fn next_launches_a_lane_for_a_slice_planned_for_a_removed_executor() {
         let mut w = World::new();
-        w.plan("G1-S1", &[], "helper").brief("G1-S1");
-        let mut lock = RunLock::default();
-        lock.pid = 4242;
-        lock.started_at = World::now() - Duration::minutes(90);
-        let run = RunEvidence {
-            executor: "helper".into(),
-            id: "G1-S1".into(),
-            lock: Some(lock),
-            alive: false,
-            ..RunEvidence::default()
-        };
-        w.e.runs.push(run);
+        w.plan("G1-S1", &[], "kimi").brief("G1-S1");
         let a = w.rank(Verdict::Go);
-        assert_eq!(kinds(&a), [(ActionKind::CheckRun, "G1-S1".to_string())]);
-        assert_eq!(a[0].why, "helper run died with no commits");
-        assert_eq!(a[0].do_.cmd.as_deref(), Some("caster run G1-S1 --executor helper"));
+        assert_eq!(kinds(&a), [(ActionKind::Launch, "G1-S1".to_string())]);
+        assert_eq!(a[0].do_.agent.as_deref(), Some("caster:lane"));
     }
 
     #[test]

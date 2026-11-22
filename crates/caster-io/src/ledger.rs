@@ -418,6 +418,23 @@ mod tests {
     }
 
     #[test]
+    fn io_ledger_skips_legacy_executor_role_and_keeps_unknown_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(tmp.path()).unwrap();
+        fs::write(
+            ledger.path(),
+            "{\"v\":1,\"ts\":\"2026-11-01T00:00:00Z\",\"src\":{\"cli\":\"run\",\"role\":\"lane\"},\"kind\":\"executor.run\",\"id\":\"G1-S1\"}\n\
+             {\"v\":1,\"ts\":\"2026-11-01T00:00:01Z\",\"src\":{\"cli\":\"run\",\"role\":\"executor\"},\"kind\":\"executor.run\",\"id\":\"G1-S2\"}\n\
+             {\"v\":1,\"ts\":\"2026-11-01T00:00:02Z\",\"src\":{\"import\":true},\"kind\":\"merged\",\"id\":\"G1-S3\"}\n",
+        )
+        .unwrap();
+        let (lines, _) = ledger.read_from(0).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].event, Event::Other);
+        assert!(matches!(&lines[1].event, Event::Merged(m) if m.id == "G1-S3"));
+    }
+
+    #[test]
     fn io_ledger_read_from_offsets_skip_partial_lines() {
         let tmp = tempfile::tempdir().unwrap();
         let ledger = Ledger::open(tmp.path()).unwrap();

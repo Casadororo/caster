@@ -12,7 +12,7 @@ use crate::util::{self, canon_or, join_rel};
 use caster_contracts::config::{ContextGuard, ProjectConfig};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{Project, Trusted};
-use caster_op::{ConfigSource, Ctx, Effect, ProjectHandle, Registry, expand_home};
+use caster_op::{ConfigSource, Ctx, Effect, ProjectHandle, Registry};
 use caster_policy::{Actor, BashRule, CommandMatch, FailMode, GuardMode, PolicySpec, Roots};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -121,29 +121,19 @@ pub fn builtin_secret_paths(claude_home: Option<&Path>) -> Vec<String> {
     out
 }
 
-/// What a spec needs besides the config: the user's home, the Claude Code home, the executor homes and the ops
-/// dir.
+/// What a spec needs besides the config: the user's home, the Claude Code home and the ops dir.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Facts {
     pub home: Option<PathBuf>,
     pub claude_home: Option<PathBuf>,
-    pub executor_homes: Vec<PathBuf>,
     pub ops: Option<PathBuf>,
 }
 
 impl Facts {
     pub fn of(ctx: &Ctx, project: Option<&ProjectHandle>) -> Self {
         let home = ctx.env.home();
-        let executor_homes = ctx
-            .user
-            .executors
-            .iter()
-            .filter_map(|e| expand_home(e.home.trim(), home.as_deref()))
-            .map(|h| canon_or(&h))
-            .collect();
         Self {
             claude_home: ctx.claude_home.clone(),
-            executor_homes,
             ops: project.and_then(util::ops_dir).map(canon_or),
             home: home.map(|h| canon_or(&h)),
         }
@@ -369,7 +359,6 @@ fn roots(cfg: &ProjectConfig, worktree: Option<&Path>, main_root: &Path, integ: 
     ));
     r.repo = repo;
     r.ops = facts.ops.clone();
-    r.executor_homes = facts.executor_homes.clone();
     r.home = facts.home.clone();
     r
 }

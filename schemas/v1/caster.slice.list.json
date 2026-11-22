@@ -52,12 +52,12 @@
           "default": []
         },
         "executor": {
-          "description": "`claude` or an executor name.",
+          "description": "`claude`, or the executor a 0.1 record names.",
           "type": "string",
           "default": ""
         },
         "lane": {
-          "description": "The lane branch or executor ref, while one exists.",
+          "description": "The lane branch, while one exists.",
           "type": [
             "string",
             "null"
@@ -140,11 +140,6 @@
           "description": "A lane commit without a gate record.",
           "type": "string",
           "const": "gate_missing"
-        },
-        {
-          "description": "An executor run lock whose process is gone, with no summary.",
-          "type": "string",
-          "const": "run_dead"
         }
       ]
     }

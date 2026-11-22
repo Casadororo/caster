@@ -1,7 +1,7 @@
 //! The ops of this crate (architecture §8.2): measure.
 //!
 //! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2). Every op reads Claude
-//! Code data, so each requires the `read_claude_data` capability (absent in a sandbox or an executor clone).
+//! Code data, so each requires the `read_claude_data` capability (absent in a sandbox).
 //! Targets resolve as [`crate::targets`] describes.
 
 use crate::cost::{agent_cost_with, cost_eq, model_family, weights_for};

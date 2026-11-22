@@ -150,7 +150,7 @@ fn push_refuses_gate_missing() {
 #[test]
 fn push_refuses_subagent_caller() {
     let w = ahead(&public_config());
-    for role in ["lane", "merger", "reviewer", "fixer", "subagent", "executor"] {
+    for role in ["lane", "merger", "reviewer", "fixer", "subagent"] {
         let e = w.push_with(&w.ctx_with(&[("CASTER_ROLE", role)])).unwrap_err();
         assert_eq!(e.code, ErrorCode::PushRemote, "{role}");
     }

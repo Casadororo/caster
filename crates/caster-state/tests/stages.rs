@@ -1,5 +1,5 @@
 //! The stage table (build plan §3, A2): one fixture repository per stage and per flag, derived from git, the
-//! ledger, the gate log, reviews and run files only.
+//! ledger, the gate log and reviews.
 
 mod common;
 
@@ -7,7 +7,7 @@ use caster_contracts::ledger::{ActKind, CutEvent, Event, LaneReported, LaneStall
 use caster_contracts::report::{Accepted, LaneReport};
 use caster_contracts::state::{Flag, Stage};
 use caster_testkit::{FixtureRepo, lane_branch};
-use common::{World, config, dead_pid, repo};
+use common::{World, config, repo};
 
 const ID: &str = "G1-S1";
 
@@ -264,13 +264,4 @@ fn flag_gate_missing() {
     let head = w.repo.lane_head(ID).unwrap().to_string();
     w.gate_pass(&head);
     assert!(!w.flags(ID).contains(&Flag::GateMissing));
-}
-
-#[test]
-fn flag_run_dead() {
-    let w = World::new(briefed());
-    let pid = dead_pid(&w.repo);
-    w.run_lock("helper", ID, pid);
-    let flags = w.flags(ID);
-    assert!(flags.contains(&Flag::RunDead), "{flags:?}");
 }

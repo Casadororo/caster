@@ -49,7 +49,7 @@ expression: "redact_today(redact(v, scratch))"
     {
       "stage": "built",
       "source": "ledger",
-      "detail": "no accepted report, gated lane commit or finished executor run",
+      "detail": "no accepted report or gated lane commit",
       "matched": false
     },
     {

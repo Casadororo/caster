@@ -52,9 +52,8 @@ pub struct MergeLock {
     pub base: String,
     /// The head of the work merged: the reviewed commit, or the engine's fix of its review (E3).
     pub source: String,
-    /// The lane branch or executor ref it came from.
+    /// The lane branch it came from.
     pub reference: String,
-    pub executor: Option<String>,
     /// The work holds a merge of the integration branch (an engine fix step's, E3): it is staged whole, with
     /// `merge --squash` of `source`, rather than picked commit by commit.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -445,7 +444,6 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
         },
         source: src.head,
         reference: src.reference,
-        executor: src.executor,
         staged_at: ctx.now(),
         ..MergeLock::default()
     };
@@ -746,7 +744,7 @@ pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterE
     secrets::guard(&summary)?;
 
     // The STATUS line and the rendered review, built from HEAD's files so a retried finish writes them once.
-    let executor = lock.executor.clone().unwrap_or_else(|| PRIMARY_EXECUTOR.to_string());
+    let executor = PRIMARY_EXECUTOR.to_string();
     let (fixed, later) = decision_counts(&r);
     let mut entry = StatusEntry::default();
     entry.date = ctx.now().format("%Y-%m-%d").to_string();

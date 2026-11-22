@@ -1,5 +1,5 @@
-# Commands no rule can read. A command name that is only known at run time is refused for subagents and
-# executors ("DYNAMIC") and allowed for the orchestrator and interactive roles; a command the lexer cannot
+# Commands no rule can read. A command name that is only known at run time is refused for subagents
+# ("DYNAMIC") and allowed for the orchestrator and interactive roles; a command the lexer cannot
 # split follows the spec's fail mode ("PARSE" when it fails closed).
 
 rule = "DYNAMIC"

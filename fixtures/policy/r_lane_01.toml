@@ -1,5 +1,5 @@
 # R-LANE-01: subagents never run background commands: not through the tool's run_in_background flag, and not
-# through `&`, nohup, setsid or a detached Start-Process. The orchestrator may background `caster run`.
+# through `&`, nohup, setsid or a detached Start-Process. The orchestrator may run a command in the background.
 
 rule = "R-LANE-01"
 
@@ -45,7 +45,7 @@ command = "cargo test"
 expect = "allow"
 
 [[case]]
-command = "caster run G1-S2 --executor kimi"
+command = "cargo test"
 actor = "orchestrator"
 background = true
 expect = "allow"

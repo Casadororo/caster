@@ -8,11 +8,10 @@ use crate::evidence::{Readers, gather_with, state_key};
 use crate::next::{self, Inputs};
 use crate::paths::{git_env, integration_dir, project_path};
 use crate::{Detail, Evidence, SliceState};
-use caster_contracts::economy::{Budget, Usage};
+use caster_contracts::economy::Budget;
 use caster_contracts::owner::Question;
 use caster_contracts::state::{
-    ActionKind, BudgetSummary, ExecutorSummary, Flag, NextAction, ReadySets, RunKind, RunningItem, Stage, StatusCard,
-    StatusSnapshot,
+    ActionKind, BudgetSummary, Flag, NextAction, ReadySets, RunKind, RunningItem, Stage, StatusCard, StatusSnapshot,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::conventions::Conventions;
@@ -78,14 +77,12 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         .filter(|s| s.state == caster_contracts::engine::StepState::WaitingOwner)
         .collect();
     let actions = next::rank(&Inputs {
-        ctx,
         project: p,
         evidence: &e,
         slices: &slices,
         questions: &questions,
         waiting: &waiting,
         verdict: budget.verdict,
-        now,
     });
     let released_at = e
         .ledger
@@ -96,13 +93,12 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         })
         .map(|l| l.ts)
         .max();
-    let card = build_card(ctx, p, &e, &g, &slices, &questions, &budget, &usage, &actions);
+    let card = build_card(ctx, p, &e, &g, &slices, &questions, &budget, &actions);
     let mut snap = StatusSnapshot::default();
     snap.card = card;
     snap.slices = slices.iter().map(|s| s.row.clone()).collect();
     snap.lanes = e.lanes.clone();
     snap.sessions = e.sessions.clone();
-    snap.runs = e.runs.iter().filter_map(|r| r.summary.clone()).collect();
     snap.questions = questions.clone();
     snap.usage = usage;
     snap.stamp = Some(state_key(ctx, &e.stamp));
@@ -144,7 +140,6 @@ fn build_card(
     slices: &[SliceState],
     questions: &[Question],
     budget: &Budget,
-    usage: &[Usage],
     actions: &[NextAction],
 ) -> StatusCard {
     let now = ctx.now();
@@ -160,18 +155,9 @@ fn build_card(
     for s in slices.iter().filter(|s| s.row.stage == Stage::Building) {
         let mut r = RunningItem::default();
         r.id = s.id.raw.clone();
-        r.kind = if s.facts.run_active {
-            RunKind::Executor
-        } else {
-            s.facts.lane_kind.unwrap_or_default()
-        };
+        r.kind = s.facts.lane_kind.unwrap_or_default();
         r.agent_id = s.facts.agent_id.clone();
-        let started = s.facts.started_at.or_else(|| {
-            e.runs
-                .iter()
-                .find(|x| x.id == s.id.raw && x.active())
-                .and_then(|x| x.lock.as_ref().map(|l| l.started_at))
-        });
+        let started = s.facts.started_at;
         r.age_min = started.map_or(0, |t| minutes(now - t));
         r.stalled = s.row.flags.contains(&Flag::Stalled);
         r.state = if s.row.flags.contains(&Flag::Cut) {
@@ -218,7 +204,7 @@ fn build_card(
         v
     };
     ready.brief = ids_of(&|a| a.kind == ActionKind::Brief);
-    ready.launch = ids_of(&|a| matches!(a.kind, ActionKind::Launch | ActionKind::LaunchExecutor));
+    ready.launch = ids_of(&|a| a.kind == ActionKind::Launch);
     ready.review = ids_of(&|a| a.kind == ActionKind::Review);
     ready.decide = ids_of(&|a| a.kind == ActionKind::Decide);
     ready.merge = ids_of(&|a| a.kind == ActionKind::Merge);
@@ -250,40 +236,6 @@ fn build_card(
     b.verdict = budget.verdict;
     b.resets_in_min = budget.resets_in_min;
     card.budget = b;
-
-    // Executors: the project's enabled ones and any with runs.
-    let mut names: BTreeSet<String> = p
-        .config
-        .executors
-        .iter()
-        .filter(|(_, x)| x.enabled)
-        .map(|(n, _)| n.clone())
-        .collect();
-    names.extend(e.runs.iter().map(|r| r.executor.clone()));
-    let window = economy::budget_cfg(ctx).window;
-    let window = if window.trim().is_empty() {
-        "5h".to_string()
-    } else {
-        window
-    };
-    card.executors = names
-        .into_iter()
-        .take(CARD_LIST_MAX)
-        .map(|n| {
-            let mut x = ExecutorSummary::default();
-            x.running = e
-                .runs
-                .iter()
-                .find(|r| r.executor == n && r.active())
-                .map(|r| r.id.clone());
-            x.window_used_pct = usage
-                .iter()
-                .find(|u| u.provider == n)
-                .and_then(|u| economy::window_pct(u, &window));
-            x.name = n;
-            x
-        })
-        .collect();
 
     card.engine = crate::engine::summary(p, &ctx.env, now);
     card.next = actions.iter().take(CARD_NEXT_MAX).cloned().collect();
@@ -403,9 +355,7 @@ pub fn action_fact(a: &NextAction) -> String {
         ActionKind::Review => format!("{id} is ready for review ({}).", a.why),
         ActionKind::Resume | ActionKind::Relaunch => format!("{id} was cut ({}).", a.why),
         ActionKind::CheckStalled => format!("{id} is stalled ({}).", a.why),
-        ActionKind::CheckRun => format!("The run of {id} needs a check ({}).", a.why),
         ActionKind::Launch => format!("{id} is ready to launch ({}).", a.why),
-        ActionKind::LaunchExecutor => format!("{id} is ready for its executor ({}).", a.why),
         ActionKind::Brief => format!("{id} has no brief ({}).", a.why),
         ActionKind::AskOwner => format!("The owner is needed: {}.", a.why),
         _ => format!("{id}: {}.", a.why),
@@ -538,24 +488,6 @@ pub fn card_text(c: &StatusCard) -> String {
     for (n, a) in c.next.iter().enumerate() {
         lines.push((3 + u8::try_from(n).unwrap_or(9), one_line(&action_fact(a), 220)));
     }
-    if !c.executors.is_empty() {
-        let items: Vec<String> = c
-            .executors
-            .iter()
-            .map(|x| {
-                let mut s = x.name.clone();
-                match &x.running {
-                    Some(id) => s.push_str(&format!(" running {id}")),
-                    None => s.push_str(" idle"),
-                }
-                if let Some(p) = x.window_used_pct {
-                    s.push_str(&format!(", window {p} %"));
-                }
-                s
-            })
-            .collect();
-        lines.push((7, format!("Executors: {}.", items.join("; "))));
-    }
     for w in &c.warnings {
         lines.push((8, format!("Warning: {}.", one_line(w, 160).trim_end_matches('.'))));
     }
@@ -612,7 +544,6 @@ pub(crate) fn kind_word(k: RunKind) -> &'static str {
     match k {
         RunKind::Agent => "agent",
         RunKind::Workflow => "workflow",
-        RunKind::Executor => "executor",
         _ => "lane",
     }
 }

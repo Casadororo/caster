@@ -75,7 +75,7 @@ fn next_proposes_nothing_for_a_slice_whose_dependency_has_not_merged() {
     for id in [PLANNED, BRIEFED] {
         assert!(
             !a.iter()
-                .any(|(k, i)| i == id && matches!(k.as_str(), "brief" | "launch" | "launch_executor")),
+                .any(|(k, i)| i == id && matches!(k.as_str(), "brief" | "launch")),
             "{id} waits on {DEP}, yet next proposes it: {a:?}"
         );
     }

@@ -110,7 +110,13 @@ pub fn render_cli(pages: &[(Vec<String>, String)]) -> String {
             .collect::<Vec<_>>()
             .join(" ");
         let help = help.replace("\r\n", "\n");
-        s.push_str(&format!("\n## `{title}`\n\n```text\n{}\n```\n", help.trim_end()));
+        let help = help
+            .trim_end()
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        s.push_str(&format!("\n## `{title}`\n\n```text\n{help}\n```\n"));
     }
     s
 }
@@ -394,6 +400,7 @@ mod tests {
         assert_eq!(paths, ["", "init", "lane", "lane plan", "lane commit"]);
         let cli = render_cli(&walk);
         assert!(cli.starts_with(BANNER));
+        assert!(cli.lines().all(|line| line.trim_end() == line));
         assert!(
             cli.contains("\n## `caster lane plan`\n\n```text\nHelp of lane plan\n\nUsage: caster lane plan\n```\n")
         );

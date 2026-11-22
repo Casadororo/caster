@@ -7,7 +7,6 @@
 //! | `hook:<handler>` | the caster plugin is installed and enabled, so Claude Code runs its hooks |
 //! | `git:<hook>` | `core.hooksPath` is the configured hooks dir and that hook file is in it |
 //! | `cli:<op>`, `xtask:<check>` | always: the binary carries the op, and the check ran when it was built |
-//! | `sandbox:<layer>` | always here: the EXE checks report an executor's sandbox |
 //! | `discipline` | always: the rule is prose in AGENTS.md and CLAUDE.md |
 //!
 //! The project's own Bash rules (`[[policy.deny_bash]]`) are listed as `R-PROJ-<n>`, enforced by the hooks.
@@ -353,7 +352,7 @@ mod tests {
         assert!(!a.has("hook:pre-tool-use"));
         assert!(a.has("git:pre-commit"));
         assert!(!a.has("git:pre-push"));
-        assert!(a.has("cli:push") && a.has("xtask:capabilities") && a.has("discipline") && a.has("sandbox:guard"));
+        assert!(a.has("cli:push") && a.has("xtask:capabilities") && a.has("discipline"));
         assert_eq!(a.missing("hook:user-prompt"), Some("hooks"));
         assert_eq!(a.missing("git:pre-push"), Some("git"));
         assert_eq!(a.missing("cli:doctor"), None);

@@ -52,7 +52,6 @@ expression: "redact(v, scratch)"
           "verdict": "go",
           "resets_in_min": null
         },
-        "executors": [],
         "next": [
           {
             "rank": 1,

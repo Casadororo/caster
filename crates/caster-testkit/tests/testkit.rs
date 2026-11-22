@@ -122,11 +122,6 @@ fn fake_exec_streams_the_builtin_run() {
     assert_eq!(last["session_id"], "fake-session-0001");
     assert!(last["result"].as_str().unwrap().starts_with("Slice: G1-S2\n"));
     assert!(events.iter().any(|e| e["message"]["content"][0]["type"] == "tool_use"));
-    // The built-in run is neutral: no leak term appears in what the executor would print.
-    let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    for term in caster_contracts::LEAK_TERMS {
-        assert!(!text.contains(term), "{term}");
-    }
 }
 
 #[test]

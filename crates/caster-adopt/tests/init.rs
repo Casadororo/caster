@@ -289,39 +289,24 @@ fn init_writes_no_executables() {
 }
 
 #[test]
-fn adopt_init_executor_and_language_flags() {
+fn adopt_init_language_flag() {
     let w = World::new();
     let mut input = InitInput::default();
     input.preset = PresetArg::Rust;
     input.lang = Some("pt-BR".into());
     input.id = Some("acme-api".into());
-    input.executors = vec!["kimi".into()];
     let out = w.init_with(&w.ctx(), input).unwrap();
     assert!(out.result.is_some());
     let cfg: ProjectConfig = toml::from_str(&w.read("caster.toml").unwrap()).unwrap();
     assert_eq!(cfg.project.id, "acme-api");
     assert_eq!(cfg.project.owner_language, "pt-BR");
-    let kimi = &cfg.executors["kimi"];
-    assert!(kimi.enabled);
-    assert_eq!(kimi.tools, ["git", "cargo", "rustc"]);
     assert!(
         w.ops_root.join("acme-api").join("txn").is_dir(),
         "journaled in the project's ops dir"
     );
 
-    // On an adopted repository, `--executor` adds the block and nothing else.
-    let mut more = InitInput::default();
-    more.executors = vec!["codex".into()];
-    let out = w.init_with(&w.ctx(), more).unwrap();
-    assert_eq!(plan_lines(&out.plan), ["replace caster.toml"]);
-    let cfg: ProjectConfig = toml::from_str(&w.read("caster.toml").unwrap()).unwrap();
-    assert!(cfg.executors.contains_key("codex") && cfg.executors.contains_key("kimi"));
-
     let mut bad = InitInput::default();
     bad.id = Some("other".into());
-    assert_eq!(w.init_with(&w.ctx(), bad).unwrap_err().code, ErrorCode::Usage);
-    let mut bad = InitInput::default();
-    bad.executors = vec!["Bad Name".into()];
     assert_eq!(w.init_with(&w.ctx(), bad).unwrap_err().code, ErrorCode::Usage);
 }
 

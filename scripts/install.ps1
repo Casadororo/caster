@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Installs caster, caster-engine and caster-guard from this clone, from build\dist, or from the private remote.
+Installs caster and caster-engine from this clone, from build\dist, or from the private remote.
 
 .DESCRIPTION
 caster is private and distributed from source only. By default this script runs `cargo install --path` for each
@@ -8,10 +8,6 @@ package of the clone it belongs to (Rust 1.95 or newer). With -Dist it installs 
 `cargo run -p xtask --locked -- dist` wrote, after checking them against the directory's sha256sums.txt. With
 -Git it runs `cargo install --git`, letting git fetch with the credentials you already use. It downloads no
 release, and nothing comes from crates.io or a site.
-
-The guard is installed in its own cargo invocation (cargo unifies features within one invocation, and the guard
-needs the policy engine without its primary-side rules), with the home, cargo home and source paths remapped as
-`cargo xtask guard-scan` builds it.
 
 .PARAMETER Dist
 A directory written by `cargo xtask dist`, for example build\dist.
@@ -41,7 +37,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Here = Split-Path -Parent $PSScriptRoot
-$Packages = @("caster", "caster-engine", "caster-guard")
+$Packages = @("caster", "caster-engine")
 
 function Fail([string]$Message) {
     Write-Error "install: $Message"
@@ -105,14 +101,6 @@ else {
     if (-not $Plan -and -not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         Fail "cargo is required (Rust 1.95 or newer, from rustup)"
     }
-    # The guard's rustc flags: RUSTFLAGS, then the remapped paths, most specific last (rustc applies the last
-    # matching prefix). A remote install builds from cargo's git checkouts, under the cargo home.
-    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-    $flags = @()
-    if ($env:RUSTFLAGS) { $flags += ($env:RUSTFLAGS -split "\s+" | Where-Object { $_ }) }
-    $flags += "--remap-path-prefix=$($env:USERPROFILE)=/home"
-    $flags += "--remap-path-prefix=$cargoHome=/cargo"
-    if (-not $Git) { $flags += "--remap-path-prefix=$Here=/src" }
     if ($Git) {
         # The repository is private: let git fetch, so that your credential helper or SSH key is used.
         $env:CARGO_NET_GIT_FETCH_WITH_CLI = "true"
@@ -128,29 +116,16 @@ else {
             $cargoArgs += @("--path", (Join-Path $Here "crates\$pkg"))
         }
         if ($Root) { $cargoArgs += @("--root", $Root) }
-        $guard = $pkg -eq "caster-guard"
         if ($Plan) {
-            $prefix = if ($guard) { "CARGO_ENCODED_RUSTFLAGS=`"$($flags -join ' ')`" " } else { "" }
-            Write-Host "${prefix}cargo $($cargoArgs -join ' ')"
+            Write-Host "cargo $($cargoArgs -join ' ')"
             continue
         }
-        $saved = @{ Encoded = $env:CARGO_ENCODED_RUSTFLAGS; Plain = $env:RUSTFLAGS }
-        try {
-            if ($guard) {
-                $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
-                $env:RUSTFLAGS = $null
-            }
-            & cargo @cargoArgs
-            if ($LASTEXITCODE -ne 0) { Fail "cargo install of $pkg failed" }
-        }
-        finally {
-            $env:CARGO_ENCODED_RUSTFLAGS = $saved.Encoded
-            $env:RUSTFLAGS = $saved.Plain
-        }
+        & cargo @cargoArgs
+        if ($LASTEXITCODE -ne 0) { Fail "cargo install of $pkg failed" }
     }
     if (-not $Plan) {
         $where = if ($Root) { " in $(Join-Path $Root 'bin')" } else { "" }
-        Write-Host "install: caster, caster-engine and caster-guard installed$where"
+        Write-Host "install: caster and caster-engine installed$where"
     }
 }
 if (-not $Plan) { Write-Host "install: next, in a project: caster setup, then caster doctor" }

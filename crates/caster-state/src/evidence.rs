@@ -1,12 +1,11 @@
-//! Gathering the evidence of a project (architecture §3.3): git, the ledger, the plan, briefs, reviews, executor
-//! runs, recorded lanes, sessions and the gate log, read once. A source that fails adds a line to
+//! Gathering the evidence of a project (architecture §3.3): git, the ledger, the plan, briefs, reviews,
+//! recorded lanes, sessions and the gate log, read once. A source that fails adds a line to
 //! `Evidence::errors` and the rest is still read, so one broken file never hides the whole state.
 
 use crate::Evidence;
-use crate::paths::{git_env, host, integration_dir, join_rel, project_path};
+use crate::paths::{git_env, integration_dir, join_rel, project_path};
 use crate::studies::StudyReader;
 use caster_contracts::CasterError;
-use caster_contracts::exec::{RunLock, RunSummary};
 use caster_contracts::flow::GateRecord;
 use caster_contracts::review::Review;
 use caster_contracts::state::{Integration, LaneInfo, LaneList};
@@ -14,7 +13,6 @@ use caster_core::ids::IdGrammar;
 use caster_io::gitx::{Git, RefInfo, Stamp};
 use caster_io::ledger::{Filter, Ledger};
 use caster_op::Ctx;
-use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -22,47 +20,10 @@ use std::path::{Path, PathBuf};
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// The empty tree of a SHA-256 repository.
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
-/// The most lane and executor refs whose own commits are read (newest first); the rest count by their tip only.
+/// The most lane refs whose own commits are read (newest first); the rest count by their tip only.
 const MAX_LANE_LOGS: usize = 64;
 /// How many days back the study log is read.
 const STUDY_DAYS: i64 = 30;
-
-/// One executor run as its files in `<ops>/runs/<executor>/` show it (architecture §12.3).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct RunEvidence {
-    pub executor: String,
-    pub id: String,
-    /// `<ID>.lock`, while a run holds it.
-    pub lock: Option<RunLock>,
-    /// The lock's process is alive (or lives on another host, so it cannot be checked).
-    pub alive: bool,
-    /// `<ID>.summary.json`.
-    pub summary: Option<RunSummary>,
-    /// When `<ID>.jsonl` last grew.
-    pub stream_at: Option<DateTime<Utc>>,
-}
-
-impl RunEvidence {
-    /// A run is active while its lock is held by a live process and no summary newer than the lock exists.
-    pub fn active(&self) -> bool {
-        self.lock.is_some() && self.alive && !self.finished_after_lock()
-    }
-
-    /// The lock's process is gone and no summary was written for it (flag `run_dead`).
-    pub fn dead(&self) -> bool {
-        self.lock.is_some() && !self.alive && !self.finished_after_lock()
-    }
-
-    /// A summary exists for this lock (or for a run with no lock left).
-    pub fn finished_after_lock(&self) -> bool {
-        match (&self.lock, &self.summary) {
-            (_, None) => false,
-            (None, Some(_)) => true,
-            (Some(l), Some(s)) => s.started_at >= l.started_at,
-        }
-    }
-}
 
 /// Mutable readers kept between collection rounds (the collector keeps one; a single call uses a fresh one).
 #[derive(Debug, Default)]
@@ -127,7 +88,6 @@ pub(crate) fn gather_with(ctx: &Ctx, readers: &mut Readers) -> Result<Evidence, 
     }
 
     e.reviews = read_reviews(&p.ops_dir.join("reviews"));
-    e.runs = read_runs(&p.ops_dir.join("runs"), &host(&ctx.env));
     e.lanes = read_lanes(&p.ops_dir.join("lanes.json"));
 
     // Sessions and their subagents, when this invocation may read Claude Code data.
@@ -164,8 +124,8 @@ fn in_repo(cwd: &str, roots: &[PathBuf]) -> bool {
     !cwd.is_empty() && roots.iter().any(|r| caster_op::is_within(Path::new(cwd), r))
 }
 
-/// Everything read from git: the integration branch, its commits that name an ID, the remote, the lane and
-/// executor refs with their own commits, the worktrees, the brief files, the lane heads' trees and the gate log.
+/// Everything read from git: the integration branch, its commits that name an ID, the remote, the lane branches
+/// with their own commits, the worktrees, the brief files, the lane heads' trees and the gate log.
 fn read_git(
     git: &Git,
     g: &IdGrammar,
@@ -205,7 +165,7 @@ fn read_git(
         }
     }
 
-    // Lane branches by `git.lane_branch_globs`, then executor refs.
+    // Lane branches by `git.lane_branch_globs`.
     let mut refs: Vec<RefInfo> = Vec::new();
     for glob in &cfg.git.lane_branch_globs {
         let pattern = format!("refs/heads/{}", glob.glob.trim());
@@ -213,10 +173,6 @@ fn read_git(
             Ok(r) => refs.extend(r),
             Err(err) => errors.push(format!("git refs: {}", err.message)),
         }
-    }
-    match git.refs("refs/caster") {
-        Ok(r) => refs.extend(r.into_iter().filter(|r| r.name.starts_with("refs/caster/"))),
-        Err(err) => errors.push(format!("git refs: {}", err.message)),
     }
     let mut seen = BTreeSet::new();
     refs.retain(|r| seen.insert(r.name.clone()));
@@ -326,52 +282,6 @@ fn read_reviews(dir: &Path) -> BTreeMap<String, Review> {
     out
 }
 
-/// `<ops>/runs/<executor>/<ID>.{lock,summary.json,jsonl}`.
-fn read_runs(dir: &Path, this_host: &str) -> Vec<RunEvidence> {
-    let mut by: BTreeMap<(String, String), RunEvidence> = BTreeMap::new();
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    for exec in rd.flatten().filter(|e| e.path().is_dir()) {
-        let executor = exec.file_name().to_string_lossy().into_owned();
-        let Ok(files) = std::fs::read_dir(exec.path()) else {
-            continue;
-        };
-        for f in files.flatten() {
-            let name = f.file_name().to_string_lossy().into_owned();
-            let path = f.path();
-            let (id, part) = if let Some(id) = name.strip_suffix(".summary.json") {
-                (id, "summary")
-            } else if let Some(id) = name.strip_suffix(".lock") {
-                (id, "lock")
-            } else if let Some(id) = name.strip_suffix(".jsonl") {
-                (id, "jsonl")
-            } else {
-                continue;
-            };
-            let r = by
-                .entry((executor.clone(), id.to_string()))
-                .or_insert_with(|| RunEvidence {
-                    executor: executor.clone(),
-                    id: id.to_string(),
-                    ..RunEvidence::default()
-                });
-            match part {
-                "summary" => r.summary = caster_io::opsfs::read_json::<RunSummary>(&path),
-                "lock" => {
-                    if let Some(l) = caster_io::opsfs::read_json::<RunLock>(&path) {
-                        let local = l.host.trim().is_empty() || l.host.trim().eq_ignore_ascii_case(this_host);
-                        r.alive = !local || caster_io::proc::pid_alive(l.pid);
-                        r.lock = Some(l);
-                    }
-                }
-                _ => r.stream_at = caster_io::fsx::mtime(&path),
-            }
-        }
-    }
-    by.into_values().collect()
-}
-
 /// `<ops>/lanes.json`: a `caster.lane.list/1` object (`{"lanes": [...]}`), or a bare array of lanes.
 pub(crate) fn read_lanes(path: &Path) -> Vec<LaneInfo> {
     let Some(v) = caster_io::opsfs::read_json::<serde_json::Value>(path) else {
@@ -387,7 +297,7 @@ pub(crate) fn read_lanes(path: &Path) -> Vec<LaneInfo> {
 }
 
 /// The key of the snapshot cache: the git stamp and the ops files that change the state (ledger, lanes, questions,
-/// reviews, runs, the gate log, the plan), hashed to hex.
+/// reviews, the gate log, the plan), hashed to hex.
 pub(crate) fn state_key(ctx: &Ctx, e_stamp: &Stamp) -> String {
     let mut h = Fnv::default();
     for t in &e_stamp.0 {
@@ -400,14 +310,10 @@ pub(crate) fn state_key(ctx: &Ctx, e_stamp: &Stamp) -> String {
             p.ops_dir.join("lanes.json"),
             p.ops_dir.join("sessions.json"),
             p.ops_dir.join("reviews"),
-            p.ops_dir.join("runs"),
             project_path(p, &cfg.paths.questions),
             project_path(p, &cfg.paths.plan),
             join_rel(&integration_dir(p), &cfg.paths.briefs),
         ];
-        if let Ok(rd) = std::fs::read_dir(p.ops_dir.join("runs")) {
-            files.extend(rd.flatten().map(|e| e.path()));
-        }
         if let Ok(rd) = std::fs::read_dir(p.ops_dir.join("reviews")) {
             files.extend(rd.flatten().map(|e| e.path()));
         }

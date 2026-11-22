@@ -9,11 +9,6 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[features]
-default = ["primary"]
-# The non-executor actors and the rule texts. caster-guard builds without it.
-primary = []
-
 [dependencies]
 globset.workspace = true
 regex.workspace = true

@@ -1,19 +1,15 @@
-//! Recovery after a cut, a dead run or a stale lane (architecture §13, §12.3): one action per cut item.
+//! Recovery after a cut or a stale lane (architecture §13): one action per cut item.
 //!
 //! - An Agent lane whose agent is still alive: SendMessage to the recorded agent (the SendMessage guard allows it,
 //!   because the lane is recorded with `kind = "agent"`).
 //! - An Agent lane whose session is lost: `relaunch`, with the lane plan of the surviving worktree.
 //! - A Workflow lane: the Workflow tool with `resumeFromRunId` when the run is recorded; otherwise the tool alone, with
 //!   a `why` that says to look the run up (never a guessed run ID, never a message to a workflow agent).
-//! - An executor run: `executor fetch` when its branch has commits, else a fresh `caster run`.
 
-use crate::evidence::RunEvidence;
-use crate::paths::git_env;
 use crate::{Evidence, SliceState};
 use caster_contracts::ledger::Event;
 use caster_contracts::state::{ActionDo, ActionKind, Flag, NextAction, RecoverOutput, RunKind, Stage};
-use caster_io::gitx::Git;
-use caster_op::{Ctx, ProjectHandle};
+use caster_op::Ctx;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -117,59 +113,7 @@ pub(crate) fn lane_action(e: &Evidence, s: &SliceState) -> NextAction {
     action(ActionKind::Relaunch, id, why, d)
 }
 
-/// The action for a dead executor run: fetch when the executor's branch has `commits`, else run again.
-pub(crate) fn run_action(run: &RunEvidence, commits: usize) -> NextAction {
-    let mut d = ActionDo::default();
-    if commits > 0 {
-        d.cmd = Some(format!("caster executor fetch {} {}", run.executor, run.id));
-        action(
-            ActionKind::CheckRun,
-            &run.id,
-            format!("{} run died; its branch has {commits} commit(s)", run.executor),
-            d,
-        )
-    } else {
-        d.cmd = Some(format!("caster run {} --executor {}", run.id, run.executor));
-        d.background = Some(true);
-        action(
-            ActionKind::CheckRun,
-            &run.id,
-            format!("{} run died with no commits", run.executor),
-            d,
-        )
-    }
-}
-
-/// The commits on `<executor>/<ID>` in the executor's clone (machine config `[[executors]] clone`) that the
-/// integration branch lacks; 0 when the clone is not configured on this machine or cannot be read.
-pub(crate) fn clone_commits(ctx: &Ctx, p: &ProjectHandle, run: &RunEvidence) -> usize {
-    let home = ctx.env.home();
-    let Some(clone) = ctx
-        .user
-        .executors
-        .iter()
-        .filter(|x| x.name == run.executor && (x.project.is_empty() || x.project == p.id))
-        .find_map(|x| caster_op::expand_home(x.clone.trim(), home.as_deref()))
-    else {
-        return 0;
-    };
-    let Ok(git) = Git::open_with(&clone, git_env(&ctx.env)) else {
-        return 0;
-    };
-    let branch = format!("refs/heads/{}/{}", run.executor, run.id);
-    if !git.refs(&branch).is_ok_and(|r| r.iter().any(|x| x.name == branch)) {
-        return 0;
-    }
-    let base = format!("refs/remotes/origin/{}", p.config.git.integration_branch);
-    let range = if git.refs(&base).is_ok_and(|r| r.iter().any(|x| x.name == base)) {
-        format!("{base}..{branch}")
-    } else {
-        branch
-    };
-    git.log(&range, None, None).map(|c| c.len()).unwrap_or(0)
-}
-
-/// `recover`: one action per cut lane, dead run, and lane recorded as cut.
+/// `recover`: one action per cut lane and lane recorded as cut.
 pub(crate) fn recover(ctx: &Ctx, e: &Evidence, slices: &[SliceState]) -> RecoverOutput {
     let mut out = RecoverOutput::default();
     out.cut_at = e
@@ -177,10 +121,9 @@ pub(crate) fn recover(ctx: &Ctx, e: &Evidence, slices: &[SliceState]) -> Recover
         .iter()
         .rev()
         .find_map(|l| matches!(l.event, Event::Cut(_)).then_some(l.ts));
-    let Ok(p) = ctx.project() else {
+    if ctx.project().is_err() {
         return out;
-    };
-    let mut done: Vec<String> = Vec::new();
+    }
     for s in slices {
         let recorded_cut = e
             .lanes
@@ -190,19 +133,13 @@ pub(crate) fn recover(ctx: &Ctx, e: &Evidence, slices: &[SliceState]) -> Recover
         // agent is no longer alive, after a recorded cut.
         let silent_after_cut = out.cut_at.is_some_and(|cut| {
             s.row.stage == Stage::Building
-                && !s.facts.run_active
-                && s.facts.lane_kind != Some(RunKind::Executor)
                 && s.facts.reported_at.is_none_or(|r| r < cut)
                 && s.facts.started_at.is_some_and(|t| t <= cut)
                 && !agent_alive(e, s.facts.agent_id.as_deref().unwrap_or(""))
         });
         if s.row.flags.contains(&Flag::Cut) || recorded_cut || silent_after_cut {
             out.actions.push(lane_action(e, s));
-            done.push(s.id.raw.clone());
         }
-    }
-    for run in e.runs.iter().filter(|r| r.dead() && !done.contains(&r.id)) {
-        out.actions.push(run_action(run, clone_commits(ctx, p, run)));
     }
     for (n, a) in out.actions.iter_mut().enumerate() {
         a.rank = u32::try_from(n + 1).unwrap_or(u32::MAX);

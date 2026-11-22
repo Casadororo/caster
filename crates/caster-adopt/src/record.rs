@@ -60,11 +60,11 @@ pub(crate) struct RecStep {
     pub project_entry: Option<String>,
     /// The `repo` value written in that entry.
     pub project_repo: Option<String>,
-    /// The `[[executors]]` entries `setup --executor` added to the user config, as written.
+    /// The `[[executors]]` entries 0.1's `setup --executor` added to the user config, as written.
     pub executors: Vec<ExecutorRec>,
 }
 
-/// One `[[executors]]` entry `setup --executor` wrote: every key it set, so `uninstall` removes it only while it
+/// One `[[executors]]` entry 0.1's `setup --executor` wrote: every key it set, so `uninstall` removes it only while it
 /// is unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

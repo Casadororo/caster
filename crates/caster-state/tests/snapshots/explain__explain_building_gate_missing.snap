@@ -8,7 +8,7 @@ G1-S2 is building [gate_missing]
   + briefed    trailer  brief commit 80cd550 on main
   + briefed    brief    docs/process/briefs/G1-S2.md on main
   + building   trailer  lane commit 04de48a on worktree-agent-g1-s2
-  - built      ledger   no accepted report, gated lane commit or finished executor run
+  - built      ledger   no accepted report or gated lane commit
   - reviewed   review   no reviews/g1-s2.json at a lane commit
   - merged     trailer  no merge commit on main
   - pushed     remote   no merge commit on origin/main

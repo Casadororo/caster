@@ -127,7 +127,7 @@ pub(crate) fn plan_op(ctx: &Ctx, input: LanePlanInput) -> Result<LanePlan, Caste
             b.path
         ));
     }
-    let findings = brief::lint_brief(&site, &b.brief, Some(&id.raw), None, &b.text)?;
+    let findings = brief::lint_brief(&site, &b.brief, Some(&id.raw), &b.text)?;
     if !findings.is_empty() {
         warnings.push(format!(
             "W_BRIEF_LINT: the committed brief has {} lint finding(s); the launch check refuses it: caster brief lint {}",

@@ -66,13 +66,6 @@
         "resets_in_min": null
       }
     },
-    "executors": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/ExecutorSummary"
-      },
-      "default": []
-    },
     "next": {
       "type": "array",
       "items": {
@@ -109,7 +102,6 @@
     "ready",
     "owner",
     "budget",
-    "executors",
     "next",
     "warnings"
   ],
@@ -232,8 +224,7 @@
       "type": "string",
       "enum": [
         "agent",
-        "workflow",
-        "executor"
+        "workflow"
       ]
     },
     "ReadySets": {
@@ -374,37 +365,6 @@
         "hold"
       ]
     },
-    "ExecutorSummary": {
-      "description": "One executor in brief (StatusCard `executors`).",
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string",
-          "default": ""
-        },
-        "running": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "window_used_pct": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0,
-          "default": null
-        }
-      },
-      "required": [
-        "name",
-        "running",
-        "window_used_pct"
-      ]
-    },
     "NextAction": {
       "description": "One ranked action of `next`, `recover` or the StatusCard.",
       "type": "object",
@@ -459,15 +419,13 @@
         "resume",
         "relaunch",
         "check_stalled",
-        "check_run",
         "launch",
-        "launch_executor",
         "brief",
         "ask_owner"
       ]
     },
     "ActionDo": {
-      "description": "A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,\nor runs `cmd` (in the background when `background` is true, only for `launch_executor`).",
+      "description": "A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,\nor runs `cmd`.",
       "type": "object",
       "properties": {
         "agent": {
@@ -492,12 +450,6 @@
         "cmd": {
           "type": [
             "string",
-            "null"
-          ]
-        },
-        "background": {
-          "type": [
-            "boolean",
             "null"
           ]
         }
@@ -681,8 +633,7 @@
             "brief_writer",
             "merger",
             "scribe",
-            "digest",
-            "executor"
+            "digest"
           ]
         },
         {
