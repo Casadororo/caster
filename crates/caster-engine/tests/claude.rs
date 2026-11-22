@@ -1086,7 +1086,8 @@ fn a_runs_token_goes_once_its_session_is_registered() {
         &[hook_line(), init(), result("Done.", Some(review_at_head()))],
         &[
             ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-review"))),
-            ("FAKE_EXEC_DELAY_MS", "4000".into()),
+            // Long enough that the engine sees the registration before the next line on a loaded machine.
+            ("FAKE_EXEC_DELAY_MS", "12000".into()),
         ],
     );
     let mut engine = engine_for(&project, agents(), &queue);
@@ -2991,7 +2992,9 @@ fn a_usage_limit_holds_agent_steps_until_the_reset() {
     project.briefed(S1, "Add the greeting", FILE);
     project.briefed(S2, "Add the farewell", FILE2);
     project.push();
-    let reset_at = chrono::Utc::now().timestamp() + 8;
+    // Far enough ahead that a loaded machine still sees the cut before the reset: the worktree and the first
+    // launch can take several seconds when other builds share the CPU.
+    let reset_at = chrono::Utc::now().timestamp() + 30;
     let reset = chrono::DateTime::from_timestamp(reset_at, 0).unwrap();
     let queue = Queue::new(&project);
     let mut cut = result(&format!("Claude AI usage limit reached|{reset_at}"), None);
