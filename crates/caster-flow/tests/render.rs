@@ -66,7 +66,6 @@ fn flow_text_renderings() {
     v.id = "G1-S2".into();
     v.path = "docs/process/briefs/G1-S2.md".into();
     v.mode = BriefMode::Spike;
-    v.executor = "claude".into();
     section(&mut s, "brief new", v);
 
     let mut ok = BriefLintRow::default();

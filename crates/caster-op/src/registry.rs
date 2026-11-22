@@ -167,11 +167,11 @@ pub fn check_effect(ctx: &Ctx, cli: &[&str], effect: Effect) -> Result<(), Caste
         )),
         Effect::Machine if ctx.env.sandbox || !ctx.caps.write_machine => Err(CasterError::new(
             ErrorCode::CapabilityDenied,
-            format!("`caster {cmd}` changes the machine and is refused in a sandbox or an executor clone"),
+            format!("`caster {cmd}` changes the machine and is refused in a sandbox"),
         )),
         Effect::Remote if !ctx.caps.network => Err(CasterError::new(
             ErrorCode::CapabilityDenied,
-            format!("`caster {cmd}` needs the network, which is refused in a sandbox or an executor clone"),
+            format!("`caster {cmd}` needs the network, which is refused in a sandbox"),
         )),
         _ => Ok(()),
     }

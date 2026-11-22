@@ -6,8 +6,6 @@
 //! (`ScriptFile::Binary`); no case touches the disk. A case runs with both reader forms, `read_script_file` and the
 //! text-only `read_script`, and must hold for each, unless it names one in `reader` (`file` or `text`) or has
 //! `unreadable` or `binary` rows, which only `read_script_file` can report.
-#![cfg(feature = "primary")]
-
 mod common;
 
 use caster_policy::{Access, BashContext, PolicySpec, ScriptFile, Shell, Verdict, check_bash_with, check_path};
@@ -252,11 +250,6 @@ fn policy_table_r_rev_02() {
 }
 
 #[test]
-fn policy_table_r_exec_01() {
-    run_table("r_exec_01.toml");
-}
-
-#[test]
 fn policy_table_r_proj() {
     run_table("r_proj.toml");
 }
@@ -273,14 +266,13 @@ fn policy_tables_are_all_run() {
     let mut files: Vec<String> = std::fs::read_dir(&dir)
         .expect("fixtures/policy")
         .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-        .filter(|n| n.ends_with(".toml") && n != "_spec.toml" && n != "guard.toml")
+        .filter(|n| n.ends_with(".toml") && n != "_spec.toml")
         .collect();
     files.sort();
     let tested = [
         "dynamic.toml",
         "r_claude_01.toml",
         "r_ctx_01.toml",
-        "r_exec_01.toml",
         "r_git_01.toml",
         "r_git_02.toml",
         "r_git_03.toml",

@@ -26,7 +26,6 @@ pub enum Role {
     Merger,
     Scribe,
     Digest,
-    Executor,
     /// Any other subagent: the lane restrictions except worktree confinement.
     Subagent,
     /// A session that is none of the above.
@@ -51,7 +50,6 @@ impl Role {
         Self::Merger,
         Self::Scribe,
         Self::Digest,
-        Self::Executor,
         Self::Subagent,
         Self::Interactive,
         Self::Planner,
@@ -70,7 +68,6 @@ impl Role {
             Self::Merger => "merger",
             Self::Scribe => "scribe",
             Self::Digest => "digest",
-            Self::Executor => "executor",
             Self::Subagent => "subagent",
             Self::Interactive => "interactive",
             Self::Planner => "planner",
@@ -275,8 +272,6 @@ pub enum Event {
     Cut(CutEvent),
     #[serde(rename = "recovered")]
     Recovered(RecoveredEvent),
-    #[serde(rename = "executor.run")]
-    ExecutorRun(ExecutorRunEvent),
     #[serde(rename = "cost")]
     Cost(CostEvent),
     #[serde(rename = "txn")]
@@ -318,7 +313,6 @@ impl Event {
             Self::OwnerAct(_) => "owner.act",
             Self::Cut(_) => "cut",
             Self::Recovered(_) => "recovered",
-            Self::ExecutorRun(_) => "executor.run",
             Self::Cost(_) => "cost",
             Self::Txn(_) => "txn",
             Self::EngineStarted(_) => "engine.started",
@@ -611,21 +605,8 @@ pub struct CutEvent {
 #[non_exhaustive]
 pub struct RecoveredEvent {
     pub ids: Vec<String>,
-    /// `resume`, `relaunch`, `workflow` or `executor`.
+    /// `resume`, `relaunch` or `workflow`.
     pub action: String,
-}
-
-/// `executor.run`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct ExecutorRunEvent {
-    pub executor: String,
-    pub id: String,
-    pub exit: Option<i32>,
-    pub timed_out: bool,
-    /// The summary file, `<ops>/runs/<executor>/<ID>.summary.json`.
-    pub summary: Option<String>,
 }
 
 /// `cost`: the usage of one agent, summed from its transcript.

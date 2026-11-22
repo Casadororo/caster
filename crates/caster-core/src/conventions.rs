@@ -18,9 +18,9 @@ pub const TRAILER_SLICE: &str = "Caster-Slice";
 pub const TRAILER_STAGE: &str = "Caster-Stage";
 /// The trailer naming a planned slice (repeated).
 pub const TRAILER_PLAN: &str = "Caster-Plan";
-/// The trailer of a merge naming the merged lane or executor commit.
+/// The trailer naming the merged lane commit.
 pub const TRAILER_SOURCE: &str = "Caster-Source";
-/// The trailer of a merge naming the executor that built the slice.
+/// The trailer naming the agent that built the slice (`claude`; a 0.1 merge may name a removed executor).
 pub const TRAILER_EXECUTOR: &str = "Caster-Executor";
 
 /// The executor a merge subject names when the commit kind carries none: the primary.

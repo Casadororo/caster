@@ -5,7 +5,7 @@
 //! agent or executor marker, and on no confinement. Every other capability is what the CLI's `compute` gives.
 
 use caster_contracts::ErrorCode;
-use caster_contracts::config::{UserConfig, UserExecutor};
+use caster_contracts::config::UserConfig;
 use caster_op::{AGENT_MARKERS, Capabilities, Capability, EXECUTOR_MARKERS, EnvFacts, Surface, desktop_refusal, fakes};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -100,35 +100,12 @@ fn desktop_owner_check_refuses_an_agent_host_among_the_ancestors() {
 }
 
 #[test]
-fn desktop_owner_check_refuses_a_sandbox_and_an_executor_clone() {
+fn desktop_owner_check_refuses_a_sandbox() {
     let user = UserConfig::default();
     let sandbox = gui(&[("CASTER_SANDBOX", "1")]).with_ancestry(None);
     let (caps, why) = check(&sandbox, here(), &user);
     assert_eq!(caps, Capabilities::default(), "a sandbox allows nothing");
     assert!(why.unwrap().contains("sandbox"));
-
-    let tmp = tempfile::tempdir().unwrap();
-    let clone = tmp.path().join("exec-clone");
-    std::fs::create_dir_all(clone.join("src")).unwrap();
-    let mut user = UserConfig::default();
-    let mut exec = UserExecutor::default();
-    exec.name = "x".into();
-    exec.clone = clone.to_string_lossy().into_owned();
-    user.executors.push(exec);
-    let env = gui(&[]).with_ancestry(None);
-    let (caps, why) = check(&env, &clone.join("src"), &user);
-    assert_eq!(
-        caps,
-        Capabilities::default(),
-        "under an executor clone nothing is allowed"
-    );
-    assert!(why.unwrap().contains("executor clone"));
-    // Beside the clone, the app may act.
-    let sibling = tmp.path().join("exec-clone-2");
-    std::fs::create_dir_all(&sibling).unwrap();
-    let (caps, why) = check(&env, &sibling, &user);
-    assert_eq!(caps, Capabilities::all());
-    assert_eq!(why, None);
 }
 
 #[test]

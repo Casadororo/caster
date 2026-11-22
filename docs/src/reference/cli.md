@@ -87,7 +87,7 @@ Options:
           - go
           - dotnet
           - generic
-          
+
           [default: auto]
 
       --lang <L>
@@ -96,16 +96,13 @@ Options:
       --id <ID>
           The project ID; defaults to the repository directory's slug
 
-      --executor <N>
-          An executor this project allows; adds its `[executors.<name>]` block. Repeatable
-
       --hooks <HOOKS>
           What to do with an existing hook manager
 
           Possible values:
           - chain:  Run caster's check first, then the previous hooks
           - refuse: Refuse with `CONFIG_INVALID` and a remediation
-          
+
           [default: chain]
 
   -h, --help
@@ -124,13 +121,13 @@ Global options:
       --config <FILE>
           Read the user config from FILE
 
-      --yes
-          Answer yes to every confirmation
-
       --plan
           Print the plan and change nothing
-          
+
           [alias: --dry-run]
+
+      --yes
+          Answer yes to every confirmation
 
       --quiet
           Print the shortest useful text
@@ -160,15 +157,11 @@ Options:
           - local:  The embedded plugin, materialised as a local marketplace
           - github: The GitHub repository, at project scope
           - none
-          
+
           [default: local]
 
       --economy
           Also apply the economy profile at project scope
-
-      --executor <N>
-          A secondary executor (`kimi` or `codex`) the project allows: adds its `[[executors]]`
-          entry to the user config with the default clone and home, unless one exists. Repeatable
 
   -h, --help
           Print help (see a summary with '-h')
@@ -183,13 +176,13 @@ Global options:
   -C, --project <DIR>
           Run as if started in DIR
 
-      --config <FILE>
-          Read the user config from FILE
-
       --plan
           Print the plan and change nothing
-          
+
           [alias: --dry-run]
+
+      --config <FILE>
+          Read the user config from FILE
 
       --yes
           Answer yes to every confirmation
@@ -561,7 +554,7 @@ Write every JSON Schema to a directory
 Usage: caster schema dump [OPTIONS] <DIR>
 
 Arguments:
-  <DIR>  
+  <DIR>
 
 Options:
   -h, --help  Print help
@@ -586,7 +579,7 @@ Write a redacted diagnostic bundle
 Usage: caster report [OPTIONS]
 
 Options:
-      --out <FILE>  
+      --out <FILE>
   -h, --help        Print help
 
 Global options:
@@ -655,7 +648,7 @@ Ranked next actions with ready-to-run payloads
 Usage: caster next [OPTIONS]
 
 Options:
-      --limit <N>  
+      --limit <N>
   -h, --help       Print help
 
 Global options:
@@ -711,7 +704,7 @@ Options:
           [possible values: planned, briefed, building, built, reviewed, merged, pushed, signed-off]
 
       --track <T>
-          
+
 
       --since <D>
           Only slices updated since this date (`yyyy-mm-dd`)
@@ -726,13 +719,12 @@ Options:
           - undecided:    The review has findings without a decision
           - stale-review: The lane HEAD moved after the review's sha
           - gate-missing: A lane commit without a gate record
-          - run-dead:     An executor run lock whose process is gone, with no summary
 
       --cursor <CURSOR>
           The `next_cursor` of the previous page
 
       --limit <N>
-          
+
 
   -h, --help
           Print help (see a summary with '-h')
@@ -774,7 +766,7 @@ Show one slice: its row, evidence, review and brief
 Usage: caster slice show [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
       --include <INCLUDE>  What to include besides the row [possible values: evidence, review,
@@ -801,7 +793,7 @@ Explain a slice's stage from its evidence
 Usage: caster slice explain [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
   -h, --help  Print help
@@ -826,12 +818,11 @@ Add a planned slice to the plan
 Usage: caster slice new [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
-      --title <T>        
-      --depends <ID>...  
-      --executor <N>     
+      --title <T>
+      --depends <ID>...
       --gate <G>         The owner gate that covers it
       --commit           Also commit the plan file, alone, with the plan subject and a `Caster-Plan`
                          trailer (through the gate hook)
@@ -842,8 +833,8 @@ Global options:
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
-      --yes              Answer yes to every confirmation
       --plan             Print the plan and change nothing [alias: --dry-run]
+      --yes              Answer yes to every confirmation
       --quiet            Print the shortest useful text
       --no-color         Never colour the text output
       --timings          Print timings to stderr
@@ -930,7 +921,7 @@ Quota windows per provider, with their history
 Usage: caster quota [OPTIONS]
 
 Options:
-      --provider <P>  One provider: `claude` or an executor name
+      --provider <P>  One provider: `claude`
       --history <H>   Include history over this span, for example `24h` or `7d`
   -h, --help          Print help
 
@@ -1006,13 +997,13 @@ Add a question for the owner
 Usage: caster ask add [OPTIONS] --title <TITLE> --question <QUESTION>
 
 Options:
-      --title <TITLE>        
-      --question <QUESTION>  
-      --context <CONTEXT>    
+      --title <TITLE>
+      --question <QUESTION>
+      --context <CONTEXT>
       --option <K=TEXT>      An option as `K=TEXT`. Repeatable
       --default <K>          The option key used until the owner answers
-      --blocks <ID>...       
-      --group <G>            
+      --blocks <ID>...
+      --group <G>
   -h, --help                 Print help
 
 Global options:
@@ -1037,8 +1028,8 @@ Usage: caster ask list [OPTIONS]
 
 Options:
       --open             Only open questions
-      --cursor <CURSOR>  
-      --limit <N>        
+      --cursor <CURSOR>
+      --limit <N>
   -h, --help             Print help
 
 Global options:
@@ -1061,8 +1052,8 @@ Answer a question (owner act)
 Usage: caster ask answer [OPTIONS] <N> <TEXT>
 
 Arguments:
-  <N>     
-  <TEXT>  
+  <N>
+  <TEXT>
 
 Options:
   -h, --help  Print help
@@ -1161,10 +1152,10 @@ Record a decision from an answered question, or from text (owner act)
 Usage: caster decision add [OPTIONS] [TEXT]
 
 Arguments:
-  [TEXT]  
+  [TEXT]
 
 Options:
-      --from-question <N>  
+      --from-question <N>
   -h, --help               Print help
 
 Global options:
@@ -1258,7 +1249,7 @@ Put work on hold (owner act)
 Usage: caster hold [OPTIONS]
 
 Options:
-      --reason <R>  
+      --reason <R>
   -h, --help        Print help
 
 Global options:
@@ -1282,7 +1273,7 @@ Lift the hold (owner act)
 Usage: caster go [OPTIONS]
 
 Options:
-      --reason <R>  
+      --reason <R>
   -h, --help        Print help
 
 Global options:
@@ -1306,10 +1297,10 @@ Sign off an owner gate (owner act)
 Usage: caster signoff [OPTIONS] <GATE>
 
 Arguments:
-  <GATE>  
+  <GATE>
 
 Options:
-      --reason <R>  
+      --reason <R>
   -h, --help        Print help
 
 Global options:
@@ -1333,7 +1324,7 @@ Let a slice change protected paths at merge (owner act)
 Usage: caster allow-protected [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
       --path <GLOB>  A protected path glob. Repeatable
@@ -1411,7 +1402,7 @@ Add a note to today's queue
 Usage: caster queue note [OPTIONS] <TEXT>
 
 Arguments:
-  <TEXT>  
+  <TEXT>
 
 Options:
   -h, --help  Print help
@@ -1489,18 +1480,17 @@ Write a brief skeleton for a slice
 Usage: caster brief new [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
-      --mode <MODE>   [default: full] [possible values: full, spike]
-      --executor <N>  Write the executor variant for this executor
-  -h, --help          Print help
+      --mode <MODE>  [default: full] [possible values: full, spike]
+  -h, --help         Print help
 
 Global options:
       --json             Print exactly one JSON envelope on stdout
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
-  -C, --project <DIR>    Run as if started in DIR
       --plan             Print the plan and change nothing [alias: --dry-run]
+  -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
       --yes              Answer yes to every confirmation
       --quiet            Print the shortest useful text
@@ -1517,12 +1507,11 @@ Lint briefs (BR001 to BR009, PLACEHOLDER)
 Usage: caster brief lint [OPTIONS] [ID]
 
 Arguments:
-  [ID]  
+  [ID]
 
 Options:
-      --all           
-      --executor <N>  Lint as an executor brief (limits and leak terms of this executor)
-  -h, --help          Print help
+      --all
+  -h, --help  Print help
 
 Global options:
       --json             Print exactly one JSON envelope on stdout
@@ -1544,7 +1533,7 @@ Show a committed brief, or one of its sections
 Usage: caster brief show [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
       --section <S>          One section only
@@ -1571,7 +1560,7 @@ Commit briefs on the integration branch
 Usage: caster brief commit [OPTIONS] --message <SUMMARY> <ID>...
 
 Arguments:
-  <ID>...  
+  <ID>...
 
 Options:
   -m, --message <SUMMARY>  The summary in the commit subject (by default `Brief <IDs>: <SUMMARY>`);
@@ -1632,10 +1621,10 @@ The exact Agent launch for a slice
 Usage: caster lane plan [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
-      --base <SHA>    
+      --base <SHA>
       --pick <SHA>    Commits to cherry-pick first. Repeatable
       --inline        A prompt for `general-purpose` that carries the whole lane contract
       --resume <DIR>  Continue from a surviving worktree
@@ -1688,10 +1677,10 @@ Commit a lane through the main root's gate
 Usage: caster lane commit [OPTIONS] --message <SUMMARY> <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
-  -m, --message <SUMMARY>  
+  -m, --message <SUMMARY>
   -h, --help               Print help
 
 Global options:
@@ -1715,11 +1704,11 @@ Record a lane report
 Usage: caster lane report [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
       --stdin     Read the report from stdin
-      --file <F>  
+      --file <F>
   -h, --help      Print help
 
 Global options:
@@ -1743,7 +1732,7 @@ Show a slice's recorded lane report
 Usage: caster lane show [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
   -h, --help  Print help
@@ -1844,8 +1833,8 @@ Run the gate and record the result
 Usage: caster gate run [OPTIONS]
 
 Options:
-      --fast     
-      --full     
+      --fast
+      --full
       --hook     Called from the git hook
       --detach   Run detached and return `GATE_RUNNING`; then `gate wait`
       --explain  Say which mode and command would run, and why
@@ -1963,7 +1952,7 @@ Run a committed brief's acceptance lines
 Usage: caster accept [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
       --on <DIR>  Run in this directory instead of the current worktree
@@ -2019,8 +2008,8 @@ Arguments:
   <KIND>  [possible values: lanes, review-fix]
 
 Options:
-      --ids <ID>...  
-      --out <FILE>   
+      --ids <ID>...
+      --out <FILE>
   -h, --help         Print help
 
 Global options:
@@ -2073,10 +2062,10 @@ Build a review packet (claims only) and record its hash
 Usage: caster review packet [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
-      --sha <SHA>  
+      --sha <SHA>
   -h, --help       Print help
 
 Global options:
@@ -2100,11 +2089,11 @@ Record a review
 Usage: caster review record [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
-      --stdin     
-      --file <F>  
+      --stdin
+      --file <F>
   -h, --help      Print help
 
 Global options:
@@ -2129,7 +2118,7 @@ Usage: caster review decide [OPTIONS] <ID> <N> <DECISION>
 
 Arguments:
   <ID>
-          
+
 
   <N>
           The finding number
@@ -2143,7 +2132,7 @@ Arguments:
 
 Options:
       --reason <T>
-          
+
 
   -h, --help
           Print help (see a summary with '-h')
@@ -2157,7 +2146,7 @@ Global options:
 
       --plan
           Print the plan and change nothing
-          
+
           [alias: --dry-run]
 
   -C, --project <DIR>
@@ -2190,10 +2179,10 @@ Check that every finding is decided
 Usage: caster review check [OPTIONS] [ID]
 
 Arguments:
-  [ID]  
+  [ID]
 
 Options:
-      --all   
+      --all
   -h, --help  Print help
 
 Global options:
@@ -2216,7 +2205,7 @@ Show a review, or its digest
 Usage: caster review show [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
       --digest  A short digest instead of the whole review
@@ -2271,7 +2260,7 @@ Plan merges: order, conflicts and readiness
 Usage: caster merge plan [OPTIONS] <ID>...
 
 Arguments:
-  <ID>...  
+  <ID>...
 
 Options:
   -h, --help  Print help
@@ -2296,7 +2285,7 @@ Stage a slice's merge in the integration worktree
 Usage: caster merge stage [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
   -h, --help  Print help
@@ -2322,10 +2311,10 @@ Finish a staged merge: acceptance, gate and commit
 Usage: caster merge finish [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
-      --summary <T>  
+      --summary <T>
   -h, --help         Print help
 
 Global options:
@@ -2349,7 +2338,7 @@ Abort a staged merge
 Usage: caster merge abort [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
   -h, --help  Print help
@@ -2454,10 +2443,10 @@ The longest waits of a transcript
 Usage: caster measure timeline [OPTIONS] <TARGET>
 
 Arguments:
-  <TARGET>  
+  <TARGET>
 
 Options:
-      --top <N>  
+      --top <N>
   -h, --help     Print help
 
 Global options:
@@ -2480,7 +2469,7 @@ The context runs start with
 Usage: caster measure context [OPTIONS] <RUN>...
 
 Arguments:
-  <RUN>...  
+  <RUN>...
 
 Options:
   -h, --help  Print help
@@ -2505,7 +2494,7 @@ The forks of a transcript
 Usage: caster measure forks [OPTIONS] <TRANSCRIPT>
 
 Arguments:
-  <TRANSCRIPT>  
+  <TRANSCRIPT>
 
 Options:
   -h, --help  Print help

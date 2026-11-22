@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs caster, caster-engine and caster-guard. caster is private and distributed from source only:
+# Installs caster and caster-engine. caster is private and distributed from source only:
 # this script installs from this clone, from the binaries that `cargo xtask dist` wrote, or from the private remote
 # with the git credentials you already use. It downloads no release, and nothing comes from crates.io or a site.
 #
@@ -12,10 +12,6 @@
 #   --branch, --tag, --rev   the commit of URL to install (default: its default branch)
 #   --root DIR   install into DIR/bin (default: cargo's own, ~/.cargo/bin; ~/.local/bin for --dist)
 #   --plan       print what would run, and run nothing
-#
-# The guard is installed in its own cargo invocation (cargo unifies features within one invocation, and the
-# guard needs the policy engine without its primary-side rules), with the home, cargo home and source paths
-# remapped as `cargo xtask guard-scan` builds it.
 set -eu
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,7 +39,7 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --root) root="${2:?--root needs a directory}"; shift 2 ;;
     --plan) plan=true; shift ;;
-    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "install: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -56,15 +52,6 @@ run() {
     echo "$*"
   else
     "$@"
-  fi
-}
-
-# A path as the native tools see it (C:\... under Git Bash on Windows).
-native() {
-  if command -v cygpath >/dev/null 2>&1; then
-    cygpath -w "$1"
-  else
-    printf '%s\n' "$1"
   fi
 }
 
@@ -99,7 +86,7 @@ install_dist() {
   done
   [ -n "$found" ] || fail "$dist holds no build for $target"
   name="$(basename "$found")"
-  for bin in caster caster-engine caster-guard; do
+  for bin in caster caster-engine; do
     file="$name/$bin$ext"
     expected="$(awk -v f="$file" '$2 == f { print $1 }' "$sums")"
     [ -n "$expected" ] || fail "sha256sums.txt has no entry for $file"
@@ -112,24 +99,11 @@ install_dist() {
   done
   bin_dir="${root:-${HOME:?HOME is not set}/.local}/bin"
   run mkdir -p "$bin_dir"
-  for bin in caster caster-engine caster-guard; do
+  for bin in caster caster-engine; do
     run cp "$dist/$name/$bin$ext" "$bin_dir/$bin$ext"
     run chmod 0755 "$bin_dir/$bin$ext"
   done
   $plan || echo "install: $name installed in $bin_dir (checksums verified)"
-}
-
-# The guard's rustc flags: RUSTFLAGS, then the remapped paths, most specific last (rustc applies the last
-# matching prefix), separated by the unit separator of CARGO_ENCODED_RUSTFLAGS, which keeps paths with spaces
-# whole. A remote install builds from cargo's git checkouts, under the cargo home.
-guard_flags() {
-  sep="$(printf '\037')"
-  cargo_home="${CARGO_HOME:-${HOME:?HOME is not set}/.cargo}"
-  flags=""
-  for w in ${RUSTFLAGS:-}; do flags="$flags$w$sep"; done
-  flags="$flags--remap-path-prefix=$(native "$HOME")=/home$sep--remap-path-prefix=$(native "$cargo_home")=/cargo"
-  [ "$mode" = git ] || flags="$flags$sep--remap-path-prefix=$(native "$here")=/src"
-  printf '%s' "$flags"
 }
 
 # One `cargo install`, for package $1.
@@ -143,13 +117,7 @@ install_package() {
     set -- --path "$here/crates/$pkg"
   fi
   [ -z "$root" ] || set -- "$@" --root "$root"
-  if [ "$pkg" != caster-guard ]; then
-    run cargo install --locked "$@"
-  elif $plan; then
-    echo "CARGO_ENCODED_RUSTFLAGS=\"$(guard_flags | tr '\037' ' ')\" cargo install --locked $*"
-  else
-    env -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS="$(guard_flags)" cargo install --locked "$@"
-  fi
+  run cargo install --locked "$@"
 }
 
 if [ "$mode" = dist ]; then
@@ -161,9 +129,9 @@ else
     export CARGO_NET_GIT_FETCH_WITH_CLI=true
     $plan && echo "export CARGO_NET_GIT_FETCH_WITH_CLI=true"
   fi
-  for pkg in caster caster-engine caster-guard; do
+  for pkg in caster caster-engine; do
     install_package "$pkg"
   done
-  $plan || echo "install: caster, caster-engine and caster-guard installed${root:+ in $root/bin}"
+  $plan || echo "install: caster and caster-engine installed${root:+ in $root/bin}"
 fi
 $plan || echo "install: next, in a project: caster setup, then caster doctor"

@@ -122,8 +122,6 @@ empty_input!(
     OwnerStateInput,
     /// `ask release` (an owner act): the engine's waiting steps resume now.
     AskReleaseInput,
-    /// `executor list`.
-    ExecutorListInput,
 );
 
 // ----- adopt -----
@@ -142,9 +140,6 @@ pub struct InitInput {
     /// The project ID; defaults to the repository directory's slug.
     #[arg(long, value_name = "ID")]
     pub id: Option<String>,
-    /// An executor this project allows; adds its `[executors.<name>]` block. Repeatable.
-    #[arg(long = "executor", value_name = "N")]
-    pub executors: Vec<String>,
     /// What to do with an existing hook manager.
     #[arg(long, value_enum, default_value_t = HooksMode::Chain)]
     pub hooks: HooksMode,
@@ -161,10 +156,6 @@ pub struct SetupInput {
     /// Also apply the economy profile at project scope.
     #[arg(long)]
     pub economy: bool,
-    /// A secondary executor (`kimi` or `codex`) the project allows: adds its `[[executors]]` entry to the user
-    /// config with the default clone and home, unless one exists. Repeatable.
-    #[arg(long = "executor", value_name = "N")]
-    pub executors: Vec<String>,
 }
 
 /// `uninstall`: remove exactly what init or setup added.
@@ -381,8 +372,6 @@ pub struct SliceNewInput {
     pub title: Option<String>,
     #[arg(long, value_name = "ID", num_args = 1..)]
     pub depends: Vec<String>,
-    #[arg(long, value_name = "N")]
-    pub executor: Option<String>,
     /// The owner gate that covers it.
     #[arg(long, value_name = "G")]
     pub gate: Option<String>,
@@ -416,7 +405,7 @@ pub struct BudgetInput {
 #[serde(default)]
 #[non_exhaustive]
 pub struct QuotaInput {
-    /// One provider: `claude` or an executor name.
+    /// One provider: `claude`.
     #[arg(long, value_name = "P")]
     pub provider: Option<String>,
     /// Include history over this span, for example `24h` or `7d`.
@@ -435,9 +424,6 @@ pub struct BriefNewInput {
     pub id: String,
     #[arg(long, value_enum, default_value_t = BriefMode::Full)]
     pub mode: BriefMode,
-    /// Write the executor variant for this executor.
-    #[arg(long, value_name = "N")]
-    pub executor: Option<String>,
 }
 
 /// `brief lint [<ID>|--all]`.
@@ -449,9 +435,6 @@ pub struct BriefLintInput {
     pub id: Option<String>,
     #[arg(long)]
     pub all: bool,
-    /// Lint as an executor brief (limits and leak terms of this executor).
-    #[arg(long, value_name = "N")]
-    pub executor: Option<String>,
 }
 
 /// `brief show <ID>`.
@@ -865,77 +848,6 @@ pub struct QueueShowInput {
     /// `yyyy-mm-dd`; defaults to today.
     #[arg(long, value_name = "D")]
     pub date: Option<String>,
-}
-
-// ----- executors -----
-
-/// `executor runs [N]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct ExecutorRunsInput {
-    /// One executor.
-    #[arg(value_name = "N")]
-    pub name: Option<String>,
-    #[arg(long)]
-    pub cursor: Option<String>,
-    #[arg(long, value_name = "N")]
-    pub limit: Option<u32>,
-}
-
-/// `executor clone <N>`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct ExecutorCloneInput {
-    #[arg(value_name = "N")]
-    pub name: String,
-    /// Create the branch `<N>/<ID>` at origin's integration head.
-    #[arg(long, value_name = "ID")]
-    pub id: Option<String>,
-}
-
-/// `executor install <N>`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct ExecutorInstallInput {
-    #[arg(value_name = "N")]
-    pub name: String,
-}
-
-/// `executor smoke <N>`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct ExecutorSmokeInput {
-    #[arg(value_name = "N")]
-    pub name: String,
-}
-
-/// `executor fetch <N> <ID>`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct ExecutorFetchInput {
-    #[arg(value_name = "N")]
-    pub name: String,
-    #[arg(value_name = "ID")]
-    pub id: String,
-}
-
-/// `run <ID>`: a foreground executor run.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct RunInput {
-    #[arg(value_name = "ID")]
-    pub id: String,
-    #[arg(long, value_name = "N")]
-    pub executor: Option<String>,
-    /// Minutes.
-    #[arg(long, value_name = "MIN")]
-    pub timeout: Option<u32>,
 }
 
 // ----- measure, workflow -----

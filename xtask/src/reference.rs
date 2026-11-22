@@ -110,7 +110,13 @@ pub fn render_cli(pages: &[(Vec<String>, String)]) -> String {
             .collect::<Vec<_>>()
             .join(" ");
         let help = help.replace("\r\n", "\n");
-        s.push_str(&format!("\n## `{title}`\n\n```text\n{}\n```\n", help.trim_end()));
+        let help = help
+            .trim_end()
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        s.push_str(&format!("\n## `{title}`\n\n```text\n{help}\n```\n"));
     }
     s
 }
@@ -376,7 +382,7 @@ mod tests {
         init    Adopt caster\n  lane    Lanes\n          (wrapped description)\n  help    Print this message\n\n\
         Options:\n  --json  JSON output\n";
     const LANE_HELP: &str =
-        "Lanes\n\nUsage: caster lane <COMMAND>\n\nCommands:\n  plan  Plan a lane\n  commit  Commit\n";
+        "Lanes   \n\nUsage: caster lane <COMMAND>  \n\nCommands:\n  plan  Plan a lane\n  commit  Commit\n";
 
     fn fake_help(path: &[String]) -> Result<String> {
         Ok(match path.join(" ").as_str() {
@@ -392,8 +398,13 @@ mod tests {
         let walk = walk_help(&fake_help).unwrap();
         let paths: Vec<String> = walk.iter().map(|(p, _)| p.join(" ")).collect();
         assert_eq!(paths, ["", "init", "lane", "lane plan", "lane commit"]);
+        assert!(
+            walk.iter().any(|(_, help)| help.lines().any(|l| l.trim_end() != l)),
+            "the fixture carries trailing spaces"
+        );
         let cli = render_cli(&walk);
         assert!(cli.starts_with(BANNER));
+        assert!(cli.lines().all(|line| line.trim_end() == line));
         assert!(
             cli.contains("\n## `caster lane plan`\n\n```text\nHelp of lane plan\n\nUsage: caster lane plan\n```\n")
         );

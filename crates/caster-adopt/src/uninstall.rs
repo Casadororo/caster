@@ -10,9 +10,10 @@
 //!   settings file init created and that holds nothing else is deleted, so init then uninstall leaves the
 //!   settings byte-identical;
 //! - a git config key goes back to its earlier value while it still holds the value init set;
-//! - the user config's `[projects.<id>]` entry, the `[[executors]]` entries `setup --executor` added (each while
-//!   it is unchanged), the plugin installation and the plugin calls setup made go with `--scope machine`; the materialised marketplace (its files and its registration) stays while another
-//!   project on this machine still uses it, and the last project out takes it along, whichever setup added it.
+//! - the user config's `[projects.<id>]` entry, the `[[executors]]` entries 0.1's `setup --executor` added (each
+//!   while it is unchanged), the plugin installation and the plugin calls setup made go with `--scope machine`; the
+//!   materialised marketplace (its files and its registration) stays while another project on this machine still
+//!   uses it, and the last project out takes it along, whichever setup added it.
 //!
 //! The git config keys it unsets are steps of the transaction (`Txn::git_config_unset`), so `caster rollback
 //! <txn>` sets them again with the files. The records it consumed move to `adopt/uninstalled/<txn>/`, and
@@ -681,5 +682,24 @@ mod tests {
             ..FileFate::default()
         };
         assert!(is_empty_rest(&f, &rest), "{}", String::from_utf8_lossy(&rest));
+    }
+
+    #[test]
+    fn uninstall_removes_a_recorded_0_1_executor_entry() {
+        let rec = crate::record::ExecutorRec {
+            name: "kimi".into(),
+            kind: "kimi".into(),
+            project: "demo".into(),
+            clone: "C:/work/demo-kimi".into(),
+            home: "C:/home/demo-kimi".into(),
+            cli: "kimi".into(),
+            quota: true,
+        };
+        let text = b"schema = 1\n\n[[executors]]\nname = \"kimi\"\nkind = \"kimi\"\nproject = \"demo\"\nclone = \"C:/work/demo-kimi\"\nhome = \"C:/home/demo-kimi\"\ncli = \"kimi\"\nquota = true\n";
+        let out = remove_executor_entry(text, &rec).unwrap();
+        let doc: toml::Table = String::from_utf8(out).unwrap().parse().unwrap();
+        assert!(!doc.contains_key("executors"));
+        let changed = b"schema = 1\n\n[[executors]]\nname = \"kimi\"\nkind = \"kimi\"\nproject = \"demo\"\nclone = \"C:/elsewhere\"\nhome = \"C:/home/demo-kimi\"\ncli = \"kimi\"\nquota = true\n";
+        assert!(remove_executor_entry(changed, &rec).is_none());
     }
 }

@@ -10,7 +10,7 @@
 
 ## How caster enforces it
 
-`methodology/rules.toml` is the single source. For each rule it holds the text, the reason, the strength, the roles it applies to, the audience, the mechanisms (`hook:`, `cli:`, `git:`, `sandbox:`, `xtask:`) and the test names. From it:
+`methodology/rules.toml` is the single source. For each rule it holds the text, the reason, the strength, the roles it applies to, the audience, the mechanisms (`hook:`, `cli:`, `git:`, `xtask:`) and the test names. From it:
 
 - `cargo run -p xtask -- rules` regenerates the table below, and fails when an enforced rule has no matching test, a chapter cites an unknown rule, or a policy rule ID is missing;
 - `caster init` writes the agent rule blocks: rules for all agents into `AGENTS.md`, rules that only make sense to Claude Code agents into `CLAUDE.md`;
@@ -24,7 +24,6 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-SEND-01 | hard | Tools never initiate contact: no messages, notifications, keypresses or Enter. MCP is pull-only, and hooks answer only their own session's events. |
 | R-CRED-01 | hard | Credentials go only to their vendor's pinned https host. They are never logged, printed, cached or stored, and redirects are never followed. |
 | R-SECRET-01 | hard | Never write a secret into a committed file or the ops dir. Every free-text write passes the secret lint first and is refused on a hit. |
-| R-EXEC-01 | soft | A secondary executor never reaches or learns of the primary: a separate sparse clone, an isolated home, a scrubbed environment, a neutral guard and leak-linted files. |
 | R-LOC-01 | hard | Tools that read Claude Code data are global binaries outside project repositories. A project receives only plain files and POSIX git hooks. |
 | R-CFG-01 | soft | Enforcement reads only the trusted config: the main root's caster.toml, or the integration branch's for merges. A known project with a missing or invalid config runs the universal rules. |
 | R-GIT-01 | soft | Never run a raw git push. Only `caster push` reaches the remote: the private origin, the integration branch, a fast-forward, a gate pass, never forced. |
@@ -40,8 +39,8 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-LANE-01 | soft | Subagents never run background commands. Every command runs in the foreground with a timeout of 600000 ms or less. |
 | R-LANE-02 | soft | Lanes never edit STATUS or DECISIONS, record reviews, decide findings nor run a merge. The merge writes STATUS, only owner decisions reach DECISIONS, only the orchestrator or the engine records reviews and decisions, and no engine step role stages, finishes or aborts a merge: the engine, the merger and the orchestrator do. |
 | R-LANE-03 | soft | Every lane ends with a parseable report of at most report_max_lines Key: value lines (Slice, Commit, Accepted, Changed, Numbers, Deviations, Open, Gate). |
-| R-LANE-04 | hard | Lanes, fixers and executors never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths. |
-| R-PATH-01 | soft | Nobody reads credential paths or executor homes, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself. |
+| R-LANE-04 | hard | Lanes, fixers and subagents never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths. |
+| R-PATH-01 | soft | Nobody reads credential paths, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself. |
 | R-PATH-02 | soft | Lanes and fixers write only inside their own worktree, and the brief writer only under the briefs dir. |
 | R-PATH-03 | soft | The merger writes only inside the integration worktree. |
 | R-REV-01 | soft | Reviewers and digests only read: git read verbs, read-only utilities, read-only caster ops and the configured test commands, with redirections only into build/<ID>/. |

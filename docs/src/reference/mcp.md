@@ -17,7 +17,7 @@ The tools of `caster mcp serve` with the default families, as `tools/list` retur
 | `questions` | yes | `open`, `cursor`, `limit` | List the owner's questions |
 | `owner_state` | yes | none | The hold, the sign-offs and the open questions |
 | `queue_note` | no | **`text`** | Add a note to today's queue |
-| `brief_lint` | yes | `id`, `all`, `executor` | Lint briefs (BR001 to BR009, PLACEHOLDER) |
+| `brief_lint` | yes | `id`, `all` | Lint briefs (BR001 to BR009, PLACEHOLDER) |
 | `lane_plan` | yes | **`id`**, `base`, `picks`, `inline`, `resume` | The exact Agent launch for a slice |
 | `lane_report` | yes | **`id`** | Show a slice's recorded lane report |
 | `gate_last` | yes | `tree` | The last gate record for a tree |

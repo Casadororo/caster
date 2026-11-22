@@ -22,13 +22,11 @@ mod snapshot;
 pub mod studies;
 
 pub use derive::{SliceFacts, known_ids};
-pub use evidence::RunEvidence;
 pub use ops::*;
 pub use snapshot::{CARD_TEXT_MAX, action_fact, card_text};
 
 use caster_contracts::CasterError;
 use caster_contracts::config::ProjectConfig;
-use caster_contracts::exec::RunSummary;
 use caster_contracts::flow::{GateRecord, Plan};
 use caster_contracts::ids::SliceId;
 use caster_contracts::ledger::LedgerLine;
@@ -54,7 +52,7 @@ pub struct Evidence {
     /// Commits of the integration branch that name an ID-shaped token (`git log -E --grep` with the grammar's ERE),
     /// newest first, with trailers. The lane branches' own commits are in [`Evidence::lane_commits`].
     pub commits: Vec<CommitInfo>,
-    /// Lane branches and executor refs, newest first.
+    /// Lane branches, newest first.
     pub refs: Vec<RefInfo>,
     pub worktrees: Vec<WorktreeInfo>,
     pub ledger: Vec<LedgerLine>,
@@ -66,7 +64,7 @@ pub struct Evidence {
     pub stamp: Stamp,
     /// The project config the evidence was read with (stall time, owner gates, conventions, paths).
     pub config: ProjectConfig,
-    /// Each lane branch's or executor ref's own commits (`<integration>..<ref>`), newest first, by full ref name.
+    /// Each lane branch's own commits (`<integration>..<ref>`), newest first, by full ref name.
     pub lane_commits: BTreeMap<String, Vec<CommitInfo>>,
     /// Whether `<remote>/<integration_branch>` exists.
     pub remote_known: bool,
@@ -80,8 +78,6 @@ pub struct Evidence {
     pub verify_digests: Vec<String>,
     /// The trees of the lane heads, by commit.
     pub trees: BTreeMap<String, String>,
-    /// Executor runs, from `<ops>/runs/`.
-    pub runs: Vec<RunEvidence>,
     /// Recorded lanes (`<ops>/lanes.json`).
     pub lanes: Vec<LaneInfo>,
     /// Subagents of this repository's live sessions.
@@ -294,11 +290,4 @@ impl Collector {
     pub fn spawn(self) -> (Receiver<StatusSnapshot>, Sender<Command>) {
         self.start()
     }
-}
-
-/// The summary files of a project's executor runs, newest first.
-pub fn run_summaries(e: &Evidence) -> Vec<RunSummary> {
-    let mut v: Vec<RunSummary> = e.runs.iter().filter_map(|r| r.summary.clone()).collect();
-    v.sort_by_key(|s| std::cmp::Reverse(s.started_at));
-    v
 }

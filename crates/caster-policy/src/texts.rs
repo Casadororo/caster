@@ -1,69 +1,9 @@
-//! The words of a deny. With the `primary` feature a deny says what was found and the command to use instead;
-//! without it, and always for the guard, it says only that the action is not permitted, plus a neutral hint:
-//! no rule ID, no rule text, no tool name (architecture §7.6).
+//! The words of a deny: what was found and the command to use instead.
 
-use crate::engine::{Hit, Rule, What};
-
-/// The reason every guard deny carries.
-pub const GUARD_REASON: &str = "not permitted in this sandbox";
-
-/// The neutral kinds a guard verdict's `rule` may hold, in no particular order: `neutral_kind` returns one of them
-/// (a test keeps the two together), and a hint is printed only for one of these.
-pub const GUARD_KINDS: &[&str] = &[
-    "path", "publish", "hooks", "history", "branch", "command", "dynamic", "input",
-];
-
-/// The neutral kind of a deny: what the guard's `explain` prints and what a guard verdict's `rule` holds.
-pub(crate) fn neutral_kind(h: &Hit) -> &'static str {
-    match (h.rule, &h.what) {
-        (Rule::Git01, _) => "publish",
-        (Rule::Git02, _) => "hooks",
-        (Rule::Git03, _) => "history",
-        (Rule::Git04, _) => "branch",
-        (Rule::Dynamic, _) | (_, What::NotLiteral(_)) => "dynamic",
-        (Rule::Parse, _) => "input",
-        (
-            _,
-            What::DeniedCommand(_)
-            | What::Owner(_)
-            | What::ReviewWrite(_)
-            | What::MergeWrite(_)
-            | What::AppLaunch(_)
-            | What::AppScriptUnread(_),
-        ) => "command",
-        _ => "path",
-    }
-}
-
-/// The neutral hint for a kind.
-pub(crate) fn neutral_hint(kind: &str) -> &'static str {
-    match kind {
-        "publish" => "commit your work locally",
-        "hooks" => "let the repository hooks run",
-        "history" => "add new commits instead of rewriting history",
-        "branch" => "stay on your branch",
-        "dynamic" => "write the command and its paths literally",
-        "input" => "write the command in a simpler form",
-        "command" => "this command is not available here",
-        _ => "stay inside this repository",
-    }
-}
+use crate::engine::{Hit, What};
 
 /// The reason and hint of a deny from `check_bash` or `check_path`.
 pub(crate) fn texts(h: &Hit) -> (String, Option<String>) {
-    #[cfg(feature = "primary")]
-    {
-        rich(h)
-    }
-    #[cfg(not(feature = "primary"))]
-    {
-        let kind = neutral_kind(h);
-        (GUARD_REASON.to_string(), Some(neutral_hint(kind).to_string()))
-    }
-}
-
-#[cfg(feature = "primary")]
-fn rich(h: &Hit) -> (String, Option<String>) {
     let s = |x: &str| Some(x.to_string());
     match &h.what {
         What::Unparsable => (
@@ -176,7 +116,6 @@ fn rich(h: &Hit) -> (String, Option<String>) {
             format!("`{path}` is a credential path; no agent reads or writes it"),
             None,
         ),
-        What::ExecutorHome => ("executor homes are never read or written by agents".into(), None),
         What::OpsWrite(path) => (
             format!("`{path}` holds caster's own records; agents do not write it"),
             s("use the caster command that records it"),
@@ -218,53 +157,5 @@ fn rich(h: &Hit) -> (String, Option<String>) {
             format!("`{word}` is computed when the command runs, so it cannot be checked"),
             s("write the path literally"),
         ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn policy_neutral_kinds_are_exactly_the_guard_kinds() {
-        let hits = [
-            Hit {
-                rule: Rule::Git01,
-                what: What::NoVerify,
-            },
-            Hit {
-                rule: Rule::Git02,
-                what: What::NoVerify,
-            },
-            Hit {
-                rule: Rule::Git03,
-                what: What::NoVerify,
-            },
-            Hit {
-                rule: Rule::Git04,
-                what: What::NoVerify,
-            },
-            Hit {
-                rule: Rule::Dynamic,
-                what: What::Dynamic,
-            },
-            Hit {
-                rule: Rule::Parse,
-                what: What::Unparsable,
-            },
-            Hit {
-                rule: Rule::Exec01,
-                what: What::DeniedCommand("x".into()),
-            },
-            Hit {
-                rule: Rule::Path01,
-                what: What::Outside("p".into(), "write"),
-            },
-        ];
-        let mut got: Vec<&str> = hits.iter().map(neutral_kind).collect();
-        got.sort_unstable();
-        let mut want = GUARD_KINDS.to_vec();
-        want.sort_unstable();
-        assert_eq!(got, want);
     }
 }

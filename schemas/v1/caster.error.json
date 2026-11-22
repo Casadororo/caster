@@ -84,7 +84,6 @@
         "REVIEW_STALE",
         "NOT_FOUND",
         "BRIEF_LINT",
-        "BRIEF_LEAK",
         "BRIEF_UNCOMMITTED",
         "ACCEPTANCE_FAILED",
         "HOLD_ACTIVE",

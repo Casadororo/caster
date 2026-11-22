@@ -65,7 +65,7 @@
           "default": "full"
         },
         "executor": {
-          "description": "`claude` or an executor name.",
+          "description": "`claude`; a 0.1 brief may name a removed executor.",
           "type": "string",
           "default": ""
         },

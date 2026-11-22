@@ -40,7 +40,6 @@ fn verdict_word(v: Verdict) -> &'static str {
 fn kind_word(k: RunKind) -> &'static str {
     match k {
         RunKind::Workflow => "workflow",
-        RunKind::Executor => "executor",
         _ => "agent",
     }
 }
@@ -66,9 +65,7 @@ pub(crate) fn action_fact(a: &NextAction) -> String {
         ActionKind::Review => format!("{id} is ready for review ({why})."),
         ActionKind::Resume | ActionKind::Relaunch => format!("{id} was cut ({why})."),
         ActionKind::CheckStalled => format!("{id} is stalled ({why})."),
-        ActionKind::CheckRun => format!("The executor run of {id} needs a check ({why})."),
         ActionKind::Launch => format!("{id} is ready to launch ({why})."),
-        ActionKind::LaunchExecutor => format!("{id} is ready for its executor ({why})."),
         ActionKind::Brief => format!("{id} has no brief yet ({why})."),
         ActionKind::AskOwner => format!("The owner is needed: {why}."),
         _ => format!("{id}: {why}."),
@@ -175,18 +172,6 @@ pub(crate) fn card_text(c: &StatusCard, extra: &[String]) -> String {
         }
         s.push('.');
         lines.push((3, s));
-    }
-    for e in &c.executors {
-        let mut s = format!("Executor {}", e.name);
-        match &e.running {
-            Some(id) => s.push_str(&format!(" runs {id}")),
-            None => s.push_str(" is idle"),
-        }
-        if let Some(p) = e.window_used_pct {
-            s.push_str(&format!(", window {p} % used"));
-        }
-        s.push('.');
-        lines.push((4, s));
     }
     for a in &c.next {
         lines.push((3, action_fact(a)));

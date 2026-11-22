@@ -7,7 +7,7 @@ expression: "redact(&render_for(name, \"rust\"))"
 # this block.
 [[hooks]]
 event = "PreToolUse"
-command = '"C:/x/exec home/caster/caster-guard.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall'
+command = '"C:/x/exec home/caster/sandbox-check.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall'
 timeout = 10
 
 [[permission.rules]]

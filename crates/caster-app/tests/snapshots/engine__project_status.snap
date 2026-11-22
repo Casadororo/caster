@@ -45,7 +45,6 @@ expression: "pinned(&redact(v, scratch))"
       "verdict": "go",
       "resets_in_min": null
     },
-    "executors": [],
     "next": [
       {
         "rank": 1,
@@ -144,7 +143,6 @@ expression: "pinned(&redact(v, scratch))"
   ],
   "lanes": [],
   "sessions": [],
-  "runs": [],
   "questions": [],
   "usage": [],
   "stamp": "[stamp]",

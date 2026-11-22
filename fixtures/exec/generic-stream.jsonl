@@ -1,6 +1,0 @@
-starting the agent
-{"event":"chat","data":{"say":"Looking at the task."}}
-{"type":"tool_call","tool":"edit","session_id":"g-1"}
-{"type":"tool_result","tool":"edit"}
-progress 50%
-{"type":"result","result":"Commit: 9c1d2e3\nAccepted: no","usage":{"input_tokens":900,"output_tokens":40}}

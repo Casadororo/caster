@@ -26,7 +26,6 @@ Options:
           - undecided:    The review has findings without a decision
           - stale-review: The lane HEAD moved after the review's sha
           - gate-missing: A lane commit without a gate record
-          - run-dead:     An executor run lock whose process is gone, with no summary
 
       --cursor <CURSOR>
           The `next_cursor` of the previous page

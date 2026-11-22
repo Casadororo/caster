@@ -150,7 +150,7 @@ fn push_refuses_gate_missing() {
 #[test]
 fn push_refuses_subagent_caller() {
     let w = ahead(&public_config());
-    for role in ["lane", "merger", "reviewer", "fixer", "subagent", "executor"] {
+    for role in ["lane", "merger", "reviewer", "fixer", "subagent", "executor", "typo"] {
         let e = w.push_with(&w.ctx_with(&[("CASTER_ROLE", role)])).unwrap_err();
         assert_eq!(e.code, ErrorCode::PushRemote, "{role}");
     }
@@ -168,6 +168,19 @@ fn push_refuses_subagent_caller() {
     let pushed = w.push_with(&w.ctx_with(&[("CASTER_ROLE", "orchestrator")])).unwrap();
     assert!(pushed.pushed);
     assert_eq!(origin_main(&w), w.repo.head());
+}
+
+#[test]
+fn push_plans_for_the_non_agent_roles_and_a_blank_role() {
+    let w = ahead(&public_config());
+    let mut reg = caster_op::Registry::new();
+    caster_merge::register(&mut reg);
+    for role in ["orchestrator", "owner", "interactive", " "] {
+        let mut ctx = w.ctx_with(&[("CASTER_ROLE", role)]);
+        ctx.opts.plan = true;
+        let planned = reg.run_json(&ctx, "push", serde_json::json!({})).unwrap();
+        assert_eq!(planned.json["pushed"], false, "{role}");
+    }
 }
 
 #[test]

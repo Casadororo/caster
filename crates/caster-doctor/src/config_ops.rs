@@ -74,7 +74,7 @@ enum Seg {
     Index(usize),
 }
 
-/// `executors[0].clone` as `executors`, `0`, `clone`. `None` for a malformed key.
+/// `owner_gates[0].name` as `owner_gates`, `0`, `name`. `None` for a malformed key.
 fn segments(key: &str) -> Option<Vec<Seg>> {
     let mut out = Vec::new();
     for part in key.trim().split('.') {
@@ -146,7 +146,7 @@ pub(crate) fn get(ctx: &Ctx, key: &str) -> Result<ConfigGet, CasterError> {
     let segs = segments(key).ok_or_else(|| unknown_key(key))?;
     let doc = caster_core::config::explain(key).ok_or_else(|| unknown_key(key))?;
     let mut out = ConfigGet::default();
-    // The key as asked (`executors[0].clone`), not its pattern (`executors[].clone`).
+    // The key as asked (`owner_gates[0].name`), not its pattern (`owner_gates[].name`).
     out.key = key.to_string();
     let (value, source) = match doc.file {
         ConfigFile::User => {
@@ -319,11 +319,11 @@ mod tests {
     #[test]
     fn doctor_config_key_segments() {
         assert_eq!(
-            segments("executors[0].clone"),
+            segments("owner_gates[0].name"),
             Some(vec![
-                Seg::Key("executors".into()),
+                Seg::Key("owner_gates".into()),
                 Seg::Index(0),
-                Seg::Key("clone".into())
+                Seg::Key("name".into())
             ])
         );
         assert_eq!(segments("gate.verify").map(|s| s.len()), Some(2));

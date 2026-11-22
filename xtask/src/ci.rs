@@ -318,20 +318,6 @@ pub fn steps(root: &Path, args: &CiArgs, tools: &Tools) -> Vec<Step> {
                 "warnings",
             ],
         ),
-        cargo_step(
-            "clippy-guard",
-            &[
-                "clippy",
-                "-p",
-                "caster-policy",
-                "--no-default-features",
-                "--all-targets",
-                "--locked",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        ),
         cargo_step("build", &["build", "--workspace", "--bins", "--locked"]),
         cargo_step(
             "test",
@@ -343,11 +329,6 @@ pub fn steps(root: &Path, args: &CiArgs, tools: &Tools) -> Vec<Step> {
                 CANARY_FEATURES,
                 "--tests",
             ],
-        )
-        .with_env(CI_TRUE),
-        cargo_step(
-            "test-guard",
-            &["test", "-p", "caster-policy", "--no-default-features", "--locked"],
         )
         .with_env(CI_TRUE),
         cargo_step(
@@ -890,10 +871,8 @@ mod tests {
             [
                 "fmt",
                 "clippy",
-                "clippy-guard",
                 "build",
                 "test",
-                "test-guard",
                 "doctest",
                 "check",
                 "guard-scan",

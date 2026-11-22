@@ -1,14 +1,13 @@
 //! Unit tests and goldens of the templates: every template renders for every preset, the goldens, line
-//! endings, the leak lint of what an executor sees, and the filters.
+//! endings and the filters.
 
 use super::*;
-use caster_contracts::LEAK_TERMS;
 use caster_contracts::config::ProjectConfig;
 use serde_json::json;
 
 const ID: &str = "acme-api";
 
-/// Rules covering both audiences; the `all` texts pass the leak lint, like the real ones must.
+/// Rules covering both audiences.
 fn sample_rules() -> Value {
     json!([
         {"id": "R-SECRET-01", "tags": ["secrets"], "text": "Never write a secret into a committed file.",
@@ -62,7 +61,7 @@ fn ctx_for(name: &str, preset: &str) -> TemplateCtx {
             c.insert("run", json!(["cargo test -p parser"]));
         }
         "executors/kimi.block.toml.j2" | "executors/codex.block.toml.j2" => {
-            c.insert("guard", json!(r"C:\x\exec home\caster\caster-guard.exe"));
+            c.insert("guard", json!(r"C:\x\exec home\caster\sandbox-check.exe"));
             c.insert("policy", json!("/x/exec-home/caster/guard-policy.json"));
             c.insert("deny", json!(["Shell(git push*)", "Shell(git config*)"]));
         }
@@ -99,11 +98,6 @@ fn render_for(name: &str, preset: &str) -> String {
 
 fn redact(text: &str) -> String {
     text.replace(VERSION, "[version]")
-}
-
-fn leak_hits(text: &str) -> Vec<&'static str> {
-    let lower = text.to_lowercase();
-    LEAK_TERMS.iter().copied().filter(|t| lower.contains(t)).collect()
 }
 
 #[test]
@@ -232,32 +226,6 @@ fn templates_init_files_pass_git_diff_check() {
 }
 
 #[test]
-fn templates_executor_files_contain_no_leak_term() {
-    // Everything an executor can see: its brief, its vendor blocks and launchers, and the files of the clone's
-    // sparse tree that caster writes (AGENTS.md, the hooks, .gitattributes, .gitignore).
-    let mut seen = Vec::new();
-    for name in list("executors/") {
-        seen.push((name.to_string(), source(name).unwrap().to_string()));
-        for preset in PRESETS {
-            seen.push((format!("{name} ({preset})"), render_for(name, preset)));
-        }
-    }
-    for name in ["AGENTS.md.j2", "gitattributes.fragment", "gitignore.fragment"]
-        .into_iter()
-        .chain(list("hooks/"))
-    {
-        for preset in PRESETS {
-            seen.push((format!("{name} ({preset})"), render_for(name, preset)));
-        }
-    }
-    assert!(seen.len() > 40);
-    for (what, text) in seen {
-        let hits = leak_hits(&text);
-        assert!(hits.is_empty(), "{what} contains leak terms {hits:?}");
-    }
-}
-
-#[test]
 fn templates_rules_blocks_split_by_audience() {
     let agents = render_for("AGENTS.md.j2", "rust");
     let claude = render_for("CLAUDE.md.j2", "rust");
@@ -297,9 +265,6 @@ fn templates_rules_blocks_follow_rules_toml() {
         assert!(home.contains(&tag), "{} missing from its block", r.id);
         assert!(!other.contains(&tag), "{} in the wrong block", r.id);
     }
-    // AGENTS.md is in every executor's sparse tree, so the published rules pass the leak lint (§12.4).
-    let hits = leak_hits(&agents);
-    assert!(hits.is_empty(), "AGENTS.md with the real rules leaks {hits:?}");
 }
 
 #[test]
@@ -307,10 +272,6 @@ fn templates_caster_toml_parses_into_the_project_config() {
     let default_keys = serde_json::to_value(ProjectConfig::default()).unwrap();
     for preset in PRESETS {
         let mut c = ctx_for("caster.toml.j2", preset);
-        c.insert(
-            "executors",
-            json!([{"name": "kimi", "tools": ["git"], "forbidden_terms": ["acme-internal"]}, {"name": "codex"}]),
-        );
         c.set("git.require_private", json!(false));
         let text = render("caster.toml.j2", &c).unwrap();
         let table: toml::Table = toml::from_str(&text).unwrap_or_else(|e| panic!("{preset}: {e}\n{text}"));
@@ -319,9 +280,6 @@ fn templates_caster_toml_parses_into_the_project_config() {
             let known = default_keys
                 .get(section)
                 .unwrap_or_else(|| panic!("{preset}: unknown section {section}"));
-            if section == "executors" {
-                continue;
-            }
             if let (Some(inner), Some(known)) = (v.as_table(), known.as_object()) {
                 for key in inner.keys() {
                     assert!(known.contains_key(key), "{preset}: unknown key {section}.{key}");
@@ -336,9 +294,6 @@ fn templates_caster_toml_parses_into_the_project_config() {
             caster_contracts::config::GateVerify::Command(preset_gate(preset, "verify"))
         );
         assert_eq!(cfg.gate.fast, preset_gate(preset, "fast"));
-        assert!(cfg.executors["kimi"].enabled);
-        assert_eq!(cfg.executors["kimi"].forbidden_terms, ["acme-internal"]);
-        assert_eq!(cfg.executors["codex"].brief_max_words, 300);
         assert_eq!(cfg.git.require_private, caster_contracts::config::RequirePrivate::Off);
     }
 }
@@ -611,7 +566,7 @@ fn templates_vendor_blocks_are_tables_only() {
     assert_eq!(
         hook["command"].as_str(),
         Some(
-            r#""C:/x/exec home/caster/caster-guard.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
+            r#""C:/x/exec home/caster/sandbox-check.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
         )
     );
     let rules = kimi["permission"]["rules"].as_array().unwrap();
@@ -660,7 +615,7 @@ fn templates_codex_block_wires_the_guard() {
     assert_eq!(
         handler["command"].as_str(),
         Some(
-            r#""C:/x/exec home/caster/caster-guard.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
+            r#""C:/x/exec home/caster/sandbox-check.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
         )
     );
     // Appended to a config with its own tables and hooks, the file still parses and keeps both groups.

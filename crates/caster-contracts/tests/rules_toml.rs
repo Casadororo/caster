@@ -11,7 +11,6 @@ const RULES: &[(&str, Strength)] = &[
     ("R-SEND-01", Strength::Hard),
     ("R-CRED-01", Strength::Hard),
     ("R-SECRET-01", Strength::Hard),
-    ("R-EXEC-01", Strength::Soft),
     ("R-LOC-01", Strength::Hard),
     ("R-CFG-01", Strength::Soft),
     ("R-GIT-01", Strength::Soft),
@@ -46,7 +45,6 @@ const MANDATED: &[&str] = &[
     "config_scope_*",
     "discover_trusted_ignores_worktree_copy",
     "git_push_uses_explicit_refspec",
-    "leak_lint_cases",
     "brief_lint_br009",
     "secret_lint_*",
     "policy_table_r_git_01",
@@ -64,7 +62,6 @@ const MANDATED: &[&str] = &[
     "policy_table_r_rev_01",
     "policy_table_r_proj",
     "git_option_abbrev_and_bundles",
-    "guard_policy_cases",
     "claude_quota_canary_absent",
     "claude_quota_host_pinned",
     "http_client_refuses_redirect",
@@ -97,7 +94,6 @@ const MANDATED: &[&str] = &[
     "merge_stage_refuses_protected",
     "merge_finish_reads_verify_from_integration",
     "report_has_no_canary",
-    "guard_reasons_are_neutral",
 ];
 
 /// The xtask checks of architecture §7.16.
@@ -198,8 +194,8 @@ fn rules_toml_skeleton_is_complete() {
         }
     }
 
-    // Claude-specific rules never reach an executor's AGENTS.md (architecture §12.4).
-    for id in ["R-CLAUDE-01", "R-WF-01", "R-WF-02", "R-REV-03", "R-EXEC-01", "R-OWN-02"] {
+    // Claude-specific rules never reach the AGENTS.md block.
+    for id in ["R-CLAUDE-01", "R-WF-01", "R-WF-02", "R-REV-03", "R-OWN-02"] {
         assert_eq!(file.get(id).unwrap().audience, Audience::Claude, "{id}: audience");
     }
 

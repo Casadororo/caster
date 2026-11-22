@@ -171,14 +171,6 @@ impl World {
         .unwrap();
     }
 
-    /// A run lock for `id` under executor `exec` held by `pid` on this machine.
-    pub fn run_lock(&self, exec: &str, id: &str, pid: u32) {
-        let dir = self.ops.join("runs").join(exec);
-        std::fs::create_dir_all(&dir).unwrap();
-        let lock = json!({"pid": pid, "started_at": self.now().to_rfc3339(), "host": ""});
-        std::fs::write(dir.join(format!("{id}.lock")), lock.to_string()).unwrap();
-    }
-
     /// Writes the plan file into the work tree, uncommitted (the plan is read from the work tree first).
     pub fn plan_file(&self, toml: &str) {
         let rel = self.repo.project_config().paths.plan.clone();

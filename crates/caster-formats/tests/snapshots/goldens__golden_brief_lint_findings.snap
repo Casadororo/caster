@@ -1,6 +1,6 @@
 ---
 source: crates/caster-formats/tests/goldens.rs
-expression: "brief::lint(&b, &BriefSection::default(), &lc)"
+expression: "brief::lint(&b, &cfg, &lc)"
 ---
 [
   {
@@ -35,7 +35,7 @@ expression: "brief::lint(&b, &BriefSection::default(), &lc)"
   },
   {
     "rule": "BR002",
-    "message": "18 prose words, over the executor's limit of 10",
+    "message": "12 prose words, over max_words 10",
     "line": null
   },
   {
@@ -57,11 +57,6 @@ expression: "brief::lint(&b, &BriefSection::default(), &lc)"
     "rule": "BR007",
     "message": "the title's ID `BAD` does not match the file name's `G1-S2`",
     "line": 1
-  },
-  {
-    "rule": "BR008",
-    "message": "contains the forbidden term `orchestrat`",
-    "line": 4
   },
   {
     "rule": "BR009",

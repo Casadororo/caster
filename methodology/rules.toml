@@ -2,9 +2,8 @@
 #
 # One [[rule]] per rule ID. `strength`: hard (a mechanism outside the agent's reach), soft (a Claude Code
 # hook) or discipline (prose only). `applies_to`: role names, or "all". `audience`: "all" rules go into the
-# AGENTS.md block that executors see, so their text must pass the leak lint; "claude" rules go into the
-# CLAUDE.md block. `enforced_by`: hook:<handler>, cli:<op>, git:<hook>, sandbox:<layer>, xtask:<check> or
-# discipline. `tests`: test-name globs (a trailing * matches any suffix).
+# AGENTS.md block; "claude" rules go into the CLAUDE.md block. `enforced_by`: hook:<handler>, cli:<op>,
+# git:<hook>, xtask:<check> or discipline. `tests`: test-name globs (a trailing * matches any suffix).
 #
 # The bootstrap writes every field except `text` and `why`, which slice F9 fills; no other field changes
 # without a reviewed change (`rules_toml_skeleton_is_complete` in caster-contracts checks them).
@@ -66,32 +65,10 @@ tests = [
 ]
 
 [[rule]]
-id = "R-EXEC-01"
-tags = ["exec", "sandbox"]
-text = "A secondary executor never reaches or learns of the primary: a separate sparse clone, an isolated home, a scrubbed environment, a neutral guard and leak-linted files."
-why = "An unattended executor acts on whatever it can see. Isolation built into the structure holds even when the executor misbehaves or its instructions drift."
-strength = "soft"
-applies_to = ["executor"]
-audience = "claude"
-enforced_by = [
-  "sandbox:clone",
-  "sandbox:home",
-  "sandbox:env",
-  "sandbox:guard",
-  "cli:brief.lint",
-  "xtask:guard-scan",
-]
-tests = [
-  "guard_policy_cases",
-  "guard_reasons_are_neutral",
-  "leak_lint_cases",
-]
-
-[[rule]]
 id = "R-LOC-01"
 tags = ["locality", "adopt"]
 text = "Tools that read Claude Code data are global binaries outside project repositories. A project receives only plain files and POSIX git hooks."
-why = "Code vendored into a repository runs in every clone, including an executor's. Keeping it global confines Claude Code access to the owner's machine."
+why = "Code vendored into a repository runs in every clone. Keeping it global confines Claude Code access to the owner's machine."
 strength = "hard"
 applies_to = ["all"]
 audience = "claude"
@@ -126,10 +103,9 @@ applies_to = [
   "digest",
   "subagent",
   "interactive",
-  "executor",
 ]
 audience = "all"
-enforced_by = ["hook:pre-tool-use", "cli:push", "git:pre-push", "sandbox:guard"]
+enforced_by = ["hook:pre-tool-use", "cli:push", "git:pre-push"]
 tests = ["policy_table_r_git_01", "git_push_uses_explicit_refspec", "push_refuses_*"]
 
 [[rule]]
@@ -140,7 +116,7 @@ why = "The pre-commit hook is the verify step. A commit that skips it hands unte
 strength = "soft"
 applies_to = ["all"]
 audience = "all"
-enforced_by = ["hook:pre-tool-use", "sandbox:guard", "cli:merge.finish"]
+enforced_by = ["hook:pre-tool-use", "cli:merge.finish"]
 tests = ["policy_table_r_git_02", "git_option_abbrev_and_bundles"]
 
 [[rule]]
@@ -151,7 +127,7 @@ why = "Rewritten history invalidates reviews, gate records and every worktree ba
 strength = "soft"
 applies_to = ["all"]
 audience = "all"
-enforced_by = ["hook:pre-tool-use", "sandbox:guard", "cli:merge.stage", "cli:merge.finish"]
+enforced_by = ["hook:pre-tool-use", "cli:merge.stage", "cli:merge.finish"]
 tests = [
   "policy_table_r_git_03",
   "a_replace_ref_is_refused_by_the_fix_record_and_the_merge",
@@ -212,7 +188,6 @@ applies_to = [
   "scribe",
   "digest",
   "subagent",
-  "executor",
 ]
 audience = "claude"
 enforced_by = [
@@ -244,7 +219,6 @@ applies_to = [
   "digest",
   "subagent",
   "interactive",
-  "executor",
 ]
 audience = "claude"
 enforced_by = ["hook:user-prompt", "hook:session-start", "cli:up"]
@@ -360,10 +334,10 @@ tests = ["subagent_stop_blocks_malformed_report_once"]
 [[rule]]
 id = "R-LANE-04"
 tags = ["lane", "protected"]
-text = "Lanes, fixers and executors never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths."
+text = "Lanes, fixers and subagents never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths."
 why = "Protected paths hold the process itself: config, hooks, workflows, briefs, plan and records. A worker that edits them can rewrite its own rules."
 strength = "hard"
-applies_to = ["lane", "fixer", "subagent", "executor"]
+applies_to = ["lane", "fixer", "subagent"]
 audience = "all"
 enforced_by = ["hook:pre-tool-use", "cli:merge.stage"]
 tests = ["policy_table_r_lane_04", "protected_path_write_denied", "merge_stage_refuses_protected"]
@@ -371,7 +345,7 @@ tests = ["policy_table_r_lane_04", "protected_path_write_denied", "merge_stage_r
 [[rule]]
 id = "R-PATH-01"
 tags = ["paths", "credentials"]
-text = "Nobody reads credential paths or executor homes, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself."
+text = "Nobody reads credential paths, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself."
 why = "Credentials leak through reads, and hand-written ops or gate records forge the evidence that stages and merges rely on."
 strength = "soft"
 applies_to = ["all"]

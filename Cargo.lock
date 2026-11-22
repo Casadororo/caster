@@ -452,23 +452,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "caster-guard"
-version = "0.1.0"
-dependencies = [
- "assert_cmd",
- "caster-contracts",
- "caster-policy",
- "insta",
- "predicates",
- "proptest",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
-]
-
-[[package]]
 name = "caster-hooks"
 version = "0.1.0"
 dependencies = [

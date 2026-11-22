@@ -55,7 +55,7 @@
       ]
     },
     "LintFinding": {
-      "description": "One lint finding (`BR001` ... `BR009`, or a leak term).",
+      "description": "One lint finding (`BR001` ... `BR009`).",
       "type": "object",
       "properties": {
         "rule": {

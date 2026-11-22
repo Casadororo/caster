@@ -152,14 +152,6 @@ pub(crate) fn parse_span(s: &str) -> Option<Duration> {
     }
 }
 
-/// The percent used of a usage's window, rounded.
-pub(crate) fn window_pct(u: &Usage, label: &str) -> Option<u32> {
-    u.windows
-        .iter()
-        .find(|w| w.label == label)
-        .map(|w| w.used.clamp(0.0, 1000.0).round() as u32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

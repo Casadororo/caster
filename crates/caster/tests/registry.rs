@@ -112,11 +112,6 @@ fn mcp_roles_follow_the_gating_table() {
             assert_eq!(m.allows(r), asks, "{}: {} access", m.tool, r.as_str());
         }
         assert!(!m.allows(Role::Digest), "{}: digests get none", m.tool);
-        assert!(
-            !m.allows(Role::Executor),
-            "{}: executors never reach the MCP server",
-            m.tool
-        );
         assert_eq!(
             m.allows(Role::Lane),
             lane_tools.contains(&m.tool) || asks,

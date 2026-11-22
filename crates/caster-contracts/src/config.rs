@@ -40,8 +40,6 @@ pub struct ProjectConfig {
     pub engine: EngineSection,
     pub policy: PolicySection,
     pub measure: MeasureSection,
-    /// Executors this project allows, by name. None by default.
-    pub executors: BTreeMap<String, ProjectExecutor>,
     /// Question markers for `owner_language = "custom"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub questions: Option<QuestionsSection>,
@@ -69,7 +67,6 @@ impl Default for ProjectConfig {
             engine: EngineSection::default(),
             policy: PolicySection::default(),
             measure: MeasureSection::default(),
-            executors: BTreeMap::new(),
             questions: None,
         }
     }
@@ -228,7 +225,7 @@ impl Default for GitSection {
     }
 }
 
-/// `[guard]`: paths no lane, fixer or executor may change. `{paths.<key>}` expands to that path.
+/// `[guard]`: paths no lane or fixer may change. `{paths.<key>}` expands to that path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -693,7 +690,7 @@ impl Default for OwnerSection {
         Self {
             go_words: Vec::new(),
             hold_words: Vec::new(),
-            hold_blocks: strings(&["lane", "brief-writer", "executor"]),
+            hold_blocks: strings(&["lane", "brief-writer"]),
         }
     }
 }
@@ -812,33 +809,6 @@ pub struct MeasureSection {
     pub categories: BTreeMap<String, String>,
 }
 
-/// `[executors.<name>]`: an executor this project allows (a process fact).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct ProjectExecutor {
-    pub enabled: bool,
-    pub brief_max_words: u32,
-    /// Added to the leak lint (architecture §12.4).
-    pub forbidden_terms: Vec<String>,
-    /// Toolchain binaries linked into the executor's PATH shim.
-    pub tools: Vec<String>,
-    /// Extra paths hidden from the executor's sparse checkout.
-    pub hide: Vec<String>,
-}
-
-impl Default for ProjectExecutor {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            brief_max_words: 300,
-            forbidden_terms: Vec::new(),
-            tools: Vec::new(),
-            hide: Vec::new(),
-        }
-    }
-}
-
 /// `[questions]`: custom question markers, for `owner_language = "custom"`. Unset keys keep the `en` marker.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -870,7 +840,6 @@ pub struct UserConfig {
     pub ops: OpsSection,
     /// Project entries written by `setup`, keyed by project ID.
     pub projects: BTreeMap<String, UserProject>,
-    pub executors: Vec<UserExecutor>,
     /// Budget settings per provider (`[budget.claude]`).
     pub budget: BTreeMap<String, BudgetCfg>,
     /// `cost_eq` weights per model family (`[cost_weights.default]`, `[cost_weights.opus]` ...).
@@ -885,7 +854,6 @@ impl Default for UserConfig {
             claude: ClaudeSection::default(),
             ops: OpsSection::default(),
             projects: BTreeMap::new(),
-            executors: Vec::new(),
             budget: BTreeMap::from([("claude".to_string(), BudgetCfg::default())]),
             cost_weights: BTreeMap::from([("default".to_string(), CostWeights::default())]),
             quota: QuotaSection::default(),
@@ -937,46 +905,6 @@ impl Default for UserProject {
         Self {
             repo: String::new(),
             orchestrator: "auto".into(),
-        }
-    }
-}
-
-/// `[[executors]]` in the user config: where an executor lives on this machine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct UserExecutor {
-    pub name: String,
-    /// Adapter: `kimi`, `codex` or `generic`.
-    pub kind: String,
-    pub project: String,
-    /// A separate clone; never a worktree of the primary.
-    pub clone: String,
-    /// The isolated vendor home; caster records its location, never its contents.
-    pub home: String,
-    pub cli: String,
-    pub quota: bool,
-    /// Extra directories allowed on the executor's PATH.
-    pub path_extra: Vec<String>,
-    /// Extra variable names passed through.
-    pub env_pass: Vec<String>,
-    /// Adapter-specific settings as plain strings (a generic adapter's field map).
-    pub fields: BTreeMap<String, String>,
-}
-
-impl Default for UserExecutor {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            kind: "generic".into(),
-            project: String::new(),
-            clone: String::new(),
-            home: String::new(),
-            cli: String::new(),
-            quota: true,
-            path_extra: Vec::new(),
-            env_pass: Vec::new(),
-            fields: BTreeMap::new(),
         }
     }
 }

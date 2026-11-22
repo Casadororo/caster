@@ -395,11 +395,7 @@ impl RenderText for Out<BriefNewOutput> {
             .ok()
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default();
-        let _ = writeln!(
-            out,
-            "wrote {} ({mode} brief of {}, executor {})",
-            self.path, self.id, self.executor
-        );
+        let _ = writeln!(out, "wrote {} ({mode} brief of {})", self.path, self.id);
     }
 }
 

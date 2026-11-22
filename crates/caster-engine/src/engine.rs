@@ -195,7 +195,7 @@ pub struct Plan {
 }
 
 /// The step that serves an action of `next`, and whether it is a launch; `None` for the actions the engine does
-/// not act on in this version (resume, checks, executor launches, owner questions). A merge whose FIX items wait,
+/// not act on in this version (resume, checks, owner questions). A merge whose FIX items wait,
 /// or whose last stage conflicted, is a fix step instead ([`plan`]).
 fn step_for(kind: ActionKind) -> Option<(StepKind, bool)> {
     match kind {

@@ -1,4 +1,4 @@
-//! Briefs: parse, render, lint (`BR001` … `BR009`), leak lint, acceptance lines (architecture §6.6, §8.2).
+//! Briefs: parse, render, lint (`BR001` … `BR009`), acceptance lines (architecture §6.6, §8.2).
 //!
 //! The canonical layout is a title line `# <ID>: <title>`, the meta comment
 //! `<!-- caster mode=FULL executor=claude effort=high -->`, then `## <Section>` blocks. A section's body is every
@@ -7,15 +7,14 @@
 //! not kept.
 
 use crate::FormatError;
-use crate::leak;
-use caster_contracts::config::{BriefSection, ProjectExecutor};
+use caster_contracts::config::BriefSection;
 use caster_contracts::flow::{AcceptanceCheck, AcceptanceKind, Brief, BriefMode, BriefSectionText, LintFinding};
 use regex::Regex;
 use std::sync::LazyLock;
 
 /// Required section missing.
 pub const BR001: &str = "BR001";
-/// Over `max_words`, or over the executor's limit.
+/// Over `max_words`.
 pub const BR002: &str = "BR002";
 /// No acceptance block.
 pub const BR003: &str = "BR003";
@@ -27,8 +26,6 @@ pub const BR005: &str = "BR005";
 pub const BR006: &str = "BR006";
 /// The ID does not match the file name or the grammar.
 pub const BR007: &str = "BR007";
-/// An executor brief leaks a forbidden term (§12.4).
-pub const BR008: &str = "BR008";
 /// A `run:` line uses the network, `git push`, `git config` or a credential path (§6.6).
 pub const BR009: &str = "BR009";
 
@@ -40,25 +37,15 @@ pub struct LintCtx<'a> {
     pub is_id: &'a dyn Fn(&str) -> bool,
     /// The ID the brief's file name gives (BR007).
     pub file_id: Option<&'a str>,
-    /// Lint as this executor's brief: its word limit and forbidden terms (BR002, BR008).
-    pub executor: Option<&'a ProjectExecutor>,
-    /// Extra leak terms for an executor brief: the ops root, the Claude home, the user config dir and the
-    /// primary repository's absolute path (§12.4).
-    pub forbidden: &'a [String],
 }
 
 impl<'a> LintCtx<'a> {
     pub fn new(is_id: &'a dyn Fn(&str) -> bool) -> Self {
-        Self {
-            is_id,
-            file_id: None,
-            executor: None,
-            forbidden: &[],
-        }
+        Self { is_id, file_id: None }
     }
 }
 
-/// The executor a brief names when its meta comment names none: the primary.
+/// The executor a brief names when its meta comment names none.
 pub const DEFAULT_EXECUTOR: &str = "claude";
 
 static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!--\s*caster\s+(.*?)\s*-->$").expect("meta"));
@@ -214,21 +201,11 @@ pub fn lint(b: &Brief, cfg: &BriefSection, lc: &LintCtx) -> Vec<LintFinding> {
         }
     }
 
-    // BR002: word limits.
-    let mut over: Vec<String> = Vec::new();
+    // BR002: word limit.
     if cfg.max_words > 0 && b.words > cfg.max_words {
-        over.push(format!("max_words {}", cfg.max_words));
-    }
-    if let Some(e) = lc.executor
-        && e.brief_max_words > 0
-        && b.words > e.brief_max_words
-    {
-        over.push(format!("the executor's limit of {}", e.brief_max_words));
-    }
-    if !over.is_empty() {
         out.push(LintFinding::new(
             BR002,
-            format!("{} prose words, over {}", b.words, over.join(" and ")),
+            format!("{} prose words, over max_words {}", b.words, cfg.max_words),
             None,
         ));
     }
@@ -297,17 +274,6 @@ pub fn lint(b: &Brief, cfg: &BriefSection, lc: &LintCtx) -> Vec<LintFinding> {
         }
     }
 
-    // BR008: an executor brief names nothing of the primary side.
-    if let Some(e) = lc.executor {
-        let mut terms: Vec<String> = lc.forbidden.to_vec();
-        terms.extend(e.forbidden_terms.iter().cloned());
-        for (n, line) in numbered_lines(b) {
-            for f in leak::scan(&line, &terms) {
-                out.push(LintFinding::new(BR008, f.message, Some(n)));
-            }
-        }
-    }
-
     // BR009: run lines are untrusted input.
     for c in &b.acceptance {
         if c.kind == AcceptanceKind::Run
@@ -317,14 +283,6 @@ pub fn lint(b: &Brief, cfg: &BriefSection, lc: &LintCtx) -> Vec<LintFinding> {
         }
     }
     out
-}
-
-/// [`crate::leak::scan`] applied to a brief's text (BR008).
-pub fn leak_lint(text: &str, forbidden: &[String]) -> Vec<LintFinding> {
-    leak::scan(text, forbidden)
-        .into_iter()
-        .map(|f| LintFinding::new(BR008, f.message, f.line))
-        .collect()
 }
 
 /// The brief's acceptance checks (`run:`, `entry:` and `bar:` lines).
@@ -619,23 +577,6 @@ fn code_map_entries(s: &BriefSectionText) -> Vec<(u32, String)> {
 fn starts_numbered(t: &str) -> bool {
     let digits = t.chars().take_while(char::is_ascii_digit).count();
     digits > 0 && t[digits..].starts_with(". ")
-}
-
-/// The brief's lines with their line numbers, for the leak lint: the title, then each section's heading and body.
-fn numbered_lines(b: &Brief) -> Vec<(u32, String)> {
-    let mut out = vec![(1, format!("# {}: {}", b.id, b.title))];
-    for s in &b.sections {
-        let mut n = s.line;
-        if !s.name.is_empty() {
-            out.push((n, format!("## {}", s.name)));
-            n += 1;
-        }
-        for line in s.body.lines() {
-            out.push((n, line.to_string()));
-            n += 1;
-        }
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------------------------------------------

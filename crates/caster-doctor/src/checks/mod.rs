@@ -91,7 +91,7 @@ impl Shared {
         if !ctx.caps.read_claude_data {
             return Err(CasterError::new(
                 caster_contracts::ErrorCode::CapabilityDenied,
-                "Claude Code data is not readable here (sandbox or executor clone)",
+                "Claude Code data is not readable here (sandbox)",
             ));
         }
         let list = self.installed(ctx)?;

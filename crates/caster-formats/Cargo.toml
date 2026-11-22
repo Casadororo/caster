@@ -1,6 +1,6 @@
 [package]
 name = "caster-formats"
-description = "Briefs, reviews, lane reports, questions, decisions, STATUS, queue, plan, secret and leak lints"
+description = "Briefs, reviews, lane reports, questions, decisions, STATUS, queue, plan and the secret lint"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

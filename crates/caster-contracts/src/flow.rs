@@ -61,7 +61,7 @@ pub struct Brief {
     pub id: String,
     pub title: String,
     pub mode: BriefMode,
-    /// `claude` or an executor name.
+    /// `claude`; a 0.1 brief may name a removed executor.
     pub executor: String,
     pub effort: String,
     pub sections: Vec<BriefSectionText>,
@@ -72,7 +72,7 @@ pub struct Brief {
     pub words: u32,
 }
 
-/// One lint finding (`BR001` ... `BR009`, or a leak term).
+/// One lint finding (`BR001` ... `BR009`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -120,7 +120,6 @@ pub struct BriefNewOutput {
     pub id: String,
     pub path: String,
     pub mode: BriefMode,
-    pub executor: String,
 }
 
 /// `brief show` (`caster.brief.show/1`).
@@ -155,6 +154,7 @@ pub struct PlannedSlice {
     pub id: String,
     pub title: String,
     pub depends: Vec<String>,
+    /// `claude`; a 0.1 plan may name a removed executor.
     pub executor: String,
     pub gate: String,
     pub touches: Vec<String>,

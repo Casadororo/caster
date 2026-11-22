@@ -27,7 +27,6 @@
           "root": ""
         },
         "projects": {},
-        "executors": [],
         "budget": {
           "claude": {
             "window": "5h",
@@ -318,8 +317,7 @@
             "hold_words": [],
             "hold_blocks": [
               "lane",
-              "brief-writer",
-              "executor"
+              "brief-writer"
             ]
           }
         },
@@ -361,14 +359,6 @@
             "categories": {}
           }
         },
-        "executors": {
-          "description": "Executors this project allows, by name. None by default.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/ProjectExecutor"
-          },
-          "default": {}
-        },
         "questions": {
           "description": "Question markers for `owner_language = \"custom\"`.",
           "anyOf": [
@@ -400,8 +390,7 @@
         "orchestrator",
         "engine",
         "policy",
-        "measure",
-        "executors"
+        "measure"
       ]
     },
     "ProjectSection": {
@@ -575,7 +564,7 @@
       ]
     },
     "GuardSection": {
-      "description": "`[guard]`: paths no lane, fixer or executor may change. `{paths.<key>}` expands to that path.",
+      "description": "`[guard]`: paths no lane or fixer may change. `{paths.<key>}` expands to that path.",
       "type": "object",
       "properties": {
         "protected_paths": {
@@ -1133,8 +1122,7 @@
           },
           "default": [
             "lane",
-            "brief-writer",
-            "executor"
+            "brief-writer"
           ]
         }
       },
@@ -1321,53 +1309,6 @@
         "categories"
       ]
     },
-    "ProjectExecutor": {
-      "description": "`[executors.<name>]`: an executor this project allows (a process fact).",
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": false
-        },
-        "brief_max_words": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0,
-          "default": 300
-        },
-        "forbidden_terms": {
-          "description": "Added to the leak lint (architecture §12.4).",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "tools": {
-          "description": "Toolchain binaries linked into the executor's PATH shim.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "hide": {
-          "description": "Extra paths hidden from the executor's sparse checkout.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        }
-      },
-      "required": [
-        "enabled",
-        "brief_max_words",
-        "forbidden_terms",
-        "tools",
-        "hide"
-      ]
-    },
     "QuestionsSection": {
       "description": "`[questions]`: custom question markers, for `owner_language = \"custom\"`. Unset keys keep the `en` marker.",
       "type": "object",
@@ -1447,13 +1388,6 @@
           },
           "default": {}
         },
-        "executors": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/UserExecutor"
-          },
-          "default": []
-        },
         "budget": {
           "description": "Budget settings per provider (`[budget.claude]`).",
           "type": "object",
@@ -1496,7 +1430,6 @@
         "claude",
         "ops",
         "projects",
-        "executors",
         "budget",
         "cost_weights",
         "quota"
@@ -1553,79 +1486,6 @@
       "required": [
         "repo",
         "orchestrator"
-      ]
-    },
-    "UserExecutor": {
-      "description": "`[[executors]]` in the user config: where an executor lives on this machine.",
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string",
-          "default": ""
-        },
-        "kind": {
-          "description": "Adapter: `kimi`, `codex` or `generic`.",
-          "type": "string",
-          "default": "generic"
-        },
-        "project": {
-          "type": "string",
-          "default": ""
-        },
-        "clone": {
-          "description": "A separate clone; never a worktree of the primary.",
-          "type": "string",
-          "default": ""
-        },
-        "home": {
-          "description": "The isolated vendor home; caster records its location, never its contents.",
-          "type": "string",
-          "default": ""
-        },
-        "cli": {
-          "type": "string",
-          "default": ""
-        },
-        "quota": {
-          "type": "boolean",
-          "default": true
-        },
-        "path_extra": {
-          "description": "Extra directories allowed on the executor's PATH.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "env_pass": {
-          "description": "Extra variable names passed through.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": []
-        },
-        "fields": {
-          "description": "Adapter-specific settings as plain strings (a generic adapter's field map).",
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {}
-        }
-      },
-      "required": [
-        "name",
-        "kind",
-        "project",
-        "clone",
-        "home",
-        "cli",
-        "quota",
-        "path_extra",
-        "env_pass",
-        "fields"
       ]
     },
     "BudgetCfg": {

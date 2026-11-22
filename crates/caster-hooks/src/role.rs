@@ -1,6 +1,6 @@
 //! Role resolution (architecture §10.5), first match wins:
 //!
-//! 1. `CASTER_SANDBOX` or an executor marker → `executor` (guard-only; a Claude hook should not see it);
+//! 1. `CASTER_SANDBOX` or an executor marker → [`CONFINED`];
 //! 2. `agent_type` = `caster:<name>` → that role;
 //! 3. any other `agent_type` or `agent_id` → `subagent` (the lane restrictions except worktree confinement);
 //! 4. `CASTER_ENGINE_STEP` set (an engine step's session, engine §5) → the role its step token registered for
@@ -35,7 +35,7 @@ pub(crate) fn caster_agent(agent_type: &str) -> Option<Role> {
 /// The role of a hook input (§10.5).
 pub fn resolve_role(ctx: &Ctx, input: &HookInput) -> Role {
     if ctx.env.sandbox {
-        return Role::Executor;
+        return CONFINED;
     }
     let from_input = role_from_input(input);
     if from_input != Role::Interactive {
@@ -98,7 +98,6 @@ pub fn actor_of(role: Role) -> Actor {
         Role::Merger => Actor::Merger,
         Role::Scribe => Actor::Scribe,
         Role::Digest => Actor::Digest,
-        Role::Executor => Actor::Executor,
         Role::Subagent => Actor::Subagent,
         _ => Actor::Interactive,
     }
@@ -123,8 +122,7 @@ pub(crate) fn worktree_of(role: Role, cwd: &Path) -> Option<PathBuf> {
         | Role::Scribe
         | Role::BriefWriter
         | Role::Planner
-        | Role::Decider
-        | Role::Executor => caster_io::fsx::worktree_root(cwd),
+        | Role::Decider => caster_io::fsx::worktree_root(cwd),
         _ => None,
     }
 }
@@ -166,11 +164,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sandbox_marker_resolves_to_the_confined_role() {
+        let mut ctx = caster_op::fakes::ctx(Path::new("."));
+        ctx.env.sandbox = true;
+        assert_eq!(resolve_role(&ctx, &input(None, None)), CONFINED);
+    }
+
+    #[test]
     fn actors_follow_roles() {
         assert_eq!(actor_of(Role::Owner), Actor::Interactive);
         assert_eq!(actor_of(Role::BriefWriter), Actor::BriefWriter);
         assert_eq!(actor_of(Role::Subagent), Actor::Subagent);
-        assert!(is_subagent(Role::Lane) && is_subagent(Role::Subagent) && is_subagent(Role::Executor));
+        assert!(is_subagent(Role::Lane) && is_subagent(Role::Subagent));
         assert!(!is_subagent(Role::Orchestrator) && !is_subagent(Role::Interactive));
     }
 }

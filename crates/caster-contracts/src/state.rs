@@ -3,7 +3,6 @@
 
 use crate::config::LaneKind;
 use crate::economy::{Usage, Verdict};
-use crate::exec::RunSummary;
 use crate::flow::{GateRecord, PlannedSlice};
 use crate::ledger::OwnerAct;
 use crate::owner::Question;
@@ -73,10 +72,6 @@ pub enum Flag {
     #[serde(alias = "gate-missing")]
     #[value(alias = "gate_missing")]
     GateMissing,
-    /// An executor run lock whose process is gone, with no summary.
-    #[serde(alias = "run-dead")]
-    #[value(alias = "run_dead")]
-    RunDead,
 }
 
 /// One row of `slice list`.
@@ -89,9 +84,9 @@ pub struct SliceRow {
     pub track: String,
     pub stage: Stage,
     pub flags: Vec<Flag>,
-    /// `claude` or an executor name.
+    /// `claude`, or the executor a 0.1 record names.
     pub executor: String,
-    /// The lane branch or executor ref, while one exists.
+    /// The lane branch, while one exists.
     pub lane: Option<String>,
     pub updated: Option<DateTime<Utc>>,
 }
@@ -190,7 +185,6 @@ pub enum RunKind {
     #[default]
     Agent,
     Workflow,
-    Executor,
 }
 
 /// One running item (StatusCard `running`).
@@ -246,16 +240,6 @@ pub struct BudgetSummary {
     pub resets_in_min: Option<u32>,
 }
 
-/// One executor in brief (StatusCard `executors`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct ExecutorSummary {
-    pub name: String,
-    pub running: Option<String>,
-    pub window_used_pct: Option<u32>,
-}
-
 /// The kind of a `next` action (architecture §6.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -268,16 +252,14 @@ pub enum ActionKind {
     Resume,
     Relaunch,
     CheckStalled,
-    CheckRun,
     Launch,
-    LaunchExecutor,
     Brief,
     #[default]
     AskOwner,
 }
 
 /// A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,
-/// or runs `cmd` (in the background when `background` is true, only for `launch_executor`).
+/// or runs `cmd`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -292,8 +274,6 @@ pub struct ActionDo {
     pub args: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cmd: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub background: Option<bool>,
 }
 
 /// One ranked action of `next`, `recover` or the StatusCard.
@@ -352,7 +332,6 @@ pub struct StatusCard {
     pub ready: ReadySets,
     pub owner: OwnerSummary,
     pub budget: BudgetSummary,
-    pub executors: Vec<ExecutorSummary>,
     pub next: Vec<NextAction>,
     pub warnings: Vec<String>,
     /// The engine and its running steps, when the project has run one (docs/design/engine.md §2). Omitted
@@ -398,7 +377,6 @@ pub struct StatusSnapshot {
     pub slices: Vec<SliceRow>,
     pub lanes: Vec<LaneInfo>,
     pub sessions: Vec<SessionInfo>,
-    pub runs: Vec<RunSummary>,
     pub questions: Vec<Question>,
     pub usage: Vec<Usage>,
     /// The git stamp the snapshot was computed for.

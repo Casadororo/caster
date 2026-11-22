@@ -87,13 +87,7 @@ fn doctor_config_validate_outside_a_project_validates_the_user_config() {
 #[test]
 fn doctor_config_explain_golden() {
     let mut all = String::new();
-    for key in [
-        "gate.verify",
-        "ids.track",
-        "projects.acme.repo",
-        "executors.kimi.enabled",
-        "roles.lane.model",
-    ] {
+    for key in ["gate.verify", "ids.track", "projects.acme.repo", "roles.lane.model"] {
         all.push_str(&text(&explain(key)));
         all.push('\n');
     }
@@ -116,7 +110,7 @@ fn doctor_config_get_names_the_source() {
     let ctx = w.ctx();
     std::fs::write(
         ctx.user_file.as_ref().unwrap(),
-        "schema = 1\n\n[quota]\nrefresh_secs = 60\n\n[[executors]]\nname = \"kimi\"\nkind = \"kimi\"\nproject = \"fixture\"\n",
+        "schema = 1\n\n[quota]\nrefresh_secs = 60\n",
     )
     .unwrap();
     let mut ctx = ctx;
@@ -134,16 +128,6 @@ fn doctor_config_get_names_the_source() {
     assert_eq!((g.value.clone(), g.source.as_str()), (json!(60), "user"));
     let g = get(&ctx, "claude.home").unwrap();
     assert_eq!((g.value.clone(), g.source.as_str()), (json!(""), "default"));
-    let g = get(&ctx, "executors.kimi.enabled").unwrap();
-    assert_eq!((g.value.clone(), g.source.as_str()), (json!(false), "default"));
-    // A user array element, by index: the key is echoed as asked.
-    let g = get(&ctx, "executors[0].name").unwrap();
-    assert_eq!(
-        (g.key.as_str(), g.value.clone(), g.source.as_str()),
-        ("executors[0].name", json!("kimi"), "user")
-    );
-    let g = get(&ctx, "executors[0].quota").unwrap();
-    assert_eq!((g.value.clone(), g.source.as_str()), (json!(true), "default"));
     let mut quiet = RenderOpts::default();
     quiet.quiet = true;
     let mut s = String::new();

@@ -49,7 +49,6 @@ reviews = "{root}/repo/docs/process/reviews"
 decisions = "{root}/repo/docs/process/DECISIONS.md"
 git_common = "{root}/repo/.git"
 ops = "{root}/ops/proj"
-executor_homes = ["{root}/exec-home"]
 home = "{home}"
 
 # The session commands agents may not use (R-CLAUDE-01), as caster-hooks fills them.

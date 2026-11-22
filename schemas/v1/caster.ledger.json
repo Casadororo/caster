@@ -249,19 +249,6 @@
       "properties": {
         "kind": {
           "type": "string",
-          "const": "executor.run"
-        }
-      },
-      "$ref": "#/$defs/ExecutorRunEvent",
-      "required": [
-        "kind"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
-        "kind": {
-          "type": "string",
           "const": "cost"
         }
       },
@@ -443,8 +430,7 @@
             "brief_writer",
             "merger",
             "scribe",
-            "digest",
-            "executor"
+            "digest"
           ]
         },
         {
@@ -1331,7 +1317,7 @@
           "default": []
         },
         "action": {
-          "description": "`resume`, `relaunch`, `workflow` or `executor`.",
+          "description": "`resume`, `relaunch` or `workflow`.",
           "type": "string",
           "default": ""
         }
@@ -1339,47 +1325,6 @@
       "required": [
         "ids",
         "action"
-      ]
-    },
-    "ExecutorRunEvent": {
-      "description": "`executor.run`.",
-      "type": "object",
-      "properties": {
-        "executor": {
-          "type": "string",
-          "default": ""
-        },
-        "id": {
-          "type": "string",
-          "default": ""
-        },
-        "exit": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int32",
-          "default": null
-        },
-        "timed_out": {
-          "type": "boolean",
-          "default": false
-        },
-        "summary": {
-          "description": "The summary file, `<ops>/runs/<executor>/<ID>.summary.json`.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        }
-      },
-      "required": [
-        "executor",
-        "id",
-        "exit",
-        "timed_out",
-        "summary"
       ]
     },
     "TokenUsage": {

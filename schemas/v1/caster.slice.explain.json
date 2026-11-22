@@ -90,11 +90,6 @@
           "description": "A lane commit without a gate record.",
           "type": "string",
           "const": "gate_missing"
-        },
-        {
-          "description": "An executor run lock whose process is gone, with no summary.",
-          "type": "string",
-          "const": "run_dead"
         }
       ]
     },

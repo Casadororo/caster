@@ -3,7 +3,7 @@ source: crates/caster-flow/tests/render.rs
 expression: s
 ---
 == brief new
-wrote docs/process/briefs/G1-S2.md (spike brief of G1-S2, executor claude)
+wrote docs/process/briefs/G1-S2.md (spike brief of G1-S2)
 == brief lint
 G1-S1 ok (212 words)
 G1-S2: 2 finding(s) in docs/process/briefs/G1-S2.md

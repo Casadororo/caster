@@ -1,6 +1,6 @@
 //! Briefs: parsing, the canonical render, and one lint case per rule BR001 … BR009.
 
-use caster_contracts::config::{BriefSection, ProjectExecutor};
+use caster_contracts::config::BriefSection;
 use caster_contracts::flow::{AcceptanceKind, Brief, BriefMode, LintFinding};
 use caster_formats::FormatError;
 use caster_formats::brief::{self, LintCtx};
@@ -21,14 +21,6 @@ fn rules(f: &[LintFinding]) -> Vec<&str> {
 fn lint_text(text: &str) -> Vec<LintFinding> {
     let b = brief::parse(text).expect("parses");
     brief::lint(&b, &BriefSection::default(), &LintCtx::new(&is_id))
-}
-
-fn executor(limit: u32, terms: &[&str]) -> ProjectExecutor {
-    let mut e = ProjectExecutor::default();
-    e.enabled = true;
-    e.brief_max_words = limit;
-    e.forbidden_terms = terms.iter().map(|t| (*t).to_string()).collect();
-    e
 }
 
 /// The fixture brief with one section's body replaced.
@@ -179,13 +171,6 @@ fn brief_lint_br002_word_limits() {
     let f = brief::lint(&b, &cfg, &LintCtx::new(&is_id));
     assert_eq!(rules(&f), ["BR002"]);
     assert!(f[0].message.contains("max_words 20"));
-
-    let e = executor(30, &[]);
-    let mut lc = LintCtx::new(&is_id);
-    lc.executor = Some(&e);
-    let f = brief::lint(&b, &BriefSection::default(), &lc);
-    assert_eq!(rules(&f), ["BR002"]);
-    assert!(f[0].message.contains("executor's limit of 30"));
 }
 
 #[test]
@@ -245,30 +230,6 @@ fn brief_lint_br007_id() {
 
     let f = lint_text(&BRIEF.replace("# G1-S2: Parse the config file\n", ""));
     assert_eq!(rules(&f), ["BR007"]);
-}
-
-#[test]
-fn brief_lint_br008_executor_leak() {
-    let text = BRIEF.replace("executor=claude", "executor=kimi").replace(
-        "The command-line flags.",
-        "Ask the orchestrator; see C:\\work\\primary\\notes and secret-word.",
-    );
-    let b = brief::parse(&text).unwrap();
-    let e = executor(400, &["secret-word"]);
-    let extra = vec!["c:/work/primary".to_string()];
-    let mut lc = LintCtx::new(&is_id);
-    lc.executor = Some(&e);
-    lc.forbidden = &extra;
-    let f = brief::lint(&b, &BriefSection::default(), &lc);
-    assert_eq!(rules(&f), ["BR008", "BR008", "BR008"]);
-    assert!(f.iter().all(|f| f.line == Some(28)));
-    let msgs: Vec<&str> = f.iter().map(|f| f.message.as_str()).collect();
-    assert!(msgs.iter().any(|m| m.contains("orchestrat")));
-    assert!(msgs.iter().any(|m| m.contains("c:/work/primary")));
-    assert!(msgs.iter().any(|m| m.contains("secret-word")));
-
-    // The same brief for the primary is not leak-linted.
-    assert!(brief::lint(&b, &BriefSection::default(), &LintCtx::new(&is_id)).is_empty());
 }
 
 #[test]
@@ -332,13 +293,6 @@ fn brief_lint_br009() {
         assert_eq!(brief::run_line_violation(run), None, "{run}");
         assert!(lint_text(&with_run_line(run)).is_empty(), "{run}");
     }
-}
-
-#[test]
-fn brief_leak_lint_is_br008() {
-    let f = brief::leak_lint("line one\nuse Sonnet here\n", &[]);
-    assert_eq!(rules(&f), ["BR008"]);
-    assert_eq!(f[0].line, Some(2));
 }
 
 #[test]

@@ -33,7 +33,7 @@ pub trait SessionSource: Send + Sync {
 
 /// One provider's quota windows.
 pub trait QuotaSource: Send + Sync {
-    /// The provider, for example `claude` or an executor name.
+    /// The provider, for example `claude`.
     fn name(&self) -> &str;
     fn read(&self) -> Result<Usage, CasterError>;
 }

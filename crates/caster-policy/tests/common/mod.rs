@@ -49,16 +49,3 @@ pub fn runs_here(os: Option<&str>) -> bool {
         _ => true,
     }
 }
-
-/// The terms the executor's world must never see (the guard scan of build-plan §2).
-pub const LEAK_TERMS: &[&str] = &[
-    "claude",
-    "anthropic",
-    "opus",
-    "sonnet",
-    "haiku",
-    "orchestrat",
-    "caster-ops",
-    "projects/",
-    "credentials",
-];

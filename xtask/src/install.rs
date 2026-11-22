@@ -1,7 +1,4 @@
-//! `xtask install`: installs `caster` and `caster-engine` from this checkout, then `caster-guard` in its own
-//! invocation (cargo unifies features within one invocation, and the guard needs caster-policy without its
-//! `primary` feature; architecture §2). The guard is built with the path remapping of `xtask guard-scan`, so no
-//! home, cargo home or checkout path of this machine ends up in its panic strings. `--plan` prints the commands
+//! `xtask install`: installs `caster` and `caster-engine` from this checkout. `--plan` prints the commands
 //! without running them.
 //!
 //! `--app` adds the desktop app (docs/design/app.md §5.7): before installing anything it builds the frontend and
@@ -16,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// The packages installed, in order, each by its own `cargo install`.
-pub const PACKAGES: &[&str] = &["caster", "caster-engine", "caster-guard"];
+pub const PACKAGES: &[&str] = &["caster", "caster-engine"];
 
 #[derive(Debug, Clone, Default, clap::Args)]
 pub struct InstallArgs {
@@ -58,19 +55,6 @@ pub fn commands(root: &Path, args: &InstallArgs) -> Vec<Vec<String>> {
             a
         })
         .collect()
-}
-
-/// The variables a package's `cargo install` sets: for the guard, its rustc flags with the paths remapped
-/// (`CARGO_ENCODED_RUSTFLAGS`, which takes the place of `RUSTFLAGS`); nothing for the others.
-pub fn env_for(root: &Path, package: &str) -> Vec<(String, String)> {
-    if package == "caster-guard" {
-        vec![(
-            "CARGO_ENCODED_RUSTFLAGS".to_string(),
-            crate::guard_scan::guard_rustflags(root).join("\u{1f}"),
-        )]
-    } else {
-        Vec::new()
-    }
 }
 
 /// The variables that decide where `cargo install` puts binaries when `--root` is not given.
@@ -146,24 +130,13 @@ pub fn run(args: &InstallArgs) -> ExitCode {
             }
         }
     }
-    for (a, pkg) in commands(&root, args).iter().zip(PACKAGES) {
-        let env = env_for(&root, pkg);
-        let shown: String = env
-            .iter()
-            .map(|(k, v)| format!("{k}=\"{}\" ", v.replace('\u{1f}', " ")))
-            .collect();
-        println!("{shown}cargo {}", a.join(" "));
+    for a in commands(&root, args) {
+        println!("cargo {}", a.join(" "));
         if args.plan {
             continue;
         }
         let mut cmd: Command = cargo();
         cmd.current_dir(&root).args(a);
-        if !env.is_empty() {
-            cmd.env_remove("RUSTFLAGS");
-        }
-        for (k, v) in &env {
-            cmd.env(k, v);
-        }
         match cmd.status() {
             Ok(s) if s.success() => {}
             Ok(s) => {
@@ -198,7 +171,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn install_installs_the_guard_in_its_own_invocation() {
+    fn dist_and_install_list_no_guard() {
         let root = Path::new("/w");
         let args = InstallArgs {
             force: true,
@@ -216,11 +189,8 @@ mod tests {
                 ["--root".to_string(), Path::new("/opt/x").display().to_string()]
             );
         }
-        assert_eq!(
-            PACKAGES.last(),
-            Some(&"caster-guard"),
-            "the guard comes last, on its own"
-        );
+        assert_eq!(PACKAGES, ["caster", "caster-engine"]);
+        assert_eq!(crate::dist::BINARIES, ["caster", "caster-engine"]);
     }
 
     #[test]
@@ -287,19 +257,5 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(crate::Cli::try_parse_from(["xtask", "app", "build"]).is_ok());
-    }
-
-    #[test]
-    fn install_remaps_paths_for_the_guard_only() {
-        let root = Path::new("/w/caster");
-        for pkg in &PACKAGES[..PACKAGES.len() - 1] {
-            assert!(env_for(root, pkg).is_empty(), "{pkg}");
-        }
-        let env = env_for(root, "caster-guard");
-        assert_eq!(env.len(), 1);
-        assert_eq!(env[0].0, "CARGO_ENCODED_RUSTFLAGS");
-        let flags: Vec<&str> = env[0].1.split('\u{1f}').collect();
-        let source = format!("--remap-path-prefix={}=/src", root.display());
-        assert_eq!(flags.last().copied(), Some(source.as_str()));
     }
 }

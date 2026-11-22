@@ -66,7 +66,6 @@ pub enum ErrorCode {
     // flow
     NotFound,
     BriefLint,
-    BriefLeak,
     BriefUncommitted,
     AcceptanceFailed,
     HoldActive,
@@ -119,7 +118,6 @@ impl ErrorCode {
         Self::ReviewStale,
         Self::NotFound,
         Self::BriefLint,
-        Self::BriefLeak,
         Self::BriefUncommitted,
         Self::AcceptanceFailed,
         Self::HoldActive,
@@ -168,7 +166,6 @@ impl ErrorCode {
             Self::ReviewStale => "REVIEW_STALE",
             Self::NotFound => "NOT_FOUND",
             Self::BriefLint => "BRIEF_LINT",
-            Self::BriefLeak => "BRIEF_LEAK",
             Self::BriefUncommitted => "BRIEF_UNCOMMITTED",
             Self::AcceptanceFailed => "ACCEPTANCE_FAILED",
             Self::HoldActive => "HOLD_ACTIVE",
@@ -203,8 +200,8 @@ impl ErrorCode {
             GitFailed | DirtyTree | MergeConflict | NotFastForward | PushRemote | NotPrivate => Category::Git,
             GateFailed | GateMissing | GateRunning | RegenDirty => Category::Gate,
             ReviewMissing | ReviewUndecided | ReviewInvalid | ReviewStale => Category::Review,
-            NotFound | BriefLint | BriefLeak | BriefUncommitted | AcceptanceFailed | HoldActive | BudgetHold
-            | RunActive | ReportInvalid => Category::Flow,
+            NotFound | BriefLint | BriefUncommitted | AcceptanceFailed | HoldActive | BudgetHold | RunActive
+            | ReportInvalid => Category::Flow,
             ProviderUnavailable | ProviderAuth | ExecutorFailed => Category::Provider,
             Io | TxnFailed | TxnConflict | LockTimeout => Category::Io,
             Internal | VersionSkew => Category::Internal,
@@ -217,7 +214,7 @@ impl ErrorCode {
         use ErrorCode::*;
         match self {
             Usage | ContractUnsupported => 2,
-            PolicyDenied | CapabilityDenied | SecretDetected | PushRemote | NotPrivate | BriefLeak => 3,
+            PolicyDenied | CapabilityDenied | SecretDetected | PushRemote | NotPrivate => 3,
             NotFound | ConfigMissing => 4,
             ConfigSchemaNewer | DirtyTree | MergeConflict | NotFastForward | GateFailed | GateMissing | GateRunning
             | RegenDirty | ReviewMissing | ReviewUndecided | ReviewStale | BriefUncommitted | AcceptanceFailed

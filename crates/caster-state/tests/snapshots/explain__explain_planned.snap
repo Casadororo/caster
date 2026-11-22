@@ -6,8 +6,8 @@ G1-S3 is planned
   + planned    trailer  plan commit a3a6d74
   + planned    plan     docs/process/plan.toml entry
   - briefed    brief    no docs/process/briefs/G1-S3.md on main and no brief commit
-  - building   ledger   no running lane, lane commit or executor run
-  - built      ledger   no accepted report, gated lane commit or finished executor run
+  - building   ledger   no running lane or lane commit
+  - built      ledger   no accepted report or gated lane commit
   - reviewed   review   no reviews/g1-s3.json at a lane commit
   - merged     trailer  no merge commit on main
   - pushed     remote   no merge commit on origin/main

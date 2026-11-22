@@ -106,13 +106,6 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         AttestPrivateInput,
         QueueNoteInput,
         QueueShowInput,
-        ExecutorListInput,
-        ExecutorRunsInput,
-        ExecutorCloneInput,
-        ExecutorInstallInput,
-        ExecutorSmokeInput,
-        ExecutorFetchInput,
-        RunInput,
         MeasureCostInput,
         MeasureTimelineInput,
         MeasureContextInput,
@@ -120,14 +113,13 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         WorkflowRenderInput,
     );
     // One input per op of the command tree (architecture §8.2).
-    assert_eq!(n, 80);
+    assert_eq!(n, 73);
 }
 
 #[test]
 fn inputs_parse_the_documented_command_lines() {
-    let init: InitInput = parse(&["--preset", "rust", "--executor", "kimi", "--executor", "codex"]).unwrap();
+    let init: InitInput = parse(&["--preset", "rust"]).unwrap();
     assert_eq!(init.preset, PresetArg::Rust);
-    assert_eq!(init.executors, ["kimi", "codex"]);
     assert_eq!(init.hooks, HooksMode::Chain);
 
     let s: SliceNewInput = parse(&["G1-S2", "--title", "Parse", "--depends", "G1-S1", "G0-S9"]).unwrap();

@@ -33,16 +33,3 @@ pub mod state;
 pub use envelope::{ENVELOPE, Envelope, Meta, WARNING_CODES, Warning};
 pub use error::{CasterError, Category, ErrorCode, Recovery, Remediation};
 pub use schema::schemas;
-
-/// The static leak terms (architecture §12.4), matched case-insensitively. Shared by `formats::leak` and
-/// `xtask guard-scan`, which adds `projects/` and `credentials` for the guard binary (architecture §2).
-pub const LEAK_TERMS: &[&str] = &[
-    "claude",
-    "anthropic",
-    "opus",
-    "sonnet",
-    "haiku",
-    "orchestrat",
-    "caster-ops",
-    ".claude",
-];

@@ -19,7 +19,7 @@ const launcher: LauncherView = {
   ],
 };
 
-const status = {
+const status: StatusSnapshot = {
   card: {
     project: 'acme-api', at: '2026-11-20T15:04:00Z',
     integration: { branch: 'main', head: 'dd66232', ahead: 3, behind: 0, dirty: 0 },
@@ -41,14 +41,14 @@ const status = {
     warnings: ['1 merged worktree not cleaned (worktree-agent-a1f4c2e9b07d44a51)'],
   },
   slices: [
-    { id: 'B1-PRO', title: 'Prorate plan changes', track: 'B1', stage: 'building', flags: [], lane: null, updated: '2026-11-20T14:52:00Z' },
-    { id: 'P1-LOG', title: 'Structured request logs', track: 'P1', stage: 'built', flags: [], lane: null, updated: '2026-11-20T14:59:00Z' },
-    { id: 'W1-SIG', title: 'Signed webhook payloads', track: 'W1', stage: 'reviewed', flags: [], lane: null, updated: '2026-11-20T14:30:00Z' },
+    { id: 'B1-PRO', title: 'Prorate plan changes', track: 'B1', stage: 'building', flags: [], executor: 'claude', lane: null, updated: '2026-11-20T14:52:00Z' },
+    { id: 'P1-LOG', title: 'Structured request logs', track: 'P1', stage: 'built', flags: [], executor: 'claude', lane: null, updated: '2026-11-20T14:59:00Z' },
+    { id: 'W1-SIG', title: 'Signed webhook payloads', track: 'W1', stage: 'reviewed', flags: [], executor: 'claude', lane: null, updated: '2026-11-20T14:30:00Z' },
   ],
-  lanes: [], sessions: [], runs: [],
+  lanes: [], sessions: [],
   questions: [{ n: 1, group: 'Milestone', title: 'Billing beta audience', question: 'Who gets the billing beta first?', context: 'The beta opens once both slices are merged.', options: [{ key: '1', text: 'Internal accounts only, for one week', recommended: true }, { key: '2', text: 'Ten pilot customers', recommended: false }], default: '1', blocks: ['B1-TAX'], source: 'engine', answer: null }],
   usage: [], stamp: 'dd66232', errors: [],
-} as unknown as StatusSnapshot;
+};
 
 const projects: ProjectsView = {
   at: '2026-11-20T15:04:00Z', focused: 'acme-api',
@@ -109,7 +109,7 @@ const DEMO: Dump = {
   queue_show: { 'acme-api': { date: '2026-11-20', notes: ['- 15:00 rerun the billing checks'] } },
   next_actions: { 'acme-api': { verdict: 'go', actions: status.card.next, waiting: [] } },
   session_feed: { 'acme-api': { session: { short_id: 'a3f9c2', name: 'main', state: 'running', live: true, busy: true, needs: '', model: 'claude-opus', context: 42000 }, recap: null, truncated: false, items: [{ seq: 1, when: '2026-11-20T14:55:00Z', kind: 'you', text: 'Continue with the billing beta.' }, { seq: 2, when: '2026-11-20T14:56:00Z', kind: 'said', text: 'I am **building B1-PRO** and checking the webhook review.' }, { seq: 3, when: '2026-11-20T14:57:00Z', kind: 'tool', text: 'Bash: cargo test -p caster-core' }, { seq: 4, when: '2026-11-20T14:58:00Z', kind: 'tool', text: 'Bash: cargo clippy -p caster-core' }, { seq: 5, when: '2026-11-20T15:00:00Z', kind: 'notice', text: 'The billing-beta gate still waits on B1-TAX.' }] } },
-  slice_show: { 'acme-api': { 'B1-PRO': { row: status.slices[0], planned: { id: 'B1-PRO', title: 'Prorate plan changes', depends: [], gate: 'billing-beta', touches: ['src/billing.ts'] }, brief_path: 'docs/process/briefs/B1-PRO.md', brief_commit: 'a1f4c2e9b07d44a51', lane_head: 'b2f4c2e9b07d44a51', merge_sha: null, report: null, review: null, gate: null, evidence: [{ stage: 'planned', source: 'plan', detail: 'B1-PRO is in the plan', matched: true }, { stage: 'briefed', source: 'brief', detail: 'brief commit a1f4c2e', matched: true }, { stage: 'building', source: 'run', detail: 'lane is running', matched: true }] }, 'P1-LOG': { row: status.slices[1], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] }, 'W1-SIG': { row: status.slices[2], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] } } },
+  slice_show: { 'acme-api': { 'B1-PRO': { row: status.slices[0], planned: { id: 'B1-PRO', title: 'Prorate plan changes', depends: [], executor: 'claude', gate: 'billing-beta', touches: ['src/billing.ts'] }, brief_path: 'docs/process/briefs/B1-PRO.md', brief_commit: 'a1f4c2e9b07d44a51', lane_head: 'b2f4c2e9b07d44a51', merge_sha: null, report: null, review: null, gate: null, evidence: [{ stage: 'planned', source: 'plan', detail: 'B1-PRO is in the plan', matched: true }, { stage: 'briefed', source: 'brief', detail: 'brief commit a1f4c2e', matched: true }, { stage: 'building', source: 'run', detail: 'lane is running', matched: true }] }, 'P1-LOG': { row: status.slices[1], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] }, 'W1-SIG': { row: status.slices[2], planned: null, brief_path: null, brief_commit: null, lane_head: null, merge_sha: null, report: null, review: null, gate: null, evidence: [] } } },
   slice_explain: { 'acme-api': { 'B1-PRO': { id: 'B1-PRO', stage: 'building', flags: [], chain: [{ stage: 'planned', source: 'plan', detail: 'B1-PRO is in the plan', matched: true }, { stage: 'briefed', source: 'brief', detail: 'brief commit a1f4c2e', matched: true }] } } },
   review_show: { 'acme-api': {} },
 };

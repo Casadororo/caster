@@ -47,7 +47,6 @@ pub fn system_env() -> Vec<(&'static str, std::ffi::OsString)> {
 /// The package that builds each workspace binary, for the "build it first" message of [`built_bin`].
 const BIN_PACKAGES: &[(&str, &str)] = &[
     ("caster", "caster"),
-    ("caster-guard", "caster-guard"),
     ("fake-exec", "caster-testkit"),
     ("xtask", "xtask"),
 ];
@@ -146,7 +145,6 @@ mod tests {
     #[test]
     fn built_bin_names_the_package_to_build() {
         assert_eq!(bin_package("fake-exec"), "caster-testkit");
-        assert_eq!(bin_package("caster-guard"), "caster-guard");
         assert_eq!(bin_package("other"), "other");
         let err = std::panic::catch_unwind(|| built_bin("caster-no-such-binary")).unwrap_err();
         let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();

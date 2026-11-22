@@ -11,8 +11,7 @@
 //!
 //! A second `init` changes nothing: an existing `caster.toml` is read instead of rendered, and every other step
 //! renders the same bytes. Content init did not create is never edited, except two additive changes to an
-//! existing `caster.toml` that it needs to work: newly found hook directories in `git.hooks_chain` and the
-//! `[executors.<name>]` blocks of `--executor`.
+//! existing `caster.toml` that it needs to work: newly found hook directories in `git.hooks_chain`.
 
 use crate::paths::{self, config_get, fwd, git_env, join_rel, ops_dir_of, project_journal, rel};
 use crate::record::{self, RECORD_VERSION, RecStep, Record};
@@ -322,31 +321,6 @@ struct Config {
     fresh_chain: Vec<String>,
 }
 
-/// An `[executors.<name>]` name: a lowercase key.
-fn check_executor(name: &str) -> Result<(), CasterError> {
-    let ok = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(CasterError::new(
-            ErrorCode::Usage,
-            format!("--executor {name:?}: an executor name is lowercase letters, digits, '-' and '_'"),
-        ))
-    }
-}
-
-/// The executor tools of a preset, the default `tools` of a new `[executors.<name>]` block.
-fn executor_tools(preset: &str) -> Vec<String> {
-    caster_templates::preset(preset)
-        .ok()
-        .and_then(|p| p.pointer("/executor/tools").cloned())
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_else(|| vec!["git".to_string()])
-}
-
 fn config_new(
     ctx: &Ctx,
     input: &InitInput,
@@ -382,17 +356,6 @@ fn config_new(
         t.set("git.protected", json!([b, "release/*"]));
     }
     t.set("git.hooks_chain", json!(det.chain));
-    let tools = executor_tools(preset);
-    let mut execs = Vec::new();
-    for name in &input.executors {
-        let name = name.trim();
-        check_executor(name)?;
-        if !execs.iter().any(|e: &Value| e["name"] == name) {
-            execs
-                .push(json!({"name": name, "brief_max_words": 300, "tools": tools, "forbidden_terms": [], "hide": []}));
-        }
-    }
-    t.insert("executors", Value::Array(execs));
     let verify_empty = t.get("gate.verify").is_none_or(|v| match v {
         Value::String(s) => s.trim().is_empty(),
         Value::Array(a) => a.iter().all(|x| x.as_str().is_none_or(|s| s.trim().is_empty())),
@@ -469,22 +432,13 @@ fn config_existing(
         })
         .cloned()
         .collect();
-    let mut new_execs = Vec::new();
-    for name in &input.executors {
-        let name = name.trim();
-        check_executor(name)?;
-        if !cfg.executors.contains_key(name) && !new_execs.iter().any(|n: &String| n == name) {
-            new_execs.push(name.to_string());
-        }
-    }
     let text = std::fs::read_to_string(file)
         .map_err(|e| CasterError::new(ErrorCode::Io, format!("cannot read {}: {}", file.display(), e.kind())))?;
     let mut cfg = cfg;
-    let write = if new_chain.is_empty() && new_execs.is_empty() {
+    let write = if new_chain.is_empty() {
         None
     } else {
-        let tools = executor_tools(preset);
-        let edited = edit_config(&text, &new_chain, &new_execs, &tools)?;
+        let edited = edit_config(&text, &new_chain)?;
         cfg.git.hooks_chain.extend(new_chain.iter().cloned());
         Some((edited, WriteMode::Replace))
     };
@@ -510,9 +464,8 @@ fn config_existing(
     })
 }
 
-/// Adds hook directories to `git.hooks_chain` and `[executors.<name>]` blocks to an existing `caster.toml`,
-/// keeping everything else as written.
-fn edit_config(text: &str, chain: &[String], execs: &[String], tools: &[String]) -> Result<String, CasterError> {
+/// Adds hook directories to `git.hooks_chain` in an existing `caster.toml`, keeping everything else as written.
+fn edit_config(text: &str, chain: &[String]) -> Result<String, CasterError> {
     use toml_edit::{Array, DocumentMut, Item, Table, value};
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
         CasterError::new(ErrorCode::ConfigInvalid, format!("caster.toml: {}", e.message()))
@@ -532,29 +485,6 @@ fn edit_config(text: &str, chain: &[String], execs: &[String], tools: &[String])
             if !arr.iter().any(|v| v.as_str() == Some(c)) {
                 arr.push(c.as_str());
             }
-        }
-    }
-    if !execs.is_empty() {
-        let execs_item = doc.entry("executors").or_insert_with(|| {
-            let mut t = Table::new();
-            t.set_implicit(true);
-            Item::Table(t)
-        });
-        let table = execs_item
-            .as_table_mut()
-            .ok_or_else(|| invalid("[executors] is not a table"))?;
-        for name in execs {
-            let mut t = Table::new();
-            t.insert("enabled", value(true));
-            t.insert("brief_max_words", value(300));
-            t.insert("forbidden_terms", value(Array::new()));
-            let mut arr = Array::new();
-            for tool in tools {
-                arr.push(tool.as_str());
-            }
-            t.insert("tools", value(arr));
-            t.insert("hide", value(Array::new()));
-            table.insert(name, Item::Table(t));
         }
     }
     Ok(doc.to_string())
@@ -864,8 +794,8 @@ pub(crate) fn run(ctx: &Ctx, input: InitInput) -> Result<InitOutput, CasterError
             // A merge keeps the file's own line endings.
             plan.file(path, text.into_bytes(), WriteMode::Merge, false);
         } else if name == "CLAUDE.md" && crlf {
-            // The root `.gitattributes` is visible to executors and must not name this file, so it takes the
-            // endings git checks text out with here, and `git add` has nothing to convert.
+            // This root rule is kept from 0.1, so this file takes the endings git checks text out with here, and
+            // `git add` has nothing to convert.
             plan.file(path, text.replace('\n', "\r\n").into_bytes(), WriteMode::Create, false);
         } else {
             plan.file(path, text.into_bytes(), WriteMode::Create, false);
@@ -877,16 +807,15 @@ pub(crate) fn run(ctx: &Ctx, input: InitInput) -> Result<InitOutput, CasterError
         WriteMode::Merge,
         false,
     );
-    // The agents' worktree dir is ignored from inside `.claude/`, which the executors' sparse tree hides: the
-    // root `.gitignore` is visible to them and must not name the primary (architecture §12.4).
+    // The agents' worktree dir is ignored from inside `.claude/`; the root rule is kept from 0.1.
     plan.file(
         root.join(".claude").join(".gitignore"),
         fragment_block("gitignore", "claude.gitignore.fragment", &t)?.into_bytes(),
         WriteMode::Merge,
         false,
     );
-    // LF for the text files init writes: the root rules name only what executors may see; the files under
-    // `.claude/` get theirs from inside it. A file of the adopter's that init merges into keeps its endings.
+    // LF for the text files init writes: the root rules are kept from 0.1; the files under `.claude/` get theirs
+    // from inside it. A file of the adopter's that init merges into keeps its endings.
     let claude_dir = root.join(".claude");
     for (dir, template, names) in [
         (&root, "gitattributes.fragment", ROOT_MERGED),
@@ -1048,15 +977,13 @@ mod tests {
     }
 
     #[test]
-    fn adopt_edit_config_adds_chain_and_executors_only() {
+    fn adopt_edit_config_adds_chain_only() {
         let text = "schema = 1 # keep\n\n[project]\nid = \"x\"\n\n[gate]\nverify = \"true\"\n";
-        let out = edit_config(text, &[".git/hooks".into()], &["kimi".into()], &["git".into()]).unwrap();
+        let out = edit_config(text, &[".git/hooks".into()]).unwrap();
         assert!(out.starts_with("schema = 1 # keep\n"), "{out}");
         let cfg: ProjectConfig = toml::from_str(&out).unwrap();
         assert_eq!(cfg.git.hooks_chain, [".git/hooks"]);
-        assert!(cfg.executors["kimi"].enabled);
-        assert_eq!(cfg.executors["kimi"].tools, ["git"]);
-        let again = edit_config(&out, &[".git/hooks".into()], &[], &[]).unwrap();
+        let again = edit_config(&out, &[".git/hooks".into()]).unwrap();
         assert_eq!(
             toml::from_str::<ProjectConfig>(&again).unwrap().git.hooks_chain.len(),
             1

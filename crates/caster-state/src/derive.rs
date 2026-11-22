@@ -23,11 +23,11 @@ pub struct SliceFacts {
     pub brief_path: Option<String>,
     /// The newest commit that briefed the slice.
     pub brief_commit: Option<String>,
-    /// The lane branch (without `refs/heads/`) or executor ref holding the slice's own commits.
+    /// The lane branch (without `refs/heads/`) holding the slice's own commits.
     pub lane_branch: Option<String>,
     pub lane_head: Option<String>,
     pub lane_kind: Option<RunKind>,
-    /// Every lane commit of the slice: lane branch commits, the report's sha, executor ref commits, merge sources.
+    /// Every lane commit of the slice: lane branch commits, the report's sha and merge sources.
     pub lane_commits: Vec<String>,
     pub merge_sha: Option<String>,
     pub pushed: bool,
@@ -49,9 +49,6 @@ pub struct SliceFacts {
     /// The findings decided `fix`.
     pub fix_items: u32,
     pub gate: Option<GateRecord>,
-    /// The executor of the newest run of the slice.
-    pub run_executor: Option<String>,
-    pub run_active: bool,
     /// The last cut that named the slice with no report since.
     pub cut_at: Option<DateTime<Utc>>,
 }
@@ -89,14 +86,6 @@ pub fn known_ids(e: &Evidence, g: &IdGrammar, c: &Conventions) -> Ids {
             }
         }
     }
-    for r in &e.refs {
-        if let Some((_, id)) = executor_ref(&r.name) {
-            add(id);
-        }
-    }
-    for r in &e.runs {
-        add(&r.id);
-    }
     for l in &e.lanes {
         if let Some(id) = &l.id {
             add(id);
@@ -112,7 +101,7 @@ pub fn known_ids(e: &Evidence, g: &IdGrammar, c: &Conventions) -> Ids {
     ids
 }
 
-/// The integration commits, then every lane and executor ref's own commits.
+/// The integration commits, then every lane ref's own commits.
 fn all_commits(e: &Evidence) -> impl Iterator<Item = &CommitInfo> {
     e.commits.iter().chain(e.lane_commits.values().flatten())
 }
@@ -149,19 +138,11 @@ fn ledger_ids(e: &Evidence) -> Vec<String> {
             Event::Merged(m) => out.push(m.id.clone()),
             Event::OwnerAct(a) => out.extend(a.id.clone()),
             Event::Recovered(r) => out.extend(r.ids.iter().cloned()),
-            Event::ExecutorRun(r) => out.push(r.id.clone()),
             Event::Cost(c) => out.extend(c.id.clone()),
             _ => {}
         }
     }
     out
-}
-
-/// `refs/caster/<executor>/<ID>` as (executor, ID).
-pub(crate) fn executor_ref(name: &str) -> Option<(&str, &str)> {
-    let rest = name.strip_prefix("refs/caster/")?;
-    let (exec, id) = rest.rsplit_once('/')?;
-    (!exec.is_empty() && !id.is_empty()).then_some((exec, id))
 }
 
 /// Whether two SHAs name the same commit: equal, or one a prefix (of at least 7 characters) of the other.
@@ -474,23 +455,13 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
         }
     }
 
-    // Lane branches and executor refs (newest first: the first ref of a slice is its lane).
+    // Lane branches (newest first: the first branch of a slice is its lane).
     for r in &e.refs {
         let own = e.lane_commits.get(&r.name);
-        let (kind, exec_id, short) = match executor_ref(&r.name) {
-            Some((exec, id)) => (
-                RunKind::Executor,
-                Some((exec, id)),
-                r.name.trim_start_matches("refs/").to_string(),
-            ),
-            None => {
-                let short = r.name.strip_prefix("refs/heads/").unwrap_or(&r.name).to_string();
-                let kind = match c.lane_kind(&short) {
-                    Some(caster_contracts::config::LaneKind::Workflow) => RunKind::Workflow,
-                    _ => RunKind::Agent,
-                };
-                (kind, None, short)
-            }
+        let short = r.name.strip_prefix("refs/heads/").unwrap_or(&r.name).to_string();
+        let kind = match c.lane_kind(&short) {
+            Some(caster_contracts::config::LaneKind::Workflow) => RunKind::Workflow,
+            _ => RunKind::Agent,
         };
         let commits: Vec<CommitInfo> = match own {
             Some(cs) => cs.clone(),
@@ -512,10 +483,7 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
                 CommitKind::Lane { id } => Some(id.raw),
                 _ => None,
             });
-        let id = exec_id
-            .map(|(_, id)| id.to_string())
-            .or(named)
-            .or_else(|| lane_id_by_branch(e, &short, &agent_ids));
+        let id = named.or_else(|| lane_id_by_branch(e, &short, &agent_ids));
         let Some(a) = id.and_then(|id| map.get_mut(&id)) else {
             continue;
         };
@@ -533,88 +501,39 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
         a.facts.lane_head = Some(head.clone());
         a.facts.lane_kind = Some(kind);
         let src = commits.first().map(source_of).unwrap_or("subject");
-        match exec_id {
-            Some((exec, id)) => {
-                a.executor = Some(exec.to_string());
-                let summary = e
-                    .runs
-                    .iter()
-                    .find(|run| run.executor == exec && run.id == id && run.summary.is_some());
-                if summary.is_some() {
-                    a.hit(
-                        Stage::Built,
-                        "run",
-                        format!("{exec} run summary with fetched ref {short} at {}", sha7(&head)),
-                        r.when,
-                    );
-                } else {
-                    a.hit(
-                        Stage::Building,
-                        "run",
-                        format!("fetched ref {short} at {}", sha7(&head)),
-                        r.when,
-                    );
-                }
-            }
-            None => {
+        a.hit(
+            Stage::Building,
+            src,
+            format!("lane commit {} on {short}", sha7(&head)),
+            r.when,
+        );
+        let tree = e.trees.get(&r.sha).cloned();
+        let gate = gate_commits.get(&head).cloned().or_else(|| {
+            tree.as_ref().and_then(|t| {
+                gate_trees.get(t).cloned().or_else(|| {
+                    e.gates
+                        .iter()
+                        .rev()
+                        .find(|gr| {
+                            gr.result == GateResult::Pass && gr.tree == *t && e.verify_digests.contains(&gr.verify_sha8)
+                        })
+                        .cloned()
+                })
+            })
+        });
+        match gate {
+            Some(gr) => {
                 a.hit(
-                    Stage::Building,
-                    src,
-                    format!("lane commit {} on {short}", sha7(&head)),
+                    Stage::Built,
+                    "gate",
+                    format!("gate pass for the tree of {} ({})", sha7(&head), gate_mode(&gr)),
                     r.when,
                 );
-                let tree = e.trees.get(&r.sha).cloned();
-                let gate = gate_commits.get(&head).cloned().or_else(|| {
-                    tree.as_ref().and_then(|t| {
-                        gate_trees.get(t).cloned().or_else(|| {
-                            e.gates
-                                .iter()
-                                .rev()
-                                .find(|gr| {
-                                    gr.result == GateResult::Pass
-                                        && gr.tree == *t
-                                        && e.verify_digests.contains(&gr.verify_sha8)
-                                })
-                                .cloned()
-                        })
-                    })
-                });
-                match gate {
-                    Some(gr) => {
-                        a.hit(
-                            Stage::Built,
-                            "gate",
-                            format!("gate pass for the tree of {} ({})", sha7(&head), gate_mode(&gr)),
-                            r.when,
-                        );
-                        a.facts.gate = Some(gr);
-                    }
-                    None => {
-                        a.flags.insert(Flag::GateMissing);
-                    }
-                }
+                a.facts.gate = Some(gr);
             }
-        }
-    }
-
-    // Executor runs.
-    for run in &e.runs {
-        let Some(a) = map.get_mut(&run.id) else { continue };
-        a.facts.run_executor = Some(run.executor.clone());
-        a.executor.get_or_insert_with(|| run.executor.clone());
-        if run.active() {
-            a.facts.run_active = true;
-            let pid = run.lock.as_ref().map_or(0, |l| l.pid);
-            let at = run.lock.as_ref().map(|l| l.started_at);
-            a.hit(
-                Stage::Building,
-                "run",
-                format!("{} run active (pid {pid})", run.executor),
-                at,
-            );
-        }
-        if run.dead() {
-            a.flags.insert(Flag::RunDead);
+            None => {
+                a.flags.insert(Flag::GateMissing);
+            }
         }
     }
 
@@ -810,15 +729,11 @@ fn add_misses(a: &mut Acc, cfg: &caster_contracts::config::ProjectConfig) {
                 a.id.raw
             ),
         ),
-        (
-            Stage::Building,
-            "ledger",
-            "no running lane, lane commit or executor run".to_string(),
-        ),
+        (Stage::Building, "ledger", "no running lane or lane commit".to_string()),
         (
             Stage::Built,
             "ledger",
-            "no accepted report, gated lane commit or finished executor run".to_string(),
+            "no accepted report or gated lane commit".to_string(),
         ),
         (
             Stage::Reviewed,
@@ -877,11 +792,7 @@ fn finish(a: Acc, stage: Stage, _now: DateTime<Utc>) -> SliceState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evidence::RunEvidence;
     use caster_contracts::config::{CommitsSection, IdsSection};
-    use caster_contracts::exec::RunLock;
-    use caster_contracts::review::Review;
-    use caster_io::gitx::RefInfo;
     use chrono::Duration;
 
     fn commit(sha: &str, subject: &str, when: DateTime<Utc>) -> CommitInfo {
@@ -907,16 +818,6 @@ mod tests {
         };
         e.integration.branch = "main".into();
         e
-    }
-
-    fn exec_ref(e: &mut Evidence, exec: &str, id: &str, sha: &str, subject: &str, when: DateTime<Utc>) {
-        let mut r = RefInfo::default();
-        r.name = format!("refs/caster/{exec}/{id}");
-        r.sha = sha.into();
-        r.subject = subject.into();
-        r.when = Some(when);
-        e.lane_commits.insert(r.name.clone(), vec![commit(sha, subject, when)]);
-        e.refs.push(r);
     }
 
     fn get<'a>(s: &'a [SliceState], id: &str) -> &'a SliceState {
@@ -976,7 +877,7 @@ mod tests {
         let (_, c) = conventions();
         let ids = |k: CommitKind| kind_ids(&k).into_iter().map(|i| i.raw).collect::<Vec<_>>();
         assert_eq!(
-            ids(c.classify("Brief G28-E3C, G29-K2: two executor briefs", &[])),
+            ids(c.classify("Brief G28-E3C, G29-K2: two briefs", &[])),
             ["G28-E3C", "G29-K2"]
         );
         assert_eq!(ids(c.classify("Brief D1: version 0.1.0-alpha end to end", &[])), ["D1"]);
@@ -1010,7 +911,7 @@ mod tests {
     fn stages_from_artefacts() {
         let (g, c) = conventions();
         let now = Utc::now();
-        let mut e = evidence(
+        let e = evidence(
             vec![
                 commit("e2e2e2e2", "G30-W3 merged (claude 3c3c3c3): plan", now),
                 commit("d1d1d1d1", "D1 merged (kimi 7ac0beb): version", now),
@@ -1019,34 +920,12 @@ mod tests {
             ],
             &["e2e2e2e2"],
         );
-        exec_ref(&mut e, "kimi", "G28-E3C", "a23db0e", "G28-E3C: lock", now);
-        let mut r = Review::default();
-        r.id = "G28-E3C".into();
-        r.sha = "a23db0e".into();
-        e.reviews.insert("g28-e3c".into(), r);
-        let mut lock = RunLock::default();
-        lock.pid = 4242;
-        lock.started_at = now;
-        let run = RunEvidence {
-            executor: "kimi".into(),
-            id: "G29-K2".into(),
-            lock: Some(lock),
-            alive: true,
-            ..RunEvidence::default()
-        };
-        e.runs.push(run);
         let s = derive_all(&e, &g, &c, now);
         assert_eq!(get(&s, "D1").row.stage, Stage::Pushed);
         assert_eq!(get(&s, "G30-W3").row.stage, Stage::Merged);
-        assert_eq!(get(&s, "G28-E3C").row.stage, Stage::Reviewed);
-        assert_eq!(get(&s, "G28-E3C").row.executor, "kimi");
-        assert_eq!(get(&s, "G28-E3C").facts.review_key, "g28-e3c");
-        assert_eq!(get(&s, "G28-E3C").row.lane.as_deref(), Some("caster/kimi/G28-E3C"));
+        assert_eq!(get(&s, "D1").row.executor, "kimi");
         assert_eq!(get(&s, "D1").facts.brief_commit.as_deref(), Some("b1b1b1b1"));
         assert_eq!(get(&s, "D1").facts.merge_sha.as_deref(), Some("d1d1d1d1"));
-        assert_eq!(get(&s, "G29-K2").row.stage, Stage::Building);
-        assert_eq!(get(&s, "G29-K2").row.executor, "kimi");
-        assert!(get(&s, "G29-K2").facts.run_active);
         let order: Vec<&str> = s.iter().map(|x| x.id.raw.as_str()).collect();
         assert_eq!(order, ["D1", "G28-E3C", "G29-K2", "G30-W3"], "natural ID order");
     }
@@ -1056,7 +935,7 @@ mod tests {
         let (g, c) = conventions();
         let now = Utc::now();
         // Newest first, as git log gives them: early commits made straight on the branch, with no merge subject.
-        let mut e = evidence(
+        let e = evidence(
             vec![
                 commit("9ece55b", "G21-S3B: review fixes; S3 done in STATUS", now),
                 commit("8bda93a", "G21-S3B: close out the queue workers", now),
@@ -1064,14 +943,6 @@ mod tests {
                 commit("46d4ac5", "Brief G20-R7, G21-S3B: two briefs", now),
             ],
             &["898816e"],
-        );
-        exec_ref(
-            &mut e,
-            "kimi",
-            "G20-R2T",
-            "824075e",
-            "G20-R2T: cover the retry policy",
-            now,
         );
         let s = derive_all(&e, &g, &c, now);
         assert_eq!(get(&s, "G21-S3B").row.stage, Stage::Pushed);
@@ -1084,11 +955,6 @@ mod tests {
             get(&s, "G20-R2T").row.stage,
             Stage::Merged,
             "on the branch, not yet on the remote"
-        );
-        assert_eq!(
-            get(&s, "G20-R2T").facts.lane_head.as_deref(),
-            Some("824075e"),
-            "the executor's lane commit wins over the landed copy"
         );
         assert_eq!(
             get(&s, "G20-R7").row.stage,
@@ -1133,7 +999,5 @@ mod tests {
         assert!(sha_eq("a23db0e", "a23db0e91c"));
         assert!(!sha_eq("a23db0", "a23db0e91c"), "fewer than 7 characters name nothing");
         assert!(!sha_eq("a23db0e", "b23db0e"));
-        assert_eq!(executor_ref("refs/caster/kimi/G1-S2"), Some(("kimi", "G1-S2")));
-        assert_eq!(executor_ref("refs/heads/x"), None);
     }
 }

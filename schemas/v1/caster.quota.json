@@ -29,7 +29,7 @@
       "type": "object",
       "properties": {
         "provider": {
-          "description": "The provider, for example `claude` or an executor name.",
+          "description": "The provider, for example `claude`.",
           "type": "string",
           "default": ""
         },

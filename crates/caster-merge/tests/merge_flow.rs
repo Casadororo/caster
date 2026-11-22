@@ -645,35 +645,6 @@ fn review_decide_show_and_packet_refusals() {
 }
 
 #[test]
-fn merge_stage_picks_an_executor_ref() {
-    let w = world_with_lanes(&public_config(), &["G2-S1"]);
-    let lane = w.repo.lane_head("G2-S1").unwrap().to_string();
-    // The work arrives as a fetched executor ref; the lane branch is gone.
-    w.repo.git(&["update-ref", "refs/caster/kimi/G2-S1", &lane]);
-    w.repo.git(&["branch", "-D", "worktree-agent-g2-s1"]);
-    w.review_at_head("G2-S1", 1);
-    w.decide_all("G2-S1", 1);
-    assert_eq!(read_lock(&w.ops).unwrap(), None);
-    w.stage("G2-S1").unwrap();
-    let lock = read_lock(&w.ops).unwrap().unwrap();
-    assert_eq!(
-        (lock.reference.as_str(), lock.executor.as_deref()),
-        ("refs/caster/kimi/G2-S1", Some("kimi"))
-    );
-    let done = w.finish("G2-S1").unwrap();
-    assert_eq!(
-        done.subject,
-        format!("G2-S1 merged (kimi {}): Merge G2-S1 work", &lane[..7])
-    );
-    assert!(w.status().contains(&format!("G2-S1 merged (kimi {})", &lane[..7])));
-    assert!(
-        w.repo
-            .trailers("HEAD")
-            .contains(&("Caster-Executor".to_string(), "kimi".to_string()))
-    );
-}
-
-#[test]
 fn merge_review_packet_carries_the_lane_report() {
     let w = world_with_lanes(&public_config(), &["G1-S2"]);
     let lane = w.repo.lane_head("G1-S2").unwrap().to_string();

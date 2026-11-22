@@ -75,7 +75,7 @@ export interface ActOutcomeQueueNote {
 
 /**
  * A ready-to-execute payload: the orchestrator copies `prompt` into the Agent tool, or `args` into `tool`,
- * or runs `cmd` (in the background when `background` is true, only for `launch_executor`).
+ * or runs `cmd`.
  */
 export interface ActionDo {
   agent?: string | null;
@@ -83,11 +83,10 @@ export interface ActionDo {
   tool?: string | null;
   args?: unknown;
   cmd?: string | null;
-  background?: boolean | null;
 }
 
 /** The kind of a `next` action (architecture §6.4). */
-export type ActionKind = 'push' | 'merge' | 'decide' | 'review' | 'resume' | 'relaunch' | 'check_stalled' | 'check_run' | 'launch' | 'launch_executor' | 'brief' | 'ask_owner';
+export type ActionKind = 'push' | 'merge' | 'decide' | 'review' | 'resume' | 'relaunch' | 'check_stalled' | 'launch' | 'brief' | 'ask_owner';
 
 export interface AdoptStep {
   step: AdoptStepKind;
@@ -404,7 +403,7 @@ export type EngineWord = 'stopped' | 'running' | 'held' | 'waiting' | 'limited';
  *
  * `Debug` prints the serialised name too, so `CasterError`'s message reads `GATE_FAILED: ...`.
  */
-export type ErrorCode = 'USAGE' | 'CONTRACT_UNSUPPORTED' | 'CONFIG_MISSING' | 'CONFIG_INVALID' | 'CONFIG_SCOPE' | 'CONFIG_SCHEMA_NEWER' | 'POLICY_DENIED' | 'CAPABILITY_DENIED' | 'SECRET_DETECTED' | 'OWNER_ONLY' | 'OWNER_ANSWER_REQUIRED' | 'PROTECTED_PATH_TOUCHED' | 'GIT_FAILED' | 'DIRTY_TREE' | 'MERGE_CONFLICT' | 'NOT_FAST_FORWARD' | 'PUSH_REMOTE' | 'NOT_PRIVATE' | 'GATE_FAILED' | 'GATE_MISSING' | 'GATE_RUNNING' | 'REGEN_DIRTY' | 'REVIEW_MISSING' | 'REVIEW_UNDECIDED' | 'REVIEW_INVALID' | 'REVIEW_STALE' | 'NOT_FOUND' | 'BRIEF_LINT' | 'BRIEF_LEAK' | 'BRIEF_UNCOMMITTED' | 'ACCEPTANCE_FAILED' | 'HOLD_ACTIVE' | 'BUDGET_HOLD' | 'RUN_ACTIVE' | 'REPORT_INVALID' | 'PROVIDER_UNAVAILABLE' | 'PROVIDER_AUTH' | 'EXECUTOR_FAILED' | 'IO' | 'TXN_FAILED' | 'TXN_CONFLICT' | 'LOCK_TIMEOUT' | 'INTERNAL' | 'VERSION_SKEW';
+export type ErrorCode = 'USAGE' | 'CONTRACT_UNSUPPORTED' | 'CONFIG_MISSING' | 'CONFIG_INVALID' | 'CONFIG_SCOPE' | 'CONFIG_SCHEMA_NEWER' | 'POLICY_DENIED' | 'CAPABILITY_DENIED' | 'SECRET_DETECTED' | 'OWNER_ONLY' | 'OWNER_ANSWER_REQUIRED' | 'PROTECTED_PATH_TOUCHED' | 'GIT_FAILED' | 'DIRTY_TREE' | 'MERGE_CONFLICT' | 'NOT_FAST_FORWARD' | 'PUSH_REMOTE' | 'NOT_PRIVATE' | 'GATE_FAILED' | 'GATE_MISSING' | 'GATE_RUNNING' | 'REGEN_DIRTY' | 'REVIEW_MISSING' | 'REVIEW_UNDECIDED' | 'REVIEW_INVALID' | 'REVIEW_STALE' | 'NOT_FOUND' | 'BRIEF_LINT' | 'BRIEF_UNCOMMITTED' | 'ACCEPTANCE_FAILED' | 'HOLD_ACTIVE' | 'BUDGET_HOLD' | 'RUN_ACTIVE' | 'REPORT_INVALID' | 'PROVIDER_UNAVAILABLE' | 'PROVIDER_AUTH' | 'EXECUTOR_FAILED' | 'IO' | 'TXN_FAILED' | 'TXN_CONFLICT' | 'LOCK_TIMEOUT' | 'INTERNAL' | 'VERSION_SKEW';
 
 /** One piece of evidence behind a stage. */
 export interface EvidenceItem {
@@ -414,13 +413,6 @@ export interface EvidenceItem {
   detail: string;
   /** Whether this evidence holds. */
   matched: boolean;
-}
-
-/** One executor in brief (StatusCard `executors`). */
-export interface ExecutorSummary {
-  name: string;
-  running: string | null;
-  window_used_pct: number | null;
 }
 
 /** The `feed:appended` event: new items, or a replacement page when the transcript started a new life. */
@@ -479,7 +471,7 @@ export interface Finding {
 }
 
 /** A flag shown next to the stage. */
-export type Flag = 'held' | 'rejected' | 'diagnose' | 'stalled' | 'cut' | 'undecided' | 'stale_review' | 'gate_missing' | 'run_dead';
+export type Flag = 'held' | 'rejected' | 'diagnose' | 'stalled' | 'cut' | 'undecided' | 'stale_review' | 'gate_missing';
 
 /** A picked folder. `shown` is display-only and is never an IPC argument. */
 export interface FolderView {
@@ -518,13 +510,6 @@ export interface GateState {
   signed_off: boolean;
   /** Slices it covers that are not merged yet. */
   waiting_on: string[];
-}
-
-/** The executor's handoff note (`build/<ID>/handoff.md`), parsed. */
-export interface Handoff {
-  accepted: string;
-  sha: string;
-  text: string;
 }
 
 /** The history span of the `quota` command: one of three, so the argument is never free text. */
@@ -753,6 +738,7 @@ export interface PlannedSlice {
   id: string;
   title: string;
   depends: string[];
+  /** `claude`; a 0.1 plan may name a removed executor. */
   executor: string;
   gate: string;
   touches: string[];
@@ -955,31 +941,13 @@ export interface ReviewShow {
 export type ReviewVerdict = 'merge' | 'merge_with_fixes' | 'rework' | 'diagnose';
 
 /** A role in a caster project (architecture §3.1, §10.5). */
-export type Role = 'owner' | 'orchestrator' | 'lane' | 'reviewer' | 'fixer' | 'brief_writer' | 'merger' | 'scribe' | 'digest' | 'executor' | 'subagent' | 'interactive' | 'planner' | 'decider';
+export type Role = 'owner' | 'orchestrator' | 'lane' | 'reviewer' | 'fixer' | 'brief_writer' | 'merger' | 'scribe' | 'digest' | 'subagent' | 'interactive' | 'planner' | 'decider';
 
 /** A launcher row's state (§11.1). */
 export type RowState = 'ready' | 'folder_missing' | 'needs_setup' | 'config_error';
 
 /** What runs a piece of work. */
-export type RunKind = 'agent' | 'workflow' | 'executor';
-
-/** The summary of one executor run (`caster.run/1`, `<ops>/runs/<N>/<ID>.summary.json`). */
-export interface RunSummary {
-  executor: string;
-  id: string;
-  session_id: string | null;
-  started_at: string;
-  ended_at: string | null;
-  exit: number | null;
-  timed_out: boolean;
-  events: number;
-  tool_calls: number;
-  usage: TokenUsage | null;
-  /** At most 2,000 characters. */
-  last_message: string;
-  handoff: Handoff | null;
-  branch_head: string | null;
-}
+export type RunKind = 'agent' | 'workflow';
 
 /** One running item (StatusCard `running`). */
 export interface RunningItem {
@@ -1069,9 +1037,9 @@ export interface SliceRow {
   track: string;
   stage: Stage;
   flags: Flag[];
-  /** `claude` or an executor name. */
+  /** `claude`, or the executor a 0.1 record names. */
   executor: string;
-  /** The lane branch or executor ref, while one exists. */
+  /** The lane branch, while one exists. */
   lane: string | null;
   updated: string | null;
 }
@@ -1138,7 +1106,6 @@ export interface StatusCard {
   ready: ReadySets;
   owner: OwnerSummary;
   budget: BudgetSummary;
-  executors: ExecutorSummary[];
   next: NextAction[];
   warnings: string[];
   /**
@@ -1164,7 +1131,6 @@ export interface StatusSnapshot {
   slices: SliceRow[];
   lanes: LaneInfo[];
   sessions: SessionInfo[];
-  runs: RunSummary[];
   questions: Question[];
   usage: Usage[];
   /** The git stamp the snapshot was computed for. */
@@ -1273,14 +1239,6 @@ export type StepState = 'queued' | 'running' | 'done' | 'failed' | 'waiting_owne
 /** The colour theme: Windows' choice, or one the owner picked. */
 export type Theme = 'system' | 'dark' | 'light';
 
-/** Token counts of one message, agent or slice. */
-export interface TokenUsage {
-  input: number;
-  cache_write: number;
-  cache_read: number;
-  output: number;
-}
-
 /** One IPC command or emitted event in the trace. Event records have no arguments and `event` set. */
 export interface TraceEntry {
   at: string;
@@ -1300,7 +1258,7 @@ export interface TtyProvenance {
 
 /** One quota reading of one provider. Numbers only: never a token or a header. */
 export interface Usage {
-  /** The provider, for example `claude` or an executor name. */
+  /** The provider, for example `claude`. */
   provider: string;
   windows: Window[];
   /** When this reading was taken (it may be an older cached one). */

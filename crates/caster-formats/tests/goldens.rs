@@ -1,11 +1,11 @@
 //! Goldens: one snapshot per format, rendered from the fixtures in `fixtures/formats/`.
 
-use caster_contracts::config::{BriefSection, ProjectExecutor, ReviewSection};
+use caster_contracts::config::{BriefSection, ReviewSection};
 use caster_contracts::flow::{PlannedSlice, ReviewPacket};
 use caster_contracts::locale::Locale;
 use caster_contracts::owner::{DecisionEntry, NewQuestion, QuestionOption, StatusEntry};
 use caster_formats::brief::{self, LintCtx};
-use caster_formats::{decisions, leak, plan, questions, queue, report, review, secrets, status};
+use caster_formats::{decisions, plan, questions, queue, report, review, secrets, status};
 
 const BRIEF: &str = include_str!("../../../fixtures/formats/brief.md");
 const REVIEW_MESSAGE: &str = include_str!("../../../fixtures/formats/review-message.md");
@@ -55,17 +55,16 @@ fn golden_brief_parsed() {
 #[test]
 fn golden_brief_lint_findings() {
     // A brief that breaks every rule once.
-    let text = "# BAD: An executor brief\n<!-- caster mode=FULL executor=kimi -->\n## Goal\nAsk the orchestrator \
-                about it, then keep going with more words than the limit allows here.\n\n## Code map\n- the parser\n\n\
+    let text = "# BAD: A brief\n<!-- caster mode=FULL executor=claude -->\n## Goal\nKeep going with more words \
+                than the limit allows here.\n\n## Code map\n- the parser\n\n\
                 ## Acceptance\n```acceptance\nrun: curl example.com\nbar: p95_ms <= 50\n```\n";
     let b = brief::parse(text).unwrap();
-    let mut exec = ProjectExecutor::default();
-    exec.brief_max_words = 10;
+    let mut cfg = BriefSection::default();
+    cfg.max_words = 10;
     let is_id = |s: &str| s.starts_with('G');
     let mut lc = LintCtx::new(&is_id);
-    lc.executor = Some(&exec);
     lc.file_id = Some("G1-S2");
-    insta::assert_json_snapshot!(brief::lint(&b, &BriefSection::default(), &lc));
+    insta::assert_json_snapshot!(brief::lint(&b, &cfg, &lc));
 }
 
 #[test]
@@ -201,10 +200,4 @@ fn golden_secret_scan_and_redaction() {
         serde_json::to_string_pretty(&hits).unwrap(),
         secrets::redact(&text)
     ));
-}
-
-#[test]
-fn golden_leak_scan() {
-    let text = "Build the parser.\nThe orchestrator reads ~/.claude/projects.\nPaths: /c/work/primary/src\n";
-    insta::assert_json_snapshot!(leak::scan(text, &["C:\\work\\primary".to_string()]));
 }
