@@ -1,5 +1,5 @@
-//! UserPromptSubmit and SessionStart (architecture §10.4, §10.5): owner acts with provenance, the orchestrator
-//! registration, the agent-shell marker, the version handshake and the orchestrator's card.
+//! UserPromptSubmit and SessionStart (architecture §10.4, §10.5): owner acts with provenance, engine-step
+//! registration, the agent-shell marker, the version handshake and a legacy orchestrator's card.
 //!
 //! An owner act is recorded only from a prompt the owner typed: never when the environment carries
 //! `CASTER_AGENT_SHELL` (a session an agent started), never in a print/SDK session (V5), never when the prompt
@@ -19,9 +19,6 @@ use caster_io::opsfs::OpsLock;
 use serde::Deserialize;
 use std::path::Path;
 use std::sync::LazyLock;
-
-/// The slash command of the orchestrator registration.
-const ORCHESTRATE: &str = "/caster:orchestrate";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -80,11 +77,7 @@ pub(crate) fn user_prompt(c: &Call) -> HookOutput {
     };
     let mut lines: Vec<String> = Vec::new();
     let p = prompt.trim();
-    if let Some(rest) = p.strip_prefix(ORCHESTRATE)
-        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-    {
-        lines.push(orchestrate(c, ops, prompt, rest.trim()));
-    } else if let Some(act) = owner_act(c, p) {
+    if let Some(act) = owner_act(c, p) {
         match refusal(c, prompt) {
             Some(why) => lines.push(format!("Not recorded as an owner act: {why}.")),
             None => lines.push(record_act(c, ops, prompt, act)),
@@ -104,64 +97,6 @@ fn owner_act(c: &Call, p: &str) -> Option<OwnerAct> {
     let cfg = &c.project.config;
     let loc = caster_core::locale::resolve(cfg);
     caster_core::owner::match_owner_act(p, &loc, &cfg.owner)
-}
-
-/// The registration of `/caster:orchestrate [<nonce>]`: with a nonce, through the up token (the fallback when the
-/// session's environment does not reach the hooks, V12); bare, as an owner act typed under the owner-prompt
-/// conditions.
-fn orchestrate(c: &Call, ops: &Path, prompt: &str, nonce: &str) -> String {
-    let session = c.session();
-    if session.is_empty() {
-        return "Orchestrator not registered: the prompt carries no session ID.".into();
-    }
-    if !nonce.is_empty() {
-        if nonce.split_whitespace().count() != 1
-            || c.agent_id().is_some()
-            || crate::role::is_subagent(c.role)
-            || crate::role::engine_step(&c.ctx.env).is_some()
-        {
-            return "Orchestrator not registered: the prompt is not `/caster:orchestrate <nonce>`.".into();
-        }
-        let now = c.now();
-        let r = files::lock(ops).and_then(|lock| {
-            if !files::consume_up_token(ops, &lock, nonce, now) {
-                return Ok(false);
-            }
-            register(c, ops, &lock, RoleVia::UpToken)?;
-            Ok(true)
-        });
-        return match files::logged(ops, now, "user-prompt", c.role, r) {
-            Some(true) => format!("This session is the orchestrator of {} (up token).", c.project.id),
-            Some(false) => "Orchestrator not registered: the up token is missing, used or expired.".into(),
-            None => "Orchestrator not registered: the ops dir could not be written.".into(),
-        };
-    }
-    if let Some(why) = refusal(c, prompt) {
-        return format!("Orchestrator not registered: {why}.");
-    }
-    let now = c.now();
-    let r = files::lock(ops).and_then(|lock| {
-        register(c, ops, &lock, RoleVia::UserPrompt)?;
-        let mut a = OwnerAct::default();
-        a.act = ActKind::ClaimOrchestrator;
-        append_act(c, ops, &lock, prompt, a)
-    });
-    match files::logged(ops, now, "user-prompt", c.role, r) {
-        Some(()) => format!("This session is the orchestrator of {} (owner prompt).", c.project.id),
-        None => "Orchestrator not registered: the ops dir could not be written.".into(),
-    }
-}
-
-/// Registers this session as the orchestrator in `sessions.json` and the ledger.
-fn register(c: &Call, ops: &Path, lock: &OpsLock, via: RoleVia) -> Result<(), caster_contracts::CasterError> {
-    let now = c.now();
-    let session = c.session();
-    files::update_sessions(ops, lock, |f| f.register_orchestrator(session, via, now))?;
-    let mut ev = SessionRole::default();
-    ev.session_id = session.to_string();
-    ev.role = Role::Orchestrator;
-    ev.via = via;
-    files::append(ops, lock, now, &source(c), Event::SessionRole(ev))
 }
 
 fn source(c: &Call) -> Source {
@@ -319,7 +254,7 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
     }
     write_env_file(c);
     let session = c.session().to_string();
-    let mut orchestrator = c.role == Role::Orchestrator;
+    let orchestrator = c.role == Role::Orchestrator;
     if let Some(ops) = c.ops()
         && !session.is_empty()
         && c.agent_id().is_none()
@@ -327,13 +262,6 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
         let now = c.now();
         let source = c.input.source.clone();
         let cwd = util::display(&c.cwd);
-        let up_token = c
-            .ctx
-            .env
-            .get("CASTER_UP_TOKEN")
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string);
         let step_token = c
             .ctx
             .env
@@ -348,8 +276,8 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
             let mut ev = SessionRole::default();
             ev.session_id = session.clone();
             if let Some(t) = step_token.as_deref() {
-                // A step token never falls back to the up token: a spent or wrong one leaves the session
-                // unregistered, which its `CASTER_ENGINE_STEP` confines (`role::resolve_role`).
+                // A spent or wrong step token leaves the session unregistered, which its `CASTER_ENGINE_STEP`
+                // confines (`role::resolve_role`).
                 let consumed =
                     files::consume_step_token(ops, &lock, t, engine_step.as_deref(), &session, source.as_deref(), now);
                 let Some(step) = consumed else {
@@ -382,30 +310,10 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
                 ev.step = Some(step.step);
                 ev.slice = Some(step.slice);
                 files::append(ops, &lock, now, &src, Event::SessionRole(ev))?;
-                return Ok(false);
-            }
-            // An engine step's session never registers as the orchestrator, whatever token its environment holds.
-            if engine_step.is_some() {
-                return Ok(false);
-            }
-            if let Some(t) = up_token.as_deref()
-                && files::consume_up_token(ops, &lock, t, now)
-            {
-                files::update_sessions(ops, &lock, |f| f.register_orchestrator(&session, RoleVia::UpToken, now))?;
-                ev.role = Role::Orchestrator;
-                ev.via = RoleVia::UpToken;
-                files::append(ops, &lock, now, &src, Event::SessionRole(ev))?;
-                return Ok(true);
             }
             Ok(false)
         });
-        if files::logged(ops, now, "session-start", c.role, r) == Some(true) {
-            orchestrator = true;
-            lines.push(format!(
-                "This session is the orchestrator of {} (up token).",
-                c.project.id
-            ));
-        }
+        files::logged(ops, now, "session-start", c.role, r);
     }
     if c.degraded.is_none()
         && orchestrator

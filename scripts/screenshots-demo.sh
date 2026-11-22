@@ -146,9 +146,6 @@ hook() {
   printf '%s' "$2" | caster hook "$1" >/dev/null
 }
 
-# The owner makes this session the orchestrator, as typing /caster:orchestrate does.
-hook user-prompt "{\"session_id\":\"orch-1\",\"transcript_path\":\"$transcript\",\"cwd\":\"$root_native\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"/caster:orchestrate\"}"
-
 # A lane: the orchestrator's launch, Claude Code's worktree, the lane's commit through the gate, its report.
 launch() {
   id="$1" agent="$2"

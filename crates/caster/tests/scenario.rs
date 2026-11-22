@@ -231,28 +231,23 @@ fn scenario_a_day_in_the_project() {
     let slices = w.ok(&["slice", "list"]);
     assert!(slices.to_string().contains(S1), "{slices:#}");
 
-    // 4. brief new + lint, brief commit; the owner makes this session the orchestrator; lane plan and launch.
+    // 4. brief new + lint, brief commit; the owner's interactive session gets no orchestrator card; lane launch.
     let brief_sha = brief_slice(&w, S1, &brief(S1, "Add the greeting", "src/greeting.txt", "claude"));
-    let orchestrate = fill(
-        &fixture("hooks/user-prompt.orchestrate.json"),
-        &[("scratch", &scratch), ("root", &root)],
-    );
-    let registered = w.hook("user-prompt", &orchestrate);
-    assert_eq!(
-        registered["hookSpecificOutput"]["additionalContext"],
-        format!("This session is the orchestrator of {PROJECT} (owner prompt).")
-    );
     let session = fill(
         &fixture("hooks/session-start.orchestrator.json"),
         &[("scratch", &scratch), ("root", &root)],
     );
     let card = w.hook("session-start", &session);
-    let facts = card["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
-    assert!(facts.contains(S1) && facts.chars().count() <= 1500, "{facts}");
-    assert!(
-        !facts.contains("\"do\""),
-        "the hook copy of the card carries no payloads: {facts}"
-    );
+    assert_eq!(card, Value::Null, "an interactive session gets no orchestrator card");
+    let sessions: Value =
+        serde_json::from_str(&std::fs::read_to_string(w.ops().join("sessions.json")).unwrap()).unwrap();
+    let entry = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["session_id"] == "orch-1")
+        .unwrap();
+    assert_eq!(entry["role"], "interactive");
 
     // 5. SubagentStart: the pending launch becomes a running lane with its worktree, branch and base.
     let lane = launch_lane(&w, S1, LANE_AGENT);
@@ -439,8 +434,6 @@ fn scenario_a_day_in_the_project() {
         kind_ids(&w.ledger()),
         [
             "txn",
-            "session.role",
-            "owner.act",
             "lane.started G1-S1",
             // `lane commit` runs the gate before it commits, so the lane's pass is in the ledger too.
             "gate.passed G1-S1",

@@ -43,7 +43,6 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         UninstallInput,
         RollbackInput,
         AdoptCommitInput,
-        UpInput,
         DoctorInput,
         ConfigShowInput,
         ConfigGetInput,
@@ -114,7 +113,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         WorkflowRenderInput,
     );
     // One input per op of the command tree (architecture §8.2).
-    assert_eq!(n, 74);
+    assert_eq!(n, 73);
 }
 
 #[test]

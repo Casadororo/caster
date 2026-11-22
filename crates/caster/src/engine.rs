@@ -1,6 +1,6 @@
 //! `caster engine start`, `stop` and `status` (docs/design/engine.md §2).
 //!
-//! - `engine start` is an owner act (`Effect::Owner`, gated exactly like `caster up`). It refuses while an engine
+//! - `engine start` is an owner act (`Effect::Owner`). It refuses while an engine
 //!   holds the lock and on an integration branch with no commits, then finds the `caster-engine` binary the way
 //!   `caster app` finds its own (next to this executable, else on `PATH`), writes a one-time start token and
 //!   starts `caster-engine run --project <id>` detached, in the main checkout, with the owner's environment plus

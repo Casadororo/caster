@@ -25,8 +25,7 @@ pub use env::{
 };
 pub use output::{RenderOpts, RenderText, Rendered, data_warnings, render, render_json};
 pub use providers::{
-    Clock, DoctorCheck, GateRunner, PluginSource, PolicySource, Providers, QuotaSource, SessionLauncher, SessionSource,
-    TranscriptSource,
+    Clock, DoctorCheck, GateRunner, PluginSource, PolicySource, Providers, QuotaSource, SessionSource, TranscriptSource,
 };
 pub use registry::{OpEntry, Registry, check_effect, redact_error, set_error_redactor};
 

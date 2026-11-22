@@ -51,6 +51,31 @@ expression: responses
           }
         },
         {
+          "name": "next",
+          "description": "The next tool",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "outputSchema": {
+            "type": "object",
+            "required": [
+              "project",
+              "card",
+              "ready",
+              "warnings"
+            ]
+          },
+          "annotations": {
+            "readOnlyHint": true
+          }
+        },
+        {
           "name": "slices",
           "description": "The slice.list tool",
           "inputSchema": {

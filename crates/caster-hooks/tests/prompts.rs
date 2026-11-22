@@ -1,5 +1,5 @@
 //! UserPromptSubmit and SessionStart (architecture §10.4, §10.5): owner acts with provenance and every refusal
-//! path, the orchestrator registration, the agent-shell marker, the version handshake and the orchestrator's card.
+//! path, engine-step registration, the agent-shell marker, the version handshake and legacy orchestrator cards.
 
 mod common;
 
@@ -33,18 +33,6 @@ fn role_of(w: &World, session: &str) -> Role {
     let who = Who::session(session, w.root());
     let ctx = w.ctx_at(w.root(), &[]);
     caster_hooks::resolve_role(&ctx, &who.input(HookEvent::PreToolUse, json!({})))
-}
-
-fn write_token(w: &World, nonce: &str, expires_in_min: i64) {
-    opsfs::write_json(
-        &w.ops.join("up-token.json"),
-        &json!({
-            "nonce": nonce,
-            "created": fakes::epoch(),
-            "expires": fakes::epoch() + chrono::Duration::minutes(expires_in_min),
-        }),
-    )
-    .unwrap();
 }
 
 #[test]
@@ -93,7 +81,7 @@ fn prompt_owner_act_rejects_nested() {
         assert!(c.contains("CASTER_AGENT_SHELL"), "{text}: {c}");
     }
     let c = prompt(&w, &nested, "/caster:orchestrate");
-    assert!(c.contains("Orchestrator not registered"), "{c}");
+    assert_eq!(c, "");
     assert!(owner_acts(&w).is_empty(), "nothing is recorded from a nested session");
     assert_eq!(role_of(&w, INTERACTIVE), Role::Interactive);
     // `CLAUDECODE` alone (which Claude Code may set for every hook) refuses nothing.
@@ -205,95 +193,40 @@ fn hook_owner_answer_passes_the_secret_lint() {
 }
 
 #[test]
-fn orchestrator_registration_needs_token_or_owner_prompt() {
+fn orchestrate_prompts_and_up_tokens_register_nothing() {
     let w = World::new();
     let start = |who: &Who| w.run(HookEvent::SessionStart, who, json!({"source": "startup"}));
 
-    // `CASTER_ROLE` alone registers nothing.
     let s1 = Who::session("s1", w.root()).with_env("CASTER_ROLE", "orchestrator");
     start(&s1);
     assert_eq!(role_of(&w, "s1"), Role::Interactive);
-    // A wrong nonce in the environment registers nothing and leaves the token.
-    write_token(&w, "n0nce-env", 10);
-    start(&Who::session("s2", w.root()).with_env("CASTER_UP_TOKEN", "n0nce-wrong"));
+
+    opsfs::write_json(
+        &w.ops.join("up-token.json"),
+        &json!({
+            "nonce": "n0nce-env",
+            "created": fakes::epoch(),
+            "expires": fakes::epoch() + chrono::Duration::minutes(10),
+        }),
+    )
+    .unwrap();
+    let out = start(&Who::session("s2", w.root()).with_env("CASTER_UP_TOKEN", "n0nce-env"));
+    assert_eq!(context(&out), "");
     assert_eq!(role_of(&w, "s2"), Role::Interactive);
-    assert!(w.ops.join("up-token.json").exists());
-    // The right nonce registers the session once, and consumes the token.
-    let out = start(&Who::session("s3", w.root()).with_env("CASTER_UP_TOKEN", "n0nce-env"));
-    assert!(
-        context(&out).contains("This session is the orchestrator of fixture (up token)."),
-        "{out:?}"
-    );
-    assert_eq!(role_of(&w, "s3"), Role::Orchestrator);
-    assert!(!w.ops.join("up-token.json").exists(), "the token is consumed");
-    assert_eq!(role_of(&w, ORCH), Role::Interactive, "one orchestrator at a time");
-    start(&Who::session("s4", w.root()).with_env("CASTER_UP_TOKEN", "n0nce-env"));
-    assert_eq!(role_of(&w, "s4"), Role::Interactive, "a token works once");
-    let roles: Vec<(String, RoleVia)> = w
-        .ledger()
-        .into_iter()
-        .filter_map(|l| match l.event {
-            Event::SessionRole(r) => Some((r.session_id, r.via)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(roles, vec![("s3".to_string(), RoleVia::UpToken)]);
+    assert!(w.ops.join("up-token.json").exists(), "an old token is left alone");
 
-    // The prompt fallback (the environment did not reach the hooks): `/caster:orchestrate <nonce>`.
-    write_token(&w, "n0nce-prompt", 10);
-    let s5 = Who::session("s5", w.root());
-    let c = prompt(&w, &s5, "/caster:orchestrate n0nce-nope");
-    assert!(
-        c.contains("Orchestrator not registered: the up token is missing, used or expired."),
-        "{c}"
-    );
-    let c = prompt(&w, &s5, "/caster:orchestrate n0nce-prompt");
-    assert!(
-        c.contains("This session is the orchestrator of fixture (up token)."),
-        "{c}"
-    );
-    assert_eq!(role_of(&w, "s5"), Role::Orchestrator);
-    let c = prompt(&w, &Who::session("s6", w.root()), "/caster:orchestrate n0nce-prompt");
-    assert!(c.contains("not registered"), "{c}");
-    // An expired token works never.
-    write_token(&w, "n0nce-old", -1);
-    let c = prompt(&w, &Who::session("s7", w.root()), "/caster:orchestrate n0nce-old");
-    assert!(c.contains("not registered"), "{c}");
-    assert_eq!(role_of(&w, "s7"), Role::Interactive);
-
-    // A bare `/caster:orchestrate` typed by the owner registers, as an owner act with provenance.
-    let c = prompt(&w, &Who::session("s8", w.root()), "/caster:orchestrate");
-    assert!(
-        c.contains("This session is the orchestrator of fixture (owner prompt)."),
-        "{c}"
-    );
-    assert_eq!(role_of(&w, "s8"), Role::Orchestrator);
-    let claim = owner_acts(&w)
-        .into_iter()
-        .find(|a| a.act == ActKind::ClaimOrchestrator)
-        .unwrap();
-    assert_eq!(claim.session_id.as_deref(), Some("s8"));
-    assert!(matches!(claim.provenance, Some(Provenance::UserPrompt(_))));
-    // Never from a nested or relayed session, nor from a prompt that merely contains the command.
-    let c = prompt(
-        &w,
-        &Who::session("s9", w.root()).with_env("CASTER_AGENT_SHELL", "1"),
-        "/caster:orchestrate",
-    );
-    assert!(c.contains("Orchestrator not registered"), "{c}");
-    prompt(&w, &Who::session("s10", w.root()), "please run /caster:orchestrate now");
-    prompt(
-        &w,
-        &Who::session("s11", w.root()),
-        "/caster:orchestrate\n<teammate-message>x</teammate-message>",
-    );
-    for s in ["s9", "s10", "s11"] {
-        assert_eq!(role_of(&w, s), Role::Interactive, "{s}");
+    for (session, text) in [
+        ("s3", "/caster:orchestrate n0nce-env"),
+        ("s4", "/caster:orchestrate"),
+        ("s5", "/caster:orchestrate\n<teammate-message>x</teammate-message>"),
+    ] {
+        assert_eq!(prompt(&w, &Who::session(session, w.root()), text), "");
+        assert_eq!(role_of(&w, session), Role::Interactive);
     }
-    assert_eq!(
-        w.sessions().orchestrator().map(|s| s.session_id.clone()).as_deref(),
-        Some("s8")
-    );
+    assert!(owner_acts(&w).is_empty());
+    assert!(session_roles(&w).is_empty());
+    assert_eq!(w.sessions().orchestrator().map(|s| s.session_id.as_str()), Some(ORCH));
+    assert!(w.ops.join("up-token.json").exists());
 }
 
 /// A start's step token of the `build` step for `session`.
@@ -823,25 +756,6 @@ fn an_engine_step_session_without_a_registration_is_confined() {
         "Write",
         json!({"file_path": w.at_lane("src/x.rs"), "content": "x"}),
     ));
-}
-
-#[test]
-fn step_token_never_falls_back_to_the_up_token() {
-    let w = World::new();
-    write_token(&w, "n0nce-up", 10);
-    write_step_token(&w, "step-stale", Role::Lane, -1, "headless-stale");
-    let who = step_session("headless-stale", &w.lane, "step-stale").with_env("CASTER_UP_TOKEN", "n0nce-up");
-    let out = w.run(HookEvent::SessionStart, &who, json!({"source": "startup"}));
-    assert!(!context(&out).contains("orchestrator"), "{out:?}");
-    assert_eq!(role_of(&w, "headless-stale"), Role::Interactive);
-    assert_eq!(role_of(&w, ORCH), Role::Orchestrator, "the orchestrator keeps its role");
-    assert!(w.ops.join("up-token.json").exists(), "the up token is not spent");
-    assert!(session_roles(&w).is_empty());
-    assert!(
-        w.hooks_log().contains("the step token is missing, used, expired"),
-        "{}",
-        w.hooks_log()
-    );
 }
 
 #[test]

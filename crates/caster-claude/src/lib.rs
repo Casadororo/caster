@@ -7,7 +7,6 @@
 //! - [`ClaudeSessions`] (`SessionSource`): `claude agents --json`, with the job state files as the fallback;
 //! - [`ClaudeTranscripts`] (`TranscriptSource`): costs and idle times of transcripts;
 //! - [`ClaudePlugins`] (`PluginSource`): every `claude plugin …` call;
-//! - [`ClaudeLauncher`] (`SessionLauncher`): `claude --bg`;
 //! - [`ClaudeQuota`] (`QuotaSource`): the usage windows, from the pinned host only (R-CRED-01).
 //!
 //! For the desktop app it also serves a session's conversation as `caster.session.feed/1` ([`feed`]) and the
@@ -24,7 +23,6 @@ pub mod cost;
 pub mod feed;
 pub mod forks;
 pub mod headless;
-pub mod launch;
 mod ops;
 pub mod orchestrator;
 pub mod plugins;
@@ -43,9 +41,9 @@ use caster_contracts::adopt::{PluginInfo, Scope};
 use caster_contracts::config::UserConfig;
 use caster_contracts::economy::Usage;
 use caster_contracts::measure::AgentCost;
-use caster_contracts::session::{LaunchRequest, LaunchedSession, SessionInfo, SubagentInfo};
+use caster_contracts::session::{SessionInfo, SubagentInfo};
 use caster_contracts::{CasterError, ErrorCode};
-use caster_op::{EnvFacts, PluginSource, QuotaSource, SessionLauncher, SessionSource, TranscriptSource};
+use caster_op::{EnvFacts, PluginSource, QuotaSource, SessionSource, TranscriptSource};
 use cli::Call;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -56,8 +54,6 @@ const AGENTS_TIMEOUT: Duration = Duration::from_secs(20);
 const PLUGIN_QUICK_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a `claude plugin` call that may fetch (marketplace add, install, update) may take.
 const PLUGIN_FETCH_TIMEOUT: Duration = Duration::from_secs(300);
-/// How long `claude --bg` may take to print its ID.
-const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// "Every job": the age limit used when finished sessions are asked for.
 const ALL_DAYS: i64 = 36_500;
 
@@ -320,39 +316,6 @@ impl PluginSource for ClaudePlugins {
             None if done.success => Ok(Vec::new()),
             None => Ok(vec![format!("error: {}", done.first_error_line())]),
         }
-    }
-}
-
-/// `claude --bg "<prompt>"` with the given environment (`caster up`).
-#[derive(Debug, Clone)]
-pub struct ClaudeLauncher {
-    cli: String,
-}
-
-impl ClaudeLauncher {
-    /// Wires the provider; nothing runs until it is used.
-    pub fn new(cli: impl Into<String>) -> Self {
-        Self { cli: cli.into() }
-    }
-
-    pub fn cli(&self) -> &str {
-        &self.cli
-    }
-}
-
-impl SessionLauncher for ClaudeLauncher {
-    fn up(&self, req: &LaunchRequest) -> Result<LaunchedSession, CasterError> {
-        let argv = launch::argv(req)?;
-        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let cwd = Some(req.cwd.trim()).filter(|c| !c.is_empty()).map(Path::new);
-        let call = Call::new(&args).cwd(cwd).env(&req.env);
-        let done = cli::run_ok(&self.cli, &call, LAUNCH_TIMEOUT)?;
-        let short = launch::parse_short_id(&done.stdout_text())
-            .ok_or_else(|| CasterError::new(ErrorCode::ProviderUnavailable, "claude --bg printed no session ID"))?;
-        let mut s = LaunchedSession::default();
-        s.short_id = short;
-        s.name = req.name.clone().filter(|n| !n.trim().is_empty());
-        Ok(s)
     }
 }
 

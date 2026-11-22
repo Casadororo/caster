@@ -1,8 +1,7 @@
-//! Transactions, doctor reports, plugin facts and the outputs of `init`, `setup`, `uninstall`, `rollback`,
-//! `up` and `doctor` (architecture §7.4, §8.2, §8.3, §16).
+//! Transactions, doctor reports, plugin facts and the outputs of `init`, `setup`, `uninstall`, `rollback` and
+//! `doctor` (architecture §7.4, §8.2, §8.3, §16).
 
 use crate::rules::Strength;
-use crate::session::LaunchedSession;
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -252,24 +251,4 @@ pub struct AdoptCommitOutput {
     pub sha: String,
     /// False when there was nothing to commit, and with `--plan`.
     pub committed: bool,
-}
-
-/// `up` (`caster.up/1`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct UpOutput {
-    pub session: LaunchedSession,
-    /// When the one-time up token expires.
-    pub token_expires: Option<DateTime<Utc>>,
-}
-
-/// `<ops>/up-token.json`: the one-time token `caster up` writes and the hooks consume by deleting the file.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct UpToken {
-    pub nonce: String,
-    pub created: Option<DateTime<Utc>>,
-    pub expires: Option<DateTime<Utc>>,
 }

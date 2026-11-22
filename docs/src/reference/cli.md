@@ -17,7 +17,6 @@ Commands:
   uninstall        Remove exactly what init or setup added
   rollback         Restore a journaled transaction, or list them
   adopt            Commands: commit
-  up               Start the orchestrator as a background session (owner act)
   doctor           Run the doctor checks, with evidence and fix commands
   config           Commands: show, get, validate, paths, explain, migrate
   schema           Commands: list, show, dump
@@ -296,30 +295,6 @@ Global options:
       --json             Print exactly one JSON envelope on stdout
       --plan             Print the plan and change nothing [alias: --dry-run]
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
-  -C, --project <DIR>    Run as if started in DIR
-      --config <FILE>    Read the user config from FILE
-      --yes              Answer yes to every confirmation
-      --quiet            Print the shortest useful text
-      --no-color         Never colour the text output
-      --timings          Print timings to stderr
-      --contract <N>     Serve major N of the data contract
-```
-
-## `caster up`
-
-```text
-Start the orchestrator as a background session (owner act)
-
-Usage: caster up [OPTIONS]
-
-Options:
-      --name <N>  A name for the session
-  -h, --help      Print help
-
-Global options:
-      --json             Print exactly one JSON envelope on stdout
-      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
-      --plan             Print the plan and change nothing [alias: --dry-run]
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
       --yes              Answer yes to every confirmation

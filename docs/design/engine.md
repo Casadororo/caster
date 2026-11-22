@@ -379,6 +379,12 @@ These are the hexbore findings of 2026-11-20.
 ## 11. What goes away in 0.2
 
 - `caster up`, `up-token.json` and the orchestrator registration by token or by `/caster:orchestrate`.
+  **As built in E5b:** the op, its contract and schema, the session launcher provider and `claude --bg` launcher are
+  gone. SessionStart and UserPromptSubmit consume no up token, and `/caster:orchestrate`, bare or with a nonce,
+  registers nothing and is no owner act. Existing orchestrator registrations and old ledger lines still read;
+  `caster up` stays in the hooks' owner-command list as a defence against an older binary. Nonce generation moved
+  to `caster-adopt/src/nonce.rs` for the engine's start and step tokens. MCP `next` and `status` serve an
+  interactive session.
 - `plugin/skills/orchestrate`.
 - The merger agent.
 - **The cockpit** (slice E8): the `caster-cockpit` crate, `caster cockpit`, its docs, fixtures and screenshots. Owner, 2026-11-20: "cockpit morre, seguimos apenas com o caster em desktop".

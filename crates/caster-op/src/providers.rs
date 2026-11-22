@@ -8,7 +8,7 @@ use caster_contracts::economy::Usage;
 use caster_contracts::flow::{AcceptanceResult, GateMode, GateRecord};
 use caster_contracts::ids::SliceId;
 use caster_contracts::measure::AgentCost;
-use caster_contracts::session::{LaunchRequest, LaunchedSession, SessionInfo, SubagentInfo};
+use caster_contracts::session::{SessionInfo, SubagentInfo};
 use caster_policy::{Actor, PolicySpec};
 use chrono::{DateTime, Utc};
 use std::path::Path;
@@ -61,11 +61,6 @@ pub trait PluginSource: Send + Sync {
     fn validate(&self, dir: &Path) -> Result<Vec<String>, CasterError>;
 }
 
-/// Starts a background session (`caster up`): cwd, prompt, env and name in, the job's short ID out.
-pub trait SessionLauncher: Send + Sync {
-    fn up(&self, req: &LaunchRequest) -> Result<LaunchedSession, CasterError>;
-}
-
 /// The gate and the acceptance lines. Implemented by caster-flow (`FlowGate`), used by caster-merge.
 pub trait GateRunner: Send + Sync {
     fn run(&self, ctx: &Ctx, dir: &Path, mode: GateMode, verify: &str) -> Result<GateRecord, CasterError>;
@@ -88,7 +83,6 @@ pub struct Providers {
     pub quotas: Vec<Arc<dyn QuotaSource>>,
     pub transcripts: Arc<dyn TranscriptSource>,
     pub plugins: Arc<dyn PluginSource>,
-    pub launcher: Arc<dyn SessionLauncher>,
     pub gate: Arc<dyn GateRunner>,
     pub policy: Arc<dyn PolicySource>,
 }

@@ -19,7 +19,7 @@ pub use app::{Echo as AppEcho, app_context, app_main, find_app, start_app};
 pub use hook::{hook_main, run_guarded};
 pub use mcp::{mcp_main, parse_serve_args};
 
-use caster_claude::{ClaudeHome, ClaudeLauncher, ClaudePlugins, ClaudeQuota, ClaudeSessions, ClaudeTranscripts};
+use caster_claude::{ClaudeHome, ClaudePlugins, ClaudeQuota, ClaudeSessions, ClaudeTranscripts};
 use caster_contracts::config::UserConfig;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{Project, Trusted};
@@ -172,8 +172,7 @@ fn providers(user: &UserConfig, home: &ClaudeHome) -> Providers {
         sessions: Arc::new(ClaudeSessions::new(home.clone(), cli.clone())),
         quotas,
         transcripts: Arc::new(ClaudeTranscripts),
-        plugins: Arc::new(ClaudePlugins::new(cli.clone())),
-        launcher: Arc::new(ClaudeLauncher::new(cli)),
+        plugins: Arc::new(ClaudePlugins::new(cli)),
         gate: Arc::new(caster_flow::FlowGate),
         policy: Arc::new(caster_hooks::HooksPolicy),
     }

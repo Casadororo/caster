@@ -1,14 +1,12 @@
-//! The ops of this crate (architecture §8.2): init, setup, uninstall, rollback, adopt commit and up.
+//! The ops of this crate (architecture §8.2): init, setup, uninstall, rollback and adopt commit.
 //!
 //! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2); the bodies live in the
 //! modules of this crate.
 
 use crate::ui;
 use caster_contracts::CasterError;
-use caster_contracts::adopt::{
-    AdoptCommitOutput, InitOutput, RollbackOutput, SetupOutput, TxnAction, UninstallOutput, UpOutput,
-};
-use caster_contracts::input::{AdoptCommitInput, InitInput, RollbackInput, SetupInput, UninstallInput, UpInput};
+use caster_contracts::adopt::{AdoptCommitOutput, InitOutput, RollbackOutput, SetupOutput, TxnAction, UninstallOutput};
+use caster_contracts::input::{AdoptCommitInput, InitInput, RollbackInput, SetupInput, UninstallInput};
 use caster_op::{Ctx, Effect, Family, Op, Registry, RenderOpts, RenderText};
 
 caster_op::declare_output!(
@@ -104,24 +102,6 @@ impl Op for AdoptCommitOp {
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
         crate::commit::run(ctx, input).map(Out)
-    }
-}
-
-/// `caster up` (an owner act): start the orchestrator as a background session (owner act).
-pub struct UpOp;
-
-impl Op for UpOp {
-    const NAME: &'static str = "up";
-    const CLI: &'static [&'static str] = &["up"];
-    const FAMILY: Family = Family::Adopt;
-    const EFFECT: Effect = Effect::Owner;
-    const ABOUT: &'static str = "Start the orchestrator as a background session (owner act)";
-    const DATA_CONTRACT: &'static str = "caster.up/1";
-    type Input = UpInput;
-    type Output = Out<UpOutput>;
-
-    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
-        crate::up::run(ctx, input).map(Out)
     }
 }
 
@@ -251,24 +231,6 @@ fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-impl RenderText for Out<UpOutput> {
-    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
-        let o = &self.0;
-        if o.session.short_id.is_empty() {
-            out.push_str("up: nothing started (plan)\n");
-            return;
-        }
-        out.push_str(&format!("orchestrator started: {}", o.session.short_id));
-        if let Some(n) = &o.session.name {
-            out.push_str(&format!(" ({n})"));
-        }
-        out.push('\n');
-        if let Some(t) = o.token_expires {
-            out.push_str(&format!("its one-time token expires at {}\n", t.format("%H:%M:%S UTC")));
-        }
-    }
-}
-
 /// Registers this crate's ops, in the order of architecture §8.2.
 pub fn register(r: &mut Registry) {
     r.add::<InitOp>();
@@ -276,5 +238,4 @@ pub fn register(r: &mut Registry) {
     r.add::<UninstallOp>();
     r.add::<RollbackOp>();
     r.add::<AdoptCommitOp>();
-    r.add::<UpOp>();
 }

@@ -1,5 +1,5 @@
 //! Shared test support: a fixture repository, an ops root and a user config beside it, a context whose git calls
-//! run under the fixture's hermetic environment (build plan §1.6), and recording plugin and launcher fakes.
+//! run under the fixture's hermetic environment (build plan §1.6), and a recording plugin fake.
 
 #![allow(dead_code)]
 
@@ -10,7 +10,7 @@ use caster_contracts::input::{
     InitInput, PluginMode, PresetArg, RollbackInput, SetupInput, UninstallInput, UninstallScope,
 };
 use caster_core::config::Project;
-use caster_op::fakes::{self, FakeLauncher, FakePlugins};
+use caster_op::fakes::{self, FakePlugins};
 use caster_op::{Ctx, EnvFacts, Op};
 use caster_testkit::FixtureRepo;
 use std::collections::BTreeMap;
@@ -23,7 +23,6 @@ pub struct World {
     pub ops_root: PathBuf,
     pub user_file: PathBuf,
     pub plugins: Arc<FakePlugins>,
-    pub launcher: Arc<FakeLauncher>,
 }
 
 impl World {
@@ -40,19 +39,17 @@ impl World {
             ops_root,
             user_file,
             plugins: Arc::new(plugins),
-            launcher: Arc::new(FakeLauncher::new()),
         }
     }
 
-    /// Another repository on the same machine: its own fixture repo, with this world's ops root, user config,
-    /// plugins and launcher.
+    /// Another repository on the same machine: its own fixture repo, with this world's ops root, user config and
+    /// plugins.
     pub fn beside(&self) -> Self {
         Self {
             repo: FixtureRepo::new("main"),
             ops_root: self.ops_root.clone(),
             user_file: self.user_file.clone(),
             plugins: self.plugins.clone(),
-            launcher: self.launcher.clone(),
         }
     }
 
@@ -81,7 +78,6 @@ impl World {
         ctx.opts.yes = true;
         ctx.opts.config = Some(self.user_file.clone());
         ctx.providers.plugins = self.plugins.clone();
-        ctx.providers.launcher = self.launcher.clone();
         if let Ok(p) = Project::load(&self.root().join("caster.toml")) {
             ctx.project = Some(p.handle(&ctx.user));
         }
