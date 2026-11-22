@@ -17,6 +17,3 @@ copy_dirs = []
 
 [merge]
 regen = ""
-
-[executor]
-tools = ["git", "node", "npm"]

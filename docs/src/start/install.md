@@ -1,6 +1,6 @@
 # Install
 
-caster is three CLI binaries installed once per machine: `caster`, `caster-engine` and `caster-guard`. The desktop app is installed separately. Nothing executable goes into a project.
+caster is two CLI binaries installed once per machine: `caster` and `caster-engine`. The desktop app is installed separately. Nothing executable goes into a project.
 
 ## Requirements
 
@@ -29,11 +29,11 @@ git clone https://github.com/Casadororo/caster.git; cd caster
 ./scripts/install.ps1 -Root C:\tools\caster       # into C:\tools\caster\bin instead
 ```
 
-`cargo run -p xtask --locked -- install` does the same from a clone (`--plan` prints the commands). Every route installs the guard in its own cargo invocation, because cargo unifies features within one invocation and the guard needs the policy engine without its primary-side rules, and builds it with the home, cargo home and source paths remapped, as `cargo xtask guard-scan` does.
+`cargo run -p xtask --locked -- install` does the same from a clone (`--plan` prints the commands).
 
 ## From prebuilt binaries
 
-`cargo run -p xtask --locked -- dist` builds the three CLI binaries in release, scans the guard and `caster` as `xtask guard-scan` does, and writes them with a `sha256sums.txt` to `build/dist/` (gitignored). It uploads nothing. The install scripts check the sums and copy the binaries, on this machine or on another one of the same OS and architecture that received a copy of `build/dist/`:
+`cargo run -p xtask --locked -- dist` builds the binaries in release, scans `caster` as `xtask guard-scan` does, and writes them with a `sha256sums.txt` to `build/dist/` (gitignored). It uploads nothing. The install scripts check the sums and copy the binaries, on this machine or on another one of the same OS and architecture that received a copy of `build/dist/`:
 
 ```sh
 sh scripts/install.sh --dist build/dist           # into ~/.local/bin
@@ -52,12 +52,11 @@ sh scripts/install.sh --git https://github.com/Casadororo/caster.git            
 sh scripts/install.sh --git git@github.com:Casadororo/caster.git --tag v0.1.0     # a tag, over SSH
 ```
 
-By hand, the guard again in its own invocation (without the scripts' path remapping, so its panic strings keep this machine's paths):
+By hand:
 
 ```sh
 export CARGO_NET_GIT_FETCH_WITH_CLI=true
 cargo install --git https://github.com/Casadororo/caster.git --locked caster caster-engine
-cargo install --git https://github.com/Casadororo/caster.git --locked caster-guard
 ```
 
 Put the target directory on `PATH`.

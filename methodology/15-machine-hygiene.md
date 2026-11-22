@@ -20,7 +20,7 @@
 - R-SCOPE-01: a key in the wrong file fails with `CONFIG_SCOPE`, naming the file that owns it; `caster config explain <KEY>` shows the owning file, the default and the documentation, and `caster config paths` shows where each file lives.
 - `[lane] link_dirs` hard-links file by file, with a copy and a warning when a link fails across volumes; `[lane] copy_dirs` copies, with a reflink when the filesystem supports it. `caster lane setup` times each setup step.
 - `caster lane clean --merged --plan` previews the removal of merged worktrees; doctor's `WT` checks report stale ones.
-- R-PATH-01 denies every agent reads of credential paths and executor homes; the settings fragment that `caster init` merges adds native deny rules for credential paths, which apply without spawning anything. R-CRED-01 keeps tokens out of logs, caches and errors.
+- R-PATH-01 denies every agent reads of credential paths; the settings fragment that `caster init` merges adds native deny rules for credential paths, which apply without spawning anything. R-CRED-01 keeps tokens out of logs, caches and errors.
 - `caster init` adds `.caster/hooks/* text eol=lf` to `.gitattributes`; on Windows it sets `core.longpaths=true`, and doctor `WIN001` warns when the main root path is longer than 80 characters.
 - Doctor `BIN001` reports another `caster` executable earlier on PATH; `MCP001` and `HK001` check that the configured commands resolve.
 - `caster setup --economy` applies an optional economy profile at project scope, such as the auto-compact window and disabled unused connectors.

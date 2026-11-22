@@ -1,5 +1,5 @@
-# caster.toml: this project's process facts (architecture §4.1). The owner decides them; lanes, fixers and
-# executors never change this file. `caster config explain <key>` documents every key and its default.
+# caster.toml: this project's process facts (architecture §4.1). The owner decides them; lanes and fixers never
+# change this file. `caster config explain <key>` documents every key and its default.
 # Written by `caster init` (caster {{ version }}, preset {{ preset }}).
 schema = 1
 
@@ -41,18 +41,6 @@ copy_dirs = {{ lane.copy_dirs|toml }}
 [merge]
 # Run twice at merge; the second run must leave no diff. "" disables it.
 regen = {{ merge.regen|toml }}
-{% for e in executors %}
-
-[executors.{{ e.name }}]
-enabled = true
-brief_max_words = {{ e.brief_max_words|default(300)|toml }}
-# Added to the leak lint of this executor's briefs and files.
-forbidden_terms = {{ e.forbidden_terms|default([])|toml }}
-# Toolchain binaries linked into the executor's PATH shim.
-tools = {{ e.tools|default(["git"])|toml }}
-# Extra paths hidden from the executor's sparse checkout.
-hide = {{ e.hide|default([])|toml }}
-{% endfor %}
 
 # Every other section keeps its defaults until it is set here: [guard] protected_paths, [ids], [commits],
 # [paths], [brief], [review], [roles], [owner], [orchestrator] and [policy].

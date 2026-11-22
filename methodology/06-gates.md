@@ -5,7 +5,7 @@
 ## Rule
 
 - **The gate is a command.** `[gate] verify` is any shell command (`cargo test --workspace`, `npm test`, `make check`), run by `sh`. `[gate] fast` is a cheaper command for changes that only touch `fast_paths`, such as docs.
-- **Every commit runs the gate** through the pre-commit hook. The hook is plain POSIX sh with the verify command baked in, so humans and executors are gated too, with or without caster installed.
+- **Every commit runs the gate** through the pre-commit hook. The hook is plain POSIX sh with the verify command baked in, so humans are gated too, with or without caster installed.
 - **A pass counts for one tree and one verify command.** The record in `gate.log` is keyed by the tree hash and a digest of the verify command string; a dirty worktree's run cannot be reused.
 - **`gate.log` is a convenience, never the authority.** Any local process could append to it. It only saves re-running the gate on commit.
 - **The merge re-runs the gate** on the merged tree with the verify command read from the integration branch, before the merge commit. That run is the authority.

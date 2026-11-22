@@ -40,7 +40,7 @@ Then pick one of three ways.
 cargo xtask install --app
 ```
 
-It builds the page and `caster-app` in release, installs `caster`, `caster-engine` and `caster-guard` as `cargo xtask install` always does, and copies `caster-app.exe` into the same `bin` dir as `caster.exe`. `--install-root DIR` installs into `DIR/bin` instead of cargo's default (`~/.cargo/bin`); `--plan` prints the steps without running them. Without Node it stops before installing anything and says how to get Node.
+It builds the page and `caster-app` in release, installs `caster` and `caster-engine` as `cargo xtask install` always does, and copies `caster-app.exe` into the same `bin` dir as `caster.exe`. `--install-root DIR` installs into `DIR/bin` instead of cargo's default (`~/.cargo/bin`); `--plan` prints the steps without running them. Without Node it stops before installing anything and says how to get Node.
 
 **From a local release:**
 

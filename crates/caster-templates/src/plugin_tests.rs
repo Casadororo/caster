@@ -270,7 +270,6 @@ fn plugin_skills_follow_the_skill_rules() {
         ("adopt", true, true),
         ("brief", false, true),
         ("caster", false, true),
-        ("executor", true, true),
         ("go", true, true),
         ("hold", true, true),
         ("lane-contract", false, false),
@@ -289,7 +288,7 @@ fn plugin_skills_follow_the_skill_rules() {
     assert_eq!(
         dirs,
         expected.iter().map(|e| e.0.to_string()).collect::<BTreeSet<_>>(),
-        "the 12 skills of §10.2"
+        "the 11 skills of §10.2"
     );
     let mut listing_bytes = 0;
     for (name, no_model, user) in expected {
@@ -352,7 +351,7 @@ fn plugin_skills_follow_the_skill_rules() {
     let refs = names_in("plugin/skills/caster/references", |p| {
         p.file_name()?.to_str().map(str::to_string)
     });
-    assert_eq!(refs.len(), 6, "{refs:?}");
+    assert_eq!(refs.len(), 5, "{refs:?}");
     let router = read("plugin/skills/caster/SKILL.md");
     for r in &refs {
         assert!(router.contains(&format!("](references/{r})")), "{r} is not linked");
@@ -543,7 +542,7 @@ fn plugin_skill_evals_cover_the_router() {
     });
     let trigger = cases.iter().filter(|c| c.starts_with("trigger-")).count();
     let no_trigger = cases.iter().filter(|c| c.starts_with("no-trigger-")).count();
-    assert_eq!((trigger, no_trigger, cases.len()), (5, 5, 10), "{cases:?}");
+    assert_eq!((trigger, no_trigger, cases.len()), (4, 5, 9), "{cases:?}");
     for case in &cases {
         let file = format!("evals/skills/caster/{case}/prompt.md");
         let (m, body) = front(&file);

@@ -6,7 +6,7 @@
 
 - **One brief per slice**, at `docs/process/briefs/<ID>.md`, written by `caster:brief-writer`, not by the orchestrator.
 - **The sections are fixed**: Goal, Inputs (exact pointers: grep targets, `path:line` ranges, commits to show), Behaviours, Code map (`path:line` and what is there), Acceptance, Out of scope, Coordination, Stop rule, Effort. The header comment sets `mode=FULL` or `mode=SPIKE`, the executor and the effort.
-- **400 words of prose or fewer.** Fenced blocks do not count. An executor brief has its own, usually smaller, limit.
+- **400 words of prose or fewer.** Fenced blocks do not count.
 - **The acceptance block is executable**:
 
   ````markdown
@@ -29,13 +29,12 @@
   | ID | Finding |
   |---|---|
   | BR001 | a required section is missing |
-  | BR002 | over `max_words`, or over the executor's limit |
+  | BR002 | over `max_words` |
   | BR003 | no acceptance block |
   | BR004 | no `run:` line |
   | BR005 | no `entry:` line, when required |
   | BR006 | the code map lacks `path:line` |
   | BR007 | the ID does not match the file name or the grammar |
-  | BR008 | an executor brief leaks a forbidden term |
   | BR009 | a `run:` line uses the network, `git push`, `git config` or a credential path |
   | PLACEHOLDER | a line still holds the skeleton's placeholder text |
 

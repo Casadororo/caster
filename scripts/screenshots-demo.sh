@@ -82,7 +82,7 @@ git add -A
 git commit -q -m "Initial commit"
 git push -q origin main
 
-# Adopt caster: the generic preset, the project's own gate, an owner gate and an executor.
+# Adopt caster: the generic preset, the project's own gate and an owner gate.
 caster init --preset generic --id acme-api --yes >/dev/null
 sed -e 's|^verify = ""|verify = "sh scripts/check.sh"|' \
     -e 's|^require_private = "verify"|require_private = false|' caster.toml > caster.toml.new
@@ -92,9 +92,6 @@ cat >> caster.toml <<'EOF'
 [[owner_gates]]
 name = "billing-beta"
 covers = ["B1-*"]
-
-[executors.codex]
-enabled = true
 EOF
 caster gate install >/dev/null
 tick
@@ -253,10 +250,10 @@ caster review decide W1-SIG 2 later --reason "the replay tests land with W1-DLQ"
 capture review-digest review show W1-SIG --digest
 capture review-check review check W1-SIG
 
-# B1-PRO: a lane building now. W1-DLQ: briefed, for the executor. P1-OBS: planned only.
+# B1-PRO: a lane building now. W1-DLQ: briefed. P1-OBS: planned only.
 brief B1-PRO "Prorate plan changes" src/proration.rs
 launch B1-PRO e5b7a9c1d3f20e4b6
-brief W1-DLQ "Dead-letter queue for webhooks" src/dlq.rs codex
+brief W1-DLQ "Dead-letter queue for webhooks" src/dlq.rs
 
 # A brief the lint refuses: an acceptance line that reaches the network, and sections left out.
 caster brief new B1-TAX >/dev/null

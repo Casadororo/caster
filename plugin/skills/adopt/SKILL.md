@@ -11,8 +11,7 @@ When not to use: in a repository that already has caster.toml (run `caster docto
    manager and Git LFS, and prints every file it would write as a diff. It writes nothing.
 2. **Approval**: show the owner the plan in 5 lines: the preset and its gate command, the files, the chained
    hook managers, the git settings. Ask for the gate command when the preset is generic. Wait for the owner.
-3. **Init**: the owner runs `caster init --yes` (add `--executor <name>` for a secondary executor). It is one
-   transaction; `caster rollback <txn>` undoes it.
+3. **Init**: the owner runs `caster init --yes`. It is one transaction; `caster rollback <txn>` undoes it.
 4. **Setup**: the owner runs `caster setup` once per machine: the user config, the ops directory and the
    plugin. Re-running it later is how caster upgrades.
 5. **Doctor**: `caster doctor --json`. Fix each failing check with the command it names; warnings for

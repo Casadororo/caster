@@ -12,7 +12,7 @@ MCP `budget` (or `caster budget --json`) returns `go`, `slow` or `hold`, with a 
 | Verdict | Do |
 |---|---|
 | `go` | launch as `next` ranks |
-| `slow` | finish and merge first; prefer small slices and executor routes; a lane launch asks first |
+| `slow` | finish and merge first; prefer small slices; a lane launch asks first |
 | `hold` | launch nothing; merge and push what is finished; report to the owner |
 
 ## Calibration
@@ -33,4 +33,3 @@ and `r2`. Below 5 samples or an `r2` of 0.5 it says `uncalibrated` and does not 
 - Read the StatusCard and `next`, not files.
 - Hand every log, diff or long document to `caster:digest`.
 - Batch merges and push once.
-- Route narrow slices with a known cause to an executor when the verdict is not `go`.

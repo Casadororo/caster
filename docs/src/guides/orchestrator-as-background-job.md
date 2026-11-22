@@ -60,7 +60,7 @@ The context guard (R-CTX-01) denies the orchestrator full diffs, patches and lon
 | message a workflow agent | it forks a second live copy | R-WF-01 |
 | launch a reviewer with its own prompt | the review would no longer be blind | R-REV-03 |
 
-The orchestrator may run `caster run` for an executor with the Bash tool's background option; that is its own background task, and Claude Code's completion notice tells it when the run ends. caster itself never sends the orchestrator anything (R-SEND-01).
+caster itself never sends the orchestrator anything (R-SEND-01).
 
 ## Look in on it
 

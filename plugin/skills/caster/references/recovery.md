@@ -13,8 +13,6 @@ and treats a lane without a report whose transcript went idle after the cut as c
 | Agent lane, its session still alive | SendMessage to the recorded agent with the message in the payload: resume from `git status && git log -3`, same final report |
 | Agent lane, session lost | `relaunch`: launch `caster:lane` with the payload's prompt (from `caster lane plan <ID> --resume <worktree>`), unchanged |
 | Workflow | the Workflow tool with the payload's `resumeFromRunId`; its agents restart from zero |
-| Executor run with commits | `caster executor fetch <name> <ID>`, then review it like a lane |
-| Executor run without commits | a fresh `caster run <ID> --executor <name>` in the background |
 
 3. Report to the owner what resumed, what was relaunched and what needs a decision.
 
@@ -29,4 +27,3 @@ and treats a lane without a report whose transcript went idle after the cut as c
 
 - `stalled` lanes: `next` proposes `check_stalled`. Ask `caster:digest` to read the lane's last transcript
   lines before deciding to resume or relaunch.
-- `run_dead` executor runs: `next` proposes `check_run`; `recover` offers a fetch or a fresh run.
