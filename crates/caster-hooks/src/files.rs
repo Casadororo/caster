@@ -4,7 +4,7 @@
 //!   registered. At most one is the orchestrator.
 //! - `lanes.json` (`caster.lane.list/1`, [`LaneList`]): Agent and Workflow lanes, and the pending launches the
 //!   Agent hook records, keyed by slice ID until SubagentStart or `caster lane setup --id` completes them.
-//! - `up-token.json` and `engine/tokens/<nonce>.json`: one-time registration tokens, consumed by deletion.
+//! - `engine/tokens/<nonce>.json`: one-time registration tokens, consumed by deletion.
 //! - `snapshot.json`: caster-state's cache of `caster.status/1`, read for the launch checks.
 //! - `hooks.log`: one line per handler error, never a payload.
 //!
@@ -24,7 +24,6 @@ use std::path::{Path, PathBuf};
 
 pub const SESSIONS_FILE: &str = "sessions.json";
 pub const LANES_FILE: &str = "lanes.json";
-pub const UP_TOKEN_FILE: &str = "up-token.json";
 /// The engine's step tokens, under the ops dir: a credential path to every agent (engine §5, R-PATH-01).
 pub const ENGINE_TOKENS_DIR: &str = "engine/tokens";
 pub const SNAPSHOT_FILE: &str = "snapshot.json";
@@ -193,8 +192,8 @@ pub struct SessionEntry {
 }
 
 impl SessionEntry {
-    /// Whether a registration holds the session: an up token's, an owner-typed `/caster:orchestrate`'s or a step
-    /// token's, current or demoted.
+    /// Whether a registration holds the session, including a legacy up-token or owner-prompt registration,
+    /// current or demoted.
     fn registered(&self) -> bool {
         self.registered_at.is_some() || self.via.is_some() || self.role != Role::Interactive
     }
@@ -275,9 +274,9 @@ impl SessionsFile {
         self.prune(at);
     }
 
-    /// Registers the role and worktree of an engine step, and returns whether it did. It never overwrites a
-    /// registration made another way (an up token, `/caster:orchestrate`) or for another step, role or slice: it
-    /// refuses and registers nothing (engine §5), whether the token is a start's or a resume's.
+    /// Registers the role and worktree of an engine step, and returns whether it did. It never overwrites a legacy
+    /// registration or one for another step, role or slice: it refuses and registers nothing (engine §5), whether
+    /// the token is a start's or a resume's.
     #[must_use]
     pub fn register_step(&mut self, session_id: &str, token: &StepToken, at: DateTime<Utc>) -> bool {
         if self
@@ -464,28 +463,6 @@ pub(crate) fn lane(id: Option<&str>, kind: LaneKind, state: &str, at: DateTime<U
     l.state = state.to_string();
     l.started = Some(at);
     l
-}
-
-/// The one-time up token (architecture §8.3 `up`), read leniently: `{nonce, created, expires}`.
-pub use caster_contracts::adopt::UpToken;
-
-/// Consumes the up token when `nonce` matches it and it has not expired: the file is deleted under the held
-/// lock, so the token works once. A token without an expiry lasts ten minutes from its creation.
-pub(crate) fn consume_up_token(ops: &Path, _lock: &OpsLock, nonce: &str, now: DateTime<Utc>) -> bool {
-    let path = ops.join(UP_TOKEN_FILE);
-    let Some(token) = opsfs::read_json::<UpToken>(&path) else {
-        return false;
-    };
-    let expires = token
-        .expires
-        .or_else(|| token.created.map(|c| c + Duration::minutes(10)));
-    let fresh = expires.is_some_and(|e| now <= e) && token.created.is_none_or(|c| c <= now + Duration::minutes(1));
-    let wanted = nonce.trim();
-    let matches = !wanted.is_empty() && constant_eq(token.nonce.trim().as_bytes(), wanted.as_bytes());
-    if !(fresh && matches) {
-        return false;
-    }
-    std::fs::remove_file(&path).is_ok()
 }
 
 /// Consumes the engine step token whose file name is `nonce`, under the held ops lock. It registers only when it
@@ -978,29 +955,6 @@ mod tests {
             "an earlier registration (the start's, at a resume)"
         );
         assert!(!step_registered(ops, "20260101-0002-build-G1-S1", t(0)), "another step");
-    }
-
-    #[test]
-    fn up_token_is_consumed_once_and_expires() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ops = tmp.path();
-        let write = |expires: DateTime<Utc>| {
-            let mut tok = UpToken::default();
-            tok.nonce = "n0nce".into();
-            tok.created = Some(t(0));
-            tok.expires = Some(expires);
-            opsfs::write_json(&ops.join(UP_TOKEN_FILE), &tok).unwrap();
-        };
-        write(t(10));
-        let l = lock(ops).unwrap();
-        assert!(!consume_up_token(ops, &l, "wrong", t(1)));
-        assert!(consume_up_token(ops, &l, "n0nce", t(1)));
-        assert!(!consume_up_token(ops, &l, "n0nce", t(1)), "a token works once");
-        write(t(10));
-        assert!(
-            !consume_up_token(ops, &l, "n0nce", t(11)),
-            "an expired token works never"
-        );
     }
 
     #[test]

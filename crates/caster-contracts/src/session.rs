@@ -1,10 +1,9 @@
-//! Sessions and subagents as the providers report them, session launches (architecture §7.2), and the session
-//! feed `caster.session.feed/1` the desktop app shows (app.md §2.4).
+//! Sessions and subagents as the providers report them (architecture §7.2), and the session feed
+//! `caster.session.feed/1` the desktop app shows (app.md §2.4).
 
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// One agent session (`claude agents --json`, or a job state file).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -51,27 +50,6 @@ pub struct SubagentInfo {
 #[non_exhaustive]
 pub struct SessionList {
     pub sessions: Vec<SessionInfo>,
-}
-
-/// A session launch (`caster up`, through `SessionLauncher`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct LaunchRequest {
-    pub cwd: String,
-    pub prompt: String,
-    /// Variables set in the session's environment.
-    pub env: BTreeMap<String, String>,
-    pub name: Option<String>,
-}
-
-/// A launched session.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct LaunchedSession {
-    pub short_id: String,
-    pub name: Option<String>,
 }
 
 /// The kind of one item of a session feed.

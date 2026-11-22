@@ -3,7 +3,9 @@
 //! project, list results paged under the result cap, and the JSON-RPC error paths.
 
 use caster_contracts::config::ProjectConfig;
-use caster_contracts::input::{HoldInput, QueueNoteInput, QuotaInput, SliceListInput, SliceShowInput, StatusInput};
+use caster_contracts::input::{
+    HoldInput, NextInput, QueueNoteInput, QuotaInput, SliceListInput, SliceShowInput, StatusInput,
+};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_mcp::{
     DEFAULT_LIST_LIMIT, DESCRIPTION_MAX_CHARS, INSTRUCTIONS_MAX_CHARS, PROTOCOL_VERSION, RESULT_CAP_TOKENS,
@@ -88,6 +90,24 @@ op!(
             card: input.card,
             ready: 3,
             warnings: vec!["W_STALE_WORKTREE: 2 merged worktrees".into()],
+        })
+    }
+);
+
+op!(
+    NextOp,
+    "next",
+    ["next"],
+    Read,
+    tool("next", McpFamily::Core),
+    NextInput,
+    Card,
+    |ctx, _input| {
+        Ok::<_, CasterError>(Card {
+            project: ctx.project()?.id.clone(),
+            card: false,
+            ready: 1,
+            warnings: Vec::new(),
         })
     }
 );
@@ -201,6 +221,7 @@ op!(
 fn registry() -> Registry {
     let mut r = Registry::new();
     r.add::<StatusOp>();
+    r.add::<NextOp>();
     r.add::<SlicesOp>();
     r.add::<SliceOp>();
     r.add::<QueueNoteOp>();
@@ -326,7 +347,7 @@ fn mcp_lists_nothing_outside_a_known_project() {
     invalid.project_error = Some(CasterError::new(ErrorCode::ConfigInvalid, "caster.toml: bad key"));
     assert_eq!(
         names(&listed(invalid.clone(), ServeOpts::default())),
-        ["status", "slices", "slice", "queue_note", "quota"]
+        ["status", "next", "slices", "slice", "queue_note", "quota"]
     );
     let r = one(invalid, ServeOpts::default(), call(1, "status", json!({})));
     assert_eq!(r["result"]["isError"], true);
@@ -343,18 +364,21 @@ fn mcp_lists_nothing_outside_a_known_project() {
             .as_array()
             .unwrap()
             .len(),
-        5
+        6
     );
 }
 
 #[test]
 fn mcp_families_choose_the_tools() {
     let default = listed(project_ctx(), ServeOpts::default());
-    assert_eq!(names(&default), ["status", "slices", "slice", "queue_note", "quota"]);
+    assert_eq!(
+        names(&default),
+        ["status", "next", "slices", "slice", "queue_note", "quota"]
+    );
     let all = listed(project_ctx(), all_families());
     assert_eq!(
         names(&all),
-        ["status", "slices", "slice", "queue_note", "quota", "merge_plan"]
+        ["status", "next", "slices", "slice", "queue_note", "quota", "merge_plan"]
     );
     let mut economy = ServeOpts::default();
     economy.families = vec![McpFamily::Economy];
@@ -367,6 +391,21 @@ fn mcp_families_choose_the_tools() {
     ] {
         let r = one(project_ctx(), opts, call(1, tool, json!({})));
         assert_eq!(r["error"]["code"], -32602, "{tool}: {r}");
+    }
+}
+
+#[test]
+fn next_and_status_are_mcp_tools_of_an_interactive_session() {
+    let registry = registry();
+    for (id, name) in [(1, "next"), (2, "status")] {
+        let entry = registry
+            .iter()
+            .find(|entry| entry.mcp.is_some_and(|mcp| mcp.tool == name))
+            .unwrap();
+        assert!(entry.mcp.unwrap().allows(caster_op::Role::Interactive), "{name}");
+        let response = one(project_ctx(), ServeOpts::default(), call(id, name, json!({})));
+        assert_eq!(response["result"]["isError"], false, "{name}: {response}");
+        assert_eq!(response["result"]["structuredContent"]["project"], "acme-api");
     }
 }
 

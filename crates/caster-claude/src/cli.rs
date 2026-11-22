@@ -5,7 +5,6 @@
 
 use crate::proc::{Finished, RunError};
 use caster_contracts::{CasterError, ErrorCode};
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::time::Duration;
@@ -17,8 +16,6 @@ pub(crate) struct Call<'a> {
     pub args: Vec<&'a str>,
     /// The child's working directory; `None` inherits this process's.
     pub cwd: Option<&'a Path>,
-    /// Variables added to the inherited environment.
-    pub env: Option<&'a BTreeMap<String, String>>,
 }
 
 impl<'a> Call<'a> {
@@ -31,11 +28,6 @@ impl<'a> Call<'a> {
 
     pub fn cwd(mut self, cwd: Option<&'a Path>) -> Self {
         self.cwd = cwd;
-        self
-    }
-
-    pub fn env(mut self, env: &'a BTreeMap<String, String>) -> Self {
-        self.env = Some(env);
         self
     }
 
@@ -63,9 +55,6 @@ pub(crate) fn command(program: &str, call: &Call<'_>) -> Command {
     cmd.args(&call.args);
     if let Some(dir) = call.cwd {
         cmd.current_dir(dir);
-    }
-    if let Some(env) = call.env {
-        cmd.envs(env);
     }
     cmd
 }
@@ -231,26 +220,13 @@ mod tests {
     }
 
     #[test]
-    fn claude_cli_command_carries_args_cwd_and_env() {
-        let env = BTreeMap::from([("CASTER_ROLE".to_string(), "orchestrator".to_string())]);
+    fn claude_cli_command_carries_args_and_cwd() {
         let dir = std::env::temp_dir();
-        let call = Call::new(&["plugin", "install", "x@y", "--scope", "local"])
-            .cwd(Some(&dir))
-            .env(&env);
+        let call = Call::new(&["plugin", "install", "x@y", "--scope", "local"]).cwd(Some(&dir));
         let cmd = command("claude", &call);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["plugin", "install", "x@y", "--scope", "local"]);
         assert_eq!(cmd.get_current_dir(), Some(dir.as_path()));
-        let envs: Vec<_> = cmd
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|v| v.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        assert_eq!(envs, [("CASTER_ROLE".to_string(), Some("orchestrator".to_string()))]);
         assert_eq!(call.what(), "claude plugin install x@y");
         assert_eq!(Call::new(&["agents", "--json", "--all"]).what(), "claude agents");
         assert_eq!(Call::new(&["--bg", "--", "the prompt"]).what(), "claude --bg");

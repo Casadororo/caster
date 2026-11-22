@@ -12,7 +12,7 @@ use std::path::Path;
 /// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
 /// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded; plus `adopt commit`
 /// (E5a, engine.md §10).
-const OPS_IN_ARCHITECTURE: usize = 78;
+const OPS_IN_ARCHITECTURE: usize = 77;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[
@@ -160,6 +160,17 @@ fn families_register_in_the_architecture_order() {
 }
 
 #[test]
+fn caster_up_is_an_unknown_command() {
+    let reg = registry();
+    assert!(reg.iter().all(|op| op.name != "up" && op.cli != ["up"]));
+    let err = reg
+        .run_json(&fakes::ctx(Path::new(".")), "up", serde_json::json!({}))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Usage);
+    assert!(err.message.contains("unknown op"), "{err}");
+}
+
+#[test]
 fn caster_executor_and_caster_run_are_unknown_commands() {
     let reg = registry();
     assert!(
@@ -247,7 +258,6 @@ fn owner_ops_are_refused_before_their_body_without_the_owner_capability() {
     assert_eq!(
         owner_ops,
         [
-            "up",
             "ask.answer",
             "ask.release",
             "hold",

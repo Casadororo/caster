@@ -1,6 +1,6 @@
-//! The engine's owner acts (brief E1b): `engine start` and `engine stop` are gated exactly like `caster up`
-//! (`Effect::Owner`), and no owner act runs where `CASTER_ENGINE` is set, the marker of the engine's process and
-//! of everything it runs (docs/design/engine.md §5).
+//! The engine's owner acts (brief E1b): `engine start` and `engine stop` have `Effect::Owner`, and no owner act
+//! runs where `CASTER_ENGINE` is set, the marker of the engine's process and of everything it runs
+//! (docs/design/engine.md §5).
 //!
 //! The contexts are built in-process from explicit environment facts (`caster::context_in`), so the terminals and
 //! markers are the test's, never the runner's.
@@ -59,7 +59,7 @@ fn owner_acts_refuse_under_caster_engine() {
         .copied()
         .collect();
     let names: Vec<&str> = owner_ops.iter().map(|e| e.name).collect();
-    for name in ["up", "engine.start", "engine.stop"] {
+    for name in ["engine.start", "engine.stop"] {
         assert!(names.contains(&name), "{name} is an owner act: {names:?}");
     }
 
@@ -81,14 +81,10 @@ fn owner_acts_refuse_under_caster_engine() {
         }
     }
 
-    // Run through the registry: `engine start`, `engine stop` and `up` are refused before their bodies, and the
-    // engine starts nothing.
+    // Run through the registry: `engine start` and `engine stop` are refused before their bodies, and the engine
+    // starts nothing.
     let engine = ctx(&w, &[("CASTER_ENGINE", "1")]);
-    for (name, input) in [
-        ("engine.start", json!({})),
-        ("engine.stop", json!({"wait": 0})),
-        ("up", json!({})),
-    ] {
+    for (name, input) in [("engine.start", json!({})), ("engine.stop", json!({"wait": 0}))] {
         let err = registry().run_json(&engine, name, input).unwrap_err();
         assert_eq!(err.code, ErrorCode::OwnerOnly, "{name}: {}", err.message);
         assert!(err.message.contains("owner act"), "{}", err.message);

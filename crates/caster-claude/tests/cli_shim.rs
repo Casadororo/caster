@@ -1,11 +1,10 @@
-//! The `PluginSource`, `SessionLauncher` and `SessionSource` argv against a stand-in for the `claude` CLI
+//! The `PluginSource` and `SessionSource` argv against a stand-in for the `claude` CLI
 //! (`examples/claude_shim.rs`). No test runs the real CLI.
 
-use caster_claude::{ClaudeHome, ClaudeLauncher, ClaudePlugins, ClaudeSessions};
+use caster_claude::{ClaudeHome, ClaudePlugins, ClaudeSessions};
 use caster_contracts::ErrorCode;
 use caster_contracts::adopt::Scope;
-use caster_contracts::session::LaunchRequest;
-use caster_op::{PluginSource, SessionLauncher, SessionSource, same_path};
+use caster_op::{PluginSource, SessionSource, same_path};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -109,35 +108,6 @@ fn claude_plugin_source_argv_against_the_shim() {
         !got.iter().any(|c| c.0.iter().any(|a| a == "-y" || a == "--yes")),
         "nothing is confirmed blindly"
     );
-}
-
-#[test]
-fn claude_session_launcher_argv_against_the_shim() {
-    let (dir, cli) = shim(json!([
-        {"prefix": ["--bg"], "stdout": "Started a background session: 1b83faf0\n"},
-    ]));
-    let cwd = tempfile::tempdir().unwrap();
-    let mut req = LaunchRequest::default();
-    req.cwd = cwd.path().to_string_lossy().into_owned();
-    req.prompt = "/caster:orchestrate n0nce".into();
-    req.name = Some("acme".into());
-    req.env.insert("CASTER_ROLE".into(), "orchestrator".into());
-    req.env.insert("CASTER_UP_TOKEN".into(), "n0nce".into());
-    let launched = ClaudeLauncher::new(cli.to_string_lossy()).up(&req).unwrap();
-    assert_eq!(launched.short_id, "1b83faf0");
-    assert_eq!(launched.name.as_deref(), Some("acme"));
-    let got = calls(dir.path());
-    assert_eq!(got.len(), 1);
-    assert_eq!(argv(&got[0]), ["--bg", "--name", "acme", "/caster:orchestrate n0nce"]);
-    assert!(
-        same_path(&got[0].1, cwd.path()),
-        "the session starts in the request's cwd"
-    );
-
-    let (_d2, silent) = shim(json!([]));
-    let err = ClaudeLauncher::new(silent.to_string_lossy()).up(&req).unwrap_err();
-    assert_eq!(err.code, ErrorCode::ProviderUnavailable);
-    assert_eq!(err.message, "claude --bg printed no session ID");
 }
 
 #[test]

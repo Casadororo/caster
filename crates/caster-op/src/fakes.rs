@@ -6,8 +6,7 @@
 use crate::ctx::Ctx;
 use crate::env::EnvFacts;
 use crate::providers::{
-    Clock, GateRunner, PluginSource, PolicySource, Providers, QuotaSource, SessionLauncher, SessionSource,
-    TranscriptSource,
+    Clock, GateRunner, PluginSource, PolicySource, Providers, QuotaSource, SessionSource, TranscriptSource,
 };
 use caster_contracts::adopt::{PluginInfo, Scope};
 use caster_contracts::config::UserConfig;
@@ -15,7 +14,7 @@ use caster_contracts::economy::Usage;
 use caster_contracts::flow::{AcceptanceResult, GateMode, GateRecord, GateResult};
 use caster_contracts::ids::SliceId;
 use caster_contracts::measure::AgentCost;
-use caster_contracts::session::{LaunchRequest, LaunchedSession, SessionInfo, SubagentInfo};
+use caster_contracts::session::{SessionInfo, SubagentInfo};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_policy::{Actor, PolicySpec};
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -313,47 +312,6 @@ impl PluginSource for FakePlugins {
     }
 }
 
-/// Records launches and answers with a fixed short ID.
-#[derive(Debug)]
-pub struct FakeLauncher {
-    requests: Mutex<Vec<LaunchRequest>>,
-    pub short_id: String,
-    pub error: Option<CasterError>,
-}
-
-impl Default for FakeLauncher {
-    fn default() -> Self {
-        Self {
-            requests: Mutex::new(Vec::new()),
-            short_id: "job0001".into(),
-            error: None,
-        }
-    }
-}
-
-impl FakeLauncher {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn requests(&self) -> Vec<LaunchRequest> {
-        lock(&self.requests).clone()
-    }
-}
-
-impl SessionLauncher for FakeLauncher {
-    fn up(&self, req: &LaunchRequest) -> Result<LaunchedSession, CasterError> {
-        lock(&self.requests).push(req.clone());
-        if let Some(e) = &self.error {
-            return Err(e.clone());
-        }
-        let mut s = LaunchedSession::default();
-        s.short_id = self.short_id.clone();
-        s.name = req.name.clone();
-        Ok(s)
-    }
-}
-
 /// One call [`FakeGate`] received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -476,7 +434,6 @@ pub fn providers() -> Providers {
         quotas: Vec::new(),
         transcripts: Arc::new(FakeTranscripts::default()),
         plugins: Arc::new(FakePlugins::default()),
-        launcher: Arc::new(FakeLauncher::default()),
         gate: Arc::new(FakeGate::default()),
         policy: Arc::new(FakePolicy::default()),
     }
@@ -723,12 +680,6 @@ mod tests {
         let id = SliceId::new("G1-S2", "G1", Some("S2".into()));
         assert!(gate.accept(&ctx, &id, Path::new("/w"), "abc").unwrap().ok);
         assert_eq!(gate.calls().len(), 2);
-
-        let launcher = FakeLauncher::new();
-        let mut req = LaunchRequest::default();
-        req.name = Some("orch".into());
-        assert_eq!(launcher.up(&req).unwrap().short_id, "job0001");
-        assert_eq!(launcher.requests(), vec![req]);
 
         let policy = FakePolicy::default();
         let spec = policy.spec(&ctx, Actor::Lane, Some(Path::new("/w")));

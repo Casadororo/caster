@@ -106,8 +106,7 @@ pub fn attested_private(events: &[LedgerLine], remote_url: &str) -> bool {
 /// - a sign-off word and a gate: `signoff release-1`;
 /// - `allow-protected <ID>`, optionally with `--path <glob>` pairs;
 /// - `attest-private` (the handler fills the remote URL from the configured remote);
-/// - `/caster:hold [reason]`, `/caster:go [reason]`, `/caster:signoff <gate> [reason]`, and a bare
-///   `/caster:orchestrate` (a claim to be the orchestrator; with a nonce it is the up-token fallback, not an act);
+/// - `/caster:hold [reason]`, `/caster:go [reason]` and `/caster:signoff <gate> [reason]`;
 /// - an answer, `Q<n>: <text>` (the text may span lines).
 ///
 /// Anything else, including a go word inside a longer sentence, is no act. The returned act has no provenance.
@@ -209,7 +208,6 @@ fn slash(rest: &str) -> Option<OwnerAct> {
             a.gate = Some(gate.to_string());
             Some(a)
         }
-        "orchestrate" if args.is_empty() => Some(act(ActKind::ClaimOrchestrator, None)),
         _ => None,
     }
 }
@@ -459,13 +457,13 @@ mod tests {
             (s.gate.as_deref(), s.reason.as_deref()),
             (Some("release-1"), Some("looks right"))
         );
-        assert_eq!(m("/caster:orchestrate").unwrap().act, ActKind::ClaimOrchestrator);
-        assert_eq!(
-            m("/caster:orchestrate 1a2b3c"),
-            None,
-            "the nonce form is the up-token fallback"
-        );
         assert_eq!(m("/caster:status"), None);
+    }
+
+    #[test]
+    fn a_bare_caster_orchestrate_prompt_is_no_owner_act() {
+        assert_eq!(m("/caster:orchestrate"), None);
+        assert_eq!(m("/caster:orchestrate 1a2b3c"), None);
     }
 
     #[test]

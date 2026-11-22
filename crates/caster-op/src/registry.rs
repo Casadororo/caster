@@ -326,22 +326,22 @@ mod tests {
         }
     }
 
-    /// Launches a session and lists the plugins, so plan mode has side effects to refuse.
+    /// Installs a plugin and lists the plugins, so plan mode has a side effect to refuse without refusing reads.
     struct Launch;
     impl Op for Launch {
-        const NAME: &'static str = "up";
-        const CLI: &'static [&'static str] = &["up"];
+        const NAME: &'static str = "launch";
+        const CLI: &'static [&'static str] = &["launch"];
         const FAMILY: Family = Family::Adopt;
         const EFFECT: Effect = Effect::Ops;
         const ABOUT: &'static str = "Launch";
-        const DATA_CONTRACT: &'static str = "caster.up/1";
+        const DATA_CONTRACT: &'static str = "caster.test/1";
         type Input = HoldInput;
         type Output = Out<Echo>;
         fn run(ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
             let plugins = ctx.providers.plugins.installed()?.len();
-            let s = ctx.providers.launcher.up(&Default::default())?;
+            ctx.providers.plugins.install("p", Default::default(), Path::new("."))?;
             Ok(Echo {
-                id: format!("{} {plugins}", s.short_id),
+                id: format!("installed {plugins}"),
             }
             .into())
         }
@@ -352,13 +352,13 @@ mod tests {
         let mut r = Registry::new();
         r.add::<Launch>();
         let mut ctx = fakes::ctx(Path::new("."));
-        assert_eq!(r.run_json(&ctx, "up", Value::Null).unwrap().text, "job0001 0");
+        assert_eq!(r.run_json(&ctx, "launch", Value::Null).unwrap().text, "installed 0");
 
         ctx.opts.plan = true;
-        let err = r.run_json(&ctx, "up", Value::Null).unwrap_err();
+        let err = r.run_json(&ctx, "launch", Value::Null).unwrap_err();
         assert_eq!(err.code, ErrorCode::CapabilityDenied);
         assert!(
-            err.message.starts_with("--plan: launching a session"),
+            err.message.starts_with("--plan: installing a plugin"),
             "{}",
             err.message
         );

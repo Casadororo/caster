@@ -8,8 +8,7 @@
 //! 5. `session_id` registered in `<ops>/sessions.json` → its registered role;
 //! 6. otherwise → `interactive`.
 //!
-//! Registration happens only through a one-time token or an owner-typed `/caster:orchestrate`; `CASTER_ROLE`
-//! alone and a prompt that merely starts with that text in a nested or relayed session register nothing.
+//! Registration happens only through an engine step token. `CASTER_ROLE` alone grants nothing.
 
 use crate::files;
 use crate::util;

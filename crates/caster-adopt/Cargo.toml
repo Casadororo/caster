@@ -1,6 +1,6 @@
 [package]
 name = "caster-adopt"
-description = "Init, setup, uninstall, rollback and up"
+description = "Init, setup, uninstall, rollback and adoption commits"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

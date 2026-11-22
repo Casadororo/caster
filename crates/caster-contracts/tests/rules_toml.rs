@@ -76,7 +76,7 @@ const MANDATED: &[&str] = &[
     "post_commit_flags_missing_gate",
     "prompt_owner_act_rejects_nested",
     "prompt_owner_act_rejects_relay",
-    "orchestrator_registration_needs_token_or_owner_prompt",
+    "orchestrate_prompts_and_up_tokens_register_nothing",
     "hook_lane_status_edit_denied",
     "subagent_stop_blocks_malformed_report_once",
     "protected_path_write_denied",

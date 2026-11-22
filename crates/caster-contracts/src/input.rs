@@ -189,16 +189,6 @@ pub struct RollbackInput {
 #[non_exhaustive]
 pub struct AdoptCommitInput {}
 
-/// `up`: start the orchestrator as a background session (an owner act).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct UpInput {
-    /// A name for the session.
-    #[arg(long, value_name = "N")]
-    pub name: Option<String>,
-}
-
 // ----- engine -----
 
 /// `engine start`: start the project's engine as a detached process (an owner act).
