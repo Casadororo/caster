@@ -230,6 +230,7 @@ tests = [
   "app_refuses_acts_without_launch_proof",
   "app_act_records_app_provenance",
   "adopt_refused_without_owner_check",
+  "launcher_refused_without_owner_check",
   "the_origin_step_adds_the_remote_and_attests_after_confirms",
   "checks_attest_private_records_app_provenance",
 ]
