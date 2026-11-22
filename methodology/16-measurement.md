@@ -13,7 +13,7 @@
 
 ## How caster enforces it
 
-- The ledger records every event with its source: lane starts and reports, commits with gate evidence, gate passes and failures, review records and decisions, merges, pushes, owner acts, cuts, executor runs and `cost` rows. It is append-only; at 64 MiB it is renamed to a monthly file, and readers include the rotated files.
+- The ledger records every event with its source: lane starts and reports, commits with gate evidence, gate passes and failures, review records and decisions, merges, pushes, owner acts, cuts and `cost` rows. It is append-only; at 64 MiB it is renamed to a monthly file, and readers include the rotated files.
 - `caster measure cost <TARGET>… --by role` (or `--by category`) sums spend from transcripts and the ledger, deduplicated by message; `--compare` sets two targets side by side.
 - `caster measure timeline <TARGET> --top N` shows where the time of a run went; `caster measure context <RUN>…` shows how a session's context grew; `caster measure forks <TRANSCRIPT>` finds forked agents.
 - `caster budget --calibrate` regresses quota deltas against weighted cost and refuses to call a fit calibrated below `n = 5` or `r2 = 0.5` ([11](11-economy.md)).

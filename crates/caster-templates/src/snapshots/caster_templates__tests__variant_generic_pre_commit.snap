@@ -10,7 +10,7 @@ expression: "redact(&render_for(\"hooks/pre-commit.sh.j2\", \"generic\"))"
 # 2. Otherwise the fast gate runs when every staged path matches gate.fast_paths, else the full gate.
 # 3. The result is appended to <git common dir>/caster/gate.log, only when the worktree matches the index.
 # 4. The chained hooks run last.
-# The hook never calls caster, so commits by people and by executors are verified the same way.
+# The hook never calls caster, so commits by people and by agents are verified the same way.
 
 caster_verify_sha8='0123abcd'
 caster_top=$(git rev-parse --show-toplevel) || exit 1

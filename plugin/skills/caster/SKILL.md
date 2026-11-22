@@ -36,15 +36,13 @@ memory or prose.
 | Push | orchestrator | `caster push`, the only route to the remote |
 | Ask the owner | orchestrator | MCP `ask_add` with a default, then keep working on that default |
 | Notes and owner summaries | `caster:scribe` | the facts to write up, and the owner's language |
-| Route to a secondary executor | `/caster:executor` | a narrow slice with a known cause |
 | After a usage cut or `/login` | `/caster:recover` | the actions of `caster recover` |
 
 ## Hygiene card
 
 - Take the top `next` action and copy its `do` payload as is; do not compose prompts or commands yourself.
 - Nothing new starts while a hold is active (MCP `owner_state`). Finished work may still merge.
-- Foreground commands only, with a timeout of 600000 ms or less. The one background command is the
-  orchestrator's `caster run`, started with the Bash tool's `run_in_background`.
+- Foreground commands only, with a timeout of 600000 ms or less.
 - Never SendMessage a workflow agent (it forks a second live copy) or an agent caster has not recorded.
 - Merge every ready slice, then push once.
 - Never run owner commands (hold, go, signoff, ask answer, allow-protected, attest-private): they are the
@@ -59,5 +57,4 @@ Load one only when the job needs it:
 - [references/owner.md](references/owner.md): owner acts, holds, questions and gates.
 - [references/economy.md](references/economy.md): budget verdicts, quota, pace and cost.
 - [references/recovery.md](references/recovery.md): cuts, resumes and relaunches.
-- [references/executors.md](references/executors.md): routing a slice to a secondary executor.
 - [references/commands.md](references/commands.md): the commands, their effects and their refusals.

@@ -31,9 +31,8 @@ You will get an acknowledgement, an assessment of the rule or boundary involved,
 - Work reaching the integration branch or the remote without the gate, the review decisions or `caster push` (R-GATE-01, R-GIT-01).
 - A credential reaching anything other than its vendor's pinned endpoint: a log, a cache, an error message, a report, a redirect target (R-CRED-01).
 - A secret written into a committed file or the ops dir (R-SECRET-01).
-- A secondary executor reaching the primary, or seeing anything that names it (R-EXEC-01).
 - A hard rule bypassed, or a soft rule bypassed in a way its backstop does not catch.
 
 ## Out of scope
 
-The limits documented on the security page, unless the report shows they are worse than stated. In particular: hooks are soft by design; the executor clone's history is not scrubbed; caster is not a sandbox, a firewall or a container.
+The limits documented on the security page, unless the report shows they are worse than stated. In particular: hooks are soft by design; caster is not a sandbox, a firewall or a container.

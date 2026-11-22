@@ -21,7 +21,7 @@ Agents never run these commands, never type these words for the owner and never 
 ## While on hold
 
 - `owner_state` and the StatusCard show the hold, its time and its reason.
-- Lanes, brief writers and executor runs do not start (`owner.hold_blocks`).
+- Lanes and brief writers do not start (`owner.hold_blocks`).
 - Merges of finished, reviewed work may continue; pushes too.
 - Report what is waiting, then stop starting work until the owner says go.
 

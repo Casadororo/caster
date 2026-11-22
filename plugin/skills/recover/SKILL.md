@@ -1,6 +1,6 @@
 ---
 name: recover
-description: Recovers a caster project after a usage cut or /login - runs `caster recover` and carries out each action - resume live Agent lanes, relaunch lost ones from their surviving worktree, resume workflows by run ID, fetch or rerun executor runs. Not for ordinary launches, failed gates or rejected slices.
+description: Recovers a caster project after a usage cut or /login - runs `caster recover` and carries out each action - resume live Agent lanes, relaunch lost ones from their surviving worktree, resume workflows by run ID. Not for ordinary launches, failed gates or rejected slices.
 disable-model-invocation: true
 ---
 When not to use: for a normal launch, a red gate or a rejected slice; nothing was cut, so `next` already has the right action.
@@ -14,8 +14,6 @@ When not to use: for a normal launch, a red gate or a rejected slice; nothing wa
      which comes from `caster lane plan <ID> --resume <worktree>` and starts from the surviving work.
    - **Workflow**: the Workflow tool with the payload's `resumeFromRunId`. Restart its cut agents that way;
      never message a workflow agent, because that forks a second live copy writing the same worktree.
-   - **Executor run with commits**: `caster executor fetch <name> <ID>`, then review it like a lane.
-   - **Executor run without commits**: a fresh `caster run <ID> --executor <name>`, in the background.
 3. Run MCP `status` and confirm that each item is building again or has reported.
 4. Report to the owner in 5 lines or fewer: what resumed, what was relaunched, what needs a decision.
 

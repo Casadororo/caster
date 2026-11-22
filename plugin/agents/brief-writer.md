@@ -13,8 +13,8 @@ checkable.
 
 ## Steps
 
-1. Create the file with `caster brief new <ID>` (`--mode spike` for a question with a time box, `--executor
-   <name>` for a secondary executor). It writes `<briefs>/<ID>.md` from the template.
+1. Create the file with `caster brief new <ID>` (`--mode spike` for a question with a time box). It writes
+   `<briefs>/<ID>.md` from the template.
 2. Fill the sections, in this order:
    - **Goal**: one sentence, what works afterwards that did not before.
    - **Inputs**: exact pointers only: grep targets, `path:line` ranges, commits to show.
@@ -32,7 +32,4 @@ checkable.
 - Write only under the briefs directory.
 - Prose stays within `brief.max_words` (400 by default); fenced blocks do not count.
 - `run:` lines are executed at acceptance: no network, no `git push`, no `git config`, no credential path.
-- An executor brief also stays within the executor's word limit and passes the leak lint: it never names an
-  assistant, a vendor model or the primary's tools and paths. Lint it with `caster brief lint <ID> --executor
-  <name>`.
 - The orchestrator commits the brief with `caster brief commit <ID>`; a brief counts only once committed.

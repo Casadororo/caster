@@ -331,7 +331,7 @@ tests = ["subagent_stop_blocks_malformed_report_once"]
 [[rule]]
 id = "R-LANE-04"
 tags = ["lane", "protected"]
-text = "Lanes, fixers and subagents never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths."
+text = "Lanes and fixers never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths."
 why = "Protected paths hold the process itself: config, hooks, workflows, briefs, plan and records. A worker that edits them can rewrite its own rules."
 strength = "hard"
 applies_to = ["lane", "fixer", "subagent"]

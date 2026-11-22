@@ -17,7 +17,6 @@ The first release, 0.1.0.
 - **The slice lifecycle**: plan, briefs with lint rules BR001 to BR009 and PLACEHOLDER, lanes in worktrees, gates with detached runs, blind reviews from recorded packets, decisions, serialized merges that re-run acceptance and the gate under the integration branch's config, and `push` as the only route to the remote.
 - **Owner surfaces**: hold, go, sign-off, answers and protected-path allowances as owner acts with provenance; questions with defaults in the owner's language; an append-only DECISIONS file.
 - **Economy and recovery**: quota readers, pace, a cost model learned from the ledger, budget calibration, `next` with ready payloads, `recover` after a cut, and the `measure` family.
-- **Secondary executors**: `kimi`, `codex` and `generic` adapters in a separate sparse clone with an isolated home, a scrubbed environment, the `caster-guard` binary and a leak lint.
 - **`caster-cockpit`**, the owner's terminal cockpit, launched as `caster cockpit`, rebuilt on the shared crates from the origin project's dashboard.
 - **The Claude Code plugin**, embedded in the binary and installed from a local marketplace: skills, nine subagents (the planner and the decider for engine steps only, since E3), hooks and the MCP registration.
 - **JSON Schemas** for every data contract under `schemas/v1/`, and the mdBook documentation with generated reference pages.
@@ -73,19 +72,16 @@ These are deliberate omissions:
 - skill evals in `xtask ci` (they run locally through `claude plugin eval`, by hand, because they need Claude credentials);
 - real-provider runs in `xtask ci` (`xtask real` runs only with the owner's go);
 - a caster HTTP or daemon mode;
-- a `caster update` command (re-running `setup` upgrades);
-- scrubbing the primary's files from an executor clone's history (the sparse checkout hides them from the tree only).
+- a `caster update` command (re-running `setup` upgrades).
 
 ### Known gaps
 
-- R-EXEC-01 and R-OWN-02 are soft in 0.1 (release review R1): the executor runs under the owner's OS account with no process sandbox, so the guard sees command lines, not what a script or build step reads; and a terminal owner act is a heuristic (terminals, no marker, no agent host among the ancestors) that a detached process with a new console passes. An OS boundary for executors (a separate account or a container) is left for a later release ([security model](docs/src/security.md#known-limits)).
+- R-OWN-02 is soft in 0.1 (release review R1): a terminal owner act is a heuristic (terminals, no marker, no agent host among the ancestors) that a detached process with a new console passes ([security model](docs/src/security.md#known-limits)).
 - Without hosted CI, the checks outside the commit gate (the guard scan, the MSRV build, cargo-deny, cargo-audit, cargo-machete, the book's links, mutation testing and the release hook latency) hold only as far as someone runs `cargo xtask ci` or `cargo xtask dist`, and a step whose tool is missing is skipped. Linux and macOS are tested only where someone runs `xtask ci` on them.
 - R-GIT-01 is soft on the client: the pre-push hook checks the push's shape, `--no-verify` skips it and the forge API bypasses git (the policy refuses `gh api` writes to refs, contents, merges and branches and GraphQL mutations, but any other client of the API is outside it). Remote branch protection, which the owner configures, is the hard backstop.
 - The secret lint and the CAP008 capability scan are pattern matching: a secret in an unknown shape, or a send hidden behind an indirection the scan does not name, passes them.
-- The executor clone's history still contains the files its sparse checkout hides ([security model](docs/src/security.md)).
 - Claude Code facts that need a live session ship with their fallback active and are reported by doctor `FCT001` until confirmed locally.
 - Hooks are soft: a tool path the hooks do not observe is caught only by the git hooks, the merge gate and the remote.
 - The reference has no generated doctor-check or file-format pages yet: doctor checks carry an ID and a family but no description to generate from, so `caster doctor --json` (each check's message and fix) and architecture §6.6 stand in.
-- With `kind = "codex"`, the guard is a Codex `PreToolUse` hook: Codex lets a tool call through when the hook errors or times out and hooks no hosted tool (web search), so the workspace-write sandbox and the PATH shim are the outer limits there. `executor install` and `executor smoke` say so. The per-run switches that turn the hook on (`-c features.hooks=true`, `--dangerously-bypass-hook-trust`) come from Codex's docs and are unverified until a live run confirms that Codex calls the hook ([adding an executor](docs/src/guides/adding-an-executor.md)).
 - The app's real-desktop owner checks are still pending: the window check, VA5 confirm dialogs, VA6 Session hand-off, and VA4 notifications if Q-A1 allows them ([app guide](docs/src/guides/app.md#checks-only-you-can-do)).
 - The app's own workspace remains outside the root gate until owner question Q-A8 allows the `app gate` step.

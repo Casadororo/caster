@@ -12,7 +12,7 @@ The stage is derived from evidence; the highest stage with evidence wins.
 |---|---|
 | `planned` | the ID is in the plan file, or a `Caster-Plan` trailer names it |
 | `briefed` | its brief is committed on the integration branch |
-| `building` | a lane started and has not reported, or an executor run is running |
+| `building` | a lane started and has not reported |
 | `built` | the lane reported, or a lane commit has a gate record |
 | `reviewed` | a review record exists for a lane commit of the slice |
 | `merged` | a merge commit with `Caster-Stage: merge` and `Caster-Slice: <ID>` |
@@ -30,7 +30,6 @@ The stage is derived from evidence; the highest stage with evidence wins.
 - `undecided`: the review has findings without a decision.
 - `stale_review`: the lane moved after the review's sha; review again before merging.
 - `gate_missing`: a lane commit without a gate record.
-- `run_dead`: an executor run's lock holder is gone and no summary was written.
 
 ## The path
 

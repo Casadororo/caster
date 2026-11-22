@@ -3,7 +3,7 @@ source: crates/caster-templates/src/tests.rs
 expression: "redact(&render_for(name, \"rust\"))"
 ---
 # caster: the files caster writes in this directory keep LF endings on every OS; a file of yours that caster
-# only adds a block to keeps its own. This file sits in a directory executors never see.
+# only adds a block to keeps its own.
 /.gitattributes text eol=lf
 /.gitignore text eol=lf
 /settings.json text eol=lf

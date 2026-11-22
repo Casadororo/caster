@@ -11,17 +11,15 @@ caster has two parts: a **methodology** for running a software project with a te
 | lanes | Agent subagents, each in its own git worktree | build one slice each and commit through the gate |
 | blind reviewers | subagents that only read | check the lane's claims against the code, without seeing anyone's opinion |
 | merger | one subagent at a time | brings reviewed slices into one integration branch |
-| secondary executors | another vendor's CLI agent, optional | build narrow slices unattended in a sandboxed clone |
 
 Around them sit small helpers (a brief writer, a fixer, a scribe and a digest agent), each with the cheapest model that does its job and exactly the permissions it needs.
 
 ## What ships
 
-- **The methodology** in `methodology/`: eighteen short chapters, a case study and `rules.toml`, the machine-readable rule matrix. It is the heart of the project; every rule names how it is enforced, how hard, and which tests prove it.
-- **Three CLI binaries**, installed once per machine:
+- **The methodology** in `methodology/`: seventeen short chapters, a case study and `rules.toml`, the machine-readable rule matrix. It is the heart of the project; every rule names how it is enforced, how hard, and which tests prove it.
+- **Two CLI binaries**, installed once per machine:
   - `caster`: the CLI, the MCP server (`caster mcp serve`) and the hook handler (`caster hook <event>`);
   - `caster-engine`: the engine that runs waiting agent steps;
-  - `caster-guard`: the policy guard copied into each executor's home;
 - **The desktop app**, the owner's window onto every project, question, decision and budget.
 - **A Claude Code plugin** with skills, subagents, hooks and the MCP registration. It is embedded in the `caster` binary and installed from a local marketplace by `caster setup`.
 - **Templates** that `caster init` renders into a project: `caster.toml`, agent instructions, process docs and POSIX git hooks.

@@ -50,29 +50,6 @@ fn ctx_for(name: &str, preset: &str) -> TemplateCtx {
             }
             c.insert("picks", json!(["9c1e2d4"]));
         }
-        "executors/brief.md.j2" => {
-            c.insert("id", json!("G1-S2"));
-            c.insert("title", json!("Parse the config file"));
-            c.insert(
-                "body",
-                json!("## Goal\nRead `app.toml` into a typed config.\n\n## Acceptance\nThe tests pass.\n"),
-            );
-            c.insert("branch", json!("kimi/G1-S2"));
-            c.insert("run", json!(["cargo test -p parser"]));
-        }
-        "executors/kimi.block.toml.j2" | "executors/codex.block.toml.j2" => {
-            c.insert("guard", json!(r"C:\x\exec home\caster\sandbox-check.exe"));
-            c.insert("policy", json!("/x/exec-home/caster/guard-policy.json"));
-            c.insert("deny", json!(["Shell(git push*)", "Shell(git config*)"]));
-        }
-        "executors/launcher.sh.j2" | "executors/launcher.cmd.j2" => {
-            c.insert("cli", json!("kimi"));
-            c.insert("clone", json!("/x/acme-exec"));
-            c.insert(
-                "env",
-                json!({"HOME": "/x/exec-home/user", "PATH": "/usr/bin:/x/exec-home/caster/bin", "CASTER_SANDBOX": "1"}),
-            );
-        }
         "owner/board.html.j2" => c.insert(
             "questions",
             json!([
@@ -153,15 +130,6 @@ fn templates_goldens_of_variants() {
     insta::assert_snapshot!(
         "variant_economy_settings",
         render("settings.fragment.json", &economy).unwrap()
-    );
-    let mut exec = ctx_for("caster.toml.j2", "node");
-    exec.insert(
-        "executors",
-        json!([{"name": "kimi", "brief_max_words": 300, "tools": ["git", "node", "npm"]}]),
-    );
-    insta::assert_snapshot!(
-        "variant_executor_caster_toml",
-        redact(&render("caster.toml.j2", &exec).unwrap())
     );
     let workflow = ctx_for("lane/contract.md.j2", "rust").with("mode", json!("workflow"));
     insta::assert_snapshot!(
@@ -309,7 +277,7 @@ fn templates_presets_are_complete() {
         for path in [["gate", "verify"], ["gate", "fast"], ["merge", "regen"]] {
             assert!(v[path[0]][path[1]].is_string(), "{p}: {path:?}");
         }
-        for path in [["gate", "fast_paths"], ["lane", "setup"], ["executor", "tools"]] {
+        for path in [["gate", "fast_paths"], ["lane", "setup"]] {
             assert!(v[path[0]][path[1]].is_array(), "{p}: {path:?}");
         }
         let verify = v["gate"]["verify"].as_str().unwrap();
@@ -520,130 +488,6 @@ fn templates_workflow_scripts_have_no_commit_push_or_message() {
 }
 
 #[test]
-fn templates_launchers() {
-    let cmd = render_for("executors/launcher.cmd.j2", "rust");
-    assert!(cmd.starts_with("@echo off\r\n"));
-    assert_eq!(
-        cmd.matches('\n').count(),
-        cmd.matches("\r\n").count(),
-        "every line ends in CRLF"
-    );
-    assert!(cmd.contains("set \"PATH=/usr/bin:/x/exec-home/caster/bin\"\r\n"));
-    let sh = render_for("executors/launcher.sh.j2", "rust");
-    // The variables in key order, each value one quoted word.
-    assert!(sh.contains(
-        "exec env -i \\\n  CASTER_SANDBOX='1' \\\n  HOME='/x/exec-home/user' \\\n  PATH='/usr/bin:/x/exec-home/caster/bin' \\\n"
-    ));
-    assert!(sh.ends_with("  'kimi' \"$@\"\n"));
-}
-
-#[test]
-fn templates_vendor_blocks_are_tables_only() {
-    for name in ["executors/kimi.block.toml.j2", "executors/codex.block.toml.j2"] {
-        let out = render_for(name, "rust");
-        let _: toml::Table = toml::from_str(&out).unwrap_or_else(|e| panic!("{name}: {e}"));
-        // Appended after a user's own table, a bare key would land inside it: the block opens with a header.
-        let first = out
-            .lines()
-            .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
-            .unwrap();
-        assert!(first.starts_with('['), "{name} starts with {first:?}");
-        assert!(!out.contains(">>> caster"), "{name}: the markers are the installer's");
-    }
-    // The vendor's hook entries take exactly event, matcher, command and timeout; the guard's arguments ride in
-    // the command line, one word per path for whatever shell runs it.
-    let kimi: toml::Table = toml::from_str(&render_for("executors/kimi.block.toml.j2", "rust")).unwrap();
-    let hooks = kimi["hooks"].as_array().unwrap();
-    assert_eq!(hooks.len(), 1);
-    let hook = hooks[0].as_table().unwrap();
-    assert_eq!(
-        hook.keys()
-            .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>(),
-        ["command", "event", "timeout"].into()
-    );
-    assert_eq!(hook["event"].as_str(), Some("PreToolUse"));
-    assert_eq!(
-        hook["command"].as_str(),
-        Some(
-            r#""C:/x/exec home/caster/sandbox-check.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
-        )
-    );
-    let rules = kimi["permission"]["rules"].as_array().unwrap();
-    assert_eq!(rules.len(), 2);
-    assert_eq!(rules[0]["decision"].as_str(), Some("deny"));
-    assert_eq!(rules[1]["pattern"].as_str(), Some("Shell(git config*)"));
-    // Appended to a config that already has its own tables, hooks and rules, the file still parses.
-    let user = "default_model = \"m\"\n[permission]\ndangerous_command_guard = true\n[[permission.rules]]\n\
-                decision = \"ask\"\npattern = \"Shell(rm*)\"\n[[hooks]]\nevent = \"Stop\"\ncommand = \"true\"\n";
-    let merged = format!(
-        "{user}\n# >>> caster\n{}# <<< caster\n",
-        render_for("executors/kimi.block.toml.j2", "rust")
-    );
-    let merged: toml::Table = toml::from_str(&merged).unwrap();
-    assert_eq!(merged["hooks"].as_array().unwrap().len(), 2);
-    assert_eq!(merged["permission"]["rules"].as_array().unwrap().len(), 3);
-    // No deny patterns: the hook alone.
-    let bare = ctx_for("executors/kimi.block.toml.j2", "rust").with("deny", json!([]));
-    let bare: toml::Table = toml::from_str(&render("executors/kimi.block.toml.j2", &bare).unwrap()).unwrap();
-    assert!(bare.get("permission").is_none());
-    // A path no shell would read as one word is refused, not written.
-    let evil = ctx_for("executors/kimi.block.toml.j2", "rust").with("guard", json!("/x/$(touch y)/guard"));
-    let err = render("executors/kimi.block.toml.j2", &evil).unwrap_err();
-    assert!(err.message.contains("one word"), "{}", err.message);
-}
-
-#[test]
-fn templates_codex_block_wires_the_guard() {
-    // Codex's inline hooks: a matcher group under hooks.PreToolUse, its handlers under `hooks`. No matcher means
-    // every hooked tool; the handler is a command line, like the kimi block's.
-    let codex: toml::Table = toml::from_str(&render_for("executors/codex.block.toml.j2", "rust")).unwrap();
-    assert_eq!(
-        codex.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["hooks"],
-        "no profile table (--profile stopped reading them in Codex 0.134.0) and no top-level key"
-    );
-    let groups = codex["hooks"]["PreToolUse"].as_array().unwrap();
-    assert_eq!(groups.len(), 1);
-    let group = groups[0].as_table().unwrap();
-    assert!(group.get("matcher").is_none(), "every tool goes through the guard");
-    let handlers = group["hooks"].as_array().unwrap();
-    assert_eq!(handlers.len(), 1);
-    let handler = handlers[0].as_table().unwrap();
-    assert_eq!(handler["type"].as_str(), Some("command"));
-    assert_eq!(handler["timeout"].as_integer(), Some(10));
-    assert_eq!(
-        handler["command"].as_str(),
-        Some(
-            r#""C:/x/exec home/caster/sandbox-check.exe" check --policy /x/exec-home/caster/guard-policy.json --format toolcall"#
-        )
-    );
-    // Appended to a config with its own tables and hooks, the file still parses and keeps both groups.
-    let user = "model = \"m\"\n[features]\nhooks = true\n[[hooks.PreToolUse]]\nmatcher = \"^Bash$\"\n\
-                [[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = \"true\"\n[sandbox_workspace_write]\n\
-                network_access = false\n";
-    let merged = format!(
-        "{user}\n# >>> caster\n{}# <<< caster\n",
-        render_for("executors/codex.block.toml.j2", "rust")
-    );
-    let merged: toml::Table = toml::from_str(&merged).unwrap();
-    assert_eq!(merged["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        merged["sandbox_workspace_write"]["network_access"].as_bool(),
-        Some(false)
-    );
-    // The deny patterns stay with the guard's policy: config.toml has no deny-rule key.
-    let bare = ctx_for("executors/codex.block.toml.j2", "rust").with("deny", json!([]));
-    assert_eq!(
-        render("executors/codex.block.toml.j2", &bare).unwrap(),
-        render_for("executors/codex.block.toml.j2", "rust")
-    );
-    let evil = ctx_for("executors/codex.block.toml.j2", "rust").with("policy", json!("/x/`id`/p.json"));
-    let err = render("executors/codex.block.toml.j2", &evil).unwrap_err();
-    assert!(err.message.contains("one word"), "{}", err.message);
-}
-
-#[test]
 fn templates_shell_word_is_one_word_everywhere() {
     assert_eq!(shell_word("/usr/bin/guard").as_deref(), Some("/usr/bin/guard"));
     assert_eq!(shell_word(r"C:\h\guard.exe").as_deref(), Some("C:/h/guard.exe"));
@@ -735,11 +579,6 @@ fn templates_list_source_and_output_names() {
         "process/pipeline_log.md.j2",
         "process/briefs/_TEMPLATE.md.j2",
         "process/reviews/README.md.j2",
-        "executors/kimi.block.toml.j2",
-        "executors/codex.block.toml.j2",
-        "executors/brief.md.j2",
-        "executors/launcher.cmd.j2",
-        "executors/launcher.sh.j2",
         "owner/questions.md.j2",
         "owner/board.html.j2",
         "workflows/lanes.js.j2",
@@ -816,7 +655,7 @@ fn templates_case_pattern_matches_like_the_gate_globs() {
 #[test]
 fn templates_finish_line_endings() {
     assert_eq!(finish("a.md.j2", "x\r\ny\n".into()), "x\ny\n");
-    assert_eq!(finish("executors/launcher.cmd.j2", "x\r\ny\n".into()), "x\r\ny\r\n");
+    assert_eq!(finish("a.cmd.j2", "x\r\ny\n".into()), "x\r\ny\r\n");
     assert_eq!(normalize("templates\\a\\b.j2"), "a/b.j2");
 }
 
@@ -866,7 +705,7 @@ fn templates_gitattributes_fragment_lists_what_init_writes() {
         );
     }
     assert_eq!(got.len(), 12, "{got:?}");
-    // The files under `.claude/` get their rules from inside it: the root file is visible to executors.
+    // The files under `.claude/` get their rules from the fragment inside it.
     let inner = render("claude.gitattributes.fragment", &c).unwrap();
     for want in ["/.gitattributes", "/.gitignore", "/settings.json"] {
         assert!(
@@ -911,4 +750,18 @@ fn templates_gitattributes_fragment_lists_what_init_writes() {
     .unwrap();
     assert!(inner.contains("\n/.gitignore text eol=lf\n"), "{inner}");
     assert!(!inner.contains("settings.json"), "{inner}");
+}
+
+#[test]
+fn templates_render_no_executor_section() {
+    for p in PRESETS {
+        let out = render_for("caster.toml.j2", p);
+        let table: toml::Table = toml::from_str(&out).unwrap_or_else(|e| panic!("{p}: {e}"));
+        assert!(!table.contains_key("executors"), "{p} has an executors table");
+        assert!(
+            preset(p).unwrap().get("executor").is_none(),
+            "{p} has executor settings"
+        );
+    }
+    assert!(list("executors/").is_empty());
 }

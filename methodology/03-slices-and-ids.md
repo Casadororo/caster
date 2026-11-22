@@ -25,14 +25,14 @@
   |---|---|
   | planned | the ID in `plan.toml`, or a `Caster-Plan` trailer |
   | briefed | the brief committed on the integration branch |
-  | building | a lane started without a report, an unmerged lane commit, or a running executor run |
-  | built | an accepted report, or a lane commit with a gate record, or an executor summary with a fetched ref |
+  | building | a lane started without a report, or an unmerged lane commit |
+  | built | an accepted report, or a lane commit with a gate record |
   | reviewed | a review record whose `sha` is a lane commit of the ID |
   | merged | a merge commit on the integration branch |
   | pushed | that merge commit reachable from the remote's integration branch |
   | signed_off | an owner sign-off for a gate that covers the ID |
 
-  Flags sit next to the stage: `held`, `rejected`, `diagnose`, `stalled`, `cut`, `undecided`, `stale_review`, `gate_missing` and `run_dead`.
+  Flags sit next to the stage: `held`, `rejected`, `diagnose`, `stalled`, `cut`, `undecided`, `stale_review` and `gate_missing`.
 - **Commit subjects are for humans; trailers are for machines.** caster writes `Caster-Slice`, `Caster-Stage`, `Caster-Plan`, `Caster-Source` and `Caster-Executor` trailers, and parses a subject only when trailers are missing.
 
 ## How caster enforces it
