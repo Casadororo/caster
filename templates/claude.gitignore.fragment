@@ -1,2 +1,2 @@
-# caster: the worktrees of agent lanes. This file sits in a directory executors never see.
+# caster: the worktrees of agent lanes.
 worktrees/

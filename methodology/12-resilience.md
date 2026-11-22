@@ -8,8 +8,7 @@
 - **Recover with the right tool for each kind of work:**
   - an **Agent lane whose session is still alive** is resumed with SendMessage, told to run `git status && git log -3` in its worktree and continue from the brief with the same final report;
   - an **Agent lane whose session is lost** (a new orchestrator session, or a target nobody recorded) is relaunched as a new `caster:lane` whose prompt names the surviving worktree, so it continues from the committed and uncommitted work;
-  - a **workflow** is resumed with `resumeFromRunId`; its agents restart from zero;
-  - an **executor run** is fetched when its branch has commits, or run again otherwise.
+  - a **workflow** is resumed with `resumeFromRunId`; its agents restart from zero.
 - **Never send a message to a workflow agent.** It forks a second live copy that writes into the same worktree.
 - **Single slices run as Agent lanes**, because those can be resumed with their context; workflows are for chains only.
 - **Workflows never commit, push or message.** Commits happen between workflow parts.
@@ -18,11 +17,11 @@
 ## How caster enforces it
 
 - The StopFailure hook records `cut` with its error class and the running lanes. After `/login`, SessionStart on resume states the recovery facts to the orchestrator.
-- `caster recover` returns one action per cut item, each with a ready payload: a SendMessage for a live Agent lane, a `relaunch` with the prompt from `caster lane plan <ID> --resume <worktree>`, a `resumeFromRunId` for a workflow, or `caster executor fetch` / `caster run` for an executor. If StopFailure did not fire, a lane without a report whose transcript went idle after the last cut or rate-limit error is treated as cut.
+- `caster recover` returns one action per cut item, each with a ready payload: a SendMessage for a live Agent lane, a `relaunch` with the prompt from `caster lane plan <ID> --resume <worktree>`, or a `resumeFromRunId` for a workflow. If StopFailure did not fire, a lane without a report whose transcript went idle after the last cut or rate-limit error is treated as cut.
 - The SendMessage hook allows only recorded Agent lanes and known sessions (R-WF-01). A workflow agent is denied with "forks a second live copy; use resumeFromRunId", and any other target with "not a recorded caster agent; use the relaunch action of `recover`".
 - `caster workflow render lanes --ids ID…` emits workflow scripts with no commit, push or SendMessage step, foreground commands of 600 s or less, and a preamble that stops the workflow on a hold or a failing brief (R-WF-02).
 - SubagentStop blocks once on a malformed report (R-LANE-03).
-- `caster next` lists cut lanes to resume or relaunch, stalled lanes, and stalled or dead executor runs (`check_run`, flag `run_dead`).
+- `caster next` lists cut lanes to resume or relaunch, and stalled lanes.
 - `caster measure forks <TRANSCRIPT>` diagnoses past fork incidents from a transcript.
 - Hook handlers fail safe: an internal error denies the call for a subagent and degrades to an allow with a warning for the orchestrator; the git hooks, the merge gate and the remote remain as backstops.
 

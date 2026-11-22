@@ -6,7 +6,7 @@ and owner gates that only the owner can open.
 
 It ships:
 
-- **Skills**: `caster` (the router), `orchestrate`, `brief`, `recover`, `executor`, `adopt`, the owner acts
+- **Skills**: `caster` (the router), `orchestrate`, `brief`, `recover`, `adopt`, the owner acts
   `hold`, `go` and `signoff`, and the contracts preloaded into agents (`lane-contract`, `review-contract`,
   `merge-contract`).
 - **Agents**: `caster:lane`, `caster:reviewer`, `caster:fixer`, `caster:brief-writer`, `caster:merger`,

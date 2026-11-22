@@ -2,6 +2,8 @@
 
 > **Direction (owner, 2026-11-15).** The owner wants a real desktop app in place of the terminal for daily use: "Electron-style, maybe better than Electron". The approved direction is Tauri 2 with a Svelte + Vite + TypeScript frontend and a Rust backend that links caster's crates directly, over the same `caster.status/1` contract the cockpit uses. The cockpit TUI stays for terminal use. caster is private and never published; there is no hosted CI. Node is a build-time dependency only. The machine is short on memory, so the app must be light.
 
+> **Secondary executors removed (owner, 2026-11-20), overrides anything below.** caster 0.2 has no secondary executors, `caster-exec` or `caster-guard` (docs/design/engine.md §11). §10 is history.
+
 Status: design for app v1, dated 2026-11-15. It extends `docs/design/architecture.md` (cited as **A§n**) and `docs/design/build-plan.md` (cited as **BP§n**); where this document and the architecture disagree on the app, this document wins, and the slices of §7 carry the matching edits into the architecture. Section numbers here are stable: later material is added as new subsections, never by renumbering. Facts marked **verify** are listed in §8 with a method and a fallback; owner questions are in §9, each with the default used until it is answered.
 
 ## 1. Goals and non-goals
@@ -1104,6 +1106,8 @@ Each fact is checked by the slice that relies on it and recorded in `fixtures/cl
 
 ## 10. Wave 6: adopt, executors and start from the app
 
+> **History:** secondary executors were removed in 0.2; the executor sections below are retained only as history.
+
 > **Direction (owner, 2026-11-19).** "I want to be able to do everything from the screen." The owner's whole path, from an empty folder to a running orchestrator, can be done from the app: adopting a project, setting it up on the machine, checking it, adding a secondary executor and starting the orchestrator. This answers Q-A9 yes. What stays out is unchanged: the app never launches lanes, merges, pushes, reviews or edits code; those belong to the orchestrator (A§3.1).
 
 Status: design for wave 6, dated 2026-11-19. It adds to §1 to §9 without renumbering them; the earlier rows it changes point here (§1, §2.3, §2.4, §2.8, §2.12, §4.8, §6.2, §9).
@@ -1344,7 +1348,6 @@ New files in `crates/caster-app/src/`: `adopt.rs` (the runner and the folder's s
 | R-OWN-02 tests | add `adopt_refused_without_owner_check` (D8a) and `app_start_refused_without_owner_check` (D8b) | D8a, D8b |
 | R-CLAUDE-01 tests | add `open_console_refuses_claude` and `app_has_no_claude_session_flags` | D8b |
 | R-SEND-01 | text unchanged; test added: `app_start_cancel_opens_nothing` | D8b |
-| R-CRED-01 tests | none: the executor login was removed in E7a (0.2), and its test with it | D8c |
 | A§8.1 | the app's process still writes no repository file; on a confirmed click it runs the `caster` CLI (and `git init`) with fixed arguments, which write what the same command writes from a terminal (§10.3) | D8a |
 | A§21 | names wave 6 and its slices | D8a |
 | A§8.2, A§16 | `setup` gains `--executor N…` and the `[[executors]]` entries it adds | D8c |

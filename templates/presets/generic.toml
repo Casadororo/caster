@@ -13,6 +13,3 @@ copy_dirs = []
 
 [merge]
 regen = ""
-
-[executor]
-tools = ["git"]

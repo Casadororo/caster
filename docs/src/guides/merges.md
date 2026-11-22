@@ -25,7 +25,7 @@ caster merge stage T1
 1. Refuses on a dirty tree, or while another slice is staged (one merge at a time). A hold does not block merges: finished work may still land.
 2. Refuses with `REVIEW_STALE` when the lane branch moved after the review's commit.
 3. Refuses with `PROTECTED_PATH_TOUCHED` (exit 6) when a lane commit touches a protected path, naming the paths.
-4. Cherry-picks the lane commits without committing (for an executor, the fetched `refs/caster/<executor>/<ID>`).
+4. Cherry-picks the lane commits without committing.
 5. Runs `[merge] regen` twice, if set; the second run must change nothing, or it fails with `REGEN_DIRTY`.
 6. Prints the FIX list.
 

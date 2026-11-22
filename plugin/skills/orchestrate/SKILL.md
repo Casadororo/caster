@@ -19,14 +19,14 @@ or MCP `owner_state` does not show this session as the orchestrator, say so in o
 3. **Do** it with its `do` payload exactly as given:
    - `agent` and `prompt`: the Agent tool with that subagent type and that prompt;
    - `tool` and `args`: that tool with those arguments;
-   - `cmd`: the Bash tool, with `run_in_background` only when the payload says `background: true`.
+   - `cmd`: the Bash tool, in the foreground.
 4. **Repeat** until `next` has nothing to do; then report and wait for the owner or a completion notice.
 
 ## Rules
 
 - Merge every ready slice, then push once with `caster push`. Never `git push`.
 - While a hold is active nothing new starts; reviewed work may still merge.
-- Budget `slow`: finish and merge first, prefer small slices and executor routes. Budget `hold`: launch
+- Budget `slow`: finish and merge first, prefer small slices. Budget `hold`: launch
   nothing.
 - Ask the owner through MCP `ask_add` with a default, and keep working on the default until the answer comes.
 - On a fresh adoption with an empty gate, ask the owner for the verify command, then set it and run `caster gate install`.

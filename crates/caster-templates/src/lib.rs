@@ -26,8 +26,6 @@
 //! | `lane`, `merge` | `caster.toml.j2` | `setup`, `link_dirs`, `copy_dirs`; `regen` |
 //! | `brief` | `caster.toml.j2`, `process/briefs/_TEMPLATE.md.j2` | `max_words` |
 //! | `paths` | `AGENTS.md.j2`, `CLAUDE.md.j2`, `process/*`, `gitattributes.fragment` | the `[paths]` section |
-//! | `executors` | `caster.toml.j2` | the `[executors.<name>]` blocks to write: `name`, `brief_max_words`, `tools`, `forbidden_terms`, `hide` |
-//! | `executor_tools` | `caster` callers | the preset's toolchain binaries, the default `tools` of a new executor block |
 //! | `rules` | `AGENTS.md.j2` (audience `all`), `CLAUDE.md.j2` (audience `claude`) | the `[[rule]]` rows of `rules.toml` ([`TemplateCtx::with_rules`]) |
 //! | `lfs` | `hooks/*` | whether the repository uses Git LFS |
 //! | `own_eol` | `gitattributes.fragment`, `claude.gitattributes.fragment` | the files of the fragment's directory that keep their own line endings (no `eol=lf` rule): names such as `AGENTS.md`, empty by default |
@@ -36,8 +34,8 @@
 //!
 //! Templates rendered for one command take their own variables, listed at the top of each file: the brief
 //! template (`id`, `title`, `mode`, `executor`, `effort`), the LFS delegate (`hook`), the lane contract
-//! (`mode`, and `id`, `brief_path`, `brief_sha`, `base`, `picks` when it names a slice), the executor files
-//! (`executors/*`), the owner files (`owner/*`) and the workflow scripts (`workflows/*`).
+//! (`mode`, and `id`, `brief_path`, `brief_sha`, `base`, `picks` when it names a slice), the owner files
+//! (`owner/*`) and the workflow scripts (`workflows/*`).
 //!
 //! # Filters
 //!
@@ -169,7 +167,7 @@ pub fn output_name(name: &str) -> &str {
     name.strip_suffix(".j2").unwrap_or(name)
 }
 
-/// A preset's values (`presets/<name>.toml`) as JSON: `gate`, `lane`, `merge` and `executor.tools`.
+/// A preset's values (`presets/<name>.toml`) as JSON: `gate`, `lane` and `merge`.
 pub fn preset(name: &str) -> Result<Value, CasterError> {
     let file = format!("presets/{name}.toml");
     let text = source(&file).ok_or_else(|| {
@@ -224,11 +222,6 @@ pub fn init_ctx(preset_name: &str, id: &str) -> Result<TemplateCtx, CasterError>
         .with("merge", section("merge"))
         .with("brief", section("brief"))
         .with("paths", section("paths"))
-        .with("executors", json!([]))
-        .with(
-            "executor_tools",
-            p.pointer("/executor/tools").cloned().unwrap_or_else(|| json!(["git"])),
-        )
         .with("rules", json!([]))
         .with("lfs", json!(false))
         .with("own_eol", json!([]))

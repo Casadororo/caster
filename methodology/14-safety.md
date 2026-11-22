@@ -5,7 +5,7 @@
 ## Rule
 
 - One ID is one rule. Groups such as git, owner or lane are tags, never IDs.
-- Every rule has a **strength**: `hard` is a mechanism outside the agent's reach (a merge refusal, a git hook, the sandbox, the remote); `soft` is a Claude Code hook, which depends on hooks firing; `discipline` is prose only.
+- Every rule has a **strength**: `hard` is a mechanism outside the agent's reach (a merge refusal, a git hook, the remote); `soft` is a Claude Code hook, which depends on hooks firing; `discipline` is prose only.
 - Every enforced rule names its tests, and a rule without a passing test is not enforced.
 
 ## How caster enforces it
@@ -39,7 +39,7 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-LANE-01 | soft | Subagents never run background commands. Every command runs in the foreground with a timeout of 600000 ms or less. |
 | R-LANE-02 | soft | Lanes never edit STATUS or DECISIONS, record reviews, decide findings nor run a merge. The merge writes STATUS, only owner decisions reach DECISIONS, only the orchestrator or the engine records reviews and decisions, and no engine step role stages, finishes or aborts a merge: the engine, the merger and the orchestrator do. |
 | R-LANE-03 | soft | Every lane ends with a parseable report of at most report_max_lines Key: value lines (Slice, Commit, Accepted, Changed, Numbers, Deviations, Open, Gate). |
-| R-LANE-04 | hard | Lanes, fixers and subagents never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths. |
+| R-LANE-04 | hard | Lanes and fixers never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths. |
 | R-PATH-01 | soft | Nobody reads credential paths, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself. |
 | R-PATH-02 | soft | Lanes and fixers write only inside their own worktree, and the brief writer only under the briefs dir. |
 | R-PATH-03 | soft | The merger writes only inside the integration worktree. |

@@ -6,7 +6,6 @@ A usage limit, a lost session or a crash stops work in the middle. Recovery read
 
 - When a session stops on a usage limit or an error, the StopFailure hook records a `cut` in the ledger, with the error class and the lanes that were running. That record is the recovery anchor.
 - Every lane launch, start and report is in the ledger and in `lanes.json`, with the lane's kind (`agent` or `workflow`) and its worktree.
-- Executor runs hold a lock and write their stream and summary to the ops dir.
 
 If StopFailure did not fire (for example for a subagent's own cut), `caster recover` still treats a lane as cut when it has no report and its transcript went idle after the last cut or rate-limit error.
 
@@ -29,8 +28,6 @@ If StopFailure did not fire (for example for a subagent's own cut), `caster reco
 | Agent lane, its session still alive | resume it | a SendMessage to the lane: run `git status && git log -3` in your worktree, continue from the brief, same final report |
 | Agent lane, session lost (a new orchestrator session, or a target nobody recorded) | relaunch | a new `caster:lane` whose prompt comes from `caster lane plan <ID> --resume <worktree>`, starting from the surviving committed and uncommitted work |
 | Workflow | resume by run | the Workflow tool with `resumeFromRunId`; its agents restart from zero |
-| Executor run with commits on its branch | fetch | `caster executor fetch <N> <ID>` |
-| Executor run without commits | run again | `caster run <ID> --executor <N>` |
 
 The orchestrator does the actions in order. `caster next` also lists cut lanes until they are resumed or relaunched, and the `cut` flag stays on the slice until a report arrives.
 

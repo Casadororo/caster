@@ -51,12 +51,10 @@ Each check of the former workflows (`ci.yml`, `docs.yml`, `supply.yml`, `nightly
 |---|---|
 | `cargo fmt --all -- --check` | gate; `xtask ci` step `fmt` |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | gate; `xtask ci` step `clippy` |
-| clippy of `caster-policy --no-default-features` (the guard's build) | `xtask ci` step `clippy-guard` |
 | `cargo build --workspace --bins` | `xtask ci` step `build` |
 | the workspace tests with the canary features (nextest in the workflow) | gate (`cargo test`, doctests included); `xtask ci` steps `test` (`--tests`) and `doctest` (`--doc`) |
-| `cargo test -p caster-policy --no-default-features` | `xtask ci` step `test-guard` |
 | `xtask check` (schemas, manifests, rules, budgets, capabilities, genericity, hooks-json, stubs) | gate; `xtask ci` step `check`. The extra genericity terms that came from a secret come from a local file named by `CASTER_GENERICITY_TERMS` |
-| `xtask guard-scan` (the release guard alone, path-remapped and scanned; no canary marker in the release `caster`) | `xtask ci` step `guard-scan`; `xtask dist`, on the binaries it ships |
+| `xtask guard-scan` (a release `caster`, scanned: it carries no test endpoint) | `xtask ci` step `guard-scan`; `xtask dist`, on the binaries it ships |
 | MSRV build and test on the `rust-version` toolchain | `xtask ci` steps `msrv-build` and `msrv-test`, in `<target>/msrv`, when that toolchain is installed (`rustup toolchain install 1.95 --profile minimal`) |
 | `mdbook build docs` and the offline `lychee` link check | `xtask ci` steps `book` and `links`, when mdbook and lychee are installed |
 | `xtask reference --check` | `xtask ci` step `reference` |
@@ -76,18 +74,17 @@ Install the optional tools with `cargo install --locked mdbook lychee cargo-deny
 
 ## Architecture rules the checks enforce
 
-- **Network** (`ureq`) only in `caster-claude` and `caster-exec`, https-only, no redirects, pinned hosts.
+- **Network** (`ureq`) only in `caster-claude`, https-only, no redirects, pinned hosts.
 - **Claude Code data** is read, and `claude` is spawned, only by `caster-claude`. Other crates may name Claude paths and commands only to deny them.
 - **Environment reads** go through `EnvFacts`; `std::env::var` is allowed only in the few crates that capture it.
 - **No async runtime** anywhere.
-- **The guard** builds in its own cargo invocation and its release binary is scanned for any term that would reveal the primary.
 - **Genericity.** No origin-project names, private paths or private IDs anywhere in the tree. The denylist is stored as hashes, so the check never names what it looks for.
 
 ## Docs
 
 - **Chapters** in `methodology/` follow one pattern: the principle, the rule, "How caster enforces it" (with rule IDs and commands), and "What it costs when skipped" (with numbers from the case study). Each is 1,200 words or fewer, except `case-study.md`.
 - **Rule IDs** cited anywhere in the docs must exist in `methodology/rules.toml`; `xtask rules` fails on an unknown one. Cite a group by its tag, not by an invented ID.
-- **Chapter 14's table** is generated from `rules.toml`; edit the file, then run `xtask rules`. Audience-`all` rules end up in the `AGENTS.md` block an executor can see, so their text must name no primary tool or model.
+- **Chapter 14's table** is generated from `rules.toml`; edit the file, then run `xtask rules`. Audience-`all` rules end up in the `AGENTS.md` block.
 - **Reference pages** under `docs/src/reference/` are generated; never edit them by hand.
 - **The case study** names no project, person, machine, private path or private content, and remaps IDs.
 - **The README quickstart** (the first `sh` block after the `caster quickstart` marker) is executed against a fresh repository by `cargo xtask ci` and `cargo xtask dist`; keep every command in it runnable there.

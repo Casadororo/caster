@@ -32,8 +32,6 @@ R read, O ops dir, P repository, M machine, Rm remote, W owner only. MCP names a
 | `caster merge plan` (`merge_plan`), `merge stage` / `finish` / `abort <ID>` | R/P | merges |
 | `caster push` | Rm | the only route to the remote |
 | `caster ask add` (`ask_add`), `caster queue note` (`queue_note`) | O | questions, notes |
-| `caster run <ID> --executor <name>` | O | an executor run, started in the background |
-| `caster executor fetch <name> <ID>`, `executor runs` (`runs`) | P/R | executor results |
 | `caster workflow render lanes\|review-fix --ids <ID>...` | R | Workflow scripts with the hold preamble |
 | `caster measure cost\|timeline\|context\|forks` (`cost`) | R | measurements |
 
@@ -52,5 +50,4 @@ R read, O ops dir, P repository, M machine, Rm remote, W owner only. MCP names a
 | `PROTECTED_PATH_TOUCHED` | the lane changed a protected path | ask the owner for `allow-protected <ID>` |
 | `GATE_RUNNING` | a detached gate is running | `caster gate wait --timeout 540` |
 | `NOT_PRIVATE`, `PUSH_REMOTE`, `NOT_FAST_FORWARD` | the push checks failed | report; never work around them |
-| `RUN_ACTIVE` | an executor run already holds the slice's lock | wait for its completion notice |
 | `REPORT_INVALID` | a lane report does not parse | fix the report to the lane report format and send it again |

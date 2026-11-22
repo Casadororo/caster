@@ -4,7 +4,7 @@
 
 ## Rule
 
-- **P1. The methodology is the product.** Every rule names how it is enforced (a hook, a CLI refusal, a git hook, the sandbox, or discipline only), how hard that enforcement is, and which tests prove it. A rule nobody enforces is labelled `discipline` and says so.
+- **P1. The methodology is the product.** Every rule names how it is enforced (a hook, a CLI refusal, a git hook, or discipline only), how hard that enforcement is, and which tests prove it. A rule nobody enforces is labelled `discipline` and says so.
 - **P2. Agents are the primary users.** A feature earns its place by doing at least one of three things:
   - removing orchestrator turns;
   - shrinking the orchestrator's context;
@@ -12,7 +12,7 @@
 - **P3. One source of truth per fact.** One operation registry generates the CLI, the MCP tools, the JSON Schemas and the reference docs. One rules file generates the safety table and the agent rule blocks. One brief, committed on the integration branch, defines a slice.
 - **P4. State is derived from evidence.** The evidence is git subjects and trailers, the append-only ledger, and review records. Nothing is narrated, nothing is kept by hand, and nothing parses an agent's prose.
 - **P5. Owner authority has provenance.** A hold, a go, a sign-off or an answer counts only when it comes from the owner's own typed prompt, a terminal, or a confirmed click in the desktop app. A model cannot produce one.
-- **P6. Generic by default.** Any repository, language and build system works. The gate is a command; IDs, commit subjects and paths are patterns with defaults; executors are adapters.
+- **P6. Generic by default.** Any repository, language and build system works. The gate is a command; IDs, commit subjects and paths are patterns with defaults.
 - **P7. Nothing executable is vendored into a project.** A project receives config, docs and POSIX git hooks that run without caster installed.
 - **P8. Tools never initiate contact.** They send no notifications, messages, keypresses or Enter. MCP is pull-only, and hooks answer only their own session's events.
 - **P9. Isolation is layered, not absolute.** caster is not a sandbox. Each layer is documented with its strength, and the hard backstops (git hooks, the merge gate, the remote) sit outside any agent's reach.

@@ -46,8 +46,8 @@ files:
 core.hooksPath = .caster/hooks
 
 caster.toml:
-# caster.toml: this project's process facts (architecture §4.1). The owner decides them; lanes, fixers and
-# executors never change this file. `caster config explain <key>` documents every key and its default.
+# caster.toml: this project's process facts (architecture §4.1). The owner decides them; lanes and fixers never
+# change this file. `caster config explain <key>` documents every key and its default.
 # Written by `caster init` (caster [version], preset dotnet).
 schema = 1
 

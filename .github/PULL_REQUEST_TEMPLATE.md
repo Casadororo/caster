@@ -11,8 +11,8 @@
 
 ## Not verified
 
-<!-- Required. What this change was not tested against (an OS, a live Claude Code fact, a real executor),
-     or "nothing". -->
+<!-- Required. What this change was not tested against (an OS, a live Claude Code fact), or
+     "nothing". -->
 
 ## Checklist
 

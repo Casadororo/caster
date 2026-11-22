@@ -9,7 +9,7 @@ caster quota
 caster quota --provider claude --history 24h
 ```
 
-`quota` shows the 5-hour window and the weekly reading for each provider: used percent and time to reset, plus the history of past readings. Readers go only to each provider's pinned https host, follow no redirects, and keep numbers only: no token is ever logged, printed or cached (R-CRED-01). An executor's quota is read through its adapter; when its vendor's token refreshes only while its CLI runs, the last cached reading is what there is.
+`quota` shows the 5-hour window and the weekly reading for each provider: used percent and time to reset, plus the history of past readings. Readers go only to each provider's pinned https host, follow no redirects, and keep numbers only: no token is ever logged, printed or cached (R-CRED-01).
 
 `[quota] refresh_secs` in the user config (300 by default) sets how often readings are refreshed.
 
@@ -30,7 +30,7 @@ It returns `go`, `slow` or `hold` with a one-line reason, such as "projected 79 
 | Verdict | Agent launch hook | `caster next` | Meaning for the orchestrator |
 |---|---|---|---|
 | `go` | allows | proposes launches | carry on |
-| `slow` | asks | ranks executor-routed launches first | ask before adding work |
+| `slow` | asks | proposes launches | ask before adding work |
 | `hold` | denies | proposes no launch | launch nothing; finish and merge what runs |
 
 The launch hook reads the verdict from the cached snapshot and recomputes it when the snapshot is older than `[orchestrator] snapshot_max_age_min` (10 minutes).
@@ -50,7 +50,7 @@ output = 5.0
 output = 5.0
 ```
 
-The defaults are list-price ratios at release time; check them against current pricing. Providers count differently (one executor's quota counted output plus uncached input, with cache reads free), which is why weights are per model and calibration is per provider.
+The defaults are list-price ratios at release time; check them against current pricing. Providers count differently, which is why weights are per model and calibration is per provider.
 
 ## Calibrate
 
@@ -78,5 +78,4 @@ caster measure context <RUN>
 
 - **Keep the orchestrator small.** It is the most expensive session: the card and `next` instead of diffs and logs, `caster:digest` for reading, and subagents for briefs and merges (R-CTX-01).
 - **Route by model.** The `[roles]` table puts building on the large model, review and merging on the mid model, notes and digests on the small one.
-- **Route by provider.** When the verdict is not `go`, narrow slices with a known cause go to an executor first ([Adding an executor](adding-an-executor.md)).
 - **Apply the economy profile.** `caster setup --economy` sets the auto-compact window and disables unused connectors at project scope.

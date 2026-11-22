@@ -2,8 +2,8 @@
 source: crates/caster-templates/src/tests.rs
 expression: "redact(&render_for(name, \"rust\"))"
 ---
-# caster.toml: this project's process facts (architecture §4.1). The owner decides them; lanes, fixers and
-# executors never change this file. `caster config explain <key>` documents every key and its default.
+# caster.toml: this project's process facts (architecture §4.1). The owner decides them; lanes and fixers never
+# change this file. `caster config explain <key>` documents every key and its default.
 # Written by `caster init` (caster [version], preset rust).
 schema = 1
 

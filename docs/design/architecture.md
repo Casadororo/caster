@@ -4,6 +4,8 @@
 
 > **Hosted CI and distribution (owner, 2026-11-15), overrides anything below.** GitHub Actions is not available to this repository. Every check runs locally: the pre-commit gate on each commit and `cargo xtask ci` before a push or a release; release binaries come from `cargo xtask dist`. The repository is private and caster is distributed from source; it is never published.
 
+> **Secondary executors removed (owner, 2026-11-20), overrides anything below.** caster 0.2 has no secondary executors, `caster-exec` or `caster-guard` (docs/design/engine.md §11). §7.6's guard, §7.8, §11's guard and §12 are history.
+
 Status: the design for v0.1, dated 2026-11-01, revised the same day after the design review. It replaces the two proposals and the four reader reports. `docs/design/build-plan.md` cites this document by section number, so section numbers must not change; new material is added as new subsections or paragraphs, never by renumbering. Where a section says **verify**, the fact must be confirmed against the current Claude Code before it is relied on; §20 lists each one with its method and its fallback.
 
 ## 1. Positioning

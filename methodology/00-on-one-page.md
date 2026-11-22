@@ -17,15 +17,14 @@ The whole method, in the order work flows:
 9. **One merger at a time integrates into one integration branch**, and `caster push` is the only route to the remote ([09](09-merge-and-push.md)).
 10. **The budget sets the pace**: how many lanes run, on which model, and when to slow down ([11](11-economy.md)).
 11. **Cuts are recovered from evidence**, not from anyone's memory ([12](12-resilience.md)).
-12. **Secondary executors take narrow slices** in a sandboxed clone and never learn of the primary ([13](13-executors.md)).
-13. **Every rule is machine-checked**: it names its enforcement, its strength and the tests that prove it ([14](14-safety.md)).
-14. **The machine is part of the process** ([15](15-machine-hygiene.md)), **the process is measured** ([16](16-measurement.md)), and **adoption is reversible** ([17](17-adoption.md)).
+12. **Every rule is machine-checked**: it names its enforcement, its strength and the tests that prove it ([14](14-safety.md)).
+13. **The machine is part of the process** ([15](15-machine-hygiene.md)), **the process is measured** ([16](16-measurement.md)), and **adoption is reversible** ([17](17-adoption.md)).
 
 ## How caster enforces it
 
 - State is derived from evidence: commit subjects and trailers, the append-only ledger, and review records. `caster status --card` prints the whole project in 1,500 characters or fewer, and `caster slice explain <ID>` prints the evidence behind one slice's stage.
 - `caster next` ranks what to do and gives each action a ready `do` payload, so the orchestrator copies rather than composes.
-- The rules live in `methodology/rules.toml`, one row per rule ID, with strength, roles, mechanism and tests. Hooks, git hooks, CLI refusals and the executor sandbox enforce them; `caster doctor --rules` shows which are live in a project.
+- The rules live in `methodology/rules.toml`, one row per rule ID, with strength, roles, mechanism and tests. Hooks, git hooks and CLI refusals enforce them; `caster doctor --rules` shows which are live in a project.
 - Owner acts carry provenance (R-OWN-02), agents cannot run owner commands (R-OWN-01), only `caster push` reaches the remote (R-GIT-01), and the merge re-runs the gate under the trusted config (R-GATE-01, R-CFG-01).
 
 ## What it costs when skipped
