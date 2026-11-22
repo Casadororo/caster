@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "caster"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-adopt",
  "caster-claude",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "caster-adopt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-core",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "caster-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster",
  "caster-adopt",
@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "caster-claude"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-op",
@@ -620,7 +620,7 @@ dependencies = [
 
 [[package]]
 name = "caster-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anstyle-query",
  "caster-contracts",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "caster-contracts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "clap",
@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "caster-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-op",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "caster-doctor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-core",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "caster-flow"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-core",
@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "caster-formats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "regex",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "caster-hooks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-core",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "caster-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "chrono",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "caster-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-op",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "caster-merge"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-core",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "caster-op"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-policy",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "caster-policy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "globset",
  "regex",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "caster-state"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-core",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "caster-templates"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "gray_matter",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "caster-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-op",

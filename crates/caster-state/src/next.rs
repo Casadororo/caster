@@ -61,11 +61,6 @@ fn agent_via_tool(agent: Option<&str>, tool: &str, args: serde_json::Value) -> A
     d
 }
 
-/// The `do` of a merge (architecture §6.4).
-pub(crate) fn merge_prompt(id: &str) -> String {
-    format!("Merge {id}: caster merge stage {id}, apply FIX items, caster merge finish {id}.")
-}
-
 /// Every action, ranked from 1.
 pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     let e = i.evidence;
@@ -97,7 +92,7 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
                 "reviewed at {}, {f}/{f} decided",
                 sha7(s.facts.review_sha.as_deref().unwrap_or(""))
             ),
-            agent_prompt("caster:merger", merge_prompt(&s.id.raw)),
+            cmd(format!("caster merge stage {}", s.id.raw)),
         ));
     }
 
@@ -596,8 +591,22 @@ mod tests {
         let ranks: Vec<u32> = a.iter().map(|x| x.rank).collect();
         assert_eq!(ranks, [1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(a[0].do_.cmd.as_deref(), Some("caster push"));
-        assert_eq!(a[1].do_.agent.as_deref(), Some("caster:merger"));
+        assert_eq!(a[1].do_.cmd.as_deref(), Some("caster merge stage G1-S1"));
         assert_eq!(a[5].do_.tool.as_deref(), Some("lane_plan"));
+    }
+
+    #[test]
+    fn next_offers_a_merge_as_its_merge_command() {
+        let mut w = World::new();
+        w.plan("G1-S1", &[], "")
+            .brief("G1-S1")
+            .lane("G1-S1", "1111111aaaa")
+            .built("G1-S1", "1111111aaaa");
+        w.review("G1-S1", "1111111aaaa", 0);
+        let a = w.rank(Verdict::Go);
+        assert_eq!(a[0].do_.cmd.as_deref(), Some("caster merge stage G1-S1"));
+        assert_eq!(a[0].do_.agent, None);
+        assert_eq!(a[0].do_.prompt, None);
     }
 
     #[test]

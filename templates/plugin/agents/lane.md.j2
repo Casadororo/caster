@@ -1,6 +1,6 @@
 ---
 name: lane
-description: Builds one caster slice from its brief in an isolated worktree and commits through the project gate. Use only when the orchestrator launches a slice with the prompt from `caster lane plan`. Not for reviews, merges or questions.
+description: Builds one caster slice from its brief in an isolated worktree and commits through the project gate. Use only for an engine build step or an owner's interactive session with the prompt from `caster lane plan`. Not for reviews, merges or questions.
 tools: Bash, Read, Edit, Write, Grep, Glob, WebFetch, WebSearch, mcp__plugin_caster_team__status, mcp__plugin_caster_team__slice, mcp__plugin_caster_team__slices, mcp__plugin_caster_team__brief_lint, mcp__plugin_caster_team__gate_last, mcp__plugin_caster_team__ask_add
 model: opus
 effort: high

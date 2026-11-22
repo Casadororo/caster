@@ -18,16 +18,16 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/app-project.png" width="835" alt="The caster desktop app: project status, next actions, checks and the orchestrator in one owner window">
+  <img src="docs/assets/app-project.png" width="835" alt="The caster desktop app: project status, next actions, checks and the engine in one owner window">
 </p>
-<p align="center"><sub>The owner's desktop app: project state, next actions and checks in one window.</sub></p>
+<p align="center"><sub>The owner's desktop app: project state, engine steps, next actions and checks in one window.</sub></p>
 
 ## Why caster
 
 - **Parallel agents, one plan.** Three to eight Claude Code agents work at once, each on one small planned slice in its own git worktree.
 - **Proof, not stories.** Your own test command gates every commit and runs again at merge. Reviewers see the claims, never the narration.
 - **You decide, agents ask.** Questions come with their options and, where one makes sense, a default. Hold, go and sign-off are yours: caster records them only from your own prompt, terminal or a confirmed app action.
-- **Spend you can see.** Quota windows, pace and a go, slow or hold verdict before anything launches.
+- **Spend you can see.** The engine does mechanical work without model tokens; quota windows, pace and a go, slow or hold verdict govern the reasoning steps.
 
 ## What it does
 
@@ -45,23 +45,23 @@ A lane builds one slice in its own worktree and commits through your project's g
 
 ### Blind review and decisions
 
-A reviewer gets the brief's goal and the lane's claims, and checks them against the code. Every finding gets a decision (fix, no-change or later, with a reason), and the merge waits until each one has it.
+A reviewer gets the brief's goal and the lane's claims, and checks them against the code. A read-only decider gives every finding a decision (fix, no-change or later, with a reason), and the merge waits until each one has it.
 
 <p align="center"><img src="docs/assets/cli-review.svg" width="654" alt="caster review check reports two undecided findings; the review digest shows each finding with its decision; the check then passes"></p>
 
-### An orchestrator that reads cards, not diffs
+### An engine, not a standing chat session
 
-One Claude Code session plans and delegates. It reads a status card of a few lines and asks `caster next`, which ranks the next actions, each with a payload ready to copy. Long logs and diffs go to a small digest agent, so the session that decides stays cheap.
+A caster process reads `caster next` and runs the loop. It creates worktrees, writes records, merges and pushes mechanically. Only planning, briefs, builds, reviews, decisions and fixes start a short `claude -p` step, with exactly the role and permissions that step needs.
 
 <p align="center"><img src="docs/assets/cli-status.svg" width="768" alt="caster status --card and caster next on the demo project: a push owed, a slice ready to merge, one to launch, two to brief, and an open question"></p>
 
 ### The owner's app
 
-The desktop app opens on a launcher: your projects with their state, **Create new project** and **Open folder as project**. A new or existing folder goes through a setup flow one step at a time (git, `caster init`, `caster setup`, then the checks), each write behind a native confirm; then the project opens in the window.
+The desktop app opens on a launcher: your projects with their state, **Create new project** and **Open folder as project**. Setup walks through git, adoption with its gate command, machine setup, checks, **Commit the adoption** and the optional **Private origin**, each write behind a native confirm.
 
 <p align="center"><img src="docs/assets/app-launcher.png" width="760" alt="The caster app's launcher: the projects with their state on the left; Create new project, Open folder as project and the owner language on the right"></p>
 
-An open project shows its engine: Overview's Engine panel starts, stops or resumes it, each behind your native confirmation, and the Agents screen shows every step the engine runs, running first, with its agent's live stream.
+An open project shows its engine: Overview's Engine panel starts, stops or resumes it, each behind your native confirmation, and the Agents screen shows every step the engine runs, running first, with its agent's live stream. Needs you records answers and can release waiting steps with their answers or defaults.
 
 <p align="center"><img src="docs/assets/app-agents.png" width="835" alt="The caster app's Agents screen: the engine's steps, running first, each with its kind, slice, role and model, and the running build step's live stream with folded tool calls"></p>
 
@@ -80,15 +80,15 @@ Some rules sit outside the agents' reach: the git hooks and the merge gate. Othe
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-it-works-dark.svg">
-    <img alt="The owner answers and decides; the orchestrator plans and delegates; each slice goes from brief to lanes, the gate, blind review, decisions, one merger and caster push" src="docs/assets/how-it-works-light.svg" width="860">
+    <img alt="The owner answers and decides; the engine schedules work and runs mechanical steps; each slice goes from brief to lanes, the gate, blind review, decisions, a mechanical merge and caster push" src="docs/assets/how-it-works-light.svg" width="860">
   </picture>
 </p>
 
-You talk to one orchestrator. It plans slices, has their briefs written, and launches lanes that build in parallel. Each commit passes your gate; a blind reviewer checks the claims; every finding gets a decision; one merger at a time integrates and checks everything again; and `caster push` is the only way to the remote.
+The engine plans with a read-only agent, has briefs written, and launches lanes that build in parallel. Each commit passes your gate; a blind reviewer checks the claims; a decider records a choice on every finding; fixes happen in the lane; the engine integrates one slice at a time and checks everything again; and `caster push` is the only way to the remote.
 
 ## Quickstart
 
-You need git, a POSIX `sh` (Git Bash on Windows), Rust 1.95 or newer, and access to the private repository. Claude Code runs the team; the project-side commands work without it.
+You need git, a POSIX `sh` (Git Bash on Windows), Rust 1.95 or newer, and access to the private repository. Claude Code runs the agent steps; the project-side commands work without it.
 
 ```sh
 git clone https://github.com/Casadororo/caster.git && cd caster
@@ -109,16 +109,16 @@ caster status --card
 caster next
 ```
 
-`init --plan` shows every change first and writes nothing; `init --yes` applies it as one transaction you can roll back. With a known stack (`rust`, `node`, `python`, `go`, `dotnet`), drop `--preset generic`; with `generic`, set `[gate] verify` in `caster.toml` to the test command you already trust, then run `caster gate install`.
+`init --plan` shows every change first and writes nothing; `init --yes` applies it as one transaction you can roll back. With a known stack (`rust`, `node`, `python`, `go`, `dotnet`), drop `--preset generic`. The generic gate starts with a bootstrap command; replace `[gate] verify` with the test command you trust, then run `caster gate install`. Commit the adoption with `caster adopt commit`.
 
-When you are ready, hand the loop to Claude Code and watch it from the desktop app:
+When you are ready, start the engine and watch it from the desktop app:
 
 ```sh
-caster up
+caster engine start
 caster app
 ```
 
-[Your first slice](docs/src/guides/first-slice.md) walks one slice from brief to push, command by command.
+[Your first slice](docs/src/guides/first-slice.md) walks one slice from brief to push, step by step.
 
 ## Learn more
 
@@ -128,6 +128,6 @@ caster app
 - **[Security model](docs/src/security.md)** and [SECURITY.md](SECURITY.md).
 - **[CHANGELOG](CHANGELOG.md)** and [CONTRIBUTING.md](CONTRIBUTING.md): caster is built with caster.
 
-<sub>Version 0.1 · written in Rust · developed and tested on Windows</sub>
+<sub>Version 0.2 · written in Rust · developed and tested on Windows</sub>
 
 private, all rights reserved

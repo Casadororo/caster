@@ -1,9 +1,0 @@
----
-name: merge-contract
-description: The contract of the caster merger - merge stage, verify and apply each FIX item, merge finish, then a 5-line digest. Preloaded into the caster:merger agent. Not for the main session, reviews, pushes or slices that are not reviewed.
-user-invocable: false
----
-When not to use: in the main session, for reviews or pushes, or for a slice whose review is missing or undecided.
-
-<!-- Generated from templates/contracts/merge.md.j2 (caster-templates); edit the template, not this file. -->
-{% include "contracts/merge.md.j2" %}

@@ -1,30 +1,28 @@
 # 12. Resilience
 
-**Principle.** Usage cuts, lost sessions and crashed tools are normal events, not emergencies. Recovery reads what was recorded and resumes from it; it never relies on anyone remembering what was running.
+**Principle.** Usage limits, lost processes and crashed tools are normal events, not emergencies. Recovery reads the engine's records and resumes from them; it never relies on anyone remembering what was running.
 
 ## Rule
 
-- **Record the cut when it happens.** When a session stops on a usage limit or an error, the running lanes are written down as the recovery anchor.
-- **Recover with the right tool for each kind of work:**
-  - an **Agent lane whose session is still alive** is resumed with SendMessage, told to run `git status && git log -3` in its worktree and continue from the brief with the same final report;
-  - an **Agent lane whose session is lost** (a new orchestrator session, or a target nobody recorded) is relaunched as a new `caster:lane` whose prompt names the surviving worktree, so it continues from the committed and uncommitted work;
-  - a **workflow** is resumed with `resumeFromRunId`; its agents restart from zero.
+- **Every engine step has a record** under the ops dir: state, session, pid and process start time, stream, attempts, recoveries and result. Worktrees and lane branches survive an engine stop or a reboot.
+- **The owner restarts an interrupted engine** in the app or with `caster engine start`. A live child is followed from its stream; a finished result already written is applied; a lost agent resumes once. A second loss fails the step.
+- **Stop leaves work resumable.** It cancels running agent trees, marks their steps resumable and releases the engine lock. The next start resumes them without spending their one recovery.
+- **A mechanical step interrupted midway fails.** Its operation either completed or rolled back; the next `next` derives what remains.
+- **A stall resumes once.** No stream line for `lane.stall_min` kills the process tree and resumes the session. A second stall fails the step.
+- **A usage limit holds agent work, not mechanical work.** The cut step becomes `limited` and resumes after the reset. No agent step starts while the hold lasts. Five cuts of one step, or five unbacked hits since a successful agent step, stop further automatic recovery and leave a clear reason for the owner.
+- **The owner can clear a persisted limit** by starting the engine again.
+- **Interactive lanes use `caster recover`.** A live Agent lane gets its recorded SendMessage payload, a lost one relaunches from its surviving worktree, and a Workflow resumes by `resumeFromRunId`.
 - **Never send a message to a workflow agent.** It forks a second live copy that writes into the same worktree.
-- **Single slices run as Agent lanes**, because those can be resumed with their context; workflows are for chains only.
-- **Workflows never commit, push or message.** Commits happen between workflow parts.
-- **A lane always ends with a report**, so a finished lane is never mistaken for a running one.
 
 ## How caster enforces it
 
-- The StopFailure hook records `cut` with its error class and the running lanes. After `/login`, SessionStart on resume states the recovery facts to the orchestrator.
-- `caster recover` returns one action per cut item, each with a ready payload: a SendMessage for a live Agent lane, a `relaunch` with the prompt from `caster lane plan <ID> --resume <worktree>`, or a `resumeFromRunId` for a workflow. If StopFailure did not fire, a lane without a report whose transcript went idle after the last cut or rate-limit error is treated as cut.
-- The SendMessage hook allows only recorded Agent lanes and known sessions (R-WF-01). A workflow agent is denied with "forks a second live copy; use resumeFromRunId", and any other target with "not a recorded caster agent; use the relaunch action of `recover`".
-- `caster workflow render lanes --ids ID…` emits workflow scripts with no commit, push or SendMessage step, foreground commands of 600 s or less, and a preamble that stops the workflow on a hold or a failing brief (R-WF-02).
-- SubagentStop blocks once on a malformed report (R-LANE-03).
-- `caster next` lists cut lanes to resume or relaunch, and stalled lanes.
-- `caster measure forks <TRANSCRIPT>` diagnoses past fork incidents from a transcript.
-- Hook handlers fail safe: an internal error denies the call for a subagent and degrades to an allow with a warning for the orchestrator; the git hooks, the merge gate and the remote remain as backstops.
+- A pid counts only with its recorded start time, so a reused pid is neither followed nor killed. Before every resume the engine marks the JSONL stream, and only a result after that mark counts.
+- The engine restores `limited_until` and its limit counters from `state.json`. A hold's reason remains visible beside a limit's reason.
+- `caster engine status` lists running, waiting, limited, failed and interrupted work. The app offers Resume engine when the previous engine did not stop cleanly.
+- `caster recover` reads engine steps as well as interactive lanes. For the latter it returns one checked payload per cut item; R-WF-01 denies messages to workflow agents and unknown targets.
+- `caster workflow render` emits no commit, push or SendMessage step, and includes a preamble that stops on a hold or a failing brief (R-WF-02).
+- Hook handlers fail closed for engine steps and subagents; git hooks, the merge gate and the remote remain as backstops.
 
 ## What it costs when skipped
 
-The origin project ([case study](case-study.md)) hit all three failures. A SendMessage to a workflow agent forked a second live copy writing the same worktree. Usage limits cut lanes mid-slice, and only the lanes running as Agent subagents could be resumed with what they knew, which is why single slices stopped running as workflow agents. And Claude Code's permission classifier refused a workflow whose agent committed or pushed, which is why workflows now commit only between parts.
+The origin project ([case study](case-study.md)) lost work continuity to usage cuts and saw a message to a workflow agent fork a second writer into one worktree. Step records, bounded resumes and the workflow-message denial turn those incidents into visible, recoverable states instead of guesswork.

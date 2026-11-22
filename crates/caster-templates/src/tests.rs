@@ -94,6 +94,21 @@ fn templates_render_for_every_preset() {
 }
 
 #[test]
+fn templates_name_no_orchestrator_session() {
+    for name in list("") {
+        let out = render_for(name, "rust");
+        for banned in [
+            "orchestrator session",
+            "caster up",
+            "caster:merger",
+            "/caster:orchestrate",
+        ] {
+            assert!(!out.contains(banned), "{name} still says {banned:?}");
+        }
+    }
+}
+
+#[test]
 fn templates_goldens() {
     for name in list("") {
         let key = name.replace(['/', '.'], "_");

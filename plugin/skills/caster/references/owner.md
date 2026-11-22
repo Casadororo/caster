@@ -30,7 +30,7 @@ Agents never run these commands, never type these words for the owner and never 
 - Ask with MCP `ask_add` (or `caster ask add`): a title, the question, the context, options, a **default**
   and the slices it blocks.
 - Keep working on the default. The answer arrives as an owner act; `caster ask list --open` shows what is
-  still open.
+  still open. The engine resumes a waiting step once its questions are answered; **Send answers** releases waiting steps immediately.
 - Answers that look like a secret are refused and not recorded.
 
 ## Gates

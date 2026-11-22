@@ -6,5 +6,5 @@ disable-model-invocation: true
 When not to use: by any agent or on anyone's behalf; only the owner types this, and the hook alone records it.
 
 Acknowledge in one line, in the owner's language, and do nothing else. The UserPromptSubmit hook has already
-recorded the go, or refused it, and the session context says which. The orchestrator's loop picks up from
+recorded the go, or refused it, and the session context says which. The engine's next tick picks up from
 `next`.

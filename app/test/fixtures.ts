@@ -53,7 +53,7 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
     slice_show: forSlice('slice_show'),
     slice_explain: forSlice('slice_explain'),
     review_show: forSlice('review_show'),
-    app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' },
+    app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.2.0' },
     app_mode: snapshot('app_mode'),
     launcher_list: () => launcherList(),
     projects_list: snapshot('projects_list'),

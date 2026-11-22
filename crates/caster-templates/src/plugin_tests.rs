@@ -219,6 +219,17 @@ fn hooks_json_has_no_async() {
 }
 
 #[test]
+fn the_plugin_has_no_orchestrate_skill_and_no_merger_agent() {
+    for path in [
+        "plugin/skills/orchestrate/SKILL.md",
+        "plugin/skills/merge-contract/SKILL.md",
+        "plugin/agents/merger.md",
+    ] {
+        assert!(!repo().join(path).is_file(), "{path} still exists");
+    }
+}
+
+#[test]
 fn plugin_files_match_their_templates() {
     let files = plugin_files().unwrap();
     let mut generated: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
@@ -229,12 +240,10 @@ fn plugin_files_match_their_templates() {
             "agents/brief-writer.md",
             "agents/decider.md",
             "agents/lane.md",
-            "agents/merger.md",
             "agents/planner.md",
             "agents/reviewer.md",
             "skills/brief/SKILL.md",
             "skills/lane-contract/SKILL.md",
-            "skills/merge-contract/SKILL.md",
             "skills/review-contract/SKILL.md",
         ]
     );
@@ -273,8 +282,6 @@ fn plugin_skills_follow_the_skill_rules() {
         ("go", true, true),
         ("hold", true, true),
         ("lane-contract", false, false),
-        ("merge-contract", false, false),
-        ("orchestrate", true, true),
         ("recover", true, true),
         ("review-contract", false, false),
         ("signoff", true, true),
@@ -288,7 +295,7 @@ fn plugin_skills_follow_the_skill_rules() {
     assert_eq!(
         dirs,
         expected.iter().map(|e| e.0.to_string()).collect::<BTreeSet<_>>(),
-        "the 11 skills of §10.2"
+        "the 9 skills of §10.2"
     );
     let mut listing_bytes = 0;
     for (name, no_model, user) in expected {
@@ -390,13 +397,6 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
         ("lane", "opus", Some("high"), Some("worktree"), lane_tools),
         ("planner", "sonnet", None, None, base(&["Read", "Grep", "Glob"])),
         (
-            "merger",
-            "sonnet",
-            None,
-            None,
-            base(&["Bash", "Read", "Edit", "Write", "Grep", "Glob"]),
-        ),
-        (
             "reviewer",
             "sonnet",
             None,
@@ -411,7 +411,7 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
     assert_eq!(
         files,
         expected.iter().map(|e| e.0.to_string()).collect::<BTreeSet<_>>(),
-        "the 9 agents of §10.3"
+        "the 8 agents of §10.3"
     );
     let colors = ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"];
     let mut seen_colors = BTreeSet::new();

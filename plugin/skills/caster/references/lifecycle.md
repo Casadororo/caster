@@ -1,8 +1,6 @@
 # A slice from plan to sign-off
 
-A slice is about 3 to 4 hours of agent work, with one goal and a numeric acceptance. Its ID keys the brief,
-the branch, the commits, the review, the ledger and the STATUS line. Only known IDs exist: an ID in the plan,
-a brief file name, a `Caster-Slice` or `Caster-Plan` trailer, or a ledger event.
+A slice is about 3 to 4 hours of agent work, with one goal and a numeric acceptance. Its ID keys the brief, the branch, the commits, the review, the ledger and the STATUS line. Only known IDs exist: an ID in the plan, a brief file name, a `Caster-Slice` or `Caster-Plan` trailer, or a ledger event.
 
 ## Stages
 
@@ -33,17 +31,13 @@ The stage is derived from evidence; the highest stage with evidence wins.
 
 ## The path
 
-1. **Plan**: `caster slice new <ID> --title "<title>" [--depends <ID>...] --commit` (the plan commit, through
-   the gate hook; no raw `git commit`).
-2. **Brief**: `caster:brief-writer` writes `<briefs>/<ID>.md` and lints it; the orchestrator commits it with
-   `caster brief commit <ID> -m "<summary>"`. Only the committed brief counts.
-3. **Launch**: `caster lane plan <ID>` prints the lane prompt and the base; pass it unchanged to
-   `caster:lane`. The launch check refuses a missing or uncommitted brief, a hold and a `hold` budget verdict.
-4. **Build**: the lane follows its contract and ends with a report of at most 10 `Key: value` lines.
-5. **Review**: `caster review packet <ID>` records the packet; launch `caster:reviewer` with exactly that
-   text. The review lands as a record; `caster review show <ID> --digest` summarises it.
-6. **Decide**: one decision per finding: `fix`, `no-change` or `later`, each with a reason.
-7. **Merge**: `caster:merger` runs `merge stage`, applies the FIX items and runs `merge finish`, which
-   re-runs the acceptance and the gate, writes STATUS and commits.
-8. **Push**: `caster push`, once per batch of merges.
-9. **Sign-off**: the owner signs off a gate (`signoff <gate>`) that covers the merged slices.
+1. **Plan**: the planner returns the first milestone's slices; a mechanical step applies each with `caster slice new <ID> --title "<title>" [--depends <ID>...] --commit`.
+2. **Brief**: `caster:brief-writer` returns `<briefs>/<ID>.md`; the engine writes and lints it, then commits it with `caster brief commit <ID> -m "<summary>"`. Only the committed brief counts.
+3. **Launch**: the engine creates the lane worktree and runs `lane setup`. Its build step gives `caster:lane` the unchanged prompt from `caster lane plan <ID>`.
+4. **Build**: the lane follows its contract and ends with a report of at most 10 `Key: value` lines, which the engine records.
+5. **Review**: `caster:reviewer` receives exactly the recorded packet and returns `caster.review/1`; the engine records it.
+6. **Decide**: `caster:decider` returns one `fix`, `no-change` or `later` decision with a reason for every open finding; the engine records them.
+7. **Fix**: when FIX items or a conflict remain, `caster:fixer` merges the integration branch into the lane and resolves only the allowed work there.
+8. **Merge**: the engine runs `merge stage` and `merge finish`, which re-run acceptance and the gate, write STATUS and commit.
+9. **Push**: the engine runs `caster push`, once per batch of merges.
+10. **Sign-off**: the owner signs off a gate (`signoff <gate>`) in the app, a terminal or the owner's own session.

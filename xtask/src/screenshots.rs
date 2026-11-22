@@ -56,7 +56,7 @@ const CLI: &[CliShot] = &[
     CliShot {
         file: "cli-status.svg",
         captures: &["status-card", "next"],
-        title: "acme-api · what the orchestrator reads",
+        title: "acme-api · what the engine reads",
     },
     CliShot {
         file: "cli-brief.svg",
@@ -1496,7 +1496,7 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let dump = serde_json::json!({
             "app_info": {"owner": {"acts": false, "reasons": ["a dev mode without a window"], "launch": "other"},
-                         "caster_cli": "0.1.0", "user_config": "C:/work/demo/home/caster-user.toml"},
+                         "caster_cli": "0.2.0", "user_config": "C:/work/demo/home/caster-user.toml"},
             "projects_list": {"at": "2026-12-01T09:29:58Z", "projects": [{"repo": "C:/work/demo/acme-api"}]},
             "project_status": {"acme-api": {"stamp": "abc123", "card": {"at": "2026-12-01T09:29:59+00:00",
                 "running": [{"age_min": 3}], "gate": {"seconds": 1, "detail": "gate pass for the tree of 7fb656c (full 1s)"}},
@@ -1624,7 +1624,7 @@ mod tests {
         let raw = r"C:\work\repo\target\screenshots\app";
         let dump = serde_json::json!({
             "diagnostics_get": {
-                "versions": {"app": "0.1.0", "plugin_tree": "5a29b6ca"},
+                "versions": {"app": "0.2.0", "plugin_tree": "5a29b6ca"},
                 "paths": {"data_dir": format!(r"{raw}\app-data")},
                 "owner": {"acts": false, "reasons": ["an agent host among the app's ancestors: claude"], "launch": "other"},
                 "owner_facts": [

@@ -4,32 +4,30 @@
 
 ## Rule
 
-- **Tools go on the machine, not into the project.** `caster` and the desktop app are installed once per machine. The project receives `caster.toml`, agent instructions, process docs and POSIX git hooks that run without caster installed.
+- **Tools go on the machine, not into the project.** `caster`, `caster-engine` and the desktop app are installed once per machine. The project receives `caster.toml`, agent instructions, process docs and POSIX git hooks.
+- **The app carries the whole setup path.** Open or create a folder, then follow Git, Adopt, Set up, Check, Commit the adoption and the optional Private origin step. Every write is planned again and confirmed natively.
+- **The gate command is part of adoption.** A preset fills it in; the generic preset starts with a bootstrap command that passes until the owner supplies the project's real verify command.
 - **Plan first, write second.** Every adoption step prints its plan as diffs and writes only after an explicit yes.
 - **Add, never take over.** caster writes its own text between `>>> caster` markers, merges JSON settings key by key, and never edits content it did not create.
-- **Chain what is already there.** Existing hook managers (husky, lefthook, the pre-commit framework, hooks in `.git/hooks/`) and Git LFS keep running after caster's own checks.
-- **Project facts and machine facts stay apart.** `caster init` writes the project side and is committed; `caster setup` writes the machine side (user config, ops dir, plugin) and is never committed (R-SCOPE-01).
-- **One slice end to end before running in parallel.** Brief, lane, review, decision, merge and push once, by hand if need be, then raise `max_parallel`.
-- **Adapt the method in writing.** The project's own variations go into `docs/process/methodology.md`, next to the evidence they rest on, instead of living in chat.
-- **History before adoption still counts.** Commits made before caster are read by their subjects, so a project keeps its past stages.
+- **Chain what is already there.** Existing hook managers and Git LFS keep running after caster's own checks.
+- **Project facts and machine facts stay apart.** `caster init` writes the project side and is committed; `caster setup` writes the machine side and is never committed (R-SCOPE-01).
+- **Commit the adoption through the gate.** The app's Commit step runs `caster adopt commit`, which stages only init's recorded files and makes one commit on the integration branch.
+- **A private origin is explicit and optional.** Private origin adds the configured remote and records the owner's attestation for its exact address. Until then there is no push.
+- **One slice end to end before running in parallel.** Start the engine and let it plan or brief, build, review, decide, merge and push once, then raise the concurrency limits.
+- **Adapt the method in writing.** Project variations go into `docs/process/methodology.md`, next to their evidence.
 - **Every step is reversible.** A transaction can be rolled back, and uninstalling removes exactly what was added.
 
 ## How caster enforces it
 
-- `caster init --plan` prints the whole change as unified diffs; `caster init --yes` (or a `y` on a terminal) applies it as one journaled transaction. It detects a preset (`rust`, `node`, `python`, `go`, `dotnet` or `generic`) for the gate commands and lane setup; `--preset` overrides it.
-- `init` renders `caster.toml`, the `AGENTS.md` and `CLAUDE.md` blocks generated from `methodology/rules.toml`, the `docs/process/` files (methodology, STATUS, DECISIONS, plan, pipeline log, the brief template), `.caster/hooks/pre-commit` and `pre-push`, the `.gitattributes` and `.gitignore` fragments, and the settings fragment. It sets `core.hooksPath` and, on Windows, `core.longpaths`. A second `init` with nothing new to add changes nothing.
-- R-LOC-01: `init` writes no executables except the generated sh hooks (`init_writes_no_executables`), and doctor `AGT003` checks that nothing was vendored.
-- Before planning, `init` looks for an existing `core.hooksPath`, non-sample hooks in `.git/hooks/`, `.husky/`, `lefthook.yml`, `.pre-commit-config.yaml` and `filter=lfs`. It records the previous hook dir in `git.hooks_chain`, and each generated hook runs caster's check first and then the chained hooks (`init_chains_existing_hooks`). With LFS, the generated hooks end with `git lfs <hook>` (`init_delegates_lfs`). `--hooks refuse` refuses instead of chaining.
-- `.claude/settings.json` is merged by key, with key order and indentation kept. A file with comments, or one that does not re-serialise identically, is left alone and the entries to add are printed. Uninstalling removes exactly the journaled entries while they are unchanged (`settings_json_merge_roundtrip`).
-- Doctor `GIT004` reports a hook manager that later resets `core.hooksPath` (husky does this on install), and `GIT005` reports LFS without the delegates.
-- `caster setup --plan`, then `caster setup --yes`, writes the user config and the ops dir and installs the plugin. The default `--plugin local` materialises the plugin embedded in the binary as a local marketplace, so its version always equals the binary's and no repository access is needed; `--plugin github` installs from the repository instead, and `--plugin none` skips it. `--economy` adds the optional economy profile.
-- `caster doctor` checks the result: config and scope, git hooks, plugin version (`PLG002`), MCP and hook commands (`MCP001`, `HK001`), agent types (`AGT002`), path length on Windows (`WIN001`) and the rules that are live (`caster doctor --rules`). Each finding carries its fix command.
-- `caster config validate`, `caster config explain <KEY>` and `caster config paths` show what each file holds and why a key belongs where it is.
-- `commits.legacy_direct = true` (the default) counts a bare `<ID>: ...` commit on the integration branch as merged; `ids.legacy_studies = true` reads planned slices from older study commits that name a range.
-- `caster rollback --list` and `caster rollback <TXN>` restore files and git config byte for byte; `caster uninstall --scope project` or `--scope machine` removes what `init` or `setup` added.
-- Upgrading is re-running `caster setup` after installing a new binary; it reinstalls the plugin when its content changed.
-- The `/caster:adopt` skill walks an agent through these steps, with the owner approving the plan.
+- `caster init --plan` prints unified diffs; `caster init --yes --verify <CMD>` applies one journaled transaction. It detects a preset (`rust`, `node`, `python`, `go`, `dotnet` or `generic`) for the gate and lane setup.
+- `init` renders the config, agent rules, process docs and hooks, sets `core.hooksPath` and chains existing hook managers and Git LFS. A second init with nothing new changes nothing.
+- `caster setup --plan`, then `caster setup --yes`, writes the user config and ops dir and installs the plugin. The default local marketplace is embedded in the binary, so plugin and binary versions match.
+- `caster adopt commit --plan` lists the adoption paths and subject. The real op refuses unrelated staged paths, runs on the integration branch (including an unborn one) and commits through the configured pre-commit gate.
+- The app validates gate commands and remote addresses as single checked inputs, shows them verbatim in the native confirm and keeps them out of traces. A remote already present is shown, never replaced.
+- `caster doctor` checks config, hooks, plugin version, MCP, agents, paths and live rules. `GIT003` warns while the bootstrap verify command is still in use.
+- `caster rollback --list` and `caster rollback <TXN>` restore files and git config; `caster uninstall --scope project` or `--scope machine` removes what init or setup added.
+- Upgrading is installing the new binaries and re-running `caster setup`. The `/caster:adopt` skill can guide the same path in the owner's own session, with the owner approving every write.
 
 ## What it costs when skipped
 
-Setting `core.hooksPath` silently disables every hook a repository already runs, and a repository on Git LFS stops uploading its objects on push: an adoption that replaces instead of chaining breaks the project on day one, quietly. In the origin project ([case study](case-study.md)) the hooks path itself was the trap: it was found rewritten to an absolute path, commits stopped running the verify hook without any error, and the stopgap was a manual check before every commit. Its dashboard also kept machine paths and project defaults in one file, so it served exactly one project on one machine; extracting the method into a generic toolkit meant splitting that file in two, which is the scope rule above.
+Setting `core.hooksPath` silently disables every hook a repository already runs, and a repository on Git LFS stops uploading its objects on push: an adoption that replaces instead of chaining breaks the project on day one. The first real adoption also showed that an agent outside the main checkout cannot finish the owner's setup for them. Native app acts for the gate, adoption commit and private origin keep those steps both possible and owned by the human.

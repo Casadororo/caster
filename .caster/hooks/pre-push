@@ -1,6 +1,6 @@
 #!/bin/sh
 # caster pre-push hook (architecture §8.3): a push goes only to git.remote, only for the branches in
-# git.push_refs, never deletes a branch and is always a fast-forward. Written by caster 0.1.0; re-run
+# git.push_refs, never deletes a branch and is always a fast-forward. Written by caster 0.2.0; re-run
 # `caster gate install` instead of editing this file.
 
 caster_remote='origin'

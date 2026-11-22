@@ -7,13 +7,13 @@ schema = 1
 id = "caster"
 name = "caster"
 owner_language = "en"
-milestone = "0.1"
+milestone = "0.2"
 
 [git]
 remote = "origin"
 # The origin is a private GitHub repository; `caster push` checks it with `gh repo view --json visibility`.
 require_private = "verify"
-# foundation until the owner creates main for v0.1.0 (review packets resolve the integration branch).
+# foundation until the owner creates main for v0.2.0 (review packets resolve the integration branch).
 integration_branch = "foundation"
 protected = ["main", "release/*"]
 # foundation is the integration branch until the owner creates main; the pre-push hook allows these two only.

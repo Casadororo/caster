@@ -9,7 +9,7 @@ import { resetReads } from '../src/lib/stores/reads';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 
 const diagnostics: Diagnostics = {
-  versions: { app: '0.1.0', cli: '0.1.0', plugin_tree: 'plugin-tree-hash' },
+  versions: { app: '0.2.0', cli: '0.2.0', plugin_tree: 'plugin-tree-hash' },
   paths: { data_dir: 'D:/demo/app-data', user_config: 'D:/demo/caster.toml', ops_dir: 'D:/demo/project/@ops' },
   owner: { acts: false, reasons: ['an agent marker is set'], launch: 'other' },
   owner_facts: [

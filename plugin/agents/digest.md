@@ -1,6 +1,6 @@
 ---
 name: digest
-description: The orchestrator's eyes - reads one log, document, transcript or diff and returns 10 lines or fewer with file:line references. Use instead of reading long material in the main session. Not for edits, reviews, decisions or more than one item at a time.
+description: The owner session's reader - reads one log, document, transcript or diff and returns 10 lines or fewer with file:line references. Use instead of reading long material in the main session. Not for edits, reviews, decisions or more than one item at a time.
 tools: Read, Grep, Glob, Bash
 model: haiku
 color: pink

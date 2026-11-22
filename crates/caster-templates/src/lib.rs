@@ -230,7 +230,7 @@ pub fn init_ctx(preset_name: &str, id: &str) -> Result<TemplateCtx, CasterError>
 }
 
 /// The plugin files generated from `templates/plugin/`: the contract skills (`brief`, `lane-contract`,
-/// `review-contract`, `merge-contract`), and the agents that carry the same contract inline while fact V2 is
+/// `review-contract`), and the agents that carry the same contract inline while fact V2 is
 /// unverified (architecture §16, §20). Each entry is a path under `plugin/` and its content; a test fails when
 /// the committed file differs, and the `render` example rewrites them.
 pub fn plugin_files() -> Result<Vec<(String, String)>, CasterError> {

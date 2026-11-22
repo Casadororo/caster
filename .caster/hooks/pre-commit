@@ -1,5 +1,5 @@
 #!/bin/sh
-# caster pre-commit hook: the project gate (architecture §8.3). Written by caster 0.1.0; after
+# caster pre-commit hook: the project gate (architecture §8.3). Written by caster 0.2.0; after
 # changing [gate] in caster.toml, re-run `caster gate install` instead of editing this file.
 #
 # 1. If gate.log already has a pass for the staged tree and this verify command, the commit goes ahead.

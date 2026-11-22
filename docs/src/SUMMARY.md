@@ -31,7 +31,7 @@
 
 # Guides
 
-- [The orchestrator as a background job](guides/orchestrator-as-background-job.md)
+- [The engine](guides/engine.md)
 - [Your first slice](guides/first-slice.md)
 - [Reviews and decisions](guides/reviews-and-decisions.md)
 - [Merges](guides/merges.md)

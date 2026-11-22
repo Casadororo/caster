@@ -37,8 +37,8 @@ R read, O ops dir, P repository, M machine, Rm remote, W owner only. MCP names a
 
 ## Owner only (W)
 
-`caster hold`, `go`, `signoff <gate>`, `ask answer`, `allow-protected <ID>`, `attest-private`, `up`,
-`decision add <text>`. Agents never run them; the hooks deny them.
+`caster hold`, `go`, `signoff <gate>`, `ask answer`, `ask release`, `allow-protected <ID>`, `attest-private`,
+`engine start`, `engine stop`, `decision add <text>`. Agents never run them; the hooks deny them.
 
 ## Refusals worth knowing
 

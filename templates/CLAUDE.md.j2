@@ -3,7 +3,7 @@
 <!-- >>> caster claude -->
 @AGENTS.md
 
-This repository is run with caster: one orchestrator session, lanes in worktrees, blind reviews, one merger.
+This repository is run with caster: the engine schedules the work, lanes build in worktrees, and blind reviewers check claims.
 Read state with the MCP `status` and `next` tools or `caster status --card --json`, never by reading diffs or logs.
 Briefs live in `{{ paths.briefs }}`; the plugin's `caster` skill maps each job to its agent or command.
 Owner acts (hold, go, sign-off, answers) come only from the owner's own prompt, terminal or confirmed desktop-app click.

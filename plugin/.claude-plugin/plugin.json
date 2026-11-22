@@ -1,8 +1,8 @@
 {
   "name": "caster",
   "displayName": "caster",
-  "version": "0.1.0",
-  "description": "Run a project with a team of agents: orchestrator, lanes in worktrees, blind review, serialized merges, owner gates.",
+  "version": "0.2.0",
+  "description": "Run a project with the caster engine: short agent steps, lanes in worktrees, blind review, mechanical merges and owner gates.",
   "author": { "name": "Casadororo" },
   "repository": "https://github.com/Casadororo/caster",
   "keywords": ["agents", "orchestration", "worktrees", "review", "methodology"]

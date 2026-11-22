@@ -1,8 +1,8 @@
 # How {{ project.name }} is built
 
-This project follows the caster method: an owner decides scope and gates, an orchestrator decides and
-delegates, lanes build one slice each in their own worktree, blind reviewers check claims, and one merger
-integrates at a time. This file records how the project adapts it; the method itself is caster's
+This project follows the caster method: an owner decides scope and gates, the engine schedules work and
+runs mechanical steps, lanes build one slice each in their own worktree, and blind reviewers check claims.
+The engine integrates one reviewed slice at a time. This file records how the project adapts it; the method itself is caster's
 `methodology/` and every rule is in `caster doctor --rules`.
 
 ## Slices

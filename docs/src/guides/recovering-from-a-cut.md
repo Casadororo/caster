@@ -1,55 +1,58 @@
 # Recovering from a cut
 
-A usage limit, a lost session or a crash stops work in the middle. Recovery reads what was recorded when it happened and resumes from it; nobody has to remember what was running. The rules are in [Resilience](../methodology/12-resilience.md).
+A usage limit, a lost process or a crash stops work in the middle. Recovery reads what was recorded and resumes from it; nobody has to remember what was running. The rules are in [Resilience](../methodology/12-resilience.md).
 
-## What is recorded
+## Engine steps
 
-- When a session stops on a usage limit or an error, the StopFailure hook records a `cut` in the ledger, with the error class and the lanes that were running. That record is the recovery anchor.
-- Every lane launch, start and report is in the ledger and in `lanes.json`, with the lane's kind (`agent` or `workflow`) and its worktree.
+Every engine step has a JSON record under the ops dir. It holds the session ID, pid and process start time, worktree, stream path, state, recovery count and result. Worktrees and branches survive the engine.
 
-If StopFailure did not fire (for example for a subagent's own cut), `caster recover` still treats a lane as cut when it has no report and its transcript went idle after the last cut or rate-limit error.
+After a crash or reboot, **Resume engine…** in the app or `caster engine start` in your terminal starts recovery:
 
-## After the limit resets
+| Recorded state | What the engine does |
+|---|---|
+| agent process still alive, with matching start time | follows its JSONL stream again |
+| process gone, final result already in the stream | applies that result |
+| process lost without a result | resumes the session once; a second loss fails the step |
+| cancelled by Stop | resumes on the next start without counting as a recovery |
+| mechanical step interrupted | fails the step; the next `next` derives what remains |
 
-1. Log in again (`/login` in the orchestrator's session).
-2. On resume, the SessionStart hook states the recovery facts to the orchestrator: what was cut and when. If a hold is active it says so too; a cut and a new day are never a go.
-3. Run the recovery:
+A pid without its matching start time is never followed or killed: it may belong to another process. Before a resume, the engine marks the stream so an older result cannot be applied to the new run.
 
-   ```sh
-   caster recover
-   ```
+## Stalls and usage limits
 
-   or `/caster:recover`, or the MCP `recover` tool. It returns one action per cut item, each with a ready payload.
+No stream line for `lane.stall_min` kills the agent's process tree and resumes it once with “Continue where you stopped.” A second stall fails the step.
 
-## The actions
+A confirmed usage-limit error instead marks the step `limited`. The engine holds new agent steps until the reset while mechanical steps continue. The cut session resumes automatically after the reset, up to five cuts. `caster engine status` and the Engine panel show the hold and its reset. Starting the engine again clears a persisted limit hold when the owner chooses.
 
-| Cut item | Action | Payload |
-|---|---|---|
-| Agent lane, its session still alive | resume it | a SendMessage to the lane: run `git status && git log -3` in your worktree, continue from the brief, same final report |
-| Agent lane, session lost (a new orchestrator session, or a target nobody recorded) | relaunch | a new `caster:lane` whose prompt comes from `caster lane plan <ID> --resume <worktree>`, starting from the surviving committed and uncommitted work |
-| Workflow | resume by run | the Workflow tool with `resumeFromRunId`; its agents restart from zero |
+## Questions after a crash
 
-The orchestrator does the actions in order. `caster next` also lists cut lanes until they are resumed or relaunched, and the `cut` flag stays on the slice until a report arrives.
+A step whose last turn ended `Status: waiting on Q<n>` remains `waiting_owner`, even when the engine only reads that ending after a restart. Once its questions are answered, the engine resumes it with the answers. **Send answers…** releases it immediately and applies defaults where needed.
 
-## Never message a workflow agent
+## Interactive lanes and workflows
 
-A SendMessage to an agent that a Workflow started does not resume it: it forks a second live copy that writes into the same worktree as the first. The SendMessage guard allows messages only to recorded Agent lanes and known sessions (R-WF-01):
+For work launched in the owner's own Claude Code session rather than by the engine, run:
 
-- to a workflow agent: denied, "forks a second live copy; use resumeFromRunId";
-- to anything else unknown: denied, "not a recorded caster agent; use the relaunch action of `recover`".
+```sh
+caster recover
+```
 
-This is why single slices always run as Agent lanes, which can be resumed with what they know, and Workflows are kept for chains of slices. Workflows rendered by `caster workflow render` never commit, push or message, and start with a step that stops them on a hold or a failing brief (R-WF-02).
+or `/caster:recover`, or the MCP `recover` tool. It returns one action per cut item:
 
-## Diagnose a past fork
+| Cut item | Action |
+|---|---|
+| Agent lane, session still alive | SendMessage the recorded payload: inspect the worktree and continue from the brief |
+| Agent lane, session lost | launch `caster:lane` with the unchanged relaunch prompt from `caster lane plan <ID> --resume <worktree>` |
+| Workflow | resume with its recorded `resumeFromRunId`; its agents restart from zero |
+
+Never message a workflow agent: that forks a second live copy writing the same worktree. Never message an unknown agent or start manually over a surviving worktree; use the recorded relaunch payload.
+
+## Diagnose and report
 
 ```sh
 caster measure forks <TRANSCRIPT>
+caster report --out build/report.txt
 ```
 
-reads an orchestrator transcript and reports the forked agents it finds. Use it after the fact, to see whether a fork happened.
+`measure forks` diagnoses past fork incidents. `report` writes a redacted support bundle with versions, effective config, doctor findings and recent ledger lines, never credentials or transcripts.
 
-## When a tool itself fails
-
-Hook handlers fail safe. An internal error denies the tool call for a subagent and degrades to an allow with a warning ("caster guard degraded") for the orchestrator and interactive sessions. The git hooks, the merge gate and the remote stay in place as backstops, so a degraded hook never lets ungated work reach the integration branch.
-
-`caster report --out build/report.txt` writes a redacted support bundle (versions, effective config, doctor report, recent ledger lines without prompt text, the hooks error log) for a bug report. It never includes credentials or transcripts.
+Hook failures fail closed for engine steps and subagents. The git hooks, merge gate and remote remain as backstops, so a degraded hook never lets ungated work reach the integration branch.

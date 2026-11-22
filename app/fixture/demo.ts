@@ -3,14 +3,14 @@ import { fixtureIpc, setIpc, type Dump, type TestIpc } from '../src/lib/ipc';
 import { withEngine } from './engine';
 
 const info: AppInfo = {
-  version: '0.1.0', caster_cli: '0.1.0',
+  version: '0.2.0', caster_cli: '0.2.0',
   owner: { acts: true, reasons: [], launch: 'caster app' },
   settings: { theme: 'dark', notifications: false, close_to_tray: true, owner_language: 'en', devtools: false },
   smoke: false, open_needs: false, user_config: 'D:/demo/userconf/config.toml',
 };
 
 const launcher: LauncherView = {
-  version: '0.1.0', caster_cli: '0.1.0', acts: true, note: '', lang: 'en', error: null,
+  version: '0.2.0', caster_cli: '0.2.0', acts: true, note: '', lang: 'en', error: null,
   projects: [
     { key: 'acme-api', name: 'acme-api', shown: 'D:/demo/acme-api', state: 'ready', detail: '1 needs you · 1 running · budget go', listed: true },
     { key: 'website', name: 'website', shown: 'D:/demo/website', state: 'needs_setup', detail: 'listed on this machine, but it has no caster.toml: continue its setup', listed: true },
@@ -33,7 +33,7 @@ const status: StatusSnapshot = {
     budget: { verdict: 'go', window_used_pct: 62, pace: 'steady', resets_in_min: 100 },
     next: [
       { rank: 1, kind: 'push', why: '3 commits on main not on origin/main', do: { cmd: 'caster push' } },
-      { rank: 2, kind: 'merge', id: 'W1-SIG', why: 'reviewed at cd8b71a, 2/2 findings decided', do: { agent: 'caster:lane', prompt: 'Merge W1-SIG: stage, apply FIX items, finish' } },
+      { rank: 2, kind: 'merge', id: 'W1-SIG', why: 'reviewed at cd8b71a, 2/2 findings decided', do: { cmd: 'caster merge stage W1-SIG' } },
       { rank: 3, kind: 'launch', id: 'W1-DLQ', why: 'briefed, dependencies merged', do: { agent: 'caster:lane', tool: 'lane_plan', args: { id: 'W1-DLQ' } } },
       { rank: 4, kind: 'brief', id: 'B1-TAX', why: 'planned: Tax lines on invoices', do: { agent: 'caster:brief-writer', prompt: 'Brief B1-TAX.' } },
       { rank: 6, kind: 'ask_owner', id: 'Q1', why: 'question 1 open: Billing beta audience (default 1)', do: { cmd: 'questions --open' } },
@@ -126,14 +126,14 @@ const DEMO: Dump = {
   projects_list: projects,
   settings_get: info.settings,
   diagnostics_get: {
-    versions: { app: '0.1.0', cli: '0.1.0', plugin_tree: 'a3f9c2e1b07d44a51' },
+    versions: { app: '0.2.0', cli: '0.2.0', plugin_tree: 'a3f9c2e1b07d44a51' },
     paths: { data_dir: 'D:/demo/home/AppData/Local/caster/app', user_config: 'D:/demo/userconf/config.toml', ops_dir: 'D:/demo/acme-api/@ops' },
     owner: info.owner,
     owner_facts: [
       { name: 'agent_markers', ok: true, detail: 'none' },
       { name: 'agent_ancestor', ok: true, detail: 'none' },
       { name: 'confined', ok: true, detail: 'not confined' },
-      { name: 'cli_version', ok: true, detail: '0.1.0' },
+      { name: 'cli_version', ok: true, detail: '0.2.0' },
       { name: 'launch', ok: true, detail: 'caster app' },
     ],
     trace: [

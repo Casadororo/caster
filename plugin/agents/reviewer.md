@@ -41,4 +41,4 @@ claims, its commit, its base and its acceptance. It holds no opinion of anyone e
  "also":[]}
 ```
 
-`decision` stays `null`: decisions belong to the orchestrator. `also` holds observations outside the lenses.
+`decision` stays `null`: the engine's decide step handles them. `also` holds observations outside the lenses.

@@ -28,8 +28,8 @@ and `r2`. Below 5 samples or an `r2` of 0.5 it says `uncalibrated` and does not 
 - `caster measure timeline <run>` shows where the time went; `caster measure context <run>` shows how the
   context grew; `caster measure forks <transcript>` finds forked agents.
 
-## Keeping the main session cheap
+## Keeping the owner's session cheap
 
-- Read the StatusCard and `next`, not files.
+- Let the engine run the loop and read the StatusCard and `next`, not files.
 - Hand every log, diff or long document to `caster:digest`.
-- Batch merges and push once.
+- Let the engine batch merges and push once.

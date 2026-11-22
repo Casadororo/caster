@@ -7,21 +7,21 @@ caster has two parts: a **methodology** for running a software project with a te
 | Member | What it is | What it does |
 |---|---|---|
 | owner | a human | decides scope, gates, sign-offs and answers; the only source of hold and go |
-| orchestrator | one Claude Code background session | decides what runs next and delegates it |
-| lanes | Agent subagents, each in its own git worktree | build one slice each and commit through the gate |
-| blind reviewers | subagents that only read | check the lane's claims against the code, without seeing anyone's opinion |
-| merger | one subagent at a time | brings reviewed slices into one integration branch |
+| engine | one caster process per project | reads `next`, runs mechanical steps and starts short agent steps for reasoning |
+| planner and decider | read-only `claude -p` steps | return the first milestone's slices and decisions on review findings |
+| brief writer and reviewers | read-only `claude -p` steps | return briefs and check lane claims against code without seeing opinions |
+| lanes and fixers | `claude -p` steps, each confined to a lane worktree | build one slice or resolve its decided fixes, committing through the gate |
 
-Around them sit small helpers (a brief writer, a fixer, a scribe and a digest agent), each with the cheapest model that does its job and exactly the permissions it needs.
+Small scribe and digest helpers remain available in the owner's own Claude Code session. The engine merges and pushes mechanically; no agent writes the integration checkout.
 
 ## What ships
 
-- **The methodology** in `methodology/`: seventeen short chapters, a case study and `rules.toml`, the machine-readable rule matrix. It is the heart of the project; every rule names how it is enforced, how hard, and which tests prove it.
+- **The methodology** in `methodology/`: seventeen short chapters, a case study and `rules.toml`, the machine-readable rule matrix. Every rule names how it is enforced, how hard, and which tests prove it.
 - **Two CLI binaries**, installed once per machine:
   - `caster`: the CLI, the MCP server (`caster mcp serve`) and the hook handler (`caster hook <event>`);
-  - `caster-engine`: the engine that runs waiting agent steps;
-- **The desktop app**, the owner's window onto every project, question, decision and budget.
-- **A Claude Code plugin** with skills, subagents, hooks and the MCP registration. It is embedded in the `caster` binary and installed from a local marketplace by `caster setup`.
+  - `caster-engine`: the detached loop the owner starts and stops from the app or a terminal.
+- **The desktop app**, the owner's window onto every project, engine step, question, decision and budget.
+- **A Claude Code plugin** with skills, agents, hooks and the MCP registration. It is embedded in the `caster` binary and installed from a local marketplace by `caster setup`.
 - **Templates** that `caster init` renders into a project: `caster.toml`, agent instructions, process docs and POSIX git hooks.
 - **JSON Schemas** for every machine output, under `schemas/v1/`.
 
@@ -35,7 +35,7 @@ caster is not an agent runtime (Claude Code is), not CI, not a ticket tracker an
 
 ## How this book is organised
 
-- **Start**: install the tools and adopt a project.
+- **Start**: install the tools and adopt a project through the app.
 - **Methodology**: the method itself, chapter by chapter. Each chapter states a principle, the rule, how caster enforces it, and what skipping it cost in the [case study](methodology/case-study.md).
 - **Guides**: how to do one job end to end, with commands.
 - **Reference**: generated from the code, so it cannot drift: the CLI, the MCP tools, hooks, configuration, contracts and errors.

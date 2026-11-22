@@ -31,23 +31,23 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-GIT-03 | soft | Never rewrite history on a protected branch: no hard reset, rebase, amend or filter there, and no forced delete or move of one. Never write a replace ref, on any branch. |
 | R-GIT-04 | soft | Subagents stay on their own branch and leave git config alone: no checkout of a protected branch, no worktree add or remove, no git config writes. |
 | R-GATE-01 | hard | Every commit runs the verify gate through the pre-commit hook. The merge re-runs gate and acceptance with the integration branch's config, and that run is the authority. |
-| R-ACC-01 | hard | Acceptance commands come from the brief committed on the integration branch, pass lint rule BR009, and pass the merger's policy check before they run. |
-| R-OWN-01 | soft | Agents never run owner commands: hold, go, signoff, up, ask answer, allow-protected, attest-private, or decision add with free text. Nor do they launch the desktop app (caster app or caster-app), directly or through Start-Process, start, explorer.exe, rundll32, a PowerShell command or a script file that names it; a script file the check cannot read in full as UTF-8 text is refused too. |
+| R-ACC-01 | hard | Acceptance commands come from the brief committed on the integration branch, pass lint rule BR009, and pass the merge policy check before they run. |
+| R-OWN-01 | soft | Agents never run owner commands: hold, go, signoff, ask answer, allow-protected, attest-private, decision add with free text, or the retired up (an older binary may still have it). Nor do they launch the desktop app (caster app or caster-app), directly or through Start-Process, start, explorer.exe, rundll32, a PowerShell command or a script file that names it; a script file the check cannot read in full as UTF-8 text is refused too. |
 | R-OWN-02 | soft | An owner act exists only with provenance: the owner's typed prompt, a TTY, or a click the owner confirmed in the desktop app. |
 | R-CLAUDE-01 | soft | Agents never start, attach to or resume Claude Code sessions: no print, background, attach, resume, continue or respawn modes. Nor do they run caster's hook entry (caster hook) by hand, which only Claude Code runs. |
-| R-CTX-01 | soft | The orchestrator's context stays small: it reads the status card and next, never diffs, logs or long files, and sends reading to the digest agent. |
+| R-CTX-01 | soft | The owner's interactive context stays small: it reads the status card and next, never diffs, logs or long files, and sends reading to the digest agent. |
 | R-LANE-01 | soft | Subagents never run background commands. Every command runs in the foreground with a timeout of 600000 ms or less. |
-| R-LANE-02 | soft | Lanes never edit STATUS or DECISIONS, record reviews, decide findings nor run a merge. The merge writes STATUS, only owner decisions reach DECISIONS, only the orchestrator or the engine records reviews and decisions, and no engine step role stages, finishes or aborts a merge: the engine, the merger and the orchestrator do. |
+| R-LANE-02 | soft | Lanes never edit STATUS or DECISIONS, record reviews, decide findings nor run a merge. The engine's merge writes STATUS, only owner decisions reach DECISIONS, the engine records its steps' reviews and decisions, and no engine step role stages, finishes or aborts a merge. |
 | R-LANE-03 | soft | Every lane ends with a parseable report of at most report_max_lines Key: value lines (Slice, Commit, Accepted, Changed, Numbers, Deviations, Open, Gate). |
 | R-LANE-04 | hard | Lanes and fixers never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths. |
 | R-PATH-01 | soft | Nobody reads credential paths, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself. |
 | R-PATH-02 | soft | Lanes and fixers write only inside their own worktree, and the brief writer only under the briefs dir. |
-| R-PATH-03 | soft | The merger writes only inside the integration worktree. |
+| R-PATH-03 | soft | Merge work writes only inside the integration worktree. |
 | R-REV-01 | soft | Reviewers and digests only read: git read verbs, read-only utilities, read-only caster ops and the configured test commands, with redirections only into build/<ID>/. |
 | R-REV-02 | soft | A review never sees other reviews or decisions: the reviews dir, DECISIONS and the ops dir are unreadable to reviewers and digests. |
 | R-REV-03 | soft | A reviewer's prompt is exactly a review packet recorded by caster review packet: claims only, no opinions. |
 | R-WF-01 | soft | SendMessage goes only to recorded Agent lanes and known sessions. Workflow lanes resume with resumeFromRunId; lost lanes are relaunched. |
-| R-WF-02 | hard | Workflows never commit, push or send messages. Commits happen between workflow parts, under the orchestrator. |
+| R-WF-02 | hard | Workflows never commit, push or send messages. Commits happen between workflow parts, through the engine or the owner's session. |
 | R-SCOPE-01 | hard | Project process facts live in caster.toml and machine facts in the user config. A key in the wrong file fails with CONFIG_SCOPE. |
 | R-PROJ-* | soft | Project rules from [policy] deny_bash deny the commands the project names, unless the rule's unless pattern matches. |
 <!-- <<< caster rules-table -->

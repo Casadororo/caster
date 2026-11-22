@@ -1,6 +1,6 @@
 {#- A Workflow script that reviews slices blind and applies decided fixes (`caster workflow render review-fix`,
     architecture §8.3). The script itself never commits, pushes or messages an agent, and only foreground
-    commands run. The orchestrator records each returned review with `caster review record <ID> --stdin`.
+    commands run. The owner's session records each returned review with `caster review record <ID> --stdin`.
     Variables: `slices`, each with `id`, `packet` (the exact text of `caster review packet <ID>`, or "" for no
     review), `worktree` (where fixes go) and `fixes` (the decided FIX items, verbatim; empty for none). -#}
 // Rendered by `caster workflow render review-fix` (caster {{ version|safe }}). Re-render it instead of editing it.

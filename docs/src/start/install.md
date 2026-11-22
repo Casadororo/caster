@@ -49,7 +49,7 @@ Without a clone, cargo can build from the repository itself. The scripts set `CA
 
 ```sh
 sh scripts/install.sh --git https://github.com/Casadororo/caster.git              # the default branch
-sh scripts/install.sh --git git@github.com:Casadororo/caster.git --tag v0.1.0     # a tag, over SSH
+sh scripts/install.sh --git git@github.com:Casadororo/caster.git --tag v0.2.0     # a tag, over SSH
 ```
 
 By hand:

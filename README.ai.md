@@ -1,165 +1,136 @@
 # caster: reference for AI agents
 
 This file is for AI agents and LLMs that need to understand, adopt or drive caster. It is precise and complete
-rather than short; people should start at [README.md](README.md). Everything here is true of version 0.1. When
+rather than short; people should start at [README.md](README.md). Everything here is true of version 0.2. When
 this file and the generated reference disagree, the generated reference wins: [CLI](docs/src/reference/cli.md),
 [MCP](docs/src/reference/mcp.md), [hooks](docs/src/reference/hooks.md), [configuration](docs/src/reference/config.md),
 [data contracts](docs/src/reference/contracts.md), [errors and exit codes](docs/src/reference/errors.md).
 
 ## 1. What caster is
 
-caster is a methodology plus a toolkit (the `caster` CLI and desktop app, the `caster-engine` runner, and a
-Claude Code plugin) for running three to eight AI coding agents in parallel on one git repository.
-A Claude Code orchestrator plans slices and writes briefs; lanes build them in isolated worktrees; a gate checks
-every commit; blind reviewers judge claims, not narration; every finding gets a decision; one merger integrates;
-only `caster push` reaches the remote. One human, the owner, answers questions and owns every decision.
+caster is a methodology plus a toolkit (the `caster` CLI, `caster-engine`, a desktop app and a Claude Code
+plugin) for running three to eight AI coding agents in parallel on one git repository. The engine plans and
+runs the loop; lanes build in isolated worktrees; a gate checks every commit; blind reviewers judge claims;
+a read-only decider handles every finding; the engine integrates mechanically; only `caster push` reaches the
+remote. One human, the owner, answers questions and owns every decision.
 
-- Private, all rights reserved. Distributed from source only: no packages, release downloads, hosted docs or
-  hosted CI.
-- Written in Rust (MSRV 1.95). Developed and tested on Windows; Linux and macOS are checked only where someone
-  runs `cargo xtask ci` there.
-- The project-side commands work without Claude Code; the team (orchestrator, lanes, hooks, MCP) needs it.
+- Private, all rights reserved. Distributed from source only: no packages, release downloads, hosted docs or CI.
+- Written in Rust (MSRV 1.95). Developed and tested on Windows; other OS checks run where someone invokes `xtask ci`.
+- Project-side commands work without Claude Code; engine agent steps, interactive agents, hooks and MCP need it.
 
 ## 2. Vocabulary
 
 | Term | Meaning | Where it lives |
 |---|---|---|
 | Owner | The human who decides scope, gates, sign-offs, answers, hold and go | owner acts in the ledger, with provenance |
-| Orchestrator | One Claude Code background session that decides and delegates; reads the card, never diffs | started by `caster up` |
-| Slice | 3 to 4 hours of agent work with one goal and a numeric acceptance, keyed by an ID such as `T1` or `B1-INV` | `docs/process/plan.toml` |
-| Slice ID | `<track>[-<step>]`; by default track `[A-Z]+[0-9]+`, step `[A-Z][A-Z0-9]*`, separator `-` | `[ids]` in `caster.toml` |
-| Brief | The slice's contract: 400 words of prose or fewer, fixed sections, an `acceptance` block whose `run:` lines execute at merge | `docs/process/briefs/<ID>.md`, linted by `caster brief lint` |
-| Lane | An Agent subagent (`caster:lane`) that builds one slice in its own git worktree and ends with a report of ten lines or fewer | branch `worktree-agent-*` |
-| Gate | The project's own verify command, run by the pre-commit hook and again at merge | `[gate] verify` in `caster.toml` |
-| Review packet | The brief's goal and acceptance plus the lane's claims, and nothing else; its hash must match the reviewer's prompt | `caster review packet <ID>` |
-| Review record | The reviewer's `caster.review/1` JSON: lenses with scores, verdict, numbered findings | `reviews/<id>.json` at the lane commit |
+| Engine | One caster process that reads `next`, runs mechanical steps and starts short reasoning steps | `@ops/engine/`, `caster engine status` |
+| Step | One unit of engine work, mechanical or a `claude -p` role; recorded with state, session, result and cost | `@ops/engine/steps/` |
+| Slice | 3 to 4 hours of agent work with one goal and numeric acceptance, keyed by an ID such as `T1` | `docs/process/plan.toml` |
+| Slice ID | `<track>[-<step>]`; default track `[A-Z]+[0-9]+`, step `[A-Z][A-Z0-9]*` | `[ids]` in `caster.toml` |
+| Brief | The slice's contract: 400 words or fewer, fixed sections and executable acceptance | `docs/process/briefs/<ID>.md` |
+| Lane | A `caster:lane` build step that builds one slice in its own worktree and returns a ten-line report | branch `lane/<ID>` |
+| Gate | The project's verify command, run by pre-commit and again at merge | `[gate] verify` |
+| Review packet | Brief claims plus lane claims, pinned to one commit | `caster review packet <ID>` |
+| Review record | The reviewer's `caster.review/1`: lens scores, verdict and numbered findings | the ops dir |
 | Decision | `fix`, `no-change` or `later`, with a reason, for every finding | `caster review decide` |
-| Merger | One at a time: picks the lane's commits, applies the FIX items, re-runs gate and acceptance, records the merge | `caster:merger` |
-| Owner act | Hold, go, sign-off, answer, protected-path allowance; recorded only from the owner's typed prompt, a terminal or a confirmed app action | `caster owner state` |
-| Owner gate | A named set of slices the owner signs off together (`covers = ["B1-*"]`) | `[[owner_gates]]` |
-| Ledger | The append-only record of launches, costs, cuts and owner acts; with commit trailers and review records, the only source of state | the ops dir, outside the repository |
-| Ops dir | Per-project state outside the repository: ledger, lanes, questions, queue, quota cache | `[ops] root` of the user config |
-| Desktop app | The owner's window: the orchestrator, what needs the owner, the work and the budget | `caster app` |
+| Owner act | Hold, go, sign-off, answer, protected-path allowance, engine start/stop or answer release | `caster owner state` |
+| Owner gate | A named set of slices the owner signs off together | `[[owner_gates]]` |
+| Ledger | Append-only launches, steps, costs, cuts, merges and owner acts | the ops dir, outside the repository |
+| Ops dir | Per-project state: ledger, lanes, questions, queue, quota cache and engine records | `[ops] root` |
+| Desktop app | The owner's window: engine, steps, questions, work and budget | `caster app` |
 
-State is derived from evidence (commit trailers such as `Caster-Slice`, `Caster-Stage`, `Caster-Plan`,
-`Caster-Source`; the ledger; review records; the remote), never narrated or kept by hand. Stages, in order:
-`planned`, `briefed`, `building`, `built`, `reviewed`, `merged`, `pushed`, `signed_off`. `caster slice explain <ID>`
-prints the evidence behind each stage.
+State derives from evidence (commit trailers, the ledger, review and step records, and the remote), never from
+narration. Stages are `planned`, `briefed`, `building`, `built`, `reviewed`, `merged`, `pushed`, `signed_off`.
+`caster slice explain <ID>` prints the evidence chain.
 
 ## 3. The loop
 
-| Step | Who | Commands |
+| Step | Who | What happens |
 |---|---|---|
-| 1. Read the state | orchestrator | `caster status --card` (1,500 characters or fewer), `caster next` (ranked actions, each with a ready `do` payload) |
-| 2. Plan | orchestrator | `caster slice new <ID> --title "..." --commit` |
-| 3. Brief | `caster:brief-writer` | `caster brief new <ID>`, edit, `caster brief lint <ID>` until clean, `caster brief commit <ID> -m "..."` |
-| 4. Launch | orchestrator | `caster lane plan <ID>` prints the agent type and prompt; the Agent launch hook checks the brief is committed and clean, no hold, the budget |
-| 5. Build | `caster:lane` | `caster lane setup --id <ID>`, build, test through the brief's entry point, `caster lane commit <ID> -m "..."` (runs the gate), then the report |
-| 6. Review | orchestrator, `caster:reviewer` | `caster review packet <ID>`; the reviewer gets exactly the packet's prompt (R-REV-03) and returns `caster.review/1`, stored by the SubagentStop hook (or `caster review record <ID> --file F`) |
-| 7. Decide | orchestrator | `caster review decide <ID> <N> fix\|no-change\|later --reason "..."`; `caster review check <ID>` exits 10 while any finding is undecided |
-| 8. Merge | `caster:merger` | `caster merge plan <ID>`, `caster merge stage <ID>` (cherry-picks, prints the FIX list), apply FIX items, `caster merge finish <ID> --summary "..."` |
-| 9. Push | orchestrator | `caster push --plan`, `caster push` |
-| 10. Sign off | owner | `/caster:signoff <gate>` in the orchestrator's session, a confirmed app action, or `caster signoff <gate>` in a terminal |
+| 1. Read state | engine | `caster status --card` and `caster next` rank actions with ready `do` payloads |
+| 2. Plan | `caster:planner`, then mechanical `slices` | structured slices are checked and committed with `slice new --commit`; partial progress resumes |
+| 3. Brief | `caster:brief-writer`, then engine | returned text is written, linted and committed; lint findings go back once |
+| 4. Prepare and build | engine, then `caster:lane` | engine creates `lane/<ID>` and runs setup; lane builds, tests and uses `lane commit` |
+| 5. Review | `caster:reviewer`, then engine | exact packet, pinned sha, structured `caster.review/1`, applied by `review record` |
+| 6. Decide | `caster:decider`, then engine | one checked decision per open finding, applied by `review decide` |
+| 7. Fix when needed | `caster:fixer`, then engine | integration merges into the lane; allowed fixes commit through `lane commit`; fix scope is checked |
+| 8. Merge | engine | `merge stage <ID>` and `merge finish <ID>` re-run acceptance and gate, write STATUS and commit |
+| 9. Push | engine | `push --plan`, then `push` to the checked private origin |
+| 10. Sign off | owner | app confirm, terminal `caster signoff <gate>`, or the owner's typed skill |
 
-`merge finish` re-runs the acceptance `run:` lines and the gate on the merged tree with the brief and the verify
-command read from the integration branch, refuses while a finding is undecided (`REVIEW_UNDECIDED`) or the review
-covers another commit (`REVIEW_STALE`), appends the STATUS line, commits the rendered review and the merge, and
-records the slice as merged. `push` sends only the integration branch to the private origin, fast-forward, with a
-gate pass for HEAD's tree, never forced.
+A merge with no FIX items is mechanical. A merge with FIX items or a conflict becomes a lane fix step; no agent
+writes the main checkout. An action failed twice in a row is left to the owner with its last error.
 
-The orchestrator's loop is: read the card, ask `caster next`, do the top action with its payload, repeat. It
-reads long logs, diffs and transcripts only through `caster:digest`.
+The owner starts and stops the engine in the app or with `caster engine start` and `caster engine stop`. Stop
+cancels agent trees and leaves resumable steps. Start after an interruption follows live processes, applies
+completed streams or resumes lost agents once. Usage limits hold agent steps while mechanical steps continue.
 
 ## 4. Rules and their real strength
 
-Every rule in [`methodology/rules.toml`](methodology/rules.toml) states its strength, its mechanism and the tests
-that prove it; `cargo xtask rules` fails when an enforced rule has no matching test. **Hard** rules rest on a
-mechanism outside the agent's reach (git hooks, the merge gate). **Soft** rules hold only while Claude Code's
-hooks fire, with the hard ones as backstops. caster is **not a sandbox**.
+Every rule in [`methodology/rules.toml`](methodology/rules.toml) states strength, mechanism and proving tests;
+`cargo xtask rules` fails when an enforced rule has no matching test. **Hard** rules rest on mechanisms outside
+the agent's reach. **Soft** rules hold while Claude Code hooks fire. caster is **not a sandbox**.
 
-| Failure mode it answers | What caster enforces | Rules, strength |
+| Failure mode | Enforcement | Rules, strength |
 |---|---|---|
-| The orchestrator reads everything and becomes the most expensive member of the team (about two thirds of all Claude spend in the project caster came from) | The card of 1,500 characters or fewer, `caster next` with ready payloads, a digest agent for reading, a context guard that denies the orchestrator long diffs and logs | R-CTX-01, soft |
-| Work called done without tests, or commits that skip the verify hook | The commit is the verify (the pre-commit hook runs the gate); the merge is the authority (gate and acceptance again, under the integration branch's config) | R-GATE-01, R-ACC-01, hard |
-| A reviewer agrees with the builder's story | A claims-only packet whose hash is checked at launch, reads through an allowlist, no access to other reviews or decisions | R-REV-01 to R-REV-03, soft |
-| Review findings quietly dropped | Every finding gets `fix`, `no-change` or `later` with a reason; `review check` fails and `merge finish` refuses while one is undecided | the merge gate |
-| An agent acts for the owner, or reads a pause as expired | Owner acts exist only with provenance (typed prompt, terminal, confirmed app action); a hold lasts until go | R-OWN-01, R-OWN-02, soft |
-| A force-push, or a push to the wrong remote | Only `caster push`: private origin, integration branch, fast-forward, gated, never forced | R-GIT-01, soft on the client |
-| A lane edits the config, hooks or plan it is judged by | Protected paths refused at merge unless the owner allows them (`caster allow-protected <ID>`) | R-LANE-04, hard |
-| A usage cut loses half-built work | A hook records the cut; `caster recover` returns one action per lane; a relaunched lane resumes from its worktree | recovery |
-| A message to a workflow agent forks a second live copy into the same worktree | Messages go only to recorded Agent lanes and known sessions | R-WF-01, soft |
+| Mechanical coordination spends model tokens | The engine reads `next` and performs records, worktrees, merges, cleanup and push itself | engine design |
+| Work called done without tests | Commit runs verify; merge re-runs acceptance and gate under integration config | R-GATE-01, R-ACC-01, hard |
+| Reviewer agrees with the builder | Claims-only pinned packet, read allowlist, no reviews/decisions/ops reads | R-REV-01 to R-REV-03, soft |
+| Findings quietly dropped | One decision per finding; `review check` and merge refuse undecided work | merge gate |
+| Agent acts for owner | Provenance-only acts; owner commands denied; engine cannot make owner acts | R-OWN-01, R-OWN-02, soft |
+| Force-push or wrong remote | Only checked `caster push`; explicit refspec, private origin, fast-forward | R-GIT-01, soft on client |
+| Lane edits its judging rules | Protected paths refused unless owner allows exact paths | R-LANE-04, hard |
+| Agent writes integration or forges step output | Step-token registration; read-only reasoning roles; ops refuse engine-step writers | R-PATH-01/02, R-LANE-02 |
+| Usage cut loses work | Step record, pid plus start time, bounded resume; interactive `recover` payloads | recovery |
+| Workflow message forks a writer | SendMessage only to recorded Agent lanes and known sessions | R-WF-01, soft |
 
-Hard, in full: the gate on every commit and again at merge (R-GATE-01); acceptance commands read from the
-committed brief and policy-checked (R-ACC-01); protected paths refused at merge (R-LANE-04); secrets refused in
-committed and ops files (R-SECRET-01); credentials sent only to their pinned vendor host and never logged, printed
-or stored (R-CRED-01); tools that never send anything on their own (R-SEND-01); workflows that never commit, push
-or message (R-WF-02); nothing executable vendored into a project but the generated sh hooks (R-LOC-01); config
-scope separation (R-SCOPE-01).
+Hard, in full: commit and merge gate; checked acceptance; protected paths; secret writes; pinned credential
+hosts; tools never initiating contact; workflows never committing, pushing or messaging; no vendored executables;
+config scope. Soft, in full: per-role policies, review blindness, SendMessage, context guard, and agent-facing
+owner and push rules. `caster doctor --rules` reports the live set.
 
-Soft, in full: the per-role policies on paths and commands, the reviewer's blindness, the SendMessage guard, the
-context guard, and the agent-facing side of owner acts and pushes. `caster doctor --rules` says which rules are
-live in a given project and how strong each is; until the plugin is installed most rules are not live there.
+### Known gaps in 0.2
 
-### Known gaps in 0.1
+- Terminal owner acts are heuristic; a detached process with a new console can pass.
+- Client push checks can be skipped; remote branch protection is the hard backstop.
+- Secret and capability scans are pattern matching.
+- Some Claude Code facts remain unverified until live confirmation, with conservative fallbacks and doctor `FCT001`.
+- There is no hosted CI; checks hold where someone runs them.
 
-- **Terminal owner acts are a heuristic (R-OWN-02).** A detached process with a new console can pass it; the
-  owner's typed prompt and confirmed app actions are the stronger provenances.
-- **Pushes are soft on the client (R-GIT-01).** `--no-verify` skips the pre-push hook and other API clients bypass
-  git; remote branch protection, which the owner configures, is the hard backstop.
-- **No hosted CI.** Checks outside the commit gate hold only as far as someone runs `cargo xtask ci` or
-  `cargo xtask dist`, and a step whose tool is missing is skipped.
-- **The secret lint and the capability scan are pattern matching.** A secret in an unknown shape passes them.
-- **Some Claude Code facts are unverified** until confirmed in a live session. Each ships with its conservative
-  fallback active, and `caster doctor` lists them (`FCT001`).
-
-The trust boundaries, the credential flow and the invariant matrix are in the [security model](docs/src/security.md);
-every gap is in the [CHANGELOG](CHANGELOG.md#known-gaps).
+See the [security model](docs/src/security.md) and [CHANGELOG](CHANGELOG.md#known-gaps).
 
 ## 5. Driving caster as an agent
 
-- Use `--json` for anything you parse. Every command prints exactly one envelope (below) and exits with the code
-  of its error; findings (a lint, an undecided review, an invalid config) exit 10.
-- Every command that writes takes `--plan` (alias `--dry-run`) and changes nothing with it.
-- Read the card and `caster next`; copy the `do` payload of the top action rather than composing your own.
-- Never act for the owner: `hold`, `go`, `signoff`, `ask answer`, `allow-protected` and `up` are owner acts and are
-  refused (`OWNER_ONLY`, exit 6) from an agent's shell. Ask with `caster ask add` (with a default where one is
-  sensible) and wait; a hold lasts until the owner says go.
-- Never commit, merge or push by other routes: lanes use `caster lane commit`, mergers `caster merge finish`, and
-  only `caster push` reaches the remote.
-- Never message a workflow agent; messages go only to recorded Agent lanes and known sessions.
-- Never open, print or grep credential files or token stores; quota tokens go only to the vendor's pinned host.
-- A refused command names its fix: an error carries `run:` with the command to run next.
+- Use `--json` for parsed output. Every command prints one envelope and exits with its error code; findings exit 10.
+- Every writing command takes `--plan` (alias `--dry-run`) and changes nothing with it.
+- Read the card and `caster next`; the engine owns the normal loop. Interactive sessions inspect, help with work left to the owner, or drive explicitly requested interactive lanes.
+- Never act for the owner: hold, go, signoff, ask answer/release, allow-protected, attest-private and engine start/stop are refused from agent shells.
+- Lanes commit only with `caster lane commit`; the engine merges; only `caster push` reaches the remote.
+- Never message a workflow agent or an unrecorded target.
+- Never open, print or grep credential files, token stores or engine step tokens.
+- A refusal names its remedy in `remediation` or `recovery`; do not work around it.
 
 ### Global flags
 
-`--json`, `--format text|json|jsonl|md`, `--plan`, `-C/--project <DIR>`, `--config <FILE>` (the user config),
-`--yes`, `--quiet`, `--no-color`, `--timings`, `--contract <N>` (serve major N of the data contract).
-
-The text format is coloured on a terminal, in one small palette of the terminal's own colours (bold, faint, yellow
-for the accent, cyan for the owner, green for done, red for alarms). `--no-color` or a non-empty `NO_COLOR` turns
-it off, `CLICOLOR_FORCE=1` turns it on without a terminal, `TERM=dumb` and `CLICOLOR=0` turn it off unless forced,
-and `json`, `jsonl` and `md` are never coloured. On Windows caster turns on the console's escape processing, and
-prints no colour on a console that refuses it. Control characters in the text output (from a plan title, a brief
-or a review finding) are dropped, except caster's own colour codes; the JSON keeps them, escaped.
-`queue note` and `queue show` use the owner's local date and time. Notes written before that change are in files
-named by their UTC date; when today's UTC date is later than the local one and its file exists, `queue show`
-names it.
+`--json`, `--format text|json|jsonl|md`, `--plan`, `-C/--project <DIR>`, `--config <FILE>`, `--yes`, `--quiet`,
+`--no-color`, `--timings`, `--contract <N>`. Text uses a small terminal palette; `NO_COLOR`, `CLICOLOR_FORCE`,
+`TERM=dumb` and `CLICOLOR` follow the generated CLI reference. JSON never contains terminal colour codes.
 
 ### Command families
 
 | Job | Commands |
 |---|---|
-| Adopt and maintain | `init`, `setup`, `doctor` (`--rules`), `config validate\|show\|get\|paths\|explain <KEY>\|migrate`, `rollback <TXN>` (`--list`), `uninstall`, `version`, `report`, `completions` |
-| See where things stand | `status --card` / `--full`, `next`, `slice list\|show\|explain <ID>`, `session list`, `owner state`, `queue show` |
-| Plan | `slice new <ID> --title T [--depends ID...] [--gate G] --commit`, `brief new <ID> [--mode full\|spike]`, `brief lint <ID>`, `brief show <ID>`, `brief commit <ID> -m S` |
-| Build | `lane plan <ID>`, `lane setup --id <ID>`, `lane commit <ID> -m S`, `lane report <ID> --file F\|--stdin`, `lane show\|list\|clean`, `gate run [--detach]`, `gate wait --timeout S`, `gate last`, `gate install`, `gate check`, `accept <ID>`, `workflow render` |
-| Review | `review packet <ID> [--sha S]`, `review record <ID> --file F\|--stdin`, `review show <ID> [--digest]`, `review decide <ID> <N> fix\|no-change\|later --reason R`, `review check [<ID>\|--all]` |
-| Integrate | `merge plan\|stage\|finish\|abort <ID>`, `push --plan`, `push` |
-| Owner | `up`, `hold [--reason R]`, `go`, `signoff <GATE>`, `ask add\|list\|answer\|board`, `decision add\|list`, `allow-protected <ID>`, `attest-private`, `queue note` |
-| Budget and recovery | `quota`, `budget` (`--calibrate`), `recover`, `measure cost\|timeline\|context\|forks` |
-| Interfaces | `app [ARGS]`, `mcp serve [--families F] [--schema compact\|full]`, `hook <event>` (called by Claude Code), `schema list\|show\|dump` |
+| Adopt and maintain | `init`, `setup`, `adopt commit`, `doctor`, `config ...`, `rollback`, `uninstall`, `version`, `report`, `completions` |
+| State | `status`, `next`, `slice list/show/explain`, `session list`, `engine status`, `owner state`, `queue show` |
+| Plan | `slice new`, `brief new/lint/show/commit` |
+| Build | `lane plan/setup/commit/report/show/list/clean`, `gate run/wait/last/install/check`, `accept`, `workflow render` |
+| Review | `review packet/record/show/decide/check` |
+| Integrate | `merge plan/stage/finish/abort`, `push` |
+| Owner | `hold`, `go`, `signoff`, `ask add/list/answer/board/release`, `decision add/list`, `allow-protected`, `attest-private`, `engine start/stop`, `queue note` |
+| Budget and recovery | `quota`, `budget`, `recover`, `measure cost/timeline/context/forks` |
+| Interfaces | `app`, `mcp serve`, `hook` (Claude Code only), `schema list/show/dump` |
 
-The [CLI reference](docs/src/reference/cli.md) is generated from the binary's own `--help` and is authoritative.
+The [CLI reference](docs/src/reference/cli.md) is generated from the binary and authoritative.
 
 ## 6. JSON contracts
 
@@ -173,181 +144,161 @@ The envelope, `caster/1`:
   "ok": true,
   "data": { "...": "the op's output, per data_contract" },
   "warnings": [{ "code": "W_OVERLAP", "message": "..." }],
-  "meta": { "version": "0.1.0", "project": "acme-api", "elapsed_ms": 42 }
+  "meta": { "version": "0.2.0", "project": "acme-api", "elapsed_ms": 42 }
 }
 ```
 
-On failure `ok` is false, `data` is absent and `error` is a `caster.error/1` object: `code` (for example
-`REVIEW_UNDECIDED`), `category`, `message`, `retryable`, and, where there is a next step, `remediation` (an
-`action` and often the `command` to run; the text form prints it as `run: ...`) or `recovery`. Exit codes follow
-the code: 2 usage, 3 policy, 4 not found or no config, 5 a state that must change first, 6 owner only, 7 provider,
-10 findings or an invalid document, 1 other. The table is in [errors.md](docs/src/reference/errors.md). Warnings
-never change the exit code.
+On failure `ok` is false and `error` is `caster.error/1`: code, category, message, retryable, and optional
+remediation or recovery. Exit codes: 2 usage, 3 policy, 4 not found/config, 5 precondition, 6 owner only,
+7 provider, 10 findings/document, 1 other. Warnings do not change the exit code.
 
-Every data contract has a JSON Schema in [`schemas/v1/`](schemas/v1) (generated; `cargo xtask schemas --check`
-fails on drift) and is listed by `caster schema list`. The ones an agent reads most:
+Schemas live in [`schemas/v1/`](schemas/v1), generated by `xtask schemas`. Common contracts:
 
 | Contract | From |
 |---|---|
-| `caster.status.card/1` | `status --card`: project, integration branch, hold, running, ready sets, owner summary, budget verdict, next actions |
-| `caster.status/1` | `status --full` and the desktop app: the card plus slices, lanes, sessions, runs, questions and quota readings |
-| `caster.next/1` | `next`: the budget verdict and ranked actions; each action has `kind`, `id`, `why` and a `do` payload (`agent` + `prompt`, or `tool` + `args`, or `cmd`) |
-| `caster.slice.explain/1` | `slice explain`: each stage with its evidence |
-| `caster.review/1` | the review record a reviewer returns: `id`, `sha`, `reviewer`, `lenses`, `verdict`, `confirmed`, numbered `findings` (`severity`, `lens`, `file`, `line`, `summary`, `evidence`, `failure_scenario`, `fix`, `decision`) |
-| `caster.brief.lint/1` | `brief lint`: per brief, its findings with rule IDs (BR001 a missing section, BR005 no `entry:` line, BR009 a `run:` line with network, `git push`, `git config` or a credential path, and more) |
-| `caster.ledger/1` | one line of the ledger |
+| `caster.status.card/1` | compact project, branch, hold, running, ready, owner, budget and next state |
+| `caster.status/1` | full state for CLI and app |
+| `caster.next/1` | verdict, ranked actions with `do`, and waiting slices with their blockers |
+| `caster.engine.status/1` | engine state, reason, steps, waiting questions and limit hold |
+| `caster.slice.explain/1` | evidence per stage |
+| `caster.review/1` | reviewer output and numbered findings |
+| `caster.ledger/1` | one ledger line, including step cost |
 
-Commit trailers are part of the contract: `Caster-Slice`, `Caster-Stage` (`brief`, `lane`, `merge`, `owner`),
-`Caster-Plan`, `Caster-Source` (the lane head a merge came from) and `Caster-Executor`. Subjects follow the
-`[commits]` templates, by default `Plan {track}: {summary}`, `Brief {ids}: {summary}`, `{id}: {summary}` (lane),
-`{id} merged ({executor} {sha7}): {summary}` and `Owner {date}: {summary}`.
+Commit trailers include `Caster-Slice`, `Caster-Stage`, `Caster-Plan`, `Caster-Source` and `Caster-Executor`.
+Subjects follow `[commits]` templates. The merge reads the brief and verify command from integration HEAD.
 
 ## 7. The MCP server `team`
 
-`caster mcp serve`, registered by the plugin as server `team` (Claude Code names the tools
-`mcp__plugin_caster_team__<tool>`). Stdio, compact schemas, pull-only: the orchestrator calls it and it pushes
-nothing. The tool listing has a token budget that caster's own commit gate checks.
+`caster mcp serve` is registered as server `team`; tools are `mcp__plugin_caster_team__<tool>`. Stdio, compact
+schemas and pull-only: sessions call it and it pushes nothing.
 
-- Default families `core`, `review`, `owner`, `economy`, `recovery`: `status`, `next`, `slices`, `slice`, `budget`,
-  `quota`, `recover`, `ask_add`, `questions`, `owner_state`, `queue_note`, `brief_lint`, `lane_plan`, `lane_report`,
-  `gate_last`, `review_packet`, `decide`, `review_digest`, `cost`.
-- Opt-in family `admin` (`--families core,review,owner,economy,recovery,admin`): `doctor`, `merge_plan`, `runs`.
-- Only `ask_add`, `queue_note`, `review_packet` and `decide` write (ledger and review entries). **Nothing that
-  commits, merges, pushes, starts a run or acts for the owner is ever an MCP tool.**
-- `--schema compact` (default) or `--schema full`. See the [MCP reference](docs/src/reference/mcp.md).
+- Default families: `status`, `next`, `slices`, `slice`, `budget`, `quota`, `recover`, `ask_add`, `questions`,
+  `owner_state`, `queue_note`, `brief_lint`, `lane_plan`, `lane_report`, `gate_last`, `review_packet`, `decide`,
+  `review_digest`, `cost`.
+- Admin opt-in: `doctor`, `merge_plan`, `runs`.
+- Only `ask_add`, `queue_note`, `review_packet` and `decide` write. No MCP tool commits, merges, pushes, starts
+  the engine or acts for the owner.
+- In an engine step, `ask_add` gets its step from the session registration and running engine record, never from
+  model text or a tool argument. The PreToolUse hook permits it only to roles and sessions allowed to ask.
+
+See the [MCP reference](docs/src/reference/mcp.md).
 
 ## 8. The Claude Code plugin
 
-`caster setup` installs the plugin from a local marketplace embedded in the binary, so the plugin version always
-equals the binary version; re-running `setup` after an upgrade upgrades it (`--plugin github` installs from the
-private repository instead). Until it is installed, `caster doctor` reports that the hooks, agents and MCP tools
-are inactive and which rules are therefore not live. See [plugin/](plugin/README.md).
+`caster setup` installs the embedded plugin from a local marketplace, keeping plugin and binary versions equal.
+Until installed, doctor reports inactive hooks, agents and MCP tools. See [plugin/](plugin/README.md).
 
-**Agents**, invoked as `caster:<name>`. The large model builds, the mid model reviews and merges, the small model
-does busy work.
+**Agents**, invoked as `caster:<name>`:
 
 | Agent | Model | Job |
 |---|---|---|
-| `caster:lane` | opus | Builds one slice from its brief in an isolated worktree and commits through the gate |
-| `caster:reviewer` | sonnet | Checks each claim of a review packet against the code, read-only; returns `caster.review/1` JSON |
-| `caster:fixer` | opus | Applies the decided FIX findings, verifying each claim first |
-| `caster:merger` | sonnet | Merge stage, FIX items, merge finish; returns a five-line digest |
-| `caster:brief-writer` | sonnet | Writes one brief and lints it until clean |
-| `caster:digest` | haiku | The orchestrator's eyes: reads one log, diff or transcript and returns ten lines or fewer with `file:line` |
-| `caster:scribe` | haiku | Queue notes, STATUS wording, owner summaries in the owner's language |
+| `caster:planner` | sonnet | Read-only plan step; returns checked slices |
+| `caster:brief-writer` | sonnet | Read-only brief step; returns one brief |
+| `caster:lane` | opus | Builds in its worktree and commits through the gate |
+| `caster:reviewer` | sonnet | Read-only blind review; returns `caster.review/1` |
+| `caster:decider` | sonnet | Read-only decisions on every open finding |
+| `caster:fixer` | opus | Verifies and applies allowed fixes in the lane |
+| `caster:digest` | haiku | Reads one long item for the owner's session; returns at most ten lines |
+| `caster:scribe` | haiku | Queue notes, STATUS wording and owner summaries |
 
-**Skills**: `caster` (the router), `orchestrate`, `brief`, `recover`, `adopt`; the owner acts `hold`,
-`go` and `signoff`; the contracts preloaded into agents, `lane-contract`, `review-contract`, `merge-contract`.
+**Skills**: `caster`, `brief`, `recover`, `adopt`, owner acts `hold`, `go`, `signoff`, and agent contracts
+`lane-contract` and `review-contract`.
 
-**Hooks**: every entry runs `caster hook <event>`, which resolves the role of the session or agent and applies its
-policy: what it may run, read and write; whether a launch is allowed (brief committed and clean, no hold, budget
-permits); report and review capture; cut recording. Hooks always exit 0 and answer in Claude Code's hook JSON. See
-the [hooks reference](docs/src/reference/hooks.md).
+**Hooks** run `caster hook <event>` for role resolution, per-role policy, owner provenance, launch checks, report
+and review capture, and cut recording. Engine-step failure paths fail closed. Hooks exit 0 with Claude Code's
+hook JSON; PreToolUse returns a denial when policy requires it.
 
 ## 9. The desktop app
 
-`caster app` starts the owner's desktop window. Its launcher creates, opens and sets up projects; an open project
-shows **Needs you**, the orchestrator's conversation, the **Work** map, **Budget**, decisions and queue. Owner acts
-require the app's owner check and a native confirmation, and are recorded with provenance `app`.
+`caster app` starts the owner's desktop window. Its launcher creates, opens and sets up projects through Git,
+Adopt (including the gate command), Set up, Check, Commit the adoption and optional Private origin. An open
+project shows **Needs you**, **Overview** with the Engine panel, **Agents**, **Work map**, **Budget**, decisions
+and queue. Owner acts require the app owner check and native confirmation.
 
-The app opens a visible terminal for session interaction only after confirmation. It never sends a message,
-keypress or Enter into a session. See [the desktop app guide](docs/src/guides/app.md).
+The app never runs the engine loop itself, never composes a session message and never sends keypresses or Enter.
+Starting, stopping and releasing answers use in-process owner ops. See [the app guide](docs/src/guides/app.md).
 
 ## 10. Economy
 
-- `caster quota` reads the 5-hour and weekly windows of each provider. Tokens go only to the vendor's pinned host;
-  caches keep numbers only.
-- `caster budget` combines those readings, the pace (burn rate and projection at reset) and a cost model learned
-  from the ledger into a verdict with a one-line reason: `go`; `slow`, where the launch hook asks first; or `hold`,
-  where it denies.
-- `caster budget --calibrate` regresses quota deltas against weighted token cost, per provider, and says
-  `uncalibrated` rather than guess.
-- `caster next` never proposes a launch on hold, above `max_parallel`, or when a slice's `touches` overlap a
-  running lane's. It proposes no brief and no launch for a slice whose dependencies have not all merged; its text
-  lists those slices after the
-  ranked actions, with what each waits on (the first five; `--quiet` leaves them out). The waiting slices are not
-  in `--json` yet: the data proposes nothing for them.
-- `caster measure cost`, `timeline`, `context` and `forks` show where spend went and diagnose past incidents.
+- `caster quota` reads Claude's 5-hour and weekly windows through the pinned host; caches hold numbers only.
+- `caster budget` combines readings, pace and learned cost: `go`; `slow` skips new opus steps; `hold` starts no
+  agent step. Owner hold stops all new steps, mechanical included.
+- `caster budget --calibrate` reports `n` and `r2`, remaining `uncalibrated` below their thresholds.
+- `next` respects `max_parallel`, dependencies and overlapping `touches`; `[engine] max_agents` caps agent steps.
+- `caster measure cost`, `timeline`, `context` and `forks` measure spend and incidents. Every engine step sums
+  the cost of all its runs.
 
 See [Budget and calibration](docs/src/guides/budget-and-calibration.md).
 
 ## 11. Adoption
 
-`caster init --plan` prints the whole change as diffs and writes nothing; `caster init --yes` applies it as one
-journaled transaction: `caster.toml`, a managed rules block in `AGENTS.md` and `CLAUDE.md`, `docs/process/` (plan,
-STATUS, DECISIONS, the brief template) and POSIX git hooks in `.caster/hooks/`. Existing hook managers (husky,
-lefthook, the pre-commit framework) and Git LFS are chained, not replaced; `caster rollback <TXN> --yes` undoes the
-transaction (`caster rollback --list` names it). Presets: `rust`, `node`, `python`, `go`, `dotnet`, `generic`. With
-`generic`, `[gate] verify` is empty and the generated pre-commit hook refuses every commit until it is set; after
-changing it, run `caster gate install`. On Windows, `init --yes` also prints a `git add --chmod=+x .caster/hooks/...`
-line to run before committing. `caster up` (an owner act) starts the orchestrator as a Claude Code background
-session with a one-time token. Guides: [install](docs/src/start/install.md), [adopt](docs/src/start/adopt.md),
-[your first slice](docs/src/guides/first-slice.md), [the orchestrator](docs/src/guides/orchestrator-as-background-job.md).
+The app is the primary path. Terminal equivalents are `caster init --plan --verify <CMD>`, `init --yes --verify
+<CMD>`, `setup --plan`, `setup --yes`, `doctor`, `adopt commit --plan` and `adopt commit`.
 
-## 12. Local CI, release and the README's images
+Init writes `caster.toml`, managed agent instructions, `docs/process/` and POSIX hooks. Existing hook managers
+and Git LFS are chained. The generic preset installs a bootstrap verify command that passes until replaced;
+doctor `GIT003` warns. `adopt commit` stages only init's recorded changes and commits through the gate on the
+integration branch. Private origin adds a validated remote and records the owner's attestation; without it there
+is no push. `rollback` and `uninstall` reverse their own transactions.
 
-There is no hosted CI. caster gates its own commits with itself, and everything else runs locally.
+Guides: [install](docs/src/start/install.md), [adopt](docs/src/start/adopt.md), [first slice](docs/src/guides/first-slice.md),
+[the engine](docs/src/guides/engine.md).
+
+## 12. Local CI, release and images
 
 | Where | What runs |
 |---|---|
-| The pre-commit gate, on every commit | fmt, clippy with `-D warnings`, the workspace tests, and `xtask check` (schemas, manifests, rules, budgets, capabilities, genericity, hooks JSON) |
-| `cargo xtask ci`, before a push or a release | all of the above, plus doctests, the scan proving a release `caster` carries no test endpoint, the reference pages, the README's screenshots against a fresh render, and the README quickstart; and, when their tools are installed, the MSRV build, the book and its links, `claude plugin validate`, cargo-deny, cargo-audit and cargo-machete. A missing tool is reported as skipped, never silently |
-| `cargo xtask dist`, for a release | release binaries for this machine with `sha256sums.txt` in `build/dist/`, scanned, then the README quickstart run with them. It uploads nothing |
-| `cargo xtask screenshots` | the CLI SVG images in `docs/assets/`, from the real binary run by `scripts/screenshots-demo.sh` in a demo repository with an isolated home; dates, SHAs and durations masked. `--check` fails on drift |
+| pre-commit | fmt, clippy `-D warnings`, workspace tests, `xtask check` |
+| `cargo xtask ci` | commit checks plus doctests, release scan, generated references, screenshots, quickstart, and installed optional tools |
+| `cargo xtask dist` | scanned release binaries with SHA-256 sums and quickstart; uploads nothing |
+| `cargo xtask screenshots` | CLI SVG and headless app images from isolated demos; `--check` detects drift |
 
-The demo script runs caster with `CLICOLOR_FORCE=1`, so the CLI images show the colours a terminal shows; the
-converter in `xtask/src/screenshots.rs` keeps ANSI colours (and masks the text between them), and only the
-`$ command` lines are highlighted by the image itself.
-
-`cargo xtask <cmd>` means `cargo run -p xtask --locked -- <cmd>`. The README quickstart (the first `sh` block after
-`<!-- caster quickstart -->` in README.md) is executed as written against a fresh repository by the test suite,
-`xtask ci` and `xtask dist`. [CONTRIBUTING.md](CONTRIBUTING.md) maps every check to its step.
+There is no hosted CI. `cargo xtask <cmd>` means `cargo run -p xtask --locked -- <cmd>`. The README quickstart
+block is executed against a fresh repository. [CONTRIBUTING.md](CONTRIBUTING.md) maps the checks.
 
 ## 13. Repository map
 
 | Path | What |
 |---|---|
-| [`methodology/`](methodology/00-on-one-page.md) | The method: chapters 00 to 12 and 14 to 17, the case study, and `rules.toml`, the rule matrix the tools are checked against |
-| [`crates/caster`](crates/caster) | The `caster` binary: CLI, MCP server and hook handler, wired from one op registry |
-| [`crates/caster-contracts`](crates/caster-contracts) | Shared data contracts: envelope, errors, config, ledger, state, schemas |
-| [`crates/caster-op`](crates/caster-op) | The op trait and registry, context, provider traits, environment facts, capabilities |
-| [`crates/caster-core`](crates/caster-core) | Config load, scope and trust; ID grammar; conventions; locale; economy; owner derivation |
-| [`crates/caster-io`](crates/caster-io) | Process runner, git access, transactions, JSON merge, ledger, gate log, quota cache |
-| [`crates/caster-formats`](crates/caster-formats) | Briefs, reviews, lane reports, questions, decisions, STATUS, queue, plan; secret lint |
-| [`crates/caster-policy`](crates/caster-policy) | The pure policy engine: shell lexer, git argv model, path normaliser, rules |
-| [`crates/caster-claude`](crates/caster-claude) | The only crate that reads Claude Code data or spawns `claude`: sessions, transcripts, quota, plugins, measure ops |
-| [`crates/caster-state`](crates/caster-state) | Stage derivation, status, next, budget, recovery and owner ops |
-| [`crates/caster-flow`](crates/caster-flow) | Brief, lane, gate, accept and workflow render ops |
+| [`methodology/`](methodology/00-on-one-page.md) | Method chapters, case study and rule matrix |
+| [`crates/caster`](crates/caster) | CLI, MCP and hook wiring from the op registry |
+| [`crates/caster-engine`](crates/caster-engine) | Detached loop, step store, scheduling, Claude steps and recovery |
+| [`crates/caster-contracts`](crates/caster-contracts) | Shared contracts, config, ledger, state and schemas |
+| [`crates/caster-op`](crates/caster-op) | Op trait, registry, context, providers, environment and capabilities |
+| [`crates/caster-core`](crates/caster-core) | Config, IDs, locale, economy and owner derivation |
+| [`crates/caster-io`](crates/caster-io) | Process, git, transactions, ledger, gate log and quota cache |
+| [`crates/caster-formats`](crates/caster-formats) | Briefs, reviews, reports, questions, plans and secret lint |
+| [`crates/caster-policy`](crates/caster-policy) | Pure shell, git, path and policy rules |
+| [`crates/caster-claude`](crates/caster-claude) | Only crate reading Claude data or spawning Claude |
+| [`crates/caster-state`](crates/caster-state) | Stages, status, next, budget, recovery and owner ops |
+| [`crates/caster-flow`](crates/caster-flow) | Brief, lane, gate, accept and workflow ops |
 | [`crates/caster-merge`](crates/caster-merge) | Review, merge and push ops |
-| [`crates/caster-adopt`](crates/caster-adopt) | Init, setup, uninstall, rollback and up |
-| [`crates/caster-doctor`](crates/caster-doctor) | Doctor checks; the config, schema, report and version ops |
+| [`crates/caster-adopt`](crates/caster-adopt) | Init, setup, adoption commit, uninstall and rollback |
+| [`crates/caster-doctor`](crates/caster-doctor) | Doctor, config, schema, report and version ops |
 | [`crates/caster-hooks`](crates/caster-hooks) | Claude Code hook handlers |
-| [`crates/caster-cli`](crates/caster-cli) | The CLI adapter generated from the op registry |
-| [`crates/caster-mcp`](crates/caster-mcp) | The MCP stdio server generated from the op registry |
-| [`crates/caster-app`](crates/caster-app) | The owner's desktop app, in its own Cargo workspace |
-| [`crates/caster-templates`](crates/caster-templates) | Embedded templates and their rendering |
-| [`crates/caster-testkit`](crates/caster-testkit) | Test support: fixture repositories, a canary vendor server, a fake agent CLI |
-| [`xtask/`](xtask) | Codegen and repository checks, local CI, dist, screenshots |
-| [`plugin/`](plugin/README.md) | The Claude Code plugin: skills, agents, hooks, MCP registration |
-| [`templates/`](templates) | Sources for `caster init` and the plugin: presets, hooks, process files, contracts |
-| [`schemas/v1/`](schemas/v1) | Generated JSON Schemas for every machine output |
-| [`scripts/`](scripts) | `install.sh`, `install.ps1`, the README quickstart runner, the screenshots demo |
-| [`docs/`](docs/src/SUMMARY.md) | The mdBook: start, guides, generated reference, security, design; `docs/assets/` holds the README's images |
+| [`crates/caster-cli`](crates/caster-cli), [`crates/caster-mcp`](crates/caster-mcp) | CLI and MCP adapters |
+| [`crates/caster-app`](crates/caster-app) | Desktop app, in its own Cargo workspace |
+| [`crates/caster-templates`](crates/caster-templates) | Embedded templates and rendering |
+| [`crates/caster-testkit`](crates/caster-testkit) | Fixture repositories, canary server and fake Claude |
+| [`xtask/`](xtask) | Codegen, checks, CI, dist and screenshots |
+| [`plugin/`](plugin/README.md), [`templates/`](templates) | Plugin and its sources; project templates |
+| [`schemas/v1/`](schemas/v1) | Generated JSON Schemas |
+| [`scripts/`](scripts) | Install, quickstart and screenshot demos |
+| [`docs/`](docs/src/SUMMARY.md) | mdBook and image assets |
 
 ## 14. Documentation map
 
-- **Start**: [Install](docs/src/start/install.md) · [Adopt in ten minutes](docs/src/start/adopt.md)
-- **The method**: [on one page](methodology/00-on-one-page.md), then the chapters in order, from
-  [principles](methodology/01-principles.md) to [adoption](methodology/17-adoption.md). The
-  [case study](methodology/case-study.md) gives what each failure cost and the fix it led to.
-- **Guides**: [the orchestrator](docs/src/guides/orchestrator-as-background-job.md) ·
-  [your first slice](docs/src/guides/first-slice.md) · [reviews and decisions](docs/src/guides/reviews-and-decisions.md) ·
-  [merges](docs/src/guides/merges.md) · [recovering from a cut](docs/src/guides/recovering-from-a-cut.md) ·
-  [budget and calibration](docs/src/guides/budget-and-calibration.md) · [the desktop app](docs/src/guides/app.md)
-- **Reference**, generated from the code: [CLI](docs/src/reference/cli.md) · [MCP](docs/src/reference/mcp.md) ·
+- **Start**: [Install](docs/src/start/install.md) · [Adopt](docs/src/start/adopt.md)
+- **Method**: [one page](methodology/00-on-one-page.md), then [principles](methodology/01-principles.md) through
+  [adoption](methodology/17-adoption.md); the [case study](methodology/case-study.md) is history.
+- **Guides**: [engine](docs/src/guides/engine.md) · [first slice](docs/src/guides/first-slice.md) ·
+  [reviews and decisions](docs/src/guides/reviews-and-decisions.md) · [merges](docs/src/guides/merges.md) ·
+  [recovery](docs/src/guides/recovering-from-a-cut.md) · [budget](docs/src/guides/budget-and-calibration.md) ·
+  [app](docs/src/guides/app.md)
+- **Reference**: [CLI](docs/src/reference/cli.md) · [MCP](docs/src/reference/mcp.md) ·
   [hooks](docs/src/reference/hooks.md) · [configuration](docs/src/reference/config.md) ·
-  [data contracts](docs/src/reference/contracts.md) · [errors and exit codes](docs/src/reference/errors.md)
-- **Security**: [the security model](docs/src/security.md) · [SECURITY.md](SECURITY.md)
-- **Design**: [architecture](docs/design/architecture.md) · [build plan](docs/design/build-plan.md)
-- **Building caster itself**: [AGENTS.md](AGENTS.md) (rules for agents that build this repository) ·
-  [CONTRIBUTING.md](CONTRIBUTING.md)
+  [contracts](docs/src/reference/contracts.md) · [errors](docs/src/reference/errors.md)
+- **Security**: [model](docs/src/security.md) · [SECURITY.md](SECURITY.md)
+- **Design**: [architecture](docs/design/architecture.md) · [engine](docs/design/engine.md) ·
+  [build plan](docs/design/build-plan.md)
+- **Building caster**: [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md)

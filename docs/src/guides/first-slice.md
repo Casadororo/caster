@@ -1,29 +1,26 @@
 # Your first slice
 
-This guide takes one slice, `T1`, from plan to push. Run it once end to end, with the orchestrator or by hand, before running lanes in parallel. It assumes an [adopted](../start/adopt.md) project with a working gate. Each step names who normally does it.
+This guide follows one slice, `T1`, from plan to push through the engine. Run it once end to end before raising concurrency. It assumes an [adopted](../start/adopt.md) project with a working gate and a committed adoption.
 
-## 1. Plan the slice (orchestrator)
+## 1. Start the engine
 
-A project that ran the README quickstart already has `T1` planned and its brief skeleton written; it starts at step 2 with `caster brief lint T1` (or plans its next slice under another ID). Otherwise:
+In the app's Overview, confirm **Start…**, or run this owner act in your terminal:
+
+```sh
+caster engine start
+```
+
+If the plan is empty, a read-only `caster:planner` step returns the first milestone's slices. The engine checks their IDs, titles and dependencies, then adds each with `caster slice new <ID> --commit`. To plan T1 yourself instead:
 
 ```sh
 caster slice new T1 --title "Parse the config file" --commit
-caster slice show T1
 ```
 
-A slice is 3 to 4 hours of agent work with one goal and a numeric acceptance. Anything bigger is split; anything with an unknown cause starts as a spike (`--mode spike` below).
+## 2. Write and commit the brief
 
-## 2. Write and commit the brief (brief-writer)
+A brief step gives `caster:brief-writer` the plan entry and any skeleton from `caster brief new T1`. The agent returns the brief; the engine writes it, lints it and commits it on the integration branch. Only the committed brief counts.
 
-The orchestrator launches `caster:brief-writer`, or you type `/caster:brief T1`. The brief writer:
-
-```sh
-caster brief new T1 --mode full     # skeleton at docs/process/briefs/T1.md
-caster brief lint T1                # repeat until clean
-caster brief commit T1 -m "Parse the config file"
-```
-
-A brief has fixed sections (Goal, Inputs, Behaviours, Code map, Acceptance, Out of scope, Coordination, Stop rule, Effort), 400 words of prose or fewer, and an acceptance block:
+A brief has fixed sections, 400 words of prose or fewer, and an executable acceptance block:
 
 ````markdown
 ```acceptance
@@ -33,33 +30,18 @@ bar: p95_ms <= 50
 ```
 ````
 
-`run:` lines are executed at merge, so lint rule BR009 refuses any that use the network, `git push`, `git config` or a credential path. `brief commit` commits the brief on the integration branch with the subject `Brief T1: Parse the config file` and the `Caster-Slice` and `Caster-Stage` trailers. Only the committed brief counts.
-
-## 3. Launch the lane (orchestrator)
+Lint rule BR009 refuses `run:` lines that use the network, `git push`, `git config` or a credential path. To inspect the result:
 
 ```sh
-caster lane plan T1
+caster brief show T1
+caster brief lint T1
 ```
 
-prints the exact launch: the agent type `caster:lane` and a prompt such as
+## 3. Build in a lane
 
-```
-Slice T1. Brief docs/process/briefs/T1.md (sha 3f2a91c0). Base 4be1c07. Picks: none.
-```
+The engine creates `lane/T1` in its worktree area, runs `caster lane setup --id T1`, then starts `caster:lane` with the unchanged prompt from `caster lane plan T1`.
 
-The orchestrator launches an Agent subagent with that type and prompt, in its own worktree. The launch hook checks that the brief is committed and lints clean, that no hold is active and that the budget allows it, then records the launch.
-
-## 4. Build (lane)
-
-The lane follows its contract:
-
-1. `caster lane setup --id T1`, then `git status && git log -3`, then read only the brief;
-2. build;
-3. test through the entry point the brief names;
-4. `caster lane commit T1 -m "Parse the config file"`, which runs the gate first (or reuses a pass for the staged tree), then commits with the main checkout's hooks, which find the pass;
-5. end with the report.
-
-Every command runs in the foreground. `lane commit` runs or waits on the gate for at most 540 s per call: a verify with steps continues from its first unfinished step when the same `lane commit` runs again, and a gate longer than `detach_after_min` runs detached, so the error names `caster gate wait --timeout 540` and then the `lane commit` to repeat. A failed gate names its step, keeps its log under `<git common dir>/caster/gate/` and prints the log's tail; nothing is committed. A fast pass (the docs-only gate) never answers `caster gate run --full`, nor a `lane commit` of a change outside `gate.fast_paths`. The report is the lane's last message, ten lines or fewer:
+The lane reads the brief, builds, tests through its entry point and commits with `caster lane commit T1 -m "Parse the config file"`. That commit runs the project gate. The lane ends with a report of ten lines or fewer:
 
 ```
 Slice: T1
@@ -72,63 +54,53 @@ Open: none
 Gate: passed full 3m12s
 ```
 
-The SubagentStop hook records it. `caster lane show T1` prints it back.
+The engine records that report. The app's Agents screen shows the step's stream while it runs.
 
-## 5. Review (orchestrator, reviewer)
+## 4. Review blind
 
-```sh
-caster review packet T1 --sha 9c1e2d4
-```
+A review step gives `caster:reviewer` exactly the recorded claims packet from `caster review packet T1 --sha 9c1e2d4`. The reviewer reads the pinned commit in the lane worktree, runs only allowed read or test commands, and returns `caster.review/1` as structured output.
 
-builds the review packet from claims only (the brief's goal and acceptance, the report, the lenses) and records its hash. The orchestrator launches `caster:reviewer` with exactly that packet as the prompt; any other prompt is denied (R-REV-03). The reviewer reads the code at the commit, may run the configured test commands, and returns a `caster.review/1` record that the SubagentStop hook stores.
+The engine checks the slice and commit, drops any attempted decisions, and records the review. Read its short form with:
 
 ```sh
 caster review show T1 --digest
 ```
 
-## 6. Decide (orchestrator)
+## 5. Decide every finding
 
-Every finding gets a decision with a reason:
-
-```sh
-caster review decide T1 1 fix --reason "the empty-file case is real"
-caster review decide T1 2 later --reason "needs the new error type from T3"
-caster review check T1              # exits 10 while a finding is undecided
-```
-
-See [Reviews and decisions](reviews-and-decisions.md).
-
-## 7. Merge (merger)
-
-The orchestrator launches `caster:merger`, which works in the integration worktree:
+A read-only `caster:decider` step returns `fix`, `no-change` or `later`, with a reason, for every open finding. A MUST finding must be fixed. The engine records each decision with `caster review decide`.
 
 ```sh
-caster merge plan T1
-caster merge stage T1               # cherry-picks the lane commits, prints the FIX list
-# apply each FIX item after checking its claim, or hand it to caster:fixer
-caster merge finish T1 --summary "config file parsed"
+caster review check T1
 ```
 
-`merge finish` re-runs the acceptance `run:` lines and the gate on the merged tree, with the brief and the verify command read from the integration branch, appends the STATUS line, commits the rendered review and the merge, and records the slice as merged. See [Merges](merges.md).
+exits 10 while anything is undecided. See [Reviews and decisions](reviews-and-decisions.md).
 
-## 8. Push (orchestrator)
+## 6. Fix if needed, then merge
+
+FIX items or a merge conflict start a `caster:fixer` step in the lane worktree. The fixer merges the integration branch into the lane, verifies each claim, applies only allowed changes and commits through the gate. The engine records the fixed head only when no unreviewed content comes along.
+
+Otherwise the merge is mechanical: the engine runs `caster merge stage T1`, then `caster merge finish T1 --summary "config file parsed"`. Finish re-runs acceptance and the gate under the integration branch's config, writes STATUS, renders the review, commits and records the merge. See [Merges](merges.md).
+
+## 7. Push and sign off
+
+The engine pushes through the checked route:
 
 ```sh
 caster push --plan
 caster push
 ```
 
-`push` is the only route to the remote: the private origin, the integration branch, a fast-forward with a gate pass for HEAD's tree, never forced.
+Push requires the configured private origin, the integration branch, a fast-forward and a gate pass for HEAD's tree, never force. If no private origin was set during adoption, finish that step in the app first.
 
-## 9. Look back
+The owner signs off any declared owner gate in Needs you, in a terminal with `caster signoff <GATE>`, or in the owner's own interactive session.
+
+## 8. Look back
 
 ```sh
 caster slice explain T1
+caster engine status
 caster status --card
 ```
 
-`slice explain` prints the evidence behind each stage: the brief commit, the lane report, the gate record, the review, the merge commit and the push. STATUS has one line for the slice:
-
-```
-- 2026-11-01 T1 merged (claude 9c1e2d4): config file parsed. Review 47/60; 1 fixed, 1 later.
-```
+`slice explain` prints the evidence behind each stage: plan, brief, lane report, gate, review, decisions, merge and push. STATUS keeps the merge summary and review numbers.

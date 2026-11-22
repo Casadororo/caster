@@ -4,7 +4,7 @@ members = ["crates/*", "xtask"]
 exclude = ["crates/caster-app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # The workspace MSRV (architecture §2).
 rust-version = "1.95"

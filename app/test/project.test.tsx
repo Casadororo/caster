@@ -85,7 +85,7 @@ describe('Overview', () => {
 
   it('sends only the open project and closed-table check ID to a fix', async () => {
     const checks = { at: '2026-11-19T20:00:00Z', checks: [{ check: { id: 'CFG003', family: 'CFG', status: 'fail', message: 'The gate is empty.', evidence: [], fix: 'caster gate install' }, button: 'Install gate…' }] };
-    await mount({ app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.1.0' }, checks_run: checks, checks_fix: checks });
+    await mount({ app_info: { ...snapshot<Record<string, unknown>>('app_info'), caster_cli: '0.2.0' }, checks_run: checks, checks_fix: checks });
     await fireEvent.click(screen.getByTestId('checks-run'));
     await settle();
     await fireEvent.click(screen.getByTestId('checks-fix'));

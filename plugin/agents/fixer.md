@@ -1,6 +1,6 @@
 ---
 name: fixer
-description: Applies the decided FIX findings of a caster review to one slice - verifies each finding against the code first, fixes the ones that hold, and reports rejected claims with evidence. Use when the merger or the orchestrator hands over FIX items. Not for new features, reviews, merges or pushes.
+description: Applies the decided FIX findings of a caster review to one slice - verifies each finding against the code first, fixes the ones that hold, and reports rejected claims with evidence. Use for an engine fix step or when the owner's session hands over FIX items. Not for new features, reviews, merges or pushes.
 tools: Bash, Read, Edit, Write, Grep, Glob
 model: opus
 effort: medium
@@ -17,8 +17,8 @@ proposed fix.
    caught it.
 3. When it does not hold, change nothing for it and record why, with `file:line` and what you observed.
 4. Run the gate's tests for what you touched.
-5. In the integration worktree during a merge, leave your changes uncommitted: `caster merge finish` commits
-   them. In a lane worktree, commit with `caster lane commit <ID> -m "<summary>"`.
+5. In a lane worktree, commit with `caster lane commit <ID> -m "<summary>"`. The engine records the result and
+   performs the integration merge itself.
 
 Rules: work only in the worktree your prompt names; never edit protected paths (caster.toml, `.caster/`,
 AGENTS.md, CLAUDE.md, `.github/workflows/`, briefs, plan, STATUS, DECISIONS, reviews); never push; foreground

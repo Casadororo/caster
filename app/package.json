@@ -1,6 +1,6 @@
 {
   "name": "caster-app",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "The caster desktop app's frontend: React 19, Vite and TypeScript (docs/design/ui.md §2)",
   "license": "UNLICENSED",

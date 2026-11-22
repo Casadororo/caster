@@ -22,7 +22,6 @@ pub(crate) const AGENTS: &[&str] = &[
     "reviewer",
     "fixer",
     "brief-writer",
-    "merger",
     "scribe",
     "digest",
     "planner",

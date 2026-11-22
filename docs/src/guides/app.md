@@ -2,26 +2,11 @@
 
 The desktop app is the owner's surface in a window. It opens on a launcher with your caster projects; open one, and the window shows what needs you in it, where each slice stands, the budget, decisions, and the engine with its agents' streams. It reads the same contracts as the CLI through the same crate functions, so it shows the same truth. The full design is `docs/design/app.md`; your part in the method is in [The owner](../methodology/10-owner.md).
 
-It is a Tauri 2 app: a Rust core that links caster's crates, and a small Svelte page in the system's WebView2. There is no bundled browser and no Node at runtime. There is no server, no open port and no auto-update.
+It is a Tauri 2 app: a Rust core that links caster's crates, and a small React page in the system's WebView2. There is no bundled browser and no Node at runtime. There is no server, no open port and no auto-update.
 
-## What works today, and what comes next
+## What works today
 
-The app is built in slices. This guide describes the whole app as designed and marks each part with the slice that delivers it.
-
-| Part | Status |
-|---|---|
-| The window, Needs you (read-only), Work map, Budget, Decisions and queue (read-only), live updates | available |
-| The launcher: your projects, Create, Open folder, Remove from list, Delete to the Recycle Bin; one open project per window | D9 |
-| Packaging: the portable exe, the per-user installer, `cargo xtask install --app` | available |
-| Owner acts: answer, sign off, hold, go, allow protected paths, queue notes, each through a native confirm | D5a |
-| The Engine panel on Project: the engine's state, its running steps, Start…, Stop… and Resume engine… | E4 |
-| The Agents screen (in place of Session): the engine's steps, running first, each with its live stream | E4 |
-| Send answers… on Needs you when an engine step waits on you | E4 |
-| Tray icon with the count, close to tray, `--hidden`, Settings, notifications (only if you allow them) | available |
-| Diagnostics, command-backed Copy diagnostics, and the DevTools setting with F12 | available |
-| Set up a folder from the launcher, one step at a time: git init, init and setup plans, Undo init, then doctor checks | D8a, D9 |
-
-Until D5a lands, the app only shows: no button in it writes anything.
+The app includes the launcher and one-project window; the full adoption flow; live Needs you, Overview, Agents, Work map, Budget, Decisions and queue screens; native-confirmed owner acts; engine start, stop, resume and Send answers; tray and Settings; Diagnostics and optional DevTools; and portable or per-user packaging. Notifications stay hidden until the owner allows them.
 
 ## Install
 
@@ -48,12 +33,12 @@ It builds the page and `caster-app` in release, installs `caster` and `caster-en
 cargo xtask dist
 ```
 
-writes `build/dist/caster-<version>-<target>/` with the three CLI binaries, the portable `caster-app.exe` and the installer `caster_<version>_x64-setup.exe`, all listed in `build/dist/sha256sums.txt`. It fails when the portable exe is over 24 MB or the installer over 10 MB (1 MB = 1,000,000 bytes). Without Node it ships the CLI binaries only and says `app: skipped: node not installed`; without the Tauri CLI it ships the portable exe and says `installer: skipped: tauri-cli not installed`. The first installer build downloads the bundler's NSIS toolset once (into the Tauri cache under `%LOCALAPPDATA%`); later builds run offline. Nothing is uploaded or signed.
+writes `build/dist/caster-<version>-<target>/` with the two CLI binaries, the portable `caster-app.exe` and the installer `caster_<version>_x64-setup.exe`, all listed in `build/dist/sha256sums.txt`. It fails when the portable exe is over 24 MB or the installer over 10 MB (1 MB = 1,000,000 bytes). Without Node it ships the CLI binaries only and says `app: skipped: node not installed`; without the Tauri CLI it ships the portable exe and says `installer: skipped: tauri-cli not installed`. The first installer build downloads the bundler's NSIS toolset once (into the Tauri cache under `%LOCALAPPDATA%`); later builds run offline. Nothing is uploaded or signed.
 
 - **The installer** installs for you alone, without administrator rights, into `%LOCALAPPDATA%\caster\`, and adds a Start menu entry named "caster". Its last page offers to start the app and to add a desktop shortcut. Uninstall it from Settings > Apps; the uninstaller removes the exe, its own uninstaller and the shortcuts, and leaves caster's data (the app's settings under `%LOCALAPPDATA%\caster\app\`, the quota cache, the marketplace) in place. That folder is also where caster keeps its data: the Tauri 2 NSIS template fixes the per-user install dir as `%LOCALAPPDATA%\<productName>` and has no setting for it. The installer writes only its own two files there and the uninstaller deletes only them (its folder removal is not recursive), so nothing of caster's is lost. The installed app is not on `PATH`, so `caster app` does not find it: use the Start menu, or install the portable exe beside `caster` as well.
 - **The portable exe** is one file. Put it next to `caster.exe` (or anywhere on `PATH`) and `caster app` starts it.
 
-`scripts/install.sh --dist` and `install.ps1 -Dist` install the three CLI binaries from a dist dir; they do not install the app.
+`scripts/install.sh --dist` and `install.ps1 -Dist` install the two CLI binaries from a dist dir; they do not install the app.
 
 ## Launch
 
@@ -98,9 +83,11 @@ One step is on screen at a time, with one main button. **Back to projects** leav
 
 1. **Folder**: its name and path.
 2. **Git**, only when the folder is not a repository: **Initialise git…**.
-3. **Adopt**: a summary of what `caster init` writes, the owner language, and **Apply…**. "Show what changes (N files)" opens the plain-text diff.
+3. **Adopt**: a summary of what `caster init` writes, the owner language, the editable gate command, and **Apply…**. "Show what changes (N files)" opens the plain-text diff; the confirm shows the gate command verbatim.
 4. **Set up on this machine**: what `caster setup` writes, and **Run setup…**.
-5. **Check**: `caster doctor`, which runs only now, after setup. A failing check keeps its fix button (Review init, Run setup, Install the hooks, Attest), working on this folder. Once setup has listed the project, **Open project** is always there: the failures with no button here show as warnings, which the orchestrator or a terminal handles once the project is open.
+5. **Check**: `caster doctor`, which runs only now, after setup. A failing check keeps its fix button (Review init, Run setup, Install the hooks, Attest), working on this folder.
+6. **Commit**: the paths and subject of `caster adopt commit`, then one adoption commit on the integration branch through the gate. **Open project** waits until this is done, or skipped when there is nothing to commit.
+7. **Private origin**, optional: the remote address, **Add origin…**, then **Attest…** for that exact address. An existing remote is shown, never replaced. **Skip and open project** leaves without a push route.
 
 Each apply shows a native confirm, reads the plan again and refuses if it changed; a failed transaction says nothing changed. A step that fails shows its error and **Try again**. **Undo init…** rolls back only the init the app applied, and only before setup.
 
@@ -108,13 +95,13 @@ Each apply shows a native confirm, reads the plan again and refuses if it change
 
 An open project fills the window with a left rail and a top bar. The top bar shows the project's name and **Close project** (Ctrl+Shift+W), which goes back to the launcher, then its integration branch, head and ahead/behind counts, the hold state (a red pill while a hold is active), the engine's state, the time of the last snapshot, and refresh (F5). One project is open at a time: opening another, from the launcher or with a second launch, replaces it. The rail switches screens and shows the Needs you count; its footer shows whether owner acts are on. Read errors show as thin amber lines under the top bar, never as dialogs, and the last good data stays on screen.
 
-Changes on disk (the ledger, the ops files, git refs, the orchestrator's transcript) show within about a second; a slow periodic refresh backs that up. The quota refresh schedule comes from the user config's `[quota]`.
+Changes on disk (the ledger, the ops files, git refs, the engine's transcript) show within about a second; a slow periodic refresh backs that up. The quota refresh schedule comes from the user config's `[quota]`.
 
 ## The screens
 
 **Needs you.** Everything that waits on you in the open project, in this order: the hold, open questions (blocking groups first), gates ready for sign-off, protected-path requests from refused merges, sessions waiting for input, the budget verdict when it is `slow` or `hold`, and rejected slices without a diagnosis. From D5a each item has its action: take a question's default or answer it with the picked options and a note; sign off a gate whose covered slices are all merged; hold or go; allow exactly the refused paths of a protected request (never typed globs); open a waiting session in a terminal. From E4, when engine steps wait on your answers, **Send answers…** lists them and, after a native confirm, does what `caster ask release` does: they resume at the engine's next tick, and a question you left unanswered takes its default. Each action opens a native confirm, and nothing is written before you confirm.
 
-**Project.** The open project: a summary line (needs you, hold, branch, what is running, the budget, the orchestrator's state), then an overview with its status card, the **Engine panel** (E4), the `next` actions with their reasons (shown for your information; the app never runs them), and warnings. Below, **Checks**: **Run checks** shows doctor's findings with their status, evidence and fix as text, and D8b adds buttons only for the fixes in its closed table, each behind a native confirm.
+**Project.** The open project: a summary line (needs you, hold, branch, what is running, the budget, the engine's state), then an overview with its status card, the **Engine panel** (E4), the `next` actions with their reasons (shown for your information; the app never runs them), and warnings. Below, **Checks**: **Run checks** shows doctor's findings with their status, evidence and fix as text, and D8b adds buttons only for the fixes in its closed table, each behind a native confirm.
 
 Executors were removed in 0.2: the app uses Claude, and Project has no executor section or login.
 
@@ -166,7 +153,6 @@ Single letters never act inside a text field, and every key that would act only 
 | D / A | take the default / answer the focused question | D5a |
 | S | sign off the focused gate | D5a |
 | H / G | hold / go | D5a |
-| Ctrl+L, Ctrl+Enter, Ctrl+T, End | focus the compose box, Send…, fold tool calls, jump to the newest item | D5b |
 | / | find a slice | Work map |
 | Ctrl+, | settings | D6b |
 | Ctrl+W | close to the tray | D6b |
@@ -176,7 +162,7 @@ Single letters never act inside a text field, and every key that would act only 
 
 | Location | Contents |
 |---|---|
-| `%LOCALAPPDATA%\caster\app\settings.json` | theme, close to tray, notifications, DevTools permission, the owner language, compose drafts |
+| `%LOCALAPPDATA%\caster\app\settings.json` | theme, close to tray, notifications, DevTools permission and the owner language |
 | `%LOCALAPPDATA%\caster\app\window.json` | the project window's position and size, the last screen and project |
 | `%LOCALAPPDATA%\caster\app\launcher.json` | the launcher's recent folders (unfinished setups among them) and Create's last location |
 | `%LOCALAPPDATA%\caster\app\webview2\` | the WebView2 profile (the page runs private, so it keeps no browsing data) |
@@ -187,8 +173,8 @@ Single letters never act inside a text field, and every key that would act only 
 
 ## What it never does
 
-- It never sends a message, a keypress or an Enter into a session, and its page never writes the clipboard: an act only records (R-SEND-01). Only a click on Copy diagnostics asks the Rust side to copy its redacted report. "Open in terminal" opens a session's console on your click, with no text.
-- It never launches lanes, merges, pushes, reviews or edits code, and never runs the `do` of a `next` action. Starting an orchestrator opens a visible terminal for `caster up` only after your native confirm; the app types nothing into it.
+- It never sends a message, a keypress or an Enter into a session, and its page never writes the clipboard: an act only records (R-SEND-01). Only a click on Copy diagnostics asks the Rust side to copy its redacted report. Agents has no compose box or terminal hand-off.
+- It never launches lanes, merges, pushes, reviews or edits code, and never runs the `do` of a `next` action. Starting or stopping the engine is an in-process owner act after your native confirm; the detached engine runs the loop, not the app.
 - It opens no port, serves nothing, registers no URL scheme, and accepts no act from the command line or from a second launch.
 - It loads no remote content: no CDN, fonts or images from the network, and no link navigation. Agent-written text is rendered without HTML, under a strict content security policy.
 - It has no auto-update, telemetry, crash upload or analytics. Its only network traffic is caster's existing quota reader, to its pinned host.

@@ -6,7 +6,7 @@
     {
       "name": "caster",
       "source": "./plugin",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "category": "development",
       "description": "caster team methodology: skills, agents, hooks, MCP"
     }

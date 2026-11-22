@@ -6,47 +6,40 @@ When not to use: outside a caster project, inside a lane, reviewer or other suba
 
 # caster
 
-This repository is run by a team: an owner who decides, one orchestrator that decides and delegates, lanes
-that build one slice each in their own worktree, blind reviewers, and one merger at a time. caster derives
-every state from git, an append-only ledger and review records, so you read state from caster, never from
-memory or prose.
+The engine runs the project's loop: it reads `next`, performs mechanical steps itself and starts a short agent step only for reasoning. The owner's interactive session can inspect the same state, use the plugin's agents and prepare owner decisions. caster derives every state from git, an append-only ledger and review records, so read state from caster, never from memory or prose.
 
 ## Read state, never raw material
 
-- Start with the MCP `status` tool (the StatusCard, 1,500 characters or fewer), then `next`: ranked actions,
-  each with a ready `do` payload. Without the MCP tools, `caster status --card --json` and `caster next --json`.
+- Start with the MCP `status` tool (the StatusCard, 1,500 characters or fewer), then `next`: ranked actions, each with a ready `do` payload. Without the MCP tools, `caster status --card --json` and `caster next --json`.
 - One slice in detail: MCP `slice` or `caster slice explain <ID> --json` (the evidence behind its stage).
-- Never read diffs, logs or long documents in this session. Hand one item to `caster:digest`; it answers in
-  10 lines or fewer with `file:line`.
-- Every command takes `--json`, and agents should use it. Exit codes: 0 ok, 3 refused by policy, 4 not found,
-  5 precondition not met, 6 owner action required, 7 provider unavailable, 10 findings.
+- Never read diffs, logs or long documents in this session. Hand one item to `caster:digest`; it answers in 10 lines or fewer with `file:line`.
+- Every command takes `--json`, and agents should use it. Exit codes: 0 ok, 3 refused by policy, 4 not found, 5 precondition not met, 6 owner action required, 7 provider unavailable, 10 findings.
 
 ## Job, agent, command
 
 | Job | Who | How |
 |---|---|---|
-| Plan a slice | orchestrator | `caster slice new <ID> --title "<title>" --commit` |
-| Write a brief | `caster:brief-writer` | prompt `Brief <ID>.`; then `caster brief commit <ID> -m "<summary>"` |
-| Launch a lane | `caster:lane` | the prompt printed by `caster lane plan <ID>`, unchanged |
-| Run a chain of slices | Workflow tool | the script from `caster workflow render lanes --ids <ID>...` |
-| Review a slice | `caster:reviewer` | the exact text of `caster review packet <ID>` as the prompt |
-| Decide findings | orchestrator | `caster review decide <ID> <N> fix\|no-change\|later --reason "<why>"` |
-| Merge a slice | `caster:merger` | the `do` payload of the `merge` action from `next` |
-| Fix decided findings | `caster:fixer` | the FIX items, verbatim, and the worktree to work in |
-| Push | orchestrator | `caster push`, the only route to the remote |
-| Ask the owner | orchestrator | MCP `ask_add` with a default, then keep working on that default |
+| Inspect the loop | engine | `caster engine status`; the owner starts or stops it in the app |
+| Plan a slice | engine plan step | the planner returns slices; the engine applies `caster slice new <ID> --title "<title>" --commit` |
+| Write a brief | engine brief step | `caster:brief-writer` returns the text; the engine lints and commits it |
+| Build a lane | engine build step | `caster:lane` gets the prompt printed by `caster lane plan <ID>`, unchanged |
+| Run a chain of slices | Workflow tool | the script from `caster workflow render lanes --ids <ID>...` in the owner's session |
+| Review a slice | engine review step | `caster:reviewer` gets the exact text of `caster review packet <ID>` |
+| Decide findings | engine decide step | `caster:decider` returns decisions; the engine records them |
+| Merge a slice | engine | `caster merge stage <ID>`, then `caster merge finish <ID>` when no fix step is needed |
+| Fix decided findings | engine fix step | `caster:fixer` gets the FIX items and the lane worktree |
+| Push | engine | `caster push`, the only route to the remote |
+| Ask the owner | an engine step or the owner's session | MCP `ask_add` with a default, then keep working on that default |
 | Notes and owner summaries | `caster:scribe` | the facts to write up, and the owner's language |
-| After a usage cut or `/login` | `/caster:recover` | the actions of `caster recover` |
+| After a cut in the owner's session | `/caster:recover` | the actions of `caster recover` |
 
 ## Hygiene card
 
-- Take the top `next` action and copy its `do` payload as is; do not compose prompts or commands yourself.
-- Nothing new starts while a hold is active (MCP `owner_state`). Finished work may still merge.
+- Read the top `next` action and its `do` payload; the engine executes the loop, while the owner's session may inspect or handle work the engine leaves to the owner.
+- Nothing new starts while a hold is active (MCP `owner_state`). Mechanical steps still obey the engine's hold rules.
 - Foreground commands only, with a timeout of 600000 ms or less.
 - Never SendMessage a workflow agent (it forks a second live copy) or an agent caster has not recorded.
-- Merge every ready slice, then push once.
-- Never run owner commands (hold, go, signoff, ask answer, allow-protected, attest-private): they are the
-  owner's, typed by the owner.
+- Never run owner commands (hold, go, signoff, ask answer, allow-protected, attest-private): they are the owner's, typed by the owner or confirmed in the app.
 - Report to the owner in 5 lines or fewer, in the owner's language.
 
 ## References

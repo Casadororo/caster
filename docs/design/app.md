@@ -4,6 +4,8 @@
 
 > **Secondary executors removed (owner, 2026-11-20), overrides anything below.** caster 0.2 has no secondary executors, `caster-exec` or `caster-guard` (docs/design/engine.md §11). §10 is history.
 
+> **The orchestrator session is removed in 0.2 (engine.md §11): `caster up`, its registration and the merger are history below.**
+
 Status: design for app v1, dated 2026-11-15. It extends `docs/design/architecture.md` (cited as **A§n**) and `docs/design/build-plan.md` (cited as **BP§n**); where this document and the architecture disagree on the app, this document wins, and the slices of §7 carry the matching edits into the architecture. Section numbers here are stable: later material is added as new subsections, never by renumbering. Facts marked **verify** are listed in §8 with a method and a fallback; owner questions are in §9, each with the default used until it is answered.
 
 ## 1. Goals and non-goals
