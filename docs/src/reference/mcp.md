@@ -34,7 +34,6 @@ These tools are served only with `caster mcp serve --families core,review,owner,
 |---|---|---|---|
 | `doctor` | yes | `checks`, `rules`, `fix_plan` | Run the doctor checks, with evidence and fix commands |
 | `merge_plan` | yes | **`ids`** | Plan merges: order, conflicts and readiness |
-| `runs` | yes | `name`, `cursor`, `limit` | List executor runs |
 
 ## Schema profiles
 

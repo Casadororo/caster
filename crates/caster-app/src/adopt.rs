@@ -53,10 +53,18 @@ impl TransactionId {
 }
 
 /// The gate command the owner typed for `gate.verify` on the Adopt step (E5a, app.md §3.4 input rules): one line of 1
-/// to [`GateCommand::MAX`] characters with no control character, not starting with `-`, and no secret. It reaches the
-/// CLI as one argv element, `--verify=<text>`, and the confirm shows it verbatim.
+/// to [`GateCommand::MAX`] characters with no control, invisible or bidi character ([`invisible`]), not starting with
+/// `-`, and no secret. It reaches the CLI as one argv element, `--verify=<text>`, and the confirm shows it verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateCommand(String);
+
+/// A character that hides or reorders what a dialog shows: a control character, the zero-width and direction marks
+/// (U+200B-U+200F), the line and paragraph separators and the bidi embeddings and overrides (U+2028-U+202E), the
+/// word joiner, invisible operators and bidi isolates (U+2060-U+2069), and the byte order mark (U+FEFF).
+pub fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
 
 impl GateCommand {
     /// The longest gate command.
@@ -72,8 +80,8 @@ impl GateCommand {
         if t.chars().count() > Self::MAX {
             return refuse("is longer than 1000 characters");
         }
-        if t.chars().any(char::is_control) {
-            return refuse("must be one line, with no control character");
+        if t.chars().any(invisible) {
+            return refuse("must be one line, with no control, invisible or direction character");
         }
         if t.starts_with('-') {
             return refuse("starts with '-'");
@@ -88,10 +96,10 @@ impl GateCommand {
 }
 
 /// The private origin's address the owner typed on the Private origin step (E5a, app.md §3.4 input rules): 1 to
-/// [`RemoteAddress::MAX`] characters with no whitespace or control character, not starting with `-`, in one of three
-/// forms: `https://host/path`, `ssh://[user@]host[:port]/path` or the scp-like `user@host:path`. No password
-/// (`user:pass@`), no `file:` URL or local path, and never `::` anywhere: git's transport helpers (`ext::`) run
-/// commands. No secret either. Git gets it after `--`.
+/// [`RemoteAddress::MAX`] printable ASCII characters (no space), not starting with `-`, in one of three forms:
+/// `https://host[:port]/path` (no user part, so no token lands in `.git/config`), `ssh://[user@]host[:port]/path` or
+/// the scp-like `user@host:path`. No password (`user:pass@`), no `file:` URL or local path, and never `::` anywhere:
+/// git's transport helpers (`ext::`) run commands. No secret either. Git gets it after `--`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteAddress(String);
 
@@ -154,8 +162,8 @@ impl RemoteAddress {
         if t.contains("::") {
             return refuse("holds '::': git's transport helpers (such as ext::) run commands");
         }
-        if t.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return refuse("holds a space or a control character");
+        if !t.chars().all(|c| c.is_ascii_graphic()) {
+            return refuse("holds a space, a control character or a character outside printable ASCII");
         }
         let lower = t.to_ascii_lowercase();
         if lower.starts_with("file:") {
@@ -175,7 +183,8 @@ impl RemoteAddress {
             return refuse("holds a password (user:password@): use a credential helper or an SSH key instead");
         }
         let ok = match scheme_form.as_deref() {
-            Some("https") => url_rest_ok(rest, true),
+            // No user part: a user (or a token in its place) would be written to `.git/config`.
+            Some("https") => url_rest_ok(rest, false),
             Some("ssh") => url_rest_ok(rest, true),
             Some(_) => false,
             // scp-like `user@host:path`.
@@ -189,7 +198,7 @@ impl RemoteAddress {
             },
         };
         if !ok {
-            return refuse("is not https://host/path, ssh://[user@]host[:port]/path or user@host:path");
+            return refuse("is not https://host/path (no user part), ssh://[user@]host[:port]/path or user@host:path");
         }
         caster_formats::secrets::guard(t)?;
         Ok(Self(t.to_string()))
@@ -396,7 +405,7 @@ impl NativeCli {
     }
 }
 
-/// Variables that point git at another repository or inject config, as caster-exec's list. No child the app starts
+/// Variables that point git at another repository or inject config. No child the app starts
 /// inherits them: git exports an absolute `GIT_DIR` to a hook run in a linked worktree, and a `git init` started
 /// under it (an app test inside the commit gate) re-initialises the hook's own repository instead of the folder.
 pub(crate) const GIT_REDIRECTS: &[&str] = &[
@@ -938,11 +947,20 @@ fn init_apply_output(
 }
 
 /// Init's plan as the Adopt step shows it: the plan, with the gate command it writes.
-fn init_view(out: &InitOutput) -> PlanView {
+fn init_view(out: &InitOutput, typed: Option<&GateCommand>) -> PlanView {
     let mut view = plan_view("init", &out.plan, Some(&out.preset), &out.chained, out.lfs);
-    view.verify = Some(redact(&out.verify)).filter(|v| !v.is_empty());
+    view.verify = shown_verify(out, typed);
     view.bootstrap = out.bootstrap;
     view
+}
+
+/// The gate command init's plan shows: the owner's as typed (checked, with no secret), else the CLI's (the preset's
+/// or the bootstrap), redacted like every CLI text.
+fn shown_verify(out: &InitOutput, typed: Option<&GateCommand>) -> Option<String> {
+    match typed {
+        Some(t) => Some(t.as_str().to_string()),
+        None => Some(redact(&out.verify)).filter(|v| !v.is_empty()),
+    }
 }
 
 fn show_init(a: &mut Adoption, out: InitOutput, lang: OwnerLanguage) {
@@ -960,7 +978,7 @@ fn show_init(a: &mut Adoption, out: InitOutput, lang: OwnerLanguage) {
             step: AdoptStepKind::Init,
             lang,
             verify: a.verify.clone(),
-            view: init_view(&out),
+            view: init_view(&out, a.verify.as_ref()),
             raw: out.plan,
         });
     }
@@ -1375,9 +1393,16 @@ fn summary(plan: &TxnPlan) -> String {
 }
 
 pub(crate) fn confirm_run(core: &AppCore, title: &str, message: String, label: &str) -> Result<bool, CasterError> {
+    confirm_typed(core, title, message, "", label)
+}
+
+/// A run confirm whose `typed` tail is the owner's own text (a gate command or an address), shown exactly as typed:
+/// only the app's own part, which names paths, goes through [`crate::paths::plain_text`].
+fn confirm_typed(core: &AppCore, title: &str, message: String, typed: &str, label: &str) -> Result<bool, CasterError> {
     let confirm = core.confirm()?;
     let _dialog = core.confirm_slot().take()?;
-    Ok(confirm.ask(&ConfirmRequest::run(title, crate::paths::plain_text(&message), label)) == Choice::Run)
+    let text = format!("{}{typed}", crate::paths::plain_text(&message));
+    Ok(confirm.ask(&ConfirmRequest::run(title, text, label)) == Choice::Run)
 }
 
 pub fn adopt_apply(core: &AppCore, step: AdoptStepKind, lang: Option<OwnerLanguage>) -> Result<AdoptView, CasterError> {
@@ -1515,8 +1540,8 @@ fn apply_plan(
     // The fresh plan keeps the preset, chain and LFS lines the owner read; init's carries its gate command.
     let (fresh, fresh_verify) = match step {
         AdoptStepKind::Init => init_output(core, &folder, lang, verify.clone()).map(|o| {
-            let verify = Some(redact(&o.verify)).filter(|v| !v.is_empty());
-            (o.plan, Some((verify, o.bootstrap)))
+            let shown = shown_verify(&o, verify.as_ref());
+            (o.plan, Some((shown, o.bootstrap)))
         }),
         _ => setup_output(core, &folder, false).map(|o| (o.plan, None)),
     }?;
@@ -1570,12 +1595,13 @@ fn apply_plan(
         summary(&fresh)
     );
     // The gate command, verbatim when the owner typed it: every commit runs it through the pre-commit hook.
+    let mut typed = "";
     if step == AdoptStepKind::Init {
         match (&verify, shown.view.verify.as_deref()) {
-            (Some(v), _) => message.push_str(&format!(
-                "\n\nThe gate command you typed, written to gate.verify:\n{}",
-                v.as_str()
-            )),
+            (Some(v), _) => {
+                message.push_str("\n\nThe gate command you typed, written to gate.verify:\n");
+                typed = v.as_str();
+            }
             (None, Some(v)) if shown.view.bootstrap => message.push_str(&format!(
                 "\n\nThe gate command is the bootstrap, which passes until you set gate.verify in caster.toml:\n{v}"
             )),
@@ -1583,7 +1609,7 @@ fn apply_plan(
             (None, None) => {}
         }
     }
-    if !confirm_run(core, title, message, label)? {
+    if !confirm_typed(core, title, message, typed, label)? {
         return Ok(adopt_view(core));
     }
     folder_check(core, &folder)?;
@@ -1909,8 +1935,13 @@ fn commit_view(out: &AdoptCommitOutput) -> CommitView {
 
 /// The Commit step found nothing to commit: it is skipped and the Private origin step comes next.
 fn nothing_to_commit(a: &mut Adoption) {
+    skip_commit(a, "nothing to commit: the adoption's files are committed");
+}
+
+/// The Commit step is skipped for `why`, and the Private origin step comes next.
+fn skip_commit(a: &mut Adoption, why: &str) {
     a.commit.state = AdoptStepState::Skipped;
-    a.commit.note = "nothing to commit: the adoption's files are committed".into();
+    a.commit.note = why.into();
     a.commit.result = None;
     a.commit_view = None;
     a.refresh_ready();
@@ -1918,8 +1949,18 @@ fn nothing_to_commit(a: &mut Adoption) {
     a.go_to(AdoptStepKind::Origin);
 }
 
+/// `adopt commit`'s answer when this machine has no record of `caster init` for the folder: `NOT_FOUND` with the
+/// `caster init` remedy.
+fn no_init_record(e: &CasterError) -> bool {
+    e.code == ErrorCode::NotFound
+        && e.remediation
+            .as_ref()
+            .and_then(|r| r.command.as_deref())
+            .is_some_and(|c| c.trim() == "caster init")
+}
+
 /// The Commit step's plan (`caster adopt commit --plan`): its paths and subject, read after the checks found the
-/// folder a listed project. Nothing to commit skips the step.
+/// folder a listed project. Nothing to commit skips the step, and so does a folder init never ran in here.
 fn plan_commit(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> {
     {
         let mut guard = lock(&core.adoption);
@@ -1946,6 +1987,12 @@ fn plan_commit(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError> 
         a.shown = None;
         match out {
             Ok(o) if o.paths.is_empty() => nothing_to_commit(a),
+            // A project cloned with its caster.toml has no init record on this machine: init wrote nothing here, so
+            // there is nothing to commit, and Open project does not wait on it.
+            Err(e) if no_init_record(&e) => skip_commit(
+                a,
+                "nothing to commit: caster init did not run on this machine (the project came with its caster.toml)",
+            ),
             Ok(o) => {
                 a.commit.state = AdoptStepState::Todo;
                 a.commit.note = format!(
@@ -1987,7 +2034,9 @@ fn apply_commit(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError>
             .filter(|_| a.current == AdoptStepKind::Commit)
             .ok_or_else(|| CasterError::new(ErrorCode::Usage, "read the commit's plan before committing"))?
     };
-    owner_gate(core, folder)?;
+    let ctx = owner_gate(core, folder)?;
+    // The project's gate as caster.toml holds it: verbatim, except that a secret in it is redacted.
+    let gate = caster_formats::secrets::redact(&caster_adopt::verify_command(&ctx.project()?.config.gate.verify));
     let fresh = commit_output(core, folder, false)?;
     let fresh_view = commit_view(&fresh);
     {
@@ -2009,13 +2058,14 @@ fn apply_commit(core: &AppCore, folder: &Path) -> Result<AdoptView, CasterError>
     let n = fresh_view.paths.len();
     let message = format!(
         "Runs `caster adopt commit` in {}: one commit on {}, \"{}\", of the {n} file{} caster init wrote. The pre-commit \
-         hook runs the project's gate first; a failing gate refuses the commit. Nothing is pushed.",
+         hook runs the project's gate first; a failing gate refuses the commit. Nothing is pushed.\n\nThe gate command \
+         that runs (gate.verify):\n",
         folder.display(),
         fresh_view.branch,
         fresh_view.subject,
         if n == 1 { "" } else { "s" },
     );
-    if !confirm_run(core, "Commit the adoption", message, "Commit")? {
+    if !confirm_typed(core, "Commit the adoption", message, &gate, "Commit")? {
         return Ok(adopt_view(core));
     }
     owner_gate(core, folder)?;
@@ -2120,12 +2170,12 @@ fn apply_origin(core: &AppCore, folder: &Path, address: Option<RemoteAddress>) -
         }
         (Some(address), None) => {
             let message = format!(
-                "Runs `git remote add -- {remote} {}` in {}. Attest… comes next: it records that this remote is \
-                 private, so caster may push to it. Nothing is pushed: a first push stays yours.",
-                address.as_str(),
+                "Runs `git remote add -- {remote} <address>` in {}. Attest… comes next: it records that this remote \
+                 is private, so caster may push to it. Nothing is pushed: a first push stays yours.\n\nThe address \
+                 you typed:\n",
                 folder.display()
             );
-            if !confirm_run(core, "Add the private origin", message, "Add origin")? {
+            if !confirm_typed(core, "Add the private origin", message, address.as_str(), "Add origin")? {
                 return Ok(adopt_view(core));
             }
             owner_gate(core, folder)?;

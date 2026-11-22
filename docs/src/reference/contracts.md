@@ -78,13 +78,6 @@ Each contract's JSON Schema (draft 2020-12) is committed under `schemas/`.
 | `caster.owner.act/1` | `schemas/v1/caster.owner.act.json` |
 | `caster.queue.note/1` | `schemas/v1/caster.queue.note.json` |
 | `caster.queue.show/1` | `schemas/v1/caster.queue.show.json` |
-| `caster.executor.list/1` | `schemas/v1/caster.executor.list.json` |
-| `caster.executor.runs/1` | `schemas/v1/caster.executor.runs.json` |
-| `caster.executor.clone/1` | `schemas/v1/caster.executor.clone.json` |
-| `caster.executor.install/1` | `schemas/v1/caster.executor.install.json` |
-| `caster.executor.smoke/1` | `schemas/v1/caster.executor.smoke.json` |
-| `caster.executor.fetch/1` | `schemas/v1/caster.executor.fetch.json` |
-| `caster.run/1` | `schemas/v1/caster.run.json` |
 | `caster.measure.cost/1` | `schemas/v1/caster.measure.cost.json` |
 | `caster.measure.timeline/1` | `schemas/v1/caster.measure.timeline.json` |
 | `caster.measure.context/1` | `schemas/v1/caster.measure.context.json` |

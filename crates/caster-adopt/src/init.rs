@@ -38,7 +38,8 @@ const RULES_TOML: &str = include_str!("../../../methodology/rules.toml");
 
 /// The gate command init writes when the preset leaves `gate.verify` empty (the generic preset) and the owner gives
 /// none: it passes, so the first commits go through, until the owner sets the project's own in `caster.toml`.
-pub const BOOTSTRAP_VERIFY: &str = r#"echo "caster: bootstrap gate, no build yet; set gate.verify in caster.toml""#;
+/// `caster_core::config` holds it, so `caster doctor` can warn while it is the gate.
+pub const BOOTSTRAP_VERIFY: &str = caster_core::config::BOOTSTRAP_VERIFY;
 
 /// The longest gate command `--verify` takes.
 const VERIFY_MAX: usize = 1000;

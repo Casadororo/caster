@@ -383,7 +383,7 @@ pub static MARK: &str = \"caster-canary-endpoint\";
         );
         // A comment or a test module does not count: neither reaches a build with the feature on.
         krate(
-            "caster-exec",
+            "caster-formats",
             feature,
             "// caster-canary-endpoint
 #[cfg(test)]
@@ -399,10 +399,13 @@ mod tests { const M: &str = \"caster-canary-endpoint\"; }
         let emitters = canary_emitters(dir.path()).unwrap();
         assert_eq!(
             emitters,
-            [("caster-claude".to_string(), true), ("caster-exec".to_string(), false)]
+            [
+                ("caster-claude".to_string(), true),
+                ("caster-formats".to_string(), false)
+            ]
         );
         let note = emitter_note(&emitters).unwrap();
-        assert!(note.contains("no emitter in caster-exec:"), "{note}");
+        assert!(note.contains("no emitter in caster-formats:"), "{note}");
         assert!(!note.contains("caster-claude"), "{note}");
         assert_eq!(emitter_note(&[("caster-claude".to_string(), true)]), None);
     }

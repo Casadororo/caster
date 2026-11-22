@@ -41,18 +41,15 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
   # Network only in the providers (architecture §2, capability rules).
-  { crate = "ureq", wrappers = [
-    "caster-claude",
-    "caster-exec",
-  ], reason = "network access is confined to the provider crates" },
+  { crate = "ureq", wrappers = ["caster-claude"], reason = "network access is confined to the provider crates" },
   # Sync I/O only: no async runtime anywhere.
   { crate = "tokio", reason = "caster is sync I/O only" },
   { crate = "async-std", reason = "caster is sync I/O only" },
   { crate = "smol", reason = "caster is sync I/O only" },
   # One HTTP client, pinned in the providers.
-  { crate = "reqwest", reason = "ureq in caster-claude and caster-exec is the only HTTP client" },
-  { crate = "hyper", reason = "ureq in caster-claude and caster-exec is the only HTTP client" },
-  { crate = "curl", reason = "ureq in caster-claude and caster-exec is the only HTTP client" },
+  { crate = "reqwest", reason = "ureq in caster-claude is the only HTTP client" },
+  { crate = "hyper", reason = "ureq in caster-claude is the only HTTP client" },
+  { crate = "curl", reason = "ureq in caster-claude is the only HTTP client" },
 ]
 
 [sources]

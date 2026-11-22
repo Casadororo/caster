@@ -233,7 +233,7 @@ fn fake_exec_plays_a_queue_of_runs_in_turn() {
 }
 
 #[test]
-fn built_bin_finds_fake_exec() {
+fn fake_exec_still_builds_for_the_headless_tests() {
     let p = caster_testkit::built_bin("fake-exec");
     assert!(p.is_file(), "{}", p.display());
 }

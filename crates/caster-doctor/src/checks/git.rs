@@ -162,6 +162,13 @@ pub(crate) fn hooks_current(ctx: &Ctx, _: &Shared) -> CheckResult {
     };
     let current = verify_digests(&site.cfg.gate.verify);
     if current.contains(&baked) {
+        if site.cfg.gate.verify.command().trim() == caster_core::config::BOOTSTRAP_VERIFY {
+            return warn(
+                "gate.verify is still the bootstrap command: the pre-commit gate passes every commit",
+                vec![format!("gate.verify = {}", caster_core::config::BOOTSTRAP_VERIFY)],
+                "set gate.verify in caster.toml to the project's build and test command, then caster gate install",
+            );
+        }
         return pass(format!("the pre-commit hook runs the current gate.verify ({baked})"));
     }
     fail(

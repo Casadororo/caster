@@ -70,7 +70,7 @@ impl AppPaths {
         }
     }
 
-    /// `settings.json`: theme, notifications, close to tray, drafts.
+    /// `settings.json`: theme, notifications, close to tray, DevTools, the owner language.
     pub fn settings(&self) -> PathBuf {
         self.root.join("settings.json")
     }

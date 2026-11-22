@@ -4,8 +4,8 @@
 //! command list of [`command_list::COMMANDS`]: no command takes a path, a URL, a command or a glob. The reads write
 //! nothing but the app's own settings; the owner acts ([`acts`]) write only through caster's registry ops, after the
 //! owner check and a native confirm ([`confirm`]), and only record: the app hands no text to any session. The
-//! orchestrator session left the app in E5a (docs/design/engine.md §11): the engine's steps are on Agents. The window is built in Rust and hardened
-//! ([`window`]); the worker runs collector rounds one at a time ([`worker`]).
+//! orchestrator session left the app in E5a (docs/design/engine.md §11): the engine's steps are on Agents. The
+//! window is built in Rust and hardened ([`window`]); the worker runs collector rounds one at a time ([`worker`]).
 //!
 //! [`run`] starts the window, the worker and the file watcher ([`watch`]); with a smoke report file it also runs the
 //! `--smoke` self-test ([`smoke`]). The headless modes (`--write-ipc`, `--dump-ipc`, `--check-launch`) never build a

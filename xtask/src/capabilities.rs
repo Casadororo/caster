@@ -3,7 +3,7 @@
 //! | Rule | What it checks |
 //! |---|---|
 //! | CAP001 | the crate tiers: dependencies only point down; tier-3 crates never depend on each other |
-//! | CAP002 | network clients: `ureq` only in caster-claude and caster-exec; no other HTTP client crate |
+//! | CAP002 | network clients: `ureq` only in caster-claude; no other HTTP client crate |
 //! | CAP003 | no async runtime anywhere, in the manifests or in `Cargo.lock` |
 //! | CAP004 | terminal UI dependencies are not used |
 //! | CAP005 | environment reads (`std::env::var` and friends) only where §2 allows them |
@@ -43,7 +43,6 @@ pub const TIERS: &[(&str, u8)] = &[
     ("caster-testkit", 2),
     ("caster-claude", 2),
     ("caster-guard", 2),
-    ("caster-exec", 3),
     ("caster-state", 3),
     ("caster-flow", 3),
     ("caster-merge", 3),
@@ -72,7 +71,7 @@ const NARROW: &[(&str, &[&str])] = &[
 ];
 
 /// The crates that may use the network (through `ureq`).
-const NETWORK_CRATES: &[(&str, &str)] = &[("caster-claude", ""), ("caster-exec", "")];
+const NETWORK_CRATES: &[(&str, &str)] = &[("caster-claude", "")];
 
 /// HTTP client crates other than `ureq`, refused everywhere.
 const OTHER_HTTP_CLIENTS: &[&str] = &[
@@ -145,9 +144,6 @@ const SPAWN_ALLOWED: &[(&str, &str)] = &[
     ("caster-claude", "src/proc.rs"),
     ("caster-claude", "src/quota.rs"),
     ("caster-core", "src/config.rs"),
-    ("caster-exec", "src/adapters.rs"),
-    ("caster-exec", "src/run.rs"),
-    ("caster-exec", "src/smoke.rs"),
     ("caster-io", "src/gatelog.rs"),
     ("caster-io", "src/gitx.rs"),
     ("caster-io", "src/proc.rs"),
@@ -359,17 +355,14 @@ pub fn manifest_findings(ms: &[Member]) -> Vec<Finding> {
                 f.push(Finding::file(
                     manifest_path(m),
                     "CAP002",
-                    format!(
-                        "{} must not depend on ureq: only caster-claude and caster-exec use the network",
-                        m.name
-                    ),
+                    format!("{} must not depend on ureq: only caster-claude use the network", m.name),
                 ));
             }
             if OTHER_HTTP_CLIENTS.contains(&dep.as_str()) {
                 f.push(Finding::file(
                     manifest_path(m),
                     "CAP002",
-                    format!("{dep} is not allowed: ureq in caster-claude and caster-exec is the only HTTP client"),
+                    format!("{dep} is not allowed: ureq in caster-claude is the only HTTP client"),
                 ));
             }
             if ASYNC_RUNTIMES.contains(&dep.as_str()) {
@@ -578,7 +571,7 @@ pub fn source_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
 }
 
 /// CAP008, rule R-SEND-01: tools never initiate contact. Shipped code has no raw sockets (the HTTP clients of
-/// caster-claude and caster-exec go through `ureq`), no `ureq` outside those crates, and no desktop
+/// caster-claude go through `ureq`), no `ureq` outside those crates, and no desktop
 /// notification or keystroke injection.
 pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
     let re = |s: &str| Regex::new(s).expect("outbound pattern");
@@ -614,7 +607,7 @@ pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
                 let hit = if sockets.is_match(line) {
                     Some("a raw socket: tools never open connections of their own (R-SEND-01)")
                 } else if !network && ureq.is_match(line) {
-                    Some("network use outside caster-claude and caster-exec (R-SEND-01)")
+                    Some("network use outside caster-claude (R-SEND-01)")
                 } else if notify.is_match(line) {
                     Some("a notification or keystroke injection: tools never initiate contact (R-SEND-01)")
                 } else if input.is_match(line) {
@@ -919,7 +912,7 @@ mod tests {
                 "",
             ),
             ("caster-hooks", "[dependencies]\nratatui = \"0.30\"\n", ""),
-            ("caster-exec", "[dependencies]\nureq = \"3\"\n", ""),
+            ("caster-claude", "[dependencies]\nureq = \"3\"\n", ""),
             (
                 "caster-adopt",
                 "[dev-dependencies]\ncaster-testkit = { path = \"../caster-testkit\" }\n",
@@ -940,7 +933,7 @@ mod tests {
         assert!(has("crates/caster-flow/", "CAP002"));
         assert!(has("crates/caster-contracts/", "CAP003"));
         assert!(has("crates/caster-hooks/", "CAP004"));
-        assert!(!has("crates/caster-exec/", "CAP002"));
+        assert!(!has("crates/caster-claude/", "CAP002"));
         assert!(!has("crates/caster-io/", "CAP001"));
         assert!(!has("crates/caster-adopt/", "CAP001"));
     }
@@ -1073,12 +1066,8 @@ mod tests {
             (
                 "caster-claude",
                 "",
-                "fn ok() { std::process::Command::new(\"claude\"); }\n",
-            ),
-            (
-                "caster-exec",
-                "",
-                "fn agent() { ureq::Agent::config_builder().timeout_global(None).build(); }\n",
+                "fn ok() { std::process::Command::new(\"claude\"); }\n\
+                 fn agent() { ureq::Agent::config_builder().timeout_global(None).build(); }\n",
             ),
             (
                 "caster-templates",

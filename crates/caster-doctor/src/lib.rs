@@ -1,8 +1,7 @@
 //! caster-doctor: doctor, config, schema, report and version (architecture §7.12, §8.3).
 //!
-//! The `doctor` op runs `ctx.checks`, which the `caster` lib fills from [`doctor_checks`] and
-//! `caster_exec::doctor_checks()`. Each check has an ID, a status (its severity when it does not pass), evidence
-//! and a fix command. The families of this crate:
+//! The `doctor` op runs `ctx.checks`, which the `caster` lib fills from [`doctor_checks`]. Each check has an ID, a
+//! status (its severity when it does not pass), evidence and a fix command. The families of this crate:
 //!
 //! | Family | IDs | What |
 //! |---|---|---|
@@ -36,9 +35,8 @@ pub use report::redact_bundle;
 
 use caster_op::DoctorCheck;
 
-/// Every doctor check except the EXE family (which caster-exec provides): CFG, GIT, PLG, MCP, HK, AGT, WT, WIN,
-/// DEC, CTX, RUL, FCT and BIN, in that order. Building them runs nothing: each check looks up what it needs when
-/// it runs.
+/// Every doctor check: CFG, GIT, PLG, MCP, HK, AGT, WT, WIN, DEC, CTX, RUL, FCT and BIN, in that order. Building
+/// them runs nothing: each check looks up what it needs when it runs.
 pub fn doctor_checks() -> Vec<Box<dyn DoctorCheck>> {
     doctor_checks_with(Machine::default())
 }

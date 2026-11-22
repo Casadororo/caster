@@ -38,7 +38,6 @@ caster-contracts = { path = "crates/caster-contracts" }
 caster-core = { path = "crates/caster-core" }
 caster-doctor = { path = "crates/caster-doctor" }
 caster-engine = { path = "crates/caster-engine" }
-caster-exec = { path = "crates/caster-exec" }
 caster-flow = { path = "crates/caster-flow" }
 caster-formats = { path = "crates/caster-formats" }
 caster-hooks = { path = "crates/caster-hooks" }

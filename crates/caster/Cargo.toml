@@ -24,7 +24,6 @@ caster-cli.workspace = true
 caster-contracts.workspace = true
 caster-core.workspace = true
 caster-doctor.workspace = true
-caster-exec.workspace = true
 caster-flow.workspace = true
 caster-hooks.workspace = true
 caster-io.workspace = true

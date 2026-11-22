@@ -3,7 +3,7 @@
 
 use crate::config::KeyDoc;
 use crate::{
-    adopt, economy, engine, envelope, error, exec, flow, ledger, measure, meta, owner, report, review, session, state,
+    adopt, economy, engine, envelope, error, flow, ledger, measure, meta, owner, report, review, session, state,
 };
 use schemars::{JsonSchema, Schema};
 
@@ -111,14 +111,6 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster.owner.act/1", s::<owner::OwnerActOutput>),
     ("caster.queue.note/1", s::<owner::QueueNote>),
     ("caster.queue.show/1", s::<owner::QueueShow>),
-    // executors
-    ("caster.executor.list/1", s::<exec::ExecutorList>),
-    ("caster.executor.runs/1", s::<exec::ExecutorRuns>),
-    ("caster.executor.clone/1", s::<exec::ExecutorClone>),
-    ("caster.executor.install/1", s::<exec::ExecutorInstall>),
-    ("caster.executor.smoke/1", s::<exec::SmokeResult>),
-    ("caster.executor.fetch/1", s::<exec::ExecutorFetch>),
-    ("caster.run/1", s::<exec::RunSummary>),
     // measure, workflow
     ("caster.measure.cost/1", s::<measure::CostReport>),
     ("caster.measure.timeline/1", s::<measure::Timeline>),

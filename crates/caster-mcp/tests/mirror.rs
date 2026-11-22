@@ -8,13 +8,11 @@
 use caster_contracts::CasterError;
 use caster_contracts::adopt::DoctorReport;
 use caster_contracts::economy::{Budget, QuotaOutput};
-use caster_contracts::exec::ExecutorRuns;
 use caster_contracts::flow::{BriefLint, GateLast, LanePlan, MergePlan, ReviewPacket};
 use caster_contracts::input::{
-    AskAddInput, AskListInput, BriefLintInput, BudgetInput, DoctorInput, ExecutorRunsInput, GateLastInput,
-    LanePlanInput, LaneShowInput, MeasureCostInput, MergePlanInput, NextInput, OwnerStateInput, QueueNoteInput,
-    QuotaInput, RecoverInput, ReviewDecideInput, ReviewPacketInput, ReviewShowInput, SliceListInput, SliceShowInput,
-    StatusInput,
+    AskAddInput, AskListInput, BriefLintInput, BudgetInput, DoctorInput, GateLastInput, LanePlanInput, LaneShowInput,
+    MeasureCostInput, MergePlanInput, NextInput, OwnerStateInput, QueueNoteInput, QuotaInput, RecoverInput,
+    ReviewDecideInput, ReviewPacketInput, ReviewShowInput, SliceListInput, SliceShowInput, StatusInput,
 };
 use caster_contracts::measure::CostReport;
 use caster_contracts::owner::{AskAdd, AskList, QueueNote};
@@ -317,18 +315,6 @@ mirror!(
     DoctorReport
 );
 mirror!(
-    Runs,
-    "executor.runs",
-    ["executor", "runs"],
-    Read,
-    "List executor runs",
-    "caster.executor.runs/1",
-    "runs",
-    Admin,
-    ExecutorRunsInput,
-    ExecutorRuns
-);
-mirror!(
     MergePlanOp,
     "merge.plan",
     ["merge", "plan"],
@@ -365,7 +351,6 @@ fn mirror_registry() -> Registry {
     r.add::<ReviewDigest>();
     r.add::<MergePlanOp>();
     r.add::<Cost>();
-    r.add::<Runs>();
     r
 }
 
@@ -490,8 +475,8 @@ fn mcp_listing_serves_the_architecture_tools_by_family() {
     let mut all = ServeOpts::default();
     all.families = McpFamily::ALL.to_vec();
     let all = names(&all);
-    assert_eq!(all.len(), 22);
-    for admin in ["doctor", "runs", "merge_plan"] {
+    assert_eq!(all.len(), 21);
+    for admin in ["doctor", "merge_plan"] {
         assert!(
             all.iter().any(|n| n == admin),
             "{admin} is served with --families admin"

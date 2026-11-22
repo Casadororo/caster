@@ -3,8 +3,7 @@
 //! It performs no I/O except two optional callbacks: canonicalisation, and reading a script a command runs
 //! ([`BashContext::read_script_file`], or the text-only [`BashContext::read_script`]). Every list of paths and
 //! commands it denies arrives as data in a [`PolicySpec`] (the primary side, built by `caster_hooks::policy_spec`)
-//! or a [`GuardSpec`] (the executor side, built by
-//! `caster_exec::guard_spec`); the crate itself names no tool, except, with the `primary` feature only, the
+//! or a [`GuardSpec`] (the executor side); the crate itself names no tool, except, with the `primary` feature only, the
 //! desktop app's launch forms that R-OWN-01 denies whatever the spec lists (app.md §4.1).
 //!
 //! The default feature `primary` compiles the non-executor actors and the rule texts. `caster-guard` depends on

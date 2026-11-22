@@ -1389,7 +1389,7 @@ fn gate_command_and_remote_address_are_checked_texts() {
     for good in [
         "https://example.invalid/acme/acme.git",
         "https://github.com/acme/acme",
-        "https://git@example.invalid:8443/acme/acme.git",
+        "https://example.invalid:8443/acme/acme.git",
         "ssh://git@example.invalid/acme/acme.git",
         "ssh://example.invalid:2222/srv/acme.git",
         "git@github.com:acme/acme.git",
@@ -1667,7 +1667,8 @@ fn the_origin_step_adds_the_remote_and_attests_after_confirms() {
     assert!(
         shown[shown_before]
             .message
-            .contains(&format!("git remote add -- origin {address}")),
+            .contains("git remote add -- origin <address>")
+            && shown[shown_before].message.ends_with(&format!("\n{address}")),
         "{}",
         shown[shown_before].message
     );
@@ -1755,4 +1756,211 @@ fn the_origin_step_adds_the_remote_and_attests_after_confirms() {
         "refused after the dialog, not before it"
     );
     assert!(!calls_of(&c.cli).contains(&CliCall::AdoptCommit));
+}
+
+/// The FlipConfirm world of the Private origin step: listed, nothing to commit, no remote yet, and a CLI version that
+/// changes when the dialog shows (owner acts go off behind the dialog's back).
+fn origin_flip() -> (Checked, Arc<FlipConfirm>) {
+    let c = checked([commit_plan(&[])]);
+    let removed = c
+        .world
+        .repo
+        .git_command()
+        .args(["remote", "remove", "origin"])
+        .output()
+        .unwrap();
+    assert!(removed.status.success());
+    let flip = Arc::new(AtomicBool::new(false));
+    let probe = flip.clone();
+    c.core.set_cli_probe(Box::new(move || {
+        Some(if probe.load(Ordering::SeqCst) {
+            "9.9.9".into()
+        } else {
+            caster_app::version::APP_VERSION.into()
+        })
+    }));
+    let flipping = Arc::new(FlipConfirm {
+        flip,
+        shown: std::sync::Mutex::new(0),
+        folder: c.folder.clone(),
+    });
+    c.core.set_confirm(flipping.clone());
+    let view = adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(view.current, Some(AdoptStepKind::Origin));
+    (c, flipping)
+}
+
+/// Private origin checks the owner again after its dialog, as Commit does: the dialog showed once, and no remote was
+/// added.
+#[test]
+fn the_origin_step_checks_the_owner_after_its_confirm() {
+    let (c, flipping) = origin_flip();
+    let e = adopt::adopt_apply_with(
+        &c.core,
+        AdoptStepKind::Origin,
+        None,
+        None,
+        Some("https://example.invalid/acme/acme.git"),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ErrorCode::OwnerOnly);
+    assert_eq!(
+        *flipping.shown.lock().unwrap(),
+        1,
+        "refused after the dialog, not before it"
+    );
+    assert!(!calls_of(&c.cli).iter().any(|c| matches!(c, CliCall::RemoteAdd { .. })));
+    let remotes = c.world.repo.git_command().args(["remote"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&remotes.stdout).trim(), "", "no remote added");
+}
+
+/// The confirm shows the owner's text exactly as typed: only the app's own part (which names the folder) is made
+/// plain, never the gate command or the address.
+#[test]
+fn the_confirm_shows_the_typed_text_verbatim() {
+    let diff = "--- /dev/null\n+++ b/caster.toml\n+[gate]\n";
+    let typed = r"cmd /c \\?\C:\x";
+    let f = flow(
+        Choice::Run,
+        [
+            init_verify(diff, BOOTSTRAP),
+            init_verify(diff, "cmd /c C:\\x"),
+            init_verify(diff, "cmd /c C:\\x"),
+            init_verify_applied("20261121-abcdef", diff, typed),
+            setup_plan(),
+        ],
+    );
+    launcher::launcher_open_folder(&f.core).unwrap();
+    let read = adopt::adopt_plan_with(&f.core, AdoptStepKind::Init, None, Some(typed)).unwrap();
+    assert_eq!(
+        read.plan.unwrap().verify.as_deref(),
+        Some(typed),
+        "the field keeps the command as typed"
+    );
+    adopt::adopt_apply(&f.core, AdoptStepKind::Init, None).unwrap();
+    let shown = f.confirm.shown();
+    assert_eq!(shown.len(), 1);
+    let message = &shown[0].message;
+    assert!(message.ends_with(&format!("\n{typed}")), "{message}");
+    assert_eq!(
+        message.matches(r"\\?\").count(),
+        1,
+        "the typed text alone keeps it: {message}"
+    );
+
+    // The address too: `//?/` inside it is the owner's, not a path to make plain.
+    let c = checked([commit_plan(&[]), Ok(CliOutput::data(Value::Null))]);
+    let removed = c
+        .world
+        .repo
+        .git_command()
+        .args(["remote", "remove", "origin"])
+        .output()
+        .unwrap();
+    assert!(removed.status.success());
+    adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    let address = "https://example.invalid//?/acme.git";
+    let before = c.confirm.shown().len();
+    adopt::adopt_apply_with(&c.core, AdoptStepKind::Origin, None, None, Some(address)).unwrap();
+    let message = &c.confirm.shown()[before].message;
+    assert!(message.ends_with(&format!("\n{address}")), "{message}");
+}
+
+/// No invisible or reordering character reaches a confirm: a gate command refuses control, zero-width, bidi and
+/// byte-order characters; an address is printable ASCII only.
+#[test]
+fn gate_command_and_remote_address_refuse_invisible_characters() {
+    use caster_app::adopt::{GateCommand, RemoteAddress, invisible};
+    for bad in [
+        "make\u{200B}test",
+        "make\u{200F}test",
+        "make \u{202E}tset",
+        "make\u{2028}test",
+        "make\u{2060}test",
+        "make \u{2066}x\u{2069}",
+        "\u{FEFF}make",
+        "make\u{85}test",
+        "make\u{1b}[31m",
+    ] {
+        let e = GateCommand::new(bad).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{bad:?}");
+        assert!(bad.chars().any(invisible), "{bad:?}");
+    }
+    for good in ["echo café", "make test && npm test -- --ci", "pytest -k 'not slow'"] {
+        assert_eq!(GateCommand::new(good).unwrap().as_str(), good);
+    }
+    for bad in [
+        "https://exämple.invalid/acme.git",
+        "https://example.invalid/acme\u{200B}.git",
+        "https://example.invalid/\u{202E}tig.emca",
+        "git@example.invalid:acme\u{FEFF}.git",
+        "https://example.invalid/acme\u{a0}.git",
+        "ssh://git@example.invalid/acmé.git",
+    ] {
+        let e = RemoteAddress::new(bad).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{bad:?}");
+        assert!(e.message.contains("printable ASCII"), "{bad:?}: {}", e.message);
+    }
+}
+
+/// An https address takes no user part, so no user or token is written to `.git/config`; ssh and scp-like addresses
+/// keep theirs.
+#[test]
+fn an_https_origin_takes_no_user_part() {
+    use caster_app::adopt::RemoteAddress;
+    for bad in [
+        "https://git@example.invalid/acme/acme.git",
+        "https://x-access-token@github.com/acme/acme.git",
+        "https://bob@example.invalid:8443/acme.git",
+    ] {
+        let e = RemoteAddress::new(bad).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{bad}");
+        assert!(e.message.contains("no user part"), "{bad}: {}", e.message);
+    }
+    for good in [
+        "https://example.invalid/acme/acme.git",
+        "https://example.invalid:8443/acme/acme.git",
+        "ssh://git@example.invalid/acme/acme.git",
+        "git@github.com:acme/acme.git",
+    ] {
+        assert_eq!(RemoteAddress::new(good).unwrap().as_str(), good);
+    }
+}
+
+/// A project cloned with its caster.toml has no record of `caster init` on this machine: `adopt commit` answers
+/// NOT_FOUND with the `caster init` remedy, the Commit step is skipped, and Open project does not wait on it. Any
+/// other failure still blocks Open project.
+#[test]
+fn a_cloned_project_without_an_init_record_skips_the_commit() {
+    let no_record = || {
+        Ok(CliOutput::error(
+            CasterError::new(
+                ErrorCode::NotFound,
+                "no record of caster init for this checkout: adopt it first",
+            )
+            .with_run("caster init"),
+        ))
+    };
+    let c = checked([no_record()]);
+    let view = adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(view.steps[4].state, AdoptStepState::Skipped, "{:?}", view.steps[4]);
+    assert!(
+        view.steps[4].note.contains("did not run on this machine"),
+        "{:?}",
+        view.steps[4]
+    );
+    assert_eq!(view.current, Some(AdoptStepKind::Origin));
+    assert!(view.ready);
+    let mode = adopt::setup_open(&c.core).unwrap();
+    assert_eq!(mode.mode, ModeWord::Project);
+
+    // Another NOT_FOUND (another remedy) is a failure: Open project still waits.
+    let other = Ok(CliOutput::error(
+        CasterError::new(ErrorCode::NotFound, "not inside a git repository").with_run("git init"),
+    ));
+    let c = checked([other]);
+    let view = adopt::adopt_plan(&c.core, AdoptStepKind::Commit, None).unwrap();
+    assert_eq!(view.steps[4].state, AdoptStepState::Failed, "{:?}", view.steps[4]);
+    assert!(!view.ready);
+    assert_eq!(adopt::setup_open(&c.core).unwrap_err().code, ErrorCode::Usage);
 }

@@ -174,7 +174,8 @@ pub(crate) fn run(ctx: &Ctx, _input: AdoptCommitInput) -> Result<AdoptCommitOutp
         return Ok(out);
     }
     // The hooks are committed executable: Windows records no executable bit by itself.
-    let hooks_prefix = format!("{}/", cfg.git.hooks_path.trim().trim_matches('/').replace('\\', "/"));
+    let hooks_rel = cfg.git.hooks_path.trim().replace('\\', "/");
+    let hooks_prefix = format!("{}/", hooks_rel.trim_start_matches("./").trim_matches('/'));
     let (hooks, files): (Vec<&String>, Vec<&String>) = paths.iter().partition(|p| p.starts_with(&hooks_prefix));
     for (list, exec) in [(files, false), (hooks, true)] {
         if list.is_empty() {
