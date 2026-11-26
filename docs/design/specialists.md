@@ -1,0 +1,1011 @@
+# Specialists: a team on caster
+
+Status: proposed, 2026-11-26; made generic the same day.
+
+This document designs specialists for caster 0.3: a mechanism any project can use. It came from a seven-way research
+sweep, four competing designs scored by three judges, and five critiques of the merged result (invariants,
+feasibility, owner, scenarios, simplicity). Anchors are `path:line` in caster at `4139e08`, checked against the code.
+
+**Everything named here is an example.** The fronts (graphics, skills, design), the display names ("Blable",
+"Zezinho", "Tati") and the paths come from an imagined game project, because a game has the hardest fronts to prove
+(look, feel, sound). A project chooses its own specialists when it hires them; their names live in that project's
+`caster.toml`, never in caster's code and never in a prompt. caster ships the mechanism only: no specialist, no
+roster. caster's own development does not use it (AGENTS.md).
+
+## The idea
+
+**What the owner gets.** A team. The **Head**, today's development front promoted to senior, plans all work and builds
+what nobody else owns. Under it work **specialists**, mid-level staff with a name the owner chose and an area. In the
+example game project, Blable runs graphics, Zezinho builds skills, and Tati designs and hands its skill work to
+Zezinho; a web project might hire a front for its screens and a review-only front for security. Each one first
+prepares: it researches its area with sources, writes the rules it will follow for the owner to approve, builds its
+pipeline, and gets an exam it cannot edit. Then the owner asks by name, and what comes back carries a proof they can
+open.
+
+**How it feels.** These are the lines the owner will see (example names and work):
+
+- Hiring: "Blable entrou na equipe (frente: gráficos). Pesquisa hoje; as regras chegam para você aprovar (~10 min).
+  Enquanto isso ele já trabalha, com selo provisório."
+- Asking, in their own Claude Code session: `Zezinho, faz uma skill de chain lightning` → "Anotado para o Zezinho
+  (R12). Começa em 1 min; `cancela R12` se mudou de ideia."
+- The quote: "Zezinho precisa de uma spec da Tati antes. Tati escreve a spec, Zezinho faz a gema, Blable o raio, o
+  Head põe um som provisório. 4 tarefas; pronto amanhã cedo."
+- Delivery: "Chain lightning pronta · comprovada: DPS a +2,1% do alvo nos níveis 1, 10 e 20; nunca acerta o mesmo
+  alvo duas vezes [ver captura]."
+- A correction: "Isso é correção do GFX4-S9 (raio fino). Proposta: vira teste 'arco ≥ 3 px na câmera de jogo'.
+  [confirmar] [é só gosto]", then "Pronto: raio fino agora reprova sozinho."
+- Morning: "Ontem: Zezinho entregou 2 skills comprovadas; Blable espera você em 3 capturas (~9 min); Tati tem 1
+  pergunta."
+
+**The Head and the specialists.** Every step still runs on one of caster 0.2's confined roles. A specialist adds text
+and data to those steps (its charter, its standards, the owner's notes, the checks its work must pass), never a right.
+The Head is the specialist with the reserved ID `head`: it plans for everyone, owns the architecture and the measuring
+instruments, and its review lenses apply to every slice.
+
+**The lifecycle in five lines.**
+
+1. **Hire.** The owner names an area; caster drafts the specialist; they confirm once.
+2. **Prepare.** Research, rules (the owner approves), pipeline, exam (the owner approves). Work starts at once, marked
+   provisional.
+3. **Trial.** Real work under the new rules, compared blind against a plain lane; the owner confirms the hire.
+4. **Work.** Requests by name; every merge carries a receipt; taste comes to the owner, measurable work is spot-checked.
+5. **Learn.** A correction the owner confirms becomes a check every later deliverable must pass.
+
+**What makes quality proven.** The engine, not the specialist, runs the checks: programs defined on the integration
+branch, measuring the would-be merge result, writing evidence with hashes. A merge without a passing receipt is refused.
+The specialist drafts its rules and exam only in slices an owner act opened, the owner approves each change bound to one
+commit, and a ratchet refuses any change that weakens the exam. What a program can measure never escapes twice; what
+only the owner can judge becomes a rule and an item on their checklist.
+
+**The MVP, in three cuts.**
+
+- **MVP-1, the team (9 items).** Specialists, per-specialist steps, names in the app, hiring, requests by name, and
+  rules that change only in slices the owner opens, with their commit-bound Allow. A project can hire and work with
+  specialists here; every deliverable is provisional and judged by the owner.
+- **MVP-2, the proof (11 items).** Proof jobs, evidence for the reviewer, merge refusals, the ratchet, machine leases,
+  baseline acceptance. Receipts read `passed` or `claimed`.
+- **Cut B, oversight and learning (11 items).** Trials, certification, sampling, corrections, teach notes, hand-off
+  follow-ups, the Team view, the digest. Only then can a deliverable read *comprovado*.
+- Each cut is built and tested on fixture projects, cut into one-session changes when it starts (§11). Once all three
+  have merged, the 0.3 acceptance runs all of 0.3 end to end on a new project made for the test (§11).
+
+## 1. Principles and vocabulary
+
+### 1.1 Two rules, and what they promise
+
+- **The gate and the merge stay mechanical.** Every check that can fail a merge is a program the engine runs, defined
+  on the integration branch. No model runs inside the gate or the merge (R-GATE-01, R-ACC-01).
+- **A specialist never holds the pen on its judge.** It drafts its canon and exam only in charter slices an owner act
+  opened; each change merges only with the owner's Allow bound to one commit; the ratchet refuses weakening; the
+  evidence comes from the engine.
+
+The run-time promise, stated exactly: the engine runs no command line a model wrote (BR011), and runs a model-written
+program as a judge only after the owner allowed its exact bytes. Model-written code does run as the measured subject
+(the project's build and its tests), as it already does in 0.2's gate, with the owner's user rights (§7.9).
+
+### 1.2 The owner's words
+
+The owner needs at most ten words, all pt-BR, all used by the app and the digest: **equipe** (the Head and the
+specialists); **Head** (sênior) and **especialista** (pleno); **frente** (a specialist's area; *abrir frente* is to
+hire); **regras** (the canon); **prova** (the exam); **comprovante** (the receipt: *comprovado*, *provisório*, *medido*,
+*aprovado por você*, *sem comprovante*); **período de experiência**, **efetivado**, **em observação** (uncertified,
+certified, after an escape); **escapou** (a defect the owner reports); **ensina** (a note the owner adds); **orçamento**
+(a request's size and time).
+
+### 1.3 Terms
+
+caster's terms keep their meaning (README.ai.md §2). New ones:
+
+| Term | Meaning |
+|---|---|
+| Specialist | An area declared in `[specialists.<id>]`: tracks, a directory, owned paths, task classes, derived state. It specializes existing role steps; it is neither a role nor a persona. |
+| Display name | The owner's label in the app, CLI, questions and digest; replaced by the specialist ID before any prompt. |
+| Specialist directory | `specialists/<id>/`: `canon/` (charter, standards, owner notes) and `proof/` (the exam), both protected; `playbook/` and `research/`. Data and text, never executable code. |
+| Item | One check of the exam. A **producer** item runs the project (a game, an app, a simulation) and records artifacts; a **judge** item analyzes files. |
+| Instrument | The program an item runs; only under `[proof] instrument_paths`, written by the Head's charter slices. |
+| Class | A kind of deliverable (`graphics.vfx`) with path globs: **verifiable**, **taste** or **unjudged**. The unit of oversight. |
+| Charter track | `<TRACK>0` (`GFX0`, the Head's `HQ0`). Steps `S<n>` change the directory; trials `T<n>` and controls `C<n>` never do. |
+| Proof job | The one new step kind: mechanical, run by a worker process outside the tick, on the would-be merge commit. |
+| Receipt | The ledger line `proof.ran` for one (lane head, integration head) pair. |
+| Golden, known-bad, mutant | An artifact an item must pass; one it must fail; a known-bad a Head operator makes from a golden. |
+| Ratchet | The check that an exam change never weakens the exam: static at merge, a kill table in a proof job. |
+
+## 2. Per-project settings, with defaults
+
+caster decides nothing about a project's team. Which specialists exist, their names, areas and order of hiring are
+the project's, chosen by its owner when they hire (§6.1); a project that hires none runs as in 0.2, the Head alone.
+What the owner can tune lives in the project's `caster.toml`, with these defaults:
+
+| Setting | Where | Default |
+|---|---|---|
+| What always reaches the owner | `taste = true` on a class (§3.1) | the templates mark as taste every class whose quality only the owner can judge: look, feel, all audible content, layout feel, a feel spec; every other class is verifiable and spot-checked |
+| Asking by name in their own Claude Code session | `[owner] vocative` | `true`, effective only once facts U1 and F-ENTRY are confirmed on that machine (§13); the terminal and the app work regardless |
+| Grace before intake | `[owner] request_grace_s` | 60 seconds, so a misfire costs one `cancela` |
+| Quotes that wait for the owner's go | `[owner] quote_hold_over` | above 15 tasks |
+| Spot-check rate per verifiable class | `sample` on the class | set by the template per class (for example vfx 0.33, shader 0.2, pipeline 0.1); never below 0.05 |
+| Observation after an escape | fixed | ten deliverables sampled at 1.0 |
+| Absence | `[owner] away_after_days` | 3 |
+
+pt-BR words for every new act, English kept, as for 0.2's acts. Asked in each hire's research slice with no default,
+since money and legal are the owner's: AI-generated shipped content, purchases, paid generation. Not a setting:
+instruments are protected, because the locks of §7.7 rest on it.
+
+## 3. A specialist
+
+### 3.1 Configuration: trusted, protected, owner-written
+
+The example game project, with the Head and one graphics front; every value below is that project's, not caster's:
+
+```toml
+schema = 2                     # required once a table below exists: caster 0.2 refuses the file
+
+[proof]
+instrument_paths   = ["tools/proof/**", "game/testbed/**", "bench/budgets.toml"]   # Head charter only
+night              = "01:00-07:00"
+keep_caches        = ["game/.godot/", "obj/", "bin/"]
+unmeasured         = ["assets/src/**", "refs/"]        # sparse checkout skips them in proof trees
+env                = ["MSBUILDDISABLENODEREUSE=1", "UseSharedCompilation=false"]   # added to the cleared environment
+fingerprint        = ["godot --version", "dotnet --version", "blender --version"]   # recorded in every receipt
+evidence_cap_mb    = 64
+evidence_keep_days = 90
+max_jobs           = 1
+
+[specialists.head]             # the reserved ID
+name    = "Head"
+slices  = ["F*", "CORE*", "H*"]  # the project's own tracks; the digit is its milestone
+charter = "HQ0"
+owns    = ["src/Core/Stats/**", "src/Core/Sim/**", "src/Core/Commands/**", "src/Core/Probe/**", "tools/dev/**", "schemas/**"]
+lenses  = ["architecture", "budgets", "correctness", "tests"]
+
+[specialists.graphics]
+name     = "Blable"
+scope    = "The game's look and its pipeline: art bible, look-dev presets, shaders and outlines, VFX, Blender pipeline."
+slices   = ["GFX*"]
+charter  = "GFX0"
+owns     = ["game/shaders/**", "game/look/**", "game/vfx/**", "game/data/effects/**", "tools/blender/**"]
+lenses   = ["look", "readability", "correctness", "tests"]
+produces = [{ path = "game/look/*.tres", to = ["world"] }]
+
+[specialists.graphics.classes]
+look     = { taste = true,  paths = ["game/look/**"] }
+vfx      = { sample = 0.33, paths = ["game/vfx/**", "game/data/effects/**"] }
+shader   = { sample = 0.2,  paths = ["game/shaders/**"] }
+pipeline = { sample = 0.1,  paths = ["tools/blender/**"] }
+```
+
+- The directory is always `specialists/<id>/`. `specialists/*/canon/**`, `specialists/*/proof/**` and
+  `tools/proof/**` join caster's built-in protected defaults (`crates/caster-contracts/src/config.rs:240-251`), so
+  the hooks' degraded mode, built from `ProjectConfig::default()` (`crates/caster-hooks/src/spec.rs:266-272`), still
+  protects them.
+- `caster.toml` is protected and read only from the trusted copy (R-CFG-01): no lane can hire, rename, unpause or
+  widen a specialist, or narrow a class's paths.
+- A front may own nothing (`owns = []`): its items and lens still apply through `affected_by` (§3.3), so a
+  review-only front (security, accessibility) is configuration, not a caster feature.
+- Retiring a specialist is `paused = true`, kept: it starts nothing, and its items keep guarding through `affected_by`.
+
+### 3.2 Its directory
+
+```
+specialists/graphics/
+  canon/     PROTECTED           charter.md, standards.md, notes.md (engine-written)
+  proof/     PROTECTED, RATCHET  exam.toml, rubric.toml, mutants.toml, data/, golden/ (Git LFS), known-bad/,
+                                 debt.toml (engine-written)
+  playbook/                      procedures/*.md, lessons.md (cites slice IDs, never findings)
+  research/                      dossier.md, with sources
+```
+
+Nothing here is executable. Instruments live only under `[proof] instrument_paths`, so a charter lane cannot write a
+program the engine will run as a judge.
+
+### 3.3 The exam
+
+```toml
+# proof/exam.toml (caster.exam/1)
+[items."graphics.capture"]
+kind        = "producer"
+tier        = "baseline"
+label       = "captura igual à de referência"          # owner-facing
+instrument  = "tools/proof/capture.py"
+uses        = ["tools/proof/capture.py", "tools/proof/lib/**"]   # the whole tool chain
+args        = "--scene {scene} --out {out}"
+scenes      = ["lookdev", "zone1"]                     # accepted values; the engine always adds the first
+lease       = "display"
+affected_by = ["game/**", "src/Core/**"]               # what can move its result, whoever owns it
+threshold   = { flip_mean_max = { value = 0.06, direction = "lower_is_tighter", noise_floor = "GFX0-S3@3f2a91c0" } }
+
+[items."graphics.palette"]
+kind        = "judge"
+tier        = "metric"
+instrument  = "tools/proof/palette.py"
+uses        = ["tools/proof/palette.py", "tools/proof/lib/**"]
+from        = "graphics.capture"                       # analyzes that item's artifacts
+inputs      = ["specialists/graphics/proof/data/palette.toml"]
+args        = "--sheet {from}/sheet.png --palette {input:0}"
+affected_by = ["game/**"]
+threshold   = { de00_max = { value = 4.0, direction = "lower_is_tighter" } }
+
+[classes.vfx]
+required     = ["graphics.capture", "graphics.palette", "graphics.flash", "graphics.particle-budget"]
+fail_to_pass = ["graphics.particle-budget"]
+
+[regression]                   # run when a diff touches an item's affected_by but none of its classes
+items      = ["graphics.capture", "graphics.palette"]
+args       = { scene = ["lookdev", "zone1"] }
+budget_min = 10
+
+[nightly]                      # quiet items: the integration head at night, never per slice
+items = ["graphics.frame-share"]
+
+# proof/mutants.toml: specs the Head's operators turn into known-bad artifacts
+[[mutant]]
+item   = "graphics.outline"
+op     = "line_erode"          # an operator under tools/proof/mutate/
+params = { px = [1, 3] }       # each run draws from OS randomness and records the value
+golden = "golden/g2.png"
+```
+
+The exam lint (SP10) checks at proof and at merge:
+
+- **No severity on items.** Every required item must pass, and a failure is a MUST finding; severity stays on rubric
+  items. Membership lives on the class (`required`, `fail_to_pass`).
+- **Every file an item runs or reads is trusted.** `instrument` and `uses` lie under the instrument paths; `inputs`
+  lie under protected paths and outside the measured specialist's `owns`; a threshold may come from a hand-off file
+  through `threshold_from = { path, key }`, read at the integration head, never from the lane tree.
+- **Thresholds** carry a `direction` or a band `{ min, max }`. A noise-floor threshold cites a receipt, and a noise
+  floor of zero is refused: a deterministic render is not a noise model.
+- **Quiet items never appear in a class's `required`**; bench, frame-time share, soak and long mix captures run in
+  `[nightly]` (§8).
+
+### 3.4 Who writes what
+
+| Path | Who may write it | Mechanism |
+|---|---|---|
+| `[specialists.*]`, `[proof]` | the owner | `caster.toml` is protected; R-CFG-01; schema 2 |
+| `canon/**` (but `notes.md`), `proof/**` | the lane and fixer of that specialist's charter `S` slice; the owner | hook exemption (soft, §9.3); at merge, the charter check and an Allow bound to the commit (hard); the ratchet |
+| instrument paths | the Head's charter `S` slices; the owner | the same; the kill table runs only after the Allow (§7.6) |
+| `notes.md`, escape known-bads, accepted goldens, `debt.toml` | the engine, from owner acts | engine commits, each recorded as `engine.committed {sha, kind, act}` |
+| `playbook/**`, `research/**` | any slice | ordinary blind review |
+| owned paths | any slice | every affected item runs (R-SPEC-03); a `produces` file only on its producer's track |
+
+### 3.5 What a specialist changes in a step
+
+| Item | MVP | Later |
+|---|---|---|
+| Role | `--agent caster:<role>` as in 0.2 (`crates/caster-claude/src/headless.rs:252-253`); text and data only | — |
+| Contract | `@ops/engine/contracts/<kind>-<id>-<rev8>.md`: the 0.2 contract plus a block rendered from the integration head: the charter's never-list and the no-penalty exit first and never cut, the standards index, the class's required items, the owner's notes quoted as data (≤ 2,000 characters); ≤ 8,000 in all. One file per (kind, specialist, rev) ends the shared-file race (`crates/caster-engine/src/claude.rs:1107-1115`). | — |
+| Tools, MCP | the role's allowlist, unchanged; pipelines as CLIs (in the example, a headless 3D tool and the game engine's headless mode); no MCP server | read-only servers for SPIKE lanes |
+| Skills, rules | none loaded; briefs cite playbook procedures by path | after facts S3, S5, RL |
+| Model | `models.<role>` overrides `[roles.<role>]` | per-specialist effort |
+| Lenses | the specialist's plus the Head's plus any the plan entry adds, never fewer; MUST rubric items always appear | — |
+| Questions | `ask_add` with `group` = the specialist ID; the app shows "<nome> pergunta" | — |
+
+No prompt says "you are <name>": personas give no reliable gain and irrelevant persona detail costs up to about 30
+points (Zheng et al. 2024), while curated knowledge plus verifiers helps (SkillsBench: +16.6 points).
+
+## 4. The Head
+
+- **The senior.** `[specialists.head]` has the same directory (`specialists/head/`); its exam holds the architecture
+  items (in the example game: an allocation-free tick, a replay hash, a schema harness), and its charter track `HQ0`
+  writes the instruments. It is not a role; its steps run as in 0.2.
+- **Planning.** The plan step runs when the plan is empty (0.2) and when a request has no intake outcome (§5.1). "Plan
+  milestone 5" is itself a request, so nothing past the current plan starts without an owner act. Only hired,
+  unpaused specialists are offered, one deliverable finished before the next is widened.
+- **Routing, deterministic first:** the named specialist; the one whose `owns` hold the touched paths; the one whose
+  class paths match; the planner's judgment. Each entry records `route {rule, why}`. `check_plan`
+  (`crates/caster-engine/src/mech.rs:281`) refuses charter-track IDs, a request to S with no slice on S's tracks, and
+  a class of another specialist than the slice's track.
+- **Architecture and budgets.** The Head owns the project's core APIs, schemas, the dev CLI, the instruments and the
+  budgets file (`bench/budgets.toml` in the example), an instrument path, so no production lane can raise its own cap.
+  A specialist needing a contract change reports it under `Open:`; the planner makes it a Head slice its slice depends
+  on, shown as seniority: "Zezinho precisa mudar a API de stats: pediu ao Head (CORE4-S2), que entra antes."
+- **Instruments behind a narrow surface.** A project gives its instruments one narrow way into the product (a probe
+  module, `src/Core/Probe/**` in the example), so most refactors never touch them. A refactor that must change an
+  instrument is a Head charter slice that changes both; the owner allows the instrument diff, and its proof runs with
+  the allowed instrument (§7.6).
+- **Seams** (a feature and its visual effect): charters state the split; `owns` may not overlap (CFG030); a conflict
+  shows up as another owner's item failing, and the Head asks the owner with `group = "seam"`.
+- **Shared hot files** (translation tables, registries, credits) are sharded and rebuilt by `[merge] regen`
+  (`crates/caster-merge/src/merge.rs:530-553`), outside every class's paths and every `affected_by`.
+- **Never.** The Head never judges a deliverable alone and never edits a specialist's exam; its production lanes are
+  not exempt from protection. Writes stay single-threaded per lane.
+
+## 5. How work flows
+
+### 5.1 Asking by name
+
+- **Forms.** The terminal, `caster request <name|head> "<texto>"` (`Effect::Owner`); the app's request box; in the
+  owner's Claude Code session, the vocative `<Nome>, <texto>` or `<Nome>: <texto>` (`Zezinho, faz ...` in the example),
+  or two names joined by `e`. `Equipe,`, `Pessoal,` and `Head,` go to the Head.
+- **Vocative gating.** `match_request` sits beside `match_owner_act` (`crates/caster-core/src/owner.rs:103-113`). It is
+  on only with `[owner] vocative = true` and only from an allowlist of interactive entrypoints (fact F-ENTRY), never
+  from today's denylist (`crates/caster-hooks/src/prompt.rs:42-46`). The hook runs with `timeout 5` and `onFailure:
+  continue` (`plugin/hooks/hooks.json:15`), so a failed hook hands the prompt to the model: the vocative stays off
+  until fact U1 is confirmed on the owner's machine. The terminal and the app work regardless.
+- **Recording.** `owner.act {act: request, to, text}` with provenance; the text is secret-linted as answers are
+  (`prompt.rs:153-158`); the hook blocks the prompt with the acknowledgement as its reason.
+- **Prompt forms** are request, cancel (`cancela R12`) and, in cut B, teach. Acts that approve or weaken a judge
+  (Allow, accept, certify, escape, audit, charter) are terminal or app only, apart from 0.2's short form
+  `allow-protected <ID>`, which now must carry the sha8.
+- **Display names never reach a prompt.** The engine replaces each one (whole word, case and accents ignored) with
+  "the graphics specialist (`graphics`)" before intake or a brief sees the text; the ledger keeps the owner's words.
+- **Grace.** Intake waits `request_grace_s` (60 s), so a misfire costs one `cancela`.
+- **Intake** is a plan step (planner, sonnet) with the roster, the named specialist's charter and the request. It
+  returns `work` (slices with class, touches, lenses, depends, route, optional `rebaseline`) or `answer` (≤ 15 lines
+  from the canon, citing paths, building nothing). Cut B adds `correction` and `lesson` (§6.4). Each outcome has a
+  one-line pt-BR `resumo`. The card shows the task count and an ETA; above `quote_hold_over` (15) it waits for go.
+- **`requests_open`** counts Request acts with neither an intake outcome nor a cancel. The plan trigger
+  (`crates/caster-engine/src/engine.rs:567-584`) becomes `(plan_empty || requests_open) && !plan_pending`, so
+  planning stops once intake has answered.
+
+### 5.2 A chain and its hand-offs
+
+In the example game, one request to the skills front needs a spec from the design front first:
+
+```
+GD4-S7   Gem spec: chain lightning (data row, spec, cue sheet)          R12
+SKL4-S3  Chain lightning gem: behaviour, data                           depends GD4-S7
+GFX4-S9  Chain lightning VFX: arc and impact, cost class B              depends GD4-S7
+H4-S2    Placeholder cue sfx.gem.chain_lightning.zap (no sound front)   depends GD4-S7
+```
+
+- `unmet_depends` (`crates/caster-state/src/next.rs:267-277`) holds the consumers until the spec merges.
+- A consumer item takes its target through `threshold_from`, read at the integration head. A consumer never edits the
+  spec: `merge stage` refuses `FOREIGN_HANDOFF` for a change to a file another specialist's `produces` lists, off that
+  specialist's tracks; its lane reports under `Open:`.
+- A missing cue gets a placeholder, so each slice merges alone; a Head nightly item checks that every cue resolves,
+  and the release check refuses `placeholder = true`.
+- **Cut B.** When a `produces` file merges, the engine appends `handoff.open {file, sha, to}` and the plan trigger
+  adds `|| handoffs_open`, so intake plans consumer slices against the merged spec: that is how a design front's table
+  of six gems becomes six skills without guessing the gems in advance. Entries pin `inputs =
+  ["GD4-S7@<sha>"]`; when a merge changes a pinned file, one card lists the consumers built on the old version.
+
+### 5.3 Someone else changes a specialist's paths
+
+Allowed, and judged by the owner's items: every item whose `affected_by` the diff touches runs, whoever owns the
+paths, with its `[regression]` arguments, and the packet adds that specialist's lens. In the example, a Head change
+confined to `src/Core/Stats/**` runs the skills front's DPS items, because they declare `affected_by = ["src/Core/**",
+"game/data/gems/**", "game/data/balance/**"]`. Undeclared, `affected_by` defaults to the specialist's `owns` plus the
+Head's.
+
+### 5.4 When proof fails
+
+- The proof job runs before review. Each failing item becomes an engine-authored MUST finding (`Finding` gains
+  `source = "proof"`, `crates/caster-contracts/src/review.rs:114-126`) with the evidence path, which the reviewer
+  cannot drop; review, decide and fix run as for any finding.
+- The fixer's commit triggers one proof job. After two proof-and-fix rounds with a failing item, the slice is flagged
+  `blocked` (new `Flag`, `crates/caster-contracts/src/state.rs:53-75`) with an owner card.
+- **Cut B.** The decider gains `blocked-upstream <ID|specialist>`: it parks the slice and opens a request to the
+  input's owner ("SKL4-S3 espera a Tati: alvo de DPS inalcançável com GD4-S7"). A suspected origin is a suggestion;
+  only the owner's Escape charges a specialist.
+
+### 5.5 Talking to the team
+
+One question is a request answered by intake. A conversation (cut B) is `/caster:consult <nome>` or `/caster:consult
+Head`, owner-typed skills (fact F-DMI) that load the charter, standards, notes and the engine fields of the last ten
+receipts (never instrument output) as quoted data; for the Head, the roster, plan and open requests ("Head, como está
+o marco atual?"). They edit nothing and end with a line the owner can send.
+
+## 6. Lifecycle
+
+### 6.1 Hire
+
+`/caster:hire <area>`, an owner-typed skill, asks a few questions and drafts in `build/hire/<id>/` the config block, a
+charter skeleton from a template (`visual` or `basic`), the class paths and the preparation slices, citing any
+research dossier by path. It prints one command for the owner's terminal, or the owner confirms in the app:
+`caster specialist hire graphics --from build/hire/graphics`.
+
+That op is an owner act (`Effect::Owner`: a terminal on stdin and stdout, no agent marker, no agent host among the
+ancestors, `crates/caster-op/src/env.rs:203-222`). It validates (CFG030-035), shows the diff, writes the block and the
+directory skeleton, commits, records `hire`, and opens the preparation slices with `depends`, plus `HQ0` slices for
+any instruments or operators the template needs that the Head lacks. It flags evidence media the app cannot show
+(video, string tables) as caster work.
+
+### 6.2 Preparation
+
+The example graphics front's charter track, `GFX0`:
+
+| Slice | What happens | Owner act |
+|---|---|---|
+| `GFX0-S1` research | A SPIKE lane with web tools writes `research/dossier.md` with sources; taste questions carry defaults. | answers |
+| `GFX0-S2` canon | Charter, standards and `proof/data/`, under the exemption. Merge refuses; the card renders each file at the refused commit. | Allow, bound to it |
+| `GFX0-S3` pipeline | Tools and production code in owned paths, with tests; its proof job runs the noise-floor item (one capture ten times). | none |
+| `GFX0-S4` exam | Items citing S3's noise floor; goldens accepted from evidence (§6.5); mutant specs; the kill table runs. | Allow; accept |
+| `GFX0-S5` rubric, playbook | Binary rubric items, each tied to a golden; procedures. | Allow |
+
+Production does not wait: until certification every deliverable is provisional. A specialist never opens its own
+charter slice, approves its own canon or confirms its own hire.
+
+**Existing content.** When a specialist's first exam merges into an area that already holds work (Head-built UI,
+placeholder cues), the engine runs its regression items over the integration head and commits `proof/debt.toml`: the
+current failures per item and path. Regression runs then fail only on new debt, class-required items stay absolute,
+and the ratchet lets the list only shrink; a card offers the owner a backfill request.
+
+### 6.3 Trial and certification (cut B)
+
+- **Trial slices** (`GFX0-T1`, `T2`) are real work on the charter track, with no directory-write exemption; BR010
+  applies with the class they test.
+- **The control** (`GFX0-C2`) rebuilds T2 as a real baseline: a brief without the block or playbook citations, reads of
+  `specialists/graphics/**` soft-denied and recorded, the same items, proof only. The comparison is mechanical (items
+  passed first time, cost from `step.ended`); the owner's blind A/B is for taste classes. A persona arm runs once in the
+  same comparison, which settles the persona question.
+- **Certify.** `certify <name> <classes>` (*efetivar*) is an owner act carrying `{exam_hash, models, trials}`:
+  `exam_hash` over `proof/**`, `models` the resolved IDs from each step's `system/init` line (fact F-MODEL). It is not
+  an `[[owner_gates]]` entry: a sign-off is permanent (`crates/caster-core/src/owner.rs:45-49`), its card never
+  returns (`crates/caster-state/src/next.rs:238-252`), and it would mark later charter slices signed off
+  (`crates/caster-state/src/derive.rs:587-594`).
+- **Class state is derived:** `certified` when the latest certify act is newer than the latest void, else
+  `provisional`. A void is a loosening of an item the class requires, or a resolved model ID that differs from the pin
+  (an unreadable one counts). Tightening, notes and accepted baselines never void. After a void, the certification
+  card returns once 10 audited deliverables passed, or when the owner asks.
+
+### 6.4 Oversight (cut B)
+
+| Class kind | Merges on | The owner sees | After an escape |
+|---|---|---|---|
+| Verifiable | proof, review, decide | a hidden sample after merge at its dial (0.5 while provisional, never below 0.05) | `watch`: sampled at 1.0 for 10 deliverables |
+| Taste | proof, review, decide; marked `medido` | every deliverable, batched in Needs you | a failed audit is an escape |
+| Unjudged | proof, review, decide | nothing; receipts stay `claimed`; the charter names an outside review | — |
+
+- **Samples.** OS randomness after the merge commit exists, so no lane knows it will be audited; the owner answers
+  before seeing the reviewer's verdict; a sample never holds a merge.
+- **Escape and correction.** An escape yields a pending known-bad, a fix slice and a charter check slice opened by the
+  same act; the check slice merges without another Allow when the ratchet finds it strictly tightening. Intake's
+  `correction` outcome proposes the escape with the slice and cause the Head chose, and the owner's one click is the
+  act. When no program can catch the defect (sound character), it adds a similarity-to-rejected item or an owner-tier
+  note.
+- **Teach.** `ensina <nome>: <texto>` appends a note at once (engine commit); past 2,000 characters, a card proposes
+  promoting notes into canon.
+- **The headline number** is the repeat rate: an escape is a repeat when its known-bad names an item locked when the
+  escaped deliverable merged, or when the owner marks it "de novo", so taste repeats count too.
+- **Absence.** After `[owner] away_after_days` (3) without an act, no new taste build starts, nor any slice depending
+  on an unaudited taste deliverable. Samples older than 7 days collapse into one return batch ranked by dependents; a
+  failed audit raises one look-back card listing what was built on it.
+- **Dependencies.** `audit:<ID>` waits for a taste deliverable's audit; `gate:<name>` for a milestone gate.
+
+### 6.5 Moving a baseline
+
+A ratchet that only tightens would deadlock on every intended change: a new generator moves the expressive range, a
+float reordering moves the replay hash, a new look moves every golden. Three acts move a reference, each bound to a
+commit, none by the specialist.
+
+- **Accept, with the change that causes it.** A plan entry may carry `rebaseline = ["world.expressive-range"]`; its
+  proof job runs those items in report mode and keeps their evidence as candidate goldens. `merge stage` refuses
+  `REBASELINE_PENDING` until the owner's `accept <ID> <sha8>` on a before-and-after card, then writes the accepted
+  evidence into `proof/golden/` inside the same merge commit, as it writes regen output. Every mutant must still fail
+  against the new goldens. The certificate stands.
+- **Re-measure the environment.** Every receipt records a fingerprint (the output of `[proof] fingerprint`, the GPU
+  driver, the OS build). When it changes, a proof job re-measures the noise floors and re-captures every golden at the
+  integration head; one card shows old against new with a FLIP map each, and the owner's accept commits them.
+  Thresholds never move.
+  Until then, baseline items whose goldens carry another fingerprint report `env-changed`: they do not count as passed
+  and do not block. This is the one deliberate non-gating case, for the owner's own toolchain updates only.
+- **Loosen.** `allow-protected <ID> <sha8> --loosen <item>.<field>=<value>`: the ratchet accepts exactly those
+  changes, and every class requiring the item loses its certificate.
+
+A change of taste ("menos saturado") is a charter change of the standards (one Allow) plus a production slice with
+`rebaseline` items (one accept). A sweep listing merged work that fails the new reference comes later.
+
+## 7. Proof
+
+### 7.1 Labels
+
+A receipt is `passed` (every required and affected item ran and passed), `failed`, or `claimed` (no exam covers the
+touched paths, or only `env-changed` items are missing). A timeout, crash, deferral or missing result is a failure.
+
+| Class | Passed, class provisional | Passed, class certified | After the owner's audit |
+|---|---|---|---|
+| Verifiable | `provisório` | `comprovado` | `comprovado · conferido` |
+| Taste | `medido` | `medido` | `aprovado por você` |
+
+`unkilled` items (§7.6) may fail work, but their passes never count toward `comprovado`. Until cut B every class is
+provisional.
+
+### 7.2 Tiers
+
+| Tier | Examples | Check of the check | Fails work | Passes work alone |
+|---|---|---|---|---|
+| static | schemas, a minimum warning time, a licence allowlist, asset sidecars, a type check | kill table | yes | yes |
+| metric | palette ΔE00, contrast, flash rate, true peak, bundle size | noise floor; kill table | yes | yes |
+| baseline | FLIP mean against a golden screenshot, golden output tables, seed-sweep histograms | golden provenance; kill table | yes | yes |
+| simulation | 1,000-seed sweeps, balance simulations, load runs | named RNG streams, replay hash, seed offset | yes | yes |
+| judge | rubric items the reviewer answers from evidence | goldens; later, owner labels | a FAIL is a finding | never |
+| owner | look, feel, sound character, tone of copy | the owner is the reference | as an escape | yes |
+
+Vision models score 45-53% on visual regression and fine detail (VideoGameQA-Bench), LLM judges fail bad work under
+25% of the time, and audio metrics barely track listeners: a judge FAIL is information, a judge PASS is weak.
+
+### 7.3 The proof job
+
+The engine runs every mechanical step to its end inside one tick (`crates/caster-engine/src/engine.rs:14-16`,
+`:1358-1380`), and recovery fails a mechanical step it stopped in (`engine.rs:870-887`); a capture set or a seed sweep
+cannot run there. So `Proof` runs as a **job**: the engine starts a worker process through a `Jobs` trait beside
+`Agents` (start, poll, alive, cancel), tracks it by pid and start time, and reconciles results in tick step 1. Jobs
+count against `[proof] max_jobs`, not `max_agents`; recovery re-attaches a live worker and re-runs only items with no
+result. The worker is no registry op, so no agent can call it, and a run the engine did not start yields no receipt.
+
+1. **When.** After a build, after each fix commit, and before merge when the receipt is stale.
+2. **Subject.** The would-be merge commit: `git merge-tree --write-tree` (wrapped at
+   `crates/caster-io/src/gitx.rs:581`) plus `git commit-tree`. On a conflict the slice first takes 0.2's conflict path.
+3. **Items.** The required items of every class whose paths the diff touches, plus the planner's class; every item
+   whose `affected_by` the diff touches, with its `[regression]` arguments; the brief's `proof:` lines. Definitions
+   come from the integration head. The planner's class is only a lower bound, so a VFX change classed `pipeline` still
+   runs the VFX items.
+4. **Tree.** Two persistent engine-owned worktrees, `<worktrees>/.proof/display` and `.proof/headless`, gitignored
+   and outside every path the project's tools scan. Each run:
+   - every git command runs with `-c core.hooksPath=<an empty engine dir> -c core.fsmonitor=false`, since the
+     project's hooks path is relative (`crates/caster-hooks/src/spec.rs:290`) and a checkout would run the lane's hooks;
+   - `checkout -f --detach <subject>`, then `clean -ffdx` except `[proof] keep_caches`;
+   - each trusted path (instrument paths, every `proof/`, every item's `inputs`) is emptied and restored from the
+     integration head, so files the lane added there are gone; a path missing at the integration head fails closed;
+   - sparse checkout skips `[proof] unmeasured` (in the example, source art and the owner's references), and
+     `lfs.fetchinclude` covers only what items read and the goldens, so imports and builds stay incremental.
+5. **Arguments.** Values match `[a-z0-9][a-z0-9._=-]*` (BR011: no leading `-`), a `{scene}` must be in the item's
+   `scenes`, and each value fills the item's own template. The engine runs no command a model wrote.
+6. **Run.** Each instrument starts with a cleared environment plus an allowlist (`PATH` from the trusted config,
+   `SystemRoot`, a fresh `TEMP`, and `[proof] env`), Python with `-I`, in a Windows Job Object, with a per-item
+   timeout. It writes `result.json {value}` and artifacts into a fresh directory
+   outside the ops dir. A seed offset and camera jitter within the item's range are drawn and recorded.
+7. **Results.** The engine kills the job object's tree, hashes the artifacts, moves them to
+   `@ops/evidence/<ID>/<sha>/<item>/` with a manifest, and compares `value` with the integration head's threshold
+   itself; an instrument's own `pass` is ignored.
+8. **Fail-to-pass.** Flagged items run on the integration head too and must fail there; base results are cached by
+   (item, args, integration sha).
+9. **Receipt.** `proof.ran {id, lane_head, integration, subject, items, variation, fingerprint, label}`.
+
+`lane setup` moves onto the same runner (it runs inside the tick today, `crates/caster-engine/src/mech.rs:443-481`),
+so a lane's first long import or build never freezes the loop.
+
+### 7.4 Evidence
+
+- **Canonical copy.** `@ops/evidence/<ID>/<sha>/<item>/` plus `manifest.json` (sha256, item, instrument hash,
+  command, bytes), outside git.
+- **Caps.** An item over `evidence_cap_mb` fails (`EVIDENCE_TOO_LARGE`); instruments write contact sheets and 1:1
+  crops of at most 1,000 px, at most 12 images per review (fact F-IMG).
+- **Retention.** An unmerged slice keeps its latest bundle, a merged one `evidence_keep_days`; the engine's `evidence
+  gc`, which has no op, deletes the rest.
+- **For the reviewer.** The engine creates `<worktrees>/.evidence/<nonce>/`, outside the lane's worktree and the ops
+  dir, refuses any reparse point on the path, writes every file create-new and read-only, adds the goldens the rubric
+  references (from the integration head), and requires the listing to equal the manifest. It re-hashes before the
+  review and again before `review record`. The lane's scratch (`build/{id}`,
+  `crates/caster-contracts/src/config.rs:342`) is never used, and a build step's process tree is now killed when it
+  ends normally too, not only on stop, timeout or stall (`crates/caster-engine/src/claude.rs:690-697`, `:736-770`).
+  R-REV-02 blinds reviewers only to reviews, decisions and the ops dir (`crates/caster-policy/src/engine.rs:1155-1167`),
+  so no rule changes.
+- **The app** shows evidence by hash beside goldens and plays audio with meters; the owner's gitignored references are
+  shown from the owner's disk, never carried by an agent or packet.
+
+### 7.5 The merge gate
+
+`merge stage` (`crates/caster-merge/src/merge.rs:361`) keeps `PROTECTED_PATH_TOUCHED` and gains:
+
+| Refusal | When |
+|---|---|
+| `PROOF_MISSING` | no receipt for (lane head, integration head) with every required and affected item `pass` |
+| `PROOF_STALE` | the integration head moved and the diff touches an `affected_by` of a receipt item; only a proof job re-runs, with no lane commit and no new review |
+| `CHARTER_SCOPE` | a change under any `specialists/*/canon|proof` or the instrument paths, unless the slice is that specialist's charter `S` slice with a `charter.opened` record (the Head's for instruments) |
+| `FOREIGN_HANDOFF` | a change to a file another specialist's `produces` lists, off that specialist's tracks |
+| `RATCHET` | the static check fails, or the kill table's receipt is missing or failing |
+| `REBASELINE_PENDING` | `rebaseline` items without the owner's accept for this commit |
+| `EXAM_INVALID` | an exam that does not parse at the integration head: every slice touching its class paths or `affected_by` is refused |
+
+`require_base` (`merge.rs:203-218`) still aborts a stage whose base moved. Engine commits are batched per tick.
+Acceptance is unchanged (R-ACC-01).
+
+### 7.6 The ratchet
+
+**Static, in `merge stage`, no code run.** The two exams are normalized and compared:
+
+- items are never removed; an item's `kind`, `tier`, `instrument`, `uses`, `inputs`, `args`, `from`, `lease` and
+  `threshold_from` change only where an Allow's `loosen` names that item and field; `scenes` and `affected_by` only
+  grow; a threshold moves only in its `direction`, which never changes; a band never widens;
+- a class's `required` and `fail_to_pass` only grow, and classes are never removed; `[regression]` only grows;
+- known-bad files and mutant specs are never removed or retargeted; a golden is replaced only by the owner's accept;
+- a new golden's bytes equal evidence in a `proof.ran` receipt whose required items all passed, or come from the owner's
+  accept, or from the owner's own commit: an integration commit no `merged` or `engine.committed` ledger line names
+  (author, committer and trailers are never read);
+- rubric items may be added; changing or removing one needs a `loosen`; each is one binary question of at most 200
+  characters, with no imperative and no "pass" or "answer";
+- a `caster.toml` class with no exam class is refused once the specialist has an exam.
+
+**The kill table, in a proof job.** Every judge item of the candidate exam runs against every golden (must pass) and
+every locked known-bad and mutant (must fail on its item). Mutant parameters are drawn per run from OS randomness and
+recorded, so an instrument cannot memorize mutant outputs. Judge items read files, so this takes seconds and no lease.
+Producer items are ratcheted statically (cameras, seeds, frame counts and durations never shrink). A game-state mutant
+("outline off") is captured once by an engine proof job and kept as an engine known-bad; a behaviour escape keeps the
+failing artifact (the DPS table, the trace), never a commit.
+
+- **Which items count.** An item is killed by a known-bad from an escape, the owner or the engine, or by a mutant a
+  Head operator made from an engine-evidence golden that fails by a near miss (its value within twice the threshold),
+  so "paint it black" does not qualify. Other items are `unkilled`.
+- **Exam data changes** run the integration head's instruments, so nothing a model wrote runs before the owner's Allow;
+  the card shows the kill table.
+- **Instrument changes** show the code diff on the Allow card, never a table that code produced. Only after the owner's
+  Allow for that commit does the engine run the kill table and the slice's proof with the allowed instruments.
+
+### 7.7 Why a specialist cannot weaken its own judge
+
+| # | Lock | Strength |
+|---|---|---|
+| 1 | Canon, exam and instrument paths are protected; the hook exempts only the lane and fixer registered for a charter `S` step, for their own directory, with strict containment (§9.3). | soft |
+| 2 | Changes to them merge only from that specialist's charter `S` slice opened by an owner act (`CHARTER_SCOPE`). | hard |
+| 3 | An Allow naming those paths and the refused commit; a later commit needs a new one. | hard |
+| 4 | The static ratchet over the normalized exam. | hard |
+| 5 | The kill table; unkilled items never prove. | hard |
+| 6 | Golden provenance by ledger records, never commit metadata. | hard |
+| 7 | Every file an item runs or reads is protected and outside the measured `owns`, or a hand-off read at the integration head (R-PROOF-02). | hard |
+| 8 | The subject is measured under a harness rebuilt from the integration head, hooks off; the engine computes pass. | hard for files; soft against lane code (§7.9) |
+| 9 | The rubric enters the hashed packet from the integration head; a rubric rewrite is reviewed under the old one. | soft, hashed |
+| 10 | Escapes become known-bad items by engine commit (cut B). | mechanical |
+
+### 7.8 Model judges
+
+- **MVP.** The reviewer is the only model judge. Its hashed packet (R-REV-03) carries the rubric from the integration
+  head; the review gains a verdict per item (`pass`, `fail`, `cant_tell`); `fail` is a finding of the item's severity,
+  `cant_tell` an owner card with no penalty. Every contract keeps the no-penalty exit: when a task is impossible,
+  underspecified or a taste call, ask with `blocks` (ImpossibleBench: such an exit cut cheating from 54% to 9%).
+- **Later.** Judge steps on the Reviewer role, never on Digest, the fail-closed sink
+  (`crates/caster-hooks/src/role.rs:24`); a judge PASS counts only once owner-labelled negatives measure its
+  true-negative rate.
+- **Never** inside the gate or the merge.
+
+### 7.9 What stays soft
+
+- **Hooks are soft;** the merge refusals, the proof job and the ratchet are the hard backstop.
+- **Lane code runs with the owner's rights.** A lane's Bash and a proof job's build can write any file the owner
+  can, the ops dir and ledger included, and can synthesize input into the owner's windows. caster 0.2 already lives with
+  this for lanes; this design also runs lane-built code unattended. Mitigations: evidence staged outside the ops dir and
+  hashed after the tree is killed; the engine computes pass; receipts only for jobs it started; approval acts (Allow,
+  accept, certify) from a prompt or the app refused while a proof job runs ("espera a prova terminar, ~4 min"). The real
+  fix, a separate low-privilege Windows account for agent steps and proof jobs, is later work.
+- **Caches** kept between proof runs are written by lane-built code, so they are cleared on every fingerprint change
+  and weekly.
+- **Product code can special-case measurement** (detect the capture camera). Run-time variation, review's Goodhart lens,
+  samples and escapes reduce it; nothing closes it. caster is not a sandbox.
+
+## 8. Machine leases and nightly runs
+
+- **Two tokens.** `@machine/display` and `@machine/quiet` are a new convention in `touches`; `overlaps`
+  (`crates/caster-state/src/next.rs:357`) already serializes lanes declaring the same token. The engine's `plan` also
+  counts a running proof job and a fix step whose slice touches the token, since `touches` count today only for
+  slices in `Building` (`next.rs:285-333`).
+- **Display** (captures, flash sequences) needs a visible, unminimized window, since a minimized window renders
+  nothing, but not an idle owner. It runs by day, ideally on a second monitor or a virtual display the instrument
+  places the window on.
+- **Quiet** (bench, frame-time share, soak, long mix captures) needs an idle machine, or its timings are noise. Quiet
+  items never gate a slice: `[nightly]` runs them on the integration head inside `[proof] night`, when it changed,
+  with no agent step running. A failure raises one card listing the merges since the last pass and opens a Head
+  request. The engine holds a keep-awake request while a night job is queued (`DEP caster-engine keepawake`); the
+  owner keeps OS updates out of the night window.
+- **"Libera a máquina."** A one-click owner act (`machine`) lets queued display or quiet work run now: "<nome> precisa
+  da tela por ~6 min. Liberar agora?"
+- **No idle probe.** `GetLastInputInfo` would need `unsafe`, which the workspace forbids (`Cargo.toml:13-14`); the night
+  window and the owner's act cover it.
+
+## 9. caster changes
+
+### 9.1 Config and contracts (SP1, and the slice that adds each field)
+
+- `ProjectConfig` (`crates/caster-contracts/src/config.rs:22-46`) gains `specialists` (with `classes`, `produces`,
+  `models`, `max_parallel`, `paused`) and `proof` (with `instrument_paths`, `night`, `keep_caches`, `unmeasured`,
+  `env`, `fingerprint`, the evidence caps and `max_jobs`); `OwnerSection` gains `request_grace_s`, `quote_hold_over`,
+  `vocative` and `away_after_days`. All are `#[non_exhaustive]` with `Default`, and the defaults are §2's.
+- **Schema 2.** A file holding these tables must say `schema = 2`, so a 0.2 binary refuses it (`ConfigSchemaNewer`,
+  `crates/caster-core/src/config.rs:850-866`) instead of dropping them with a CFG020 warning (`config.rs:683-712`) and
+  losing protection.
+- **Protection.** `protected_paths` (`crates/caster-core/src/config.rs:219-226`) appends each specialist's `canon/**`
+  and `proof/**` and the instrument paths; the hooks (`spec.rs:289`), the merge (`merge.rs:162`, `:230`) and
+  `fix_scope` (`crates/caster-merge/src/review.rs:632`) already call it.
+- **Codes.** Exam content is checked by the exam lint, never as a config error, so a bad exam cannot make the trusted
+  config invalid and drop protection.
+
+| Code | Refuses |
+|---|---|
+| CFG030 | `slices`, `owns` or class `paths` overlapping between specialists |
+| CFG031 | a `charter` that is not `<TRACK>0` or not covered by `slices`; no `head` once a specialist exists |
+| CFG032 | an ID outside `[a-z][a-z0-9-]{0,31}`; a `models` key that is not an engine role |
+| CFG033 | class `paths` outside `owns`; a `sample` outside `[0.05, 1]` |
+| CFG034 | a display name duplicated, equal to an act word (go, hold, sign-off, `cancela`, `ensina`, `aceito`, `escapou`, `efetivar` ...), or shaped like `Q<n>` or a slice ID |
+| CFG035 | a `produces` path inside another specialist's `owns`, or naming an unknown specialist |
+
+- **Contracts.** `PlannedSlice` (`crates/caster-contracts/src/flow.rs:153-165`) gains `class`, `request`, `route`
+  and `rebaseline` (cut B: `inputs`); `SliceNewInput` gains `touches`, `lenses`, `class` and `request`.
+  `ReviewPacket` (`flow.rs:375`) gains `rubric`, `evidence` and `affected`; `Finding` gains `source`; reviews gain
+  per-item verdicts. `StepAgent` (`crates/caster-contracts/src/engine.rs:198`) gains `specialist`; `StepKind` gains
+  `Proof` (`role()` `None`, not an agent, run as a job).
+- **Acts and events.** `ActKind` (`crates/caster-contracts/src/ledger.rs:500-511`) gains `Request`, `Cancel`,
+  `Charter`, `Hire`, `Accept` and `Machine`, then in cut B `Certify`, `Audit`, `Escape` and `Teach`. `OwnerAct` gains
+  `sha`, `loosen`, `request`, `to`, `text`, `classes` and `cause`; `MergeRefused` gains `sha`. New ledger events:
+  `proof.ran`, `ratchet.ran`, `charter.opened`, `engine.committed`, `request.planned`, `request.answered` (cut B:
+  `handoff.open`, `audit.drawn`). New schemas: `caster.exam/1`, `caster.receipt/1`.
+- Schemas and TS types regenerate in the slice that adds each type. `KIND_TEXT` (`app/src/lib/engine.ts:115-118`) is
+  a `Record<StepKind, string>`, so it gains `proof` in the slice that adds the kind.
+
+### 9.2 Engine (SP2, SP3, SP11-SP13)
+
+- `write_contract` (`claude.rs:1107-1115`) writes `contracts/<kind>-<id>-<rev8>.md` through
+  `caster_templates::specialist_contract`; a control gets no block; unused revisions are pruned at engine start.
+- **A nonce, not a probe.** Each contract carries a nonce that a specialist's first step after a Claude Code version
+  change must echo (fact S4); otherwise the specialist pauses with a card. No probe step kind is added.
+- `ClaudeAgents::start` (`claude.rs:1701`) sets `agent.specialist`. `launch_agent` (`engine.rs:1392-1402`) and
+  `may_run` (`engine.rs:497-500`) read `models.<role>` first, so the slow-verdict opus check sees the real model.
+- **Fail-open fallbacks closed.** `role_model`'s `_ => &cfg.roles.lane` (`engine.rs:220`) and `launch_agent`'s
+  `unwrap_or(Role::Lane)` (`engine.rs:1401`) become errors; `actor_of`'s `_ => Actor::Interactive`
+  (`crates/caster-hooks/src/role.rs:101`) gets explicit `Interactive` and `Owner` arms and maps any other role to the
+  confined actor.
+- **Jobs** as in §7.3, with `lane setup` moved onto them.
+
+### 9.3 Hooks, policy and acts (SP4-SP7)
+
+- **Charter slices only by owner act.** `caster charter open <specialist> "<goal>"` (`Effect::Owner`) records the
+  act; the engine adds the next `<TRACK>0-S<n>` in its own process and records `charter.opened {id, act}`. Hire,
+  escape and teach promotion use the same path. `slice new` and `check_plan` refuse charter-track IDs. `slice new`'s
+  agent check reads only environment markers (`crates/caster-state/src/ops.rs:700-701`,
+  `crates/caster-op/src/env.rs:98-118`), which a lane could clear, so `CHARTER_SCOPE` at merge is the hard check.
+- **The exemption.** `Call::spec` (`crates/caster-hooks/src/lib.rs:130-141`) passes `(session_id, engine_step,
+  agent_id)` into `spec::build` (`spec.rs:146-167`), which has no session parameter today. `files::step_slice` returns
+  the registered slice on exactly `step_role`'s conditions (`crates/caster-hooks/src/files.rs:334-342`,
+  `SessionEntry.slice` at `:182`), and `None` when the input carries an `agent_id`. For a charter `S` slice,
+  `PolicySpec.protected_exempt` is that specialist's `canon/**` minus `notes.md` and its `proof/**`, plus the
+  instrument paths for `head`.
+- **Strict containment.** `PathSet::hits` is true for a tree or glob target whenever a protected literal lies inside
+  it (`crates/caster-policy/src/paths.rs:303-330`), so reusing it would exempt `rm -rf specialists`. In
+  `write_verdict` (`crates/caster-policy/src/engine.rs:1143`) a hit is exempt only for a single file inside an exempt
+  glob, or a reach under which every protected literal is exempt. `fix_scope`
+  (`crates/caster-merge/src/review.rs:617-645`) subtracts the same globs.
+- **The commit-bound Allow.** For a specialist's directory and the instrument paths, `allowed_protected`
+  (`crates/caster-core/src/owner.rs:54-65`) requires the act's `sha` to equal that of the slice's latest
+  `merge.refused`, and an empty path list covers none of them (0.2's meaning stays for other paths). The app binds the
+  sha of the card it rendered; today it sends the ID only (`app/src/screens/NeedsYou.tsx:115`).
+- **Prompts.** The UserPromptSubmit handler (`crates/caster-hooks/src/prompt.rs:73-92`) tries `match_request` after
+  `match_owner_act`; `OWNER_COMMANDS` (`spec.rs:56-71`) gains every new act. A go or hold whose reason equals a
+  display name (`go: Blable`) is refused with a question, since today it parses as a global go (`owner.rs:127-136`).
+  The new read ops stay off the reviewer allowlist, which today takes every `Effect::Read` op (`spec.rs:390-401`).
+- **Ops.** Owner: `request`, `cancel`, `charter open`, `specialist hire`, `accept`, `machine`, `allow-protected --sha
+  --loosen`, `hold <name>`, `go <name>`; cut B adds `certify`, `audit`, `escape`, `teach`. Their pt-BR words join
+  `Locale` beside today's (`crates/caster-core/src/locale.rs:45-47`), English kept. Reads: `specialist list|show`,
+  `proof show`, `evidence file`. The proof worker and `evidence gc` have no op.
+
+### 9.4 Merge, review and scheduling (SP8, SP10-SP19)
+
+- New modules `caster-flow/src/proof.rs` and `caster-merge/src/ratchet.rs`. BR010
+  (`crates/caster-formats/src/brief.rs:190`) refuses a production brief missing a required item of its class; BR011
+  as in §7.3.
+- `packet` (`crates/caster-merge/src/review.rs:250`) fills `rubric`, `evidence` and `affected`; `packet_prompt`
+  (`crates/caster-formats/src/review.rs:239`) prints them deterministically (R-REV-03). `Repo::lenses`
+  (`crates/caster-merge/src/repo.rs:271`) returns the specialist's lenses, the Head's and the plan entry's.
+- `launches` (`next.rs:285-333`) skips paused or held specialists and caps each at `max_parallel`. `TickView`
+  (`crates/caster-state/src/lib.rs:199-201`) gains `requests_open` (cut B: `handoffs_open`). In cut B,
+  `unmet_depends` reads the ledger for `audit:` and `gate:` dependencies, which `slice new` refuses today
+  (`ops.rs:717-724`).
+
+### 9.5 Skills, templates and app
+
+- **Skills** (owner-typed, `disable-model-invocation`): `hire`, and in cut B `consult`. They print commands and write
+  only drafts under `build/hire/`. The 8 plugin agents and their pinning test
+  (`crates/caster-templates/src/plugin_tests.rs:369`) are unchanged.
+- **Templates** `templates/specialist/{visual,basic}/`, generic, with no names and no project paths. `basic` serves
+  code fronts: its exam starts as the project's tests and lints over the owned paths, with no lease, goldens or LFS.
+  Each template's research slice produces the item list, the instruments and operators it needs, and its evidence
+  media. Further templates are extracted from certified directories later.
+- **App.** MVP-1: "<nome> · pleno · <frente> · lane · <slice>" on the Agents screen and Engine panel, the
+  commit-bound Allow card, the request box. MVP-2: proof steps, the accept card, "libera a máquina", the evidence
+  viewer. Cut B: the **Team** view; the **Profile** (three labels and two numbers: "81% medido por programa, 12% por
+  você", "erros repetidos: 0"); audit cards hiding the reviewer's verdict until the owner answers; listening batches;
+  correction, certification and look-back cards; machinery behind "detalhes"; every string from the locale ("tarefas",
+  not "slices"); the mechanical digest with a weekly counts-only line per specialist.
+
+### 9.6 Rules (`methodology/rules.toml`)
+
+| Rule | Strength | Text | Enforced by |
+|---|---|---|---|
+| R-SPEC-01 | hard | A specialist's canon and exam, and the instrument paths, change only in that owner's charter `S` slice opened by an owner act, and merge only with the owner's Allow for those paths at that commit. | `cli:merge.stage`, `cli:slice.new` |
+| R-SPEC-02 | soft | In the hooks, only the lane and fixer registered for a charter `S` step write their own specialist's canon and exam. | `hook:pre-tool-use` |
+| R-SPEC-03 | hard | A slice merges only with a passing receipt for its would-be merge result: every required and affected item, run by the engine from the integration head. | `cli:merge.stage`, `cli:brief.lint` |
+| R-PROOF-01 | hard | An exam change never weakens the exam; loosening needs an Allow naming the item, the field and the value. | `cli:merge.stage` |
+| R-PROOF-02 | hard | Every file an item runs or reads is protected and outside the measured specialist's owned paths, or is a hand-off read at the integration head. | `cli:merge.stage` |
+| R-SPEC-04 | soft | Engine-authored contract and prompt text carries no display name. | `cli:engine.start` |
+| R-SPEC-05 | soft | A paused or held specialist starts nothing. | `cli:next` |
+
+The owner approved these rows and R-OWN-01's new tests as written on 2026-11-26, the word AGENTS.md asks for before
+`methodology/rules.toml`'s frozen fields change. Each row lands with its tests, its `RULES` entry
+(`crates/caster-contracts/tests/rules_toml.rs`) and a regenerated
+`methodology/14-safety.md`; enforcers use only the existing prefixes (`crates/caster-contracts/src/rules.rs:33`).
+R-OWN-01 gains `request_`, `charter_open_`, `hire_` and `accept_is_an_owner_command`, and in cut B `certify_`,
+`audit_`, `escape_` and `teach_is_an_owner_command`.
+
+**Untouched:** the `Role` enum, `role_tools`, `resolve_role`, the plugin agents, the step token, the worktree model,
+the gate log, push, R-REV-02's read denials and caster's MCP surface. **Relied on:** role confinement; fail-closed role
+resolution (`role.rs:44-50`); R-LANE-04's hard half; R-CFG-01; R-ACC-01; R-GATE-01; R-REV-01 to R-REV-03; R-OWN-01 and
+R-OWN-02 (every new act is provenance-only); R-PATH-01 and R-PATH-02; R-SEND-01 and R-WF-01 (hand-offs are files).
+
+## 10. Example fronts
+
+These show how the mechanism fits different kinds of work. caster ships, builds and configures none of them: a project
+that wants one hires it (§6.1) and its specialist writes the canon and exam under the owner's Allow.
+
+### 10.1 A visual front: preparation
+
+The example game's graphics front ("Blable"):
+
+1. **Research.** `GFX0-S1` writes the dossier: outline-shader pitfalls of the project's engine, contrast and
+   flash-rate guidelines, ΔE00 thresholds, FLIP, asset kits with their licence and AI clauses, reference boards. It
+   asks "peso da tinta? padrão: médio".
+2. **Hire.** `/caster:hire graphics`, then `caster specialist hire graphics --from build/hire/graphics`, which adopts
+   the dossier and opens `GFX0-S2` and the Head's `HQ0` slices for the template's instruments.
+3. **Canon.** `GFX0-S2` writes `standards.md` (a palette per tileset, lightness per plane, outline colour for rarity
+   only, telegraphs above player effects, at most 3 flashes per second) and `proof/data/palette.toml`. Merge refuses;
+   Needs you shows the rules rendered at the refused commit; the owner's Allow binds it.
+4. **Provisional work.** The front's first deliverables merge `provisório`, judged by the owner.
+5. **Pipeline and exam.** `GFX0-S3` captures the look-dev scene ten times under the display lease: FLIP means of 0.011
+   to 0.019. `GFX0-S4` writes items with `flip_mean_max = 0.06` citing that receipt and re-captures the scenes the
+   owner already approved, which the owner accepts as goldens. The kill table shows the outline-off, LUT-swap and
+   palette-shift mutants failing and every golden passing: Allow.
+6. **Rubric** (`GFX0-S5`): "The outline is present on every actor silhouette in the sheet (golden G2)". Allow.
+7. **Trial (cut B).** `GFX0-T1` and `T2` run the full loop; control `C2` rebuilds T2 without the block. The owner files
+   one escape the reviewer passed (an outline gap in fog; a fog-contrast metric follows as a tightening check slice)
+   and certifies.
+
+The owner's cost: 4 Allows, 1 accept, about 8 answers and one trial sitting; about 2 hours.
+
+A project whose first import is heavy (a game engine's asset cache) copies the cache into lanes with `copy_dirs`,
+never `link_dirs`, which hard-links (`crates/caster-flow/src/lane.rs:413`) files the engine rewrites in place, and
+runs the import in `setup`, so no lane meets R-LANE-01's 10-minute Bash cap.
+
+### 10.2 A request across three fronts
+
+With MVP-2 in place and the example's design, skills and graphics fronts provisional:
+
+1. **The words.** `Zezinho, faz uma skill de chain lightning: raio que pula entre 5 inimigos, perde 20% de dano por
+   pulo, raio azul de tinta`. The hook records R12 and answers "Anotado para o Zezinho (R12)".
+2. **Intake** sees "the skills specialist (`skills`)". No spec exists, so `work`: the four slices of §5.2, "4 tarefas;
+   pronto amanhã cedo".
+3. **GD4-S7** (design): schema, cost-curve and cue-sheet items pass; it asks one question with a default and goes on
+   with the default. It merges `provisório`.
+4. **SKL4-S3** (skills): a DPS-target item (fail-to-pass, target read from GD4-S7's spec at the integration head) and
+   the Head's allocation and replay items. The base fails; the subject passes at +2.1%. The reviewer fails the rubric
+   item "fewer targets than chains: stops, never re-hits"; the fixer adds the rule and a test; one proof job; it
+   merges `provisório`.
+5. **GFX4-S9** (graphics): capture, palette, flash rate, particle budget (fail-to-pass), by day under the display
+   lease. It merges `provisório`; in cut B the 1-in-3 draw picks it.
+6. **H4-S2** (Head) merges a placeholder cue; the release check refuses to ship it.
+7. **The owner's audit (cut B).** The arc is too thin at the gameplay camera. Intake proposes the correction; one
+   click makes a pending known-bad, a fix slice and a check slice whose tightening merges without another Allow. From
+   then on a thin arc fails the proof job.
+
+### 10.3 Fronts no program can judge alone
+
+- **Sound.** Claude cannot hear, so every slice that adds or changes audible content is in a taste class; a
+  `mix-data` class is verifiable for routing, caps and metadata only. The charter names its source modes (an owner
+  library, procedural synthesis; paid generation only after the owner's decision). Production is N candidates per cue
+  and the owner's pick in a listening batch. Items: format, naming, cue resolution, sidecar; true peak ≤ −1 dBTP;
+  loudness bands per category; variation distance at least the 10th percentile of accepted sets, with a
+  "pitch-shifted copy" mutant that must fail. Long mix captures are nightly; the owner hears short excerpts. A
+  rejected sound feeds a similarity-to-rejected item, so its escape can lock.
+- **Generated content** (levels, maps). Verifiable classes for structure and a taste class for feel; a generator
+  change touches both, so it counts as taste. Simulation over many seeds with an engine-chosen offset: connectivity,
+  minimum area, generation time, dead-end ratio and cyclic fraction as bands. Baseline: expressive-range histograms
+  (Smith and Whitehead 2010) by earth mover's distance. Mutants: a disconnected room, dropped cycle edges. "Mais
+  labirinto" is a charter change plus a generator slice with `rebaseline` items.
+- **Shipped assets** need provenance: a sidecar per asset (source, tool, model, licence, AI flag, placeholder flag), a
+  static Head item checking sidecars against a licence list in the instrument paths, credits rebuilt by `[merge]
+  regen`, and a release check refusing placeholders. That is the project's Head work on existing mechanisms, not
+  caster code. No step receives a paid key: a lane needing generated content asks with `blocks`, and the owner
+  generates it in their own session and commits it with its sidecar.
+
+### 10.4 Fronts outside games
+
+- **A screens front** in a web or desktop app: template `basic`; class `screens` (verifiable) on the screen sources;
+  items: the app's tests, its type check, and a judge item over screenshots against goldens; lens `ui`.
+- **A review-only front** owns nothing: a security front's items (a dependency audit, a secret scan) declare
+  `affected_by` over the manifests and sources, and its lens joins every review that touches them.
+
+## 11. Build plan
+
+The SP IDs name this plan's items; they are not slice IDs. Under AGENTS.md each item is cut into changes that one
+session finishes and verifies, each committed once through the gate with its mandated tests. Every test uses fixture
+projects; no specialist is created by this work.
+
+**MVP-1, the team.**
+
+| ID | Goal | Mandated tests (among others) |
+|---|---|---|
+| SP1 | Config and protection (§9.1), schema 2, built-in defaults, schemas and TS | `specialist_dir_is_protected`, `degraded_mode_keeps_specialist_dirs_protected` |
+| SP2 | Specialist contracts, block template, notes budget, nonce | `contract_carries_charter_from_integration_head`, `specialist_pauses_without_nonce_echo` |
+| SP3 | Model override, `StepAgent.specialist`, `ask_add` group, fallbacks closed, names in the app | `unknown_role_model_is_an_error`, `actor_of_unknown_role_is_confined` |
+| SP4 | `charter open`, `charter.opened`, engine-added charter slices, charter IDs refused elsewhere, `CHARTER_SCOPE` | `charter_slice_requires_owner_open_act`, `trial_slice_specialist_dir_change_refused` |
+| SP5 | The charter exemption in the hooks, and `fix_scope` | `charter_tree_write_spanning_other_specialist_denied`, `agent_typed_subagent_in_charter_step_gets_no_exemption` |
+| SP6 | Commit-bound Allow, `loosen`, rendered card, sha8 prompt form | `allow_binds_refusal_sha_not_current_head`, `non_charter_specialist_dir_change_refused_despite_allow` |
+| SP7 | Request and Cancel acts, CLI, app, gated vocative, secret lint, locale words, name substitution | `vocative_refused_for_non_cli_entrypoint`, `display_name_never_reaches_any_prompt` |
+| SP8 | Intake: `requests_open`, plan trigger, roster, `work` and `answer`, route, quote | `open_request_triggers_plan_step`, `planning_stops_after_intake` |
+| SP9 | `specialist hire`, `/caster:hire`, `visual` and `basic` templates, reads kept from reviewers | `hire_opens_preparation_slices`, `reviewer_cannot_run_specialist_show` |
+
+**MVP-2, the proof.**
+
+| ID | Goal | Mandated tests (among others) |
+|---|---|---|
+| SP10 | `caster.exam/1` and its lint (§3.3), BR010, BR011, R-PROOF-02 | `item_input_in_measured_owns_refused`, `brief_lint_br011_refuses_leading_dash` |
+| SP11 | `Jobs`, worker, per-item recovery, `max_jobs`, `lane setup` as a job | `long_proof_job_does_not_block_tick`, `recovered_job_reruns_only_missing_items` |
+| SP12 | Proof tree: persistent trees, merge subject, trusted overlay, hooks off, cleared environment, fingerprint | `lane_added_file_in_instrument_path_is_absent_from_proof_tree`, `proof_tree_git_runs_no_lane_hook` |
+| SP13 | `Proof` kind and `KIND_TEXT`, item selection, engine-computed results, fail-to-pass cache, receipts, MUST findings, `blocked` | `affected_item_runs_for_foreign_owner`, `timed_out_item_blocks_merge` |
+| SP14 | `PROOF_MISSING`, `PROOF_STALE`, `FOREIGN_HANDOFF`, `threshold_from`, `EXAM_INVALID` | `stale_receipt_reruns_proof_only`, `consumer_change_to_producer_spec_refused` |
+| SP15 | Evidence and rubric to review, `evidence gc`, per-item verdicts | `evidence_copy_refuses_reparse_point`, `evidence_extra_file_blocks_review` |
+| SP16 | Static ratchet, bands, zero noise floor, `engine.committed`, golden provenance | `ratchet_refuses_required_shrink`, `new_golden_must_match_passed_receipt` |
+| SP17 | Kill table, operators, randomized parameters, near miss, `unkilled`, instruments after the Allow | `far_mutant_does_not_count`, `instrument_kill_table_waits_for_allow` |
+| SP18 | Leases, nightly runs, `machine` act, keep-awake, approvals refused during proof jobs, paused specialists | `approval_act_refused_while_proof_job_runs`, `paused_specialist_launches_nothing` |
+| SP19 | `rebaseline`, `accept`, goldens in the merge commit, environment re-measure, `debt.toml` | `rebaseline_waits_for_accept`, `env_change_marks_baseline_items_claimed` |
+| SP20 | Docs: README.ai.md §2, `methodology/18-specialists.md`, rule rows, CHANGELOG | `xtask rules` and `xtask manifests` clean |
+
+**Cut B, oversight and learning (SP21-SP31):** certification as derived state; trials and the control baseline;
+sampling, audits, `watch`, absence and look-back; escapes and the `correction` outcome; teach and `lesson`; hand-off
+follow-ups, input pins and `blocked-upstream`; `audit:` and `gate:` dependencies; the Team view and Profile; the cards,
+all strings from the locale; the digest and `/caster:consult`; the hand-edit card ("Você mudou `chain_lightning.json`
+(SKL4-S3, há 2 dias): correção, gosto ou não relacionado?").
+
+**Later, on evidence:** judge steps; a per-specialist write scope; specialist skills, rules and MCP; paid keys with
+spend caps; directory export and import (portable as `specialists/<id>/` plus the instruments its exam names,
+re-measured on import); a separate OS account for agents and proof jobs; a launch-fairness cap; the regression sweep.
+
+**Order.** MVP-1, then MVP-2, then cut B, each started on the owner's yes. SP5 and SP6 (hooks and owner acts) get the
+independent review and should expect more rounds than the rest. Re-plan after the first five changes merge. SP2's
+nonce check lands last, just before the acceptance, since it rests on fact S4, which only a live run confirms.
+
+**The 0.3 acceptance.** It replaces E6 (`docs/design/engine.md`), which the owner dropped on 2026-11-26. Once every cut
+has merged, the owner starts caster 0.3 from their terminal on a new project made for the test, never one of the
+owner's existing projects, and drives it through the app: adoption, the Head's first plan and slices, hiring a front
+of each template and a review-only front, their preparation with every owner act, requests by name, proof jobs and
+their refusals, the ratchet, a correction and a certification. It proves 0.3 as a whole, the engine included, and
+confirms §13's facts and those of `docs/design/engine.md` §14. What fails is fixed during the run, each fix a change
+through the gate, and the run goes on until all of 0.3 works. Its plan is a one-page note the owner approves first.
+
+## 12. Risks and costs
+
+### 12.1 Risks
+
+1. **The directory does not beat a plain lane.** The control baseline measures it at the trial.
+2. **Weak visual and audio judges.** Programs and goldens fail work; a reviewer PASS never passes a required item.
+3. **Lane-built code runs with the owner's rights** (§7.9): soft until a separate account exists.
+4. **One desktop, one GPU.** Display work by day, quiet work at night, never per slice.
+5. **Allow fatigue.** About 5 Allows and accepts per preparation; tightening corrections need none.
+6. **Over-scoping caster before a project uses it.** Owner-minute budgets, quota shares, size estimates, extra intake
+   outcomes, an idle probe, a fact-probe step and two templates are cut.
+7. **Claude Code drift** (S11): explicit flags, and the nonce pauses a specialist whose contract did not land.
+
+### 12.2 Costs, per event
+
+| Event | Cost |
+|---|---|
+| Slice-cycle | a sonnet brief, an opus lane of 1-2 hours, a review, a decision, and an expected 1.5 review-and-fix rounds |
+| Proof job | no tokens; minutes for headless items, 5-15 display minutes for a capture set; quiet items at night |
+| Overhead | about 2,500 cached contract tokens per step; a visual review 30-60k image tokens unless cropped |
+| A request | one sonnet intake; `work` adds 3-7 slice-cycles |
+| A correction (cut B) | 2 slice-cycles (fix and check) |
+| A preparation | 9-12 slice-cycles with the Head's instruments; a visual front 14-16, since it needs instruments and goldens |
+| A model change (cut B) | 2-3 slice-cycles per specialist |
+| caster | 20 MVP items and 11 in cut B, each one to three one-session changes |
+| Owner time | about 2 hours per preparation; then the open cards, with minute estimates, in the digest |
+
+Quota per slice-cycle is unmeasured until the 0.3 acceptance and one calibrated week of real use. A project, its preparations and
+caster's own development share the owner's subscription, and a weekly limit has already stopped work here once.
+
+## 13. Claude Code facts to confirm
+
+Facts are confirmed by their method (architecture §20) and recorded in `fixtures/claude-code-facts/<SLICE>.toml`; a
+`live` fact ships its fallback and stays `unverified`. The 0.3 acceptance confirms the live ones, the engine's
+(`docs/design/engine.md` §14) first.
+
+| ID | Fact (method) | Fallback |
+|---|---|---|
+| Engine | hooks in `-p` worktrees, `dontAsk` with `--allowedTools`, `--json-schema` with `--agent`, `--resume` with a new prompt, the usage-limit form (the acceptance) | fixed during the acceptance |
+| F-MCPENV, F-AT | the plugin MCP server inherits `CASTER_ENGINE_STEP`; `agent_type` and `agent_id` reach hook input (the acceptance) | the step record names the group; an `agent_id` means no exemption |
+| F-BASH | a heavy first import or build exceeds the 10-minute Bash cap (the acceptance) | imports only in `lane setup` and proof jobs |
+| S4 | the appended contract lands after the `--agent` prompt (nonce echo) | the specialist pauses |
+| F-PNG, F-IMG | Read returns a worktree PNG as an image; 1-px lines in a 2,576×1,449 PNG survive (a lane reports) | crops ≤ 1,000 px, ≤ 12 images; image rubric items go to the owner |
+| U1, F-ENTRY | a UserPromptSubmit block keeps the prompt from the model; the owner's sessions' entrypoints (a test by the owner in a scratch project) | the vocative stays off |
+| F-DMI | `disable-model-invocation` holds for plugin skills (the owner's session) | the owner types `specialist hire` directly |
+| F-WEB | WebSearch and WebFetch run under `-p` `dontAsk` (the first SPIKE) | the owner runs research interactively |
+| F-WIN, F-LOCK | a window from a `-p` Bash call renders on the owner's desktop; a locked-session capture matches (one-frame captures) | captures only in proof jobs; an unlocked session or a virtual display |
+| F-MODEL | `system/init` names the resolved model ID (step streams) | the class reads provisional |
+| S11 | `--bare` becomes the `-p` default (changelog at each update) | explicit flags; refuse when hooks do not fire |
+| S3, S5, RL | `skills:`, `--plugin-dir` and `.claude/rules` load in `-p` worktrees (live, before later work) | read by path |
+
+Agent `memory:` is never used: it would give read-only roles Write and Edit.

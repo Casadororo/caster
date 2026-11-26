@@ -41,5 +41,5 @@ what was left on 11-26, not the peak.
 | caster gating its own commits (`caster.toml`, `.caster/hooks`, dogfood tests) | Plain git hooks running the same checks | caster's development uses nothing of caster |
 
 What stays: the pre-commit gate, the pre-push hook, the tests and their rules, the safety rules, genericity and the
-CHANGELOG. The engine is for the projects caster drives; E6, its real-path acceptance, waits until the owner starts
-a real project.
+CHANGELOG. The engine is for the projects caster drives. E6, its real-path acceptance, was dropped; the 0.3
+acceptance replaces it: once 0.3 is built, all of it runs end to end on a new project made for the test.

@@ -421,9 +421,12 @@ These are the hexbore findings of 2026-11-20.
 | E7a-E7e | Remove the secondary executors (§11), in five steps that each keep the workspace building: the app's Rust side, caster-exec, caster-guard, the contract surface, then templates, plugin and docs. | E1a, U2 |
 | E8 | Remove the cockpit (§11). | |
 | E5 | Adoption (§10); the orchestrator session's removals of §11; docs, methodology, CHANGELOG; version 0.2.0. | E3, E4, E7e, E8 |
-| E6 | Real-path acceptance on a real project from scratch, through the app only, with real `claude -p` (owner go): §4 and §5 facts confirmed live. Started on hexbore (E6a fixed what it found); postponed on 2026-11-26 until the owner starts a real project. | E5 |
+| E6 | Real-path acceptance on a real project from scratch, through the app only, with real `claude -p` (owner go): §4 and §5 facts confirmed live. Started on hexbore (E6a fixed what it found); dropped on 2026-11-26: the 0.3 acceptance (`docs/design/specialists.md` §11) runs all of 0.3, the engine included, end to end on a new project made for the test and confirms §14's facts. | E5 |
 
 ## 14. Facts E6 confirms live
+
+E6 was dropped on 2026-11-26; the 0.3 acceptance (`docs/design/specialists.md` §11) confirms these facts instead, and
+"E6" elsewhere in this document now means that run.
 
 - The hook input of a `claude -p --agent caster:<role>` session, and whether `agent_type` is present.
 - A usage-limit hit in `-p`: exit code, `subtype`, text, and whether it names its reset; E3 detects the forms of §4.4 (`caster_engine::claude::LIMIT_PREFIXES`, from an error result only), and cuts no run that succeeded until this confirms the form a limit takes there.
