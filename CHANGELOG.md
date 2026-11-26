@@ -2,6 +2,13 @@
 
 All notable changes to caster are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow semantic versioning. This file is the release record: it keeps the changes, decisions, omissions and known gaps of each version, which commit subjects cannot carry.
 
+## [Unreleased]
+
+### Fixed
+
+- **Engine steps with a schema lacked `StructuredOutput` (E6a).** Live, a session run with `--agent` gets no tool outside its agent's `tools:`, so the planner's step failed for want of the tool `--json-schema` adds. The brief-writer, reviewer, planner and decider agents and their `--allowedTools` now list `StructuredOutput`, every engine role's agent lists `ask_add`, and a test checks each role's agent against what its step needs.
+- **An action left to the owner stayed left after the engine restarted (E6a).** Only the failures of steps that started in the current engine run count toward `max_attempts`, so starting the engine again retries it; two failures in the new run leave it again.
+
 ## [0.2.0] - 2026-11-22
 
 The first tagged release; 0.1.0 was never tagged.

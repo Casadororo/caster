@@ -53,7 +53,7 @@ The engine never runs a shell command a model wrote. Structured agent output is 
 | decide | `caster:decider` | the lane worktree, read-only | one decision per open finding |
 | fix | `caster:fixer` | the lane worktree | allowed fixes committed through the gate, then the lane report |
 
-A malformed or refused output goes back to the same session once. A stall resumes once; a second stall or the role's timeout fails the step. An action that fails twice in a row is left to the owner, with its last error in `engine status`.
+A malformed or refused output goes back to the same session once. A stall resumes once; a second stall or the role's timeout fails the step. An action that fails twice in a row is left to the owner, with its last error in `engine status`; starting the engine again retries it.
 
 ## Holds and the budget
 

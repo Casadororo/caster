@@ -59,7 +59,7 @@ narration. Stages are `planned`, `briefed`, `building`, `built`, `reviewed`, `me
 | 10. Sign off | owner | app confirm, terminal `caster signoff <gate>`, or the owner's typed skill |
 
 A merge with no FIX items is mechanical. A merge with FIX items or a conflict becomes a lane fix step; no agent
-writes the main checkout. An action failed twice in a row is left to the owner with its last error.
+writes the main checkout. An action failed twice in a row is left to the owner with its last error; starting the engine again retries it.
 
 The owner starts and stops the engine in the app or with `caster engine start` and `caster engine stop`. Stop
 cancels agent trees and leaves resumable steps. Start after an interruption follows live processes, applies

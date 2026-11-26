@@ -376,6 +376,10 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
     ]
     .concat();
     let scribe_tools = [base(&["Bash", "Read", "Write"]), mcp(LANE_MCP), mcp(&["queue_note"])].concat();
+    // An engine step's role may ask (engine §7); one whose step returns structured output also gets the tool
+    // `--json-schema` adds, as a session run with `--agent` gets no tool outside the agent's `tools:`.
+    let asks = |tools: &[&str]| [base(tools), mcp(&["ask_add"])].concat();
+    let answers = |tools: &[&str]| [base(tools), base(&["StructuredOutput"]), mcp(&["ask_add"])].concat();
     // name -> (model, effort, isolation, tools)
     let expected: Vec<AgentRow> = vec![
         (
@@ -383,25 +387,25 @@ fn plugin_agents_have_the_frontmatter_of_the_design() {
             "sonnet",
             None,
             None,
-            base(&["Read", "Grep", "Glob", "Bash", "Write"]),
+            answers(&["Read", "Grep", "Glob", "Bash", "Write"]),
         ),
-        ("decider", "sonnet", None, None, base(&["Read", "Grep", "Glob"])),
+        ("decider", "sonnet", None, None, answers(&["Read", "Grep", "Glob"])),
         ("digest", "haiku", None, None, base(&["Read", "Grep", "Glob", "Bash"])),
         (
             "fixer",
             "opus",
             Some("medium"),
             None,
-            base(&["Bash", "Read", "Edit", "Write", "Grep", "Glob"]),
+            asks(&["Bash", "Read", "Edit", "Write", "Grep", "Glob"]),
         ),
         ("lane", "opus", Some("high"), Some("worktree"), lane_tools),
-        ("planner", "sonnet", None, None, base(&["Read", "Grep", "Glob"])),
+        ("planner", "sonnet", None, None, answers(&["Read", "Grep", "Glob"])),
         (
             "reviewer",
             "sonnet",
             None,
             None,
-            base(&["Read", "Grep", "Glob", "Bash"]),
+            answers(&["Read", "Grep", "Glob", "Bash"]),
         ),
         ("scribe", "haiku", None, None, scribe_tools),
     ];

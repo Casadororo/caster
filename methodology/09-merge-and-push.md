@@ -21,7 +21,7 @@
 - `caster merge plan <ID>…` previews the merge; `caster merge stage <ID>` refuses a dirty tree or another staged slice, a stale review, undecided findings or unallowed protected paths, then stages the reviewed lane content and runs `[merge] regen` twice.
 - A lane without a merge commit is cherry-picked. After a fix merged the integration branch into the lane, the engine stages a squash of the fixed head so the conflict resolution is kept. The review covers the recorded fixed head without a second review.
 - `caster merge finish <ID> --summary "<text>"` re-runs acceptance under the merge policy (R-ACC-01), runs the gate with `verify` from the integration HEAD before the merge (R-GATE-01), appends STATUS, renders the review, commits through the hook and records `merged`. `caster merge abort <ID>` backs out; the engine aborts only a stage it made itself.
-- An action that fails twice in a row is left to the owner, with the last error in `engine status`. A clean merge is followed by mechanical cleanup of the engine's own lane worktree, branch and scratch dir.
+- An action that fails twice in a row is left to the owner, with the last error in `engine status`; starting the engine again retries it. A clean merge is followed by mechanical cleanup of the engine's own lane worktree, branch and scratch dir.
 - History on protected branches is never rewritten, and no replace ref stands in for reviewed content (R-GIT-03).
 - `caster push` refuses with `PUSH_REMOTE` or `NOT_PRIVATE` unless every condition holds. `[git] require_private` says how privacy is known:
   - `"verify"` (default): checked through the forge CLI, cached for 24 hours per remote URL;

@@ -1,7 +1,7 @@
 ---
 name: fixer
 description: Applies the decided FIX findings of a caster review to one slice - verifies each finding against the code first, fixes the ones that hold, and reports rejected claims with evidence. Use for an engine fix step or when the owner's session hands over FIX items. Not for new features, reviews, merges or pushes.
-tools: Bash, Read, Edit, Write, Grep, Glob
+tools: Bash, Read, Edit, Write, Grep, Glob, mcp__plugin_caster_team__ask_add
 model: opus
 effort: medium
 color: orange

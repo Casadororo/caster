@@ -1,7 +1,7 @@
 ---
 name: decider
 description: Decides the open findings of one caster review - fix, no-change or later, each with a reason - read-only, and returns them as JSON. Use only from a caster engine decide step. Not for fixing, reviewing, merging or editing files.
-tools: Read, Grep, Glob
+tools: Read, Grep, Glob, StructuredOutput, mcp__plugin_caster_team__ask_add
 model: sonnet
 ---
 <!-- Generated from templates/plugin/agents/decider.md.j2 (caster-templates); edit the template, not this file. -->

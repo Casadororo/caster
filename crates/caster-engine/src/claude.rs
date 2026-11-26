@@ -74,6 +74,12 @@ pub const CONTINUE: &str = "Continue where you stopped.";
 pub const ASK_TOOL: &str = "mcp__plugin_caster_team__ask_add";
 /// The caster MCP tools every engine step's role gets: [`ASK_TOOL`].
 const STEP_MCP_TOOLS: &[&str] = &[ASK_TOOL];
+/// The tool `--json-schema` adds, through which a step returns its structured output. A session run with `--agent`
+/// gets no tool outside its agent's `tools:`, so the plugin agent of every role whose step has a schema lists it,
+/// as it lists [`ASK_TOOL`].
+pub const SCHEMA_TOOL: &str = "StructuredOutput";
+/// The tools of a step with a schema ([`schema_of`]): [`SCHEMA_TOOL`].
+const SCHEMA_TOOLS: &[&str] = &[SCHEMA_TOOL];
 /// The brief-writer's tools: it reads in the main checkout, and the engine runs its lint and its commit.
 const BRIEF_WRITER_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
 /// The reviewer's tools: it reads, with a shell the hooks confine to the reviewers' allowlist (R-REV-01).
@@ -84,8 +90,9 @@ const REVIEWER_MCP_TOOLS: &[&str] = &[];
 /// The planner's and the decider's tools (E3): they read (the planner in the main checkout, the decider in the
 /// lane's worktree), with no shell and no write; the engine applies their structured output.
 const READER_TOOLS: &[&str] = &["Read", "Grep", "Glob"];
-/// The fixer's tools (E3): the `tools:` of its plugin agent (`plugin/agents/fixer.md`), as it writes in the lane's
-/// worktree, merges the integration branch there and commits through `caster lane commit`.
+/// The fixer's tools (E3): the `tools:` of its plugin agent (`plugin/agents/fixer.md`) but [`ASK_TOOL`], which
+/// [`STEP_MCP_TOOLS`] adds, as it writes in the lane's worktree, merges the integration branch there and commits
+/// through `caster lane commit`.
 const FIXER_TOOLS: &[&str] = &["Bash", "Read", "Edit", "Write", "Grep", "Glob"];
 /// The most slices a plan's prompt asks for, as its contract says.
 const PLAN_HINT: &str = "three to eight slices, never more than thirty";
@@ -139,8 +146,9 @@ impl ClaudeAgents {
 /// The `--allowedTools` of an engine step's role, an allowlist per role (engine §3.3): the brief-writer reads
 /// (Read, Grep, Glob); the reviewer reads with a shell the hooks confine (Read, Grep, Glob, Bash), plus its caster
 /// MCP read tools, which are none; the planner and the decider read with no shell (Read, Grep, Glob, E3); the fixer
-/// gets the `tools:` of its plugin agent and the lane those of its own, as they write in a worktree. Every role also
-/// gets MCP `ask_add` (engine §7). No other role runs an engine step.
+/// gets the `tools:` of its plugin agent and the lane those of its own, as they write in a worktree. The four roles
+/// whose steps return structured output (brief-writer, reviewer, planner, decider) also get `StructuredOutput`
+/// ([`SCHEMA_TOOL`]), and every role gets MCP `ask_add` (engine §7). No other role runs an engine step.
 ///
 /// The list also keeps every MCP server but caster's out of a `-p` session: under `--permission-mode dontAsk` a
 /// tool outside `--allowedTools` is refused without a prompt, while the PreToolUse hook passes an MCP tool that is
@@ -149,9 +157,14 @@ pub fn role_tools(role: Role) -> Result<Vec<String>, CasterError> {
     let listed =
         |tools: &[&[&str]]| -> Vec<String> { tools.iter().flat_map(|t| t.iter()).map(|t| (*t).to_string()).collect() };
     match role {
-        Role::BriefWriter => Ok(listed(&[BRIEF_WRITER_TOOLS, STEP_MCP_TOOLS])),
-        Role::Reviewer => Ok(listed(&[REVIEWER_TOOLS, REVIEWER_MCP_TOOLS, STEP_MCP_TOOLS])),
-        Role::Planner | Role::Decider => Ok(listed(&[READER_TOOLS, STEP_MCP_TOOLS])),
+        Role::BriefWriter => Ok(listed(&[BRIEF_WRITER_TOOLS, SCHEMA_TOOLS, STEP_MCP_TOOLS])),
+        Role::Reviewer => Ok(listed(&[
+            REVIEWER_TOOLS,
+            SCHEMA_TOOLS,
+            REVIEWER_MCP_TOOLS,
+            STEP_MCP_TOOLS,
+        ])),
+        Role::Planner | Role::Decider => Ok(listed(&[READER_TOOLS, SCHEMA_TOOLS, STEP_MCP_TOOLS])),
         Role::Fixer => Ok(listed(&[FIXER_TOOLS, STEP_MCP_TOOLS])),
         Role::Lane => {
             let mut tools = caster_templates::agent_tools("lane")?;
@@ -1959,13 +1972,13 @@ mod tests {
         let ask = "mcp__plugin_caster_team__ask_add";
         assert_eq!(
             role_tools(Role::BriefWriter).unwrap(),
-            ["Read", "Grep", "Glob", ask],
-            "the brief-writer reads only, and may ask: the engine lints and commits"
+            ["Read", "Grep", "Glob", "StructuredOutput", ask],
+            "the brief-writer reads only, returns its brief and may ask: the engine lints and commits"
         );
         assert_eq!(
             role_tools(Role::Reviewer).unwrap(),
-            ["Read", "Grep", "Glob", "Bash", ask],
-            "the reviewer reads, with a confined shell, gets no caster MCP read tool, and may ask"
+            ["Read", "Grep", "Glob", "Bash", "StructuredOutput", ask],
+            "the reviewer reads, with a confined shell, gets no caster MCP read tool, returns its review and may ask"
         );
         let mcp = |t: &str| format!("mcp__plugin_caster_team__{t}");
         let mut lane: Vec<String> = ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch"]
@@ -1978,7 +1991,7 @@ mod tests {
         for reader in [Role::Planner, Role::Decider] {
             assert_eq!(
                 role_tools(reader).unwrap(),
-                ["Read", "Grep", "Glob", ask],
+                ["Read", "Grep", "Glob", "StructuredOutput", ask],
                 "{reader:?} reads only, with no shell, and may ask: the engine applies its output"
             );
         }
@@ -1998,6 +2011,75 @@ mod tests {
         ] {
             assert_eq!(role_tools(other).unwrap_err().code, ErrorCode::Usage, "{other:?}");
         }
+    }
+
+    /// A session run with `--agent caster:<role>` gets no tool outside the agent's `tools:`: live (E6), the planner's
+    /// lacked the `StructuredOutput` that `--json-schema` adds, and its step failed. Every engine role's plugin agent
+    /// (the rendered file, as the fixer has no template) and `--allowedTools` list MCP `ask_add`, and those of a role
+    /// whose step has a schema list `StructuredOutput`.
+    #[test]
+    fn claude_plugin_agents_list_the_tools_their_steps_need() {
+        let kinds = [
+            StepKind::Push,
+            StepKind::Merge,
+            StepKind::Worktree,
+            StepKind::Cleanup,
+            StepKind::Brief,
+            StepKind::Build,
+            StepKind::Review,
+            StepKind::Plan,
+            StepKind::Decide,
+            StepKind::Fix,
+            StepKind::Slices,
+        ];
+        let agents = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/agents");
+        let mut roles = Vec::new();
+        for kind in kinds {
+            let Some(role) = kind.role() else { continue };
+            let file = agents.join(format!("{}.md", role.agent_name().unwrap()));
+            let text = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+            let front = text
+                .strip_prefix("---\n")
+                .and_then(|r| r.split("\n---").next())
+                .unwrap();
+            let tools: Vec<&str> = front
+                .lines()
+                .find_map(|l| l.strip_prefix("tools:"))
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .collect();
+            let allowed = role_tools(role).unwrap();
+            let mut needed = vec![ASK_TOOL];
+            if schema_of(kind).is_some() {
+                needed.push(SCHEMA_TOOL);
+            }
+            for t in needed {
+                assert!(tools.contains(&t), "{}: no {t} in {tools:?}", file.display());
+                assert!(allowed.iter().any(|a| a == t), "{kind:?}: no {t} in {allowed:?}");
+            }
+            // `--agent` drops every allowlisted tool its agent does not list.
+            for a in &allowed {
+                assert!(
+                    tools.contains(&a.as_str()),
+                    "{}: allowlisted {a} not in {tools:?}",
+                    file.display()
+                );
+            }
+            roles.push(role);
+        }
+        assert_eq!(
+            roles,
+            [
+                Role::BriefWriter,
+                Role::Lane,
+                Role::Reviewer,
+                Role::Planner,
+                Role::Decider,
+                Role::Fixer
+            ],
+            "every agent step's role is checked"
+        );
     }
 
     /// Engine §4.4 (E3): the limit messages a failed run's text must start with, and the reset a text names.

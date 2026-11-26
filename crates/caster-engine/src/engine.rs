@@ -292,23 +292,34 @@ struct Tries {
     /// The attempts so far (a launch's attempt starts with its worktree step).
     all: u32,
     /// The attempts that failed in a row since the last one that did not fail (done or cancelled). A launch's
-    /// worktree that worked is part of the same attempt as its build, so it neither counts nor resets.
+    /// worktree that worked is part of the same attempt as its build, so it neither counts nor resets. A failed step
+    /// that started before the engine run's start (`since`) does not count: starting the engine again retries an
+    /// action left to the owner.
     failed_in_row: u32,
-    /// The error of the last failure.
+    /// The error of the last failure that counts.
     last_error: Option<String>,
 }
 
-fn tries(steps: &[StepRecord], kind: StepKind, launch: bool, slice: Option<&str>, why: &str) -> Tries {
+fn tries(
+    steps: &[StepRecord],
+    kind: StepKind,
+    launch: bool,
+    slice: Option<&str>,
+    why: &str,
+    since: Option<DateTime<Utc>>,
+) -> Tries {
     let first = if launch { StepKind::Worktree } else { kind };
     let mut t = Tries::default();
     let mine = steps.iter().filter(|s| {
         (s.kind == kind || (launch && s.kind == StepKind::Worktree)) && s.slice.as_deref() == slice && s.action == why
     });
+    let before_run = |s: &StepRecord| since.is_some_and(|run| s.started_at.is_some_and(|at| at < run));
     for s in mine {
         if s.kind == first {
             t.all += 1;
         }
         match s.state {
+            StepState::Failed if before_run(s) => {}
             StepState::Failed => {
                 t.failed_in_row += 1;
                 t.last_error = s.error.clone();
@@ -397,14 +408,15 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   again;
 /// - no step for a slice that already has one under way (a step waiting on the owner included), nor for an action
 ///   whose attempts failed `max_attempts` times in a row: that one is left to the owner, and the plan's reason says
-///   so;
+///   so. Only the failures of steps that started at the engine run's start (`run_started`) or later count, so
+///   starting the engine again retries an action left to the owner;
 /// - no launch of a slice that an open question of a waiting step blocks (engine §7); a waiting step does not count
 ///   toward `max_agents`. When nothing starts and nothing runs while steps wait, the state word is `waiting`;
 /// - while a usage limit holds (`view.limited_until`), no agent step, and the state word is `limited` unless a hold
 ///   applies (E3); the limit's reason joins the hold's, or any other, and never replaces it;
 /// - a merge whose review has FIX items not yet fixed, or whose last stage conflicted with no fix since, is a fix
-///   step (E3); a merge that failed `max_attempts` times in a row is left to the owner, fix steps between them or
-///   not, so a conflict that comes back after every fix ends with the owner;
+///   step (E3); a merge that failed `max_attempts` times in a row in this run is left to the owner, fix steps
+///   between them or not, so a conflict that comes back after every fix ends with the owner;
 /// - when no mechanical step or launch ended the plan: a `slices` step while a plan step's slices wait in
 ///   `@ops/engine/plan.json`, else a plan step while the plan has no slice (E3).
 pub fn plan(
@@ -414,6 +426,7 @@ pub fn plan(
     agents: bool,
     max_attempts: u32,
     cleanups: &[String],
+    run_started: Option<DateTime<Utc>>,
 ) -> Plan {
     let mut out = Plan {
         state: EngineWord::Running,
@@ -470,7 +483,7 @@ pub fn plan(
         if busy(steps, StepKind::Cleanup, false, slice) {
             continue;
         }
-        let t = tries(steps, StepKind::Cleanup, false, slice, CLEANUP_WHY);
+        let t = tries(steps, StepKind::Cleanup, false, slice, CLEANUP_WHY, run_started);
         if t.failed_in_row >= max_attempts {
             left.push(left_note(StepKind::Cleanup.as_str(), slice, &t));
             continue;
@@ -512,7 +525,7 @@ pub fn plan(
             continue;
         }
         if kind == StepKind::Merge {
-            let merges = tries(steps, StepKind::Merge, false, slice, &a.why);
+            let merges = tries(steps, StepKind::Merge, false, slice, &a.why, run_started);
             if merges.failed_in_row >= max_attempts {
                 left.push(left_note(StepKind::Merge.as_str(), slice, &merges));
                 continue;
@@ -521,7 +534,7 @@ pub fn plan(
                 kind = StepKind::Fix;
             }
         }
-        let t = tries(steps, kind, launch, slice, &a.why);
+        let t = tries(steps, kind, launch, slice, &a.why, run_started);
         if t.failed_in_row >= max_attempts {
             let what = if launch { "launch" } else { kind.as_str() };
             left.push(left_note(what, slice, &t));
@@ -552,7 +565,7 @@ pub fn plan(
     }
     // The plan (E3): a plan step's slices first, then a plan step when the plan has none.
     if !closed && view.plan_pending && !busy(steps, StepKind::Slices, false, None) {
-        let t = tries(steps, StepKind::Slices, false, None, SLICES_WHY);
+        let t = tries(steps, StepKind::Slices, false, None, SLICES_WHY, run_started);
         if t.failed_in_row >= max_attempts {
             left.push(left_note(StepKind::Slices.as_str(), None, &t));
         } else {
@@ -570,7 +583,7 @@ pub fn plan(
         && !busy(steps, StepKind::Plan, false, None)
         && !busy(steps, StepKind::Slices, false, None)
     {
-        let t = tries(steps, StepKind::Plan, false, None, PLAN_WHY);
+        let t = tries(steps, StepKind::Plan, false, None, PLAN_WHY, run_started);
         if t.failed_in_row >= max_attempts {
             left.push(left_note(StepKind::Plan.as_str(), None, &t));
         } else if may_run(StepKind::Plan, free) {
@@ -823,6 +836,7 @@ impl Engine {
             self.agents.enabled(),
             self.opts.max_attempts,
             &cleanups,
+            self.started_at,
         );
         self.word = plan.state;
         self.reason = plan.reason;
@@ -956,8 +970,8 @@ impl Engine {
 
     /// The merged slices whose engine lane is still there (its dir under `[engine] worktrees`, or its `lane/<ID>`
     /// branch), for a cleanup: only slices the engine launched (a worktree step), and not once a cleanup is done.
-    /// One whose cleanups failed `max_attempts` times in a row stays listed without a check, so the plan says it
-    /// is left to the owner.
+    /// One whose cleanups failed `max_attempts` times in a row in this run stays listed without a check, so the plan
+    /// says it is left to the owner.
     fn cleanups(&self, ctx: &Ctx, p: &ProjectHandle, view: &TickView, steps: &[StepRecord]) -> Vec<String> {
         let mut out = Vec::new();
         for id in &view.merged {
@@ -976,7 +990,7 @@ impl Engine {
             if last.is_some_and(|s| s.state == StepState::Done) {
                 continue;
             }
-            let t = tries(steps, StepKind::Cleanup, false, slice, CLEANUP_WHY);
+            let t = tries(steps, StepKind::Cleanup, false, slice, CLEANUP_WHY, self.started_at);
             if t.failed_in_row >= self.opts.max_attempts.max(1) {
                 out.push(id.clone());
                 continue;
@@ -1267,7 +1281,14 @@ impl Engine {
                 // A merge without a slice has no lane to clean up.
                 if merged && !slice.is_empty() {
                     let steps = files::read_steps(&self.ops);
-                    let t = tries(&steps, StepKind::Cleanup, false, Some(&slice), CLEANUP_WHY);
+                    let t = tries(
+                        &steps,
+                        StepKind::Cleanup,
+                        false,
+                        Some(&slice),
+                        CLEANUP_WHY,
+                        self.started_at,
+                    );
                     let after = Start {
                         kind: StepKind::Cleanup,
                         launch: false,

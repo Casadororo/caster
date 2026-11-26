@@ -387,14 +387,26 @@ fn templates_agent_tools_come_from_the_frontmatter() {
         lane.contains(&"mcp__plugin_caster_team__ask_add".to_string()),
         "{lane:?}"
     );
-    assert_eq!(agent_tools("reviewer").unwrap(), ["Read", "Grep", "Glob", "Bash"]);
+    // A session run with `--agent` gets no tool outside its agent's `tools:`, so the roles whose steps return
+    // structured output list `StructuredOutput` (the tool `--json-schema` adds), and each may ask.
+    let ask = "mcp__plugin_caster_team__ask_add";
+    assert_eq!(
+        agent_tools("reviewer").unwrap(),
+        ["Read", "Grep", "Glob", "Bash", "StructuredOutput", ask]
+    );
     assert_eq!(
         agent_tools("brief-writer").unwrap(),
-        ["Read", "Grep", "Glob", "Bash", "Write"]
+        ["Read", "Grep", "Glob", "Bash", "Write", "StructuredOutput", ask]
     );
     // The engine's planner and decider read only (E3).
-    assert_eq!(agent_tools("planner").unwrap(), ["Read", "Grep", "Glob"]);
-    assert_eq!(agent_tools("decider").unwrap(), ["Read", "Grep", "Glob"]);
+    assert_eq!(
+        agent_tools("planner").unwrap(),
+        ["Read", "Grep", "Glob", "StructuredOutput", ask]
+    );
+    assert_eq!(
+        agent_tools("decider").unwrap(),
+        ["Read", "Grep", "Glob", "StructuredOutput", ask]
+    );
     assert_eq!(
         agent_tools("fixer").unwrap_err().code,
         ErrorCode::NotFound,

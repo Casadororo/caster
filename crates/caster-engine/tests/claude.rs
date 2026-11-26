@@ -6,7 +6,7 @@ mod common;
 
 use caster_contracts::engine::{StepCost, StepKind, StepRecord, StepState};
 use caster_contracts::ledger::Role;
-use caster_engine::claude::{ASK_TOOL, CONTINUE, role_tools};
+use caster_engine::claude::{ASK_TOOL, CONTINUE, SCHEMA_TOOL, role_tools};
 use caster_engine::{ClaudeAgents, CtxFactory, Engine, EngineOptions, MAX_WAIT_ROUNDS, mech, process_matches, store};
 use caster_state::engine as files;
 use common::*;
@@ -494,7 +494,10 @@ fn brief_step_writes_lints_sends_findings_back_and_commits() {
         .and_then(Value::as_str)
         .unwrap()
         .to_string();
-    assert_eq!(tools, "Read,Grep,Glob,mcp__plugin_caster_team__ask_add", "{args}");
+    assert_eq!(
+        tools, "Read,Grep,Glob,StructuredOutput,mcp__plugin_caster_team__ask_add",
+        "{args}"
+    );
     assert_eq!(args[7], "caster:brief-writer", "{args}");
 }
 
@@ -583,7 +586,7 @@ fn step_argv_env_and_token_follow_the_role() {
             "--permission-mode",
             "dontAsk",
             "--allowedTools",
-            "Read,Grep,Glob,Bash,mcp__plugin_caster_team__ask_add",
+            "Read,Grep,Glob,Bash,StructuredOutput,mcp__plugin_caster_team__ask_add",
             "--max-turns",
             "60",
             "--json-schema",
@@ -646,11 +649,11 @@ fn step_argv_env_and_token_follow_the_role() {
     assert!(lane.contains(&ASK_TOOL.to_string()), "{lane:?}");
     assert_eq!(
         role_tools(Role::Reviewer).unwrap(),
-        ["Read", "Grep", "Glob", "Bash", ASK_TOOL]
+        ["Read", "Grep", "Glob", "Bash", SCHEMA_TOOL, ASK_TOOL]
     );
     assert_eq!(
         role_tools(Role::BriefWriter).unwrap(),
-        ["Read", "Grep", "Glob", ASK_TOOL]
+        ["Read", "Grep", "Glob", SCHEMA_TOOL, ASK_TOOL]
     );
 }
 
@@ -2471,7 +2474,7 @@ fn an_empty_plan_is_planned_and_its_slices_created() {
     // The planner reads, with no shell and no write tool, and may ask: the engine checks and applies its plan.
     assert_eq!(
         allowed_tools(&queue.read_dump("01-plan")),
-        format!("Read,Grep,Glob,{ASK_TOOL}")
+        format!("Read,Grep,Glob,{SCHEMA_TOOL},{ASK_TOOL}")
     );
     let prompt = &prompts(&project, &plan.step)[0];
     assert!(
@@ -2679,7 +2682,7 @@ fn findings_are_decided_and_recorded() {
     );
     assert_eq!(
         allowed_tools(&queue.read_dump("01-decide")),
-        format!("Read,Grep,Glob,{ASK_TOOL}")
+        format!("Read,Grep,Glob,{SCHEMA_TOOL},{ASK_TOOL}")
     );
     let sent = prompts(&project, &decide.step);
     assert!(

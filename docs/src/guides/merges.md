@@ -69,7 +69,7 @@ The engine cleans its own merged lane worktree, branch and slice scratch dir mec
 
 ## Failures and holds
 
-A merge or other action that fails twice in a row is left to the owner; `caster engine status` names the last error. An owner hold starts no new step. A budget hold still permits mechanical merges and pushes.
+A merge or other action that fails twice in a row is left to the owner; `caster engine status` names the last error, and starting the engine again retries it. An owner hold starts no new step. A budget hold still permits mechanical merges and pushes.
 
 ## Push
 

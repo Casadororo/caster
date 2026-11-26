@@ -54,7 +54,7 @@ fn repeated_actions_run_again_after_done_steps() {
     let mut steps = Vec::new();
     // Three successive identical push actions, each done: all three run.
     for n in 1..=3u32 {
-        let p = plan(&view, &steps, &cfg, true, 2, &[]);
+        let p = plan(&view, &steps, &cfg, true, 2, &[], None);
         assert_eq!(kinds_of(&p), [(StepKind::Push, None)], "push {n}");
         assert_eq!(p.starts[0].attempt, n);
         steps.push(record(
@@ -71,7 +71,7 @@ fn repeated_actions_run_again_after_done_steps() {
         steps.push(record(&format!("p{n}"), StepKind::Push, None, why, state, Some("e")));
     }
     assert_eq!(
-        kinds_of(&plan(&view, &steps, &cfg, true, 2, &[])),
+        kinds_of(&plan(&view, &steps, &cfg, true, 2, &[], None)),
         [(StepKind::Push, None)]
     );
 
@@ -99,12 +99,57 @@ fn repeated_actions_run_again_after_done_steps() {
             Some("the agent did not start: y"),
         ),
     ];
-    let p = plan(&launch, &steps, &cfg, true, 2, &[]);
+    let p = plan(&launch, &steps, &cfg, true, 2, &[], None);
     assert!(p.starts.is_empty());
     assert_eq!(
         p.reason,
         "left to the owner: launch A: failed twice (the agent did not start: y)"
     );
+}
+
+/// E6a: only the failures of steps that started at the engine run's start or later count, so starting the engine
+/// again retries an action an earlier run left to the owner, and two failures in the new run leave it again.
+#[test]
+fn engine_failures_before_the_run_do_not_count() {
+    let cfg = ProjectConfig::default();
+    let why = "1 commit on main not on origin/main";
+    let mut view = TickView::default();
+    view.actions = vec![action(ActionKind::Push, None, why)];
+    let at = |h: u32| Utc.with_ymd_and_hms(2026, 11, 22, h, 0, 0).unwrap();
+    let failed = |step: &str, h: u32| {
+        let mut r = record(step, StepKind::Push, None, why, StepState::Failed, Some("e"));
+        r.started_at = Some(at(h));
+        r
+    };
+    let earlier = [failed("p1", 10), failed("p2", 11)];
+    // With no run start, or in the run that saw them, the two failures leave the push to the owner.
+    for run in [None, Some(at(9))] {
+        let p = plan(&view, &earlier, &cfg, true, 2, &[], run);
+        assert!(p.starts.is_empty(), "{run:?}: {:?}", kinds_of(&p));
+        assert!(p.reason.contains("left to the owner: push"), "{}", p.reason);
+    }
+    // An engine started after them tries the push again.
+    let p = plan(&view, &earlier, &cfg, true, 2, &[], Some(at(12)));
+    assert_eq!(kinds_of(&p), [(StepKind::Push, None)]);
+    // A failure with no start time is not known to be earlier, so it counts.
+    let mut unknown = earlier.to_vec();
+    for r in &mut unknown {
+        r.started_at = None;
+    }
+    let p = plan(&view, &unknown, &cfg, true, 2, &[], Some(at(12)));
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    // One failure in the new run is not two in a row.
+    let mut steps = earlier.to_vec();
+    steps.push(failed("p3", 13));
+    let p = plan(&view, &steps, &cfg, true, 2, &[], Some(at(12)));
+    assert_eq!(kinds_of(&p), [(StepKind::Push, None)]);
+    // Two are, and the reason names the new run's last error.
+    let mut again = failed("p4", 14);
+    again.error = Some("e4".into());
+    steps.push(again);
+    let p = plan(&view, &steps, &cfg, true, 2, &[], Some(at(12)));
+    assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
+    assert!(p.reason.contains("failed twice (e4)"), "{}", p.reason);
 }
 
 #[test]

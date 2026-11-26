@@ -118,7 +118,7 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
         action(ActionKind::Review, Some("F"), "built"),
         action(ActionKind::Brief, Some("E"), "planned"),
     ];
-    let p = plan(&view, &[], &cfg, true, 2, &[]);
+    let p = plan(&view, &[], &cfg, true, 2, &[], None);
     assert_eq!(
         kinds_of(&p),
         [
@@ -131,19 +131,19 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     // A running agent step takes a slot; a slice with a review under way gets no second one.
     let busy = [running_agent("x", StepKind::Review, "C")];
     assert_eq!(
-        kinds_of(&plan(&view, &busy, &cfg, true, 2, &[])),
+        kinds_of(&plan(&view, &busy, &cfg, true, 2, &[], None)),
         [(StepKind::Review, Some("D".into()))]
     );
     let mut wide = cfg.clone();
     wide.engine.max_agents = 4;
-    assert_eq!(plan(&view, &[], &wide, true, 2, &[]).starts.len(), 4);
+    assert_eq!(plan(&view, &[], &wide, true, 2, &[], None).starts.len(), 4);
 
     // An owner hold starts nothing, mechanical steps included.
     let mut held = view.clone();
     held.actions.insert(0, action(ActionKind::Push, None, "1 commit"));
     held.hold.active = true;
     held.hold.reason = Some("lunch".into());
-    let p = plan(&held, &[], &cfg, true, 2, &[]);
+    let p = plan(&held, &[], &cfg, true, 2, &[], None);
     assert!(p.starts.is_empty());
     assert_eq!(p.state, EngineWord::Held);
     assert!(p.reason.contains("lunch"), "{}", p.reason);
@@ -151,13 +151,13 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     // A budget hold starts no agent step; the mechanical push still runs, and ends the plan.
     let mut budget = view.clone();
     budget.verdict = Verdict::Hold;
-    assert!(plan(&budget, &[], &cfg, true, 2, &[]).starts.is_empty());
+    assert!(plan(&budget, &[], &cfg, true, 2, &[], None).starts.is_empty());
     budget.actions.push(action(ActionKind::Push, None, "1 commit"));
-    let p = plan(&budget, &[], &cfg, true, 2, &[]);
+    let p = plan(&budget, &[], &cfg, true, 2, &[], None);
     assert_eq!(kinds_of(&p), [(StepKind::Push, None)]);
     assert_eq!(p.state, EngineWord::Held);
     // Without agents too, the reason stays the budget hold's.
-    let p = plan(&budget, &[], &cfg, false, 2, &[]);
+    let p = plan(&budget, &[], &cfg, false, 2, &[], None);
     assert!(p.reason.contains("the budget verdict is hold"), "{}", p.reason);
 
     // A slow verdict starts no step of an opus role: the lane's launch waits, the sonnet reviewer's review goes.
@@ -169,11 +169,11 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     ];
     assert!(cfg.roles.lane.model.contains("opus") && !cfg.roles.reviewer.model.contains("opus"));
     assert_eq!(
-        kinds_of(&plan(&slow, &[], &cfg, true, 2, &[])),
+        kinds_of(&plan(&slow, &[], &cfg, true, 2, &[], None)),
         [(StepKind::Review, Some("C".into()))]
     );
     slow.verdict = Verdict::Go;
-    let p = plan(&slow, &[], &cfg, true, 2, &[]);
+    let p = plan(&slow, &[], &cfg, true, 2, &[], None);
     assert_eq!(
         kinds_of(&p),
         [(StepKind::Build, Some("A".into()))],
@@ -182,13 +182,13 @@ fn tick_starts_at_most_max_agents_and_respects_hold_and_verdict() {
     assert!(p.starts[0].launch);
 
     // Without agents, only mechanical steps; an action two steps already served is left to the owner.
-    assert!(plan(&view, &[], &cfg, false, 2, &[]).starts.is_empty());
+    assert!(plan(&view, &[], &cfg, false, 2, &[], None).starts.is_empty());
     let mut failed = running_agent("y", StepKind::Review, "C");
     failed.state = StepState::Failed;
     failed.action = "built".into();
     let twice = [failed.clone(), failed];
     assert_eq!(
-        kinds_of(&plan(&view, &twice, &cfg, true, 2, &[])),
+        kinds_of(&plan(&view, &twice, &cfg, true, 2, &[], None)),
         [
             (StepKind::Review, Some("D".into())),
             (StepKind::Review, Some("F".into()))
@@ -255,7 +255,7 @@ fn plan_holds_back_the_launches_a_waiting_steps_question_blocks() {
     view.actions = vec![action(ActionKind::Launch, Some(S2), "briefed")];
     let steps = [waiting.clone()];
 
-    let p = plan(&view, &steps, &cfg, true, 2, &[]);
+    let p = plan(&view, &steps, &cfg, true, 2, &[], None);
     assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
     assert_eq!(p.state, EngineWord::Waiting);
     assert!(
@@ -268,7 +268,7 @@ fn plan_holds_back_the_launches_a_waiting_steps_question_blocks() {
 
     // Another slice launches, the waiting step taking no slot of `max_agents = 1`.
     view.actions.push(action(ActionKind::Launch, Some(S3), "briefed"));
-    let p = plan(&view, &steps, &cfg, true, 2, &[]);
+    let p = plan(&view, &steps, &cfg, true, 2, &[], None);
     assert_eq!(kinds_of(&p), [(StepKind::Build, Some(S3.into()))]);
     assert_eq!(p.state, EngineWord::Running);
 
@@ -276,12 +276,12 @@ fn plan_holds_back_the_launches_a_waiting_steps_question_blocks() {
     q.answer = Some("hello".into());
     view.questions = vec![q];
     view.actions.truncate(1);
-    let p = plan(&view, &steps, &cfg, true, 2, &[]);
+    let p = plan(&view, &steps, &cfg, true, 2, &[], None);
     assert_eq!(kinds_of(&p), [(StepKind::Build, Some(S2.into()))]);
 
     // The waiting step's own slice gets no second step.
     view.actions = vec![action(ActionKind::Review, Some(S1), "built")];
-    assert!(plan(&view, &steps, &cfg, true, 2, &[]).starts.is_empty());
+    assert!(plan(&view, &steps, &cfg, true, 2, &[], None).starts.is_empty());
 }
 
 /// Engine §7: the reply to a waiting step, from the questions file.
@@ -665,16 +665,16 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
     let mut view = TickView::default();
     view.actions = vec![action(ActionKind::Merge, Some(S1), why)];
     assert_eq!(
-        kinds_of(&plan(&view, &[], &cfg, true, 2, &[])),
+        kinds_of(&plan(&view, &[], &cfg, true, 2, &[], None)),
         [(StepKind::Merge, Some(S1.into()))],
         "a clean merge is mechanical"
     );
     view.to_fix = vec![S1.into()];
-    let p = plan(&view, &[], &cfg, true, 2, &[]);
+    let p = plan(&view, &[], &cfg, true, 2, &[], None);
     assert_eq!(kinds_of(&p), [(StepKind::Fix, Some(S1.into()))]);
     assert_eq!(p.starts[0].action.why, why, "the fix serves the merge's action");
     assert!(
-        plan(&view, &[], &cfg, false, 2, &[]).starts.is_empty(),
+        plan(&view, &[], &cfg, false, 2, &[], None).starts.is_empty(),
         "without agents, no merge of a slice whose fix is due"
     );
 
@@ -690,26 +690,26 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
     conflict.error = Some("MERGE_CONFLICT: picking abc1234 for G1-S1: cherry-pick conflicts in a.txt".into());
     let steps = vec![conflict.clone()];
     assert_eq!(
-        kinds_of(&plan(&view, &steps, &cfg, true, 2, &[])),
+        kinds_of(&plan(&view, &steps, &cfg, true, 2, &[], None)),
         [(StepKind::Fix, Some(S1.into()))]
     );
     let fixed = ended_step("20261120-0002-fix-G1-S1", StepKind::Fix, Some(S1), StepState::Done, why);
     let steps = vec![conflict.clone(), fixed.clone()];
     assert_eq!(
-        kinds_of(&plan(&view, &steps, &cfg, true, 2, &[])),
+        kinds_of(&plan(&view, &steps, &cfg, true, 2, &[], None)),
         [(StepKind::Merge, Some(S1.into()))]
     );
     // Another error is no conflict: the merge is tried again as it is.
     let mut other = conflict.clone();
     other.error = Some("GIT_FAILED: git cherry-pick failed".into());
     assert_eq!(
-        kinds_of(&plan(&view, &[other], &cfg, true, 2, &[])),
+        kinds_of(&plan(&view, &[other], &cfg, true, 2, &[], None)),
         [(StepKind::Merge, Some(S1.into()))]
     );
     // It conflicts again after the fix: failed twice in a row, it is left to the owner, with no third attempt.
     let mut again = conflict.clone();
     again.step = "20261120-0003-merge-G1-S1".into();
-    let p = plan(&view, &[conflict, fixed, again], &cfg, true, 2, &[]);
+    let p = plan(&view, &[conflict, fixed, again], &cfg, true, 2, &[], None);
     assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
     assert!(
         p.reason
@@ -721,10 +721,10 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
     // An empty plan: a plan step, an agent step; a plan step's slices waiting: a slices step, mechanical.
     let mut empty = TickView::default();
     empty.plan_empty = true;
-    let p = plan(&empty, &[], &cfg, true, 2, &[]);
+    let p = plan(&empty, &[], &cfg, true, 2, &[], None);
     assert_eq!(kinds_of(&p), [(StepKind::Plan, None)]);
     assert_eq!(p.starts[0].action.why, caster_engine::PLAN_WHY);
-    assert!(plan(&empty, &[], &cfg, false, 2, &[]).starts.is_empty());
+    assert!(plan(&empty, &[], &cfg, false, 2, &[], None).starts.is_empty());
     let planning = ended_step(
         "20261120-0004-plan",
         StepKind::Plan,
@@ -733,11 +733,11 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
         caster_engine::PLAN_WHY,
     );
     assert!(
-        plan(&empty, &[planning], &cfg, true, 2, &[]).starts.is_empty(),
+        plan(&empty, &[planning], &cfg, true, 2, &[], None).starts.is_empty(),
         "one plan step at a time"
     );
     empty.plan_pending = true;
-    let p = plan(&empty, &[], &cfg, false, 2, &[]);
+    let p = plan(&empty, &[], &cfg, false, 2, &[], None);
     assert_eq!(kinds_of(&p), [(StepKind::Slices, None)]);
     assert_eq!(p.starts[0].action.why, caster_engine::SLICES_WHY);
     let failed = |n: &str| {
@@ -745,7 +745,7 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
         s.error = Some("TXN_CONFLICT: G1-S1 is planned already as another slice".into());
         s
     };
-    let p = plan(&empty, &[failed("a"), failed("b")], &cfg, true, 2, &[]);
+    let p = plan(&empty, &[failed("a"), failed("b")], &cfg, true, 2, &[], None);
     assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
     assert!(
         p.reason.contains("left to the owner: slices: failed twice"),
@@ -761,7 +761,7 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
         action(ActionKind::Review, Some(S1), "built"),
         action(ActionKind::Brief, Some(S2), "planned"),
     ];
-    let p = plan(&limited, &[], &cfg, true, 2, &[]);
+    let p = plan(&limited, &[], &cfg, true, 2, &[], None);
     assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
     assert_eq!(p.state, EngineWord::Limited);
     assert!(
@@ -772,7 +772,7 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
     // A hold and a limit: the hold keeps its word, and its reason stays, the limit's joined to it.
     let mut both = limited.clone();
     both.verdict = Verdict::Hold;
-    let p = plan(&both, &[], &cfg, true, 2, &[]);
+    let p = plan(&both, &[], &cfg, true, 2, &[], None);
     assert_eq!(p.state, EngineWord::Held);
     assert!(
         p.reason.starts_with(
@@ -784,7 +784,7 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
     both.verdict = Verdict::default();
     both.hold.active = true;
     both.hold.reason = Some("lunch".into());
-    let p = plan(&both, &[], &cfg, true, 2, &[]);
+    let p = plan(&both, &[], &cfg, true, 2, &[], None);
     assert_eq!(p.state, EngineWord::Held);
     assert!(
         p.reason.starts_with(
@@ -797,18 +797,18 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
     let mut stuck = limited.clone();
     stuck.limited_until = None;
     stuck.limit_stuck = true;
-    let p = plan(&stuck, &[], &cfg, true, 2, &[]);
+    let p = plan(&stuck, &[], &cfg, true, 2, &[], None);
     assert!(p.starts.is_empty(), "{:?}", kinds_of(&p));
     assert_eq!(p.state, EngineWord::Limited);
     assert_eq!(p.reason, caster_engine::LIMIT_STUCK_REASON);
     stuck.actions.insert(0, action(ActionKind::Push, None, "1 commit"));
     assert_eq!(
-        kinds_of(&plan(&stuck, &[], &cfg, true, 2, &[])),
+        kinds_of(&plan(&stuck, &[], &cfg, true, 2, &[], None)),
         [(StepKind::Push, None)]
     );
     limited.actions.insert(0, action(ActionKind::Push, None, "1 commit"));
     assert_eq!(
-        kinds_of(&plan(&limited, &[], &cfg, true, 2, &[])),
+        kinds_of(&plan(&limited, &[], &cfg, true, 2, &[], None)),
         [(StepKind::Push, None)]
     );
     // Once it lifts, a step the limit cut still keeps its slice: it resumes, and gets no second step.
@@ -825,7 +825,7 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
         action(ActionKind::Review, Some(S2), "built"),
     ];
     assert_eq!(
-        kinds_of(&plan(&view, &[cut], &cfg, true, 2, &[])),
+        kinds_of(&plan(&view, &[cut], &cfg, true, 2, &[], None)),
         [(StepKind::Review, Some(S2.into()))]
     );
 }
