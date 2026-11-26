@@ -1,7 +1,9 @@
 # caster: how to develop this repository
 
 caster is developed by its owner with Claude Code sessions, one change at a time, each in its own git worktree
-under `.claude/worktrees/`. This file is the process. [docs/process/README.md](docs/process/README.md) says why it
+under `.claude/worktrees/`. caster is not used to develop caster: no `caster.toml`, no caster hooks, no engine, no
+specialists; plain git hooks in `scripts/git-hooks` (a fresh clone turns them on once with
+`git config core.hooksPath scripts/git-hooks`). This file is the process. [docs/process/README.md](docs/process/README.md) says why it
 replaced the wave and slice process that built 0.1 and 0.2; that process's build plan, plan and briefs stay as
 history and bind no new work. Names stay generic: no bee, hive or origin-project metaphors anywhere.
 
@@ -30,13 +32,13 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
    hooks, policy, owner acts, protected paths, the gate or push hooks, credentials, or what an engine step may do.
    Fix what holds and say in the commit body what you rejected and why. A release gets the lens review (safety,
    contracts, docs truth) before its tag.
-6. **Commit once, through the gate.** Fold the work into one commit. The pre-commit hook runs the full gate
-   (fmt, clippy, every workspace test, `xtask check`; about 8 minutes) or, for a docs-only change, the genericity
-   check; never skip it. The subject is `<area>: <summary>` (`engine:`, `app:`, `hooks:`, `docs:`, `process:`,
+6. **Commit once, through the gate.** Fold the work into one commit. The pre-commit hook runs `scripts/gate.sh`:
+   the full gate (fmt, clippy, every workspace test, `xtask check`; about 9 minutes) or, for a docs-only change, the
+   genericity check; never skip it. Short of memory, prefix the commit with `CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4`. The subject is `<area>: <summary>` (`engine:`, `app:`, `hooks:`, `docs:`, `process:`,
    …) and the body says what changed, why, and what was verified. A change a user can see adds a line to
    `CHANGELOG.md` under `[Unreleased]`.
 7. **Integrate linearly.** `git fetch origin`, then `git rebase origin/foundation`. When the rebase moved the
-   commit, gate it again with `caster gate run --full` (a rebase runs no hook). No merge commits, no back-merges.
+   commit, gate it again with `sh scripts/gate.sh` (a rebase runs no hook). No merge commits, no back-merges.
 8. **Push when the owner says so**, with `git push origin HEAD:foundation`: the pre-push hook allows only
    `foundation` and `main`, only as a fast-forward, never a delete. Then remove the worktree and its branch
    (`git worktree remove`, `git branch -d`), or let Claude Code remove it when the session ends.
@@ -89,7 +91,7 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
 | Test a crate | `CI=true cargo test -p <crate> --locked` (after `cargo build --workspace --bins --locked`) |
 | Lint the workspace | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | Format | `cargo fmt --all`, then `cargo fmt --all -- --check` |
-| The full gate, without committing | `caster gate run --full` |
+| The full gate, without committing | `sh scripts/gate.sh` (`--fast`: the docs-only check) |
 | Genericity of the tree or the index | `cargo run -p xtask --locked -- genericity` (`--untracked`, `--staged`) |
 | Other xtask checks | `cargo run -p xtask --locked -- <schemas\|manifests\|rules\|capabilities\|...>` |
 | Local CI, before a release | `cargo run -p xtask --locked -- ci` (there is no hosted CI) |

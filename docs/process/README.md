@@ -1,7 +1,9 @@
 # caster's development process
 
 **Now:** one change per Claude Code session, each in a worktree under `.claude/worktrees/`, rebased and pushed to
-`foundation` as a fast-forward. The process is [AGENTS.md](../../AGENTS.md), which every session reads.
+`foundation` as a fast-forward. caster is not used to develop caster: plain git hooks (`scripts/git-hooks`,
+`scripts/gate.sh`), no `caster.toml`, engine or specialists. The process is [AGENTS.md](../../AGENTS.md), which every
+session reads.
 
 **History in this folder:** `plan.toml` and `briefs/` are the plan and the 42 briefs of waves D, E, Q, R and U of
 the process that built caster 0.1 and 0.2, whose rules are [docs/design/build-plan.md](../design/build-plan.md).
@@ -35,9 +37,9 @@ what was left on 11-26, not the peak.
 | A blind review, decisions and fixes for every slice | One independent review when a change touches a safety surface; the lens review before a release | Per-slice reviews found polish; the release review found the blockers |
 | Merge commits, back-merges and a gate for every merge | Rebase and fast-forward, one gated commit per change | Nearly half of the gate time; back-merge reviews |
 | A target dir per slice | One warm target dir shared by every worktree | Disk and cold builds |
-| Lanes in a folder next to the repository | Worktrees under `.claude/worktrees/`, the engine's lanes included (`[engine] worktrees` in `caster.toml`) | Nothing outside the repository |
+| Lanes in a folder next to the repository | Worktrees under `.claude/worktrees/` | Nothing outside the repository |
+| caster gating its own commits (`caster.toml`, `.caster/hooks`, dogfood tests) | Plain git hooks running the same checks | caster's development uses nothing of caster |
 
 What stays: the pre-commit gate, the pre-push hook, the tests and their rules, the safety rules, genericity and the
-CHANGELOG. caster's engine keeps running the projects caster drives (E6, the real-path acceptance, runs it on
-hexbore); caster itself is developed in interactive sessions, since its changes are small and often touch the
-engine.
+CHANGELOG. The engine is for the projects caster drives; E6, its real-path acceptance, waits until the owner starts
+a real project.

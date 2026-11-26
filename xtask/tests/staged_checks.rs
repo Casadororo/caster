@@ -1,6 +1,6 @@
-//! The staged-content checks (`.caster/hooks/pre-commit.d/staged-content`, build plan 1.8), run as a temporary
-//! repository's pre-commit by a real `git commit`; the generated pre-commit of this repository chains them after
-//! the gate. The script runs this package's xtask binary through `CASTER_XTASK`.
+//! The staged-content checks (`scripts/git-hooks/staged-content`), run as a temporary repository's pre-commit by a
+//! real `git commit`; this repository's own pre-commit (`scripts/git-hooks/pre-commit`) runs them after the gate.
+//! The script runs this package's xtask binary through `CASTER_XTASK`.
 
 mod support;
 
@@ -9,21 +9,21 @@ use std::process::{Command, Output};
 use support::Repo;
 
 fn hook_source() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.caster/hooks/pre-commit.d/staged-content");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/git-hooks/staged-content");
     std::fs::read_to_string(path).expect("the staged-content checks exist")
 }
 
-/// A repository whose `core.hooksPath` is `.caster/hooks`, with a copy of the checks as its pre-commit.
+/// A repository whose `core.hooksPath` is `scripts/git-hooks`, with a copy of the checks as its pre-commit.
 fn hooked_repo() -> Repo {
     let repo = Repo::new();
-    repo.write(".caster/hooks/pre-commit", hook_source());
+    repo.write("scripts/git-hooks/pre-commit", hook_source());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let p = repo.path().join(".caster/hooks/pre-commit");
+        let p = repo.path().join("scripts/git-hooks/pre-commit");
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    repo.git_ok(&["config", "core.hooksPath", ".caster/hooks"]);
+    repo.git_ok(&["config", "core.hooksPath", "scripts/git-hooks"]);
     repo
 }
 

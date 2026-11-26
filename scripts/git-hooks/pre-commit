@@ -1,0 +1,48 @@
+#!/bin/sh
+# The repository's pre-commit hook (core.hooksPath = scripts/git-hooks; AGENTS.md). Plain git, no caster.
+#
+# 1. A pass already recorded for the staged tree in <git common dir>/gate.log lets the commit go ahead.
+# 2. Otherwise scripts/gate.sh runs: the docs-only gate when every staged path is a doc, else the full gate.
+# 3. A pass is recorded only when the working tree matches the index, so it stands for what is committed.
+# 4. The staged-content checks run last (secrets, LF endings, file size, genericity).
+
+top=$(git rev-parse --show-toplevel) || exit 1
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || exit 1
+hooks=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+log="$common/gate.log"
+tree=$(git write-tree) || exit 1
+
+if [ -f "$log" ] && grep -q "^pass $tree " "$log"; then
+  echo "pre-commit: the gate already passed for tree $(printf '%s' "$tree" | cut -c1-7)" >&2
+else
+  mode=full
+  if git -c core.quotePath=false diff --cached --name-only --no-renames | {
+    n=0
+    while IFS= read -r p; do
+      n=$((n + 1))
+      case $p in
+        *.md | docs/* | methodology/*) ;;
+        *) exit 1 ;;
+      esac
+    done
+    [ "$n" -gt 0 ]
+  }; then
+    mode=fast
+  fi
+  start=$(date +%s)
+  if [ "$mode" = fast ]; then
+    sh "$top/scripts/gate.sh" --fast
+  else
+    sh "$top/scripts/gate.sh"
+  fi
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "pre-commit: the $mode gate failed (exit $status); the commit is refused" >&2
+    exit 1
+  fi
+  if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+    printf 'pass %s %s %s %s\n' "$tree" "$mode" "$(($(date +%s) - start))" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$log"
+  fi
+fi
+
+exec "$hooks/staged-content" "$@"

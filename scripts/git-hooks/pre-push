@@ -1,0 +1,33 @@
+#!/bin/sh
+# The repository's pre-push hook (core.hooksPath = scripts/git-hooks; AGENTS.md). Plain git, no caster.
+# A push goes only to origin, only for foundation or main, never deletes a branch and is always a fast-forward.
+
+refuse() {
+  echo "pre-push: push refused: $1" >&2
+  exit 1
+}
+
+[ "$1" = "origin" ] || refuse "the only push target is origin, not $1"
+
+while read -r lref lsha rref rsha; do
+  [ -n "$lref" ] || continue
+  case $rref in
+    refs/heads/*) branch=${rref#refs/heads/} ;;
+    *) refuse "$rref is not a branch" ;;
+  esac
+  case $branch in
+    main | foundation) ;;
+    *) refuse "$branch is neither foundation nor main" ;;
+  esac
+  case $lsha in
+    *[!0]*) ;;
+    *) refuse "deleting $branch" ;;
+  esac
+  case $rsha in
+    *[!0]*)
+      git cat-file -e "$rsha^{commit}" 2>/dev/null || refuse "$branch on origin has commits this clone lacks; fetch first"
+      git merge-base --is-ancestor "$rsha" "$lsha" || refuse "$branch is not a fast-forward of origin/$branch"
+      ;;
+  esac
+done
+exit 0

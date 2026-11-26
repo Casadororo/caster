@@ -990,13 +990,14 @@ mod tests {
     #[test]
     fn the_gate_command_names_no_removed_crate() {
         let root = crate::util::workspace_root();
-        let cfg: toml::Table = toml::from_str(&std::fs::read_to_string(root.join("caster.toml")).unwrap()).unwrap();
-        let verify: Vec<&str> = cfg["gate"]["verify"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(toml::Value::as_str)
+        // The gate's commands: the quoted argument of each `step '<command>'` line of scripts/gate.sh.
+        let gate = std::fs::read_to_string(root.join("scripts/gate.sh")).unwrap();
+        let verify: Vec<&str> = gate
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("step '"))
+            .filter_map(|l| l.split('\'').next())
             .collect();
+        assert_eq!(verify.len(), 5, "the fast step and four full steps: {verify:?}");
         assert!(verify.iter().all(|cmd| !cmd.contains("caster-exec")), "{verify:?}");
         let s = steps(&root, &CiArgs::default(), &everything());
         let shown = |name: &str| s.iter().find(|x| x.name == name).unwrap().shown.clone();

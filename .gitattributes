@@ -1,7 +1,7 @@
 * text=auto eol=lf
 *.sh text eol=lf
 *.snap text eol=lf
-.caster/hooks/* text eol=lf
+scripts/git-hooks/* text eol=lf
 
 # Images and archives.
 *.png binary

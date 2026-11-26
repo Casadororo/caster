@@ -1,6 +1,5 @@
 #!/bin/sh
-# caster's staged-content checks (build plan 1.8), chained by the pre-commit hook `caster gate install` writes
-# (it runs every executable of .caster/hooks/pre-commit.d/ after the gate passes).
+# The repository's staged-content checks, run by scripts/git-hooks/pre-commit after the gate passes (AGENTS.md).
 #
 # They check the staged content only, so they hold in a working tree that also has unfinished files:
 #   1. no secret pattern on an added line of the staged diff (the pattern class is named, never the value);
@@ -56,7 +55,7 @@ if [ -n "$list" ]; then
         id=${item%% *}
         path=${item#* }
         case "$path" in
-            *.sh | *.sh.j2 | .caster/hooks/*) ;;
+            *.sh | *.sh.j2 | scripts/git-hooks/*) ;;
             *) continue ;;
         esac
         n=$(git cat-file blob "$id" | tr -dc '\r' | wc -c)

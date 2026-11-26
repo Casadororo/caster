@@ -421,7 +421,7 @@ These are the hexbore findings of 2026-11-20.
 | E7a-E7e | Remove the secondary executors (§11), in five steps that each keep the workspace building: the app's Rust side, caster-exec, caster-guard, the contract surface, then templates, plugin and docs. | E1a, U2 |
 | E8 | Remove the cockpit (§11). | |
 | E5 | Adoption (§10); the orchestrator session's removals of §11; docs, methodology, CHANGELOG; version 0.2.0. | E3, E4, E7e, E8 |
-| E6 | Real-path acceptance on hexbore from scratch, through the app only, with real `claude -p` (owner go): §4 and §5 facts confirmed live. | E5 |
+| E6 | Real-path acceptance on a real project from scratch, through the app only, with real `claude -p` (owner go): §4 and §5 facts confirmed live. Started on hexbore (E6a fixed what it found); postponed on 2026-11-26 until the owner starts a real project. | E5 |
 
 ## 14. Facts E6 confirms live
 

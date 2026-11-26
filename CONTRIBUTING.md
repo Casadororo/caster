@@ -8,7 +8,7 @@ caster is developed by its owner with Claude Code sessions, one change at a time
 2. **One session's size.** A change one session finishes and verifies. Anything bigger, or a new crate, command, contract or screen, starts as a one-page note under `docs/design/` (or a prototype) that the owner approves before code.
 3. **Checks while working** on the crate you change; **one commit** at the end, through the pre-commit gate, with the subject `<area>: <summary>` and a body that says what changed, why and what was verified.
 4. **One independent review** when the change touches a safety surface (hooks, policy, owner acts, protected paths, the gate and push hooks, credentials, engine step permissions); the lens review before a release.
-5. **Rebase on `origin/foundation`**, gate again with `caster gate run --full` if the rebase moved the commit, and push with `git push origin HEAD:foundation` when the owner says so. No merge commits.
+5. **Rebase on `origin/foundation`**, gate again with `sh scripts/gate.sh` if the rebase moved the commit, and push with `git push origin HEAD:foundation` when the owner says so. No merge commits.
 
 The rules for tests, contracts, generated files, cargo, frozen files and safety are in [AGENTS.md](AGENTS.md#rules-that-still-hold).
 
@@ -38,7 +38,7 @@ The credential tests exist only with the `canary-endpoint` features, so the full
 
 The repository is private and has no hosted CI: GitHub Actions is not available to it, so nothing runs on a push or a pull request unless someone ran it. Every check runs locally, in two places:
 
-- **The pre-commit gate**, on every commit: the `[gate] verify` steps of `caster.toml` (fmt, clippy, the workspace tests with the canary features, `xtask check`), or the genericity check alone for a docs-only change.
+- **The pre-commit gate**, on every commit: the steps of `scripts/gate.sh` (fmt, clippy, the workspace tests with the canary features, `xtask check`), or the genericity check alone for a docs-only change.
 - **`cargo run -p xtask --locked -- ci`**, before a push or a release. It runs the steps below in order, each even when an earlier one failed (`--fail-fast` stops at the first failure), and ends with a summary table of each step's result, time and command. A step whose tool is not installed prints `skipped: <tool> not installed` and does not fail the run; it exits 1 when any step failed. `--nightly` adds the nightly checks; `--plan` lists the steps without running them, and `--only <step>` runs just the named ones (for example `--nightly --only hook-latency`). Release binaries come from `cargo run -p xtask --locked -- dist`, which uploads nothing.
 
 Each check of the former workflows (`ci.yml`, `docs.yml`, `supply.yml`, `nightly.yml`, `release.yml`) and where it runs now:
@@ -95,8 +95,8 @@ Install the optional tools with `cargo install --locked mdbook lychee cargo-deny
 
 ## Commits and pushes
 
-- The repository's hooks path is `.caster/hooks`, with the hooks `caster gate install` writes for this `caster.toml` (caster gates its own commits). The pre-commit hook runs the gate (the full verify steps, or the genericity check alone for a docs-only change; a pass already in `gate.log` for the staged tree counts), then the staged-content checks of `.caster/hooks/pre-commit.d/staged-content` (secrets, LF endings, 1 MiB, genericity). After changing `[gate]`, run `caster gate install` again. Never skip the hooks.
-- To run the gate by hand, prefer an installed caster (`cargo run -p xtask --locked -- install`) to `cargo run -p caster -- gate run`. On Windows a running `caster.exe` cannot be replaced, so when `gate run` finds that it runs from the target dir its steps build into, it points their `CARGO_TARGET_DIR` at `<target>/caster-gate` (one extra build the first time).
+- caster is not used to develop caster: no `caster.toml`, no caster hooks, no engine. The hooks are plain git in `scripts/git-hooks`; a fresh clone turns them on once with `git config core.hooksPath scripts/git-hooks`. The pre-commit hook runs `scripts/gate.sh` (the full gate, or the genericity check alone for a docs-only change; a pass already in `<git common dir>/gate.log` for the staged tree counts), then `scripts/git-hooks/staged-content` (secrets, LF endings, 1 MiB, genericity). The pre-push hook lets only `foundation` and `main` go to `origin`, as fast-forwards. Never skip the hooks.
+- To run the gate by hand: `sh scripts/gate.sh` (`--fast` for the docs-only check). On a machine short of memory, `CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4` lighten it.
 - Run `cargo run -p xtask --locked -- ci` before a release, and before a push that changes packaging, the book or the dependencies: no hosted CI runs it for you.
 - The commit body says what was verified (the commands and what they printed) and what was not.
 - The owner decides what goes up: a session pushes `foundation` only when the owner says so.
