@@ -4,7 +4,7 @@ caster is developed by its owner with Claude Code sessions, one change at a time
 
 ## How a change goes
 
-1. **A worktree.** `claude --worktree <name>` (or the EnterWorktree tool) makes `.claude/worktrees/<name>` on branch `worktree-<name>`; base it on `origin/foundation`. Nothing is created outside the repository.
+1. **A worktree, made with plain git.** `git worktree add .claude/worktrees/<name> -b <name> origin/foundation`, then work inside it; the main checkout stays on `foundation`, clean. Claude Code's worktree feature (`claude --worktree`, EnterWorktree) is not used. Nothing is created outside the repository.
 2. **One session's size.** A change one session finishes and verifies. Anything bigger, or a new crate, command, contract or screen, starts as a one-page note under `docs/design/` (or a prototype) that the owner approves before code.
 3. **Checks while working** on the crate you change; **one commit** at the end, through the pre-commit gate, with the subject `<area>: <summary>` and a body that says what changed, why and what was verified.
 4. **One independent review** when the change touches a safety surface (hooks, policy, owner acts, protected paths, the gate and push hooks, credentials, engine step permissions); the lens review before a release.

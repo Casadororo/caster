@@ -1,22 +1,24 @@
 # caster: how to develop this repository
 
-caster is developed by its owner with Claude Code sessions, one change at a time, each in its own git worktree
-under `.claude/worktrees/`. caster is not used to develop caster: no `caster.toml`, no caster hooks, no engine, no
-specialists; plain git hooks in `scripts/git-hooks` (a fresh clone turns them on once with
-`git config core.hooksPath scripts/git-hooks`). This file is the process. [docs/process/README.md](docs/process/README.md) says why it
-replaced the wave and slice process that built 0.1 and 0.2; that process's build plan, plan and briefs stay as
-history and bind no new work. Names stay generic: no bee, hive or origin-project metaphors anywhere.
+caster is developed by its owner with Claude Code sessions, one change at a time, each in a git worktree the
+session makes itself under `.claude/worktrees/`, with plain git. Never use Claude Code's worktree feature
+(`claude --worktree`, the EnterWorktree tool): its session guard blocks ordinary commands. caster is not used to
+develop caster: no `caster.toml`, no caster hooks, no engine, no specialists; plain git hooks in `scripts/git-hooks`
+(a fresh clone turns them on once with `git config core.hooksPath scripts/git-hooks`). This file is the process.
+[docs/process/README.md](docs/process/README.md) says why it replaced the wave and slice process that built 0.1 and
+0.2; that process's build plan, plan and briefs stay as history and bind no new work. Names stay generic: no bee,
+hive or origin-project metaphors anywhere.
 
 To use or drive caster (its vocabulary, loop, commands, JSON contracts, MCP tools and the real strength of each
 rule), read [README.ai.md](README.ai.md); README.md is the short page for people.
 
 ## The loop
 
-1. **One change, one session, one worktree.** Start with `claude --worktree <name>` (or the EnterWorktree tool):
-   the worktree is `.claude/worktrees/<name>` on branch `worktree-<name>`. Base it on `origin/foundation`. Nothing
-   goes outside the repository: no folders next to it (lanes, prototypes, reports) and no scratch in the main
-   checkout. Scratch goes to the worktree's `build/` (gitignored); an artifact worth keeping goes under `docs/`
-   and is committed with the change.
+1. **One change, one session, one worktree, made with git.** From the main checkout, which stays on `foundation`
+   and clean: `git fetch origin`, then `git worktree add .claude/worktrees/<name> -b <name> origin/foundation`, then
+   `cd .claude/worktrees/<name>` and do every edit, build and commit there. Nothing goes outside the repository: no
+   folders next to it (lanes, prototypes, reports) and no scratch in the main checkout. Scratch goes to the
+   worktree's `build/` (gitignored); an artifact worth keeping goes under `docs/` and is committed with the change.
 2. **Size it to one session.** A change is what one session finishes and verifies: a fix, a feature of a few
    files, a doc. When it needs more than one session, or adds a crate, a command, a contract or a screen, first
    write a one-page note under `docs/design/` (or a clickable prototype) and get the owner's yes. Code built and
@@ -34,14 +36,15 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
    contracts, docs truth) before its tag.
 6. **Commit once, through the gate.** Fold the work into one commit. The pre-commit hook runs `scripts/gate.sh`:
    the full gate (fmt, clippy, every workspace test, `xtask check`; about 9 minutes) or, for a docs-only change, the
-   genericity check; never skip it. Short of memory, prefix the commit with `CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4`. The subject is `<area>: <summary>` (`engine:`, `app:`, `hooks:`, `docs:`, `process:`,
-   …) and the body says what changed, why, and what was verified. A change a user can see adds a line to
+   genericity check; never skip it. Short of memory, prefix the commit with `CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4`.
+   The subject is `<area>: <summary>` (`engine:`, `app:`, `hooks:`, `docs:`, `process:`, …) and the body says what
+   changed, why, and what was verified. A change a user can see adds a line to
    `CHANGELOG.md` under `[Unreleased]`.
 7. **Integrate linearly.** `git fetch origin`, then `git rebase origin/foundation`. When the rebase moved the
    commit, gate it again with `sh scripts/gate.sh` (a rebase runs no hook). No merge commits, no back-merges.
 8. **Push when the owner says so**, with `git push origin HEAD:foundation`: the pre-push hook allows only
-   `foundation` and `main`, only as a fast-forward, never a delete. Then remove the worktree and its branch
-   (`git worktree remove`, `git branch -d`), or let Claude Code remove it when the session ends.
+   `foundation` and `main`, only as a fast-forward, never a delete. Then, from the main checkout:
+   `git pull --ff-only`, `git worktree remove .claude/worktrees/<name>` and `git branch -d <name>`.
 
 ## Working well and cheaply
 
