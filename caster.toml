@@ -63,6 +63,10 @@ fast_paths = ["**/*.md", "docs/**", "methodology/**"]
 timeout_min = 45
 detach_after_min = 8
 
+[engine]
+# Lanes live with every other worktree of this repository, under .claude/worktrees/ (AGENTS.md), never next to it.
+worktrees = ".claude/worktrees"
+
 [lane]
 setup = []
 link_dirs = []

@@ -1,5 +1,7 @@
 # caster build plan
 
+> **History (owner, 2026-11-26), overrides anything below.** This plan built caster 0.1 and 0.2 in waves of slices by parallel builders. It binds no new work: caster is now developed one change per Claude Code session, each in a worktree under `.claude/worktrees/`, as `AGENTS.md` says; `docs/process/README.md` says why.
+
 > **Naming (owner, 2026-11-01), overrides anything below.** The toolkit is **caster** (private repo Casadororo/caster). The owner's TUI is the **cockpit**: package `caster-cockpit` in `crates/caster-cockpit`, binary `caster-cockpit`, launched as `caster cockpit [args]` (the `caster` binary execs `caster-cockpit` found next to its own executable, then on PATH; `xtask install` installs both). Where this document says `cockpit` as a crate, package or binary name, read `caster-cockpit`. Names stay generic: no bee, hive or origin-project metaphors anywhere; the adopting project's process folder is `docs/process/`.
 
 > **Hosted CI and distribution (owner, 2026-11-15), overrides anything below.** GitHub Actions is not available to this repository. Every check runs locally: the pre-commit gate on each commit and `cargo xtask ci` before a push or a release; release binaries come from `cargo xtask dist`. The repository is private and caster is distributed from source; it is never published.

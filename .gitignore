@@ -1,5 +1,8 @@
 /target
 /build/
+# Claude Code worktrees, one per change (AGENTS.md), and the owner's machine-local settings.
+/.claude/worktrees/
+/.claude/settings.local.json
 *.log
 app/node_modules/
 app/dist/

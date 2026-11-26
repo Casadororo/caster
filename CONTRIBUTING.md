@@ -1,20 +1,16 @@
 # Contributing to caster
 
-caster is built the way it tells projects to work: in slices with one goal and a numeric acceptance, by builders (agents or people) who each own a set of paths, with every change gated, reviewed and committed under its slice ID. The design is [docs/design/architecture.md](docs/design/architecture.md) (cited as A§n) and the plan is [docs/design/build-plan.md](docs/design/build-plan.md). Agents read [AGENTS.md](AGENTS.md), which summarises the same rules.
+caster is developed by its owner with Claude Code sessions, one change at a time, each in its own git worktree under `.claude/worktrees/`, gated on every commit and pushed to `foundation` as a fast-forward. [AGENTS.md](AGENTS.md) is the process, and every session reads it; [docs/process/README.md](docs/process/README.md) says why it replaced the wave and slice process of 0.1 and 0.2, whose [build plan](docs/design/build-plan.md) is now history. The design is [docs/design/architecture.md](docs/design/architecture.md) (cited as A§n) and, for 0.2, [docs/design/engine.md](docs/design/engine.md).
 
-## Build rules
+## How a change goes
 
-These are the rules of the build plan's §1, which is the authority when the two differ.
+1. **A worktree.** `claude --worktree <name>` (or the EnterWorktree tool) makes `.claude/worktrees/<name>` on branch `worktree-<name>`; base it on `origin/foundation`. Nothing is created outside the repository.
+2. **One session's size.** A change one session finishes and verifies. Anything bigger, or a new crate, command, contract or screen, starts as a one-page note under `docs/design/` (or a prototype) that the owner approves before code.
+3. **Checks while working** on the crate you change; **one commit** at the end, through the pre-commit gate, with the subject `<area>: <summary>` and a body that says what changed, why and what was verified.
+4. **One independent review** when the change touches a safety surface (hooks, policy, owner acts, protected paths, the gate and push hooks, credentials, engine step permissions); the lens review before a release.
+5. **Rebase on `origin/foundation`**, gate again with `caster gate run --full` if the rebase moved the commit, and push with `git push origin HEAD:foundation` when the owner says so. No merge commits.
 
-1. **Ownership.** A slice writes only its owner paths and may read anything. Owner paths never include a `Cargo.toml` unless the plan says so. `xtask/src/genericity.rs` and every field of `methodology/rules.toml` except `text` and `why` are frozen. Scratch goes to `build/<SLICE>/`, which is gitignored. A fix that belongs to someone else's paths is reported, not made.
-2. **Frozen signatures and change requests.** The public signatures of A§7 are fixed. Add private items, or new `pub` items in files you own; never change a frozen signature, type, field or op `Input`/`Output`. Contract types are built to grow: structs derive `Default` and are `#[non_exhaustive]`, so build them with `Default::default()` and field assignment, and give every match on a contract enum a wildcard arm. When a frozen API lacks something, report `CR <crate>::<item>: <additive change> — <why>` and keep working with a private shim marked `// CR: <item>`, removed once the patch lands. Non-additive changes happen only at a pause, on the orchestrator's decision.
-3. **Independence.** No slice depends at compile time on a crate another slice of its wave is building, and no two slices own files in the same crate. Tier-3 crates never depend on each other; shared behaviour goes through the provider traits of `caster-op`.
-4. **Cargo.** Use `-p <crate>` for your crates, never `--workspace` while other slices are building, and always `--locked`. Never run `cargo update` or `cargo add`; request a dependency as `DEP <crate> <dependency> [features] — <why>`. Format with `cargo fmt -p <crate>`, never `--all`. Build into your own target dir: `CARGO_TARGET_DIR=build/<SLICE>/target`.
-5. **Foreign compile errors.** Never touch a file you do not own. Keep working and retry; report a failure that lasts more than 20 minutes with the file and the error's first line. Keep your own files compiling: write whole functions and run `cargo check -p <crate>` after each file.
-6. **Tests.** Test function names are unique in the workspace. Every test that spawns git uses `caster_op::fakes::git_test_env(dir)`, so nobody's git config changes a result. No test touches the process environment: build `EnvFacts::from_vars` and pass child variables with `Command::env`. Snapshots live in the owning crate with temp paths, timestamps and versions redacted, and acceptance runs with `CI=true`, so a new or changed snapshot fails instead of being written. Build fake secrets at run time (`format!`), never as literals: the commit hook refuses a staged key header or token. The test names that `methodology/rules.toml` maps to rules must exist exactly as named.
-7. **Safety.** Never open, print or grep credential files or token stores. Never run `claude` in print, background, attach or resume mode, and never run `xtask real` without the owner's go. Confirm Claude Code facts by their method (A§20) and record them in `fixtures/claude-code-facts/<SLICE>.toml`; facts that need a live session ship their fallback and stay `unverified`.
-8. **Commits.** Builders never commit or push. The orchestrator commits each accepted slice alone, after a blind review, through the repository's own pre-commit hook, with the subject `<SLICE>: <summary>`, and pushes only to the private origin.
-9. **Report.** Every slice ends with a report of ten lines or fewer: `Slice`, `Commit`, `Accepted`, `Changed`, `Numbers`, `Deviations`, `Open` (change requests, dependency requests, foreign blockers) and `Gate`.
+The rules for tests, contracts, generated files, cargo, frozen files and safety are in [AGENTS.md](AGENTS.md#rules-that-still-hold).
 
 ## Commands
 
@@ -97,11 +93,11 @@ Install the optional tools with `cargo install --locked mdbook lychee cargo-deny
 2. Write the tests it names. A policy rule gets a table in `fixtures/policy/` with at least three deny and three allow cases.
 3. Run `cargo run -p xtask --locked -- rules` to regenerate chapter 14's table, and cite the rule in the chapter it belongs to.
 
-## Pull requests
+## Commits and pushes
 
 - The repository's hooks path is `.caster/hooks`, with the hooks `caster gate install` writes for this `caster.toml` (caster gates its own commits). The pre-commit hook runs the gate (the full verify steps, or the genericity check alone for a docs-only change; a pass already in `gate.log` for the staged tree counts), then the staged-content checks of `.caster/hooks/pre-commit.d/staged-content` (secrets, LF endings, 1 MiB, genericity). After changing `[gate]`, run `caster gate install` again. Never skip the hooks.
 - To run the gate by hand, prefer an installed caster (`cargo run -p xtask --locked -- install`) to `cargo run -p caster -- gate run`. On Windows a running `caster.exe` cannot be replaced, so when `gate run` finds that it runs from the target dir its steps build into, it points their `CARGO_TARGET_DIR` at `<target>/caster-gate` (one extra build the first time).
-- Run `cargo run -p xtask --locked -- ci` before a push: no hosted CI runs it for you.
-- Fill in the PR template's **Verification** (every command run and what it printed, with the `xtask ci` summary) and **Not verified** (what the change was not tested against, the steps `xtask ci` skipped, or "nothing") sections.
-- Every change is reviewed by the repository owner (CODEOWNERS).
+- Run `cargo run -p xtask --locked -- ci` before a release, and before a push that changes packaging, the book or the dependencies: no hosted CI runs it for you.
+- The commit body says what was verified (the commands and what they printed) and what was not.
+- The owner decides what goes up: a session pushes `foundation` only when the owner says so.
 - Add a line to [CHANGELOG.md](CHANGELOG.md) under "Unreleased" for anything a user would notice.

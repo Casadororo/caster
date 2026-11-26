@@ -1,72 +1,95 @@
-# caster: rules for agents building this repository
+# caster: how to develop this repository
 
-caster is built in slices by parallel AI builders, following `docs/design/build-plan.md` (the plan) and
-`docs/design/architecture.md` (the design, cited as A§n). The plan's §1 is the authority; this file is its
-working summary. Names stay generic: no bee, hive or origin-project metaphors anywhere.
+caster is developed by its owner with Claude Code sessions, one change at a time, each in its own git worktree
+under `.claude/worktrees/`. This file is the process. [docs/process/README.md](docs/process/README.md) says why it
+replaced the wave and slice process that built 0.1 and 0.2; that process's build plan, plan and briefs stay as
+history and bind no new work. Names stay generic: no bee, hive or origin-project metaphors anywhere.
 
 To use or drive caster (its vocabulary, loop, commands, JSON contracts, MCP tools and the real strength of each
 rule), read [README.ai.md](README.ai.md); README.md is the short page for people.
 
-## Build rules (plan §1)
+## The loop
 
-1. **Ownership.** Write only your slice's owner paths (plan §3). Read anything. Never edit a `Cargo.toml` or
-   `Cargo.lock` outside your owner paths. Placeholders the bootstrap created inside your paths are yours to
-   overwrite; `xtask/src/genericity.rs` and every field of `methodology/rules.toml` except `text` and `why`
-   are frozen. Scratch goes to `build/<SLICE>/` (gitignored). Anything you may not change, you report under
-   `Open:`.
-2. **Frozen signatures.** Public signatures of A§7 are fixed. Stubs are `todo!("<SLICE>")` with `_`-prefixed
-   parameters. Add private items and new `pub` items in your own files; never change a frozen signature, type,
-   field or op `Input`/`Output`. Contract structs are `#[non_exhaustive]` with defaults: build them with
-   `Default::default()` and field assignment, and give every match on a contract enum a wildcard arm. A missing
-   API is a change request, `CR <crate>::<item>: <additive change> - <why>`, with a private shim marked
-   `// CR: <item>` until the patch lands.
-3. **Wave independence.** No slice depends at compile time on a crate another slice of its wave is building.
-   Tier-3 crates never depend on each other; shared behaviour goes through the provider traits of A§7.2.
-4. **Cargo.** Use `-p <crate>` for your crates; never `--workspace` during waves 1 and 2. Always `--locked`.
-   Never `cargo update` or `cargo add`: request a dependency as `DEP <crate> <dependency> [features] - <why>`.
-   Format with `cargo fmt -p <crate>`. Build into `CARGO_TARGET_DIR=build/<SLICE>/target`.
-5. **Foreign compile errors.** Never touch a file you do not own; keep working and retry. Report a failure
-   that lasts more than 20 minutes under `Open:` with the file and the error's first line. Keep your own files
-   compiling: write whole functions, run `cargo check -p <crate>` after each file.
-6. **Tests.** Test function names are unique in the workspace. Tests
-   that spawn git use `caster_op::fakes::git_test_env(dir)`. No test touches the process environment: build
-   `EnvFacts::from_vars` and pass child variables with `Command::env`. Snapshots live in the owning crate with
-   temp paths, timestamps and versions redacted; acceptance runs with `CI=true`. Wave-1 crates do not use
-   `caster-testkit`. Cross-package binaries come from `caster_testkit::built_bin`. The mandated test names of
-   plan §1.10 must exist exactly as named. Build fake secrets at run time (`format!`), never as literals: the
-   commit hook refuses a staged key header or token.
-7. **Safety.** Never open, print or grep credential files or token stores. Never run `claude` with print,
-   background, attach or resume flags, and never run `cargo xtask real`. Confirm Claude Code facts by their
-   method (A§20) and record them in `fixtures/claude-code-facts/<SLICE>.toml`; `live` facts ship their fallback
-   and stay `unverified`.
-8. **Commits.** Builders never commit or push. The orchestrator commits each accepted slice alone, through
-   the repository's own pre-commit hook (`core.hooksPath = .caster/hooks`), with the subject
-   `<SLICE>: <summary>`.
-9. **Final report.** At most 10 lines: `Slice`, `Commit: none`, `Accepted`, `Changed`, `Numbers` (tests
-   passed, clippy clean), `Deviations`, `Open` (`CR`, `DEP`, foreign blockers), `Gate` (the acceptance
-   commands' result).
+1. **One change, one session, one worktree.** Start with `claude --worktree <name>` (or the EnterWorktree tool):
+   the worktree is `.claude/worktrees/<name>` on branch `worktree-<name>`. Base it on `origin/foundation`. Nothing
+   goes outside the repository: no folders next to it (lanes, prototypes, reports) and no scratch in the main
+   checkout. Scratch goes to the worktree's `build/` (gitignored); an artifact worth keeping goes under `docs/`
+   and is committed with the change.
+2. **Size it to one session.** A change is what one session finishes and verifies: a fix, a feature of a few
+   files, a doc. When it needs more than one session, or adds a crate, a command, a contract or a screen, first
+   write a one-page note under `docs/design/` (or a clickable prototype) and get the owner's yes. Code built and
+   later removed is the most expensive code there is.
+3. **Read narrowly.** This file, the code you change and its tests, and the one design section of the area.
+   `docs/design/` is reference, not a brief: do not read a whole design document to make a local change.
+4. **Check the crate while you work.** `cargo check -p <crate> --all-targets --locked`, then
+   `CI=true cargo test -p <crate> --locked`. A test that spawns a workspace binary finds it in the target dir
+   (`caster_testkit::built_bin`), and only `cargo build --workspace --bins --locked` refreshes it: run that first,
+   or a stale binary fails tests that have nothing wrong.
+5. **Review by risk.** Read your whole diff before committing. Get one independent review (a Sonnet subagent
+   given the diff and the intent only, asked for at most 12 findings) when the change touches a safety surface:
+   hooks, policy, owner acts, protected paths, the gate or push hooks, credentials, or what an engine step may do.
+   Fix what holds and say in the commit body what you rejected and why. A release gets the lens review (safety,
+   contracts, docs truth) before its tag.
+6. **Commit once, through the gate.** Fold the work into one commit. The pre-commit hook runs the full gate
+   (fmt, clippy, every workspace test, `xtask check`; about 8 minutes) or, for a docs-only change, the genericity
+   check; never skip it. The subject is `<area>: <summary>` (`engine:`, `app:`, `hooks:`, `docs:`, `process:`,
+   …) and the body says what changed, why, and what was verified. A change a user can see adds a line to
+   `CHANGELOG.md` under `[Unreleased]`.
+7. **Integrate linearly.** `git fetch origin`, then `git rebase origin/foundation`. When the rebase moved the
+   commit, gate it again with `caster gate run --full` (a rebase runs no hook). No merge commits, no back-merges.
+8. **Push when the owner says so**, with `git push origin HEAD:foundation`: the pre-push hook allows only
+   `foundation` and `main`, only as a fast-forward, never a delete. Then remove the worktree and its branch
+   (`git worktree remove`, `git branch -d`), or let Claude Code remove it when the session ends.
+
+## Working well and cheaply
+
+- **Short sessions.** Most of the cost is context re-read on every call. Start a new session for each change
+  instead of keeping one long session; compact or hand off when the context passes about 150k tokens.
+- **The model fits the work.** Opus for design and for engine, hooks or policy changes; Sonnet for docs, tests,
+  mechanical edits and reviews.
+- **Few agents.** A subagent only for an independent review or for a broad search whose files you will not need
+  afterwards. No multi-agent workflow for a routine change.
+- **At most two sessions at once**, in different areas; the one that pushes second rebases on the first.
+- **One warm target dir.** The project's SessionStart hook (`.claude/settings.json`, `scripts/session-env.sh`)
+  points `CARGO_TARGET_DIR` at the main checkout's `target/`, so a new worktree builds warm. When two sessions
+  build at once, the last build's binaries win in `target/debug`: rebuild the binaries before tests that spawn
+  them.
+- **Quota.** Look at the usage before a long run; a weekly limit stops all work for days.
+
+## Rules that still hold
+
+- **Tests.** Test function names are unique in the workspace. Tests that spawn git use
+  `caster_op::fakes::git_test_env(dir)`. No test touches the process environment: build `EnvFacts::from_vars` and
+  pass child variables with `Command::env`. Snapshots live in the owning crate with temp paths, timestamps and
+  versions redacted; tests run with `CI=true`, so a new or changed snapshot fails instead of being written.
+  Cross-package binaries come from `caster_testkit::built_bin`. The test names `methodology/rules.toml` maps to
+  rules exist exactly as named. Build fake secrets at run time (`format!`), never as literals: the commit hook
+  refuses a staged key header or token.
+- **Contracts.** Contract structs are `#[non_exhaustive]` with defaults: build them with `Default::default()` and
+  field assignment, and give every match on a contract enum a wildcard arm. A change to a contract type
+  regenerates the schemas (`xtask schemas`) in the same commit.
+- **Generated files.** Edit the template, not the output: `plugin/` comes from `templates/` (its files say so),
+  the reference pages from the CLI. Regenerate and update the snapshots in the same commit.
+- **Cargo.** Always `--locked`. Adding or updating a dependency is the owner's call: propose it as
+  `DEP <crate> <dependency> [features] - <why>`. Format with `cargo fmt --all`. The toolchain is pinned in
+  `rust-toolchain.toml`; the workspace forbids `unsafe` and denies `dbg!`.
+- **Frozen files.** `xtask/src/genericity.rs`, `fixtures/genericity.sha256` and every field of
+  `methodology/rules.toml` except `text` and `why` change only on the owner's word.
+- **Safety.** Never open, print or grep credential files or token stores. Never run `claude` with print,
+  background, attach or resume flags, and never `cargo xtask real`: runs that spend quota start only from the
+  owner's terminal, on the owner's go. Confirm Claude Code facts by their method (architecture §20) and record
+  them in `fixtures/claude-code-facts/`; a fact confirmed live in an owner run goes into `docs/design/engine.md`
+  §14.
 
 ## Commands
 
 | Purpose | Command |
 |---|---|
-| Your target dir | `export CARGO_TARGET_DIR=build/<SLICE>/target` |
 | Check a crate | `cargo check -p <crate> --all-targets --locked` |
-| Test a crate | `CI=true cargo test -p <crate> --locked` |
-| Lint a crate | `cargo clippy -p <crate> --all-targets --locked -- -D warnings` |
-| Format a crate | `cargo fmt -p <crate>`, then `cargo fmt -p <crate> -- --check` |
-| Genericity of the tree | `cargo run -p xtask --locked -- genericity` (`--untracked` adds new files) |
-| Genericity of the index | `cargo run -p xtask --locked -- genericity --staged` |
+| Test a crate | `CI=true cargo test -p <crate> --locked` (after `cargo build --workspace --bins --locked`) |
+| Lint the workspace | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| Format | `cargo fmt --all`, then `cargo fmt --all -- --check` |
+| The full gate, without committing | `caster gate run --full` |
+| Genericity of the tree or the index | `cargo run -p xtask --locked -- genericity` (`--untracked`, `--staged`) |
 | Other xtask checks | `cargo run -p xtask --locked -- <schemas\|manifests\|rules\|capabilities\|...>` |
-| Local CI, before a push (orchestrator) | `cargo run -p xtask --locked -- ci` (there is no hosted CI) |
-| Wave exit (orchestrator) | `cargo build --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `CI=true cargo test --workspace --locked --features caster-claude/canary-endpoint` |
-
-The toolchain is pinned in `rust-toolchain.toml`; the workspace lints forbid `unsafe` and deny `dbg!`.
-
-## Done
-
-A slice is done when every acceptance command of its plan §3 entry passes, with `--locked` and `CI=true`;
-`cargo fmt -p <crate> -- --check` passes for each crate it owns; its row of mandated tests (plan §1.10)
-exists and passes; its code holds no placeholder except the `todo!("<SLICE>")` stubs of later slices; it
-wrote nothing outside its owner paths; and it ends with the final report above. Nothing is committed by the
-builder.
+| Local CI, before a release | `cargo run -p xtask --locked -- ci` (there is no hosted CI) |
