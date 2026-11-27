@@ -200,7 +200,10 @@ fn doctor_config_migrate_plans_then_applies() {
     assert!(caster_core::config::Project::load(&file).is_ok());
 
     // A schema-1 file that sets a specialist does not load until migrate raises it to schema 2.
-    let with_specialist = format!("{}\n[specialists.alpha]\nowns = [\"src/alpha/**\"]\n", quiet_config());
+    let with_specialist = format!(
+        "{}\n[specialists.head]\nslices = [\"H*\"]\ncharter = \"H0\"\nowns = [\"src/head/**\"]\n",
+        quiet_config()
+    );
     std::fs::write(&file, &with_specialist).unwrap();
     let e = caster_core::config::Project::load(&file).unwrap_err();
     assert_eq!(e.code, ErrorCode::ConfigInvalid, "{}", e.message);

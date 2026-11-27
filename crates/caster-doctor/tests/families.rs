@@ -41,6 +41,71 @@ fn doctor_cfg_reports_scope_and_unknown_keys() {
     assert_status(&w.check(&ctx, "CFG004"), Pass);
 }
 
+/// A valid two-specialist team (schema 2 is set by the test).
+const TEAM: &str = r#"[git]
+require_private = false
+
+[specialists.head]
+name = "Lead"
+slices = ["CORE*"]
+charter = "CORE0"
+owns = ["src/core/**"]
+
+[specialists.alpha]
+name = "Ana"
+slices = ["DOC*"]
+charter = "DOC0"
+owns = ["docs/**"]
+produces = [{ path = "docs/out/*.toml", to = ["head"] }]
+
+[specialists.alpha.classes]
+guide = { sample = 0.5, paths = ["docs/guide/**"] }
+"#;
+
+#[test]
+fn doctor_reports_cfg030_to_cfg035() {
+    // A valid team passes every check, and is not even mentioned by the others.
+    let good = config(TEAM).replacen("schema = 1", "schema = 2", 1);
+    let w = World::new(&good);
+    let ctx = w.ctx();
+    for id in ["CFG030", "CFG031", "CFG032", "CFG033", "CFG034", "CFG035"] {
+        assert_status(&w.check(&ctx, id), Pass);
+    }
+
+    // One broken thing per code.
+    let broken = good
+        .replace("owns = [\"docs/**\"]", "owns = [\"docs/**\", \"src/core/**\"]") // 030: owns overlap
+        .replace("charter = \"DOC0\"", "charter = \"DOC1\"") // 031: not a charter
+        .replace(
+            "[specialists.alpha]",
+            "[specialists.alpha]\nmodels = { janitor = \"x\" }",
+        ) // 032: not an engine role
+        .replace("sample = 0.5", "sample = 2.0") // 033: sample out of range
+        .replace("name = \"Ana\"", "name = \"go\"") // 034: an act word
+        .replace("to = [\"head\"]", "to = [\"ghost\"]"); // 035: unknown specialist
+    let w = World::new(&broken);
+    let ctx = w.ctx();
+    for (id, key) in [
+        ("CFG030", "specialists.alpha.owns"),
+        ("CFG031", "specialists.alpha.charter"),
+        ("CFG032", "specialists.alpha.models.janitor"),
+        ("CFG033", "specialists.alpha.classes.guide.sample"),
+        ("CFG034", "specialists.alpha.name"),
+        ("CFG035", "specialists.alpha.produces[0].to"),
+    ] {
+        let r = w.check(&ctx, id);
+        assert_status(&r, Fail);
+        assert!(r.evidence.iter().any(|e| e.contains(key)), "{id}: {r:?}");
+        assert_eq!(r.fix.as_deref(), Some("caster config validate"), "{id}");
+    }
+    // The Head missing is CFG031 too.
+    let no_head = good.replace("[specialists.head]", "[specialists.chief]");
+    let w = World::new(&no_head);
+    let r = w.check(&w.ctx(), "CFG031");
+    assert_status(&r, Fail);
+    assert!(r.evidence.iter().any(|e| e.contains("Head")), "{r:?}");
+}
+
 #[test]
 fn doctor_cfg_fails_outside_a_project_and_on_a_bad_grammar() {
     let dir = tempfile::tempdir().unwrap();

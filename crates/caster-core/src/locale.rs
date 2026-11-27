@@ -99,6 +99,50 @@ pub fn resolve(p: &ProjectConfig) -> Locale {
     l
 }
 
+/// The acts the owner types that a name must not be, beyond the locales' go, hold and sign-off words: the new acts
+/// of the specialists design (§1.2, §6, §9.1) in English and pt-BR. SP7 adds locale words to the presets, which
+/// [`act_words`] then picks up.
+const ACT_WORDS: &[&str] = &[
+    "allow",
+    "accept",
+    "certify",
+    "escape",
+    "escaped",
+    "teach",
+    "cancel",
+    "audit",
+    "charter",
+    "aceito",
+    "cancela",
+    "efetivar",
+    "efetivado",
+    "ensina",
+    "escapou",
+];
+
+/// Lower case, single spaces, without a final `.` or `!`: the form names and act words are compared in.
+pub fn norm_word(s: &str) -> String {
+    let s = s.trim().trim_end_matches(['.', '!']).trim();
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Every word a specialist's display name may not equal (CFG034), normalised by [`norm_word`]: the go, hold and
+/// sign-off words of every preset (a name is read in any of the owner's languages), the project's own
+/// `[owner] go_words` and `hold_words`, and [`ACT_WORDS`].
+pub fn act_words(p: &ProjectConfig) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in TAGS {
+        let l = preset(tag);
+        out.extend(l.go.iter().chain(&l.hold).chain(&l.signoff).map(|w| norm_word(w)));
+    }
+    out.extend(p.owner.go_words.iter().chain(&p.owner.hold_words).map(|w| norm_word(w)));
+    out.extend(ACT_WORDS.iter().map(|w| (*w).to_string()));
+    out.retain(|w| !w.is_empty());
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

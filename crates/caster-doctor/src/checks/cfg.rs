@@ -159,6 +159,12 @@ fn summary(id: &str, evidence: &[String]) -> String {
         "CFG016" => "a role lacks a model or has an unknown effort",
         "CFG017" => "a list the method relies on is empty",
         "CFG020" => "a key caster does not know (often a typo)",
+        "CFG030" => "specialists' slices, owns or class paths overlap",
+        "CFG031" => "a specialist's charter is not <TRACK>0 covered by its slices, or the Head is missing",
+        "CFG032" => "a specialist ID or a models role is not valid",
+        "CFG033" => "a class path is outside its specialist's owns, or a sample is out of range",
+        "CFG034" => "a specialist's display name collides or looks like an act word or an ID",
+        "CFG035" => "a produced path is in another specialist's owns, or goes to an unknown specialist",
         _ => "config findings",
     };
     match evidence.len() {
@@ -262,4 +268,58 @@ pub(crate) fn cfg017(ctx: &Ctx, _: &Shared) -> CheckResult {
 
 pub(crate) fn cfg020(ctx: &Ctx, _: &Shared) -> CheckResult {
     check(ctx, "CFG020", Files::Both, "every key is one caster knows")
+}
+
+pub(crate) fn cfg030(ctx: &Ctx, _: &Shared) -> CheckResult {
+    check(
+        ctx,
+        "CFG030",
+        Files::Project,
+        "no two specialists share slices, owns or class paths",
+    )
+}
+
+pub(crate) fn cfg031(ctx: &Ctx, _: &Shared) -> CheckResult {
+    check(
+        ctx,
+        "CFG031",
+        Files::Project,
+        "every charter is <TRACK>0 inside its slices, and the Head exists",
+    )
+}
+
+pub(crate) fn cfg032(ctx: &Ctx, _: &Shared) -> CheckResult {
+    check(
+        ctx,
+        "CFG032",
+        Files::Project,
+        "specialist IDs are well formed and models name engine roles",
+    )
+}
+
+pub(crate) fn cfg033(ctx: &Ctx, _: &Shared) -> CheckResult {
+    check(
+        ctx,
+        "CFG033",
+        Files::Project,
+        "class paths are inside owns and samples are from 0.05 to 1",
+    )
+}
+
+pub(crate) fn cfg034(ctx: &Ctx, _: &Shared) -> CheckResult {
+    check(
+        ctx,
+        "CFG034",
+        Files::Project,
+        "display names are unique and no act word or ID",
+    )
+}
+
+pub(crate) fn cfg035(ctx: &Ctx, _: &Shared) -> CheckResult {
+    check(
+        ctx,
+        "CFG035",
+        Files::Project,
+        "produced paths are outside other specialists' owns and go to known specialists",
+    )
 }

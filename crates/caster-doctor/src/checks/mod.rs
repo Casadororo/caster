@@ -152,6 +152,12 @@ const TABLE: &[(&str, &str, CheckFn)] = &[
     ("CFG016", "CFG", cfg::cfg016),
     ("CFG017", "CFG", cfg::cfg017),
     ("CFG020", "CFG", cfg::cfg020),
+    ("CFG030", "CFG", cfg::cfg030),
+    ("CFG031", "CFG", cfg::cfg031),
+    ("CFG032", "CFG", cfg::cfg032),
+    ("CFG033", "CFG", cfg::cfg033),
+    ("CFG034", "CFG", cfg::cfg034),
+    ("CFG035", "CFG", cfg::cfg035),
     ("GIT001", "GIT", git::hooks_path),
     ("GIT002", "GIT", git::hook_files),
     ("GIT003", "GIT", git::hooks_current),
@@ -182,9 +188,10 @@ const TABLE: &[(&str, &str, CheckFn)] = &[
 /// The IDs of every check of this crate, in order.
 pub const CHECK_IDS: &[&str] = &[
     "CFG001", "CFG002", "CFG003", "CFG004", "CFG005", "CFG006", "CFG007", "CFG008", "CFG009", "CFG010", "CFG011",
-    "CFG012", "CFG013", "CFG014", "CFG015", "CFG016", "CFG017", "CFG020", "GIT001", "GIT002", "GIT003", "GIT004",
-    "GIT005", "GIT006", "PLG001", "PLG002", "MCP001", "HK001", "AGT001", "AGT002", "AGT003", "WT001", "WT002", "WT003",
-    "WIN001", "WIN002", "DEC001", "CTX001", "CTX002", "RUL001", "RUL002", "FCT001", "BIN001",
+    "CFG012", "CFG013", "CFG014", "CFG015", "CFG016", "CFG017", "CFG020", "CFG030", "CFG031", "CFG032", "CFG033",
+    "CFG034", "CFG035", "GIT001", "GIT002", "GIT003", "GIT004", "GIT005", "GIT006", "PLG001", "PLG002", "MCP001",
+    "HK001", "AGT001", "AGT002", "AGT003", "WT001", "WT002", "WT003", "WIN001", "WIN002", "DEC001", "CTX001", "CTX002",
+    "RUL001", "RUL002", "FCT001", "BIN001",
 ];
 
 /// Every check of this crate, sharing one [`Shared`].

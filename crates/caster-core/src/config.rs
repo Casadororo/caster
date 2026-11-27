@@ -34,6 +34,14 @@
 //! | CFG016 | warn | a role without a model, or an unknown effort |
 //! | CFG017 | warn | an empty list the method relies on (`brief.sections`, `review.lenses`) |
 //! | CFG020 | warn | a key this version does not know (often a typo) |
+//! | CFG030 | error | `[specialists]`: slices, owns or class paths that overlap between specialists |
+//! | CFG031 | error | a `charter` that is not `<TRACK>0` or not covered by its `slices`; no `head` once a specialist exists |
+//! | CFG032 | error | a specialist ID outside `[a-z][a-z0-9-]{0,31}`; a `models` key that is not an engine role |
+//! | CFG033 | error | class `paths` outside `owns`; a `sample` outside 0.05 to 1 |
+//! | CFG034 | error | a display name duplicated, an owner act word, or shaped like `Q<n>` or a slice ID |
+//! | CFG035 | error | a `produces` path inside another specialist's `owns`, or naming an unknown specialist |
+
+mod specialists;
 
 use crate::conventions::Conventions;
 use crate::ids::IdGrammar;
@@ -634,6 +642,8 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
             "no lenses: reviews have nothing to score".into(),
         );
     }
+
+    specialists::check(p, &mut out);
     out
 }
 

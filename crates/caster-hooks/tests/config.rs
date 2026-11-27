@@ -201,7 +201,8 @@ fn degraded_mode_keeps_specialist_dirs_protected() {
 fn hooks_protect_specialist_dirs_when_the_guard_list_is_empty() {
     let text = config(
         "[guard]\nprotected_paths = []\n\n[proof]\ninstrument_paths = [\"bench/judges/**\"]\n\n\
-         [specialists.alpha]\nowns = [\"src/alpha/**\"]\n",
+         [specialists.head]\nslices = [\"H*\"]\ncharter = \"H0\"\n\n\
+         [specialists.alpha]\nslices = [\"AL*\"]\ncharter = \"AL0\"\nowns = [\"src/alpha/**\"]\n",
     )
     .replacen("schema = 1", "schema = 2", 1);
     let w = World::with_config(&text);

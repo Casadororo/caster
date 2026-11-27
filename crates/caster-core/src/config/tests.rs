@@ -1053,7 +1053,7 @@ fn schema_1_file_with_specialist_tables_is_refused() {
     let f = tmp.path().join(PROJECT_FILE);
     let cases = [
         TEAM_CFG.replacen("schema = 2", "schema = 1", 1),
-        format!("{MAIN_CFG}\n[specialists.alpha]\n"),
+        format!("{MAIN_CFG}\n[specialists.head]\nslices = [\"H*\"]\ncharter = \"H0\"\n"),
         format!("{MAIN_CFG}\n[proof]\ninstrument_paths = [\"bench/**\"]\n"),
     ];
     for text in &cases {
@@ -1163,5 +1163,443 @@ fn specialist_keys_are_known_to_the_key_table() {
     assert_eq!(
         sorted_keys(scope_check(&toml::Table::new(), &user)),
         ["proof", "specialists"]
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// CFG030-CFG035 (docs/design/specialists.md §9.1).
+
+fn team() -> ProjectConfig {
+    toml::from_str(TEAM_CFG).unwrap()
+}
+
+/// The findings of one code, as (key, message).
+fn of_code(c: &ProjectConfig, code: &str) -> Vec<(String, String)> {
+    validate(c)
+        .into_iter()
+        .filter(|f| f.id == code)
+        .map(|f| (f.key, f.message))
+        .collect()
+}
+
+fn spec<'a>(c: &'a mut ProjectConfig, id: &str) -> &'a mut SpecialistSection {
+    c.specialists.get_mut(id).unwrap()
+}
+
+#[test]
+fn valid_specialist_config_has_no_findings() {
+    assert!(validate(&team()).is_empty(), "{:?}", validate(&team()));
+    // A larger layout in the shape of the design's example: tracks by prefix, brace and wildcard globs, a class
+    // for every kind of path, a produced path in one's own tree, a name that is not an act, owns beside owns.
+    let big: ProjectConfig = toml::from_str(
+        r#"schema = 2
+[project]
+id = "demo"
+[gate]
+verify = "echo main"
+
+[specialists.head]
+name = "Lead"
+slices = ["F*", "CORE*", "H*"]
+charter = "HQ0"
+owns = ["src/Core/Stats/**", "src/Core/Sim/**", "tools/dev/**", "schemas/**"]
+lenses = ["architecture", "tests"]
+
+[specialists.look]
+name = "Ana"
+slices = ["GFX*"]
+charter = "GFX0"
+owns = ["game/shaders/**", "game/look/**", "game/{vfx,data/effects}/**", "tools/blender/"]
+models = { lane = "sonnet", reviewer = "opus" }
+produces = [{ path = "game/look/*.tres", to = ["head", "sound"] }]
+
+[specialists.look.classes]
+look = { taste = true, paths = ["game/look/**"] }
+vfx = { sample = 0.33, paths = ["game/vfx/**", "game/data/effects/*.tres"] }
+shader = { sample = 0.2, paths = ["game/shaders/*.gdshader"] }
+pipeline = { sample = 0.05, paths = ["tools/blender/**/*.py"] }
+
+[specialists.sound]
+name = "Bruno"
+slices = ["SND*", "MUS*"]
+charter = "SND0"
+owns = ["game/audio/**", "game/src/Core/Audio*/**", "src/Core/Audio/**"]
+paused = true
+
+[specialists.sound.classes]
+mix = { sample = 1.0, paths = ["game/audio/**/*.ogg"] }
+"#,
+    )
+    .unwrap();
+    assert!(validate(&big).is_empty(), "{:?}", validate(&big));
+    // One specialist alone, and one with no owns (review-only), are fine too.
+    let mut solo = team();
+    solo.specialists.remove("alpha");
+    assert!(validate(&solo).is_empty(), "{:?}", validate(&solo));
+    spec(&mut solo, "head").owns.clear();
+    assert!(validate(&solo).is_empty(), "{:?}", validate(&solo));
+    // No specialists at all: nothing to check.
+    assert!(validate(&valid()).is_empty());
+}
+
+#[test]
+fn cfg030_overlapping_owns_between_specialists() {
+    // Owns: a tree inside another's tree, the same tree, a file under a tree, a brace that hides the overlap.
+    for (mine, theirs) in [
+        ("src/core/sub/**", "src/core/**"),
+        ("docs/guide/**", "docs/guide/**"),
+        ("docs/guide/a.md", "docs/guide/**"),
+        ("docs/guide/*.md", "docs/**/*.md"),
+        ("docs/{guide,ref}/**", "docs/ref/**"),
+        ("src/core/", "src/core/x/y.rs"),
+        ("**/*.png", "docs/guide/*.png"),
+    ] {
+        let mut c = team();
+        spec(&mut c, "alpha").owns = vec![mine.into()];
+        spec(&mut c, "alpha").classes.clear();
+        spec(&mut c, "alpha").produces.clear();
+        spec(&mut c, "head").owns = vec![theirs.into()];
+        let found = of_code(&c, "CFG030");
+        assert_eq!(found.len(), 1, "{mine} against {theirs}: {:?}", validate(&c));
+        assert_eq!(found[0].0, "specialists.alpha.owns");
+        assert!(found[0].1.contains(mine) && found[0].1.contains("head"), "{found:?}");
+    }
+    // Class paths count: a class path of one specialist against the owns of another.
+    let mut c = team();
+    spec(&mut c, "alpha").classes.get_mut("render").unwrap().paths = vec!["src/core/gen/**".into()];
+    let found = of_code(&c, "CFG030");
+    assert_eq!(found.len(), 1, "{found:?}");
+    // Slices: a glob inside another's, and the same glob.
+    for (mine, theirs) in [
+        ("CORE1*", "CORE*"),
+        ("CORE*", "CORE*"),
+        ("C*", "CORE*"),
+        ("{DOC,CORE}*", "CORE*"),
+    ] {
+        let mut c = team();
+        spec(&mut c, "alpha").slices = vec![mine.into()];
+        spec(&mut c, "alpha").charter = "DOC0".into();
+        spec(&mut c, "head").slices = vec![theirs.into()];
+        let found = of_code(&c, "CFG030");
+        assert_eq!(found.len(), 1, "{mine} against {theirs}: {found:?}");
+        assert_eq!(found[0].0, "specialists.alpha.slices");
+    }
+    // What does not overlap: other trees, other file kinds in one tree, other prefixes, a tree and its sibling.
+    for (mine, theirs) in [
+        ("src/core/**", "src/core2/**"),
+        ("src/core/*.rs", "src/core/*.md"),
+        ("docs/guide/**", "docs/guide.md"),
+        ("docs/guide", "docs/guide/**"),
+        ("a/*/x", "a/**/y"),
+        ("src/a?/**", "src/b?/**"),
+        ("src/[ab]/**", "src/[cd]/**"),
+        ("src/{a,b}/**", "src/{c,d}/**"),
+        ("Src/**", "src/**"),
+    ] {
+        let mut c = team();
+        spec(&mut c, "alpha").owns = vec![mine.into()];
+        spec(&mut c, "alpha").classes.clear();
+        spec(&mut c, "alpha").produces.clear();
+        spec(&mut c, "head").owns = vec![theirs.into()];
+        assert!(of_code(&c, "CFG030").is_empty(), "{mine} against {theirs}");
+    }
+    for (mine, theirs) in [
+        ("CORE1", "COREX"),
+        ("DOC*", "CORE*"),
+        ("A1-*", "A2-*"),
+        ("{A,B}1", "{C,D}1"),
+    ] {
+        let mut c = team();
+        spec(&mut c, "alpha").slices = vec![mine.into()];
+        spec(&mut c, "head").slices = vec![theirs.into()];
+        assert!(of_code(&c, "CFG030").is_empty(), "{mine} against {theirs}");
+    }
+    // A glob that does not compile is CFG009 and stays out of the comparison.
+    let mut c = team();
+    spec(&mut c, "alpha").owns = vec!["src/core/[".into()];
+    spec(&mut c, "alpha").classes.clear();
+    assert!(of_code(&c, "CFG030").is_empty());
+    assert!(of_code(&c, "CFG009").iter().any(|f| f.0 == "specialists.alpha.owns"));
+    // Findings are errors: the config is refused.
+    let mut c = team();
+    spec(&mut c, "alpha").owns = vec!["src/core/**".into()];
+    assert!(
+        validate(&c)
+            .iter()
+            .any(|f| f.id == "CFG030" && f.level == FindingLevel::Error)
+    );
+}
+
+#[test]
+fn cfg031_charter_not_track_zero_or_head_missing() {
+    // No Head once any specialist exists.
+    let mut c = team();
+    c.specialists.remove("head");
+    assert_eq!(
+        of_code(&c, "CFG031").iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+        ["specialists"]
+    );
+    let mut c = team();
+    c.specialists.clear();
+    assert!(of_code(&c, "CFG031").is_empty(), "no specialist, no Head required");
+    // A charter that is not a track, does not end in the milestone 0, or is empty.
+    for bad in ["", "doc0", "DOC", "DOC1", "DOC10", "0", "DOC0-S1", "DOC 0"] {
+        let mut c = team();
+        spec(&mut c, "alpha").charter = bad.into();
+        let found = of_code(&c, "CFG031");
+        assert_eq!(found.len(), 1, "{bad:?}: {found:?}");
+        assert_eq!(found[0].0, "specialists.alpha.charter");
+    }
+    // A charter that is a track but not covered by the specialist's own slices, even when another's cover it.
+    let mut c = team();
+    spec(&mut c, "alpha").charter = "CORE0".into();
+    let found = of_code(&c, "CFG031");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.contains("not covered"), "{found:?}");
+    // Covered by any one of several globs.
+    let mut c = team();
+    spec(&mut c, "alpha").slices = vec!["X*".into(), "D?C*".into()];
+    assert!(of_code(&c, "CFG031").is_empty());
+    // The shape follows [ids]: a project whose tracks are its own pattern.
+    let mut c = team();
+    c.ids.track = "[A-Z]{2,4}[0-9]".into();
+    spec(&mut c, "alpha").charter = "DOC0".into();
+    assert!(of_code(&c, "CFG031").is_empty(), "{:?}", validate(&c));
+    spec(&mut c, "alpha").charter = "D0".into();
+    assert_eq!(
+        of_code(&c, "CFG031").len(),
+        1,
+        "not a track of [ids] (and so not reported as uncovered)"
+    );
+}
+
+#[test]
+fn cfg032_bad_specialist_id_and_unknown_models_role() {
+    for ok in ["a", "head", "a1", "my-front", "a-1-b", &"x".repeat(32)] {
+        let mut c = team();
+        let s = c.specialists.remove("alpha").unwrap();
+        c.specialists.insert(ok.into(), s);
+        assert!(of_code(&c, "CFG032").is_empty(), "{ok}");
+    }
+    for bad in ["1a", "-a", "A", "Alpha", "a_b", "a.b", "a b", "é", &"x".repeat(33)] {
+        let mut c = team();
+        let s = c.specialists.remove("alpha").unwrap();
+        c.specialists.insert(bad.into(), s);
+        let found = of_code(&c, "CFG032");
+        assert_eq!(found.len(), 1, "{bad:?}: {found:?}");
+        assert_eq!(found[0].0, format!("specialists.{bad}"));
+    }
+    // models keys: every engine role passes, no other name does.
+    let engine = [
+        "orchestrator",
+        "lane",
+        "reviewer",
+        "fixer",
+        "brief_writer",
+        "merger",
+        "scribe",
+        "digest",
+        "planner",
+        "decider",
+    ];
+    let mut c = team();
+    for r in engine {
+        spec(&mut c, "alpha").models.insert(r.into(), "sonnet".into());
+    }
+    assert!(of_code(&c, "CFG032").is_empty(), "{:?}", of_code(&c, "CFG032"));
+    for bad in ["owner", "subagent", "interactive", "janitor", "Lane", ""] {
+        let mut c = team();
+        spec(&mut c, "alpha").models.insert(bad.into(), "sonnet".into());
+        let found = of_code(&c, "CFG032");
+        assert_eq!(found.len(), 1, "{bad:?}: {found:?}");
+        assert_eq!(found[0].0, format!("specialists.alpha.models.{bad}"));
+    }
+}
+
+#[test]
+fn engine_roles_are_the_roles_with_a_roles_entry() {
+    let table = serde_json::to_value(RolesSection::default()).unwrap();
+    for r in caster_contracts::ledger::Role::ALL {
+        assert_eq!(
+            specialists::is_engine_role(*r),
+            table.get(r.as_str()).is_some(),
+            "{}",
+            r.as_str()
+        );
+    }
+}
+
+#[test]
+fn cfg033_class_paths_outside_owns_and_sample_range() {
+    // Outside: another tree, wider than owns, a tree with no owns at all.
+    for bad in ["tools/**", "docs/**", "**", "docs/other/x.md", "src/**/*.rs"] {
+        let mut c = team();
+        spec(&mut c, "alpha").classes.get_mut("voice").unwrap().paths = vec![bad.into()];
+        let found = of_code(&c, "CFG033");
+        assert_eq!(found.len(), 1, "{bad}: {:?}", validate(&c));
+        assert_eq!(found[0].0, "specialists.alpha.classes.voice.paths");
+    }
+    let mut c = team();
+    spec(&mut c, "alpha").owns.clear();
+    assert_eq!(
+        of_code(&c, "CFG033").len(),
+        2,
+        "class paths of a specialist that owns nothing"
+    );
+    // Inside: the same glob, a subtree, a file, a narrower wildcard, a brace of owned trees.
+    for ok in [
+        "docs/guide/**",
+        "docs/guide/sub/**",
+        "docs/guide/a.md",
+        "docs/guide/*.md",
+        "docs/guide/**/*.md",
+        "docs/guide/",
+        "tools/render/{a,b}/**",
+        "{docs/guide,tools/render}/**",
+        "./docs/guide/x",
+    ] {
+        let mut c = team();
+        spec(&mut c, "alpha").classes.get_mut("voice").unwrap().paths = vec![ok.into()];
+        assert!(of_code(&c, "CFG033").is_empty(), "{ok}");
+    }
+    // Owned by a wildcard owns glob.
+    let mut c = team();
+    spec(&mut c, "alpha").owns = vec!["docs/*/gen/**".into(), "x/p*".into()];
+    spec(&mut c, "alpha").classes.get_mut("voice").unwrap().paths = vec!["docs/a/gen/z/**".into(), "x/pq*".into()];
+    spec(&mut c, "alpha").classes.remove("render");
+    spec(&mut c, "alpha").produces.clear();
+    assert!(of_code(&c, "CFG033").is_empty(), "{:?}", validate(&c));
+    // sample: from 0.05 to 1.
+    for (s, ok) in [
+        (0.05, true),
+        (0.5, true),
+        (1.0, true),
+        (0.049, false),
+        (0.0, false),
+        (1.01, false),
+        (-1.0, false),
+        (f64::NAN, false),
+    ] {
+        let mut c = team();
+        spec(&mut c, "alpha").classes.get_mut("render").unwrap().sample = s;
+        let found = of_code(&c, "CFG033");
+        assert_eq!(found.is_empty(), ok, "{s}: {found:?}");
+        if !ok {
+            assert_eq!(found[0].0, "specialists.alpha.classes.render.sample");
+        }
+    }
+}
+
+#[test]
+fn cfg034_display_name_collisions_act_words_and_id_shapes() {
+    // Duplicates compare without case and spacing; an unnamed specialist collides with nobody.
+    let mut c = team();
+    spec(&mut c, "alpha").name = " lead ".into();
+    let found = of_code(&c, "CFG034");
+    assert_eq!(found.len(), 1, "{found:?}");
+    let mut c = team();
+    spec(&mut c, "alpha").name = String::new();
+    spec(&mut c, "head").name = String::new();
+    assert!(of_code(&c, "CFG034").is_empty());
+    // Act words: today's go, hold and sign-off words of every locale, the design's fixed words, the project's own.
+    let mut c = team();
+    c.owner.go_words = vec!["Vai".into()];
+    c.owner.hold_words = vec!["espera!".into()];
+    for word in [
+        "go",
+        "GO",
+        "hold",
+        "pause",
+        "Sign-off",
+        "signoff",
+        "sign off",
+        "continua",
+        "segue",
+        "pode seguir",
+        "pausa",
+        "para",
+        "aprovo",
+        "cancela",
+        "ensina",
+        "aceito",
+        "escapou",
+        "efetivar",
+        "allow",
+        "accept",
+        "certify",
+        "teach",
+        "cancel",
+        "vai",
+        "Espera",
+        "Go.",
+    ] {
+        spec(&mut c, "alpha").name = word.into();
+        let found = of_code(&c, "CFG034");
+        assert_eq!(found.len(), 1, "{word}: {found:?}");
+        assert!(found[0].1.contains("act word"), "{found:?}");
+    }
+    // Not equal to an act word: it merely contains one.
+    for ok in ["Gordon", "Holden", "Goal", "Allowance", "Ana", "Sign", "Pausanias"] {
+        spec(&mut c, "alpha").name = ok.into();
+        assert!(of_code(&c, "CFG034").is_empty(), "{ok}");
+    }
+    // Shapes: a question ID, a slice ID of the project's grammar.
+    for bad in ["Q1", "q12", "Q007", "DOC1", "G12-S3", "DOC0", "A1-B2", "R12"] {
+        spec(&mut c, "alpha").name = bad.into();
+        let found = of_code(&c, "CFG034");
+        assert_eq!(found.len(), 1, "{bad}: {found:?}");
+    }
+    for ok in ["Q", "Quinn", "Q1x", "Doc", "Ana2", "Rex", "Ana-1"] {
+        spec(&mut c, "alpha").name = ok.into();
+        assert!(of_code(&c, "CFG034").is_empty(), "{ok}: {:?}", of_code(&c, "CFG034"));
+    }
+}
+
+#[test]
+fn cfg035_produces_inside_foreign_owns_or_unknown_specialist() {
+    // An unknown target, among a known one.
+    let mut c = team();
+    spec(&mut c, "alpha").produces[0].to = vec!["head".into(), "ghost".into()];
+    let found = of_code(&c, "CFG035");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "specialists.alpha.produces[0].to");
+    // A path inside another specialist's owns, however narrow, and one that is wider is not inside.
+    for (path, inside) in [
+        ("src/core/x.rs", true),
+        ("src/core/**", true),
+        ("src/core/a/*.toml", true),
+        ("src/{core,other}/x", false),
+        ("src/**", false),
+        ("src/*", false),
+        ("docs/guide/*.toml", false),
+        ("build/out/**", false),
+    ] {
+        let mut c = team();
+        spec(&mut c, "alpha").produces[0].path = path.into();
+        let found = of_code(&c, "CFG035");
+        assert_eq!(!found.is_empty(), inside, "{path}: {found:?}");
+        if inside {
+            assert_eq!(found[0].0, "specialists.alpha.produces[0].path");
+        }
+    }
+    // A specialist may produce into its own tree, and to itself or to nobody.
+    let mut c = team();
+    spec(&mut c, "alpha").produces[0].to = vec!["alpha".into()];
+    assert!(of_code(&c, "CFG035").is_empty());
+    spec(&mut c, "alpha").produces[0].to = Vec::new();
+    assert!(of_code(&c, "CFG035").is_empty());
+}
+
+#[test]
+fn a_config_with_a_specialist_error_is_refused_on_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bad = TEAM_CFG.replace("owns = [\"src/core/**\"]", "owns = [\"docs/**\"]");
+    let e = Project::load(&write_cfg(tmp.path(), &bad)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ConfigInvalid, "{}", e.message);
+    assert!(e.message.contains("CFG030"), "{}", e.message);
+    let found = ids_of(&lint_project(&bad, None));
+    assert!(
+        found.contains(&("CFG030".into(), "specialists.alpha.owns".into())),
+        "{found:?}"
     );
 }

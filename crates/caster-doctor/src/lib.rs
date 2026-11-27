@@ -5,7 +5,7 @@
 //!
 //! | Family | IDs | What |
 //! |---|---|---|
-//! | CFG | `CFG001`–`CFG017`, `CFG020` | the config files, one check per finding ID of `caster_core::config`; scope is `CFG002` (R-SCOPE-01) |
+//! | CFG | `CFG001`–`CFG017`, `CFG020`, `CFG030`–`CFG035` | the config files, one check per finding ID of `caster_core::config`; scope is `CFG002` (R-SCOPE-01) |
 //! | GIT | `GIT001`–`GIT006` | hooks path, hook files, hooks current with `gate.verify`, other hook managers (`GIT004`), LFS delegates (`GIT005`), the private-origin check (`GIT006`) |
 //! | PLG | `PLG001`, `PLG002` | the plugin is installed and enabled; its version and tree hash match the binary |
 //! | MCP | `MCP001` | the MCP server command resolves |

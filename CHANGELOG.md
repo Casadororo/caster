@@ -7,6 +7,7 @@ All notable changes to caster are recorded here. The format follows [Keep a Chan
 ### Added
 
 - **Specialist and proof config (SP1.a).** `caster.toml` accepts `[specialists.<id>]` and `[proof]` and four `[owner]` keys for requests (`request_grace_s`, `quote_hold_over`, `vocative`, `away_after_days`); a file that sets a specialist or a non-default `[proof]` value must say `schema = 2` (CFG003, which `caster config migrate` fixes), so a 0.2 caster refuses it instead of dropping it. Every specialist's `canon/**` and `proof/**` and every instrument path are protected even when `guard.protected_paths` is set, and the built-in protected paths gain `specialists/*/canon/**`, `specialists/*/proof/**` and `tools/proof/**`.
+- **Specialist validation (SP1.b).** `caster config validate` and `caster doctor` check `[specialists]` with CFG030 to CFG035: overlapping slices, owns or class paths between specialists; a charter that is not `<TRACK>0` covered by its own slices, or no `head`; an ID outside `[a-z][a-z0-9-]{0,31}` or a `models` key that is not an engine role; class paths outside `owns` or a `sample` outside 0.05 to 1; a display name that repeats, is an act word (go, hold, sign-off, `cancela`, `ensina`, ...) or looks like `Q<n>` or a slice ID; a `produces` path inside another specialist's `owns` or for an unknown specialist. Each is an error, so the config is refused; every check leans towards silence when unsure, and a glob there that does not compile is CFG009.
 
 ### Fixed
 
