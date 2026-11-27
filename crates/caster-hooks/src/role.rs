@@ -25,6 +25,10 @@ pub(crate) const AGENT_PREFIX: &str = "caster:";
 /// the reviewers' allowlist and writes nothing (R-REV-01, R-REV-02), and gets no caster MCP tool.
 pub const CONFINED: Role = Role::Digest;
 
+/// The policy actor of [`CONFINED`], and of any role [`actor_of`] does not name: the reviewers' read-only rules
+/// (R-REV-01, R-REV-02), as restrictive as any actor caster-policy has (the reviewer's are the same).
+pub(crate) const CONFINED_ACTOR: Actor = Actor::Digest;
+
 /// The role of a caster agent type (`caster:lane` → lane); `None` for anything else.
 pub(crate) fn caster_agent(agent_type: &str) -> Option<Role> {
     let name = agent_type.trim().strip_prefix(AGENT_PREFIX)?;
@@ -86,9 +90,11 @@ pub(crate) fn is_subagent(role: Role) -> bool {
 
 /// The policy actor of a role. The owner acts through the interactive session. The engine's planner and decider
 /// read and write nothing (engine §5, E3), so they act as reviewers: the reviewers' read-only allowlist, no write,
-/// no read of the reviews, the decisions or the ops dir (R-REV-01, R-REV-02).
+/// no read of the reviews, the decisions or the ops dir (R-REV-01, R-REV-02). A role no arm names (one added to
+/// [`Role`] later) gets [`CONFINED_ACTOR`], never the interactive actor: an unknown role can only lose rights.
 pub fn actor_of(role: Role) -> Actor {
     match role {
+        Role::Interactive | Role::Owner => Actor::Interactive,
         Role::Orchestrator => Actor::Orchestrator,
         Role::Lane => Actor::Lane,
         Role::Reviewer | Role::Planner | Role::Decider => Actor::Reviewer,
@@ -98,14 +104,15 @@ pub fn actor_of(role: Role) -> Actor {
         Role::Scribe => Actor::Scribe,
         Role::Digest => Actor::Digest,
         Role::Subagent => Actor::Subagent,
-        _ => Actor::Interactive,
+        _ => CONFINED_ACTOR,
     }
 }
 
-/// Whether a role reads under the reviewers' rules (R-REV-02's blind searches and denials): the reviewer, the digest,
-/// and the engine's planner and decider.
+/// Whether a role reads under the reviewers' rules (R-REV-02's blind searches and denials): every role that acts as
+/// a reviewer or the digest, which is the reviewer, the digest, the engine's planner and decider, and a role
+/// [`actor_of`] confines.
 pub(crate) fn reads_blind(role: Role) -> bool {
-    matches!(role, Role::Reviewer | Role::Digest | Role::Planner | Role::Decider)
+    matches!(actor_of(role), Actor::Reviewer | Actor::Digest)
 }
 
 /// The worktree a role works in: the worktree holding `cwd` for the roles that work in a lane's or a reviewed
@@ -169,6 +176,43 @@ mod tests {
         assert_eq!(resolve_role(&ctx, &input(None, None)), CONFINED);
     }
 
+    /// Design §9.2: the wildcard of the role-to-actor map is the confined actor, never the interactive one. Every
+    /// role of this version has an arm, so no role reaches the wildcard today: it is covered by construction (it
+    /// returns [`CONFINED_ACTOR`], pinned below), and the sweep over [`Role::ALL`] covers a role added later.
+    #[test]
+    fn actor_of_unknown_role_is_confined() {
+        assert_eq!(actor_of(Role::Interactive), Actor::Interactive);
+        assert_eq!(
+            actor_of(Role::Owner),
+            Actor::Interactive,
+            "the owner acts through the interactive session"
+        );
+        for &role in Role::ALL {
+            if !matches!(role, Role::Interactive | Role::Owner) {
+                assert_ne!(actor_of(role), Actor::Interactive, "{role:?}");
+            }
+        }
+        assert_eq!(actor_of(CONFINED), CONFINED_ACTOR);
+        assert!(reads_blind(CONFINED), "the confined actor reads blind");
+        // The confined actor writes nothing, not even in its own worktree.
+        let tmp = tempfile::tempdir().unwrap();
+        let spec = crate::spec::universal(
+            tmp.path(),
+            CONFINED_ACTOR,
+            Some(tmp.path()),
+            &crate::spec::Facts::default(),
+        );
+        let target = tmp.path().join("src").join("x.rs");
+        let v = caster_policy::check_path(
+            &spec,
+            &target.to_string_lossy(),
+            tmp.path(),
+            caster_policy::Access::Write,
+            &|_: &Path| None,
+        );
+        assert!(matches!(v, caster_policy::Verdict::Deny { .. }), "{v:?}");
+    }
+
     #[test]
     fn actors_follow_roles() {
         assert_eq!(actor_of(Role::Owner), Actor::Interactive);
@@ -176,5 +220,7 @@ mod tests {
         assert_eq!(actor_of(Role::Subagent), Actor::Subagent);
         assert!(is_subagent(Role::Lane) && is_subagent(Role::Subagent));
         assert!(!is_subagent(Role::Orchestrator) && !is_subagent(Role::Interactive));
+        let blind: Vec<Role> = Role::ALL.iter().copied().filter(|r| reads_blind(*r)).collect();
+        assert_eq!(blind, [Role::Reviewer, Role::Digest, Role::Planner, Role::Decider]);
     }
 }

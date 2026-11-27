@@ -209,16 +209,52 @@ fn step_for(kind: ActionKind) -> Option<(StepKind, bool)> {
     }
 }
 
-/// The `[roles]` entry of an agent step's role.
-pub(crate) fn role_model(cfg: &ProjectConfig, role: Role) -> &RoleModel {
+/// The `[roles]` entry of a role. Every role that has one gets its own; a role that has none (the owner, a
+/// subagent, an interactive session, or a role this version does not name) is an error, never the lane's entry.
+pub(crate) fn role_model(cfg: &ProjectConfig, role: Role) -> Result<&RoleModel, CasterError> {
+    let roles = &cfg.roles;
     match role {
-        Role::Reviewer => &cfg.roles.reviewer,
-        Role::BriefWriter => &cfg.roles.brief_writer,
-        Role::Fixer => &cfg.roles.fixer,
-        Role::Planner => &cfg.roles.planner,
-        Role::Decider => &cfg.roles.decider,
-        _ => &cfg.roles.lane,
+        Role::Orchestrator => Ok(&roles.orchestrator),
+        Role::Lane => Ok(&roles.lane),
+        Role::Reviewer => Ok(&roles.reviewer),
+        Role::Fixer => Ok(&roles.fixer),
+        Role::BriefWriter => Ok(&roles.brief_writer),
+        Role::Merger => Ok(&roles.merger),
+        Role::Scribe => Ok(&roles.scribe),
+        Role::Digest => Ok(&roles.digest),
+        Role::Planner => Ok(&roles.planner),
+        Role::Decider => Ok(&roles.decider),
+        // Owner, Subagent, Interactive, and any role added later.
+        other => Err(CasterError::new(
+            ErrorCode::Usage,
+            format!(
+                "the role {} has no [roles] entry: it runs no engine step",
+                other.as_str()
+            ),
+        )),
     }
+}
+
+/// The role of an agent step's kind and that role's `[roles]` entry. A kind with no role (a mechanical step, or a
+/// kind this version does not name) is an error: it never runs as the lane.
+pub(crate) fn step_role(cfg: &ProjectConfig, kind: StepKind) -> Result<(Role, &RoleModel), CasterError> {
+    let role = kind.role().ok_or_else(|| {
+        CasterError::new(
+            ErrorCode::Usage,
+            format!("a {} step has no role: it runs no agent", kind.as_str()),
+        )
+    })?;
+    Ok((role, role_model(cfg, role)?))
+}
+
+/// Whether the plan may start an agent step of this kind now: agents run, no budget hold, a free slot, and no
+/// opus-role step under a slow verdict. A kind whose role or `[roles]` entry is not known never runs.
+fn may_run(view: &TickView, cfg: &ProjectConfig, agents: bool, kind: StepKind, free: usize) -> bool {
+    let Ok((_, rm)) = step_role(cfg, kind) else {
+        return false;
+    };
+    let opus_slowed = view.verdict == Verdict::Slow && is_opus(&rm.model);
+    agents && view.verdict != Verdict::Hold && !opus_slowed && free > 0
 }
 
 /// Whether the error of a failed merge step says its stage conflicted.
@@ -507,11 +543,6 @@ pub fn plan(
     let mut held_back: Vec<String> = Vec::new();
     // A mechanical step or a launch ends the plan: it changes the project.
     let mut closed = false;
-    let may_run = |kind: StepKind, free: usize| {
-        let role = kind.role().unwrap_or(Role::Lane);
-        let opus_slowed = view.verdict == Verdict::Slow && is_opus(&role_model(cfg, role).model);
-        agents && view.verdict != Verdict::Hold && !opus_slowed && free > 0
-    };
     for a in &view.actions {
         let Some((mut kind, launch)) = step_for(a.kind) else {
             continue;
@@ -548,7 +579,7 @@ pub fn plan(
             action: a.clone(),
         };
         if kind.is_agent() {
-            if !may_run(kind, free) {
+            if !may_run(view, cfg, agents, kind, free) {
                 continue;
             }
             free -= 1;
@@ -586,7 +617,7 @@ pub fn plan(
         let t = tries(steps, StepKind::Plan, false, None, PLAN_WHY, run_started);
         if t.failed_in_row >= max_attempts {
             left.push(left_note(StepKind::Plan.as_str(), None, &t));
-        } else if may_run(StepKind::Plan, free) {
+        } else if may_run(view, cfg, agents, StepKind::Plan, free) {
             out.starts.push(Start {
                 kind: StepKind::Plan,
                 launch: false,
@@ -1409,7 +1440,8 @@ impl Engine {
     }
 
     /// Hands a written agent step to [`Agents::start`] and records it running with its agent; a start that fails
-    /// fails the step.
+    /// fails the step. A step whose kind has no role, or whose role has no `[roles]` entry, never reaches the
+    /// agents: it fails the same way, with no agent.
     fn launch_agent(
         &mut self,
         ctx: &Ctx,
@@ -1419,8 +1451,10 @@ impl Engine {
         cwd: PathBuf,
     ) -> String {
         let kind = rec.kind;
-        let role = kind.role().unwrap_or(Role::Lane);
-        let model = role_model(&p.config, role).model.clone();
+        let (role, model) = match step_role(&p.config, kind) {
+            Ok((role, rm)) => (role, rm.model.clone()),
+            Err(e) => return self.start_failed(ctx, rec, &e),
+        };
         let id = rec.slice.clone().unwrap_or_default();
         // A fix step after a conflict learns the merge's error, and keeps the paths its stage left conflicted, which
         // its fix may change (E3).
@@ -1462,13 +1496,19 @@ impl Engine {
                 agent.model = model;
                 agent.cwd = cwd.to_string_lossy().replace('\\', "/");
                 rec.agent = Some(agent);
-                self.begin(&rec, false);
-                rec.state = StepState::Failed;
-                rec.ended_at = Some(ctx.now());
-                rec.error = Some(format!("the agent did not start: {}", e.message));
-                self.end(&rec);
+                return self.start_failed(ctx, rec, &e);
             }
         }
+        rec.step
+    }
+
+    /// Records an agent step whose agent did not start: started, then failed with the reason.
+    fn start_failed(&mut self, ctx: &Ctx, mut rec: StepRecord, e: &CasterError) -> String {
+        self.begin(&rec, false);
+        rec.state = StepState::Failed;
+        rec.ended_at = Some(ctx.now());
+        rec.error = Some(format!("the agent did not start: {}", e.message));
+        self.end(&rec);
         rec.step
     }
 
@@ -1550,4 +1590,128 @@ pub fn wrong_project(want: &str, found: &str) -> CasterError {
         ErrorCode::Usage,
         format!("caster-engine run --project {want}: the project here is {found}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scripted::{Script, ScriptedAgents};
+    use caster_op::ConfigSource;
+
+    /// Design §9.2: every role with a `[roles]` entry gets its own entry; a role without one is an error, never the
+    /// lane's entry.
+    #[test]
+    fn unknown_role_model_is_an_error() {
+        let mut cfg = ProjectConfig::default();
+        // Each entry gets a model named after its role, so a fallback to another role's entry shows.
+        let roles = &mut cfg.roles;
+        for (rm, name) in [
+            (&mut roles.orchestrator, "orchestrator"),
+            (&mut roles.lane, "lane"),
+            (&mut roles.fixer, "fixer"),
+            (&mut roles.reviewer, "reviewer"),
+            (&mut roles.brief_writer, "brief_writer"),
+            (&mut roles.merger, "merger"),
+            (&mut roles.scribe, "scribe"),
+            (&mut roles.digest, "digest"),
+            (&mut roles.planner, "planner"),
+            (&mut roles.decider, "decider"),
+        ] {
+            rm.model = format!("model-of-{name}");
+        }
+        let without = [Role::Owner, Role::Subagent, Role::Interactive];
+        for &role in Role::ALL {
+            match role_model(&cfg, role) {
+                Ok(rm) => {
+                    assert!(!without.contains(&role), "{role:?} has no [roles] entry");
+                    assert_eq!(rm.model, format!("model-of-{}", role.as_str()), "{role:?}");
+                }
+                Err(e) => {
+                    assert!(without.contains(&role), "{role:?} has a [roles] entry: {}", e.message);
+                    assert_eq!(e.code, ErrorCode::Usage);
+                    assert!(e.message.contains(role.as_str()), "{}", e.message);
+                }
+            }
+        }
+    }
+
+    /// A kind with no role (every mechanical kind) has no `[roles]` entry and is never runnable as an agent step;
+    /// every agent kind is.
+    #[test]
+    fn role_less_kind_is_not_runnable() {
+        let cfg = ProjectConfig::default();
+        let view = TickView::default();
+        for kind in [
+            StepKind::Push,
+            StepKind::Merge,
+            StepKind::Worktree,
+            StepKind::Cleanup,
+            StepKind::Slices,
+        ] {
+            let e = step_role(&cfg, kind).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Usage, "{kind:?}");
+            assert!(!may_run(&view, &cfg, true, kind, 1), "{kind:?}");
+        }
+        for kind in [
+            StepKind::Brief,
+            StepKind::Build,
+            StepKind::Review,
+            StepKind::Plan,
+            StepKind::Decide,
+            StepKind::Fix,
+        ] {
+            assert_eq!(step_role(&cfg, kind).unwrap().0, kind.role().unwrap(), "{kind:?}");
+            assert!(may_run(&view, &cfg, true, kind, 1), "{kind:?}");
+        }
+    }
+
+    /// Design §9.2: a step whose kind has no role never reaches [`Agents::start`]; it fails through the start
+    /// failure route, with no agent recorded.
+    #[test]
+    fn step_without_role_is_not_launched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        let ops = tmp.path().join("ops");
+        std::fs::create_dir_all(&root).unwrap();
+        let agents = ScriptedAgents::new(Script::default());
+        let calls = agents.calls();
+        let ctx_for: CtxFactory = Box::new(|dir: &Path| Ok(caster_op::fakes::ctx(dir)));
+        let mut engine = Engine::new(
+            root.clone(),
+            ops.clone(),
+            ctx_for,
+            Box::new(agents),
+            EngineOptions::default(),
+        );
+        let ctx = caster_op::fakes::ctx(&root);
+        let p = ProjectHandle::new(
+            ProjectConfig::default(),
+            ConfigSource::Defaults,
+            root.clone(),
+            root.clone(),
+            ops.clone(),
+        );
+        let mut rec = StepRecord::default();
+        rec.step = "20260101-0001-push-G1-S1".into();
+        rec.kind = StepKind::Push;
+        rec.slice = Some("G1-S1".into());
+        rec.state = StepState::Running;
+        engine.persist(&rec);
+        let step = engine.launch_agent(&ctx, &p, rec, &NextAction::default(), root.clone());
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "the agents were called: {:?}",
+            calls.lock().unwrap()
+        );
+        let steps = files::read_steps(&ops);
+        let rec = steps.iter().find(|s| s.step == step).expect("the step is recorded");
+        assert_eq!(rec.state, StepState::Failed);
+        assert!(rec.agent.is_none(), "{:?}", rec.agent);
+        assert!(rec.ended_at.is_some());
+        let error = rec.error.as_deref().unwrap_or_default();
+        assert!(
+            error.starts_with("the agent did not start:") && error.contains("has no role"),
+            "{error}"
+        );
+    }
 }

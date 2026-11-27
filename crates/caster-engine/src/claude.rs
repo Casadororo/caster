@@ -47,7 +47,7 @@
 //! in one message on stdin, through the same resume path (a fresh step token, the JSONL marked first).
 
 use crate::agents::{AgentEnd, AgentLimit, AgentPoll, AgentTask, AgentWait, Agents, process_matches};
-use crate::engine::role_model;
+use crate::engine::{role_model, step_role};
 use crate::mech;
 use caster_claude::headless::{self, ProcessWatch, StepControl, StepOutcome, StepResult, StepSpec};
 use caster_contracts::config::{ClaudeAuth, RoleModel};
@@ -1156,12 +1156,13 @@ impl ClaudeAgents {
         )
     }
 
-    /// The session of a step this process did not start, rebuilt from its record, its tallies with it.
+    /// The session of a step this process did not start, rebuilt from its record, its tallies with it. Its role is
+    /// its kind's, never the recorded agent's: a step whose kind has no role, or whose role has no `[roles]` entry,
+    /// has no session to rebuild.
     fn session_from_record(&self, ctx: &Ctx, rec: &StepRecord) -> Result<Session, CasterError> {
         let p = ctx.project()?;
         let agent = rec.agent.clone().unwrap_or_default();
-        let role = rec.kind.role().unwrap_or(agent.role);
-        let rm = role_model(&p.config, role);
+        let (role, rm) = step_role(&p.config, rec.kind)?;
         let mut spec = self.base_spec(ctx, p, role, rm)?;
         spec.model = if agent.model.is_empty() {
             rm.model.clone()
@@ -1714,7 +1715,7 @@ impl Agents for ClaudeAgents {
     fn start(&mut self, ctx: &Ctx, task: &AgentTask) -> Result<StepAgent, CasterError> {
         let p = ctx.project()?.clone();
         let role = task.role;
-        let rm = role_model(&p.config, role).clone();
+        let rm = role_model(&p.config, role)?.clone();
         let slice = task.slice.clone().unwrap_or_default();
         let mut spec = self.base_spec(ctx, &p, role, &rm)?;
         spec.model = task.model.clone();

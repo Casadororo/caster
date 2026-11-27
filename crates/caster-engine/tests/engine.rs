@@ -6,7 +6,6 @@ mod common;
 use caster_contracts::ErrorCode;
 use caster_contracts::economy::Verdict;
 use caster_contracts::engine::{EngineLock, EngineWord, StepAgent, StepKind, StepRecord, StepState};
-use caster_contracts::ledger::Role;
 use caster_contracts::state::ActionKind;
 use caster_engine::scripted::{Call, Outcome, Script, ScriptStep, ScriptedAgents};
 use caster_engine::{Engine, mech, plan, store};
@@ -97,7 +96,7 @@ fn running_agent(step: &str, kind: StepKind, slice: &str) -> StepRecord {
     r.slice = Some(slice.into());
     r.state = StepState::Running;
     let mut a = StepAgent::default();
-    a.role = kind.role().unwrap_or(Role::Lane);
+    a.role = kind.role().expect("an agent step kind");
     r.agent = Some(a);
     r
 }
