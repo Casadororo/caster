@@ -289,6 +289,151 @@ pub fn engine_contract(kind: &str) -> Result<String, CasterError> {
     )
 }
 
+/// The most characters a contract with a specialist block may have, the engine contract included.
+pub const SPECIALIST_CONTRACT_MAX_CHARS: usize = 8_000;
+
+/// The most characters of the owner notes a specialist block quotes.
+pub const SPECIALIST_NOTES_MAX_CHARS: usize = 2_000;
+
+/// The template of the specialist block, appended after the engine contract.
+const SPECIALIST_BLOCK_TEMPLATE: &str = "engine/specialist-block.md.j2";
+
+/// What the specialist block of one step is rendered from: plain data, read by the caller from the specialist's
+/// canon at the integration head (docs/design/specialists.md §3.5). Build it with `Default` and field assignment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SpecialistBlock {
+    /// A control step (a baseline rebuilt without the block) gets the plain engine contract.
+    pub control: bool,
+    /// The charter's never-list, one line per item. Never cut.
+    pub never_list: Vec<String>,
+    /// The charter's no-penalty exit: what the step does when it cannot do the work within the rules. Never cut.
+    pub no_penalty_exit: String,
+    /// The standards index, one line per standard. The second least essential part: cut from the end when the
+    /// contract is over budget.
+    pub standards_index: Vec<String>,
+    /// The class's required items. The seam for the exam (`caster.exam/1`, SP10): MVP-1 has no exam, so the
+    /// callers leave it empty and the template omits the section. Cut from the end before the standards.
+    pub required_items: Vec<String>,
+    /// The owner's notes, quoted as data and cut to [`SPECIALIST_NOTES_MAX_CHARS`]; the first part to give way
+    /// when the contract is over budget.
+    pub owner_notes: String,
+    /// The contract nonce (SP2.c); empty for none.
+    pub nonce: String,
+}
+
+/// One line of an item: whitespace runs become one space, so an item can neither start a heading nor end a list.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The first `max` characters of `s`, with a mark when something was cut; at most `max` characters in all.
+fn cut_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    const MARK: &str = "
+[cut]";
+    let keep = max.saturating_sub(MARK.chars().count());
+    let head: String = s.chars().take(keep).collect();
+    format!("{}{MARK}", head.trim_end())
+}
+
+/// The code fence that quotes `notes`: longer than any backtick run inside, so a note cannot close it.
+fn fence_for(notes: &str) -> String {
+    let (mut run, mut longest) = (0usize, 0usize);
+    for c in notes.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    "`".repeat((longest + 1).max(3))
+}
+
+/// The contract of an engine step of `kind` for a specialist: [`engine_contract`], then a block with the
+/// charter's never-list and no-penalty exit first, the standards index, the class's required items, the owner's
+/// notes quoted as data and the nonce (docs/design/specialists.md §3.5). A control step gets the plain contract.
+///
+/// The budget is [`SPECIALIST_CONTRACT_MAX_CHARS`] characters in all, enforced here and not in the template. The
+/// notes are cut to [`SPECIALIST_NOTES_MAX_CHARS`] first; over budget, the notes give way first, then the
+/// required items, then the standards, each from the end. The never-list and the exit are never cut: when they
+/// do not fit, that is an error (`USAGE`), never a silently shorter rule.
+pub fn specialist_contract(kind: &str, block: &SpecialistBlock) -> Result<String, CasterError> {
+    let base = engine_contract(kind)?;
+    if block.control {
+        return Ok(base);
+    }
+    let never: Vec<String> = block
+        .never_list
+        .iter()
+        .map(|s| one_line(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let exit = one_line(&block.no_penalty_exit);
+    if never.is_empty() || exit.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "a specialist contract needs the charter's never-list and no-penalty exit",
+        ));
+    }
+    let mut standards: Vec<String> = block
+        .standards_index
+        .iter()
+        .map(|s| one_line(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut required: Vec<String> = block
+        .required_items
+        .iter()
+        .map(|s| one_line(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let notes = block.owner_notes.replace(
+        "
+
+", "
+",
+    );
+    let mut notes = cut_chars(notes.trim(), SPECIALIST_NOTES_MAX_CHARS);
+    let nonce = one_line(&block.nonce);
+    loop {
+        let ctx = TemplateCtx::new()
+            .with("never", json!(never))
+            .with("exit", json!(exit))
+            .with("standards", json!(standards))
+            .with("required", json!(required))
+            .with("notes", json!(notes))
+            .with("fence", json!(fence_for(&notes)))
+            .with("nonce", json!(nonce));
+        let out = format!(
+            "{}
+{}",
+            base.trim_end(),
+            render(SPECIALIST_BLOCK_TEMPLATE, &ctx)?
+        );
+        let over = out.chars().count().saturating_sub(SPECIALIST_CONTRACT_MAX_CHARS);
+        if over == 0 {
+            return Ok(out);
+        }
+        if !notes.is_empty() {
+            let len = notes.chars().count();
+            notes = if len <= over + 7 {
+                String::new()
+            } else {
+                cut_chars(&notes, len - over)
+            };
+        } else if required.pop().is_some() || standards.pop().is_some() {
+            continue;
+        } else {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!(
+                    "the charter's never-list and no-penalty exit do not fit the {SPECIALIST_CONTRACT_MAX_CHARS}-character contract by {over}"
+                ),
+            ));
+        }
+    }
+}
+
 /// Quotes a string for POSIX sh as one single-quoted word.
 pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
