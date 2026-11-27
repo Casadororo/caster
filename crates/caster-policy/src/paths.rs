@@ -255,10 +255,13 @@ pub(crate) enum Reach {
     Tree,
 }
 
+/// One pattern of a [`PatternSet`]: its matcher, its literal prefix, and whether the pattern holds a metacharacter.
+type Entry = (GlobMatcher, String, bool);
+
 /// Absolute glob patterns in key form, each with its literal prefix.
 #[derive(Debug, Default)]
 pub(crate) struct PatternSet {
-    entries: Vec<(GlobMatcher, String, bool)>,
+    entries: Vec<Entry>,
 }
 
 impl PatternSet {
@@ -301,38 +304,192 @@ impl PatternSet {
 
     /// Whether a write that reaches `target` (a key; a glob when `target_glob`) can touch a path the set names.
     pub(crate) fn hits(&self, target: &str, reach: Reach, target_glob: bool) -> bool {
-        if self.entries.iter().any(|(m, _, _)| m.is_match(target)) {
+        let tg = if target_glob { matcher(target) } else { None };
+        self.entries.iter().any(|e| entry_hits(e, target, reach, tg.as_ref()))
+    }
+
+    /// Whether one of the set's patterns names `k` itself.
+    fn names(&self, k: &str) -> bool {
+        self.entries.iter().any(|(m, _, _)| m.is_match(k))
+    }
+}
+
+/// One entry's part of [`PatternSet::hits`]; `tg` is the target's matcher when the target is a glob.
+fn entry_hits((m, literal, has_meta): &Entry, target: &str, reach: Reach, tg: Option<&GlobMatcher>) -> bool {
+    if m.is_match(target) {
+        return true;
+    }
+    if literal.is_empty() {
+        // A pattern such as `**/.env` names a file wherever it is: it matches the target itself (above),
+        // not every tree that might hold one, else no recursive write would pass.
+        return false;
+    }
+    if reach == Reach::Tree && inside(literal, target) {
+        return true;
+    }
+    if let Some(tg) = tg {
+        if !has_meta && tg.is_match(literal) {
             return true;
         }
-        let tg = if target_glob { matcher(target) } else { None };
-        for (_, literal, has_meta) in &self.entries {
-            if literal.is_empty() {
-                // A pattern such as `**/.env` names a file wherever it is: it matches the target itself (above),
-                // not every tree that might hold one, else no recursive write would pass.
-                continue;
-            }
-            if reach == Reach::Tree && inside(literal, target) {
-                return true;
-            }
-            if let Some(tg) = &tg {
-                if !has_meta && tg.is_match(literal) {
+        if reach == Reach::Tree || *has_meta {
+            let mut anc = literal.as_str();
+            loop {
+                if tg.is_match(anc) && (reach == Reach::Tree || anc != literal) {
                     return true;
                 }
-                if reach == Reach::Tree || *has_meta {
-                    let mut anc = literal.as_str();
-                    loop {
-                        if tg.is_match(anc) && (reach == Reach::Tree || anc != literal) {
-                            return true;
-                        }
-                        match anc.rfind('/') {
-                            Some(i) if i > 0 => anc = &anc[..i],
-                            _ => break,
-                        }
-                    }
+                match anc.rfind('/') {
+                    Some(i) if i > 0 => anc = &anc[..i],
+                    _ => break,
                 }
             }
         }
-        false
+    }
+    false
+}
+
+/// The paths a write can change, as the exemption reads them: never fewer than the write reaches.
+enum Span<'a> {
+    /// The key itself: a [`Reach::File`] write that is not a glob changes that one path and nothing below it, so
+    /// the exemption needs only the key to be exempt. A writer that can change more is classed [`Reach::Tree`].
+    One(&'a str),
+    /// The key and everything below it (a tree, or a glob that lost its metacharacters to `..`).
+    Below(&'a str),
+    /// Paths strictly below the key: every match of a glob starts with its literal prefix and a `/`.
+    Under(String),
+    /// Anywhere: a glob with no literal prefix.
+    Anywhere,
+}
+
+impl<'a> Span<'a> {
+    fn of(target: &'a str, reach: Reach, target_glob: bool) -> Self {
+        if target_glob && has_glob_meta(target) {
+            let prefix = literal_prefix(target);
+            return if prefix.is_empty() {
+                Span::Anywhere
+            } else {
+                Span::Under(prefix)
+            };
+        }
+        if target_glob || reach == Reach::Tree {
+            Span::Below(target)
+        } else {
+            Span::One(target)
+        }
+    }
+
+    /// Whether the span may hold a path `entry` names: true whenever [`entry_hits`] is, and wherever the two may
+    /// meet. A pattern's matches lie at its literal, or below it once the pattern holds a metacharacter (an empty
+    /// literal: anywhere), so a span and an entry on different branches of the tree never meet.
+    fn meets(&self, entry: &Entry, target: &str, reach: Reach, tg: Option<&GlobMatcher>) -> bool {
+        if entry_hits(entry, target, reach, tg) {
+            return true;
+        }
+        let (m, literal, has_meta) = entry;
+        match self {
+            Span::One(k) => m.is_match(k),
+            Span::Below(k) => {
+                m.is_match(k) || literal.is_empty() || inside(literal, k) || (*has_meta && inside(k, literal))
+            }
+            Span::Under(prefix) => literal.is_empty() || inside(literal, prefix) || inside(prefix, literal),
+            Span::Anywhere => true,
+        }
+    }
+}
+
+/// Protected paths an actor may change after all (specialists §9.3): a path is exempt when an allowing pattern names
+/// it and no `!` pattern does. Patterns sit under each root as `[guard] protected_paths` do, with the same keys: `/`
+/// separators, and case folded on Windows.
+#[derive(Debug, Default)]
+pub(crate) struct ExemptSet {
+    allow: PatternSet,
+    /// The trees the allowing patterns name whole, in key form: `<dir>/**` (everything below `<dir>`) or a bare
+    /// `<dir>` (itself too), when `<dir>` is a plain path with no metacharacter, `.` or `..`.
+    trees: Vec<String>,
+    except: PatternSet,
+}
+
+impl ExemptSet {
+    /// Adds a pattern relative to `root` (a key); a leading `!` takes the paths it names back out.
+    pub(crate) fn add_under(&mut self, root: &str, pattern: &str) {
+        let pattern = pattern.trim();
+        if let Some(rest) = pattern.strip_prefix('!') {
+            // An empty `!` pattern takes nothing out; `PatternSet::add_under` skips it.
+            self.except.add_under(root, rest);
+            return;
+        }
+        // The same relative form `PatternSet::add_under` builds.
+        let rel = pattern.replace('\\', "/");
+        let rel = rel.trim_start_matches("./").trim_start_matches('/');
+        if rel.is_empty() {
+            return;
+        }
+        let dir = rel.strip_suffix("/**").unwrap_or(rel);
+        let plain =
+            !dir.is_empty() && !has_glob_meta(dir) && dir.split('/').all(|c| !c.is_empty() && c != "." && c != "..");
+        if plain {
+            let root = root.trim_end_matches('/');
+            let tree = key_str(&format!("{root}/{dir}"));
+            // A tree counts only where its allowing pattern names what lies below it: a pattern globset cannot
+            // compile names nothing.
+            let names_below = matcher(&key_str(&format!("{}/{dir}/**", globset::escape(root))))
+                .is_some_and(|m| m.is_match(format!("{tree}/x")));
+            if names_below && !self.trees.contains(&tree) {
+                self.trees.push(tree);
+            }
+        }
+        self.allow.add_under(root, rel);
+    }
+
+    /// Whether the set names nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.allow.is_empty()
+    }
+
+    /// Strict containment: whether every path of `protected` that a write reaching `target` (a key; a glob when
+    /// `target_glob`) can change is exempt. Not [`PatternSet::hits`] on the exempt set, which is true for a tree
+    /// whenever an exempt path lies inside it, so `rm -r` of a directory holding exempt and other protected paths
+    /// would pass. Where it cannot tell, the answer is no: the write is then refused as before.
+    ///
+    /// Each protected pattern the write may meet must be exempt in full (every path it names lies below an exempt
+    /// tree), or everything the write reaches must be: a file the allowing patterns name, a directory below an
+    /// exempt tree (or the tree's own directory, when no protected pattern names that directory itself or an
+    /// allowing pattern does), a glob whose literal prefix lies inside an exempt tree. A write that may meet a `!`
+    /// pattern is never exempt; a `!` pattern with a metacharacter meets every tree or glob below its literal.
+    pub(crate) fn covers(&self, protected: &PatternSet, target: &str, reach: Reach, target_glob: bool) -> bool {
+        if self.allow.is_empty() {
+            return false;
+        }
+        let tg = if target_glob { matcher(target) } else { None };
+        let span = Span::of(target, reach, target_glob);
+        if self
+            .except
+            .entries
+            .iter()
+            .any(|e| span.meets(e, target, reach, tg.as_ref()))
+        {
+            return false;
+        }
+        // `dir` is an exempt tree or lies below one.
+        let within = |dir: &str| self.trees.iter().any(|t| inside(dir, t));
+        // `dir` lies strictly below an exempt tree.
+        let below = |dir: &str| self.trees.iter().any(|t| inside(dir, t) && dir != t);
+        protected
+            .entries
+            .iter()
+            .filter(|e| span.meets(e, target, reach, tg.as_ref()))
+            .all(|entry| {
+                let (m, literal, has_meta) = entry;
+                let whole = !literal.is_empty() && if *has_meta { within(literal) } else { below(literal) };
+                let reached = match &span {
+                    Span::One(k) => self.allow.names(k),
+                    Span::Below(k) => {
+                        below(k) || (self.trees.iter().any(|t| t == k) && (!m.is_match(k) || self.allow.names(k)))
+                    }
+                    Span::Under(prefix) => within(prefix),
+                    Span::Anywhere => false,
+                };
+                whole || reached
+            })
     }
 }
 
@@ -417,6 +574,110 @@ mod tests {
         assert!(set.hits("/r/.c*", Reach::Tree, true));
         assert!(!set.hits("/r/*.tmp", Reach::File, true));
         assert!(!set.hits("/r/*.tmp", Reach::Tree, true));
+    }
+
+    /// `ExemptSet::covers` for each reach kind: a file, a tree, a glob, a tree's own directory, a `!` pattern.
+    #[test]
+    fn exempt_covers_each_reach_kind() {
+        let mut protected = PatternSet::default();
+        for p in [
+            "s/*/c/**", "s/*/p/**", "s/a/c/**", "s/a/p/**", "s/b/p/**", "s/a/lit", "top.toml",
+        ] {
+            protected.add_under("/r", p);
+        }
+        let mut exempt = ExemptSet::default();
+        for p in ["s/a/c/**", "!s/a/c/keep.md", "s/a/p/**", "s/a/lit"] {
+            exempt.add_under("/r", p);
+        }
+        let covers = |t: &str, reach: Reach, glob: bool| {
+            assert!(protected.hits(t, reach, glob), "{t} is protected");
+            exempt.covers(&protected, t, reach, glob)
+        };
+        // A file.
+        assert!(covers("/r/s/a/p/x", Reach::File, false));
+        assert!(covers("/r/s/a/c/sub/y", Reach::File, false));
+        assert!(!covers("/r/s/b/p/x", Reach::File, false));
+        assert!(!covers("/r/s/a/c/keep.md", Reach::File, false));
+        assert!(!covers("/r/top.toml", Reach::File, false));
+        // A tree: inside an exempt tree, its directory, or wider.
+        assert!(covers("/r/s/a/p/golden", Reach::Tree, false));
+        assert!(covers("/r/s/a/p", Reach::Tree, false));
+        assert!(covers("/r/s/a/c/sub", Reach::Tree, false));
+        assert!(!covers("/r/s/a/c", Reach::Tree, false), "holds keep.md");
+        assert!(!covers("/r/s/a", Reach::Tree, false));
+        assert!(!covers("/r/s", Reach::Tree, false));
+        assert!(!covers("/r", Reach::Tree, false));
+        assert!(!covers("/r/s/b/p", Reach::Tree, false));
+        // A bare exempt path is a tree with its own directory.
+        assert!(covers("/r/s/a/lit", Reach::Tree, false));
+        assert!(covers("/r/s/a/lit/deep", Reach::File, false));
+        // A glob: its literal prefix must lie in an exempt tree, and it must not reach a `!` path.
+        assert!(covers("/r/s/a/p/*.toml", Reach::File, true));
+        assert!(covers("/r/s/a/p/*", Reach::Tree, true));
+        assert!(covers("/r/s/a/c/sub/*.md", Reach::File, true));
+        assert!(!covers("/r/s/a/c/*.md", Reach::File, true));
+        assert!(!covers("/r/s/a/c/k*", Reach::File, true));
+        assert!(!covers("/r/s/*/p/x", Reach::File, true));
+        assert!(!covers("/r/s/*", Reach::Tree, true));
+        assert!(!covers("/r/s/a/*", Reach::Tree, true));
+        // A tree's own directory that a protected pattern names itself is exempt only when an allowing one does.
+        let mut named = PatternSet::default();
+        named.add_under("/r", "s/a/p");
+        let mut only_below = ExemptSet::default();
+        only_below.add_under("/r", "s/a/p/**");
+        assert!(named.hits("/r/s/a/p", Reach::Tree, false));
+        assert!(!only_below.covers(&named, "/r/s/a/p", Reach::Tree, false));
+        assert!(only_below.covers(&named, "/r/s/a/p/x", Reach::Tree, false));
+        // Nothing exempt, nothing covered.
+        assert!(!ExemptSet::default().covers(&protected, "/r/s/a/p/x", Reach::File, false));
+    }
+
+    /// An exempt pattern names paths with the keys `protected_paths` use: `/` for `\`, case folded on Windows.
+    #[test]
+    fn exempt_keys_follow_protected_keys() {
+        let root = if cfg!(windows) { "c:/w" } else { "/w" };
+        let mut protected = PatternSet::default();
+        protected.add_under(root, "Spec\\A\\P\\**");
+        protected.add_under(root, "Spec/B/P/**");
+        let mut exempt = ExemptSet::default();
+        exempt.add_under(root, ".\\Spec\\A\\P\\**");
+        let file = format!("{root}/Spec/A/P/x");
+        let tree = format!("{root}/Spec/A/P/sub");
+        assert!(protected.hits(&key_str(&file), Reach::File, false));
+        assert!(exempt.covers(&protected, &key_str(&file), Reach::File, false));
+        assert!(exempt.covers(&protected, &key_str(&tree), Reach::Tree, false));
+        let lower = key_str(&format!("{root}/spec/a/p/x"));
+        // Windows folds case for both sets; elsewhere a path in another case is a different, unprotected path.
+        assert_eq!(protected.hits(&lower, Reach::File, false), cfg!(windows));
+        if cfg!(windows) {
+            assert!(exempt.covers(&protected, &lower, Reach::File, false));
+            assert!(!exempt.covers(&protected, &key_str(&format!("{root}/SPEC/B/P/x")), Reach::File, false));
+        }
+    }
+
+    /// A root that holds glob metacharacters is escaped in the patterns and kept as it is in the trees: files and
+    /// trees below an exempt tree pass, and a glob, whose literal prefix then stops inside the root, is refused.
+    #[test]
+    fn exempt_root_with_metacharacters() {
+        let root = if cfg!(windows) {
+            "c:/tmp/a[1]{x}"
+        } else {
+            "/tmp/a[1]{x}"
+        };
+        let mut protected = PatternSet::default();
+        let mut exempt = ExemptSet::default();
+        for p in ["s/*/p/**", "s/a/p/**", "s/b/p/**"] {
+            protected.add_under(root, p);
+        }
+        exempt.add_under(root, "s/a/p/**");
+        let at = |rel: &str| format!("{root}/{rel}");
+        assert!(exempt.covers(&protected, &at("s/a/p/x"), Reach::File, false));
+        assert!(exempt.covers(&protected, &at("s/a/p/sub"), Reach::Tree, false));
+        assert!(exempt.covers(&protected, &at("s/a/p"), Reach::Tree, false));
+        assert!(protected.hits(&at("s/b/p/x"), Reach::File, false));
+        assert!(!exempt.covers(&protected, &at("s/b/p/x"), Reach::File, false));
+        assert!(!exempt.covers(&protected, &at("s/a"), Reach::Tree, false));
+        assert!(!exempt.covers(&protected, &at("s/a/p/*.toml"), Reach::File, true));
     }
 
     #[test]

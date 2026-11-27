@@ -44,6 +44,11 @@ fn path_key(p: &Path) -> String {
 }
 
 fn run_table(file: &str) {
+    run_table_over(file, &toml::Table::new());
+}
+
+/// [`run_table`] with `extra` merged over the table's spec, before each case's own.
+fn run_table_over(file: &str, extra: &toml::Table) {
     let base = fixture("_spec.toml");
     let table = fixture(file);
     let rule = table["rule"].as_str().expect("rule").to_string();
@@ -51,6 +56,7 @@ fn run_table(file: &str) {
     if let Some(toml::Value::Table(over)) = table.get("spec") {
         merge(&mut spec_table, over);
     }
+    merge(&mut spec_table, extra);
     let cases: Vec<Case> = table["case"]
         .clone()
         .try_into()
@@ -302,4 +308,358 @@ fn policy_deny_carries_the_hint() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+// ---- the charter exemption (specialists §9.3): strict containment of `protected_exempt` ------------------------
+
+/// The base spec with the protected globs a project with two specialists has (`own` and `other`, beside the built-in
+/// `specialists/*/...` globs), and an exemption.
+fn charter_spec(actor: &str, exempt: &[&str]) -> PolicySpec {
+    let mut t = fixture("_spec.toml");
+    let mut protected: Vec<toml::Value> = t["protected_paths"].as_array().expect("protected_paths").clone();
+    for p in [
+        "specialists/*/canon/**",
+        "specialists/*/proof/**",
+        "specialists/own/canon/**",
+        "specialists/own/proof/**",
+        "specialists/other/canon/**",
+        "specialists/other/proof/**",
+    ] {
+        protected.push(p.into());
+    }
+    t.insert("protected_paths".into(), toml::Value::Array(protected));
+    let exempt = exempt.iter().map(|p| toml::Value::from(*p)).collect();
+    t.insert("protected_exempt".into(), toml::Value::Array(exempt));
+    t.insert("actor".into(), actor.into());
+    toml::Value::Table(t).try_into().expect("charter spec")
+}
+
+/// The exemption of a charter step of `own`: its canon but `notes.md`, and its proof.
+const OWN_CHARTER: &[&str] = &[
+    "specialists/own/canon/**",
+    "!specialists/own/canon/notes.md",
+    "specialists/own/proof/**",
+];
+
+/// A Bash command run in the lane worktree, or in `cwd` below it.
+fn bash_in(spec: &PolicySpec, command: &str, cwd: Option<&str>) -> Verdict {
+    let dir = cwd.map(|c| PathBuf::from(format!("{}/wt/lane/{c}", root())));
+    let mut ctx = BashContext::default();
+    ctx.cwd = dir.as_deref();
+    check_bash_with(spec, command, Shell::Sh, false, &ctx)
+}
+
+/// A tool's write of a path relative to the lane worktree.
+fn tool_write(spec: &PolicySpec, rel: &str) -> Verdict {
+    let lane = PathBuf::from(format!("{}/wt/lane", root()));
+    check_path(
+        spec,
+        &format!("{}/wt/lane/{rel}", root()),
+        &lane,
+        Access::Write,
+        &|_| None,
+    )
+}
+
+/// Every Bash command of `allowed` passes, and every one of `denied` is refused with `rule`.
+fn expect_bash(spec: &PolicySpec, allowed: &[&str], denied: &[&str], rule: &str) {
+    let mut failures = Vec::new();
+    for cmd in allowed {
+        let v = bash_in(spec, cmd, None);
+        if !v.is_allow() {
+            failures.push(format!("  `{cmd}`: expected allow, got {v:?}"));
+        }
+    }
+    for cmd in denied {
+        let v = bash_in(spec, cmd, None);
+        if v.rule() != Some(rule) || !v.is_deny() {
+            failures.push(format!("  `{cmd}`: expected deny {rule}, got {v:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Every tool write of `allowed` passes, and every one of `denied` is refused with `rule`.
+fn expect_tool(spec: &PolicySpec, allowed: &[&str], denied: &[&str], rule: &str) {
+    let mut failures = Vec::new();
+    for rel in allowed {
+        let v = tool_write(spec, rel);
+        if !v.is_allow() {
+            failures.push(format!("  write {rel}: expected allow, got {v:?}"));
+        }
+    }
+    for rel in denied {
+        let v = tool_write(spec, rel);
+        if v.rule() != Some(rule) || !v.is_deny() {
+            failures.push(format!("  write {rel}: expected deny {rule}, got {v:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// A write whose reach spans more than the exemption is refused, whatever its form: a tool write, a tree removal,
+/// a glob, a move, a brace expansion or a pathspec that leaves the exempt tree; an exact file inside it passes.
+#[test]
+fn charter_tree_write_spanning_other_specialist_denied() {
+    let spec = charter_spec("lane", OWN_CHARTER);
+    expect_tool(
+        &spec,
+        &["specialists/own/proof/exam.toml", "specialists/own/canon/charter.md"],
+        &[
+            "specialists/other/proof/exam.toml",
+            "specialists/other/canon/charter.md",
+        ],
+        "R-LANE-04",
+    );
+    expect_bash(
+        &spec,
+        &[
+            "echo x > specialists/own/proof/exam.toml",
+            "rm specialists/own/proof/*.toml",
+            "rm -rf specialists/own/proof/golden",
+            "cp -r build/golden specialists/own/proof/golden",
+            "mv specialists/own/proof/a.toml specialists/own/proof/b.toml",
+            // Every protected path below it is exempt: the design's wording allows it, and so does SP5.a.
+            "rm -rf specialists/own/proof",
+            "git rm -r specialists/own/proof/known-bad",
+        ],
+        &[
+            "rm -rf specialists",
+            "rm -rf specialists/*",
+            "rm -rf specialists/*/proof",
+            "rm specialists/*/proof/exam.toml",
+            "rm -rf specialists/own",
+            "rm -rf specialists/other/proof",
+            "mv specialists/own/proof/exam.toml specialists/other/proof/exam.toml",
+            "cp -r specialists/own/proof specialists/other",
+            "tee specialists/own/proof/{a,../../other/proof/exam.toml} < /dev/null",
+            "echo x > specialists/own/proof/../../other/proof/exam.toml",
+            "git rm -r specialists",
+            // A glob component that may match `..` (dash, bash before 5.2), or an extended glob: the key resolves
+            // `..` before the shell expands the glob, so the text under the exempt tree proves nothing.
+            "tee specialists/own/proof/.?/../other/proof/x < /dev/null",
+            "tee specialists/own/proof/.*/../other/proof/x < /dev/null",
+            "rm -rf specialists/own/proof/[.][.]/../other/proof",
+            "cp -r build/canon specialists/own/proof/.?",
+            "git rm -r specialists/own/proof/.?/../x",
+            "rm -rf specialists/own/proof/+(.)",
+            "rm -rf specialists/own/proof/!(x)",
+            // A change of directory in the command: its target is placed lexically, and `CDPATH` can move it.
+            "cd specialists/own/proof && echo x > exam.toml",
+            "cd specialists/own/proof/.? && echo x > ../other/proof/x",
+            "pushd specialists/own/proof; echo x > exam.toml",
+            "env -C specialists/own/proof touch exam.toml",
+            "git -C specialists/own/proof rm exam.toml",
+            "git --work-tree=specialists/other rm -r specialists/own/proof/x",
+            "git --git-dir=.git rm specialists/own/proof/x",
+            // Only the command's first segment: an earlier one can move the cwd unseen, a nested one runs later.
+            "true && echo x > specialists/own/proof/exam.toml",
+            "source build/x.sh; echo x > specialists/own/proof/exam.toml",
+            "bash -c 'echo x > specialists/own/proof/exam.toml'",
+            "sh -c 'git rm specialists/own/proof/exam.toml'",
+            // An archive's members, not the key, name what an extractor writes.
+            "tar -x -C specialists/own/proof -f build/a.tar",
+            "unzip build/a.zip -d specialists/own/proof",
+        ],
+        "R-LANE-04",
+    );
+    // From inside the exempt tree, relative paths resolve as from the worktree.
+    let here = Some("specialists/own/proof");
+    for cmd in [
+        "echo x > exam.toml",
+        "rm -rf golden",
+        "rm -f *.toml",
+        "cp ../../../build/x data/x",
+    ] {
+        let v = bash_in(&spec, cmd, here);
+        assert!(v.is_allow(), "`{cmd}` in the exempt tree: {v:?}");
+    }
+    for cmd in [
+        "echo x > ../../other/proof/exam.toml",
+        "rm -rf ../canon",
+        "rm -rf ..",
+        "rm -rf ../../*",
+        "mv exam.toml ../../other/proof/",
+        // `~-` is `$OLDPWD`, wherever that is.
+        "echo x > ~-/exam.toml",
+        "builtin cd .. && rm -rf proof/x",
+    ] {
+        let v = bash_in(&spec, cmd, here);
+        assert_eq!(v.rule(), Some("R-LANE-04"), "`{cmd}` in the exempt tree: {v:?}");
+    }
+    let lane = PathBuf::from(format!("{}/wt/lane", root()));
+    let mut ctx = BashContext::default();
+    ctx.cwd = Some(&lane);
+    for cmd in [
+        "Set-Content -Path specialists/own/proof/exam.toml -Value x",
+        "Remove-Item -Recurse specialists/own/proof/golden",
+    ] {
+        let v = check_bash_with(&spec, cmd, Shell::PowerShell, false, &ctx);
+        assert!(v.is_allow(), "`{cmd}`: {v:?}");
+    }
+    for cmd in [
+        "Push-Location specialists/other; Set-Content -Path specialists/own/proof/exam.toml -Value x",
+        "[IO.Directory]::SetCurrentDirectory('x'); Set-Content -Path specialists/own/proof/exam.toml -Value x",
+    ] {
+        let v = check_bash_with(&spec, cmd, Shell::PowerShell, false, &ctx);
+        assert_eq!(v.rule(), Some("R-LANE-04"), "`{cmd}`: {v:?}");
+    }
+    // Git's pathspec magic names paths from the top, whatever the text under the exempt tree says.
+    let v = bash_in(
+        &spec,
+        "git rm ':/specialists/other/proof/exam.toml'",
+        Some("specialists/own/proof"),
+    );
+    assert_eq!(v.rule(), Some("R-LANE-04"), "{v:?}");
+    // The exemption is a lane's or a fixer's: a subagent with the same spec gets none.
+    let fixer = charter_spec("fixer", OWN_CHARTER);
+    assert!(tool_write(&fixer, "specialists/own/proof/exam.toml").is_allow());
+    let subagent = charter_spec("subagent", OWN_CHARTER);
+    let v = bash_in(&subagent, "echo x > specialists/own/proof/exam.toml", None);
+    assert_eq!(v.rule(), Some("R-LANE-04"), "{v:?}");
+}
+
+/// A file inside an exempt glob passes; another specialist's file, or a protected path outside the specialists,
+/// does not; and the exemption lifts R-LANE-04 only, so the lane stays in its worktree.
+#[test]
+fn exempt_file_inside_glob_allowed_other_specialist_file_denied() {
+    let spec = charter_spec("lane", OWN_CHARTER);
+    expect_tool(
+        &spec,
+        &[
+            "specialists/own/canon/standards.md",
+            "specialists/own/canon/standards/visual.md",
+            "specialists/own/proof/data/case-1.json",
+        ],
+        &[
+            "specialists/other/canon/standards.md",
+            "specialists/other/proof/data/case-1.json",
+            "caster.toml",
+            ".caster/hooks/pre-commit",
+        ],
+        "R-LANE-04",
+    );
+    expect_bash(
+        &spec,
+        &[
+            "cp build/x.md specialists/own/canon/x.md",
+            "sed -i 's/a/b/' specialists/own/proof/rubric.toml",
+        ],
+        &[
+            "cp build/x.md specialists/other/canon/x.md",
+            "sed -i 's/a/b/' specialists/other/proof/rubric.toml",
+        ],
+        "R-LANE-04",
+    );
+    let main = check_path(
+        &spec,
+        &format!("{}/repo/specialists/own/proof/exam.toml", root()),
+        &PathBuf::from(format!("{}/wt/lane", root())),
+        Access::Write,
+        &|_| None,
+    );
+    assert_eq!(main.rule(), Some("R-PATH-02"), "{main:?}");
+    if cfg!(windows) {
+        // Keys fold case and separators on Windows as `protected_paths` do, for the target and the globs alike.
+        expect_tool(
+            &spec,
+            &["Specialists/OWN/Proof/Exam.toml"],
+            &["SPECIALISTS/Other/proof/exam.toml"],
+            "R-LANE-04",
+        );
+        expect_bash(
+            &spec,
+            &["echo x > 'Specialists\\Own\\Proof\\exam.toml'"],
+            &["echo x > 'Specialists\\Other\\Proof\\exam.toml'"],
+            "R-LANE-04",
+        );
+        let lane = PathBuf::from(format!("{}/wt/lane", root()));
+        let mut ctx = BashContext::default();
+        ctx.cwd = Some(&lane);
+        let ps = |cmd: &str| check_bash_with(&spec, cmd, Shell::PowerShell, false, &ctx);
+        assert!(ps("Set-Content -Path Specialists\\Own\\Proof\\exam.toml -Value x").is_allow());
+        let v = ps("Set-Content -Path Specialists\\Other\\Proof\\exam.toml -Value x");
+        assert_eq!(v.rule(), Some("R-LANE-04"), "{v:?}");
+        let v = ps("Remove-Item -Recurse Specialists\\Own");
+        assert_eq!(v.rule(), Some("R-LANE-04"), "{v:?}");
+        let upper = charter_spec(
+            "lane",
+            &["Specialists\\Own\\Canon\\**", "!SPECIALISTS/own/canon/NOTES.md"],
+        );
+        expect_tool(
+            &upper,
+            &["specialists/own/canon/charter.md"],
+            &["specialists/own/canon/notes.md", "specialists/own/proof/exam.toml"],
+            "R-LANE-04",
+        );
+    }
+}
+
+/// A `!` glob takes a path back out of the exemption: the owner's notes stay protected in a charter step, and so
+/// does any write that may reach them (the canon directory, a glob over it).
+#[test]
+fn exempt_glob_does_not_exempt_notes_md() {
+    let spec = charter_spec("lane", OWN_CHARTER);
+    expect_tool(
+        &spec,
+        &["specialists/own/canon/charter.md", "specialists/own/canon/notes.md.bak"],
+        &["specialists/own/canon/notes.md"],
+        "R-LANE-04",
+    );
+    expect_bash(
+        &spec,
+        &[
+            "rm specialists/own/canon/charter.md",
+            "rm -rf specialists/own/canon/standards",
+            "rm specialists/own/canon/standards/*.md",
+        ],
+        &[
+            "echo x > specialists/own/canon/notes.md",
+            "rm specialists/own/canon/*.md",
+            "rm -rf specialists/own/canon",
+            "rm -rf specialists/own",
+            "mv specialists/own/canon/notes.md build/notes.md",
+            "cp -r build/canon specialists/own",
+        ],
+        "R-LANE-04",
+    );
+}
+
+/// The exemption is inert until a spec sets it: every policy table holds with an explicit empty list and with a
+/// list that names no protected path, and without the exemption every write the tests above allow is refused.
+#[test]
+fn empty_exempt_changes_no_existing_verdict() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/policy");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("fixtures/policy")
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".toml") && n != "_spec.toml")
+        .collect();
+    files.sort();
+    let lists: [&[&str]; 2] = [&[], &["build/**", "src/**", "!build/x"]];
+    for list in lists {
+        let mut extra = toml::Table::new();
+        let values = list.iter().map(|p| toml::Value::from(*p)).collect();
+        extra.insert("protected_exempt".into(), toml::Value::Array(values));
+        for file in &files {
+            run_table_over(file, &extra);
+        }
+    }
+    let spec = charter_spec("lane", &[]);
+    expect_tool(
+        &spec,
+        &[],
+        &["specialists/own/proof/exam.toml", "specialists/own/canon/charter.md"],
+        "R-LANE-04",
+    );
+    expect_bash(
+        &spec,
+        &[],
+        &[
+            "echo x > specialists/own/proof/exam.toml",
+            "rm -rf specialists/own/proof",
+            "rm specialists/own/proof/*.toml",
+        ],
+        "R-LANE-04",
+    );
 }

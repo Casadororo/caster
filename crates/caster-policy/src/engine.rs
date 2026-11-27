@@ -8,7 +8,7 @@
 use crate::git::{self, GitArg, GitCall, GitGlobal};
 use crate::lex::Sep;
 use crate::lex::{self, Dialect, Seg, Word, command_name};
-use crate::paths::{self, PatternSet, Reach, inside, key, key_str};
+use crate::paths::{self, ExemptSet, PatternSet, Reach, inside, key, key_str};
 use crate::{Access, Actor, BashRule, CommandMatch, FailMode, GuardMode, PolicySpec, Shell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -262,6 +262,8 @@ pub(crate) struct View<'a> {
     git_caster: Option<String>,
     secret: Arc<PatternSet>,
     protected: Arc<PatternSet>,
+    /// `protected_exempt`: the protected paths a lane or fixer may change after all.
+    exempt: Arc<ExemptSet>,
     denied: &'a [CommandMatch],
     fail: FailMode,
     owner: &'a [Vec<String>],
@@ -312,7 +314,7 @@ impl<'a> View<'a> {
         let anchors: Vec<&String> = anchors.iter().collect();
         // `paths.status` is also named by `protected_paths`; the root keeps it covered when that list is edited.
         let status = under_roots(opt_key(&p.roots.status).as_ref(), &anchors, &roots);
-        let (protected, secret) = compiled_sets(p, home.as_deref(), &roots, &status);
+        let (protected, secret, exempt) = compiled_sets(p, home.as_deref(), &roots, &status);
         View {
             kind: Kind::of(p.actor),
             integration: p.integration.clone(),
@@ -331,6 +333,7 @@ impl<'a> View<'a> {
             roots,
             secret,
             protected,
+            exempt,
             denied: &p.denied_commands,
             fail: p.fail,
             owner: &p.owner_commands,
@@ -420,11 +423,14 @@ impl<'a> View<'a> {
             cwd: at.cwd.clone(),
             cwd_known: true,
             nest: 0,
+            inexact: false,
+            segments: 0,
         };
         self.command_in(command, shell, at, &mut st)
     }
 
     fn command_in(&self, command: &str, shell: Shell, at: &At, st: &mut St) -> Out {
+        st.inexact |= inexact_text(command);
         let segs = match lex::lex(command, shell) {
             Ok(s) => s,
             Err(_) => return self.fail(),
@@ -448,11 +454,15 @@ impl<'a> View<'a> {
     }
 
     fn segment(&self, segs: &[Seg], i: usize, st: &mut St, at: &At) -> Out {
+        st.segments += 1;
         let seg = &segs[i];
         for (k, v) in &seg.env {
             if git_env_denied(k, v) {
                 return Out::Deny(hit(Rule::Git02, What::GitEnv(k.clone())));
             }
+        }
+        if seg.chdir.is_some() {
+            st.inexact = true;
         }
         let cwd = match &seg.chdir {
             Some(w) => match self.literal(w) {
@@ -848,7 +858,15 @@ impl<'a> View<'a> {
             let reach = Reach::Tree;
             for p in &pos {
                 let target = self.abs(p, &dir, at);
-                if let Some(h) = self.write_verdict(&key(&target), reach, paths::has_glob_meta(p), true, st) {
+                // A pathspec with magic (`:/x`, `:(top)x`) names paths from elsewhere than its text.
+                // Nor under `-C`, `--work-tree` or `--git-dir`, which move where git resolves a pathspec.
+                let relocated = call
+                    .globals
+                    .iter()
+                    .any(|g| matches!(g, GitGlobal::Dir(_) | GitGlobal::WorkTree(_) | GitGlobal::GitDir(_)));
+                let exact =
+                    seg.depth == 0 && !relocated && shell_exact(p, paths::has_glob_meta(p)) && !p.starts_with(':');
+                if let Some(h) = self.write_verdict(&key(&target), reach, paths::has_glob_meta(p), true, exact, st) {
                     return Out::Deny(h);
                 }
             }
@@ -1117,8 +1135,10 @@ impl<'a> View<'a> {
         (!inside(k, root)).then(|| hit(rule, What::Outside(k.to_string(), label)))
     }
 
-    /// Whether a write to `k` (a key) is refused. `bash` is true for a Bash write target, false for a tool.
-    fn write_verdict(&self, k: &str, reach: Reach, glob: bool, bash: bool, st: &St) -> Option<Hit> {
+    /// Whether a write to `k` (a key) is refused. `bash` is true for a Bash write target, false for a tool. `exact`
+    /// is false when the target's text can reach paths its key does not name ([`shell_exact`], git's pathspec
+    /// magic): the exemption then does not apply.
+    fn write_verdict(&self, k: &str, reach: Reach, glob: bool, bash: bool, exact: bool, st: &St) -> Option<Hit> {
         if self.secret.hits(k, reach, glob) || (paths::opaque_key(k) && !self.secret.is_empty()) {
             return Some(hit(Rule::Path01, What::Secret(k.to_string())));
         }
@@ -1140,7 +1160,10 @@ impl<'a> View<'a> {
             });
             return (!in_scratch).then(|| hit(Rule::Rev01, What::ScratchOnly(k.to_string())));
         }
-        if self.kind.guards_protected() && self.protected.hits(k, reach, glob) {
+        if self.kind.guards_protected()
+            && self.protected.hits(k, reach, glob)
+            && !self.exempt_covers(k, reach, glob, exact, st)
+        {
             return Some(hit(Rule::Lane04, What::Protected(k.to_string())));
         }
 
@@ -1148,6 +1171,20 @@ impl<'a> View<'a> {
             return Some(hit(Rule::Lane02, What::Decisions(k.to_string())));
         }
         self.confinement(k, reach)
+    }
+
+    /// Whether `protected_exempt` lifts R-LANE-04 from a write to `k` (specialists §9.3): only for a lane or fixer,
+    /// only for a target whose key names every path it reaches (`exact`, a known cwd, the command's first segment,
+    /// and nothing in the command that makes keys inexact: [`St::inexact`]), and only with strict containment
+    /// ([`ExemptSet::covers`]). The other write rules still apply.
+    fn exempt_covers(&self, k: &str, reach: Reach, glob: bool, exact: bool, st: &St) -> bool {
+        matches!(self.kind, Kind::Lane | Kind::Fixer)
+            && exact
+            && st.cwd_known
+            && !st.inexact
+            && st.segments <= 1
+            && !self.exempt.is_empty()
+            && self.exempt.covers(&self.protected, k, reach, glob)
     }
 
     /// Whether a read of `k` is refused. `reach` is [`Reach::Tree`] for a recursive read (`grep -r`, `cp -r`,
@@ -1186,9 +1223,11 @@ impl<'a> View<'a> {
             cwd: cwd.to_path_buf(),
             cwd_known: true,
             nest: 0,
+            inexact: false,
+            segments: 0,
         };
         let found = match access {
-            Access::Write => self.write_verdict(&k, Reach::File, glob, false, &st),
+            Access::Write => self.write_verdict(&k, Reach::File, glob, false, true, &st),
             Access::Search => self.read_verdict(&k, Reach::Tree, glob, true),
             _ => self.read_verdict(&k, Reach::File, glob, true),
         };
@@ -1197,15 +1236,27 @@ impl<'a> View<'a> {
 
     fn redirects(&self, seg: &Seg, cwd: &Path, st: &St, at: &At) -> Out {
         for r in &seg.redirects {
-            if let Some(h) = self.target(&r.target, Reach::File, r.writes(), cwd, st, at) {
+            if let Some(h) = self.target(&r.target, Reach::File, r.writes(), seg.depth == 0, cwd, st, at) {
                 return Out::Deny(h);
             }
         }
         Out::Allow
     }
 
-    /// Checks one target word, written (`write`) or read.
-    fn target(&self, w: &Word, reach: Reach, write: bool, cwd: &Path, st: &St, at: &At) -> Option<Hit> {
+    /// Checks one target word, written (`write`) or read. `exemptable` is false for a target of a nested command
+    /// (`sh -c`, `$(...)`: a shell it starts may change directory first) and for one whose writer writes what
+    /// something else names below it (an archive's members, which may redirect later ones through a link).
+    #[allow(clippy::too_many_arguments)]
+    fn target(
+        &self,
+        w: &Word,
+        reach: Reach,
+        write: bool,
+        exemptable: bool,
+        cwd: &Path,
+        st: &St,
+        at: &At,
+    ) -> Option<Hit> {
         if paths::is_device(&w.text) || w.text.is_empty() {
             return None;
         }
@@ -1220,7 +1271,8 @@ impl<'a> View<'a> {
         }
         let k = key(&self.abs(&text, cwd, at));
         if write {
-            self.write_verdict(&k, reach, w.glob, true, st)
+            let exact = exemptable && shell_exact(&w.text, w.glob) && shell_exact(&text, w.glob);
+            self.write_verdict(&k, reach, w.glob, true, exact, st)
         } else {
             self.read_verdict(&k, reach, w.glob, true)
         }
@@ -1246,12 +1298,16 @@ impl<'a> View<'a> {
 
     fn written_paths(&self, seg: &Seg, name: &str, cwd: &Path, st: &St, at: &At) -> Out {
         for r in &seg.redirects {
-            if let Some(h) = self.target(&r.target, Reach::File, r.writes(), cwd, st, at) {
+            if let Some(h) = self.target(&r.target, Reach::File, r.writes(), seg.depth == 0, cwd, st, at) {
                 return Out::Deny(h);
             }
         }
+        let unpacks = matches!(
+            name,
+            "tar" | "bsdtar" | "unzip" | "7z" | "7za" | "jar" | "expand-archive"
+        );
         for (w, reach) in write_targets(seg, name) {
-            if let Some(h) = self.target(&w, reach, true, cwd, st, at) {
+            if let Some(h) = self.target(&w, reach, true, !unpacks && seg.depth == 0, cwd, st, at) {
                 return Out::Deny(h);
             }
         }
@@ -1533,6 +1589,37 @@ struct St {
     cwd: PathBuf,
     cwd_known: bool,
     nest: u8,
+    /// A key of this command may name other paths than the shell reaches: the command (or one it runs) holds an
+    /// extended glob (`+(.)`, `!(x)`, which the lexer ends at its parenthesis), a .NET change of the current
+    /// directory, or a segment that runs in another directory (`env -C`, `-WorkingDirectory`). No later write
+    /// target gets the exemption.
+    inexact: bool,
+    /// The segments met so far, nested ones included. Only the first one's write targets get the exemption: an
+    /// earlier segment can change directory in ways no key shows (`cd` with `CDPATH`, `source`, a function,
+    /// `builtin cd`, a computed command name), and a nested one runs after its wrapper.
+    segments: u32,
+}
+
+/// Whether a command's text may make its keys inexact for the exemption: an extended glob's opener, which a shell
+/// with `extglob` set expands, or a .NET change of the current directory.
+fn inexact_text(command: &str) -> bool {
+    ["?(", "*(", "+(", "@(", "!("].iter().any(|o| command.contains(o))
+        || command.to_ascii_lowercase().contains("currentdirectory")
+}
+
+/// Whether a shell write target reaches only what its key names, for the exemption (specialists §9.3). Not when the
+/// text holds a brace expansion (`{a,../x}`, which the lexer leaves as text), an extended glob (`@(..)`, `+(.)`) or
+/// a tilde the shell may expand (`~-` is `$OLDPWD`, `~+`, `~N`); nor, for a glob, when a component may match `.` or
+/// `..` (`.?`, `.*`, a bracket first: dash and bash before 5.2 match them) or sits beside a `..`, since the key
+/// resolves `..` before the shell expands the glob.
+fn shell_exact(text: &str, glob: bool) -> bool {
+    if text.contains(['{', '(']) || text.starts_with('~') || text.contains("=~") || text.contains(":~") {
+        return false;
+    }
+    !glob
+        || text
+            .split(['/', '\\'])
+            .all(|c| c != ".." && !(paths::has_glob_meta(c) && (c.starts_with('.') || c.starts_with('['))))
 }
 
 fn seg_word_dynamic(seg: &Seg, text: &str) -> bool {
@@ -1547,8 +1634,8 @@ pub(crate) fn quote_sh(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// The protected and secret pattern sets of a spec, compiled once per spec and process: building them compiles
-/// a glob matcher per pattern and root, which would otherwise cost every `check_bash_with` and `check_path`
+/// The protected, secret and exempt pattern sets of a spec, compiled once per spec and process: building them
+/// compiles a glob matcher per pattern and root, which would otherwise cost every `check_bash_with` and `check_path`
 /// call far more than the check itself (the in-process budget of architecture §10.4). Each set is keyed by
 /// everything it is built from, so an edited spec compiles its own.
 fn compiled_sets(
@@ -1556,9 +1643,10 @@ fn compiled_sets(
     home: Option<&Path>,
     roots: &[String],
     status: &[String],
-) -> (Arc<PatternSet>, Arc<PatternSet>) {
+) -> (Arc<PatternSet>, Arc<PatternSet>, Arc<ExemptSet>) {
     static PROTECTED: OnceLock<Mutex<HashMap<String, Arc<PatternSet>>>> = OnceLock::new();
     static SECRET: OnceLock<Mutex<HashMap<String, Arc<PatternSet>>>> = OnceLock::new();
+    static EXEMPT: OnceLock<Mutex<HashMap<String, Arc<ExemptSet>>>> = OnceLock::new();
     let protected = cached(&PROTECTED, format!("{:?}", (roots, &p.protected_paths, status)), || {
         let mut set = PatternSet::default();
         for root in roots {
@@ -1574,16 +1662,22 @@ fn compiled_sets(
     let secret = cached(&SECRET, format!("{:?}", (roots, &p.secret_paths, home)), || {
         secret_set(&p.secret_paths, home, roots)
     });
-    (protected, secret)
+    // Its own cache, keyed by the exempt list: a spec without one never meets another spec's exemption.
+    let exempt = cached(&EXEMPT, format!("{:?}", (roots, &p.protected_exempt)), || {
+        let mut set = ExemptSet::default();
+        for root in roots {
+            for pat in &p.protected_exempt {
+                set.add_under(root, pat);
+            }
+        }
+        set
+    });
+    (protected, secret, exempt)
 }
 
 /// The set under `key`, built by `build` on a miss. A process meets a handful of specs at most; past 64 the
 /// cache starts over.
-fn cached(
-    cache: &OnceLock<Mutex<HashMap<String, Arc<PatternSet>>>>,
-    key: String,
-    build: impl FnOnce() -> PatternSet,
-) -> Arc<PatternSet> {
+fn cached<T>(cache: &OnceLock<Mutex<HashMap<String, Arc<T>>>>, key: String, build: impl FnOnce() -> T) -> Arc<T> {
     const MAX_SPECS: usize = 64;
     let cache = cache.get_or_init(Default::default);
     let lock = || cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3018,5 +3112,67 @@ mod tests {
         assert!(Arc::ptr_eq(&a.secret, &c.secret), "the secret set did not change");
         assert!(c.protected.hits("/policy-cache-test/repo/extra/x", Reach::File, false));
         assert!(!a.protected.hits("/policy-cache-test/repo/extra/x", Reach::File, false));
+    }
+
+    /// The exempt set is cached by its own list: a spec without an exemption, or with another one, never reuses
+    /// the set compiled for a charter spec, and the protected and secret sets stay shared.
+    #[test]
+    fn exempt_set_changes_compiled_set_cache_key() {
+        let plain = PolicySpec {
+            actor: crate::Actor::Lane,
+            roots: crate::Roots {
+                repo: PathBuf::from("/policy-exempt-cache-test/repo"),
+                ..Default::default()
+            },
+            protected_paths: vec!["guarded/**".into()],
+            ..Default::default()
+        };
+        let mut charter = plain.clone();
+        charter.protected_exempt = vec!["guarded/mine/**".into()];
+        let mut other = plain.clone();
+        other.protected_exempt = vec!["guarded/theirs/**".into()];
+        let c = View::from_policy(&charter);
+        let p = View::from_policy(&plain);
+        let o = View::from_policy(&other);
+        let again = charter.clone();
+        let again = View::from_policy(&again);
+        assert!(
+            Arc::ptr_eq(&c.protected, &p.protected),
+            "the exemption leaves the protected set alone"
+        );
+        assert!(Arc::ptr_eq(&c.secret, &p.secret));
+        assert!(
+            Arc::ptr_eq(&c.exempt, &again.exempt),
+            "an equal exemption reuses its set"
+        );
+        assert!(!Arc::ptr_eq(&c.exempt, &p.exempt), "no exemption, no shared set");
+        assert!(!Arc::ptr_eq(&c.exempt, &o.exempt), "another exemption, another set");
+        let k = "/policy-exempt-cache-test/repo/guarded/mine/x";
+        let mut st = St {
+            cwd: PathBuf::from("/policy-exempt-cache-test/repo"),
+            cwd_known: true,
+            nest: 0,
+            inexact: false,
+            segments: 0,
+        };
+        assert!(c.protected.hits(k, Reach::File, false));
+        assert!(c.exempt_covers(k, Reach::File, false, true, &st));
+        assert!(
+            !c.exempt_covers(k, Reach::File, false, false, &st),
+            "an inexact target is never exempt"
+        );
+        assert!(!p.exempt_covers(k, Reach::File, false, true, &st));
+        assert!(!o.exempt_covers(k, Reach::File, false, true, &st));
+        st.inexact = true;
+        assert!(
+            !c.exempt_covers(k, Reach::File, false, true, &st),
+            "nor a write after an extended glob or a change of directory"
+        );
+        st.inexact = false;
+        st.cwd_known = false;
+        assert!(
+            !c.exempt_covers(k, Reach::File, false, true, &st),
+            "nor one from an unknown cwd"
+        );
     }
 }

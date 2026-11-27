@@ -152,6 +152,14 @@ pub struct PolicySpec {
     pub protected: Vec<String>,
     /// `[guard] protected_paths`, with `{paths.<key>}` expanded.
     pub protected_paths: Vec<String>,
+    /// Protected paths a lane or fixer may change after all (the charter exemption, specialists §9.3), as globs
+    /// relative to each root like `protected_paths`; a glob that starts with `!` takes paths back out. Empty (the
+    /// default) for every other step, and ignored for every other actor. Containment is strict: a write passes
+    /// R-LANE-04 only when every protected path it can change is exempt, so removing a directory that also holds
+    /// another protected path, or a glob that may reach one, is still refused. And only a target whose path the
+    /// check reads exactly gets it: a tool's write, or a write of the command's first top-level segment with no
+    /// brace or extended glob, no glob that may match `..`, no shell tilde, no `git -C` and no archive extraction.
+    pub protected_exempt: Vec<String>,
     /// `git.hooks_path`: the only hooks dir a `-c core.hooksPath=` may name (relative, or under the main root).
     pub hooks_path: String,
     pub roots: Roots,

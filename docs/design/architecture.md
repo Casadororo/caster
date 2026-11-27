@@ -1650,7 +1650,9 @@ For the desktop app two more apply: policy denies agent launches of `caster app`
 
 ```rust
 pub struct PolicySpec { pub actor: Actor, pub remote: String, pub integration: String, pub push_refs: Vec<String>,
-    pub protected: Vec<String> /* branches */, pub protected_paths: Vec<String> /* [guard], expanded */, pub hooks_path: String,
+    pub protected: Vec<String> /* branches */, pub protected_paths: Vec<String> /* [guard], expanded */,
+    pub protected_exempt: Vec<String> /* a lane's or fixer's exemption, `!` takes back out (specialists §9.3) */,
+    pub hooks_path: String,
     pub roots: Roots, pub secret_paths: Vec<String>, pub denied_commands: Vec<CommandMatch>,
     pub owner_commands: Vec<Vec<String>>,  // e.g. ["caster","go"]
     pub test_commands: Vec<String> /* gate.verify, gate.fast, review.test_commands: the reviewer allowlist */,
@@ -1704,7 +1706,7 @@ pub fn guard_check(g: &GuardSpec, input: &GuardInput) -> Verdict;   // reasons a
 | R-OWN-01 | all agents | `caster hold\|go\|signoff\|up\|ask answer\|allow-protected\|attest-private\|decision add <text>`, and `cockpit` |
 | R-CLAUDE-01 | all agents | `claude` with `-p/--print/--bg/attach/respawn/resume/--continue/rm/stop`; `caster hook …`, caster's hook entry, which only Claude Code runs (engine §5) |
 | R-LANE-01 | subagents | `run_in_background: true` ("foreground, timeout ≤ 600000 ms") |
-| R-LANE-04 | lane, fixer, subagent (executor commits that touch protected paths are refused at `merge stage`) | writes to `[guard] protected_paths`, through Edit/Write tools and through Bash write targets (redirections, and the destinations of `cp`, `mv`, `tee`, `rm`, `sed -i`, `touch`, `mkdir`, `ln` as the lexer identifies them) |
+| R-LANE-04 | lane, fixer, subagent (executor commits that touch protected paths are refused at `merge stage`) | writes to `[guard] protected_paths`, through Edit/Write tools and through Bash write targets (redirections, and the destinations of `cp`, `mv`, `tee`, `rm`, `sed -i`, `touch`, `mkdir`, `ln` as the lexer identifies them), except a lane's or fixer's write that reaches only paths its `protected_exempt` covers (strict containment, specialists §9.3) |
 | R-PATH-01 | all | read or write of a credential path or an executor home; for every agent, any read of the engine's step tokens (`@ops/engine/tokens/`, engine §5); writes into the git-common `caster/` dir or the ops dir, including redirections |
 | R-PATH-02 | lane, fixer | writes outside the worktree root |
 | R-PATH-03 | merger | writes outside the integration worktree |
