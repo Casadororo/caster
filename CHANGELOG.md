@@ -4,6 +4,10 @@ All notable changes to caster are recorded here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Specialist and proof config (SP1.a).** `caster.toml` accepts `[specialists.<id>]` and `[proof]` and four `[owner]` keys for requests (`request_grace_s`, `quote_hold_over`, `vocative`, `away_after_days`); a file that sets a specialist or a non-default `[proof]` value must say `schema = 2` (CFG003, which `caster config migrate` fixes), so a 0.2 caster refuses it instead of dropping it. Every specialist's `canon/**` and `proof/**` and every instrument path are protected even when `guard.protected_paths` is set, and the built-in protected paths gain `specialists/*/canon/**`, `specialists/*/proof/**` and `tools/proof/**`.
+
 ### Fixed
 
 - **Engine steps with a schema lacked `StructuredOutput` (E6a).** Live, a session run with `--agent` gets no tool outside its agent's `tools:`, so the planner's step failed for want of the tool `--json-schema` adds. The brief-writer, reviewer, planner and decider agents and their `--allowedTools` now list `StructuredOutput`, every engine role's agent lists `ask_add`, and a test checks each role's agent against what its step needs.

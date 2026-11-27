@@ -199,8 +199,21 @@ fn doctor_config_migrate_plans_then_applies() {
     assert!(now.starts_with("schema = 1\n"), "{now}");
     assert!(caster_core::config::Project::load(&file).is_ok());
 
+    // A schema-1 file that sets a specialist does not load until migrate raises it to schema 2.
+    let with_specialist = format!("{}\n[specialists.alpha]\nowns = [\"src/alpha/**\"]\n", quiet_config());
+    std::fs::write(&file, &with_specialist).unwrap();
+    let e = caster_core::config::Project::load(&file).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ConfigInvalid, "{}", e.message);
+    let out = ConfigMigrateOp::run(&w.ctx(), ConfigMigrateInput::default()).unwrap();
+    assert_eq!((out.from_schema, out.to_schema), (1, 2));
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(now, with_specialist.replacen("schema = 1", "schema = 2", 1));
+    assert!(caster_core::config::Project::load(&file).is_ok());
+    let out = ConfigMigrateOp::run(&w.ctx(), ConfigMigrateInput::default()).unwrap();
+    assert!(text(&out).contains("caster.toml is at schema 2: nothing to migrate"));
+
     // A newer schema cannot be migrated down.
-    std::fs::write(&file, quiet_config().replace("schema = 1", "schema = 2")).unwrap();
+    std::fs::write(&file, quiet_config().replace("schema = 1", "schema = 3")).unwrap();
     let e = ConfigMigrateOp::run(&w.ctx(), ConfigMigrateInput::default()).unwrap_err();
     assert_eq!(e.code, ErrorCode::ConfigSchemaNewer);
 }

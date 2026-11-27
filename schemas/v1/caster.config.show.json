@@ -145,7 +145,10 @@
               "{paths.plan}",
               "{paths.status}",
               "{paths.decisions}",
-              "{paths.reviews}/**"
+              "{paths.reviews}/**",
+              "specialists/*/canon/**",
+              "specialists/*/proof/**",
+              "tools/proof/**"
             ]
           }
         },
@@ -318,7 +321,11 @@
             "hold_blocks": [
               "lane",
               "brief-writer"
-            ]
+            ],
+            "request_grace_s": 60,
+            "quote_hold_over": 15,
+            "vocative": true,
+            "away_after_days": 3
           }
         },
         "owner_gates": {
@@ -359,6 +366,29 @@
             "categories": {}
           }
         },
+        "specialists": {
+          "description": "The project's specialists, keyed by ID (docs/design/specialists.md §3.1). Needs schema 2.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SpecialistSection"
+          },
+          "default": {}
+        },
+        "proof": {
+          "description": "The instruments and proof jobs (docs/design/specialists.md §3.1, §7, §8). Needs schema 2 once any value\ndiffers from the default.",
+          "$ref": "#/$defs/ProofSection",
+          "default": {
+            "instrument_paths": [],
+            "night": "",
+            "keep_caches": [],
+            "unmeasured": [],
+            "env": [],
+            "fingerprint": [],
+            "evidence_cap_mb": 64,
+            "evidence_keep_days": 90,
+            "max_jobs": 1
+          }
+        },
         "questions": {
           "description": "Question markers for `owner_language = \"custom\"`.",
           "anyOf": [
@@ -390,7 +420,9 @@
         "orchestrator",
         "engine",
         "policy",
-        "measure"
+        "measure",
+        "specialists",
+        "proof"
       ]
     },
     "ProjectSection": {
@@ -586,7 +618,10 @@
             "{paths.plan}",
             "{paths.status}",
             "{paths.decisions}",
-            "{paths.reviews}/**"
+            "{paths.reviews}/**",
+            "specialists/*/canon/**",
+            "specialists/*/proof/**",
+            "tools/proof/**"
           ]
         }
       },
@@ -1098,7 +1133,7 @@
       ]
     },
     "OwnerSection": {
-      "description": "`[owner]`: words added to the locale's, and the roles a hold blocks.",
+      "description": "`[owner]`: words added to the locale's, the roles a hold blocks, and how the owner's requests to specialists\nwait (docs/design/specialists.md §2).",
       "type": "object",
       "properties": {
         "go_words": {
@@ -1124,12 +1159,42 @@
             "lane",
             "brief-writer"
           ]
+        },
+        "request_grace_s": {
+          "description": "Seconds a request waits before intake, so a misfire costs one cancel.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 60
+        },
+        "quote_hold_over": {
+          "description": "A quote of more tasks than this waits for the owner's go.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 15
+        },
+        "vocative": {
+          "description": "Whether the owner may ask a specialist by name in their own Claude Code session, once that is confirmed to\nwork on the machine; the terminal and the app work regardless.",
+          "type": "boolean",
+          "default": true
+        },
+        "away_after_days": {
+          "description": "Days without an owner act after which the owner counts as away.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 3
         }
       },
       "required": [
         "go_words",
         "hold_words",
-        "hold_blocks"
+        "hold_blocks",
+        "request_grace_s",
+        "quote_hold_over",
+        "vocative",
+        "away_after_days"
       ]
     },
     "OwnerGate": {
@@ -1307,6 +1372,236 @@
       },
       "required": [
         "categories"
+      ]
+    },
+    "SpecialistSection": {
+      "description": "`[specialists.<id>]`: one specialist of the project's team (docs/design/specialists.md §3.1). The ID is the\ntable's key, and its directory is `specialists/<id>/`, whose `canon/` and `proof/` are always protected.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The display name the owner calls it by.",
+          "type": "string",
+          "default": ""
+        },
+        "scope": {
+          "description": "What it covers, in one sentence.",
+          "type": "string",
+          "default": ""
+        },
+        "slices": {
+          "description": "The slice ID globs of its tracks.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "charter": {
+          "description": "Its charter slice, `<TRACK>0`.",
+          "type": "string",
+          "default": ""
+        },
+        "owns": {
+          "description": "The path globs it owns; none for a review-only specialist.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "lenses": {
+          "description": "The lenses its slices' reviews score.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "produces": {
+          "description": "The files it produces for other specialists.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProducedPath"
+          },
+          "default": []
+        },
+        "classes": {
+          "description": "Its classes of deliverable, by name.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SpecialistClass"
+          },
+          "default": {}
+        },
+        "models": {
+          "description": "The model its steps of an engine role run on (`models.<role>`), over `[roles.<role>]`'s.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "max_parallel": {
+          "description": "The most of its lanes running at once.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "default": 1
+        },
+        "paused": {
+          "description": "A retired specialist: it starts nothing, and its items keep guarding.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "name",
+        "scope",
+        "slices",
+        "charter",
+        "owns",
+        "lenses",
+        "produces",
+        "classes",
+        "models",
+        "max_parallel",
+        "paused"
+      ]
+    },
+    "ProducedPath": {
+      "description": "One entry of `[specialists.<id>] produces`: a path the specialist writes for others.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "A path glob.",
+          "type": "string",
+          "default": ""
+        },
+        "to": {
+          "description": "The specialists it is for, by ID.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "path",
+        "to"
+      ]
+    },
+    "SpecialistClass": {
+      "description": "`[specialists.<id>.classes] <class> = { ... }`: a class of deliverable (docs/design/specialists.md §2, §3.1).",
+      "type": "object",
+      "properties": {
+        "taste": {
+          "description": "Every deliverable of the class reaches the owner: its quality only the owner can judge.",
+          "type": "boolean",
+          "default": false
+        },
+        "sample": {
+          "description": "For a verifiable class, the share of its deliverables the owner spot-checks, from 0.05 to 1.",
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "paths": {
+          "description": "The path globs of its deliverables, inside the specialist's `owns`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "taste",
+        "sample",
+        "paths"
+      ]
+    },
+    "ProofSection": {
+      "description": "`[proof]`: the project's instruments and proof jobs (docs/design/specialists.md §3.1, §7, §8).",
+      "type": "object",
+      "properties": {
+        "instrument_paths": {
+          "description": "Path globs of the programs that judge deliverables: always protected, whatever `guard.protected_paths` says.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "night": {
+          "description": "The night window quiet items run in, `HH:MM-HH:MM` local time; \"\" runs none.",
+          "type": "string",
+          "default": ""
+        },
+        "keep_caches": {
+          "description": "Cache directories a proof tree keeps between jobs.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "unmeasured": {
+          "description": "Path globs a proof tree's sparse checkout leaves out.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "env": {
+          "description": "`KEY=VALUE` variables added to a proof job's cleared environment.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "fingerprint": {
+          "description": "Commands whose output every receipt records.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "evidence_cap_mb": {
+          "description": "The largest evidence one item may leave, in MB.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "default": 64
+        },
+        "evidence_keep_days": {
+          "description": "The days a merged slice's evidence is kept.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 90
+        },
+        "max_jobs": {
+          "description": "The most proof jobs running at once.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 1,
+          "default": 1
+        }
+      },
+      "required": [
+        "instrument_paths",
+        "night",
+        "keep_caches",
+        "unmeasured",
+        "env",
+        "fingerprint",
+        "evidence_cap_mb",
+        "evidence_keep_days",
+        "max_jobs"
       ]
     },
     "QuestionsSection": {

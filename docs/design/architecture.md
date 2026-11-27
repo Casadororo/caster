@@ -301,7 +301,7 @@ There are two files, kept strictly apart:
 - **Project process facts** live in the committed `caster.toml`. The owner decides them.
 - **Machine and user facts** live in the user config.
 
-The loader rejects a key placed in the wrong file with `CONFIG_SCOPE`, and the error names the file that owns the key. `caster config explain <key>` prints the owning file, the default and the documentation. Both files carry `schema = 1`. A newer schema fails with `CONFIG_SCHEMA_NEWER`, and `caster config migrate --plan` previews the change.
+The loader rejects a key placed in the wrong file with `CONFIG_SCOPE`, and the error names the file that owns the key. `caster config explain <key>` prints the owning file, the default and the documentation. Both files carry `schema = 1`, except a `caster.toml` with a specialist or a `[proof]` value other than its default, which must say `schema = 2` (CFG003 otherwise), so a caster that reads only schema 1 refuses it instead of dropping those tables and their protection (docs/design/specialists.md §9.1). A newer schema fails with `CONFIG_SCHEMA_NEWER`, and `caster config migrate --plan` previews the change: it raises a file to the schema it needs, never lower.
 
 ### 4.1 `caster.toml` (repository root, committed, found by walking up from cwd)
 
@@ -334,7 +334,10 @@ lane_branch_globs = [{ glob = "worktree-agent-*", kind = "agent" }, { glob = "wo
 # is refused at merge (PROTECTED_PATH_TOUCHED) unless the owner allows it.
 protected_paths = ["caster.toml", ".caster/**", ".claude/settings*.json", ".claude-plugin/**",
   ".github/workflows/**", ".gitattributes", ".gitmodules", "AGENTS.md", "CLAUDE.md",
-  "{paths.briefs}/**", "{paths.plan}", "{paths.status}", "{paths.decisions}", "{paths.reviews}/**"]
+  "{paths.briefs}/**", "{paths.plan}", "{paths.status}", "{paths.decisions}", "{paths.reviews}/**",
+  "specialists/*/canon/**", "specialists/*/proof/**", "tools/proof/**"]
+# Whatever this list says, each [specialists.<id>]'s canon/** and proof/** and every
+# [proof] instrument_paths glob are protected too (docs/design/specialists.md §3.1).
 
 [ids]                            # §3.2
 track = "[A-Z]+[0-9]+"
@@ -410,6 +413,10 @@ decider = { model = "sonnet" }                 # the engine's decide step
 go_words = []                              # added to the locale's (en: "go")
 hold_words = []                            # en: "hold", "pause"
 hold_blocks = ["lane", "brief-writer", "executor"]
+request_grace_s = 60                       # requests to specialists (docs/design/specialists.md §2)
+quote_hold_over = 15
+vocative = true
+away_after_days = 3
 
 # [[owner_gates]]: none by default; example below
 

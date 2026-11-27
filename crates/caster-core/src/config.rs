@@ -18,7 +18,7 @@
 //! |---|---|---|
 //! | CFG001 | error | not valid TOML, a wrong type, or a required key missing (`schema`, `project.id`, `gate.verify`) |
 //! | CFG002 | error | a key in the wrong file (`CONFIG_SCOPE`) |
-//! | CFG003 | error | a schema this version does not read |
+//! | CFG003 | error | a schema this version does not read, or schema 1 for a config with `[specialists]` or `[proof]` |
 //! | CFG004 | error | `[ids]`: a pattern outside the subset, an empty separator, a bad `review_key` |
 //! | CFG005 | error | `[commits]`: a template that does not compile |
 //! | CFG006 | error | `project.id` is not a file-name slug |
@@ -38,8 +38,8 @@
 use crate::conventions::Conventions;
 use crate::ids::IdGrammar;
 use caster_contracts::config::{
-    CONFIG_SCHEMA, ConfigFile, ConfigFinding, DenyBashRule, FindingLevel, KeyDoc, LaneBranchGlob, OwnerGate,
-    ProjectConfig, UserConfig, UserProject,
+    CONFIG_SCHEMA, CONFIG_SCHEMA_MAX, ConfigFile, ConfigFinding, DenyBashRule, FindingLevel, KeyDoc, LaneBranchGlob,
+    OwnerGate, ProducedPath, ProjectConfig, RolesSection, SpecialistClass, SpecialistSection, UserConfig, UserProject,
 };
 use caster_contracts::economy::{BudgetCfg, CostWeights};
 use caster_contracts::{CasterError, ErrorCode};
@@ -214,15 +214,36 @@ pub fn ops_root(user: &UserConfig) -> PathBuf {
         .join("ops")
 }
 
-/// `guard.protected_paths` with every `{paths.<key>}` expanded. A pattern that expands into the ops dir (`@ops/`)
-/// or names an unknown key is dropped: the ops dir is protected on its own, and [`validate`] reports the key.
+/// The protected path globs: `guard.protected_paths` with every `{paths.<key>}` expanded, then each specialist's
+/// `specialists/<id>/canon/**` and `specialists/<id>/proof/**` and every `[proof] instrument_paths` glob. The
+/// appended globs hold whatever `guard.protected_paths` says, an empty list included: the locks on a specialist's
+/// canon, its proof and the instruments rest on them (docs/design/specialists.md §3.1, §7.7). A pattern that expands
+/// into the ops dir (`@ops/`) or names an unknown key is dropped: the ops dir is protected on its own, and
+/// [`validate`] reports the key.
 pub fn protected_paths(cfg: &ProjectConfig) -> Vec<String> {
-    cfg.guard
+    let mut out: Vec<String> = cfg
+        .guard
         .protected_paths
         .iter()
         .filter_map(|p| expand_paths(p, cfg).ok())
         .filter(|p| !p.starts_with("@ops/") && !p.trim().is_empty())
-        .collect()
+        .collect();
+    let mut appended: Vec<String> = Vec::new();
+    for id in cfg.specialists.keys() {
+        // The ID is a table key, matched literally: a glob character in it never widens or breaks the pattern.
+        let dir = format!("specialists/{}", globset::escape(id));
+        appended.push(format!("{dir}/canon/**"));
+        appended.push(format!("{dir}/proof/**"));
+    }
+    // Trimmed, so the merge's matcher and the policy's read the same glob; [`validate`] refuses an instrument glob
+    // that is empty, absolute, in the ops dir or outside the repository.
+    appended.extend(cfg.proof.instrument_paths.iter().map(|p| p.trim().to_string()));
+    for p in appended {
+        if !p.starts_with("@ops/") && !p.is_empty() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 /// `{paths.<key>}` expanded, or the unknown key.
@@ -276,18 +297,35 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
     let mut out: Vec<ConfigFinding> = Vec::new();
     let mut add = |id: &str, key: &str, level: FindingLevel, msg: String| out.push(finding(id, key, level, msg));
 
-    if p.schema > CONFIG_SCHEMA {
+    if p.schema > CONFIG_SCHEMA_MAX {
         add(
             "CFG003",
             "schema",
             Error,
             format!(
-                "schema {} is newer than this caster reads ({CONFIG_SCHEMA}); run `caster config migrate --plan`",
+                "schema {} is newer than this caster reads ({CONFIG_SCHEMA_MAX}); run `caster config migrate --plan`",
                 p.schema
             ),
         );
     } else if p.schema == 0 {
-        add("CFG003", "schema", Error, format!("schema must be {CONFIG_SCHEMA}"));
+        add(
+            "CFG003",
+            "schema",
+            Error,
+            format!("schema must be {}", schemas_read(ConfigFile::Project)),
+        );
+    } else if p.schema < p.schema_needed() {
+        add(
+            "CFG003",
+            "schema",
+            Error,
+            format!(
+                "schema {} cannot hold [specialists] or [proof]: set schema = {}, so a caster that cannot read them \
+                 refuses the file instead of dropping them and their protection; run `caster config migrate --plan`",
+                p.schema,
+                p.schema_needed()
+            ),
+        );
     }
 
     let id = p.project.id.trim();
@@ -413,8 +451,28 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
         }
     }
     globs("guard.protected_paths".into(), &expanded, &mut add);
+    // An instrument glob that does not compile, or names no path of the repository, would protect nothing: the
+    // error drops the whole config to the built-in defaults, which protect `tools/proof/**`, and the merge refuses
+    // to run on it.
+    globs("proof.instrument_paths".into(), &p.proof.instrument_paths, &mut add);
+    for g in &p.proof.instrument_paths {
+        let g = g.trim();
+        if !g.is_empty() && (g.starts_with("@ops/") || !is_inside(g)) {
+            add(
+                "CFG009",
+                "proof.instrument_paths",
+                Error,
+                format!("{g:?} must be a glob relative to the repository, outside the ops dir"),
+            );
+        }
+    }
 
     // Counts and times.
+    let specialist_counts: Vec<(String, u32)> = p
+        .specialists
+        .iter()
+        .map(|(id, s)| (format!("specialists.{id}.max_parallel"), s.max_parallel))
+        .collect();
     for (key, v) in [
         ("gate.timeout_min", p.gate.timeout_min),
         ("lane.report_max_lines", p.lane.report_max_lines),
@@ -423,7 +481,12 @@ pub fn validate(p: &ProjectConfig) -> Vec<ConfigFinding> {
         ("review.scale", p.review.scale),
         ("review.max_findings", p.review.max_findings),
         ("orchestrator.max_read_lines", p.orchestrator.max_read_lines),
-    ] {
+        ("proof.evidence_cap_mb", p.proof.evidence_cap_mb),
+        ("proof.max_jobs", p.proof.max_jobs),
+    ]
+    .into_iter()
+    .chain(specialist_counts.iter().map(|(k, v)| (k.as_str(), *v)))
+    {
         if v == 0 {
             add("CFG011", key, Error, format!("{key} must be at least 1"));
         }
@@ -845,22 +908,43 @@ fn config_invalid(msg: String) -> CasterError {
     CasterError::new(ErrorCode::ConfigInvalid, msg).with_run("caster config validate")
 }
 
+/// The newest schema of a file this caster reads: `caster.toml` goes up to [`CONFIG_SCHEMA_MAX`], the user config
+/// stays at [`CONFIG_SCHEMA`].
+fn schema_max(file: ConfigFile) -> u32 {
+    match file {
+        ConfigFile::User => CONFIG_SCHEMA,
+        _ => CONFIG_SCHEMA_MAX,
+    }
+}
+
+/// The schemas a file may say, for messages: `1`, or `1 or 2`.
+fn schemas_read(file: ConfigFile) -> String {
+    (CONFIG_SCHEMA..=schema_max(file))
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
 /// The schema check of either file: newer is `CONFIG_SCHEMA_NEWER`; missing is `CONFIG_INVALID` for the project
-/// file and schema 1 for the user config.
+/// file and schema 1 for the user config. Whether a project file's schema holds its tables is [`validate`]'s.
 fn check_schema(raw: &toml::Table, origin: &str, file: ConfigFile) -> Result<(), CasterError> {
+    let max = i64::from(schema_max(file));
     match raw.get("schema") {
         None if file == ConfigFile::User => Ok(()),
         None => Err(config_invalid(format!(
             "{origin}: schema is required (schema = {CONFIG_SCHEMA})"
         ))),
         Some(v) => match v.as_integer() {
-            Some(n) if n == i64::from(CONFIG_SCHEMA) => Ok(()),
-            Some(n) if n > i64::from(CONFIG_SCHEMA) => Err(CasterError::new(
+            Some(n) if (i64::from(CONFIG_SCHEMA)..=max).contains(&n) => Ok(()),
+            Some(n) if n > max => Err(CasterError::new(
                 ErrorCode::ConfigSchemaNewer,
-                format!("{origin}: schema {n} is newer than this caster reads ({CONFIG_SCHEMA})"),
+                format!("{origin}: schema {n} is newer than this caster reads ({max})"),
             )
             .with_run("caster config migrate --plan")),
-            _ => Err(config_invalid(format!("{origin}: schema must be {CONFIG_SCHEMA}"))),
+            _ => Err(config_invalid(format!(
+                "{origin}: schema must be {}",
+                schemas_read(file)
+            ))),
         },
     }
 }
@@ -909,11 +993,15 @@ fn parse_project(text: &str, origin: &str, root: &Path) -> Result<ProjectConfig,
             1 => String::new(),
             n => format!(" (and {} more)", n - 1),
         };
+        let run = match f.id.as_str() {
+            "CFG003" => "caster config migrate --plan".to_string(),
+            _ => format!("caster config explain {}", f.key),
+        };
         return Err(CasterError::new(
             ErrorCode::ConfigInvalid,
             format!("{origin}: {} {}: {}{more}", f.id, f.key, f.message),
         )
-        .with_run(&format!("caster config explain {}", f.key)));
+        .with_run(&run));
     }
     Ok(cfg)
 }
@@ -1444,7 +1532,7 @@ static ROWS: &[Row] = &[
     p(
         "schema",
         Leaf,
-        "The config schema version. Both files carry schema = 1; a newer one fails with CONFIG_SCHEMA_NEWER.",
+        "The config schema version: 1, or 2 once [specialists] or [proof] is set (schema 1 then fails with CFG003); a newer one fails with CONFIG_SCHEMA_NEWER.",
     ),
     p(
         "project",
@@ -1715,7 +1803,11 @@ static ROWS: &[Row] = &[
         Leaf,
         "Minutes one headless engine step of the role may run before it is killed; at least 1.",
     ),
-    p("owner", Section, "The owner's words and what a hold blocks."),
+    p(
+        "owner",
+        Section,
+        "The owner's words, what a hold blocks, and how requests to specialists wait.",
+    ),
     p("owner.go_words", Leaf, "Words that lift a hold, added to the locale's."),
     p(
         "owner.hold_words",
@@ -1723,6 +1815,26 @@ static ROWS: &[Row] = &[
         "Words that start a hold, added to the locale's.",
     ),
     p("owner.hold_blocks", Leaf, "The roles a hold blocks from starting."),
+    p(
+        "owner.request_grace_s",
+        Leaf,
+        "Seconds a request to the specialists waits before intake, so a misfire costs one cancel.",
+    ),
+    p(
+        "owner.quote_hold_over",
+        Leaf,
+        "A request's quote of more tasks than this waits for the owner's go.",
+    ),
+    p(
+        "owner.vocative",
+        Leaf,
+        "Whether the owner may ask a specialist by name in their own Claude Code session, once that is confirmed on the machine; the terminal and the app work regardless.",
+    ),
+    p(
+        "owner.away_after_days",
+        Leaf,
+        "Days without an owner act after which the owner counts as away.",
+    ),
     p(
         "owner_gates",
         List,
@@ -1798,6 +1910,148 @@ static ROWS: &[Row] = &[
     ),
     p("policy.secret_paths", Leaf, "Extra path globs no agent may read."),
     p(
+        "specialists",
+        Map,
+        "The project's specialists, by ID; none by default. Needs schema = 2. Each one's specialists/<id>/canon/** and specialists/<id>/proof/** are always protected.",
+    ),
+    p("specialists.<id>", Section, "One specialist of the project's team."),
+    p(
+        "specialists.<id>.name",
+        Leaf,
+        "The display name the owner calls the specialist by.",
+    ),
+    p(
+        "specialists.<id>.scope",
+        Leaf,
+        "What the specialist covers, in one sentence.",
+    ),
+    p(
+        "specialists.<id>.slices",
+        Leaf,
+        "The slice ID globs of the specialist's tracks.",
+    ),
+    p(
+        "specialists.<id>.charter",
+        Leaf,
+        "The specialist's charter slice, <TRACK>0.",
+    ),
+    p(
+        "specialists.<id>.owns",
+        Leaf,
+        "The path globs the specialist owns; none for a review-only specialist.",
+    ),
+    p(
+        "specialists.<id>.lenses",
+        Leaf,
+        "The lenses the reviews of the specialist's slices score.",
+    ),
+    p(
+        "specialists.<id>.produces",
+        List,
+        "The files the specialist produces for other specialists.",
+    ),
+    p("specialists.<id>.produces[].path", Leaf, "A path glob it produces."),
+    p(
+        "specialists.<id>.produces[].to",
+        Leaf,
+        "The specialists the path is for, by ID.",
+    ),
+    p(
+        "specialists.<id>.classes",
+        Map,
+        "The specialist's classes of deliverable, by name.",
+    ),
+    p(
+        "specialists.<id>.classes.<class>",
+        Section,
+        "One class of deliverable: taste, sample and paths.",
+    ),
+    p(
+        "specialists.<id>.classes.<class>.taste",
+        Leaf,
+        "Whether every deliverable of the class reaches the owner (quality only the owner can judge).",
+    ),
+    p(
+        "specialists.<id>.classes.<class>.sample",
+        Leaf,
+        "For a verifiable class, the share of deliverables the owner spot-checks, from 0.05 to 1.",
+    ),
+    p(
+        "specialists.<id>.classes.<class>.paths",
+        Leaf,
+        "The path globs of the class's deliverables, inside the specialist's owns.",
+    ),
+    p(
+        "specialists.<id>.models",
+        Map,
+        "A model per engine role for the specialist's steps, over [roles.<role>].",
+    ),
+    p(
+        "specialists.<id>.models.<role>",
+        Leaf,
+        "The model the specialist's steps of the role run on; defaults to the role's model.",
+    ),
+    p(
+        "specialists.<id>.max_parallel",
+        Leaf,
+        "The most of the specialist's lanes running at once; at least 1.",
+    ),
+    p(
+        "specialists.<id>.paused",
+        Leaf,
+        "A retired specialist: it starts nothing, and its items keep guarding.",
+    ),
+    p(
+        "proof",
+        Section,
+        "The project's instruments and proof jobs. Needs schema = 2 once a value differs from its default.",
+    ),
+    p(
+        "proof.instrument_paths",
+        Leaf,
+        "Path globs of the programs that judge deliverables; always protected, whatever guard.protected_paths says.",
+    ),
+    p(
+        "proof.night",
+        Leaf,
+        "The night window quiet items run in, HH:MM-HH:MM local time; \"\" runs none.",
+    ),
+    p(
+        "proof.keep_caches",
+        Leaf,
+        "Cache directories a proof tree keeps between jobs.",
+    ),
+    p(
+        "proof.unmeasured",
+        Leaf,
+        "Path globs a proof tree's sparse checkout leaves out.",
+    ),
+    p(
+        "proof.env",
+        Leaf,
+        "KEY=VALUE variables added to a proof job's cleared environment.",
+    ),
+    p(
+        "proof.fingerprint",
+        Leaf,
+        "Commands whose output every proof receipt records.",
+    ),
+    p(
+        "proof.evidence_cap_mb",
+        Leaf,
+        "The largest evidence one item may leave, in MB; at least 1.",
+    ),
+    p(
+        "proof.evidence_keep_days",
+        Leaf,
+        "The days a merged slice's evidence is kept.",
+    ),
+    p(
+        "proof.max_jobs",
+        Leaf,
+        "The most proof jobs running at once; at least 1.",
+    ),
+    p(
         "questions",
         Section,
         "Question markers for owner_language = \"custom\"; unset keys keep the en marker.",
@@ -1812,7 +2066,7 @@ static ROWS: &[Row] = &[
     u(
         "schema",
         Leaf,
-        "The config schema version. Both files carry schema = 1; a newer one fails with CONFIG_SCHEMA_NEWER.",
+        "The user config's schema version, 1; a newer one fails with CONFIG_SCHEMA_NEWER.",
     ),
     u("claude", Section, "Where Claude Code lives on this machine."),
     u(
@@ -1937,11 +2191,11 @@ fn default_for(row: &Row, segs: &[String]) -> Option<Value> {
     for (i, (p, k)) in pat.iter().zip(segs).enumerate() {
         let prefix = pat[..=i].join(".");
         if p.ends_with("[]") {
-            cur = element_default(row.file, &prefix)?;
+            cur = element_default(row.file, &prefix, k)?;
         } else if p.starts_with('<') {
             cur = match cur.get(k.as_str()) {
                 Some(v) => v.clone(),
-                None => element_default(row.file, &prefix)?,
+                None => element_default(row.file, &prefix, k)?,
             };
         } else {
             cur = cur.get(*p).cloned().unwrap_or(Value::Null);
@@ -1950,12 +2204,20 @@ fn default_for(row: &Row, segs: &[String]) -> Option<Value> {
     Some(cur)
 }
 
-/// The default of one entry of a map or list.
-fn element_default(file: ConfigFile, pattern: &str) -> Option<Value> {
+/// The default of one entry of a map or list; `name` is the entry's key. A specialist's `models.<role>` resolves
+/// only for an engine role, to that role's model.
+fn element_default(file: ConfigFile, pattern: &str, name: &str) -> Option<Value> {
     let v = match (file, pattern) {
         (ConfigFile::Project, "owner_gates[]") => serde_json::to_value(OwnerGate::default()),
         (ConfigFile::Project, "policy.deny_bash[]") => serde_json::to_value(DenyBashRule::default()),
         (ConfigFile::Project, "git.lane_branch_globs[]") => serde_json::to_value(LaneBranchGlob::default()),
+        (ConfigFile::Project, "specialists.<id>") => serde_json::to_value(SpecialistSection::default()),
+        (ConfigFile::Project, "specialists.<id>.produces[]") => serde_json::to_value(ProducedPath::default()),
+        (ConfigFile::Project, "specialists.<id>.classes.<class>") => serde_json::to_value(SpecialistClass::default()),
+        (ConfigFile::Project, "specialists.<id>.models.<role>") => {
+            let roles = serde_json::to_value(RolesSection::default()).ok()?;
+            return roles.get(name)?.get("model").cloned();
+        }
         (ConfigFile::User, "projects.<id>") => serde_json::to_value(UserProject::default()),
         (ConfigFile::User, "budget.<provider>") => serde_json::to_value(BudgetCfg::default()),
         (ConfigFile::User, "cost_weights.<family>") => serde_json::to_value(CostWeights::default()),

@@ -58,6 +58,9 @@ protected_paths = [
     "{paths.status}",
     "{paths.decisions}",
     "{paths.reviews}/**",
+    "specialists/*/canon/**",
+    "specialists/*/proof/**",
+    "tools/proof/**",
 ]
 
 [ids]
@@ -199,6 +202,10 @@ hold_blocks = [
     "lane",
     "brief-writer",
 ]
+request_grace_s = 60
+quote_hold_over = 15
+vocative = true
+away_after_days = 3
 
 [orchestrator]
 context_guard = "deny"
@@ -216,6 +223,38 @@ deny_bash = []
 secret_paths = []
 
 [measure.categories]
+
+[specialists]
+
+[proof]
+instrument_paths = []
+night = ""
+keep_caches = []
+unmeasured = []
+env = []
+fingerprint = []
+evidence_cap_mb = 64
+evidence_keep_days = 90
+max_jobs = 1
+```
+
+A `caster.toml` with a specialist, or with a `[proof]` value other than its default, says `schema = 2`. One specialist's table, with its defaults:
+
+```toml
+[specialists.<id>]
+name = ""
+scope = ""
+slices = []
+charter = ""
+owns = []
+lenses = []
+produces = []
+max_parallel = 1
+paused = false
+
+[specialists.<id>.classes]
+
+[specialists.<id>.models]
 ```
 
 ## User config (`<config_dir>/caster/config.toml`)

@@ -8,8 +8,16 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-/// The config schema version both files carry (`schema = 1`).
+/// The config schema a default config writes (`schema = 1`), and the only one the user config carries.
 pub const CONFIG_SCHEMA: u32 = 1;
+
+/// The schema a `caster.toml` needs once it sets `[specialists]` or `[proof]` ([`ProjectConfig::schema_needed`]):
+/// a caster that reads only schema 1 refuses such a file instead of dropping those tables and the protection they
+/// add (docs/design/specialists.md §9.1).
+pub const SPECIALISTS_SCHEMA: u32 = 2;
+
+/// The newest `caster.toml` schema this caster reads; a newer one fails with `CONFIG_SCHEMA_NEWER`.
+pub const CONFIG_SCHEMA_MAX: u32 = SPECIALISTS_SCHEMA;
 
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
@@ -40,6 +48,11 @@ pub struct ProjectConfig {
     pub engine: EngineSection,
     pub policy: PolicySection,
     pub measure: MeasureSection,
+    /// The project's specialists, keyed by ID (docs/design/specialists.md §3.1). Needs schema 2.
+    pub specialists: BTreeMap<String, SpecialistSection>,
+    /// The instruments and proof jobs (docs/design/specialists.md §3.1, §7, §8). Needs schema 2 once any value
+    /// differs from the default.
+    pub proof: ProofSection,
     /// Question markers for `owner_language = "custom"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub questions: Option<QuestionsSection>,
@@ -67,7 +80,21 @@ impl Default for ProjectConfig {
             engine: EngineSection::default(),
             policy: PolicySection::default(),
             measure: MeasureSection::default(),
+            specialists: BTreeMap::new(),
+            proof: ProofSection::default(),
             questions: None,
+        }
+    }
+}
+
+impl ProjectConfig {
+    /// The lowest schema that holds this config: [`SPECIALISTS_SCHEMA`] once it has a specialist or a `[proof]`
+    /// value other than the default, else [`CONFIG_SCHEMA`].
+    pub fn schema_needed(&self) -> u32 {
+        if self.specialists.is_empty() && self.proof == ProofSection::default() {
+            CONFIG_SCHEMA
+        } else {
+            SPECIALISTS_SCHEMA
         }
     }
 }
@@ -251,6 +278,11 @@ impl Default for GuardSection {
                 "{paths.status}",
                 "{paths.decisions}",
                 "{paths.reviews}/**",
+                // Every specialist's canon and proof, and the instruments' usual home (docs/design/specialists.md
+                // §3.1): defaults, so the hooks' degraded mode, built from them, still protects these paths.
+                "specialists/*/canon/**",
+                "specialists/*/proof/**",
+                "tools/proof/**",
             ]),
         }
     }
@@ -675,7 +707,8 @@ impl Default for RolesSection {
     }
 }
 
-/// `[owner]`: words added to the locale's, and the roles a hold blocks.
+/// `[owner]`: words added to the locale's, the roles a hold blocks, and how the owner's requests to specialists
+/// wait (docs/design/specialists.md §2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -683,6 +716,15 @@ pub struct OwnerSection {
     pub go_words: Vec<String>,
     pub hold_words: Vec<String>,
     pub hold_blocks: Vec<String>,
+    /// Seconds a request waits before intake, so a misfire costs one cancel.
+    pub request_grace_s: u32,
+    /// A quote of more tasks than this waits for the owner's go.
+    pub quote_hold_over: u32,
+    /// Whether the owner may ask a specialist by name in their own Claude Code session, once that is confirmed to
+    /// work on the machine; the terminal and the app work regardless.
+    pub vocative: bool,
+    /// Days without an owner act after which the owner counts as away.
+    pub away_after_days: u32,
 }
 
 impl Default for OwnerSection {
@@ -691,6 +733,10 @@ impl Default for OwnerSection {
             go_words: Vec::new(),
             hold_words: Vec::new(),
             hold_blocks: strings(&["lane", "brief-writer"]),
+            request_grace_s: 60,
+            quote_hold_over: 15,
+            vocative: true,
+            away_after_days: 3,
         }
     }
 }
@@ -807,6 +853,132 @@ pub struct MeasureSection {
     /// Regular expression over a wait's detail -> category name, tried in sorted order of pattern. Empty by default:
     /// the provider's built-in categories apply.
     pub categories: BTreeMap<String, String>,
+}
+
+/// `[specialists.<id>]`: one specialist of the project's team (docs/design/specialists.md §3.1). The ID is the
+/// table's key, and its directory is `specialists/<id>/`, whose `canon/` and `proof/` are always protected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistSection {
+    /// The display name the owner calls it by.
+    pub name: String,
+    /// What it covers, in one sentence.
+    pub scope: String,
+    /// The slice ID globs of its tracks.
+    pub slices: Vec<String>,
+    /// Its charter slice, `<TRACK>0`.
+    pub charter: String,
+    /// The path globs it owns; none for a review-only specialist.
+    pub owns: Vec<String>,
+    /// The lenses its slices' reviews score.
+    pub lenses: Vec<String>,
+    /// The files it produces for other specialists.
+    pub produces: Vec<ProducedPath>,
+    /// Its classes of deliverable, by name.
+    pub classes: BTreeMap<String, SpecialistClass>,
+    /// The model its steps of an engine role run on (`models.<role>`), over `[roles.<role>]`'s.
+    pub models: BTreeMap<String, String>,
+    /// The most of its lanes running at once.
+    #[schemars(range(min = 1))]
+    pub max_parallel: u32,
+    /// A retired specialist: it starts nothing, and its items keep guarding.
+    pub paused: bool,
+}
+
+impl Default for SpecialistSection {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            scope: String::new(),
+            slices: Vec::new(),
+            charter: String::new(),
+            owns: Vec::new(),
+            lenses: Vec::new(),
+            produces: Vec::new(),
+            classes: BTreeMap::new(),
+            models: BTreeMap::new(),
+            max_parallel: 1,
+            paused: false,
+        }
+    }
+}
+
+/// `[specialists.<id>.classes] <class> = { ... }`: a class of deliverable (docs/design/specialists.md §2, §3.1).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistClass {
+    /// Every deliverable of the class reaches the owner: its quality only the owner can judge.
+    pub taste: bool,
+    /// For a verifiable class, the share of its deliverables the owner spot-checks, from 0.05 to 1.
+    pub sample: f64,
+    /// The path globs of its deliverables, inside the specialist's `owns`.
+    pub paths: Vec<String>,
+}
+
+impl Default for SpecialistClass {
+    fn default() -> Self {
+        Self {
+            taste: false,
+            sample: 1.0,
+            paths: Vec::new(),
+        }
+    }
+}
+
+/// One entry of `[specialists.<id>] produces`: a path the specialist writes for others.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProducedPath {
+    /// A path glob.
+    pub path: String,
+    /// The specialists it is for, by ID.
+    pub to: Vec<String>,
+}
+
+/// `[proof]`: the project's instruments and proof jobs (docs/design/specialists.md §3.1, §7, §8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProofSection {
+    /// Path globs of the programs that judge deliverables: always protected, whatever `guard.protected_paths` says.
+    pub instrument_paths: Vec<String>,
+    /// The night window quiet items run in, `HH:MM-HH:MM` local time; "" runs none.
+    pub night: String,
+    /// Cache directories a proof tree keeps between jobs.
+    pub keep_caches: Vec<String>,
+    /// Path globs a proof tree's sparse checkout leaves out.
+    pub unmeasured: Vec<String>,
+    /// `KEY=VALUE` variables added to a proof job's cleared environment.
+    pub env: Vec<String>,
+    /// Commands whose output every receipt records.
+    pub fingerprint: Vec<String>,
+    /// The largest evidence one item may leave, in MB.
+    #[schemars(range(min = 1))]
+    pub evidence_cap_mb: u32,
+    /// The days a merged slice's evidence is kept.
+    pub evidence_keep_days: u32,
+    /// The most proof jobs running at once.
+    #[schemars(range(min = 1))]
+    pub max_jobs: u32,
+}
+
+impl Default for ProofSection {
+    fn default() -> Self {
+        Self {
+            instrument_paths: Vec::new(),
+            night: String::new(),
+            keep_caches: Vec::new(),
+            unmeasured: Vec::new(),
+            env: Vec::new(),
+            fingerprint: Vec::new(),
+            evidence_cap_mb: 64,
+            evidence_keep_days: 90,
+            max_jobs: 1,
+        }
+    }
 }
 
 /// `[questions]`: custom question markers, for `owner_language = "custom"`. Unset keys keep the `en` marker.

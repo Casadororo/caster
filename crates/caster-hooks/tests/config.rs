@@ -153,6 +153,79 @@ fn invalid_config_runs_universal_rules() {
     assert!(p.deny_bash.is_empty());
 }
 
+/// A lane's Write of `rel` in its own worktree.
+fn lane_write(w: &World, rel: &str) -> HookOutput {
+    w.pre(
+        &w.lane_agent(),
+        "Write",
+        json!({"file_path": w.at_lane(rel), "content": "x"}),
+    )
+}
+
+/// The paths a lane may not write once a project has specialists and instruments (docs/design/specialists.md §3.1).
+const SPECIALIST_LOCKED: [&str; 3] = [
+    "specialists/alpha/canon/charter.md",
+    "specialists/alpha/proof/exam.toml",
+    "tools/proof/judge.py",
+];
+
+/// A trusted config the caster cannot read leaves the universal rules, whose built-in protected paths still cover
+/// every specialist's canon and proof and the instruments' usual home: here a schema-1 file that sets a specialist,
+/// which this caster refuses rather than read without the protection schema 2 brings.
+#[test]
+fn degraded_mode_keeps_specialist_dirs_protected() {
+    let w = World::new();
+    let text = config("[guard]\nprotected_paths = []\n\n[specialists.alpha]\nowns = [\"src/alpha/**\"]\n");
+    std::fs::write(w.root().join("caster.toml"), text).unwrap();
+    for rel in SPECIALIST_LOCKED {
+        let out = lane_write(&w, rel);
+        assert_denied(&out, "R-LANE-04");
+        degraded(&out, "CONFIG_INVALID");
+    }
+    let s = universal_spec(w.root(), Actor::Lane, Some(&w.lane));
+    for glob in ["specialists/*/canon/**", "specialists/*/proof/**", "tools/proof/**"] {
+        assert!(
+            s.protected_paths.iter().any(|p| p == glob),
+            "{glob} in {:?}",
+            s.protected_paths
+        );
+    }
+    // A specialist's playbook is ordinary work.
+    let out = lane_write(&w, "specialists/alpha/playbook/lessons.md");
+    assert_ne!(decision(&out), Some(PermissionDecision::Deny), "{out:?}");
+}
+
+/// The trusted schema-2 config's specialists and instruments are protected even though the owner emptied
+/// `guard.protected_paths`: the hooks read the appended globs, not the list alone.
+#[test]
+fn hooks_protect_specialist_dirs_when_the_guard_list_is_empty() {
+    let text = config(
+        "[guard]\nprotected_paths = []\n\n[proof]\ninstrument_paths = [\"bench/judges/**\"]\n\n\
+         [specialists.alpha]\nowns = [\"src/alpha/**\"]\n",
+    )
+    .replacen("schema = 1", "schema = 2", 1);
+    let w = World::with_config(&text);
+    for rel in [
+        "specialists/alpha/canon/charter.md",
+        "specialists/alpha/proof/exam.toml",
+        "bench/judges/score.py",
+    ] {
+        let out = lane_write(&w, rel);
+        assert_denied(&out, "R-LANE-04");
+        assert!(out.system_message.is_none(), "not degraded: {out:?}");
+    }
+    let lane = w.lane_agent();
+    for cmd in ["rm -r specialists/alpha", "rm -r bench"] {
+        let out = w.bash(&lane, cmd);
+        assert_eq!(decision(&out), Some(PermissionDecision::Deny), "{cmd}: {out:?}");
+    }
+    // The rest of a specialist's directory is ordinary work, a recursive removal included.
+    let out = lane_write(&w, "specialists/alpha/research/dossier.md");
+    assert_ne!(decision(&out), Some(PermissionDecision::Deny), "{out:?}");
+    let out = w.bash(&lane, "rm -r specialists/alpha/playbook");
+    assert_ne!(decision(&out), Some(PermissionDecision::Deny), "{out:?}");
+}
+
 #[test]
 fn hook_outside_a_known_project_is_a_no_op() {
     let dir = tempfile::tempdir().unwrap();

@@ -348,9 +348,9 @@ fn load_refuses_bad_files() {
             "schema is required",
         ),
         (
-            "schema = 2\n[project]\nid = \"x\"\n[gate]\nverify = \"t\"\n",
+            "schema = 3\n[project]\nid = \"x\"\n[gate]\nverify = \"t\"\n",
             ErrorCode::ConfigSchemaNewer,
-            "schema 2",
+            "schema 3",
         ),
         (
             "schema = 1\n[gate]\nverify = \"t\"\n",
@@ -636,7 +636,7 @@ fn validate_reports_each_family() {
     );
 
     let mut c = valid();
-    c.schema = 2;
+    c.schema = 3;
     c.project.id = "bad id".into();
     c.project.owner_language = "fr".into();
     c.ids.track = r"\d+".into();
@@ -659,6 +659,11 @@ fn validate_reports_each_family() {
     rule.pattern = "[".into();
     c.policy.deny_bash = vec![rule];
     c.brief.sections = Vec::new();
+    c.proof.instrument_paths = vec!["bench/[".into()];
+    c.proof.max_jobs = 0;
+    let mut front = SpecialistSection::default();
+    front.max_parallel = 0;
+    c.specialists.insert("alpha".into(), front);
     let f = ids_of(&validate(&c));
     for want in [
         ("CFG003", "schema"),
@@ -670,8 +675,11 @@ fn validate_reports_each_family() {
         ("CFG008", "policy.deny_bash[0].reason"),
         ("CFG009", "guard.protected_paths"),
         ("CFG009", "gate.fast_paths"),
+        ("CFG009", "proof.instrument_paths"),
         ("CFG010", "guard.protected_paths"),
         ("CFG011", "lane.max_parallel"),
+        ("CFG011", "proof.max_jobs"),
+        ("CFG011", "specialists.alpha.max_parallel"),
         ("CFG012", "git.remote"),
         ("CFG013", "git.push_refs"),
         ("CFG014", "paths.briefs"),
@@ -826,5 +834,334 @@ fn protected_paths_expand_the_path_keys() {
         protected_paths(&c),
         ["process/briefs/**"],
         "@ops and unknown keys are dropped"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Specialists and proof (docs/design/specialists.md §2, §3.1, §9.1).
+
+/// A team in the shape of docs/design/specialists.md §3.1 with neutral names: a Head and one front, an empty
+/// `guard.protected_paths`, and instruments outside the default `tools/proof/**`.
+const TEAM_CFG: &str = r#"schema = 2
+
+[project]
+id = "demo"
+
+[gate]
+verify = "echo main"
+
+[guard]
+protected_paths = []
+
+[owner]
+request_grace_s = 30
+vocative = false
+
+[proof]
+instrument_paths = ["bench/judges/**", "bench/budgets.toml"]
+night = "01:00-06:00"
+keep_caches = ["obj/"]
+unmeasured = ["assets/src/**"]
+env = ["MODE=proof"]
+fingerprint = ["tool --version"]
+evidence_cap_mb = 32
+evidence_keep_days = 30
+max_jobs = 2
+
+[specialists.head]
+name = "Lead"
+slices = ["CORE*"]
+charter = "CORE0"
+owns = ["src/core/**"]
+lenses = ["architecture", "tests"]
+
+[specialists.alpha]
+name = "Ana"
+scope = "The guides and their pipeline."
+slices = ["DOC*"]
+charter = "DOC0"
+owns = ["docs/guide/**", "tools/render/**"]
+lenses = ["readability", "tests"]
+produces = [{ path = "docs/guide/*.toml", to = ["head"] }]
+models = { lane = "sonnet" }
+max_parallel = 2
+paused = true
+
+[specialists.alpha.classes]
+voice = { taste = true, paths = ["docs/guide/**"] }
+render = { sample = 0.2, paths = ["tools/render/**"] }
+"#;
+
+/// Whether `patterns` protect `path`, matched as the merge matches them: case-insensitive, `*` within a segment.
+fn protects(patterns: &[String], path: &str) -> bool {
+    let mut set = globset::GlobSetBuilder::new();
+    for p in patterns {
+        let glob = globset::GlobBuilder::new(p)
+            .literal_separator(true)
+            .case_insensitive(true)
+            .build()
+            .unwrap();
+        set.add(glob);
+    }
+    set.build().unwrap().is_match(path)
+}
+
+/// R-CFG-01 for specialists: an owner who empties `guard.protected_paths` still has every specialist's canon and
+/// proof and every instrument protected.
+#[test]
+fn specialist_dir_is_protected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = Project::load(&write_cfg(tmp.path(), TEAM_CFG)).unwrap();
+    assert!(p.cfg.guard.protected_paths.is_empty(), "the owner's list is empty");
+    let appended = [
+        "specialists/alpha/canon/**",
+        "specialists/alpha/proof/**",
+        "specialists/head/canon/**",
+        "specialists/head/proof/**",
+        "bench/judges/**",
+        "bench/budgets.toml",
+    ];
+    let globs = protected_paths(&p.cfg);
+    assert_eq!(globs, appended);
+    for path in [
+        "specialists/alpha/canon/charter.md",
+        "specialists/alpha/proof/exam.toml",
+        "Specialists/Alpha/Proof/golden/frame.png",
+        "specialists/head/canon/standards.md",
+        "bench/judges/score.py",
+        "bench/budgets.toml",
+    ] {
+        assert!(protects(&globs, path), "{path} not in {globs:?}");
+    }
+    for path in [
+        "specialists/alpha/playbook/lessons.md",
+        "specialists/alpha/research/dossier.md",
+        "docs/guide/intro.md",
+        "bench/readme.md",
+    ] {
+        assert!(!protects(&globs, path), "{path} in {globs:?}");
+    }
+
+    // The owner's own entries come first, and an appended glob already listed is not repeated.
+    let mut c = p.cfg.clone();
+    c.guard.protected_paths = vec!["caster.toml".into(), "bench/budgets.toml".into()];
+    let mut want = vec!["caster.toml", "bench/budgets.toml"];
+    want.extend(appended.iter().filter(|g| **g != "bench/budgets.toml"));
+    assert_eq!(protected_paths(&c), want);
+
+    // An ID is matched literally: a glob character in it neither widens nor breaks the pattern.
+    let mut c = valid();
+    c.guard.protected_paths = Vec::new();
+    c.specialists.insert("a*".into(), SpecialistSection::default());
+    let globs = protected_paths(&c);
+    assert!(protects(&globs, "specialists/a*/canon/notes.md"), "{globs:?}");
+    assert!(!protects(&globs, "specialists/ab/canon/notes.md"), "{globs:?}");
+
+    // An instrument glob is trimmed, so every matcher reads the same one; one that names no path of the
+    // repository protects nothing and makes the config invalid.
+    c.specialists.clear();
+    c.schema = 2;
+    c.proof.instrument_paths = vec![" bench/judges/** ".into()];
+    assert_eq!(protected_paths(&c), ["bench/judges/**"]);
+    assert!(validate(&c).is_empty(), "{:?}", validate(&c));
+    for bad in ["/bench/**", "../judges/**", "bench/../../x", "@ops/judges/**"] {
+        c.proof.instrument_paths = vec![bad.into()];
+        let found = validate(&c);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.id == "CFG009" && f.key == "proof.instrument_paths" && f.level == FindingLevel::Error),
+            "{bad}: {found:?}"
+        );
+    }
+    c.proof.instrument_paths.clear();
+
+    // With no specialist and no instrument nothing is appended, and the built-in defaults cover every specialist
+    // and the instruments' usual home.
+    assert!(protected_paths(&c).is_empty());
+    let defaults = protected_paths(&valid());
+    for path in [
+        "specialists/any/canon/charter.md",
+        "specialists/any/proof/exam.toml",
+        "tools/proof/judge.py",
+    ] {
+        assert!(protects(&defaults, path), "{path} not in {defaults:?}");
+    }
+}
+
+#[test]
+fn schema_2_file_with_specialists_loads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = Project::load(&write_cfg(tmp.path(), TEAM_CFG)).unwrap().cfg;
+    assert_eq!((c.schema, c.schema_needed()), (2, 2));
+    let head = &c.specialists["head"];
+    assert_eq!(
+        (
+            head.name.as_str(),
+            head.charter.as_str(),
+            head.max_parallel,
+            head.paused
+        ),
+        ("Lead", "CORE0", 1, false),
+        "the defaults fill what the table leaves out"
+    );
+    assert!(head.classes.is_empty() && head.models.is_empty() && head.produces.is_empty());
+    let alpha = &c.specialists["alpha"];
+    assert_eq!(alpha.owns, ["docs/guide/**", "tools/render/**"]);
+    assert_eq!((alpha.max_parallel, alpha.paused), (2, true));
+    assert_eq!(alpha.models["lane"], "sonnet");
+    assert_eq!(
+        (alpha.produces[0].path.as_str(), alpha.produces[0].to.as_slice()),
+        ("docs/guide/*.toml", ["head".to_string()].as_slice())
+    );
+    let (voice, render) = (&alpha.classes["voice"], &alpha.classes["render"]);
+    assert!(voice.taste);
+    assert!(
+        (voice.sample - 1.0).abs() < f64::EPSILON,
+        "an omitted rate checks every deliverable"
+    );
+    assert!(!render.taste && (render.sample - 0.2).abs() < f64::EPSILON);
+    assert_eq!(render.paths, ["tools/render/**"]);
+    let proof = &c.proof;
+    assert_eq!(proof.instrument_paths, ["bench/judges/**", "bench/budgets.toml"]);
+    assert_eq!(
+        (
+            proof.night.as_str(),
+            proof.evidence_cap_mb,
+            proof.evidence_keep_days,
+            proof.max_jobs
+        ),
+        ("01:00-06:00", 32, 30, 2)
+    );
+    assert_eq!(proof.env, ["MODE=proof"]);
+    let o = &c.owner;
+    assert_eq!(
+        (o.request_grace_s, o.quote_hold_over, o.vocative, o.away_after_days),
+        (30, 15, false, 3)
+    );
+    assert!(validate(&c).is_empty(), "{:?}", validate(&c));
+    assert!(
+        lint_project(TEAM_CFG, None).is_empty(),
+        "{:?}",
+        lint_project(TEAM_CFG, None)
+    );
+}
+
+#[test]
+fn schema_1_file_with_specialist_tables_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join(PROJECT_FILE);
+    let cases = [
+        TEAM_CFG.replacen("schema = 2", "schema = 1", 1),
+        format!("{MAIN_CFG}\n[specialists.alpha]\n"),
+        format!("{MAIN_CFG}\n[proof]\ninstrument_paths = [\"bench/**\"]\n"),
+    ];
+    for text in &cases {
+        write_cfg(tmp.path(), text);
+        let e = Project::load(&f).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ConfigInvalid, "{text}: {}", e.message);
+        assert!(
+            e.message.contains("CFG003 schema") && e.message.contains("set schema = 2"),
+            "{}",
+            e.message
+        );
+        let run = e.remediation.and_then(|r| r.command);
+        assert_eq!(run.as_deref(), Some("caster config migrate --plan"));
+        let found = ids_of(&lint_project(text, None));
+        assert!(found.contains(&("CFG003".into(), "schema".into())), "{found:?}");
+        // Saying schema 2 is all it takes.
+        write_cfg(tmp.path(), &text.replacen("schema = 1", "schema = 2", 1));
+        assert!(Project::load(&f).is_ok(), "{text}");
+    }
+    // What a schema-1 caster would drop without losing anything loads at schema 1: an empty `[specialists]`,
+    // `[proof]` at its defaults, and the new `[owner]` keys.
+    let harmless = format!("{MAIN_CFG}\n[owner]\nvocative = false\n\n[specialists]\n\n[proof]\nmax_jobs = 1\n");
+    write_cfg(tmp.path(), &harmless);
+    let c = Project::load(&f).unwrap().cfg;
+    assert_eq!((c.schema, c.schema_needed(), c.owner.vocative), (1, 1, false));
+}
+
+#[test]
+fn schema_3_is_still_schema_newer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = write_cfg(tmp.path(), &TEAM_CFG.replacen("schema = 2", "schema = 3", 1));
+    let e = Project::load(&f).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ConfigSchemaNewer);
+    assert!(
+        e.message.contains("schema 3 is newer than this caster reads (2)"),
+        "{}",
+        e.message
+    );
+    let mut c = valid();
+    c.schema = 3;
+    assert_eq!(ids_of(&validate(&c)), [("CFG003".to_string(), "schema".to_string())]);
+    write_cfg(tmp.path(), &MAIN_CFG.replacen("schema = 1", "schema = 0", 1));
+    let e = Project::load(&f).unwrap_err();
+    assert!(e.message.contains("schema must be 1 or 2"), "{}", e.message);
+    // The user config keeps schema 1: its schema 2 is newer.
+    let user = tmp.path().join("config.toml");
+    fs::write(&user, "schema = 2\n").unwrap();
+    assert_eq!(load_user(Some(&user)).unwrap_err().code, ErrorCode::ConfigSchemaNewer);
+    assert_eq!(
+        ids_of(&lint_user("schema = 2\n")),
+        [("CFG003".to_string(), "schema".to_string())]
+    );
+}
+
+#[test]
+fn specialist_keys_are_known_to_the_key_table() {
+    let raw: toml::Table = TEAM_CFG.parse().unwrap();
+    let found = unknown_keys(&raw, ConfigFile::Project);
+    assert!(found.is_empty(), "{found:?}");
+    let typos: toml::Table = "[owner]\nvocativ = true\n[proof]\nnigth = \"\"\n[specialists.alpha]\nonws = []\n\
+                              models = { lane = \"opus\", janitor = \"opus\" }\n\
+                              [specialists.alpha.classes.look]\ntaste = true\nsampel = 0.5\n\
+                              [[specialists.alpha.produces]]\npath = \"x\"\ntoo = []\n"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        sorted_keys(unknown_keys(&typos, ConfigFile::Project)),
+        [
+            "owner.vocativ",
+            "proof.nigth",
+            "specialists.alpha.classes.look.sampel",
+            "specialists.alpha.models.janitor",
+            "specialists.alpha.onws",
+            "specialists.alpha.produces[0].too",
+        ]
+    );
+    for (key, default) in [
+        ("specialists.alpha.max_parallel", json!(1)),
+        ("specialists.alpha.paused", json!(false)),
+        ("specialists.alpha.owns", json!([])),
+        ("specialists.alpha.classes.look.sample", json!(1.0)),
+        ("specialists.alpha.classes.look.taste", json!(false)),
+        ("specialists.alpha.produces[0].to", json!([])),
+        ("specialists.alpha.models.lane", json!("opus")),
+        ("specialists.alpha.models.reviewer", json!("sonnet")),
+        ("proof.instrument_paths", json!([])),
+        ("proof.night", json!("")),
+        ("proof.evidence_cap_mb", json!(64)),
+        ("proof.evidence_keep_days", json!(90)),
+        ("proof.max_jobs", json!(1)),
+        ("owner.request_grace_s", json!(60)),
+        ("owner.quote_hold_over", json!(15)),
+        ("owner.vocative", json!(true)),
+        ("owner.away_after_days", json!(3)),
+    ] {
+        let d = explain(key).unwrap_or_else(|| panic!("{key} does not explain"));
+        assert_eq!((d.file, d.default), (ConfigFile::Project, default), "{key}");
+    }
+    assert!(
+        explain("specialists.alpha.models.janitor").is_none(),
+        "not an engine role"
+    );
+    // Both tables are caster.toml's: in the user config they are scope errors.
+    let user: toml::Table = "[specialists.alpha]\nname = \"x\"\n[proof]\nmax_jobs = 1\n"
+        .parse()
+        .unwrap();
+    assert_eq!(
+        sorted_keys(scope_check(&toml::Table::new(), &user)),
+        ["proof", "specialists"]
     );
 }

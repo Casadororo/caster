@@ -70,6 +70,10 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         DenyBashRule,
         PolicySection,
         MeasureSection,
+        SpecialistSection,
+        SpecialistClass,
+        ProducedPath,
+        ProofSection,
         QuestionsSection,
         UserConfig,
         ClaudeSection,
@@ -667,7 +671,8 @@ lane_branch_globs = [{ glob = "worktree-agent-*", kind = "agent" }, { glob = "wo
 [guard]
 protected_paths = ["caster.toml", ".caster/**", ".claude/settings*.json", ".claude-plugin/**",
   ".github/workflows/**", ".gitattributes", ".gitmodules", "AGENTS.md", "CLAUDE.md",
-  "{paths.briefs}/**", "{paths.plan}", "{paths.status}", "{paths.decisions}", "{paths.reviews}/**"]
+  "{paths.briefs}/**", "{paths.plan}", "{paths.status}", "{paths.decisions}", "{paths.reviews}/**",
+  "specialists/*/canon/**", "specialists/*/proof/**", "tools/proof/**"]
 
 [ids]
 track = "[A-Z]+[0-9]+"
@@ -741,6 +746,10 @@ digest = { model = "haiku" }
 go_words = []
 hold_words = []
 hold_blocks = ["lane", "brief-writer"]
+request_grace_s = 60
+quote_hold_over = 15
+vocative = true
+away_after_days = 3
 
 [orchestrator]
 context_guard = "deny"
@@ -783,6 +792,79 @@ fn project_config_defaults_match_the_architecture() {
 
     let toml_text = toml::to_string(&expected).unwrap();
     assert_eq!(toml::from_str::<config::ProjectConfig>(&toml_text).unwrap(), expected);
+}
+
+/// `[specialists.<id>]` and `[proof]` (docs/design/specialists.md §2, §3.1, §9.1): every key may be omitted, the
+/// defaults are §2's, and the config round-trips through JSON and TOML. A default config needs only schema 1.
+#[test]
+fn specialist_config_round_trips_with_defaults() {
+    let text = r#"
+schema = 2
+
+[proof]
+instrument_paths = ["bench/judges/**"]
+
+[specialists.alpha]
+name = "Ana"
+slices = ["DOC*"]
+charter = "DOC0"
+owns = ["docs/guide/**"]
+produces = [{ path = "docs/guide/*.toml", to = ["beta"] }]
+models = { reviewer = "opus" }
+
+[specialists.alpha.classes]
+voice = { taste = true, paths = ["docs/guide/**"] }
+render = { sample = 0.25 }
+
+[specialists.beta]
+"#;
+    let c: config::ProjectConfig = toml::from_str(text).unwrap();
+    let alpha = &c.specialists["alpha"];
+    assert_eq!((alpha.name.as_str(), alpha.charter.as_str()), ("Ana", "DOC0"));
+    assert_eq!(alpha.produces[0].to, ["beta"]);
+    assert_eq!(alpha.models["reviewer"], "opus");
+    assert!(alpha.classes["voice"].taste);
+    assert!((alpha.classes["voice"].sample - 1.0).abs() < f64::EPSILON);
+    assert!((alpha.classes["render"].sample - 0.25).abs() < f64::EPSILON);
+    assert!(alpha.classes["render"].paths.is_empty());
+    assert_eq!(c.specialists["beta"], config::SpecialistSection::default());
+    let beta = &c.specialists["beta"];
+    assert_eq!((beta.max_parallel, beta.paused), (1, false));
+    assert!(beta.owns.is_empty() && beta.classes.is_empty() && beta.models.is_empty());
+    let proof = config::ProofSection::default();
+    assert_eq!(
+        (
+            proof.night.as_str(),
+            proof.evidence_cap_mb,
+            proof.evidence_keep_days,
+            proof.max_jobs
+        ),
+        ("", 64, 90, 1)
+    );
+    assert!(proof.instrument_paths.is_empty());
+    assert_eq!(c.proof.instrument_paths, ["bench/judges/**"]);
+    assert_eq!(c.proof.max_jobs, 1);
+    let owner = config::OwnerSection::default();
+    assert_eq!(
+        (
+            owner.request_grace_s,
+            owner.quote_hold_over,
+            owner.vocative,
+            owner.away_after_days
+        ),
+        (60, 15, true, 3)
+    );
+
+    round_trip(&c);
+    let toml_text = toml::to_string(&c).unwrap();
+    assert_eq!(toml::from_str::<config::ProjectConfig>(&toml_text).unwrap(), c);
+
+    assert_eq!(config::ProjectConfig::default().schema_needed(), config::CONFIG_SCHEMA);
+    assert_eq!(c.schema_needed(), config::SPECIALISTS_SCHEMA);
+    let mut only_proof = config::ProjectConfig::default();
+    only_proof.proof.max_jobs = 2;
+    assert_eq!(only_proof.schema_needed(), 2);
+    assert_eq!(config::CONFIG_SCHEMA_MAX, 2);
 }
 
 #[test]

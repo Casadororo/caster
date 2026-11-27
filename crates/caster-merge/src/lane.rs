@@ -216,4 +216,43 @@ mod tests {
             ErrorCode::ConfigInvalid
         );
     }
+
+    /// The merge's and `fix_scope`'s check, fed by the config's protected paths: a specialist's canon and proof and
+    /// the instruments stay protected when the owner empties `guard.protected_paths` (docs/design/specialists.md
+    /// §9.1), and the built-in defaults cover every specialist for a config that cannot be read.
+    #[test]
+    fn merge_protected_touched_holds_specialist_dirs_and_instruments() {
+        use caster_contracts::config::{ProjectConfig, SpecialistSection};
+        use caster_core::config::protected_paths;
+        let mut cfg = ProjectConfig::default();
+        cfg.schema = 2;
+        cfg.guard.protected_paths = Vec::new();
+        cfg.specialists.insert("alpha".into(), SpecialistSection::default());
+        cfg.proof.instrument_paths = s(&["bench/judges/**"]);
+        let paths = s(&[
+            "specialists/alpha/canon/charter.md",
+            "Specialists/Alpha/Proof/exam.toml",
+            "specialists/alpha/playbook/lessons.md",
+            "bench/judges/score.py",
+            "tools/proof/judge.py",
+            "src/lib.rs",
+        ]);
+        assert_eq!(
+            protected_touched(&protected_paths(&cfg), &paths).unwrap(),
+            s(&[
+                "specialists/alpha/canon/charter.md",
+                "Specialists/Alpha/Proof/exam.toml",
+                "bench/judges/score.py",
+            ])
+        );
+        let defaults = protected_paths(&ProjectConfig::default());
+        assert_eq!(
+            protected_touched(&defaults, &paths).unwrap(),
+            s(&[
+                "specialists/alpha/canon/charter.md",
+                "Specialists/Alpha/Proof/exam.toml",
+                "tools/proof/judge.py",
+            ])
+        );
+    }
 }

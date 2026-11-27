@@ -143,7 +143,7 @@ fn summary(id: &str, evidence: &[String]) -> String {
     let what = match id {
         "CFG001" => "a config file does not load",
         "CFG002" => "a key is in the wrong config file",
-        "CFG003" => "a config schema this caster does not read",
+        "CFG003" => "a config schema this caster does not read, or one too old for the file's tables",
         "CFG004" => "[ids] does not compile",
         "CFG005" => "a [commits] template does not compile",
         "CFG006" => "project.id is not a file-name slug",

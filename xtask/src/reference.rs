@@ -15,7 +15,7 @@
 use crate::util::{Finding, fail, read_optional, report, root_or_default, write_if_changed};
 use anyhow::{Context, Result, bail};
 use caster_contracts::ErrorCode;
-use caster_contracts::config::{ProjectConfig, UserConfig};
+use caster_contracts::config::{ProjectConfig, SPECIALISTS_SCHEMA, SpecialistSection, UserConfig};
 use caster_contracts::hook::HookEvent;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -280,15 +280,22 @@ pub fn render_hooks(hooks_json: Option<&str>) -> Result<String> {
     Ok(s)
 }
 
-/// `config.md` from the defaults of both config files.
+/// `config.md` from the defaults of both config files, and of one `[specialists.<id>]` table (none by default).
 pub fn render_config() -> Result<String> {
     let project = toml::to_string_pretty(&ProjectConfig::default()).context("the project defaults do not serialise")?;
+    let one = BTreeMap::from([("specialists", BTreeMap::from([("<id>", SpecialistSection::default())]))]);
+    let specialist = toml::to_string_pretty(&one)
+        .context("the specialist defaults do not serialise")?
+        .replace("\"<id>\"", "<id>");
     let user = toml::to_string_pretty(&UserConfig::default()).context("the user defaults do not serialise")?;
     Ok(format!(
         "{BANNER}\n\n# Configuration\n\nEvery key with its default. `caster config explain <key>` describes one key; \
          `caster config show` prints the effective values.\n\n## `caster.toml` (project)\n\n```toml\n{}\n```\n\n\
+         A `caster.toml` with a specialist, or with a `[proof]` value other than its default, says \
+         `schema = {SPECIALISTS_SCHEMA}`. One specialist's table, with its defaults:\n\n```toml\n{}\n```\n\n\
          ## User config (`<config_dir>/caster/config.toml`)\n\n```toml\n{}\n```\n",
         project.trim_end(),
+        specialist.trim_end(),
         user.trim_end()
     ))
 }
@@ -482,6 +489,7 @@ mod tests {
         );
         let config = render_config().unwrap();
         assert!(config.contains("```toml\n") && config.contains("[commits]"), "{config}");
+        assert!(config.contains("[specialists.<id>]\nname = \"\"\n"), "{config}");
     }
 
     #[test]

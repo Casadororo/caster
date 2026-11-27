@@ -3,7 +3,8 @@
 use crate::site;
 use caster_contracts::adopt::TxnPlan;
 use caster_contracts::config::{
-    CONFIG_SCHEMA, ConfigFile, ConfigFinding, FindingLevel, KeyDoc, ProjectConfig, UserConfig,
+    CONFIG_SCHEMA, CONFIG_SCHEMA_MAX, ConfigFile, ConfigFinding, FindingLevel, KeyDoc, ProjectConfig,
+    SPECIALISTS_SCHEMA, UserConfig,
 };
 use caster_contracts::meta::{ConfigGet, ConfigMigrate, ConfigPaths, ConfigShow, ConfigValidate};
 use caster_contracts::{CasterError, ErrorCode};
@@ -240,9 +241,11 @@ pub(crate) fn explain(key: &str) -> Result<KeyDoc, CasterError> {
 static SCHEMA_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^[ \t]*schema[ \t]*=.*$").expect("the schema line pattern compiles"));
 
-/// The text of `caster.toml` migrated to [`CONFIG_SCHEMA`], and the schema it had (0 when it had none). `None`
-/// when it is current already.
-pub(crate) fn migrated(text: &str) -> Result<(u32, Option<String>), CasterError> {
+/// The text of `caster.toml` migrated to the lowest schema that holds it ([`ProjectConfig::schema_needed`]: 2 once
+/// it sets `[specialists]` or `[proof]`, else [`CONFIG_SCHEMA`]), with the schema it had (0 when it had none) and
+/// the one it gets. The text is `None` when its schema is readable and holds it already: a migration never lowers a
+/// schema.
+pub(crate) fn migrated(text: &str) -> Result<(u32, u32, Option<String>), CasterError> {
     let raw: toml::Table = text.parse().map_err(|e: toml::de::Error| {
         CasterError::new(
             ErrorCode::ConfigInvalid,
@@ -250,27 +253,50 @@ pub(crate) fn migrated(text: &str) -> Result<(u32, Option<String>), CasterError>
         )
         .with_run("caster config validate")
     })?;
-    let current = i64::from(CONFIG_SCHEMA);
+    // A file whose keys do not type-check yet is judged by its tables: a non-empty `[specialists]` or `[proof]`
+    // needs schema 2 (`config validate` says what else is wrong).
+    let needed = toml::from_str::<ProjectConfig>(text).map_or_else(
+        |_| {
+            let set = |k: &str| {
+                raw.get(k)
+                    .and_then(toml::Value::as_table)
+                    .is_some_and(|t| !t.is_empty())
+            };
+            if set("specialists") || set("proof") {
+                SPECIALISTS_SCHEMA
+            } else {
+                CONFIG_SCHEMA
+            }
+        },
+        |c| c.schema_needed(),
+    );
+    let readable = i64::from(CONFIG_SCHEMA)..=i64::from(CONFIG_SCHEMA_MAX);
     match raw.get("schema") {
-        Some(toml::Value::Integer(n)) if *n == current => Ok((CONFIG_SCHEMA, None)),
-        Some(toml::Value::Integer(n)) if *n > current => Err(CasterError::new(
+        Some(toml::Value::Integer(n)) if *n > i64::from(CONFIG_SCHEMA_MAX) => Err(CasterError::new(
             ErrorCode::ConfigSchemaNewer,
-            format!("{PROJECT_FILE} has schema {n}; this caster reads schema {CONFIG_SCHEMA} and cannot migrate down"),
+            format!(
+                "{PROJECT_FILE} has schema {n}; this caster reads schemas up to {CONFIG_SCHEMA_MAX} and cannot migrate down"
+            ),
         )
         .with_run("caster version")),
+        Some(toml::Value::Integer(n)) if readable.contains(n) && *n >= i64::from(needed) => {
+            let n = u32::try_from(*n).unwrap_or(needed);
+            Ok((n, n, None))
+        }
         Some(v) => {
             let from = v.as_integer().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
             // Only a top-level `schema` line before the first table header is the file's schema.
             let head_end = text.find("\n[").map_or(text.len(), |i| i + 1);
             let (head, tail) = text.split_at(head_end);
-            let new_head = SCHEMA_LINE.replace(head, format!("schema = {CONFIG_SCHEMA}"));
-            Ok((from, Some(format!("{new_head}{tail}"))))
+            let new_head = SCHEMA_LINE.replace(head, format!("schema = {needed}"));
+            Ok((from, needed, Some(format!("{new_head}{tail}"))))
         }
-        None => Ok((0, Some(format!("schema = {CONFIG_SCHEMA}\n\n{text}")))),
+        None => Ok((0, needed, Some(format!("schema = {needed}\n\n{text}")))),
     }
 }
 
-/// `config migrate`: rewrites `caster.toml` at the current schema, as one transaction (`--plan` previews it).
+/// `config migrate`: rewrites `caster.toml` at the schema it needs ([`migrated`]), as one transaction (`--plan`
+/// previews it).
 pub(crate) fn migrate(ctx: &Ctx) -> Result<ConfigMigrate, CasterError> {
     let file = site::project_file(ctx).ok_or_else(|| {
         CasterError::new(
@@ -280,10 +306,10 @@ pub(crate) fn migrate(ctx: &Ctx) -> Result<ConfigMigrate, CasterError> {
         .with_run("caster init --plan")
     })?;
     let text = read_text(&file)?;
-    let (from, new) = migrated(&text)?;
+    let (from, to, new) = migrated(&text)?;
     let mut out = ConfigMigrate::default();
     out.from_schema = from;
-    out.to_schema = CONFIG_SCHEMA;
+    out.to_schema = to;
     let Some(new) = new else {
         out.plan = TxnPlan::default();
         return Ok(out);
@@ -334,14 +360,36 @@ mod tests {
 
     #[test]
     fn doctor_migrate_adds_or_fixes_the_schema_line() {
-        let (from, new) = migrated("[project]\nid = \"x\"\n").unwrap();
-        assert_eq!(from, 0);
+        let (from, to, new) = migrated("[project]\nid = \"x\"\n").unwrap();
+        assert_eq!((from, to), (0, 1));
         assert!(new.unwrap().starts_with("schema = 1\n\n[project]"));
-        let (from, new) = migrated("schema = 0\n[project]\nid = \"x\"\n").unwrap();
-        assert_eq!(from, 0);
+        let (from, to, new) = migrated("schema = 0\n[project]\nid = \"x\"\n").unwrap();
+        assert_eq!((from, to), (0, 1));
         assert_eq!(new.unwrap(), "schema = 1\n[project]\nid = \"x\"\n");
-        assert_eq!(migrated("schema = 1\n").unwrap(), (1, None));
-        let e = migrated("schema = 2\n").unwrap_err();
+        assert_eq!(migrated("schema = 1\n").unwrap(), (1, 1, None));
+        // Schema 2 is read, and never lowered.
+        assert_eq!(migrated("schema = 2\n").unwrap(), (2, 2, None));
+        let e = migrated("schema = 3\n").unwrap_err();
         assert_eq!(e.code, ErrorCode::ConfigSchemaNewer);
+    }
+
+    /// A file that sets `[specialists]` or `[proof]` needs schema 2: migrate raises a schema-1 (or schemaless) file
+    /// to it, so the file loads; an empty table or default values need nothing.
+    #[test]
+    fn doctor_migrate_raises_a_specialist_file_to_schema_2() {
+        let body = "[project]\nid = \"x\"\n\n[specialists.alpha]\nowns = [\"src/alpha/**\"]\n";
+        let (from, to, new) = migrated(&format!("schema = 1\n{body}")).unwrap();
+        assert_eq!((from, to), (1, 2));
+        assert_eq!(new.unwrap(), format!("schema = 2\n{body}"));
+        let (from, to, new) = migrated("[proof]\ninstrument_paths = [\"bench/**\"]\n").unwrap();
+        assert_eq!((from, to), (0, 2));
+        assert!(new.unwrap().starts_with("schema = 2\n\n[proof]"));
+        assert_eq!(
+            migrated("schema = 1\n[specialists]\n[proof]\nmax_jobs = 1\n").unwrap(),
+            (1, 1, None)
+        );
+        // A file that does not type-check yet is judged by its tables.
+        let (from, to, _) = migrated("schema = 1\n[specialists.alpha]\nmax_parallel = \"two\"\n").unwrap();
+        assert_eq!((from, to), (1, 2));
     }
 }
