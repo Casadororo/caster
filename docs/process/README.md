@@ -39,6 +39,7 @@ what was left on 11-26, not the peak.
 | A target dir per slice | One warm target dir shared by every worktree | Disk and cold builds |
 | Lanes in a folder next to the repository | Worktrees under `.claude/worktrees/` | Nothing outside the repository |
 | caster gating its own commits (`caster.toml`, `.caster/hooks`, dogfood tests) | Plain git hooks running the same checks | caster's development uses nothing of caster |
+| The full gate on every commit, about 10 minutes (owner, 2026-11-27) | A commit gate on the packages a commit touches; the full gate once per batch, which the pre-push hook requires for the pushed tip | A commit's gate falls from about 10 minutes to seconds (12 s measured on a small caster-core change) |
 
 What stays: the pre-commit gate, the pre-push hook, the tests and their rules, the safety rules, genericity and the
 CHANGELOG. The engine is for the projects caster drives. E6, its real-path acceptance, was dropped; the 0.3

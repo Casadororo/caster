@@ -1,10 +1,14 @@
 #!/bin/sh
 # The repository's pre-commit hook (core.hooksPath = scripts/git-hooks; AGENTS.md). Plain git, no caster.
 #
-# 1. A pass already recorded for the staged tree in <git common dir>/gate.log lets the commit go ahead.
-# 2. Otherwise scripts/gate.sh runs: the docs-only gate when every staged path is a doc, else the full gate.
+# 1. `scripts/gate.sh --map` names the gate the staged paths need: `fast` when every one is a doc, `full` when one
+#    is a workspace-wide input (Cargo.toml, Cargo.lock, the toolchain, .cargo/, clippy.toml, the gate or its
+#    hooks), else `commit`: fmt, genericity, and clippy and the tests of the packages they touch.
+# 2. A pass recorded in <git common dir>/gate.log for the staged tree, in that mode (for the commit gate, on the same
+#    packages) or the full one, lets the commit go ahead; otherwise scripts/gate.sh runs in that mode.
 # 3. A pass is recorded only when the working tree matches the index, so it stands for what is committed.
 # 4. The staged-content checks run last (secrets, LF endings, file size, genericity).
+# The full gate runs once per batch, before the push: the pre-push hook requires it for each pushed tip.
 
 top=$(git rev-parse --show-toplevel) || exit 1
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || exit 1
@@ -12,36 +16,31 @@ hooks=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 log="$common/gate.log"
 tree=$(git write-tree) || exit 1
 
-if [ -f "$log" ] && grep -q "^pass $tree " "$log"; then
-  echo "pre-commit: the gate already passed for tree $(printf '%s' "$tree" | cut -c1-7)" >&2
+paths=$(git -c core.quotePath=false diff --cached --name-only --no-renames) || exit 1
+plan=$(printf '%s\n' "$paths" | sh "$top/scripts/gate.sh" --map) || exit 1
+mode=${plan%% *}
+case $mode in
+  fast | commit | full) ;;
+  *)
+    echo "pre-commit: scripts/gate.sh --map printed '$plan'; the commit is refused" >&2
+    exit 1
+    ;;
+esac
+# A pass's key in the log: its mode and, for the commit gate, the packages it checked (`commit:<p>,<p>`).
+key=$(printf '%s' "$plan" | sed 's/ /:/; s/ /,/g')
+
+if [ -f "$log" ] && grep -Eq "^pass $tree ($key|full) " "$log"; then
+  echo "pre-commit: the $mode gate already passed for tree $(printf '%s' "$tree" | cut -c1-7)" >&2
 else
-  mode=full
-  if git -c core.quotePath=false diff --cached --name-only --no-renames | {
-    n=0
-    while IFS= read -r p; do
-      n=$((n + 1))
-      case $p in
-        *.md | docs/* | methodology/*) ;;
-        *) exit 1 ;;
-      esac
-    done
-    [ "$n" -gt 0 ]
-  }; then
-    mode=fast
-  fi
   start=$(date +%s)
-  if [ "$mode" = fast ]; then
-    sh "$top/scripts/gate.sh" --fast
-  else
-    sh "$top/scripts/gate.sh"
-  fi
+  sh "$top/scripts/gate.sh" "--$mode"
   status=$?
   if [ "$status" -ne 0 ]; then
     echo "pre-commit: the $mode gate failed (exit $status); the commit is refused" >&2
     exit 1
   fi
   if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
-    printf 'pass %s %s %s %s\n' "$tree" "$mode" "$(($(date +%s) - start))" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$log"
+    printf 'pass %s %s %s %s\n' "$tree" "$key" "$(($(date +%s) - start))" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$log"
   fi
 fi
 

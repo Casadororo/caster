@@ -1,6 +1,7 @@
 //! `xtask ci`: caster's whole local CI in one run (architecture §18). The repository has no hosted CI: the
-//! pre-commit gate (`caster.toml [gate] verify`) runs on each commit, and `xtask ci` runs before a push or a
-//! release. CONTRIBUTING.md maps every check of the former hosted workflows to its step here.
+//! commit gate (`scripts/gate.sh --commit`) runs on each commit, the full gate (`scripts/gate.sh`) before each
+//! push, and `xtask ci` before a release or a push that changes packaging, the book or the dependencies.
+//! CONTRIBUTING.md maps every check of the former hosted workflows to its step here.
 //!
 //! The steps run in order, each even when an earlier one failed (`--fail-fast` stops at the first failure), and
 //! a summary table ends the run: each step with its result, its time and its command. A step that needs a tool
@@ -987,23 +988,41 @@ mod tests {
         assert!(select(steps(&root, &nightly, &everything()), &["fmtt".to_string()]).is_err());
     }
 
+    /// The commands of scripts/gate.sh: the quoted argument of each `step '<command>'` or `step "<command>"` line.
+    fn gate_commands(gate: &str) -> Vec<&str> {
+        gate.lines()
+            .filter_map(|l| l.trim().strip_prefix("step "))
+            .filter_map(|l| {
+                let quote = l.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+                l[1..].split(quote).next()
+            })
+            .collect()
+    }
+
     #[test]
     fn the_gate_command_names_no_removed_crate() {
         let root = crate::util::workspace_root();
-        // The gate's commands: the quoted argument of each `step '<command>'` line of scripts/gate.sh.
         let gate = std::fs::read_to_string(root.join("scripts/gate.sh")).unwrap();
-        let verify: Vec<&str> = gate
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("step '"))
-            .filter_map(|l| l.split('\'').next())
-            .collect();
-        assert_eq!(verify.len(), 5, "the fast step and four full steps: {verify:?}");
+        let verify = gate_commands(&gate);
         assert!(verify.iter().all(|cmd| !cmd.contains("caster-exec")), "{verify:?}");
+        // Every crate the gate names, in a step or in its path table, is a crate under crates/.
+        let named: BTreeSet<&str> = gate
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|w| w.starts_with("caster-"))
+            .collect();
+        assert!(
+            named.contains("caster-claude") && named.contains("caster-templates"),
+            "{named:?}"
+        );
+        for name in &named {
+            assert!(root.join("crates").join(name).join("Cargo.toml").is_file(), "{name}");
+        }
+        // The full gate: xtask ci's fmt and clippy, every workspace test with the canary features, xtask check.
         let s = steps(&root, &CiArgs::default(), &everything());
         let shown = |name: &str| s.iter().find(|x| x.name == name).unwrap().shown.clone();
         assert!(verify.contains(&shown("fmt").as_str()), "{verify:?}");
         assert!(verify.contains(&shown("clippy").as_str()), "{verify:?}");
-        let gate_test = verify.iter().find(|v| v.starts_with("cargo test")).unwrap();
+        let gate_test = verify.iter().find(|v| v.starts_with("cargo test --workspace")).unwrap();
         assert!(
             gate_test.contains(&format!("--features {CANARY_FEATURES}")),
             "{gate_test}"
@@ -1013,6 +1032,76 @@ mod tests {
             verify.iter().any(|v| v.ends_with("-p xtask --locked -- check")),
             "{verify:?}"
         );
+        // The commit gate: the packages' clippy, the workspace binaries, the packages' tests with CI=true, and the
+        // canary features when caster-claude is one of them.
+        for cmd in [
+            "cargo clippy$flags --all-targets --locked -- -D warnings",
+            "cargo build --workspace --bins --locked",
+            "CI=true cargo test$flags --locked$features",
+        ] {
+            assert!(verify.contains(&cmd), "{cmd}: {verify:?}");
+        }
+        assert!(
+            gate.contains(&format!("features=' --features {CANARY_FEATURES}'")),
+            "the commit gate's canary features"
+        );
+    }
+
+    #[test]
+    fn the_gate_maps_staged_paths_to_the_packages_they_touch() {
+        let root = crate::util::workspace_root();
+        let sh = sh_program().expect("a POSIX sh (Git Bash on Windows) runs the gate");
+        let map = |paths: &str| {
+            let mut child = Command::new(&sh)
+                .arg(root.join("scripts/gate.sh"))
+                .arg("--map")
+                .current_dir(&root)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), paths.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{paths}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let cases = [
+            // Docs only: the genericity check alone, as before; methodology/ counts as docs.
+            ("README.md\ndocs/design/x.md\n", "fast"),
+            ("methodology/rules.toml\n", "fast"),
+            // Code: the packages each path names, sorted, docs adding none.
+            ("crates/caster-core/src/lib.rs\ndocs/a.md\n", "commit caster-core"),
+            (
+                "xtask/src/ci.rs\nplugin/a\ntemplates/b\nmethodology/rules.toml\ncrates/caster-core/a.rs\ncrates/caster-core/b.rs\n",
+                "commit caster-contracts caster-core caster-templates xtask",
+            ),
+            ("crates/caster-core/README.md\nfixtures/x.toml\n", "commit caster-core"),
+            // Paths the table does not name, the crate outside the workspace, and an empty list: no package.
+            ("fixtures/policy/x.toml\nschemas/v1/x.json\napp/src/a.ts\n", "commit"),
+            ("crates/caster-app/src/main.rs\n", "commit"),
+            ("", "commit"),
+            // Workspace-wide inputs, and a dir under crates/ that is not a crate: the full gate.
+            ("Cargo.lock\ncrates/caster-core/src/lib.rs\n", "full"),
+            ("Cargo.toml\n", "full"),
+            ("rust-toolchain.toml\n", "full"),
+            (".cargo/config.toml\n", "full"),
+            ("clippy.toml\n", "full"),
+            ("scripts/gate.sh\n", "full"),
+            ("scripts/git-hooks/pre-push\n", "full"),
+            ("crates/caster-removed/src/lib.rs\n", "full"),
+        ];
+        for (paths, want) in cases {
+            assert_eq!(map(paths), want, "{paths:?}");
+        }
+        // The table maps crates/<dir>/ to the package <dir>: every workspace crate is named after its dir.
+        for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+            let dir = entry.unwrap().path();
+            let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+                continue;
+            };
+            let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(manifest.contains(&format!("\nname = \"{name}\"\n")), "{name}");
+        }
     }
 
     #[test]

@@ -28,23 +28,32 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
 4. **Check the crate while you work.** `cargo check -p <crate> --all-targets --locked`, then
    `CI=true cargo test -p <crate> --locked`. A test that spawns a workspace binary finds it in the target dir
    (`caster_testkit::built_bin`), and only `cargo build --workspace --bins --locked` refreshes it: run that first,
-   or a stale binary fails tests that have nothing wrong.
+   or a stale binary fails tests that have nothing wrong. The commit gate runs the same for the packages a commit
+   touches, not for the crates that depend on them: the full gate does, before the push.
 5. **Review by risk.** Read your whole diff before committing. Get one independent review (a Sonnet subagent
    given the diff and the intent only, asked for at most 12 findings) when the change touches a safety surface:
    hooks, policy, owner acts, protected paths, the gate or push hooks, credentials, or what an engine step may do.
    Fix what holds and say in the commit body what you rejected and why. A release gets the lens review (safety,
    contracts, docs truth) before its tag.
-6. **Commit once, through the gate.** Fold the work into one commit. The pre-commit hook runs `scripts/gate.sh`:
-   the full gate (fmt, clippy, every workspace test, `xtask check`; about 9 minutes) or, for a docs-only change, the
-   genericity check; never skip it. Short of memory, prefix the commit with `CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4`.
-   The subject is `<area>: <summary>` (`engine:`, `app:`, `hooks:`, `docs:`, `process:`, …) and the body says what
-   changed, why, and what was verified. A change a user can see adds a line to
-   `CHANGELOG.md` under `[Unreleased]`.
-7. **Integrate linearly.** `git fetch origin`, then `git rebase origin/foundation`. When the rebase moved the
-   commit, gate it again with `sh scripts/gate.sh` (a rebase runs no hook). No merge commits, no back-merges.
+6. **Commit once, through the commit gate.** Fold the work into one commit. The pre-commit hook runs
+   `scripts/gate.sh --commit`: fmt, genericity, then clippy, the workspace binaries and the tests of the packages
+   the staged paths touch (`crates/<dir>/` its crate, `xtask/` xtask, `templates/` and `plugin/` caster-templates,
+   `methodology/` caster-contracts; other paths, `crates/caster-app/` included, none). A staged `Cargo.toml`,
+   `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `scripts/gate.sh` or hook takes the full gate
+   instead, and a docs-only change the genericity check alone. Never skip it. Short of memory, prefix the commit
+   with `CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4`. The subject is `<area>: <summary>` (`engine:`, `app:`,
+   `hooks:`, `docs:`, `process:`, …) and the body says what changed, why, and what was verified. A change a user
+   can see adds a line to `CHANGELOG.md` under `[Unreleased]`.
+7. **The full gate once per batch; integrate linearly.** `sh scripts/gate.sh` is the full gate (fmt, clippy, every
+   workspace test, `xtask check`; about 10 minutes). Run it on a clean worktree at the tip of the unpushed chain
+   every few changes and always before a push; it checks the tip, not each commit of the chain. A pass is recorded
+   for the tip's tree in `<git common dir>/gate.log` (never write it by hand). To integrate: `git fetch origin`,
+   then `git rebase origin/foundation`; a rebase makes new trees and runs no hook, so the full gate runs again on
+   the rebased tip. No merge commits, no back-merges.
 8. **Push when the owner says so**, with `git push origin HEAD:foundation`: the pre-push hook allows only
-   `foundation` and `main`, only as a fast-forward, never a delete. Then, from the main checkout:
-   `git pull --ff-only`, `git worktree remove .claude/worktrees/<name>` and `git branch -d <name>`.
+   `foundation` and `main`, only as a fast-forward, never a delete, and only a tip whose tree has a full pass; when
+   the pushed tip is HEAD of a clean worktree without one, the hook runs the full gate first. Then, from the main
+   checkout: `git pull --ff-only`, `git worktree remove .claude/worktrees/<name>` and `git branch -d <name>`.
 
 ## Working well and cheaply
 
@@ -94,7 +103,8 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
 | Test a crate | `CI=true cargo test -p <crate> --locked` (after `cargo build --workspace --bins --locked`) |
 | Lint the workspace | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | Format | `cargo fmt --all`, then `cargo fmt --all -- --check` |
-| The full gate, without committing | `sh scripts/gate.sh` (`--fast`: the docs-only check) |
+| The full gate, on the tip before a push | `sh scripts/gate.sh` (records its pass on a clean worktree) |
+| The commit gate, on the staged paths | `sh scripts/gate.sh --commit` (`--fast`: the docs-only check) |
 | Genericity of the tree or the index | `cargo run -p xtask --locked -- genericity` (`--untracked`, `--staged`) |
 | Other xtask checks | `cargo run -p xtask --locked -- <schemas\|manifests\|rules\|capabilities\|...>` |
 | Local CI, before a release | `cargo run -p xtask --locked -- ci` (there is no hosted CI) |

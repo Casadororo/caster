@@ -1,6 +1,9 @@
 #!/bin/sh
 # The repository's pre-push hook (core.hooksPath = scripts/git-hooks; AGENTS.md). Plain git, no caster.
 # A push goes only to origin, only for foundation or main, never deletes a branch and is always a fast-forward.
+# The full gate must have passed for each pushed tip: `pass <tree> full` in <git common dir>/gate.log, which
+# `sh scripts/gate.sh` records on a clean worktree (and the pre-commit hook for a commit that took the full gate).
+# When that pass is missing and the tip is HEAD of a clean worktree, the full gate runs here first.
 
 refuse() {
   echo "pre-push: push refused: $1" >&2
@@ -8,6 +11,15 @@ refuse() {
 }
 
 [ "$1" = "origin" ] || refuse "the only push target is origin, not $1"
+
+top=$(git rev-parse --show-toplevel) || exit 1
+common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P) || exit 1
+log="$common/gate.log"
+
+# Whether the full gate passed for a tree.
+passed() {
+  [ -f "$log" ] && grep -q "^pass $1 full " "$log"
+}
 
 while read -r lref lsha rref rsha; do
   [ -n "$lref" ] || continue
@@ -29,5 +41,18 @@ while read -r lref lsha rref rsha; do
       git merge-base --is-ancestor "$rsha" "$lsha" || refuse "$branch is not a fast-forward of origin/$branch"
       ;;
   esac
+
+  tree=$(git rev-parse -q --verify "$lsha^{tree}") || refuse "cannot read the tree of $lsha"
+  passed "$tree" && continue
+  short=$(git rev-parse --short "$lsha")
+  if [ "$lsha" != "$(git rev-parse -q --verify HEAD)" ]; then
+    refuse "the full gate has not passed for $short, which is not HEAD here; in a clean worktree at it (git switch --detach $short), run sh scripts/gate.sh, then push again"
+  fi
+  if [ -n "$(git --no-optional-locks status --porcelain --untracked-files=normal)" ]; then
+    refuse "the full gate has not passed for $short and the worktree has changes; commit or stash them, run sh scripts/gate.sh, then push again"
+  fi
+  echo "pre-push: the full gate has not passed for $short (a rebase or an amend makes a new tree); running it" >&2
+  (cd "$top" && sh scripts/gate.sh --full) </dev/null || refuse "the full gate failed on $short"
+  passed "$tree" || refuse "the full gate passed but recorded no pass for $short (the worktree changed during the run); run sh scripts/gate.sh, then push again"
 done
 exit 0
