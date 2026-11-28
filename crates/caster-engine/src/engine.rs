@@ -813,8 +813,9 @@ impl Engine {
         (self.word, &self.reason)
     }
 
-    /// Takes the lock, records `engine.started`, and recovers the steps an earlier engine left running or
-    /// cancelled (engine §8). The engine runs while the guard lives.
+    /// Takes the lock, records `engine.started`, prunes the specialist contracts no step that may still run names
+    /// ([`crate::contract::prune`]), and recovers the steps an earlier engine left running or cancelled (engine §8).
+    /// The engine runs while the guard lives.
     pub fn open(&mut self) -> Result<store::EngineLockGuard, CasterError> {
         let ctx = self.ctx()?;
         let now = ctx.now();
@@ -833,6 +834,7 @@ impl Engine {
         ev.version = VERSION.to_string();
         ev.note = note;
         store::record(&self.ops, Event::EngineStarted(ev))?;
+        crate::contract::prune(&self.ops, &files::read_steps(&self.ops));
         self.recover(&ctx);
         self.write_state(&ctx)?;
         Ok(guard)

@@ -1187,6 +1187,12 @@ export interface StepAgent {
    * the step starts (specialists §3.5, §9.2); absent for a step of no specialist.
    */
   specialist?: string | null;
+  /**
+   * The revision of the specialist contract the step started with, the first 8 hex characters of the SHA-256 of
+   * its text, which name its file `@ops/engine/contracts/<kind>-<specialist>-<rev>.md` (specialists §3.5, §9.2).
+   * Absent for a step of no specialist and for a control, which get the plain `<kind>.md`.
+   */
+  contract_rev?: string | null;
 }
 
 /** What an agent step cost, from its final result message. */

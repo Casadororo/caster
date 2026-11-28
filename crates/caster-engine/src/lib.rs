@@ -10,12 +10,14 @@
 //! - [`Engine`]: the lock, the loop, the tick, recovery, the usage-limit hold and the stop;
 //! - [`plan`]: what a tick may start (engine §6);
 //! - [`Agents`]: the agent side; [`ClaudeAgents`] runs its steps as `claude -p` sessions (`caster_claude::headless`);
+//! - [`contract`]: the contract a step's system prompt appends, a specialist's rendered from the integration head;
 //! - [`mech`]: the mechanical steps;
 //! - [`sessions`]: the Claude sessions the engine reads, at most once a minute;
 //! - [`store`]: what the engine writes.
 
 pub mod agents;
 pub mod claude;
+pub mod contract;
 mod engine;
 pub mod mech;
 #[cfg(any(test, feature = "fake-agents"))]

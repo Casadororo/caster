@@ -89,6 +89,13 @@ pub fn specialist_of<'a>(cfg: &'a ProjectConfig, slice: &str) -> Option<&'a str>
     )
 }
 
+/// Whether a step of `slice` is a control (`<TRACK>0-C<n>` under the project's `[ids]` grammar, specialists §1.3,
+/// §6.3): a baseline rebuilt without the specialist's block, so its contract is the plain one (§9.2). False for an
+/// ID outside the grammar, or when the grammar does not compile.
+pub fn is_control_slice(cfg: &ProjectConfig, slice: &str) -> bool {
+    IdGrammar::from_cfg(&cfg.ids).is_ok_and(|g| g.is_control_id(slice))
+}
+
 /// The globs of one specialist that compile.
 #[derive(Default)]
 struct Usable {

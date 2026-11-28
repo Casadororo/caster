@@ -23,6 +23,11 @@ pub use caster_core::config::specialist_of;
 /// (docs/design/specialists.md §5.1, R-SPEC-04): [`caster_core::config::DisplayNames`].
 pub use caster_core::config::DisplayNames;
 
+/// Whether a step of a slice is a control, whose contract gets no specialist block, and whether an ID is a
+/// specialist's, before it names a file (docs/design/specialists.md §9.2): [`caster_core::config::is_control_slice`],
+/// [`caster_core::config::is_specialist_id`].
+pub use caster_core::config::{is_control_slice, is_specialist_id};
+
 /// The engine's directory in the ops dir.
 pub const ENGINE_DIR: &str = "engine";
 /// The lock file in the engine's directory.

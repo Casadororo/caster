@@ -491,6 +491,13 @@
             "string",
             "null"
           ]
+        },
+        "contract_rev": {
+          "description": "The revision of the specialist contract the step started with, the first 8 hex characters of the SHA-256 of\nits text, which name its file `@ops/engine/contracts/<kind>-<specialist>-<rev>.md` (specialists §3.5, §9.2).\nAbsent for a step of no specialist and for a control, which get the plain `<kind>.md`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

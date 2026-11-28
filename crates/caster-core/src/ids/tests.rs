@@ -394,4 +394,27 @@ fn charter_track_id_grammar() {
     assert!(!g.is_charter_id("DOC0-E1"));
     assert!(!g.is_charter_id("0"));
     assert!(!g.is_charter_id("not an id"));
+    // A control is a charter ID's sibling, never a charter ID.
+    assert!(!g.is_charter_id("DOC0-C2"));
+}
+
+#[test]
+fn control_id_is_a_charter_track_c_step() {
+    let g = IdGrammar::default();
+    assert!(g.is_control_id("DOC0-C2"));
+    assert!(g.is_control_id("G0-C10"));
+    // the charter track alone, its S and T steps, a work track, a digit before the zero, a C without a number,
+    // and text that is no ID
+    for id in [
+        "DOC0",
+        "DOC0-S1",
+        "DOC0-T2",
+        "DOC1-C2",
+        "DOC10-C1",
+        "DOC0-C",
+        "DOC0-CX",
+        "not an id",
+    ] {
+        assert!(!g.is_control_id(id), "{id}");
+    }
 }

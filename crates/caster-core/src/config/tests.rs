@@ -1708,3 +1708,14 @@ fn specialist_of_a_slice_is_its_charters_or_its_slices_globs() {
     // A paused specialist still owns its slices: pausing is the scheduler's, not the mapping's.
     assert!(team().specialists["alpha"].paused);
 }
+
+#[test]
+fn control_slice_is_a_charter_track_c_step_of_the_grammar() {
+    let c = team();
+    // A control may still be a specialist's slice by a glob: its contract only drops the block.
+    assert!(is_control_slice(&c, "DOC0-C2"));
+    assert_eq!(specialist_of(&c, "DOC0-C2"), Some("alpha"));
+    for slice in ["DOC0-S1", "DOC1-C2", "doc0-c2", ""] {
+        assert!(!is_control_slice(&c, slice), "{slice:?}");
+    }
+}

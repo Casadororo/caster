@@ -1094,3 +1094,60 @@ fn step_agent_records_specialist_of_slice_track() {
     );
     engine.shutdown("test over").unwrap();
 }
+
+/// Specialists §9.2: at engine start, every specialist contract (`<kind>-<id>-<rev8>.md`) that no step that may
+/// still run or resume names is removed: a step waiting on the owner, held by a usage limit or cancelled and
+/// resumable keeps the file its kind, specialist and rev name; a done, failed or cancelled-for-good step does not,
+/// nor does another rev of the same pair. The plain contracts and other files stay.
+#[test]
+fn stale_contract_revisions_are_pruned_at_engine_start() {
+    let project = Project::new();
+    let ops = project.ops();
+    let dir = files::dir(&ops).join("contracts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let record = |seq: u32, kind: StepKind, state: StepState, resumable: bool, rev: &str| {
+        let mut r = running_agent(&format!("20260101-{seq:04}-{}-DOC1-S1", kind.as_str()), kind, "DOC1-S1");
+        r.state = state;
+        r.resumable = resumable;
+        let a = r.agent.as_mut().unwrap();
+        a.specialist = Some("alpha".into());
+        a.contract_rev = Some(rev.into());
+        store::write_step(&ops, &r).unwrap();
+    };
+    record(1, StepKind::Build, StepState::WaitingOwner, false, "11111111");
+    record(2, StepKind::Review, StepState::Limited, false, "22222222");
+    record(3, StepKind::Fix, StepState::Cancelled, true, "33333333");
+    record(4, StepKind::Decide, StepState::Cancelled, false, "44444444");
+    record(5, StepKind::Brief, StepState::Done, false, "55555555");
+    record(6, StepKind::Plan, StepState::Failed, false, "66666666");
+    let kept = [
+        "build-alpha-11111111.md",
+        "review-alpha-22222222.md",
+        "fix-alpha-33333333.md",
+        "build.md",
+        "notes.txt",
+        "build-alpha-0123.md",
+    ];
+    let pruned = [
+        "build-alpha-aaaaaaaa.md",
+        "decide-alpha-44444444.md",
+        "brief-alpha-55555555.md",
+        "plan-alpha-66666666.md",
+        "review-gone-22222222.md",
+    ];
+    for name in kept.iter().chain(&pruned) {
+        std::fs::write(dir.join(name), "x").unwrap();
+    }
+    let (mut engine, _calls) = engine_with(&project, Script::default());
+    let _guard = engine.open().unwrap();
+    let mut left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    let mut want: Vec<String> = kept.iter().map(|s| s.to_string()).collect();
+    want.sort();
+    assert_eq!(left, want);
+    engine.shutdown("test over").unwrap();
+}

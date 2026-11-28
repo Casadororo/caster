@@ -1362,3 +1362,18 @@ fn step_agent_specialist_roundtrips_and_defaults_none() {
     assert_eq!(back.specialist.as_deref(), Some("alpha"));
     assert_eq!(serde_json::to_value(&agent).unwrap()["specialist"], "alpha");
 }
+
+#[test]
+fn step_agent_contract_rev_roundtrips_and_defaults_none() {
+    let old = json!({"role":"lane","model":"opus","session_id":"s","pid":null,"pid_started":null,"cwd":"/w",
+                     "specialist":"alpha"});
+    let agent: engine::StepAgent = serde_json::from_value(old).unwrap();
+    assert_eq!(agent.contract_rev, None);
+    assert!(serde_json::to_value(&agent).unwrap().get("contract_rev").is_none());
+
+    let mut agent = engine::StepAgent::default();
+    agent.specialist = Some("alpha".into());
+    agent.contract_rev = Some("0123abcd".into());
+    assert_eq!(round_trip(&agent).contract_rev.as_deref(), Some("0123abcd"));
+    assert_eq!(serde_json::to_value(&agent).unwrap()["contract_rev"], "0123abcd");
+}

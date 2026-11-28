@@ -311,9 +311,9 @@ fn slice_new_input(e: &PlanEntry, commit: bool) -> serde_json::Value {
 /// Checks a plan step's slices before any `slice new` (E3), and returns them cleaned (trimmed, a title on one
 /// line): at least one slice and at most [`PLAN_MAX`]; each ID one of the project's grammar (checked by `slice new`
 /// itself, under `--plan`, which writes nothing), able to name a lane dir, listed once, with a title (no secret-like
-/// text: `secrets::guard`, as for a decision's reason), and not planned already unless as this very entry; each
-/// dependency a slice listed before it or planned already, never itself. The problems otherwise, one line each: they
-/// go back to the planner once.
+/// text: `secrets::guard`, as for a decision's reason), and not planned already unless as this very entry, nor a new
+/// control (`<TRACK>0-C<n>`, whose steps get no specialist block); each dependency a slice listed before it or
+/// planned already, never itself. The problems otherwise, one line each: they go back to the planner once.
 pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec<PlanEntry>, Vec<String>> {
     let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut problems: Vec<String> = Vec::new();
@@ -380,6 +380,16 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
             )),
             Some(_) => {}
             None => {
+                // A control's steps get no specialist block (specialists §9.2): a plan step must not make one.
+                if ctx
+                    .project()
+                    .is_ok_and(|p| caster_state::engine::is_control_slice(&p.config, &id))
+                {
+                    problems.push(format!(
+                        "{shown} is a control (`<TRACK>0-C<n>`), whose steps run without their specialist's rules; a \
+                         plan step may not make one"
+                    ));
+                }
                 // `slice new` under --plan checks the ID and the dependencies against the grammar, and writes nothing.
                 let input = slice_new_input(&entry, false);
                 if let Err(e) = reg.run_json(&dry, "slice.new", input) {

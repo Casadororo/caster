@@ -237,15 +237,11 @@ impl IdGrammar {
     pub fn charter_track_id(&self, id: &str) -> Option<String> {
         let id = self.parse(id)?;
         let t = id.track.as_str();
-        let stem = t.strip_suffix('0')?;
-        if stem.is_empty() || stem.ends_with(|c: char| c.is_ascii_digit()) {
+        if !charter_shaped(t) {
             return None;
         }
         if let Some(step) = id.step.as_deref() {
-            let n = step.strip_prefix('S')?;
-            if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
+            numbered(step, 'S')?;
         }
         Some(t.to_string())
     }
@@ -254,6 +250,26 @@ impl IdGrammar {
     pub fn is_charter_id(&self, id: &str) -> bool {
         self.charter_track_id(id).is_some()
     }
+
+    /// Whether `id` is a control: a step `C<n>` of a charter track, `<TRACK>0-C<n>` (specialists §1.3, §6.3), a
+    /// baseline rebuilt without the specialist's block.
+    pub fn is_control_id(&self, id: &str) -> bool {
+        self.parse(id)
+            .is_some_and(|id| charter_shaped(&id.track) && id.step.as_deref().and_then(|s| numbered(s, 'C')).is_some())
+    }
+}
+
+/// Whether a track is a charter track's shape: ending in `0` that is not preceded by a digit (`DOC0`, not `DOC10`).
+fn charter_shaped(track: &str) -> bool {
+    track
+        .strip_suffix('0')
+        .is_some_and(|stem| !stem.is_empty() && !stem.ends_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The number of a step `<letter><digits>`, as written; `None` for any other step.
+fn numbered(step: &str, letter: char) -> Option<&str> {
+    let n = step.strip_prefix(letter)?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(n)
 }
 
 /// The short form of an ID: its step, or the whole ID when it has none (`G28-E6B` -> `E6B`, `D1` -> `D1`).

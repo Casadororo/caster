@@ -737,6 +737,10 @@ failing artifact (the DPS table, the trace), never a commit.
 
 - `write_contract` (`claude.rs:1107-1115`) writes `contracts/<kind>-<id>-<rev8>.md` through
   `caster_templates::specialist_contract`; a control gets no block; unused revisions are pruned at engine start.
+  As built (SP2.b, `crates/caster-engine/src/contract.rs`): `rev8` is the first 8 hex characters of the SHA-256 of
+  the contract's text, so a name is one text and holds across commits that do not change it; the step records it
+  (`StepAgent.contract_rev`); a session rebuilt after a restart points at that file without rendering again;
+  "unused" is named by no step that may still run or resume.
 - **A nonce, not a probe.** Each contract carries a nonce that a specialist's first step after a Claude Code version
   change must echo (fact S4); otherwise the specialist pauses with a card. No probe step kind is added.
 - `ClaudeAgents::start` (`claude.rs:1701`) sets `agent.specialist`. `launch_agent` (`engine.rs:1392-1402`) and

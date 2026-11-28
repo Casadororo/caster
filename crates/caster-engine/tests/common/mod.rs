@@ -20,6 +20,10 @@ use std::time::Duration;
 pub const PROJECT: &str = "demo";
 pub const VERIFY: &str = "test -f README.md";
 
+/// The charter [`Project::team`] gives each specialist: a never-list and a no-penalty exit, as a hired one has.
+pub const CHARTER: &str = "# Charter\n\n## Never\n\n- Never write outside the owned paths.\n\n## No-penalty exit\n\n\
+                           When the work cannot be done within these rules, say so and stop.\n";
+
 /// A path with forward slashes.
 pub fn fwd(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
@@ -332,7 +336,7 @@ impl Project {
 
     /// A team of two specialists (specialists §3.1) with neutral IDs, `head` on the `CORE` tracks and `alpha` on the
     /// `DOC` tracks, `alpha`'s `models` table being `models` (TOML, such as `lane = "x"`); the file goes to schema 2,
-    /// committed as the owner.
+    /// committed as the owner, and each specialist gets the charter [`CHARTER`], which its steps' contracts need.
     pub fn team(&self, models: &str) {
         let path = self.root().join("caster.toml");
         let text = std::fs::read_to_string(&path).unwrap();
@@ -342,6 +346,32 @@ impl Project {
             "\n[specialists.head]\nname = \"Lead\"\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\n\n\
              [specialists.alpha]\nname = \"Ana\"\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nmodels = {{ {models} }}\n"
         ));
+        for id in ["head", "alpha"] {
+            self.canon(id, &[("charter.md", Some(CHARTER))]);
+        }
+    }
+
+    /// Writes (`Some`) or removes (`None`) files of `specialists/<id>/canon/` (a name may hold a `/`) and commits them
+    /// as the owner, on the branch the main checkout is on.
+    pub fn canon(&self, id: &str, files: &[(&str, Option<&str>)]) {
+        let dir = self.root().join("specialists").join(id).join("canon");
+        for (name, text) in files {
+            let path = dir.join(name);
+            match text {
+                Some(t) => {
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(&path, t).unwrap();
+                }
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+        }
+        self.repo.git(&["add", "-A", "--", "specialists"]);
+        self.repo.git(&[
+            "commit",
+            "-q",
+            "-m",
+            "Owner 2026-01-01: write the canon\n\nCaster-Stage: owner",
+        ]);
     }
 
     /// Pushes main to the origin (the setup's commits), so no push action waits.

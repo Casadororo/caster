@@ -3532,3 +3532,332 @@ fn display_name_never_reaches_any_prompt() {
     let shown = project.op("review.show", json!({"id": S1}));
     assert_eq!(shown["review"]["findings"][0]["summary"], finding);
 }
+
+/// The contract a start passed its run (`--append-system-prompt-file`), from the run's dump; `None` for a resume.
+fn contract_of(dump: &Value) -> Option<PathBuf> {
+    let args = dump["args"].as_array()?;
+    let at = args.iter().position(|a| a == "--append-system-prompt-file")?;
+    args.get(at + 1)?.as_str().map(PathBuf::from)
+}
+
+/// The fixture charter with its one rule replaced by `rule`.
+fn charter_with(rule: &str) -> String {
+    CHARTER.replace("Never write outside the owned paths.", rule)
+}
+
+/// The names of the files of the contracts directory.
+fn contract_names(project: &Project) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(files::dir(&project.ops()).join("contracts"))
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// Specialists §3.5, §9.2: a specialist's step gets `contracts/build-<id>-<rev8>.md`, its block rendered from the
+/// integration branch's head commit, never from the lane's worktree (whose branch keeps an older charter) nor from
+/// the main checkout's uncommitted text. The step records the rev. After a restart the session resumes without the
+/// contract and nothing is rendered again (a newer charter on the integration branch makes no file); the start's
+/// file outlives the restart's prune, an unnamed revision does not.
+#[test]
+fn contract_carries_charter_from_integration_head() {
+    const DOC: &str = "DOC1-S1";
+    const LANE_RULE: &str = "Never touch the lane marker.";
+    const HEAD_RULE: &str = "Never touch the head marker.";
+    const COPY_RULE: &str = "Never touch the working copy marker.";
+    const NEWER_RULE: &str = "Never touch the newer marker.";
+    let project = Project::new();
+    project.team("");
+    project.canon("alpha", &[("charter.md", Some(&charter_with(LANE_RULE)))]);
+    project.briefed(DOC, "Add the guide", FILE);
+    project.git(&["branch", &format!("lane/{DOC}")]);
+    project.canon("alpha", &[("charter.md", Some(&charter_with(HEAD_RULE)))]);
+    project.push();
+    let charter_file = project.root().join("specialists/alpha/canon/charter.md");
+    std::fs::write(&charter_file, charter_with(COPY_RULE)).unwrap();
+    let queue = Queue::new(&project);
+    for name in ["01-build", "02-build-resumed"] {
+        queue.push(
+            name,
+            &[init(), said("Building.")],
+            &[
+                ("FAKE_EXEC_DELAY_MS", "60000".into()),
+                ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump(&name[..2]))),
+                (
+                    "FAKE_EXEC_PID_FILE",
+                    fwd(&queue.dir.join(format!("{}.pid", &name[..2]))),
+                ),
+            ],
+        );
+    }
+    let mut engine_a = engine_for(&project, agents(), &queue);
+    let guard = engine_a.open().unwrap();
+    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+        first(&project, StepKind::Build).is_some_and(|s| s.state == StepState::Running && s.agent.is_some())
+            && queue.dump("01").is_file()
+    });
+    let rec = first(&project, StepKind::Build).unwrap();
+    let agent = rec.agent.clone().unwrap();
+    let contract = contract_of(&queue.read_dump("01")).expect("the start passes its contract");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    let rev = agent.contract_rev.clone().expect("the step records its contract's rev");
+    assert_eq!(&caster_io::fsx::sha256_hex(text.as_bytes())[..8], rev);
+    assert_eq!(
+        fwd(&contract),
+        fwd(&files::dir(&project.ops()).join(format!("contracts/build-alpha-{rev}.md")))
+    );
+    assert!(text.contains(&format!("- {HEAD_RULE}\n")), "{text}");
+    for other in [LANE_RULE, COPY_RULE] {
+        assert!(!text.contains(other), "{text}");
+    }
+    // The lane's worktree holds the older charter: the block did not come from it.
+    let lane_charter =
+        std::fs::read_to_string(Path::new(&agent.cwd).join("specialists/alpha/canon/charter.md")).unwrap();
+    assert!(lane_charter.contains(LANE_RULE), "{lane_charter}");
+
+    // The owner stops the engine and commits a newer charter; an unnamed revision lies in the contracts directory.
+    engine_a.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    std::fs::write(&charter_file, charter_with(HEAD_RULE)).unwrap();
+    project.canon("alpha", &[("charter.md", Some(&charter_with(NEWER_RULE)))]);
+    let stale = files::dir(&project.ops()).join("contracts/build-alpha-00000000.md");
+    std::fs::write(&stale, "stale").unwrap();
+    let mut engine_b = engine_for(&project, agents(), &queue);
+    let _guard = engine_b.open().unwrap();
+    tick_until(&mut engine_b, &project, "the resume runs", 60, |_| {
+        queue.dump("02").is_file()
+    });
+    let dump = queue.read_dump("02");
+    assert_eq!(dump["args"][1], "--resume", "{dump:#}");
+    assert_eq!(
+        contract_of(&dump),
+        None,
+        "a resume does not pass the contract: {dump:#}"
+    );
+    let resumed = files::read_step(&project.ops(), &rec.step).unwrap();
+    assert_eq!(resumed.agent.unwrap().contract_rev, Some(rev.clone()));
+    assert!(!stale.exists(), "no step names the stale revision");
+    assert_eq!(
+        std::fs::read_to_string(&contract).unwrap(),
+        text,
+        "the step's own contract stays"
+    );
+    let builds: Vec<String> = contract_names(&project)
+        .into_iter()
+        .filter(|n| n.starts_with("build-alpha-"))
+        .collect();
+    assert_eq!(
+        builds,
+        [format!("build-alpha-{rev}.md")],
+        "the restart rendered nothing"
+    );
+    engine_b.shutdown("test over").unwrap();
+}
+
+/// Specialists §3.5, §9.2: one contract file per (kind, specialist, rev), the rev being the first 8 hex characters
+/// of the SHA-256 of its text: a commit that leaves the canon as it was keeps the name, a canon change makes a new
+/// one beside the old, and another kind or specialist has its own. The block quotes the charter, indexes the
+/// standards and quotes the notes, display names replaced in each.
+#[test]
+fn contract_file_is_per_kind_specialist_and_rev() {
+    use caster_engine::contract;
+    let project = Project::new();
+    project.team("");
+    let charter = "# Charter: Ana\n\n## Never\n\n- Never write outside the owned paths.\n- Never take Lead's paths.\n\n\
+                   ## No-penalty exit\n\nWhen the work cannot be done within these rules, tell ANA's owner and stop.\n";
+    project.canon(
+        "alpha",
+        &[
+            ("charter.md", Some(charter)),
+            (
+                "standards.md",
+                Some("# Standards: Ana\n\n## Tests Ana runs\n\n- a rule\n\n## Structure\n\n- another\n"),
+            ),
+            ("notes.md", Some("Ana prefers short guides; Lead agrees.\n")),
+        ],
+    );
+    let ctx = project.ctx();
+    let build = contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S1").unwrap();
+    let text = std::fs::read_to_string(&build.path).unwrap();
+    let rev = build.rev.clone().unwrap();
+    assert_eq!(&caster_io::fsx::sha256_hex(text.as_bytes())[..8], rev);
+    assert_eq!(
+        fwd(&build.path),
+        fwd(&files::dir(&project.ops()).join(format!("contracts/build-alpha-{rev}.md")))
+    );
+    let plain = caster_templates::engine_contract("build").unwrap();
+    assert!(text.starts_with(plain.trim_end()), "{text}");
+    for part in [
+        "- Never write outside the owned paths.\n".to_string(),
+        format!("- Never take {HEAD_SAID}'s paths.\n"),
+        format!(
+            "No-penalty exit: When the work cannot be done within these rules, tell {ALPHA_SAID}'s owner and stop.\n"
+        ),
+        format!("- Tests {ALPHA_SAID} runs: `specialists/alpha/canon/standards.md`\n"),
+        "- Structure: `specialists/alpha/canon/standards.md`\n".to_string(),
+        format!("{ALPHA_SAID} prefers short guides; {HEAD_SAID} agrees."),
+    ] {
+        assert!(text.contains(&part), "{part:?} in {text}");
+    }
+    assert!(display_names_in(&text).is_empty(), "{text}");
+
+    // An unrelated commit keeps the name and the text.
+    std::fs::write(project.root().join("other.txt"), "x\n").unwrap();
+    project.git(&["add", "--", "other.txt"]);
+    project.git(&["commit", "-q", "-m", "Owner 2026-01-01: other\n\nCaster-Stage: owner"]);
+    assert_eq!(
+        contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S2").unwrap(),
+        build
+    );
+    assert_eq!(std::fs::read_to_string(&build.path).unwrap(), text);
+    // Another kind, another specialist.
+    let review = contract::write(&ctx, StepKind::Review, Some("alpha"), "DOC1-S1").unwrap();
+    let head = contract::write(&ctx, StepKind::Build, Some("head"), "CORE1-S1").unwrap();
+    let name = |w: &contract::Written| w.path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name(&review).starts_with("review-alpha-"), "{}", name(&review));
+    assert!(name(&head).starts_with("build-head-"), "{}", name(&head));
+    // A canon change: a new revision beside the old one.
+    project.canon("alpha", &[("notes.md", Some("Keep the guides short.\n"))]);
+    let changed = contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S1").unwrap();
+    assert_ne!(changed.rev, build.rev);
+    assert!(changed.path.is_file() && build.path.is_file());
+    assert!(
+        std::fs::read_to_string(&changed.path)
+            .unwrap()
+            .contains("Keep the guides short.")
+    );
+}
+
+/// Specialists §9.2: a step of no specialist keeps the 0.2 contract, `contracts/<kind>.md` with caster's template
+/// text and no rev, in a project that has specialists too.
+#[test]
+fn contract_without_specialist_is_unchanged() {
+    use caster_engine::contract;
+    let project = Project::new();
+    project.team("");
+    let ctx = project.ctx();
+    for slice in [S1, "DOC1-S1", ""] {
+        let w = contract::write(&ctx, StepKind::Build, None, slice).unwrap();
+        assert_eq!(w.rev, None);
+        assert_eq!(
+            fwd(&w.path),
+            fwd(&files::dir(&project.ops()).join("contracts/build.md"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(&w.path).unwrap(),
+            caster_templates::engine_contract("build").unwrap()
+        );
+    }
+    assert_eq!(contract_names(&project), ["build.md"]);
+}
+
+/// Specialists §1.3, §9.2: a control (`<TRACK>0-C<n>`) gets the plain contract and no block, even of a specialist
+/// whose canon has no charter: it reads no canon. A charter step of the same specialist does, and is refused.
+#[test]
+fn contract_for_control_step_has_no_specialist_block() {
+    use caster_engine::contract;
+    let project = Project::new();
+    project.team("");
+    project.canon("alpha", &[("charter.md", None)]);
+    let ctx = project.ctx();
+    let control = contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC0-C1").unwrap();
+    assert_eq!(control.rev, None);
+    assert_eq!(
+        fwd(&control.path),
+        fwd(&files::dir(&project.ops()).join("contracts/build.md"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(&control.path).unwrap(),
+        caster_templates::engine_contract("build").unwrap()
+    );
+    assert!(contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC0-S1").is_err());
+}
+
+/// Specialists §3.5: a specialist's step never runs without its rules. A charter that lacks its no-penalty exit, or
+/// is not at the integration head, refuses the contract, naming the file and what it lacks; the engine's step then
+/// fails to start, and no run is spawned.
+#[test]
+fn specialist_step_without_charter_rules_does_not_start() {
+    use caster_engine::contract;
+    const DOC: &str = "DOC1-S1";
+    let project = Project::new();
+    project.team("");
+    let no_exit = CHARTER.split("## No-penalty exit").next().unwrap().to_string();
+    project.canon("alpha", &[("charter.md", Some(&no_exit))]);
+    let ctx = project.ctx();
+    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC).unwrap_err();
+    assert_eq!(e.code, caster_contracts::ErrorCode::Usage, "{e:?}");
+    assert!(
+        e.message.starts_with("specialists/alpha/canon/charter.md at main ")
+            && e.message.contains(" lacks a `## No-penalty exit`: "),
+        "{}",
+        e.message
+    );
+    // A canon file over 256 KiB, and a charter that is a directory, refuse it too.
+    project.canon(
+        "alpha",
+        &[
+            ("charter.md", Some(CHARTER)),
+            ("notes.md", Some(&"n".repeat(256 * 1024 + 1))),
+        ],
+    );
+    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC).unwrap_err();
+    assert!(
+        e.message.starts_with("specialists/alpha/canon/notes.md at main ") && e.message.contains(" is over 256 KiB"),
+        "{}",
+        e.message
+    );
+    project.canon("alpha", &[("notes.md", None), ("charter.md", None)]);
+    project.canon("alpha", &[("charter.md/rules.md", Some(CHARTER))]);
+    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC).unwrap_err();
+    assert!(
+        e.message
+            .starts_with("specialists/alpha/canon/charter.md is not a regular file at main "),
+        "{}",
+        e.message
+    );
+    project.canon("alpha", &[("charter.md/rules.md", None)]);
+    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC).unwrap_err();
+    assert_eq!(e.code, caster_contracts::ErrorCode::NotFound, "{e:?}");
+
+    project.briefed(DOC, "Add the guide", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    queue.push("01-build", &[init(), result("Built.", None)], &[]);
+    let build = run_until_ended(&project, agents(), &queue, StepKind::Build);
+    assert_eq!(build.state, StepState::Failed, "{build:#?}");
+    let error = build.error.clone().unwrap();
+    assert!(
+        error.starts_with(
+            "the agent did not start: specialist `alpha` has no specialists/alpha/canon/charter.md at main "
+        ),
+        "{error}"
+    );
+    assert_eq!(queue.left(), 1, "no run was spawned");
+    assert_eq!(build.agent.unwrap().specialist.as_deref(), Some("alpha"));
+}
+
+/// Specialists §9.2: a control's steps run without their specialist's block, so a plan step (an agent's output) may
+/// not make one; a work slice of the same specialist passes.
+#[test]
+fn a_plan_step_cannot_make_a_control() {
+    let project = Project::new();
+    project.team("");
+    let entries = [
+        caster_contracts::engine::PlanEntry::new("DOC0-C1", "Rebuild the guide", vec![]),
+        caster_contracts::engine::PlanEntry::new("DOC1-S1", "Add the guide", vec![]),
+    ];
+    let problems = mech::check_plan(&caster::registry(), &project.ctx(), &entries).unwrap_err();
+    assert_eq!(
+        problems,
+        [
+            "`DOC0-C1` is a control (`<TRACK>0-C<n>`), whose steps run without their specialist's rules; a plan step \
+          may not make one"
+        ]
+    );
+    assert!(mech::check_plan(&caster::registry(), &project.ctx(), &entries[1..]).is_ok());
+}

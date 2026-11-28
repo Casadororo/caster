@@ -3,7 +3,8 @@
 //!
 //! **A start** prepares the step through ops (`lane plan` for a build, `review packet` for a review, `brief new`
 //! and the plan entry for a brief, `review show` for a decide or a fix, the project's grammar for a plan), writes
-//! the step's contract to `@ops/engine/contracts/<kind>.md`, picks the
+//! the step's contract first ([`crate::contract`]: `@ops/engine/contracts/<kind>.md`, or a specialist's
+//! `<kind>-<id>-<rev8>.md` rendered from the integration head, whose rev the step's agent records), picks the
 //! session's UUID, writes the run's one-time step token (§5: `caster_hooks::files::write_step_token`, bound to
 //! that session), and spawns `caster_claude::headless::spawn` on a thread of its own. Every resume of the session
 //! gets a fresh token too, bound to the session it resumes. The run's thread waits for the process (at most
@@ -52,10 +53,13 @@
 //! session was made) with "the `<id>` specialist (`` `<id>` ``)" ([`DisplayNames`]). So the plan's project name and
 //! milestone, a brief's plan entry, the build's lane plan, the review packet, the findings of a decide or a fix,
 //! the owner's answers and whatever later prompt joins them carry no display name; the ledger, the review records
-//! and the plan keep the owner's words. The contract the step's system prompt appends is caster's own text
-//! (`write_contract`). What a step reads for itself (the config, a file) is not the engine's text.
+//! and the plan keep the owner's words. The contract the step's system prompt appends is caster's own text, left
+//! as it is; the owner's text of a specialist's block in it (charter, standards, notes) has its display names
+//! replaced the same way ([`crate::contract`]). What a step reads for itself (the config, a file) is not the
+//! engine's text.
 
 use crate::agents::{AgentEnd, AgentLimit, AgentPoll, AgentTask, AgentWait, Agents, process_matches};
+use crate::contract;
 use crate::engine::{role_model, step_role};
 use crate::mech;
 use caster_claude::headless::{self, ProcessWatch, StepControl, StepOutcome, StepResult, StepSpec};
@@ -1139,19 +1143,6 @@ fn prompt_of(ctx: &Ctx, kind: StepKind, id: &str) -> Result<(String, Option<Stri
     }
 }
 
-/// Writes the contract of a kind to `@ops/engine/contracts/<kind>.md`; its path. The contract is caster's own
-/// template text, with no word of the owner's, so it carries no display name (R-SPEC-04) and is not rewritten: a
-/// display name that is also an ordinary word of it (a modal verb, say) would only mangle it. Owner-written text that
-/// joins a contract (the notes of a specialist block, once wired) must go through [`DisplayNames`] first.
-fn write_contract(ops: &Path, kind: StepKind) -> Result<PathBuf, CasterError> {
-    let text = caster_templates::engine_contract(kind.as_str())?;
-    let path = caster_state::engine::dir(ops)
-        .join("contracts")
-        .join(format!("{}.md", kind.as_str()));
-    caster_io::fsx::atomic_write(&path, text.as_bytes())?;
-    Ok(path)
-}
-
 /// A scratch file of a step beside its record: `steps/<step>.<suffix>`.
 fn scratch(ctx: &Ctx, step: &str, suffix: &str, text: &str) -> Result<PathBuf, CasterError> {
     let path = caster_state::engine::steps_dir(&ctx.project()?.ops_dir).join(format!("{step}.{suffix}"));
@@ -1184,7 +1175,10 @@ impl ClaudeAgents {
     /// The session of a step this process did not start, rebuilt from its record, its tallies with it. Its role is
     /// its kind's, never the recorded agent's: a step whose kind has no role, or whose role has no `[roles]` entry,
     /// has no session to rebuild. It keeps the specialist it started as, the one its agent names, and so the model:
-    /// the recorded one, else that specialist's `models.<role>`, else the role's (specialists §3.5).
+    /// the recorded one, else that specialist's `models.<role>`, else the role's (specialists §3.5). Its contract is
+    /// the one its agent records ([`contract::recorded`]), never rendered again: every run of a rebuilt session is
+    /// a resume, which does not pass the contract, and the canon may have changed since. A step of no specialist
+    /// (or a control) gets its plain contract rewritten, as at its start.
     fn session_from_record(&self, ctx: &Ctx, rec: &StepRecord) -> Result<Session, CasterError> {
         let p = ctx.project()?;
         let agent = rec.agent.clone().unwrap_or_default();
@@ -1198,7 +1192,10 @@ impl ClaudeAgents {
         spec.session_id = agent.session_id.clone();
         spec.cwd = PathBuf::from(&agent.cwd);
         spec.json_schema = schema_of(rec.kind);
-        spec.contract = Some(write_contract(&p.ops_dir, rec.kind)?);
+        spec.contract = Some(match contract::recorded(&p.ops_dir, rec.kind, &agent) {
+            Some(path) => path,
+            None => contract::write_plain(&p.ops_dir, rec.kind)?.path,
+        });
         spec.jsonl = caster_state::engine::stream_path(&p.ops_dir, &rec.step);
         spec.step = rec.step.clone();
         let (timeout, stall) = self.limits(p, &rm);
@@ -1748,9 +1745,11 @@ impl Agents for ClaudeAgents {
         spec.model = task.model.clone();
         spec.cwd = task.cwd.clone();
         spec.json_schema = schema_of(task.kind);
+        // The contract first: a specialist's step whose block cannot be rendered fails before any op runs.
+        let written = contract::write(ctx, task.kind, task.specialist.as_deref(), &slice)?;
         let (prompt, review_sha) = prompt_for(ctx, task)?;
         spec.prompt = prompt;
-        spec.contract = Some(write_contract(&p.ops_dir, task.kind)?);
+        spec.contract = Some(written.path);
         spec.jsonl = task.stream.clone();
         spec.step = task.step.clone();
         spec.session_id = session_uuid()?;
@@ -1779,6 +1778,7 @@ impl Agents for ClaudeAgents {
         agent.cwd = fwd(&task.cwd);
         agent.review_sha = review_sha;
         agent.specialist = task.specialist.clone();
+        agent.contract_rev = written.rev;
         s.reported = pid;
         let agent = Self::agent_of(&agent, pid, s.control.pid_started());
         self.running.insert(task.step.clone(), s);
