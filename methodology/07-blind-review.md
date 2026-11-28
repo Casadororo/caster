@@ -18,7 +18,7 @@
 - `caster review packet <ID> --sha SHA` builds the packet from claims only and records its hash. It needs the integration branch and the brief committed on it (`BRIEF_UNCOMMITTED` otherwise); the slice's own lenses replace the project's; a brief committed after the reviewed commit is stated and warned (`W_BRIEF_AFTER`).
 - The engine pins the packet's commit on the review step. The returned record must name that commit and slice; a mismatch goes back once. The engine, not the reviewer, sets the reviewer model and records valid `caster.review/1` output through `review record`.
 - An interactive Agent launch compares the SHA-256 of the reviewer's prompt with the recorded packet hashes; any other prompt is denied (R-REV-03). SubagentStop validates and stores its returned record.
-- The reviewer's Bash calls pass an allowlist: git read verbs, read-only utilities, read-only caster ops and the configured `test_commands`, with redirections only into `build/<ID>/` (R-REV-01).
+- The reviewer's Bash calls pass an allowlist: git read verbs, read-only utilities, read-only caster ops (except the specialists' reads, `specialist list` and `specialist show`) and the configured `test_commands`, with redirections only into `build/<ID>/` (R-REV-01).
 - Reads of the reviews dir, DECISIONS and the ops dir are denied to reviewers and digests (R-REV-02). The engine drops any decisions or fix record a reviewer tries to return.
 - `caster review show <ID> --digest` gives a short digest; `caster review check <ID>` reports undecided findings.
 - A moved lane branch flags the slice `stale_review`; `caster next` proposes a re-review instead of a merge, and `caster merge stage` refuses with `REVIEW_STALE`.

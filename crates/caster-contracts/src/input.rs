@@ -430,6 +430,22 @@ pub struct QuotaInput {
     pub history: Option<String>,
 }
 
+/// `specialist list`: the project's specialists (docs/design/specialists.md §9.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistListInput {}
+
+/// `specialist show <ID>`: one specialist, by ID or display name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistShowInput {
+    /// Its ID (the key of `[specialists.<id>]`) or its display name.
+    #[arg(value_name = "ID")]
+    pub id: String,
+}
+
 // ----- brief -----
 
 /// `brief new <ID>`.

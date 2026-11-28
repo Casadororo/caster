@@ -72,6 +72,15 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
     &["caster-cockpit"],
 ];
 
+/// The Read ops kept off the reviewer's allowlist, by op name (specialists §9.3, R-REV-01): a review is blind, so
+/// no reviewer runs the specialists' reads. The ops only: the files they read (`caster.toml`, `specialists/**`) stay
+/// as readable as any other file. Keyed on the registry's op name, never
+/// on CLI words, so renaming a command cannot put it back on the allowlist; their argv prefixes are also denied to
+/// reviewers before the allowlist ([`caster_policy::PolicySpec::withheld_commands`]). A later read of the
+/// specialists' area (`proof show`, `evidence file`) joins this list: a test of the `caster` crate fails while a
+/// Read op under `specialist`, `proof` or `evidence` is missing from it, or a name here is not a registered Read op.
+pub const REVIEWER_WITHHELD: &[&str] = &["specialist.list", "specialist.show"];
+
 /// The Claude Code home's directory name under a user home, named only for the deny list.
 const CLAUDE_DIR: &str = ".claude";
 
@@ -145,7 +154,7 @@ impl Facts {
 
 /// The spec of `actor` for `project` (the trusted one of the call): [`full`] from its config, or [`universal`] when
 /// there is no project or its config did not load (`degraded`). `registry` puts its Read ops on the reviewer
-/// allowlist.
+/// allowlist, except those of [`REVIEWER_WITHHELD`], which it denies to reviewers.
 pub(crate) fn build(
     ctx: &Ctx,
     project: Option<&ProjectHandle>,
@@ -165,6 +174,7 @@ pub(crate) fn build(
     };
     if let Some(r) = registry {
         spec.read_commands = read_commands(r);
+        spec.withheld_commands = withheld_commands(r);
     }
     spec
 }
@@ -391,16 +401,28 @@ fn session_commands(actor: Actor) -> Vec<CommandMatch> {
 }
 
 /// The argv prefixes of the registry's Read ops (`caster status`, `caster slice show` ...), for the reviewer
-/// allowlist (R-REV-01).
+/// allowlist (R-REV-01), without those of [`REVIEWER_WITHHELD`].
 fn read_commands(r: &Registry) -> Vec<Vec<String>> {
     r.iter()
-        .filter(|e| e.effect == Effect::Read)
-        .map(|e| {
-            let mut v = vec!["caster".to_string()];
-            v.extend(e.cli.iter().map(|w| (*w).to_string()));
-            v
-        })
+        .filter(|e| e.effect == Effect::Read && !REVIEWER_WITHHELD.contains(&e.name))
+        .map(argv_prefix)
         .collect()
+}
+
+/// The argv prefixes of the registry's ops named in [`REVIEWER_WITHHELD`], whatever their effect, denied to
+/// reviewers before the allowlist.
+fn withheld_commands(r: &Registry) -> Vec<Vec<String>> {
+    r.iter()
+        .filter(|e| REVIEWER_WITHHELD.contains(&e.name))
+        .map(argv_prefix)
+        .collect()
+}
+
+/// `caster <CLI words>` of an op.
+fn argv_prefix(e: &caster_op::OpEntry) -> Vec<String> {
+    let mut v = vec!["caster".to_string()];
+    v.extend(e.cli.iter().map(|w| (*w).to_string()));
+    v
 }
 
 #[cfg(test)]

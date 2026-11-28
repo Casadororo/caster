@@ -271,6 +271,7 @@ pub(crate) struct View<'a> {
     deny_bash: &'a [BashRule],
     ctx_guard: GuardMode,
     read_commands: &'a [Vec<String>],
+    withheld_commands: &'a [Vec<String>],
 }
 
 fn opt_key(p: &Option<PathBuf>) -> Option<String> {
@@ -341,6 +342,7 @@ impl<'a> View<'a> {
             deny_bash: &p.deny_bash,
             ctx_guard: p.orchestrator_guard,
             read_commands: &p.read_commands,
+            withheld_commands: &p.withheld_commands,
         }
     }
 
@@ -1375,6 +1377,11 @@ impl<'a> View<'a> {
 
     fn reviewer_command(&self, seg: &Seg, argv: &[String], name: &str, cwd: &Path, st: &St) -> Out {
         let deny = |what: &str| Out::Deny(hit(Rule::Rev01, What::NotAllowed(what.to_string())));
+        // The Read ops withheld from reviewers, first: an option may or may not take the next word as its value, so
+        // `caster --config status specialist show` matches both `caster status` and `caster specialist show`.
+        if let Some(p) = self.withheld_commands.iter().find(|p| matches_prefix(argv, p)) {
+            return deny(&p.join(" "));
+        }
         // The configured test commands, run inside the lane worktree.
         if self.tests.iter().any(|t| starts_with_command(argv, t)) {
             if let Some(w) = &self.worktree
@@ -3039,6 +3046,52 @@ mod tests {
             view.command("caster status --json", Shell::Sh, false, &at),
             Out::Deny(Hit { rule: Rule::Rev01, .. })
         ));
+    }
+
+    /// A Read op withheld from reviewers (specialists §9.3) is denied before the allowlist: also when a global
+    /// option's value spells a listed op, which the permissive prefix match would otherwise take for that op.
+    #[test]
+    fn reviewer_withheld_reads_are_denied_before_the_allowlist() {
+        let p = PolicySpec {
+            actor: crate::Actor::Reviewer,
+            roots: crate::Roots {
+                repo: PathBuf::from(if cfg!(windows) { "C:/w/repo" } else { "/w/repo" }),
+                ..Default::default()
+            },
+            read_commands: vec![v(&["caster", "status"]), v(&["caster", "slice", "show"])],
+            withheld_commands: vec![v(&["caster", "specialist", "show"])],
+            ..Default::default()
+        };
+        let canon = |_: &Path| None;
+        let check = |kind: Actor, cmd: &str| {
+            let mut spec = p.clone();
+            spec.actor = kind;
+            let view = View::from_policy(&spec);
+            let at = At {
+                cwd: view.default_cwd(),
+                branch: None,
+                canon: &canon,
+                read: None,
+            };
+            view.command(cmd, Shell::Sh, false, &at)
+        };
+        let denied = |cmd: &str| match check(Actor::Reviewer, cmd) {
+            Out::Deny(h) => {
+                assert_eq!(h.rule, Rule::Rev01, "{cmd}");
+                assert_eq!(h.what, What::NotAllowed("caster specialist show".into()), "{cmd}");
+            }
+            other => panic!("{cmd}: {other:?}"),
+        };
+        denied("caster specialist show x");
+        denied("caster --json specialist show x");
+        denied("caster --config status specialist show x");
+        denied("caster -C status specialist show x");
+        denied("caster.exe --format json specialist show x");
+        assert_eq!(check(Actor::Reviewer, "caster status --json"), Out::Allow);
+        assert_eq!(check(Actor::Reviewer, "caster slice show G1-S1"), Out::Allow);
+        // The digest reads as a reviewer does; no other actor meets the reviewer's allowlist.
+        assert!(matches!(check(Actor::Digest, "caster specialist show x"), Out::Deny(_)));
+        assert_eq!(check(Actor::Orchestrator, "caster specialist show x"), Out::Allow);
     }
 
     /// `decision add --from-question` is no owner act; the free-text form is (R-OWN-01).

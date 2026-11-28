@@ -1,7 +1,7 @@
 //! Derived state: stages, flags, slices, the StatusCard, `next`, owner state and recovery
 //! (architecture §3.3, §6.4, §13).
 
-use crate::config::LaneKind;
+use crate::config::{LaneKind, SpecialistSection};
 use crate::economy::{Usage, Verdict};
 use crate::flow::{GateRecord, PlannedSlice};
 use crate::ledger::OwnerAct;
@@ -14,6 +14,7 @@ use clap::ValueEnum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// A slice's stage. The highest stage with evidence wins.
 #[derive(
@@ -427,6 +428,58 @@ pub struct OwnerState {
     /// The protected requests waiting for the owner, oldest first. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub protected: Vec<ProtectedRequest>,
+}
+
+/// One specialist of `specialist list` (docs/design/specialists.md §3.1, §9.3): its `[specialists.<id>]` block
+/// from the project's config, summarised, and whether its directory exists. Never a word of its canon or its exam.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistRow {
+    /// Its ID, the key of `[specialists.<id>]`.
+    pub id: String,
+    /// The display name the owner calls it by.
+    pub name: String,
+    /// What it covers, in one sentence.
+    pub scope: String,
+    /// Its charter track, `<TRACK>0`.
+    pub charter: String,
+    /// The path globs it owns; none for a review-only specialist.
+    pub owns: Vec<String>,
+    /// The names of its classes of deliverable.
+    pub classes: Vec<String>,
+    /// The model of its steps of an engine role, by role (`models.<role>`).
+    pub models: BTreeMap<String, String>,
+    /// A retired specialist: it starts nothing, and its items keep guarding.
+    pub paused: bool,
+    /// Whether its directory, `specialists/<id>/`, exists in the integration worktree.
+    pub directory: bool,
+}
+
+/// `specialist list` (`caster.specialist.list/1`): the project's specialists, by ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistList {
+    pub specialists: Vec<SpecialistRow>,
+}
+
+/// `specialist show` (`caster.specialist.show/1`): one specialist's row, its whole config block, the parts of its
+/// directory that exist and its charter track's slices with their stages (its preparation, specialists §6.2).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistDetail {
+    pub row: SpecialistRow,
+    /// Its `[specialists.<id>]` block, from the project's config.
+    pub config: SpecialistSection,
+    /// Its directory, relative to the repository root: `specialists/<id>`.
+    pub path: String,
+    /// The parts of its directory (specialists §3.2) that exist in the integration worktree, in the order
+    /// `canon`, `proof`, `playbook`, `research`. Their names only: never their content.
+    pub parts: Vec<String>,
+    /// The known slices of its charter track (`<charter>`, `<charter>-S<n>`), in the order `slice list` gives.
+    pub charter_slices: Vec<SliceRow>,
 }
 
 /// `recover` (`caster.recover/1`): one action per cut item.

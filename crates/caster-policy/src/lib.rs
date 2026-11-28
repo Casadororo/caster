@@ -172,6 +172,10 @@ pub struct PolicySpec {
     /// Argv prefixes of the registry's Read-effect ops, for the reviewer's allowlist (R-REV-01), for example
     /// `["caster", "status"]`. Empty: no `caster` op is on the allowlist.
     pub read_commands: Vec<Vec<String>>,
+    /// Argv prefixes of Read-effect ops withheld from the reviewer (specialists §9.3), for example
+    /// `["caster", "specialist", "show"]`: denied to it before the allowlist, so a global option whose value spells
+    /// a listed op (`caster --config status specialist show x`) cannot pass one of them off as that op.
+    pub withheld_commands: Vec<Vec<String>>,
     /// `gate.verify`, `gate.fast` and `review.test_commands`: the reviewer allowlist's commands.
     pub test_commands: Vec<String>,
     /// `[policy] deny_bash` (R-PROJ-*).

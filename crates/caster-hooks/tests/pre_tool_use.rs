@@ -435,6 +435,54 @@ fn reviewer_reads_of_reviews_denied() {
     ));
 }
 
+/// Specialists §9.3: `specialist list` and `specialist show` are Read ops, yet no reviewer runs them (a review is
+/// blind, and a specialist's canon is not its input), however the call is spelled; the rest of the registry's
+/// reads stay on its allowlist, and other roles keep them.
+#[test]
+fn reviewer_cannot_run_specialist_show() {
+    let w = World::new();
+    assert_eq!(caster_hooks::REVIEWER_WITHHELD, ["specialist.list", "specialist.show"]);
+    for name in ["reviewer", "digest"] {
+        let who = w.agent(name, &w.lane);
+        for cmd in [
+            "caster specialist show x",
+            "caster specialist show x --json",
+            "caster specialist list",
+            "caster --json specialist list",
+            // A global option whose value spells an allowlisted op (`caster status`) changes nothing.
+            "caster --config status specialist show x",
+            "caster -C status specialist list",
+            "cd .. && caster.exe specialist show x",
+        ] {
+            let r = assert_denied(&w.bash(&who, cmd), "R-REV-01");
+            assert!(r.contains("caster specialist"), "{name}: {cmd}: {r}");
+        }
+        assert_passed(&w.bash(&who, "caster slice show G1-S1"));
+    }
+    // The orchestrator and the lane keep every read.
+    assert_passed(&w.bash(&w.orchestrator(), "caster specialist list --json"));
+    assert_passed(&w.bash(&w.lane_agent(), "caster specialist show x"));
+}
+
+/// R-REV-01: withholding the specialists' reads takes no other Read op off the reviewer's allowlist, and the ops
+/// that write stay off it.
+#[test]
+fn reviewer_allowlist_still_takes_other_read_ops() {
+    let w = World::new();
+    let reviewer = w.agent("reviewer", &w.lane);
+    for cmd in ["caster status --json", "caster next", "caster slice show G1-S1 --json"] {
+        assert_passed(&w.bash(&reviewer, cmd));
+    }
+    for cmd in [
+        "caster queue note looked",
+        "caster ask add --title t --question q",
+        "caster specialist",
+    ] {
+        assert_denied(&w.bash(&reviewer, cmd), "R-REV-01");
+    }
+    assert_denied(&w.bash(&reviewer, "caster hold"), "R-OWN-01");
+}
+
 #[test]
 fn hook_credential_paths_are_never_read() {
     let w = World::new();

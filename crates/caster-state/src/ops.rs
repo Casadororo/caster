@@ -7,13 +7,15 @@ use crate::economy::{self, QuotaMode};
 use crate::evidence::Readers;
 use crate::snapshot::{self, compute};
 use crate::{Detail, Evidence, SliceState, StatusOutput, owner, recover};
+use caster_contracts::config::SpecialistSection;
 use caster_contracts::economy::{Budget, QuotaOutput, Usage};
 use caster_contracts::flow::PlannedSlice;
 use caster_contracts::input::{
     AllowProtectedInput, AskAddInput, AskAnswerInput, AskBoardInput, AskListInput, AskReleaseInput, AttestPrivateInput,
     BudgetInput, CancelInput, DecisionAddInput, DecisionListInput, GoInput, HoldInput, IncludePart, NextInput,
     OwnerStateInput, QueueNoteInput, QueueShowInput, QuotaInput, RecoverInput, RequestInput, SessionListInput,
-    SignoffInput, SliceExplainInput, SliceListInput, SliceNewInput, SliceShowInput, StatusInput,
+    SignoffInput, SliceExplainInput, SliceListInput, SliceNewInput, SliceShowInput, SpecialistListInput,
+    SpecialistShowInput, StatusInput,
 };
 use caster_contracts::ledger::{ActKind, OwnerAct, Provenance};
 use caster_contracts::owner::{
@@ -22,7 +24,7 @@ use caster_contracts::owner::{
 use caster_contracts::session::SessionList;
 use caster_contracts::state::{
     EvidenceItem, Flag, NextAction, NextOutput, OwnerState, RecoverOutput, SliceDetail, SliceList, SliceNewOutput,
-    SliceRow, Stage, StageExplain, StatusSnapshot,
+    SliceRow, SpecialistDetail, SpecialistList, SpecialistRow, Stage, StageExplain, StatusSnapshot,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::ledger::{Filter, Ledger};
@@ -369,6 +371,79 @@ impl Op for RecoverOp {
         let e = crate::gather(ctx)?;
         let slices = crate::derive(&e, &g, &c, ctx.now());
         Ok(recover::recover(ctx, &e, &slices).into())
+    }
+}
+
+/// `caster specialist list` (reads): the project's specialists, from its config (specialists §9.3). No MCP tool,
+/// and kept off the reviewer's allowlist (`caster_hooks::REVIEWER_WITHHELD`): a review never takes a specialist's
+/// canon as input.
+pub struct SpecialistListOp;
+
+impl Op for SpecialistListOp {
+    const NAME: &'static str = "specialist.list";
+    const CLI: &'static [&'static str] = &["specialist", "list"];
+    const FAMILY: Family = Family::State;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "List the project's specialists: name, charter, owned paths, classes, models";
+    const DATA_CONTRACT: &'static str = "caster.specialist.list/1";
+    type Input = SpecialistListInput;
+    type Output = Out<SpecialistList>;
+
+    fn run(ctx: &Ctx, _input: Self::Input) -> Result<Self::Output, CasterError> {
+        let p = ctx.project()?;
+        let mut out = SpecialistList::default();
+        out.specialists = p
+            .config
+            .specialists
+            .iter()
+            .map(|(id, s)| specialist_row(p, id, s))
+            .collect();
+        Ok(out.into())
+    }
+}
+
+/// `caster specialist show` (reads): one specialist, by ID or display name: its config block, the parts of its
+/// directory that exist and its charter track's slices. No MCP tool, and off the reviewer's allowlist, like
+/// `specialist list`.
+pub struct SpecialistShowOp;
+
+impl Op for SpecialistShowOp {
+    const NAME: &'static str = "specialist.show";
+    const CLI: &'static [&'static str] = &["specialist", "show"];
+    const FAMILY: Family = Family::State;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "Show one specialist: its config, its directory and its charter track's slices";
+    const DATA_CONTRACT: &'static str = "caster.specialist.show/1";
+    type Input = SpecialistShowInput;
+    type Output = Out<SpecialistDetail>;
+
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        let p = ctx.project()?;
+        let (id, s) = find_specialist(p, &input.id)?;
+        let mut d = SpecialistDetail::default();
+        d.row = specialist_row(p, id, s);
+        d.config = s.clone();
+        d.path = format!("{SPECIALISTS_DIR}/{id}");
+        d.parts = specialist_dir(p, id)
+            .map(|dir| {
+                SPECIALIST_PARTS
+                    .iter()
+                    .filter(|part| dir.join(part).is_dir())
+                    .map(|part| (*part).to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let charter = s.charter.trim();
+        if !charter.is_empty() {
+            let (g, c) = snapshot::grammar(p)?;
+            let e = crate::gather(ctx)?;
+            d.charter_slices = crate::derive(&e, &g, &c, ctx.now())
+                .into_iter()
+                .filter(|x| g.charter_track_id(&x.id.raw).as_deref() == Some(charter))
+                .map(|x| x.row)
+                .collect();
+        }
+        Ok(d.into())
     }
 }
 
@@ -729,6 +804,74 @@ fn find_slice(ctx: &Ctx, raw: &str) -> Result<(Evidence, SliceState), CasterErro
         Some(i) => Ok((e, slices.swap_remove(i))),
         None => Err(snapshot::unknown_slice(raw)),
     }
+}
+
+/// The directory every specialist's own lives under, `specialists/<id>/` (specialists §3.2).
+const SPECIALISTS_DIR: &str = "specialists";
+
+/// The parts of a specialist's directory (specialists §3.2), in the order `specialist show` lists them.
+const SPECIALIST_PARTS: &[&str] = &["canon", "proof", "playbook", "research"];
+
+/// A specialist's directory in the integration worktree, `specialists/<id>/`, when it is a directory there. `None`
+/// as well for an ID CFG032 refuses, which a config that did not go through validation may hold: such an ID never
+/// becomes a path.
+fn specialist_dir(p: &caster_op::ProjectHandle, id: &str) -> Option<std::path::PathBuf> {
+    if !caster_core::config::is_specialist_id(id) {
+        return None;
+    }
+    let dir = crate::paths::integration_dir(p).join(SPECIALISTS_DIR).join(id);
+    dir.is_dir().then_some(dir)
+}
+
+/// The `specialist list` row of the specialist `id`: its block summarised, and whether its directory exists.
+fn specialist_row(p: &caster_op::ProjectHandle, id: &str, s: &SpecialistSection) -> SpecialistRow {
+    let mut r = SpecialistRow::default();
+    r.id = id.to_string();
+    r.name = s.name.trim().to_string();
+    r.scope = s.scope.trim().to_string();
+    r.charter = s.charter.trim().to_string();
+    r.owns = s.owns.clone();
+    r.classes = s.classes.keys().cloned().collect();
+    r.models = s.models.clone();
+    r.paused = s.paused;
+    r.directory = specialist_dir(p, id).is_some();
+    r
+}
+
+/// The specialist `raw` names: its ID, or its display name folded as `request` folds it
+/// ([`caster_core::owner::request_target`]).
+fn find_specialist<'a>(
+    p: &'a caster_op::ProjectHandle,
+    raw: &str,
+) -> Result<(&'a str, &'a SpecialistSection), CasterError> {
+    use caster_core::owner::RequestTarget;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(CasterError::new(ErrorCode::Usage, "a specialist ID is required"));
+    }
+    let id = match caster_core::owner::request_target(&p.config, raw) {
+        RequestTarget::One(id) => id,
+        RequestTarget::Ambiguous(ids) => {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!(
+                    "{raw:?} is the display name of {}: name one by its ID",
+                    ids.join(" and ")
+                ),
+            ));
+        }
+        RequestTarget::Unknown => String::new(),
+    };
+    p.config
+        .specialists
+        .get_key_value(&id)
+        .map(|(k, s)| (k.as_str(), s))
+        .ok_or_else(|| {
+            CasterError::new(
+                ErrorCode::NotFound,
+                format!("no specialist is named {raw:?}: caster specialist list shows the project's specialists"),
+            )
+        })
 }
 
 /// `slice new <ID>`: a `[[slice]]` table appended to the plan. Never in an agent's environment
@@ -1425,6 +1568,101 @@ impl RenderText for Out<RecoverOutput> {
     }
 }
 
+impl RenderText for Out<SpecialistList> {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        if self.0.specialists.is_empty() {
+            out.push_str("No specialists.\n");
+        }
+        for r in &self.0.specialists {
+            let mut facts: Vec<String> = Vec::new();
+            if !r.charter.is_empty() {
+                facts.push(format!("charter {}", r.charter));
+            }
+            if !r.owns.is_empty() {
+                facts.push(format!("owns {}", r.owns.join(" ")));
+            }
+            if !r.classes.is_empty() {
+                facts.push(format!("classes {}", r.classes.join(" ")));
+            }
+            if r.paused {
+                facts.push(opts.owner("paused"));
+            }
+            if !r.directory {
+                facts.push(opts.dim("no directory"));
+            }
+            let mut line = padded(opts.strong(&r.id), &r.id, 12);
+            if !r.name.is_empty() {
+                let _ = write!(line, " {}", r.name);
+            }
+            if !facts.is_empty() {
+                let _ = write!(line, ": {}", facts.join("; "));
+            }
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+    }
+}
+
+impl RenderText for Out<SpecialistDetail> {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let d = &self.0;
+        let c = &d.config;
+        let mut head = opts.strong(&d.row.id);
+        if !d.row.name.is_empty() {
+            let _ = write!(head, " ({})", d.row.name);
+        }
+        if d.row.paused {
+            let _ = write!(head, " {}", opts.owner("[paused]"));
+        }
+        out.push_str(&head);
+        out.push('\n');
+        let list = |v: &[String]| v.join(" ");
+        for (k, v) in [
+            ("scope", d.row.scope.clone()),
+            ("charter", d.row.charter.clone()),
+            ("slices", list(&c.slices)),
+            ("owns", list(&c.owns)),
+            ("lenses", list(&c.lenses)),
+        ] {
+            if !v.is_empty() {
+                let _ = writeln!(out, "  {k}: {v}");
+            }
+        }
+        for pr in &c.produces {
+            let _ = writeln!(out, "  produces: {} for {}", pr.path, pr.to.join(" "));
+        }
+        for (name, cl) in &c.classes {
+            let kind = if cl.taste {
+                "taste".to_string()
+            } else {
+                format!("sample {}", cl.sample)
+            };
+            let _ = writeln!(out, "  class {name}: {kind}; {}", list(&cl.paths));
+        }
+        if !c.models.is_empty() {
+            let models: Vec<String> = c.models.iter().map(|(role, m)| format!("{role}={m}")).collect();
+            let _ = writeln!(out, "  models: {}", models.join(" "));
+        }
+        let _ = writeln!(out, "  max parallel: {}", c.max_parallel);
+        if d.row.directory {
+            let parts = if d.parts.is_empty() {
+                "empty".to_string()
+            } else {
+                d.parts.join(" ")
+            };
+            let _ = writeln!(out, "  directory: {} ({parts})", d.path);
+        } else {
+            let _ = writeln!(out, "  directory: {} {}", d.path, opts.dim("(missing)"));
+        }
+        if !d.charter_slices.is_empty() {
+            out.push_str("  charter slices:\n");
+            for r in &d.charter_slices {
+                let _ = writeln!(out, "    {}", row_line(r, opts));
+            }
+        }
+    }
+}
+
 impl RenderText for Out<AskAdd> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
         let _ = writeln!(out, "question {} added to {} ({})", self.0.n, self.0.group, self.0.path);
@@ -1659,6 +1897,8 @@ pub fn register(r: &mut Registry) {
     r.add::<BudgetOp>();
     r.add::<QuotaOp>();
     r.add::<RecoverOp>();
+    r.add::<SpecialistListOp>();
+    r.add::<SpecialistShowOp>();
     r.add::<AskAddOp>();
     r.add::<AskListOp>();
     r.add::<AskAnswerOp>();

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SpecialistList",
+  "description": "`specialist list` (`caster.specialist.list/1`): the project's specialists, by ID.",
+  "type": "object",
+  "properties": {
+    "specialists": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SpecialistRow"
+      },
+      "default": []
+    }
+  },
+  "required": [
+    "specialists"
+  ],
+  "$defs": {
+    "SpecialistRow": {
+      "description": "One specialist of `specialist list` (docs/design/specialists.md §3.1, §9.3): its `[specialists.<id>]` block\nfrom the project's config, summarised, and whether its directory exists. Never a word of its canon or its exam.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Its ID, the key of `[specialists.<id>]`.",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "description": "The display name the owner calls it by.",
+          "type": "string",
+          "default": ""
+        },
+        "scope": {
+          "description": "What it covers, in one sentence.",
+          "type": "string",
+          "default": ""
+        },
+        "charter": {
+          "description": "Its charter track, `<TRACK>0`.",
+          "type": "string",
+          "default": ""
+        },
+        "owns": {
+          "description": "The path globs it owns; none for a review-only specialist.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "classes": {
+          "description": "The names of its classes of deliverable.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "models": {
+          "description": "The model of its steps of an engine role, by role (`models.<role>`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "paused": {
+          "description": "A retired specialist: it starts nothing, and its items keep guarding.",
+          "type": "boolean",
+          "default": false
+        },
+        "directory": {
+          "description": "Whether its directory, `specialists/<id>/`, exists in the integration worktree.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "scope",
+        "charter",
+        "owns",
+        "classes",
+        "models",
+        "paused",
+        "directory"
+      ]
+    }
+  }
+}

@@ -11,8 +11,9 @@ use std::path::Path;
 
 /// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
 /// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded; plus `adopt commit`
-/// (E5a, engine.md §10); plus the owner's `request` and `cancel` (specialists §9.3).
-const OPS_IN_ARCHITECTURE: usize = 79;
+/// (E5a, engine.md §10); plus the owner's `request` and `cancel`, and the reads `specialist list` and `specialist
+/// show` (specialists §9.3).
+const OPS_IN_ARCHITECTURE: usize = 81;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[
@@ -121,6 +122,31 @@ fn mcp_roles_follow_the_gating_table() {
         );
         let scribe = lane_tools.contains(&m.tool) || m.tool == "queue_note";
         assert_eq!(m.allows(Role::Scribe), scribe, "{}: scribe access", m.tool);
+    }
+}
+
+/// Specialists §9.3: the reads withheld from reviewers are registered Read ops with no MCP tool, so the hook's
+/// name list cannot drift from the registry; and every Read op of the specialists' area (`specialist`, `proof`,
+/// `evidence`) is withheld, so a later one cannot reach reviewers by being left off the list.
+#[test]
+fn reviewer_withheld_reads_are_registered_read_ops() {
+    let ops = entries();
+    for name in caster_hooks::REVIEWER_WITHHELD {
+        let e = ops
+            .iter()
+            .find(|e| e.name == *name)
+            .unwrap_or_else(|| panic!("{name} is withheld from reviewers but not registered"));
+        assert_eq!(e.effect, Effect::Read, "{name}");
+        assert!(e.mcp.is_none(), "{name} is an MCP tool");
+    }
+    for e in ops.iter().filter(|e| e.effect == Effect::Read) {
+        let area = matches!(e.cli.first(), Some(&("specialist" | "proof" | "evidence")));
+        assert_eq!(
+            caster_hooks::REVIEWER_WITHHELD.contains(&e.name),
+            area,
+            "{}: withheld from reviewers exactly when it reads the specialists' area",
+            e.name
+        );
     }
 }
 

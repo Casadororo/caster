@@ -9,7 +9,10 @@
 use caster_contracts::config::{LaneKind, ProjectConfig};
 use caster_contracts::flow::ReviewPacket;
 use caster_contracts::hook::{HookEvent, HookInput, HookOutput, PermissionDecision};
-use caster_contracts::input::{AskAddInput, HoldInput, NextInput, QueueNoteInput, SliceShowInput, StatusInput};
+use caster_contracts::input::{
+    AskAddInput, HoldInput, NextInput, QueueNoteInput, SliceShowInput, SpecialistListInput, SpecialistShowInput,
+    StatusInput,
+};
 use caster_contracts::ledger::{LedgerLine, Role, RoleVia};
 use caster_contracts::measure::AgentCost;
 use caster_contracts::state::{LaneInfo, LaneList, SliceRow, Stage, StatusCard, StatusSnapshot};
@@ -531,6 +534,23 @@ fake_op!(
     QueueNoteInput
 );
 fake_op!(HoldOp, "hold", ["hold"], Effect::Owner, None, HoldInput);
+// The specialists' reads (specialists §9.3): Read ops with no MCP tool, withheld from reviewers by name.
+fake_op!(
+    SpecialistListOp,
+    "specialist.list",
+    ["specialist", "list"],
+    Effect::Read,
+    None,
+    SpecialistListInput
+);
+fake_op!(
+    SpecialistShowOp,
+    "specialist.show",
+    ["specialist", "show"],
+    Effect::Read,
+    None,
+    SpecialistShowInput
+);
 
 /// The roles of caster-state's `ask.add` (engine §7): the orchestrator's and the owner's sessions, and the agent
 /// roles of the engine's steps.
@@ -554,7 +574,8 @@ fake_op!(
     AskAddInput
 );
 
-/// The fake registry: `status`, `slice show`, `next`, `queue note`, `ask add` and `hold`.
+/// The fake registry: `status`, `slice show`, `next`, `queue note`, `ask add`, `hold`, `specialist list` and
+/// `specialist show`.
 pub fn registry() -> Registry {
     let mut r = Registry::new();
     r.add::<StatusOp>();
@@ -563,6 +584,8 @@ pub fn registry() -> Registry {
     r.add::<QueueNoteOp>();
     r.add::<AskAddOp>();
     r.add::<HoldOp>();
+    r.add::<SpecialistListOp>();
+    r.add::<SpecialistShowOp>();
     r
 }
 

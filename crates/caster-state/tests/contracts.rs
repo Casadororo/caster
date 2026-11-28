@@ -90,13 +90,15 @@ fn every_op_output_matches_its_schema() {
         ("budget", json!({})),
         ("quota", json!({})),
         ("recover", json!({})),
+        ("specialist.list", json!({})),
     ];
     for (name, input) in calls {
         check(&r, &w, name, input);
         ran.push(name);
     }
+    // `specialist show` needs a team, which tests/specialists.rs builds and validates the output of.
     for e in r.iter() {
-        if !["signoff", "attest-private"].contains(&e.name) {
+        if !["signoff", "attest-private", "specialist.show"].contains(&e.name) {
             assert!(ran.contains(&e.name), "{} is not exercised", e.name);
         }
     }
