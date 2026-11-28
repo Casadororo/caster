@@ -258,6 +258,108 @@ pub fn protected_paths(cfg: &ProjectConfig) -> Vec<String> {
     out
 }
 
+/// The exemption of a charter step (docs/design/specialists.md §9.3, §7.7 lock 1): when `slice` is a charter `S`
+/// slice, `<TRACK>0-S<n>` of the project's `[ids]` grammar whose track is the `charter` of the one specialist
+/// [`specialist_of`] gives it, that specialist's ID and the protected globs its lane and fixer may change, for
+/// `PolicySpec.protected_exempt`: `specialists/<id>/canon/**` but the owner's notes, and `specialists/<id>/proof/**`,
+/// written as [`protected_paths`] writes them. The notes (`canon/notes.md`, which the engine writes) go back out by a
+/// `!` glob that ignores case and takes any suffix (`notes.md.`, `notes.md::$DATA`, `NOTES.md`): a name Windows or a
+/// case-insensitive file system reads as `notes.md` never passes for another file.
+///
+/// The Head (`head`) also gets each `[proof] instrument_paths` glob that provably names no path under `specialists/`
+/// ([`instrument_outside_specialists`]: no `..`, and a first segment that is a plain ASCII name other than
+/// `specialists`), so no instrument glob, however broad (`**`, `*/x`, `{a,specialists}/**`), reaches a specialist's
+/// directory; and then `!` globs for caster's own process paths among the built-in protected ones (the config, the
+/// `.caster` dir and the hooks dir, the Claude Code settings and plugin, the workflows, the git attributes and
+/// modules, AGENTS.md and CLAUDE.md, the briefs, plan, status, decisions and reviews), which no instrument is, so an
+/// instrument glob that names one (`*.toml`, `docs/**`) never exempts it. An instrument glob left out stays protected;
+/// an owner's own `guard.protected_paths` entry an instrument glob names is the owner's config, and the merge still
+/// refuses it without the owner's Allow.
+///
+/// `None` for every other slice: a trial `T<n>`, a control `C<n>`, the bare track, another step, a charter track no
+/// specialist charters, an ID outside the grammar or a grammar that does not compile. The shape is not enough on its
+/// own: the hooks also require the slice's `charter.opened` record, which only an owner act writes.
+pub fn charter_exempt<'a>(cfg: &'a ProjectConfig, slice: &str) -> Option<(&'a str, Vec<String>)> {
+    let grammar = IdGrammar::from_cfg(&cfg.ids).ok()?;
+    let track = grammar.charter_track_id(slice)?;
+    // `charter_track_id` takes no step or `S<n>`: the bare track is no step of the directory.
+    grammar.parse(slice)?.step.as_ref()?;
+    let id = specialist_of(cfg, slice)?;
+    let section = cfg.specialists.get(id)?;
+    if section.charter.trim() != track {
+        return None;
+    }
+    let dir = format!("specialists/{}", globset::escape(id));
+    let mut globs = vec![
+        format!("{dir}/canon/**"),
+        format!("!{dir}/canon/{}*", any_case("notes.md")),
+        format!("{dir}/proof/**"),
+    ];
+    if id == crate::owner::HEAD {
+        let instruments: Vec<String> = cfg
+            .proof
+            .instrument_paths
+            .iter()
+            .map(|g| g.trim())
+            .filter(|g| instrument_outside_specialists(g))
+            .map(str::to_string)
+            .collect();
+        if !instruments.is_empty() {
+            globs.extend(instruments);
+            let hooks = cfg.git.hooks_path.trim().trim_end_matches(['/', '\\']);
+            let process = caster_contracts::config::GuardSection::default()
+                .protected_paths
+                .into_iter()
+                // The specialists' directories are above; `tools/proof/**` is the instruments' usual home.
+                .filter(|p| !p.starts_with("specialists/") && p != "tools/proof/**")
+                .filter_map(|p| expand_paths(&p, cfg).ok())
+                .chain((!hooks.is_empty()).then(|| format!("{hooks}/**")))
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty() && !p.starts_with("@ops/"));
+            for p in process {
+                let p = format!("!{p}");
+                if !globs.contains(&p) {
+                    globs.push(p);
+                }
+            }
+        }
+    }
+    Some((id, globs))
+}
+
+/// A glob that matches `name` in any ASCII case: each letter as a class of its two cases.
+fn any_case(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphabetic() {
+                format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase())
+            } else {
+                globset::escape(&c.to_string())
+            }
+        })
+        .collect()
+}
+
+/// Whether an instrument glob provably names no path under `specialists/`: no `..` segment, and its first segment
+/// (after `./`, with `\` read as `/`) is ASCII, holds no glob metacharacter, no `~` (a Windows short name), does not
+/// end in `.` or a space (Windows drops them), and is not `specialists` in any case. Not a `!` glob (an exempt set
+/// would read it as an exclusion), not `@ops/`, not absolute, not empty.
+fn instrument_outside_specialists(g: &str) -> bool {
+    if g.is_empty() || g.starts_with('!') || g.starts_with("@ops/") {
+        return false;
+    }
+    let g = g.replace('\\', "/");
+    if g.starts_with('/') || g.contains(':') || g.split('/').any(|s| s == "..") {
+        return false;
+    }
+    g.split('/').find(|s| !s.is_empty() && *s != ".").is_some_and(|first| {
+        first.is_ascii()
+            && !first.contains(['*', '?', '[', ']', '{', '}', '!', '~'])
+            && !first.ends_with(['.', ' '])
+            && !first.eq_ignore_ascii_case("specialists")
+    })
+}
+
 /// `{paths.<key>}` expanded, or the unknown key.
 fn expand_paths(pattern: &str, cfg: &ProjectConfig) -> Result<String, String> {
     let mut out = String::new();

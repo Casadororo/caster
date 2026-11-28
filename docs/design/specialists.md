@@ -771,6 +771,16 @@ failing artifact (the DPS table, the trace), never a commit.
   `SessionEntry.slice` at `:182`), and `None` when the input carries an `agent_id`. For a charter `S` slice,
   `PolicySpec.protected_exempt` is that specialist's `canon/**` minus `notes.md` and its `proof/**`, plus the
   instrument paths for `head`.
+  As built (SP5.b): `caster_core::config::charter_exempt` gives the globs, for merge to share: a `!` glob in any
+  case and with any suffix takes `notes.md` out (`notes.md.` and `NOTES.md` are the notes on Windows); an instrument
+  glob joins the Head's only when its first segment is a plain name other than `specialists` and it has no `..`, and
+  `!` globs then take caster's own built-in process paths (config, `.caster`, hooks, workflows, plan, briefs, ...)
+  back out. The `charter.opened` record for that slice and specialist is looked up once, when the
+  step token registers the session (`SessionEntry.charter`; the ledger is append-only and PreToolUse never reads it
+  whole), and every registration clears the mark first. `Call::spec` grants the globs only to a lane or fixer actor
+  whose input has no `agent_id` and no `agent_type` but the registered role's own `caster:<role>` (the main thread
+  of an `--agent` session may carry it, engine §14), on a config that loaded; `policy_spec`, built for no hook
+  call, never.
 - **Strict containment.** `PathSet::hits` is true for a tree or glob target whenever a protected literal lies inside
   it (`crates/caster-policy/src/paths.rs:303-330`), so reusing it would exempt `rm -rf specialists`. In
   `write_verdict` (`crates/caster-policy/src/engine.rs:1143`) a hit is exempt only for a single file inside an exempt

@@ -8,8 +8,10 @@
 //! R-OWN-01 ([`OWNER_COMMANDS`]) and the credential paths of R-PATH-01 ([`builtin_secret_paths`], and the engine's
 //! step tokens for every agent).
 
+use crate::files;
 use crate::util::{self, canon_or, join_rel};
 use caster_contracts::config::{ContextGuard, ProjectConfig};
+use caster_contracts::ledger::Role;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{Project, Trusted};
 use caster_op::{ConfigSource, Ctx, Effect, ProjectHandle, Registry};
@@ -155,9 +157,20 @@ impl Facts {
     }
 }
 
+/// The hook call a spec is built for, as the charter exemption reads it (specialists §9.3): the input's session, the
+/// session's engine step (`CASTER_ENGINE_STEP`), and the input's agent ID and agent type.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Caller<'a> {
+    pub session: &'a str,
+    pub engine_step: Option<&'a str>,
+    pub agent_id: Option<&'a str>,
+    pub agent_type: Option<&'a str>,
+}
+
 /// The spec of `actor` for `project` (the trusted one of the call): [`full`] from its config, or [`universal`] when
 /// there is no project or its config did not load (`degraded`). `registry` puts its Read ops on the reviewer
-/// allowlist, except those of [`REVIEWER_WITHHELD`], which it denies to reviewers.
+/// allowlist, except those of [`REVIEWER_WITHHELD`], which it denies to reviewers. `caller` is the hook call the spec
+/// is for; only a full spec built for one can carry the charter exemption ([`charter_exemption`]).
 pub(crate) fn build(
     ctx: &Ctx,
     project: Option<&ProjectHandle>,
@@ -165,10 +178,17 @@ pub(crate) fn build(
     actor: Actor,
     worktree: Option<&Path>,
     degraded: bool,
+    caller: Option<&Caller>,
 ) -> PolicySpec {
     let facts = Facts::of(ctx, project);
     let mut spec = match project {
-        Some(p) if !degraded => full(p, actor, worktree, &facts),
+        Some(p) if !degraded => {
+            let mut s = full(p, actor, worktree, &facts);
+            if let Some(c) = caller {
+                s.protected_exempt = charter_exemption(p, actor, c);
+            }
+            s
+        }
         Some(p) => universal(&p.main_root, actor, worktree, &facts),
         None => {
             let root = caster_io::fsx::worktree_root(&ctx.cwd).unwrap_or_else(|| ctx.cwd.clone());
@@ -180,6 +200,43 @@ pub(crate) fn build(
         spec.withheld_commands = withheld_commands(r);
     }
     spec
+}
+
+/// The protected paths a charter step's lane or fixer may change after all (`PolicySpec.protected_exempt`,
+/// specialists §9.3 and §7.7 lock 1, R-SPEC-02): the globs [`caster_core::config::charter_exempt`] gives the
+/// registered slice, when every one of these holds, and none otherwise:
+///
+/// - `actor` is the lane's or the fixer's;
+/// - the input carries no `agent_id` (a subagent's call never gets it), and its `agent_type`, if any, is the
+///   registered role's own `caster:<role>` (the main thread of an `--agent caster:<role>` session may carry it);
+/// - the session is an engine step's (`CASTER_ENGINE_STEP`) that a step token registered for that step as a lane or
+///   fixer acting as `actor` ([`files::step_slice`], on exactly [`files::step_role`]'s conditions);
+/// - the registered slice is a charter `S` slice of `p`'s config (a trusted one that loaded: [`build`] never calls
+///   this for a degraded spec), and the registration found its `charter.opened` record naming the same specialist.
+fn charter_exemption(p: &ProjectHandle, actor: Actor, caller: &Caller) -> Vec<String> {
+    let globs = || -> Option<Vec<String>> {
+        if !matches!(actor, Actor::Lane | Actor::Fixer) || caller.agent_id.is_some() {
+            return None;
+        }
+        let session = caller.session.trim();
+        let step = caller.engine_step.map(str::trim).filter(|s| !s.is_empty())?;
+        if session.is_empty() {
+            return None;
+        }
+        let reg = files::step_slice(util::ops_dir(p)?, session, step)?;
+        if !matches!(reg.role, Role::Lane | Role::Fixer) || crate::role::actor_of(reg.role) != actor {
+            return None;
+        }
+        if caller
+            .agent_type
+            .is_some_and(|t| crate::role::caster_agent(t) != Some(reg.role))
+        {
+            return None;
+        }
+        let (specialist, globs) = caster_core::config::charter_exempt(&p.config, &reg.slice)?;
+        (reg.charter.as_deref() == Some(specialist)).then_some(globs)
+    };
+    globs().unwrap_or_default()
 }
 
 /// The trusted project for a handle whose config is a worktree's own copy (§4.3): the main root's config, read

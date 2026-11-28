@@ -338,7 +338,7 @@ tests = ["subagent_stop_blocks_malformed_report_once"]
 [[rule]]
 id = "R-LANE-04"
 tags = ["lane", "protected"]
-text = "Lanes and fixers never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths."
+text = "Lanes and fixers never change protected paths; the one exception is the charter step of R-SPEC-02, in the hooks. A commit that touches a protected path is refused at merge unless the owner allows that slice and those paths."
 why = "Protected paths hold the process itself: config, hooks, workflows, briefs, plan and records. A worker that edits them can rewrite its own rules."
 strength = "hard"
 applies_to = ["lane", "fixer", "subagent"]
@@ -455,6 +455,31 @@ applies_to = ["all"]
 audience = "claude"
 enforced_by = ["cli:config.validate", "cli:doctor"]
 tests = ["config_scope_*"]
+
+[[rule]]
+id = "R-SPEC-02"
+tags = ["specialists", "protected"]
+text = "In the hooks, only the lane and fixer registered for a charter S step write their own specialist's canon and exam."
+why = "A specialist's canon and exam are its judge. Only the step an owner act opened to change them may write them, and only its own, never the owner's notes; the merge's hard checks still decide whether the change lands."
+strength = "soft"
+applies_to = ["lane", "fixer", "subagent"]
+audience = "claude"
+enforced_by = ["hook:pre-tool-use"]
+tests = [
+  "charter_step_lane_writes_own_canon_and_proof",
+  "charter_step_fixer_writes_own_canon",
+  "charter_step_lane_denied_other_specialist_dir",
+  "charter_step_rm_rf_specialists_denied",
+  "charter_tree_write_spanning_other_specialist_denied",
+  "agent_typed_subagent_in_charter_step_gets_no_exemption",
+  "trial_step_lane_gets_no_exemption",
+  "non_charter_step_lane_gets_no_exemption",
+  "charter_step_without_its_record_gets_no_exemption",
+  "head_charter_step_exempts_instrument_paths_only_for_head",
+  "degraded_mode_gives_no_exemption",
+  "step_slice_requires_step_token_registration",
+  "charter_exempt_globs_exclude_notes_md",
+]
 
 [[rule]]
 id = "R-SPEC-04"

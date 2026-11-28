@@ -18,7 +18,9 @@
 //! sessions seen and their registered roles), `lanes.json` (Agent and Workflow lanes and pending launches, as
 //! `caster.lane.list/1`), the ledger, `hooks.log` (errors only, never payloads), and `reviews/<key>.json` for a
 //! reviewer's final message. PreToolUse never spawns git and never reads the whole ledger: it reads
-//! `sessions.json`, `lanes.json`, `snapshot.json` and, on the rare launch path, the ledger's tail.
+//! `sessions.json`, `lanes.json`, `snapshot.json` and, on the rare launch path, the ledger's tail. SessionStart reads
+//! the ledger's `charter.opened` records only when a step token registers a lane or fixer for a charter slice, and
+//! marks the registration, which the charter exemption then reads from `sessions.json` (specialists §9.3).
 //!
 //! **Answers.** Denials carry `<RULE>: <reason>. Use: <command>` and never an `updatedInput`. Nothing here
 //! returns `permissionDecision: allow`: an allow is the absence of a decision, so the user's own permission
@@ -126,10 +128,17 @@ impl Call<'_> {
         role::worktree_of(self.role, &self.cwd)
     }
 
-    /// The spec of this call's actor, with the registry's Read ops on the reviewer allowlist.
+    /// The spec of this call's actor, with the registry's Read ops on the reviewer allowlist, and the charter
+    /// exemption when this call is a charter step's lane or fixer (specialists §9.3).
     pub fn spec(&self) -> PolicySpec {
         let actor = actor_of(self.role);
         let worktree = self.worktree();
+        let caller = spec::Caller {
+            session: self.session(),
+            engine_step: role::engine_step(&self.ctx.env),
+            agent_id: self.agent_id(),
+            agent_type: self.agent_type(),
+        };
         spec::build(
             self.ctx,
             Some(self.project),
@@ -137,6 +146,7 @@ impl Call<'_> {
             actor,
             worktree.as_deref(),
             self.degraded.is_some(),
+            Some(&caller),
         )
     }
 
@@ -282,13 +292,16 @@ pub fn on_failure(event: HookEvent, input: &HookInput, ctx: Option<&Ctx>, env: &
 /// Without a project, or with the defaults of a known project whose config did not load, it is the universal
 /// spec of [`universal_spec`] for the main root the context knows. A context whose config is a worktree's own copy
 /// gets the main root's config instead (§4.3).
+///
+/// It is built for no hook call, so it never carries the charter exemption (specialists §9.3): only a charter
+/// step's own session gets that, through the hook.
 pub fn policy_spec(ctx: &Ctx, actor: Actor, worktree: Option<&Path>) -> PolicySpec {
     match ctx.project.as_ref() {
         Some(p) => {
             let (project, degraded) = trusted_project(ctx, p);
-            spec::build(ctx, Some(&project), None, actor, worktree, degraded.is_some())
+            spec::build(ctx, Some(&project), None, actor, worktree, degraded.is_some(), None)
         }
-        None => spec::build(ctx, None, None, actor, worktree, true),
+        None => spec::build(ctx, None, None, actor, worktree, true, None),
     }
 }
 

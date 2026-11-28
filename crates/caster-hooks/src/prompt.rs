@@ -504,8 +504,23 @@ pub(crate) fn session_start(c: &Call) -> HookOutput {
                     );
                     return Ok(false);
                 };
+                // The charter exemption (specialists §9.3) holds only for the lane or fixer of a charter `S` slice
+                // of the trusted config whose `charter.opened` record an owner act wrote: the record is looked up
+                // once here, and every registration clears the mark first.
+                let charter = if c.degraded.is_none() && matches!(step.role, Role::Lane | Role::Fixer) {
+                    caster_core::config::charter_exempt(&c.project.config, &step.slice)
+                        .map(|(specialist, _)| specialist.to_string())
+                        .filter(|specialist| files::charter_recorded(ops, &step.slice, specialist))
+                } else {
+                    None
+                };
                 let mut registered = false;
-                files::update_sessions(ops, &lock, |f| registered = f.register_step(&session, &step, now))?;
+                files::update_sessions(ops, &lock, |f| {
+                    registered = f.register_step(&session, &step, now);
+                    if registered && let Some(specialist) = &charter {
+                        f.mark_charter(&session, specialist);
+                    }
+                })?;
                 if !registered {
                     files::log_error(
                         ops,

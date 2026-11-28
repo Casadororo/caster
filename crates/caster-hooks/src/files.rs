@@ -189,6 +189,11 @@ pub struct SessionEntry {
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// The specialist of the registered charter `S` slice (specialists §9.3): set when a step token registered a lane
+    /// or fixer for a charter slice of the trusted config whose `charter.opened` record names that slice and that
+    /// specialist, checked once at the registration (the record is append-only). Every registration clears it first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charter: Option<String>,
 }
 
 impl SessionEntry {
@@ -292,10 +297,24 @@ impl SessionsFile {
         e.step = Some(token.step.clone());
         e.slice = Some(token.slice.clone());
         e.worktree = Some(token.worktree.clone());
+        e.charter = None;
         e.first_seen.get_or_insert(at);
         e.last_seen = Some(at);
         self.prune(at);
         true
+    }
+
+    /// Marks the step registration of `session_id` as the charter step of `specialist`, once the registration's
+    /// caller has found the slice's `charter.opened` record ([`charter_recorded`]). A session no step token
+    /// registered is left as it is.
+    pub fn mark_charter(&mut self, session_id: &str, specialist: &str) {
+        if let Some(e) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.session_id == session_id && s.via == Some(RoleVia::StepToken) && s.registered_at.is_some())
+        {
+            e.charter = Some(specialist.to_string());
+        }
     }
 
     /// Drops the oldest seen sessions beyond [`SESSIONS_MAX`]. It never drops the orchestrator, nor a session a token
@@ -329,15 +348,66 @@ pub fn read_sessions(ops: &Path) -> SessionsFile {
     opsfs::read_json(&ops.join(SESSIONS_FILE)).unwrap_or_default()
 }
 
-/// The role a step token registered for this session, for the engine step `step` (the session's
-/// `CASTER_ENGINE_STEP`); `None` for a session registered otherwise, or for another step.
-pub(crate) fn step_role(ops: &Path, session_id: &str, step: &str) -> Option<Role> {
-    read_sessions(ops).get(session_id).and_then(|s| {
-        let valid = s.registered_at.is_some()
+/// The registration a step token made for this session, for the engine step `step` (the session's
+/// `CASTER_ENGINE_STEP`): registered, by a step token, for an agent role and that step. `None` for a session
+/// registered otherwise, or for another step.
+fn step_entry(ops: &Path, session_id: &str, step: &str) -> Option<SessionEntry> {
+    read_sessions(ops).get(session_id).cloned().filter(|s| {
+        s.registered_at.is_some()
             && s.via == Some(RoleVia::StepToken)
             && s.role.agent_name().is_some()
-            && s.step.as_deref().map(str::trim) == Some(step.trim());
-        valid.then_some(s.role)
+            && s.step.as_deref().map(str::trim) == Some(step.trim())
+    })
+}
+
+/// The role a step token registered for this session, for the engine step `step` ([`step_entry`]).
+pub(crate) fn step_role(ops: &Path, session_id: &str, step: &str) -> Option<Role> {
+    step_entry(ops, session_id, step).map(|s| s.role)
+}
+
+/// The slice a step token registered a session for, with the role and the charter mark of that registration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StepSlice {
+    pub role: Role,
+    /// As registered (the step token's), never empty.
+    pub slice: String,
+    /// [`SessionEntry::charter`].
+    pub charter: Option<String>,
+}
+
+/// The slice a step token registered for this session, for the engine step `step`, on exactly [`step_role`]'s
+/// conditions ([`step_entry`]); `None` when the registration names no slice.
+pub(crate) fn step_slice(ops: &Path, session_id: &str, step: &str) -> Option<StepSlice> {
+    let e = step_entry(ops, session_id, step)?;
+    let slice = e.slice.filter(|s| !s.trim().is_empty())?;
+    Some(StepSlice {
+        role: e.role,
+        slice,
+        charter: e.charter,
+    })
+}
+
+/// Whether the ledger holds a `charter.opened` record for exactly the slice `id` and the specialist `specialist`
+/// (specialists §9.3): only an owner act writes one. It reads every ledger file, newest first, and parses only the
+/// lines that name the kind, stopping at the first match; a file that cannot be read counts as holding none. Read
+/// once per step registration, never per tool call.
+pub(crate) fn charter_recorded(ops: &Path, id: &str, specialist: &str) -> bool {
+    const KIND: &str = "charter.opened";
+    if id.is_empty() || specialist.is_empty() {
+        return false;
+    }
+    let Ok(ledger) = Ledger::open(ops) else {
+        return false;
+    };
+    ledger.files().iter().rev().any(|file| {
+        let Ok(bytes) = std::fs::read(file) else {
+            return false;
+        };
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .filter(|l| l.contains(KIND) && l.contains(id))
+            .filter_map(|l| serde_json::from_str::<LedgerLine>(l).ok())
+            .any(|l| matches!(&l.event, Event::CharterOpened(c) if c.id == id && c.specialist == specialist))
     })
 }
 
@@ -939,6 +1009,106 @@ mod tests {
         assert!(f.register_step("plain", &lane, t(2)));
         assert!(f.register_step("s-new", &lane, t(2)));
         assert_eq!(f.get("orch").unwrap().role, Role::Orchestrator);
+    }
+
+    /// Specialists §9.3: the slice of a session, for the charter exemption, comes only from a step token's
+    /// registration for the session's own step, as its role does; a registration is never marked a charter step by
+    /// another way, and every registration clears the mark.
+    #[test]
+    fn step_slice_requires_step_token_registration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path();
+        let step = "20260101-0001-build-DOC0-S1";
+        let tok = StepToken::for_start(step, Role::Lane, "DOC0-S1", "wt", "s", t(0));
+        update_sessions(ops, &lock(ops).unwrap(), |f| {
+            assert!(f.register_step("s", &tok, t(1)));
+            f.mark_charter("s", "alpha");
+            f.register_orchestrator("orch", RoleVia::UpToken, t(1));
+            f.mark_charter("orch", "alpha");
+            f.seen("plain", t(1), Some("startup"), None);
+            f.mark_charter("plain", "alpha");
+        })
+        .unwrap();
+        let got = step_slice(ops, "s", step).expect("the step's own registration");
+        assert_eq!(
+            got,
+            StepSlice {
+                role: Role::Lane,
+                slice: "DOC0-S1".into(),
+                charter: Some("alpha".into()),
+            }
+        );
+        assert_eq!(step_role(ops, "s", step), Some(Role::Lane));
+        // Another step, an unknown session, a session registered otherwise or only seen: no slice.
+        assert_eq!(step_slice(ops, "s", "20260101-0002-build-DOC0-S1"), None);
+        assert_eq!(step_slice(ops, "s", ""), None);
+        assert_eq!(step_slice(ops, "s-unknown", step), None);
+        for other in ["orch", "plain"] {
+            assert_eq!(step_slice(ops, other, step), None, "{other}");
+            assert_eq!(read_sessions(ops).get(other).unwrap().charter, None, "{other}");
+        }
+        // A registration with no timestamp, made another way, or for a role with no agent: none.
+        for broken in [
+            |e: &mut SessionEntry| e.registered_at = None,
+            |e: &mut SessionEntry| e.via = Some(RoleVia::UpToken),
+            |e: &mut SessionEntry| e.role = Role::Orchestrator,
+            |e: &mut SessionEntry| e.slice = Some(" ".into()),
+        ] {
+            let mut f = read_sessions(ops);
+            broken(f.sessions.iter_mut().find(|e| e.session_id == "s").unwrap());
+            let dir = tempfile::tempdir().unwrap();
+            opsfs::write_json(&dir.path().join(SESSIONS_FILE), &f).unwrap();
+            assert_eq!(step_slice(dir.path(), "s", step), None);
+        }
+        // The same step registered again (a resume) clears the mark until its registration finds the record.
+        update_sessions(ops, &lock(ops).unwrap(), |f| assert!(f.register_step("s", &tok, t(2)))).unwrap();
+        assert_eq!(step_slice(ops, "s", step).unwrap().charter, None);
+    }
+
+    /// Specialists §9.3: the record lookup matches the slice and the specialist exactly, across rotated files.
+    #[test]
+    fn charter_record_names_the_slice_and_its_specialist() {
+        use caster_contracts::ledger::CharterOpened;
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path();
+        assert!(!charter_recorded(ops, "DOC0-S1", "alpha"), "no ledger");
+        let record = |id: &str, specialist: &str| {
+            let mut c = CharterOpened::default();
+            c.id = id.into();
+            c.specialist = specialist.into();
+            c.act = "2026-01-01T00:00:00Z".into();
+            Event::CharterOpened(c)
+        };
+        // An older record, rotated away by the next append; then a line that names the kind and a slice in its
+        // text, and another record, in the live file.
+        let ledger = Ledger::open(ops).unwrap();
+        ledger
+            .append_at(t(0), record("DOC0-S1", "alpha"), Source::default())
+            .unwrap();
+        let mut act = OwnerAct::default();
+        act.act = ActKind::Hold;
+        act.reason = Some("DOC0-S2 charter.opened".into());
+        let rotating = Ledger::open(ops).unwrap().with_rotation_at(1);
+        rotating
+            .append_at(t(1), Event::OwnerAct(act), Source::default())
+            .unwrap();
+        ledger
+            .append_at(t(2), record("DOC0-S3", "beta"), Source::default())
+            .unwrap();
+        assert!(ledger.files().len() >= 2, "{:?}", ledger.files());
+        assert!(charter_recorded(ops, "DOC0-S1", "alpha"), "found in the rotated file");
+        assert!(charter_recorded(ops, "DOC0-S3", "beta"));
+        for (id, specialist) in [
+            ("DOC0-S1", "beta"),
+            ("DOC0-S3", "alpha"),
+            ("DOC0-S2", "alpha"),
+            ("DOC0-S", "alpha"),
+            ("DOC0-S1 ", "alpha"),
+            ("DOC0-S1", ""),
+            ("", "alpha"),
+        ] {
+            assert!(!charter_recorded(ops, id, specialist), "{id:?} {specialist:?}");
+        }
     }
 
     #[test]

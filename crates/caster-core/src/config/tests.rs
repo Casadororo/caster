@@ -1736,3 +1736,137 @@ fn charter_slice_is_a_charter_track_or_its_s_step_by_shape() {
     bad.ids.track = "(".into();
     assert!(!is_charter_slice(&bad, "DOC0-S1"), "a grammar that does not compile");
 }
+
+/// Specialists §9.3: a charter `S` step of a specialist may change its canon but `notes.md`, and its proof; the
+/// Head's also the instrument globs that cannot reach a specialist's directory. Nothing else gets an exemption.
+#[test]
+fn charter_exempt_globs_exclude_notes_md() {
+    let c = team();
+    let (id, globs) = charter_exempt(&c, "DOC0-S3").expect("alpha's charter step");
+    assert_eq!(id, "alpha");
+    let notes = "!specialists/alpha/canon/[nN][oO][tT][eE][sS].[mM][dD]*";
+    assert_eq!(
+        globs,
+        ["specialists/alpha/canon/**", notes, "specialists/alpha/proof/**"]
+    );
+    // The same globs the protected paths hold, so the exemption names exactly what they protect.
+    let protected = protected_paths(&c);
+    for g in globs.iter().map(|g| g.trim_start_matches('!')) {
+        assert!(
+            protected.iter().any(|p| g.starts_with(p.trim_end_matches("/**"))),
+            "{g}: {protected:?}"
+        );
+    }
+    // The notes glob takes every name a file system may read as `notes.md`, and no other file of the canon.
+    let m = globset::Glob::new(&notes[1..]).unwrap().compile_matcher();
+    for name in [
+        "notes.md",
+        "NOTES.MD",
+        "Notes.md",
+        "notes.md.",
+        "notes.md ",
+        "notes.md::$DATA",
+        "notes.md.bak",
+    ] {
+        assert!(m.is_match(format!("specialists/alpha/canon/{name}")), "{name:?}");
+    }
+    for name in ["charter.md", "standards/notes.md", "my-notes.md", "notes.txt"] {
+        assert!(!m.is_match(format!("specialists/alpha/canon/{name}")), "{name:?}");
+    }
+    // The Head's charter step: its own directory, the instrument globs, and caster's process paths taken back out.
+    let (id, head) = charter_exempt(&c, "CORE0-S1").expect("the Head's charter step");
+    assert_eq!(id, "head");
+    assert_eq!(
+        &head[..5],
+        [
+            "specialists/head/canon/**",
+            "!specialists/head/canon/[nN][oO][tT][eE][sS].[mM][dD]*",
+            "specialists/head/proof/**",
+            "bench/judges/**",
+            "bench/budgets.toml",
+        ]
+    );
+    for p in [
+        "!caster.toml",
+        "!.caster/**",
+        "!.caster/hooks/**",
+        "!.claude/settings*.json",
+        "!.github/workflows/**",
+        "!AGENTS.md",
+        "!CLAUDE.md",
+        "!docs/process/plan.toml",
+        "!docs/process/briefs/**",
+    ] {
+        assert!(head.iter().any(|g| g == p), "{p}: {head:?}");
+    }
+    assert!(
+        !head
+            .iter()
+            .any(|g| g.starts_with("!tools/proof") || g.starts_with("!specialists/*")),
+        "the instruments' home and the specialists' own globs are not taken out: {head:?}"
+    );
+    // A Head with no usable instrument glob gets its directory alone.
+    let mut bare = team();
+    bare.proof.instrument_paths = vec!["**".into()];
+    assert_eq!(charter_exempt(&bare, "CORE0-S1").unwrap().1.len(), 3);
+    // Trials, controls, the bare track, another step of the track, other tracks, a charter track no specialist
+    // charters, IDs outside the grammar: none.
+    for slice in [
+        "DOC0-T1", "DOC0-C2", "DOC0", "DOC0-W1", "DOC1-S1", "DOC10-S1", "ZED0-S1", "G1-S1", "doc0-s1", "DOC0-S1 ", "",
+    ] {
+        assert_eq!(charter_exempt(&c, slice), None, "{slice:?}");
+    }
+    // A charter track two specialists name is nobody's.
+    let mut both = team();
+    spec(&mut both, "head").charter = "DOC0".into();
+    assert_eq!(charter_exempt(&both, "DOC0-S1"), None);
+    // A charter ID a specialist claims by its slices globs only, not by its charter: none.
+    let mut by_glob = team();
+    spec(&mut by_glob, "alpha").charter = "DOC9".into();
+    assert_eq!(specialist_of(&by_glob, "DOC0-S1"), Some("alpha"));
+    assert_eq!(charter_exempt(&by_glob, "DOC0-S1"), None);
+    // A grammar that does not compile, and a project with no specialist.
+    let mut bad = team();
+    bad.ids.track = "(".into();
+    assert_eq!(charter_exempt(&bad, "DOC0-S1"), None);
+    assert_eq!(charter_exempt(&valid(), "DOC0-S1"), None);
+
+    // An instrument glob that may name a path under `specialists/` never joins the Head's exemption.
+    let mut broad = team();
+    broad.proof.instrument_paths = [
+        "**",
+        "**/*.py",
+        "*/judge.py",
+        "specialists/**",
+        "Specialists/alpha/proof/**",
+        "./specialists/alpha/canon/x.md",
+        "{bench,specialists}/**",
+        "[s]pecialists/**",
+        "?pecialists/**",
+        "bench/../specialists/alpha/proof/**",
+        "\u{17f}pecialists/**",
+        "specialists./alpha/proof/**",
+        "specialists /alpha/proof/**",
+        "SPECIA~1/alpha/proof/**",
+        "!bench/x",
+        "@ops/x",
+        "/abs/x",
+        "C:/abs/x",
+        " ",
+        "tools/proof/**",
+        "./tools\\judges/*.py",
+        "bench.toml",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    let (_, head) = charter_exempt(&broad, "CORE0-S2").unwrap();
+    let instruments: Vec<&String> = head[3..].iter().filter(|g| !g.starts_with('!')).collect();
+    assert_eq!(
+        instruments,
+        ["tools/proof/**", "./tools\\judges/*.py", "bench.toml"],
+        "only instruments that provably stay outside specialists/"
+    );
+    // A specialist other than the Head never gets the instruments.
+    let (_, alpha) = charter_exempt(&broad, "DOC0-S1").unwrap();
+    assert_eq!(alpha.len(), 3, "{alpha:?}");
+}

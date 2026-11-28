@@ -3,8 +3,13 @@
 
 mod common;
 
-use caster_contracts::hook::{HookEvent, PermissionDecision};
+use caster_contracts::hook::{HookEvent, HookOutput, PermissionDecision};
+use caster_contracts::ledger::{CharterOpened, Event, Role, RoleVia, Source};
 use caster_contracts::state::Stage;
+use caster_hooks::files::StepToken;
+use caster_io::ledger::Ledger;
+use caster_io::opsfs;
+use caster_op::fakes;
 use common::*;
 use serde_json::json;
 
@@ -833,4 +838,423 @@ fn hook_unknown_tools_pass() {
     assert_passed(&w.pre(&w.lane_agent(), "WebSearch", json!({"query": "x"})));
     let out = w.run(HookEvent::PreToolUse, &w.lane_agent(), json!({}));
     assert_passed(&out);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The charter exemption (specialists §9.3, §7.7 lock 1, R-SPEC-02): only the lane and the fixer an engine step token
+// registered for a charter `S` slice with its `charter.opened` record write their own specialist's canon (but the
+// owner's notes) and proof, and the Head's the instruments; everything else about R-LANE-04 holds.
+
+/// A project with the Head and two specialists, `alpha` and `beta`, each chartering a track, and the instrument globs
+/// `instruments` (a TOML array's items).
+fn charter_config(instruments: &str) -> String {
+    format!(
+        "schema = 2\n\n[project]\nid = \"fixture\"\n\n[gate]\nverify = \"{VERIFY}\"\n\n\
+         [proof]\ninstrument_paths = [{instruments}]\n\n\
+         [specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\nowns = [\"src/core/**\"]\n\n\
+         [specialists.alpha]\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nowns = [\"docs/guide/**\"]\n\n\
+         [specialists.beta]\nslices = [\"ART*\"]\ncharter = \"ART0\"\nowns = [\"assets/**\"]\n"
+    )
+}
+
+/// The world of [`charter_config`] with one instrument glob, `bench/judges/**`.
+fn charter_world() -> World {
+    charter_world_with("\"bench/judges/**\"")
+}
+
+fn charter_world_with(instruments: &str) -> World {
+    let w = World::with_config(&charter_config(instruments));
+    let ctx = w.ctx();
+    assert!(ctx.project_error.is_none(), "{:?}", ctx.project_error);
+    w
+}
+
+/// Appends the `charter.opened` record the owner act `charter open` writes for `id`.
+fn record_charter(w: &World, id: &str, specialist: &str) {
+    let mut c = CharterOpened::default();
+    c.id = id.into();
+    c.specialist = specialist.into();
+    c.act = "2026-01-01T00:00:00Z".into();
+    Ledger::open(&w.ops)
+        .unwrap()
+        .append_at(fakes::epoch(), Event::CharterOpened(c), Source::default())
+        .unwrap();
+}
+
+/// Starts `session` as the `role` of an engine step of `slice` the way the engine does (a start's step token,
+/// consumed at SessionStart), and returns the step's session as its tool calls come: in the lane worktree, with its
+/// `CASTER_ENGINE_STEP`.
+fn charter_step(w: &World, session: &str, role: Role, slice: &str) -> Who {
+    let step = format!("20260101-0001-{}-{slice}", role.as_str());
+    let nonce = format!("token-{session}");
+    let token = StepToken::for_start(&step, role, slice, &slash(&w.lane), session, fakes::epoch());
+    opsfs::write_json(&w.ops.join("engine/tokens").join(format!("{nonce}.json")), &token).unwrap();
+    let who = Who::session(session, &w.lane).with_env("CASTER_ENGINE_STEP", &step);
+    let start = who.clone().with_env("CASTER_STEP_TOKEN", &nonce);
+    w.run(HookEvent::SessionStart, &start, json!({"source": "startup"}));
+    let entry = w.sessions().get(session).cloned().expect("registered");
+    assert_eq!((entry.role, entry.via), (role, Some(RoleVia::StepToken)), "{entry:?}");
+    who
+}
+
+/// A Write tool call of `rel` in the lane worktree.
+fn write_at(w: &World, who: &Who, rel: &str) -> HookOutput {
+    w.pre(who, "Write", json!({"file_path": w.at_lane(rel), "content": "x"}))
+}
+
+#[test]
+fn charter_step_lane_writes_own_canon_and_proof() {
+    let w = charter_world();
+    record_charter(&w, "DOC0-S1", "alpha");
+    let lane = charter_step(&w, "headless-doc0-s1", Role::Lane, "DOC0-S1");
+    assert_eq!(
+        w.sessions().get("headless-doc0-s1").unwrap().charter.as_deref(),
+        Some("alpha")
+    );
+    for rel in [
+        "specialists/alpha/canon/charter.md",
+        "specialists/alpha/canon/standards/color.md",
+        "specialists/alpha/proof/exam.toml",
+        "specialists/alpha/proof/golden/a.png",
+    ] {
+        assert_passed(&write_at(&w, &lane, rel));
+    }
+    assert_passed(&w.pre(
+        &lane,
+        "Edit",
+        json!({"file_path": w.at_lane("specialists/alpha/canon/charter.md"), "old_string": "a", "new_string": "b"}),
+    ));
+    for cmd in [
+        "echo x > specialists/alpha/proof/exam.toml",
+        "rm specialists/alpha/proof/known-bad/a.png",
+        "cp build/standards.md specialists/alpha/canon/standards.md",
+        "rm -rf specialists/alpha/proof",
+    ] {
+        assert_passed(&w.bash(&lane, cmd));
+    }
+    // The owner's notes stay protected, and so does every other protected path.
+    assert_denied(&write_at(&w, &lane, "specialists/alpha/canon/notes.md"), "R-LANE-04");
+    assert_denied(&w.bash(&lane, "echo x > specialists/alpha/canon/notes.md"), "R-LANE-04");
+    // Nor under a name Windows or a case-insensitive file system reads as the notes, whether they exist yet or not.
+    let canon = w.lane.join("specialists").join("alpha").join("canon");
+    for exists in [false, true] {
+        if exists {
+            std::fs::create_dir_all(&canon).unwrap();
+            std::fs::write(canon.join("notes.md"), "owner notes").unwrap();
+        }
+        for name in [
+            "Notes.MD",
+            "NOTES.md",
+            "notes.md.",
+            "notes.md ",
+            "notes.md::$DATA",
+            "notes.md. .",
+        ] {
+            let rel = format!("specialists/alpha/canon/{name}");
+            let out = write_at(&w, &lane, &rel);
+            assert_eq!(
+                decision(&out),
+                Some(PermissionDecision::Deny),
+                "{rel:?} {exists}: {out:?}"
+            );
+            let out = w.bash(&lane, &format!("echo x > '{rel}'"));
+            assert_eq!(
+                decision(&out),
+                Some(PermissionDecision::Deny),
+                "{rel:?} {exists}: {out:?}"
+            );
+        }
+    }
+    for rel in [
+        "caster.toml",
+        "docs/process/plan.toml",
+        "AGENTS.md",
+        ".caster/hooks/pre-commit",
+    ] {
+        assert_denied(&write_at(&w, &lane, rel), "R-LANE-04");
+    }
+    // Its worktree still confines it: the main checkout's copy of its canon is not its to write.
+    let main = w.at_root("specialists/alpha/canon/charter.md");
+    assert_denied(
+        &w.pre(&lane, "Write", json!({"file_path": main, "content": "x"})),
+        "R-PATH-02",
+    );
+}
+
+#[test]
+fn charter_step_fixer_writes_own_canon() {
+    let w = charter_world();
+    record_charter(&w, "DOC0-S1", "alpha");
+    let fixer = charter_step(&w, "headless-fix-doc0-s1", Role::Fixer, "DOC0-S1");
+    assert_passed(&write_at(&w, &fixer, "specialists/alpha/canon/charter.md"));
+    assert_passed(&write_at(&w, &fixer, "specialists/alpha/proof/exam.toml"));
+    assert_passed(&w.bash(&fixer, "sed -i s/a/b/ specialists/alpha/canon/standards.md"));
+    assert_denied(&write_at(&w, &fixer, "specialists/alpha/canon/notes.md"), "R-LANE-04");
+    assert_denied(&write_at(&w, &fixer, "specialists/beta/canon/charter.md"), "R-LANE-04");
+    assert_denied(&write_at(&w, &fixer, "caster.toml"), "R-LANE-04");
+}
+
+#[test]
+fn charter_step_lane_denied_other_specialist_dir() {
+    let w = charter_world();
+    record_charter(&w, "DOC0-S1", "alpha");
+    let lane = charter_step(&w, "headless-doc0-s1", Role::Lane, "DOC0-S1");
+    for rel in [
+        "specialists/beta/canon/charter.md",
+        "specialists/beta/proof/exam.toml",
+        "specialists/head/canon/charter.md",
+        "specialists/head/proof/exam.toml",
+        // A directory no specialist declares, which the built-in globs protect.
+        "specialists/gamma/canon/charter.md",
+        // The instruments are the Head's alone.
+        "bench/judges/judge.py",
+        // A path that leaves its own tree.
+        "specialists/alpha/proof/../../beta/proof/exam.toml",
+    ] {
+        assert_denied(&write_at(&w, &lane, rel), "R-LANE-04");
+    }
+    for cmd in [
+        "cp build/exam.toml specialists/beta/proof/exam.toml",
+        "mv specialists/alpha/proof/a.toml specialists/beta/proof/a.toml",
+        "cp -r specialists/alpha/proof specialists/beta",
+        "echo x > specialists/head/canon/charter.md",
+    ] {
+        assert_denied(&w.bash(&lane, cmd), "R-LANE-04");
+    }
+    // A link inside its own tree to another specialist's: the path resolves through it (where links can be made).
+    let own = w.lane.join("specialists").join("alpha").join("proof");
+    let other = w.lane.join("specialists").join("beta").join("proof");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&other, own.join("link")).is_ok();
+    // A symbolic link needs a privilege on Windows; a directory junction does not.
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(&other, own.join("link")).is_ok()
+        || std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(own.join("link"))
+            .arg(&other)
+            .output()
+            .is_ok_and(|o| o.status.success());
+    assert!(
+        linked,
+        "the test needs a link (a symbolic link, or a junction on Windows)"
+    );
+    assert_denied(
+        &write_at(&w, &lane, "specialists/alpha/proof/link/exam.toml"),
+        "R-LANE-04",
+    );
+    assert_denied(
+        &w.bash(&lane, "echo x > specialists/alpha/proof/link/exam.toml"),
+        "R-LANE-04",
+    );
+    // The link itself, inside its own tree, is its to make; only what it reaches is not.
+    assert_passed(&write_at(&w, &lane, "specialists/alpha/proof/exam.toml"));
+}
+
+#[test]
+fn charter_step_rm_rf_specialists_denied() {
+    let w = charter_world();
+    record_charter(&w, "DOC0-S1", "alpha");
+    let lane = charter_step(&w, "headless-doc0-s1", Role::Lane, "DOC0-S1");
+    for cmd in [
+        "rm -rf specialists",
+        "rm -rf specialists/*",
+        "rm -rf specialists/*/proof",
+        "rm -rf specialists/alpha",
+        // Its canon holds the owner's notes.
+        "rm -rf specialists/alpha/canon",
+        "git rm -r specialists",
+        "tee specialists/alpha/proof/{a,../../beta/proof/exam.toml} < /dev/null",
+        "echo x > specialists/alpha/proof/../../beta/proof/exam.toml",
+        "cd specialists && rm -rf beta",
+        // Past the command's first segment, even its own tree: an earlier one may have moved the cwd unseen.
+        "true; rm -rf specialists/alpha/proof",
+        "sh -c 'rm -rf specialists/alpha/proof'",
+    ] {
+        let out = w.bash(&lane, cmd);
+        assert_eq!(decision(&out), Some(PermissionDecision::Deny), "{cmd}: {out:?}");
+    }
+}
+
+/// The step's session ID and step token, but an input that says a subagent (or another agent) makes the call: no
+/// exemption. The step's own main thread may carry its own `caster:<role>` agent type (an `--agent` session).
+#[test]
+fn agent_typed_subagent_in_charter_step_gets_no_exemption() {
+    let w = charter_world();
+    record_charter(&w, "DOC0-S1", "alpha");
+    let lane = charter_step(&w, "headless-doc0-s1", Role::Lane, "DOC0-S1");
+    let canon = "specialists/alpha/canon/charter.md";
+    let as_agent = |agent_id: Option<&str>, agent_type: Option<&str>| {
+        let mut who = lane.clone();
+        who.agent_id = agent_id.map(str::to_string);
+        who.agent_type = agent_type.map(str::to_string);
+        who
+    };
+    for (agent_id, agent_type) in [
+        (Some("a-sub-0001"), Some("caster:lane")),
+        (Some("a-sub-0001"), Some("general-purpose")),
+        (Some("a-sub-0001"), None),
+        (None, Some("general-purpose")),
+        (None, Some("caster:fixer")),
+        (None, Some("caster:reviewer")),
+    ] {
+        let who = as_agent(agent_id, agent_type);
+        for out in [
+            write_at(&w, &who, canon),
+            w.bash(&who, "echo x > specialists/alpha/proof/exam.toml"),
+        ] {
+            assert_eq!(
+                decision(&out),
+                Some(PermissionDecision::Deny),
+                "{agent_id:?} {agent_type:?}: {out:?}"
+            );
+        }
+    }
+    assert_denied(
+        &write_at(&w, &as_agent(Some("a-sub-0001"), Some("caster:lane")), canon),
+        "R-LANE-04",
+    );
+    // The step's own thread, with or without its own agent type.
+    assert_passed(&write_at(&w, &as_agent(None, Some("caster:lane")), canon));
+    assert_passed(&write_at(&w, &lane, canon));
+    // A lane subagent of the orchestrator's session never gets it.
+    assert_denied(&write_at(&w, &w.lane_agent(), canon), "R-LANE-04");
+}
+
+#[test]
+fn trial_step_lane_gets_no_exemption() {
+    let w = charter_world();
+    // Trials and controls never change the directory, whatever record names them.
+    for (i, slice) in ["DOC0-T1", "DOC0-C1"].into_iter().enumerate() {
+        record_charter(&w, slice, "alpha");
+        let session = format!("headless-trial-{i}");
+        let lane = charter_step(&w, &session, Role::Lane, slice);
+        assert_eq!(w.sessions().get(&session).unwrap().charter, None);
+        assert_denied(&write_at(&w, &lane, "specialists/alpha/canon/charter.md"), "R-LANE-04");
+        assert_denied(&write_at(&w, &lane, "specialists/alpha/proof/exam.toml"), "R-LANE-04");
+    }
+}
+
+#[test]
+fn non_charter_step_lane_gets_no_exemption() {
+    let w = charter_world();
+    // An ordinary slice of the specialist, the bare charter track, and a slice of no specialist.
+    for (i, slice) in ["DOC1-S1", "DOC0", "G1-S1"].into_iter().enumerate() {
+        record_charter(&w, slice, "alpha");
+        let lane = charter_step(&w, &format!("headless-plain-{i}"), Role::Lane, slice);
+        assert_denied(&write_at(&w, &lane, "specialists/alpha/canon/charter.md"), "R-LANE-04");
+        assert_denied(&write_at(&w, &lane, "specialists/alpha/proof/exam.toml"), "R-LANE-04");
+    }
+    // A charter step's session under another step than the one registered is confined, and writes nothing.
+    record_charter(&w, "DOC0-S1", "alpha");
+    charter_step(&w, "headless-doc0-s1", Role::Lane, "DOC0-S1");
+    let stale = Who::session("headless-doc0-s1", &w.lane).with_env("CASTER_ENGINE_STEP", "20260101-0002-lane-DOC0-S1");
+    let out = write_at(&w, &stale, "specialists/alpha/canon/charter.md");
+    assert_eq!(decision(&out), Some(PermissionDecision::Deny), "{out:?}");
+    // Without CASTER_ENGINE_STEP the registered session is a lane by its registration, but no engine step's.
+    let bare = Who::session("headless-doc0-s1", &w.lane);
+    assert_denied(&write_at(&w, &bare, "specialists/alpha/canon/charter.md"), "R-LANE-04");
+}
+
+/// SP4.b's review: a charter-shaped ID alone is not enough; the slice needs its `charter.opened` record, for its own
+/// specialist, when its step registers.
+#[test]
+fn charter_step_without_its_record_gets_no_exemption() {
+    let w = charter_world();
+    let canon = "specialists/alpha/canon/charter.md";
+    // No record at all.
+    let lane = charter_step(&w, "headless-doc0-s2", Role::Lane, "DOC0-S2");
+    assert_denied(&write_at(&w, &lane, canon), "R-LANE-04");
+    // A record naming another specialist, or another slice of the track.
+    record_charter(&w, "DOC0-S3", "beta");
+    record_charter(&w, "DOC0-S1", "alpha");
+    for (i, slice) in ["DOC0-S3", "DOC0-S4"].into_iter().enumerate() {
+        let other = charter_step(&w, &format!("headless-other-{i}"), Role::Lane, slice);
+        assert_denied(&write_at(&w, &other, canon), "R-LANE-04");
+    }
+    // The record is looked up when the step registers: one written afterwards counts from the next registration.
+    record_charter(&w, "DOC0-S2", "alpha");
+    assert_denied(&write_at(&w, &lane, canon), "R-LANE-04");
+    let again = charter_step(&w, "headless-doc0-s2-again", Role::Lane, "DOC0-S2");
+    assert_passed(&write_at(&w, &again, canon));
+}
+
+#[test]
+fn head_charter_step_exempts_instrument_paths_only_for_head() {
+    let w = charter_world();
+    record_charter(&w, "CORE0-S1", "head");
+    record_charter(&w, "DOC0-S1", "alpha");
+    let head = charter_step(&w, "headless-core0-s1", Role::Lane, "CORE0-S1");
+    for rel in [
+        "bench/judges/judge.py",
+        "specialists/head/canon/charter.md",
+        "specialists/head/proof/exam.toml",
+    ] {
+        assert_passed(&write_at(&w, &head, rel));
+    }
+    assert_passed(&w.bash(&head, "rm -rf bench/judges/old"));
+    for rel in [
+        "specialists/head/canon/notes.md",
+        "specialists/alpha/canon/charter.md",
+        "specialists/beta/proof/exam.toml",
+        // The instruments' usual home is protected by default, but it is no instrument path of this project.
+        "tools/proof/run.py",
+        "caster.toml",
+    ] {
+        assert_denied(&write_at(&w, &head, rel), "R-LANE-04");
+    }
+    let alpha = charter_step(&w, "headless-doc0-s1", Role::Lane, "DOC0-S1");
+    assert_denied(&write_at(&w, &alpha, "bench/judges/judge.py"), "R-LANE-04");
+    assert_denied(&w.bash(&alpha, "rm -rf bench/judges"), "R-LANE-04");
+
+    // Instrument globs broader than they should be: never a specialist's directory, nor caster's process paths.
+    let w =
+        charter_world_with("\"**\", \"specialists/**\", \"docs/**\", \".github/**\", \".caster/**\", \"caster.toml\"");
+    record_charter(&w, "CORE0-S1", "head");
+    let head = charter_step(&w, "headless-core0-s1", Role::Lane, "CORE0-S1");
+    for rel in [
+        "docs/judges/judge.py",
+        ".github/CODEOWNERS",
+        "specialists/head/proof/exam.toml",
+    ] {
+        assert_passed(&write_at(&w, &head, rel));
+    }
+    for rel in [
+        "specialists/alpha/canon/charter.md",
+        "specialists/beta/proof/exam.toml",
+        "docs/process/plan.toml",
+        "docs/process/briefs/G1-S1.md",
+        "docs/process/STATUS.md",
+        ".github/workflows/ci.yml",
+        ".caster/hooks/pre-commit",
+        "caster.toml",
+    ] {
+        assert_denied(&write_at(&w, &head, rel), "R-LANE-04");
+    }
+    for cmd in ["rm -rf docs", "rm -rf .github", "rm -rf docs/process"] {
+        assert_denied(&w.bash(&head, cmd), "R-LANE-04");
+    }
+}
+
+#[test]
+fn degraded_mode_gives_no_exemption() {
+    let w = charter_world();
+    record_charter(&w, "DOC0-S1", "alpha");
+    let lane = charter_step(&w, "headless-doc0-s1", Role::Lane, "DOC0-S1");
+    assert_passed(&write_at(&w, &lane, "specialists/alpha/canon/charter.md"));
+    // The trusted config stops loading: the universal rules, with the built-in protected paths, and no exemption.
+    std::fs::write(w.root().join("caster.toml"), "schema = 2\n[project\nid = ").unwrap();
+    for rel in [
+        "specialists/alpha/canon/charter.md",
+        "specialists/alpha/proof/exam.toml",
+    ] {
+        let out = write_at(&w, &lane, rel);
+        assert_denied(&out, "R-LANE-04");
+        let msg = out.system_message.clone().unwrap_or_default();
+        assert!(msg.contains("universal rules only"), "{msg}");
+    }
 }

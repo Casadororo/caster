@@ -39,7 +39,7 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-LANE-01 | soft | Subagents never run background commands. Every command runs in the foreground with a timeout of 600000 ms or less. |
 | R-LANE-02 | soft | Lanes never edit STATUS or DECISIONS, record reviews, decide findings nor run a merge. The engine's merge writes STATUS, only owner decisions reach DECISIONS, the engine records its steps' reviews and decisions, and no engine step role stages, finishes or aborts a merge. |
 | R-LANE-03 | soft | Every lane ends with a parseable report of at most report_max_lines Key: value lines (Slice, Commit, Accepted, Changed, Numbers, Deviations, Open, Gate). |
-| R-LANE-04 | hard | Lanes and fixers never change protected paths. A commit that touches one is refused at merge unless the owner allows that slice and those paths. |
+| R-LANE-04 | hard | Lanes and fixers never change protected paths; the one exception is the charter step of R-SPEC-02, in the hooks. A commit that touches a protected path is refused at merge unless the owner allows that slice and those paths. |
 | R-PATH-01 | soft | Nobody reads credential paths, no agent reads the engine's step tokens in the ops dir, and nobody writes the ops dir or the git-common caster dir except through caster itself. |
 | R-PATH-02 | soft | Lanes and fixers write only inside their own worktree, and the brief writer only under the briefs dir. |
 | R-PATH-03 | soft | Merge work writes only inside the integration worktree. |
@@ -49,6 +49,7 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-WF-01 | soft | SendMessage goes only to recorded Agent lanes and known sessions. Workflow lanes resume with resumeFromRunId; lost lanes are relaunched. |
 | R-WF-02 | hard | Workflows never commit, push or send messages. Commits happen between workflow parts, through the engine or the owner's session. |
 | R-SCOPE-01 | hard | Project process facts live in caster.toml and machine facts in the user config. A key in the wrong file fails with CONFIG_SCOPE. |
+| R-SPEC-02 | soft | In the hooks, only the lane and fixer registered for a charter S step write their own specialist's canon and exam. |
 | R-SPEC-04 | soft | Engine-authored contract and prompt text carries no display name. |
 | R-PROJ-* | soft | Project rules from [policy] deny_bash deny the commands the project names, unless the rule's unless pattern matches. |
 <!-- <<< caster rules-table -->
