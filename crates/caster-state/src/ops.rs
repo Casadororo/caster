@@ -777,6 +777,39 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
         .collect();
     s.executor = executor;
     s.gate = gate;
+    let list = |v: &[String]| -> Vec<String> {
+        v.iter()
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect()
+    };
+    s.touches = list(&input.touches);
+    s.lenses = list(&input.lenses);
+    s.class = input.class.as_deref().map(str::trim).unwrap_or("").to_string();
+    if let Some(r) = input.request.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        let digits = r.strip_prefix('R').unwrap_or("");
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("--request {r} is not a request ID (R<n>)"),
+            ));
+        }
+        s.request = r.to_string();
+    }
+    let rule = input.route_rule.as_deref().map(str::trim).unwrap_or("");
+    let why = input.route_why.as_deref().map(str::trim).unwrap_or("");
+    if !rule.is_empty() || !why.is_empty() {
+        if rule.is_empty() {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                "--route-why needs --route-rule: a route records the rule and why",
+            ));
+        }
+        let mut r = caster_contracts::flow::SliceRoute::default();
+        r.rule = rule.to_string();
+        r.why = why.to_string();
+        s.route = Some(r);
+    }
     // The lock covers the read too, so a concurrent writer cannot lose an update (`--plan` writes nothing).
     let lock = if ctx.plan_only() {
         None

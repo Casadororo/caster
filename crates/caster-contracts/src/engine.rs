@@ -395,6 +395,21 @@ pub struct PlanEntry {
     pub title: String,
     /// Slices listed before it in the same plan, or already planned.
     pub depends: Vec<String>,
+    /// Paths or globs the slice may touch; empty: none named.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub touches: Vec<String>,
+    /// The slice's review lenses; empty: the project's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lenses: Vec<String>,
+    /// The specialist class the slice works in; empty: none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub class: String,
+    /// The owner request (`R<n>`) it answers; empty: none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub request: String,
+    /// The routing record: the rule and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<crate::flow::SliceRoute>,
 }
 
 impl PlanEntry {
@@ -403,6 +418,7 @@ impl PlanEntry {
             id: id.into(),
             title: title.into(),
             depends,
+            ..Self::default()
         }
     }
 }

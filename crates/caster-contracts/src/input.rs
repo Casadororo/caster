@@ -374,6 +374,24 @@ pub struct SliceNewInput {
     /// The owner gate that covers it.
     #[arg(long, value_name = "G")]
     pub gate: Option<String>,
+    /// Paths or globs the slice may touch.
+    #[arg(long, value_name = "P", num_args = 1..)]
+    pub touches: Vec<String>,
+    /// The review lenses of this slice, replacing `[review] lenses`.
+    #[arg(long, value_name = "L", num_args = 1..)]
+    pub lenses: Vec<String>,
+    /// The specialist class the slice works in.
+    #[arg(long, value_name = "C")]
+    pub class: Option<String>,
+    /// The owner request (`R<n>`) the slice answers.
+    #[arg(long, value_name = "R")]
+    pub request: Option<String>,
+    /// The routing rule that placed the slice (with `--route-why`).
+    #[arg(long, value_name = "RULE")]
+    pub route_rule: Option<String>,
+    /// Why the routing rule placed the slice there.
+    #[arg(long, value_name = "WHY")]
+    pub route_why: Option<String>,
     /// Also commit the plan file, alone, with the plan subject and a `Caster-Plan` trailer (through the gate hook).
     #[arg(long)]
     pub commit: bool,

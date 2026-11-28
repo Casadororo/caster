@@ -784,6 +784,12 @@ export interface PlannedSlice {
    * (a release review names one lens per reviewer). Empty: the project's lenses.
    */
   lenses?: string[];
+  /** The specialist class this slice works in (docs/design/specialists.md §4); empty: none. */
+  class?: string;
+  /** The owner request (`R<n>`) this slice answers; empty: none. */
+  request?: string;
+  /** Why intake routed the slice where it did; absent when no routing decided it. */
+  route?: SliceRoute | null;
 }
 
 /** One project card: the project's `caster.status.card/1` plus the badges computed from it. */
@@ -1061,6 +1067,12 @@ export interface SliceDetail {
   review: Review | null;
   gate: GateRecord | null;
   evidence: EvidenceItem[];
+}
+
+/** The routing record of a planned slice: which rule placed it and why (docs/design/specialists.md §4). */
+export interface SliceRoute {
+  rule: string;
+  why: string;
 }
 
 /** One row of `slice list`. */

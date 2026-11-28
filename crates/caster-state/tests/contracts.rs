@@ -109,3 +109,37 @@ fn every_op_output_matches_its_schema() {
         .collect();
     assert_eq!(ids, ["G1-S1", "G1-S2", "G1-S3", "G1-S4", "G1-S5"]);
 }
+
+#[test]
+fn slice_new_records_class_request_and_route() {
+    let w = world();
+    let mut r = Registry::new();
+    caster_state::register(&mut r);
+    let input = json!({
+        "id": "G1-S5", "title": "The writer", "depends": ["G1-S4"],
+        "touches": ["src/writer/**"], "lenses": ["safety"],
+        "class": "ui", "request": "R3",
+        "route_rule": "named", "route_why": "the owner named it"
+    });
+    check(&r, &w, "slice.new", input);
+    let rel = w.repo.project_config().paths.plan.clone();
+    let text = std::fs::read_to_string(w.root().join(rel)).unwrap();
+    let plan = caster_formats::plan::parse(&text).unwrap();
+    let s = plan.slice.iter().find(|s| s.id == "G1-S5").unwrap();
+    assert_eq!((s.class.as_str(), s.request.as_str()), ("ui", "R3"));
+    assert_eq!(s.touches, ["src/writer/**"]);
+    assert_eq!(s.lenses, ["safety"]);
+    let route = s.route.as_ref().unwrap();
+    assert_eq!(
+        (route.rule.as_str(), route.why.as_str()),
+        ("named", "the owner named it")
+    );
+    // A malformed request or a route with a why and no rule is a usage error, and writes nothing.
+    for bad in [
+        json!({"id": "G1-S6", "request": "three"}),
+        json!({"id": "G1-S6", "route_why": "no rule"}),
+    ] {
+        let e = r.run_json(&w.ctx(), "slice.new", bad).unwrap_err();
+        assert_eq!(e.code.as_str(), "USAGE", "{}", e.message);
+    }
+}

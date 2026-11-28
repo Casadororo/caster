@@ -761,3 +761,24 @@ fn review_minimal_round_trip() {
     );
     assert_eq!(parsed.verdict, Verdict::Merge);
 }
+
+#[test]
+fn plan_toml_roundtrips_class_request_route() {
+    let mut s = PlannedSlice::default();
+    s.id = "G1-S4".into();
+    s.title = "Routed".into();
+    s.class = "ui".into();
+    s.request = "R7".into();
+    let mut route = caster_contracts::flow::SliceRoute::default();
+    route.rule = "class paths".into();
+    route.why = "touches the ui paths".into();
+    s.route = Some(route);
+    let text = plan::add(PLAN, &s).unwrap();
+    assert_eq!(plan::parse(&text).unwrap().slice[2], s);
+    // Without the fields the table is what 0.2 wrote: no new key appears, and an old plan loads with defaults.
+    let mut plain = PlannedSlice::default();
+    plain.id = "G1-S5".into();
+    let text = plan::add(PLAN, &plain).unwrap();
+    assert!(!text.contains("class") && !text.contains("request") && !text.contains("route"));
+    assert!(plan::parse(PLAN).unwrap().slice[0].route.is_none());
+}

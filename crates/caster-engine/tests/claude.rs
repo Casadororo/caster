@@ -2632,6 +2632,38 @@ fn a_plan_added_in_part_resumes_where_it_stopped() {
     );
 }
 
+/// SP8.a: the slices step forwards each entry's touches, lenses, class, request and route to `slice new`.
+#[test]
+fn slices_step_forwards_entry_fields_to_slice_new() {
+    let project = Project::new();
+    let mut plan = caster_contracts::engine::EnginePlan::default();
+    plan.v = caster_contracts::engine::ENGINE_FILES_VERSION;
+    plan.step = "20261120-0001-plan".into();
+    let mut e = caster_contracts::engine::PlanEntry::new(S1, "Add the greeting", vec![]);
+    e.touches = vec!["src/**".into()];
+    e.lenses = vec!["safety".into()];
+    e.class = "ui".into();
+    e.request = "R2".into();
+    let mut route = caster_contracts::flow::SliceRoute::default();
+    route.rule = "named".into();
+    route.why = "the owner named it".into();
+    e.route = Some(route.clone());
+    plan.slices = vec![e];
+    caster_io::opsfs::write_json(&files::plan_path(&project.ops()), &plan).unwrap();
+    let mut engine = project.engine(Box::new(caster_engine::NoAgents));
+    let _guard = engine.open().unwrap();
+    engine.tick().unwrap();
+    let slices = first(&project, StepKind::Slices).unwrap();
+    assert_eq!(slices.state, StepState::Done, "{slices:#?}");
+    let got = mech::planned(&project.ctx()).unwrap();
+    assert_eq!(got.len(), 1);
+    let s = &got[0];
+    assert_eq!(s.touches, ["src/**"]);
+    assert_eq!(s.lenses, ["safety"]);
+    assert_eq!((s.class.as_str(), s.request.as_str()), ("ui", "R2"));
+    assert_eq!(s.route, Some(route));
+}
+
 /// Engine §3.2 (E3): a review's open findings are decided by a decide step (the decider, read-only in the lane's
 /// worktree, as a reviewer): its decisions are checked (each names an open finding, once, with a reason; every open
 /// finding has one), sent back once otherwise, and recorded with `review decide`.

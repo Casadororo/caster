@@ -68,7 +68,18 @@ pub fn render(p: &Plan) -> Result<String, FormatError> {
 
 /// One `[[slice]]` table.
 fn render_slice(s: &PlannedSlice) -> Result<String, FormatError> {
-    let body = toml::to_string(s).map_err(|e| FormatError::Invalid(format!("the slice does not serialise: {e}")))?;
+    let err = |e: toml::ser::Error| FormatError::Invalid(format!("the slice does not serialise: {e}"));
+    // The route is a nested table, which the serializer would print as a top-level `[route]` table: write it as an
+    // inline table after the scalar keys instead, so it stays inside this `[[slice]]`.
+    let mut flat = s.clone();
+    let route = flat.route.take();
+    let mut body = toml::to_string(&flat).map_err(err)?;
+    if let Some(r) = route {
+        let mut t = toml::map::Map::new();
+        t.insert("rule".into(), toml::Value::String(r.rule));
+        t.insert("why".into(), toml::Value::String(r.why));
+        body.push_str(&format!("route = {}\n", toml::Value::Table(t)));
+    }
     Ok(format!("[[slice]]\n{body}"))
 }
 

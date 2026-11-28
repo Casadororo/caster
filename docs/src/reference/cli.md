@@ -854,22 +854,28 @@ Arguments:
 Options:
       --title <T>
       --depends <ID>...
-      --gate <G>         The owner gate that covers it
-      --commit           Also commit the plan file, alone, with the plan subject and a `Caster-Plan`
-                         trailer (through the gate hook)
-  -h, --help             Print help
+      --gate <G>           The owner gate that covers it
+      --touches <P>...     Paths or globs the slice may touch
+      --lenses <L>...      The review lenses of this slice, replacing `[review] lenses`
+      --class <C>          The specialist class the slice works in
+      --request <R>        The owner request (`R<n>`) the slice answers
+      --route-rule <RULE>  The routing rule that placed the slice (with `--route-why`)
+      --route-why <WHY>    Why the routing rule placed the slice there
+      --commit             Also commit the plan file, alone, with the plan subject and a
+                           `Caster-Plan` trailer (through the gate hook)
+  -h, --help               Print help
 
 Global options:
       --json             Print exactly one JSON envelope on stdout
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
-      --plan             Print the plan and change nothing [alias: --dry-run]
       --yes              Answer yes to every confirmation
       --quiet            Print the shortest useful text
       --no-color         Never colour the text output
       --timings          Print timings to stderr
       --contract <N>     Serve major N of the data contract
+      --plan             Print the plan and change nothing [alias: --dry-run]
 ```
 
 ## `caster session`

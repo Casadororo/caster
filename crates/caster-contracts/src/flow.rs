@@ -162,6 +162,24 @@ pub struct PlannedSlice {
     /// (a release review names one lens per reviewer). Empty: the project's lenses.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lenses: Vec<String>,
+    /// The specialist class this slice works in (docs/design/specialists.md §4); empty: none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub class: String,
+    /// The owner request (`R<n>`) this slice answers; empty: none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub request: String,
+    /// Why intake routed the slice where it did; absent when no routing decided it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<SliceRoute>,
+}
+
+/// The routing record of a planned slice: which rule placed it and why (docs/design/specialists.md §4).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SliceRoute {
+    pub rule: String,
+    pub why: String,
 }
 
 /// `plan.toml`.

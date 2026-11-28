@@ -269,7 +269,43 @@ fn same_entry(s: &PlannedSlice, e: &PlanEntry) -> bool {
         v.sort();
         v
     };
-    s.title.trim() == e.title.trim() && deps(&s.depends) == deps(&e.depends)
+    let list = |v: &[String]| -> Vec<String> { v.iter().map(|x| x.trim().to_string()).collect() };
+    let route = |r: &Option<caster_contracts::flow::SliceRoute>| {
+        r.as_ref()
+            .map(|r| (r.rule.trim().to_string(), r.why.trim().to_string()))
+    };
+    s.title.trim() == e.title.trim()
+        && deps(&s.depends) == deps(&e.depends)
+        && list(&s.touches) == list(&e.touches)
+        && list(&s.lenses) == list(&e.lenses)
+        && s.class.trim() == e.class.trim()
+        && s.request.trim() == e.request.trim()
+        && route(&s.route) == route(&e.route)
+}
+
+/// The `slice.new` input of a plan entry: every field the entry carries.
+fn slice_new_input(e: &PlanEntry, commit: bool) -> serde_json::Value {
+    let mut input = json!({"id": e.id, "title": e.title, "depends": e.depends});
+    if commit {
+        input["commit"] = json!(true);
+    }
+    if !e.touches.is_empty() {
+        input["touches"] = json!(e.touches);
+    }
+    if !e.lenses.is_empty() {
+        input["lenses"] = json!(e.lenses);
+    }
+    if !e.class.is_empty() {
+        input["class"] = json!(e.class);
+    }
+    if !e.request.is_empty() {
+        input["request"] = json!(e.request);
+    }
+    if let Some(r) = &e.route {
+        input["route_rule"] = json!(r.rule);
+        input["route_why"] = json!(r.why);
+    }
+    input
 }
 
 /// Checks a plan step's slices before any `slice new` (E3), and returns them cleaned (trimmed, a title on one
@@ -300,7 +336,23 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
             .map(|d| d.trim().to_string())
             .filter(|d| !d.is_empty())
             .collect();
-        let entry = PlanEntry::new(id.clone(), title.clone(), depends.clone());
+        let mut entry = PlanEntry::new(id.clone(), title.clone(), depends.clone());
+        let clean = |v: &[String]| -> Vec<String> {
+            v.iter()
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        };
+        entry.touches = clean(&raw.touches);
+        entry.lenses = clean(&raw.lenses);
+        entry.class = raw.class.trim().to_string();
+        entry.request = raw.request.trim().to_string();
+        entry.route = raw.route.as_ref().map(|r| {
+            let mut r2 = caster_contracts::flow::SliceRoute::default();
+            r2.rule = one_line(&r.rule);
+            r2.why = one_line(&r.why);
+            r2
+        });
         if id.is_empty() {
             problems.push("a slice has no ID".into());
             continue;
@@ -329,7 +381,7 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
             Some(_) => {}
             None => {
                 // `slice new` under --plan checks the ID and the dependencies against the grammar, and writes nothing.
-                let input = json!({"id": id, "title": title, "depends": depends});
+                let input = slice_new_input(&entry, false);
                 if let Err(e) = reg.run_json(&dry, "slice.new", input) {
                     problems.push(format!("{shown}: {}", e.message));
                 }
@@ -399,7 +451,7 @@ pub fn slices(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
                 ),
             ));
         }
-        let input = json!({"id": e.id, "title": e.title, "depends": e.depends, "commit": true});
+        let input = slice_new_input(e, true);
         reg.run_json(ctx, "slice.new", input).map_err(|err| {
             let mut err = err;
             err.message = format!(
@@ -574,4 +626,34 @@ pub fn cleanup(ctx: &Ctx, id: &str) -> Result<String, CasterError> {
     } else {
         format!("removed {}", removed.join(", "))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_plan_same_entry_compares_class_and_request() {
+        let mut s = PlannedSlice::default();
+        s.id = "G1-S1".into();
+        s.title = "T".into();
+        let mut e = PlanEntry::new("G1-S1", "T", vec![]);
+        assert!(same_entry(&s, &e));
+        e.class = "ui".into();
+        assert!(!same_entry(&s, &e), "a class the planned slice lacks");
+        s.class = "ui".into();
+        assert!(same_entry(&s, &e));
+        e.request = "R1".into();
+        assert!(!same_entry(&s, &e), "a request the planned slice lacks");
+        s.request = "R1".into();
+        e.touches = vec!["a/**".into()];
+        assert!(!same_entry(&s, &e), "touches differ");
+        s.touches = vec!["a/**".into()];
+        let mut route = caster_contracts::flow::SliceRoute::default();
+        route.rule = "named".into();
+        e.route = Some(route);
+        assert!(!same_entry(&s, &e), "a route the planned slice lacks");
+        s.route = e.route.clone();
+        assert!(same_entry(&s, &e));
+    }
 }

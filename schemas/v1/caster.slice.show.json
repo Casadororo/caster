@@ -270,6 +270,25 @@
           "items": {
             "type": "string"
           }
+        },
+        "class": {
+          "description": "The specialist class this slice works in (docs/design/specialists.md §4); empty: none.",
+          "type": "string"
+        },
+        "request": {
+          "description": "The owner request (`R<n>`) this slice answers; empty: none.",
+          "type": "string"
+        },
+        "route": {
+          "description": "Why intake routed the slice where it did; absent when no routing decided it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SliceRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -279,6 +298,24 @@
         "executor",
         "gate",
         "touches"
+      ]
+    },
+    "SliceRoute": {
+      "description": "The routing record of a planned slice: which rule placed it and why (docs/design/specialists.md §4).",
+      "type": "object",
+      "properties": {
+        "rule": {
+          "type": "string",
+          "default": ""
+        },
+        "why": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "rule",
+        "why"
       ]
     },
     "LaneReport": {
