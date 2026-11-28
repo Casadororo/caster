@@ -312,8 +312,9 @@ fn slice_new_input(e: &PlanEntry, commit: bool) -> serde_json::Value {
 /// line): at least one slice and at most [`PLAN_MAX`]; each ID one of the project's grammar (checked by `slice new`
 /// itself, under `--plan`, which writes nothing), able to name a lane dir, listed once, with a title (no secret-like
 /// text: `secrets::guard`, as for a decision's reason), and not planned already unless as this very entry, nor a new
-/// control (`<TRACK>0-C<n>`, whose steps get no specialist block); each dependency a slice listed before it or
-/// planned already, never itself. The problems otherwise, one line each: they go back to the planner once.
+/// control (`<TRACK>0-C<n>`, whose steps get no specialist block) or charter slice (`<TRACK>0`, `<TRACK>0-S<n>`, which
+/// only an owner act opens; `slice new` refuses it too); each dependency a slice listed before it or planned already,
+/// never itself. The problems otherwise, one line each: they go back to the planner once.
 pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec<PlanEntry>, Vec<String>> {
     let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut problems: Vec<String> = Vec::new();
@@ -390,10 +391,22 @@ pub fn check_plan(reg: &Registry, ctx: &Ctx, slices: &[PlanEntry]) -> Result<Vec
                          plan step may not make one"
                     ));
                 }
-                // `slice new` under --plan checks the ID and the dependencies against the grammar, and writes nothing.
-                let input = slice_new_input(&entry, false);
-                if let Err(e) = reg.run_json(&dry, "slice.new", input) {
-                    problems.push(format!("{shown}: {}", e.message));
+                // A charter slice changes its specialist's canon and exam, and only an owner act opens one (§9.3).
+                if ctx
+                    .project()
+                    .is_ok_and(|p| caster_state::engine::is_charter_slice(&p.config, &id))
+                {
+                    problems.push(format!(
+                        "{shown} is a charter slice (`<TRACK>0`, `<TRACK>0-S<n>`), which only the owner opens; plan the \
+                         work as a slice of the specialist's other tracks, or ask the owner"
+                    ));
+                } else {
+                    // `slice new` under --plan checks the ID and the dependencies against the grammar, and writes
+                    // nothing (it refuses a charter ID too, which the problem above already names).
+                    let input = slice_new_input(&entry, false);
+                    if let Err(e) = reg.run_json(&dry, "slice.new", input) {
+                        problems.push(format!("{shown}: {}", e.message));
+                    }
                 }
             }
         }

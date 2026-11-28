@@ -52,6 +52,16 @@ actor = "orchestrator"
 expect = "deny"
 
 [[case]]
+command = '''caster charter open alpha "tighten the canon" --commit'''
+expect = "deny"
+note = "a charter slice opens only by the owner's act (specialists §9.3)"
+
+[[case]]
+command = '''caster charter --json open head "add an instrument"'''
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
 command = "caster go"
 actor = "orchestrator"
 expect = "deny"

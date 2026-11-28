@@ -1719,3 +1719,20 @@ fn control_slice_is_a_charter_track_c_step_of_the_grammar() {
         assert!(!is_control_slice(&c, slice), "{slice:?}");
     }
 }
+
+#[test]
+fn charter_slice_is_a_charter_track_or_its_s_step_by_shape() {
+    let c = team();
+    // By shape: a track no specialist charters counts too, so no such slice predates its specialist.
+    for slice in ["DOC0", "DOC0-S1", "DOC0-S01", "CORE0-S12", "ZED0-S3"] {
+        assert!(is_charter_slice(&c, slice), "{slice:?}");
+    }
+    for slice in [
+        "DOC0-C2", "DOC0-T1", "DOC0-W1", "DOC1-S1", "DOC10-S1", "DOC00-S1", "doc0-s1", "DOC0-S", "",
+    ] {
+        assert!(!is_charter_slice(&c, slice), "{slice:?}");
+    }
+    let mut bad = c.clone();
+    bad.ids.track = "(".into();
+    assert!(!is_charter_slice(&bad, "DOC0-S1"), "a grammar that does not compile");
+}

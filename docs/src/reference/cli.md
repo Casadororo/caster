@@ -40,6 +40,7 @@ Commands:
   attest-private   Attest that the origin remote is private (owner act)
   request          Ask specialists by name, or the Head (owner act)
   cancel           Withdraw an open request (owner act)
+  charter          Commands: open
   queue            Commands: note, show
   brief            Commands: new, lint, show, commit
   lane             Commands: plan, setup, commit, report, show, list, clean
@@ -1526,6 +1527,61 @@ Global options:
       --json             Print exactly one JSON envelope on stdout
       --plan             Print the plan and change nothing [alias: --dry-run]
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster charter`
+
+```text
+Commands: open
+
+Usage: caster charter [OPTIONS] <COMMAND>
+
+Commands:
+  open  Open a specialist's next charter slice (owner act)
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster charter open`
+
+```text
+Open a specialist's next charter slice (owner act)
+
+Usage: caster charter open [OPTIONS] <SPECIALIST> <GOAL>
+
+Arguments:
+  <SPECIALIST>  The specialist's ID or display name, or `head` for the Head
+  <GOAL>        What the charter slice is to change, in the owner's words; it is the slice's title
+
+Options:
+      --commit  Also commit the plan file, alone, with the plan subject and a `Caster-Plan` trailer
+                (through the gate hook)
+  -h, --help    Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+      --plan             Print the plan and change nothing [alias: --dry-run]
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
       --yes              Answer yes to every confirmation

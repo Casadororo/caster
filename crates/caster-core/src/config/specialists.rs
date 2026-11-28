@@ -96,6 +96,15 @@ pub fn is_control_slice(cfg: &ProjectConfig, slice: &str) -> bool {
     IdGrammar::from_cfg(&cfg.ids).is_ok_and(|g| g.is_control_id(slice))
 }
 
+/// Whether `slice` is a charter ID (`<TRACK>0` or `<TRACK>0-S<n>` under the project's `[ids]` grammar,
+/// [`IdGrammar::charter_track_id`]), by its shape alone, whether or not a specialist charters the track: only an owner
+/// act opens one (specialists §9.3), so `slice new` and a plan step refuse every such ID, and a specialist chartered
+/// later finds no slice on its track that no owner act opened. False for an ID outside the grammar, or when the
+/// grammar does not compile.
+pub fn is_charter_slice(cfg: &ProjectConfig, slice: &str) -> bool {
+    IdGrammar::from_cfg(&cfg.ids).is_ok_and(|g| g.is_charter_id(slice))
+}
+
 /// The globs of one specialist that compile.
 #[derive(Default)]
 struct Usable {

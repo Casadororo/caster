@@ -8,7 +8,7 @@ mod common;
 use caster_contracts::ErrorCode;
 use caster_contracts::input::{AskAddInput, GoInput, HoldInput, OwnerStateInput};
 use caster_contracts::ledger::{
-    ActKind, AppProvenance, Event, LedgerLine, MergeRefused, MergedEvent, OwnerAct, Provenance, Source,
+    ActKind, AppProvenance, CharterOpened, Event, LedgerLine, MergeRefused, MergedEvent, OwnerAct, Provenance, Source,
 };
 use caster_contracts::state::OwnerState;
 use caster_op::{Ctx, EnvFacts, Op, Registry, Surface};
@@ -27,6 +27,10 @@ fn owner_calls() -> Vec<(&'static str, Value)> {
         ("attest-private", json!({})),
         ("request", json!({"to": ["head"], "text": "plan the next milestone"})),
         ("cancel", json!({"request": "R1"})),
+        (
+            "charter.open",
+            json!({"specialist": "alpha", "goal": "tighten the canon", "commit": true}),
+        ),
     ]
 }
 
@@ -396,6 +400,11 @@ fn queue_uses_the_local_date_and_still_reads_utc_named_files() {
 
 /// A fixture team: the Head and two specialists, one of them retired (schema 2).
 fn team_world() -> World {
+    World::new(caster_testkit::FixtureRepo::new("main").config(&team_config()))
+}
+
+/// The config of [`team_world`].
+fn team_config() -> String {
     let team = r#"[specialists.head]
 name = "Lead"
 slices = ["CORE*"]
@@ -415,8 +424,7 @@ charter = "UI0"
 owns = ["ui/**"]
 paused = true
 "#;
-    let cfg = config(team).replacen("schema = 1", "schema = 2", 1);
-    World::new(caster_testkit::FixtureRepo::new("main").config(&cfg))
+    config(team).replacen("schema = 1", "schema = 2", 1)
 }
 
 fn owner_terminal(w: &World) -> Ctx {
@@ -622,4 +630,295 @@ fn cancel_names_an_open_request() {
         5,
         "two requests, one cancel, the forged line, one request"
     );
+}
+
+// Charter slices (specialists §9.3): opened only by the owner's `charter open`, never by `slice new` or a plan.
+
+/// The team of [`team_world`] with `DOC0-S1` and `DOC0-S2` planned and committed, and a `charter.opened` record of
+/// `DOC0-S3`, whose plan entry is gone.
+fn charter_world() -> World {
+    let r = caster_testkit::FixtureRepo::new("main")
+        .config(&team_config())
+        .plan("DOC0", &["DOC0-S1", "DOC0-S2"]);
+    let w = World::new(r);
+    let mut c = CharterOpened::default();
+    c.id = "DOC0-S3".into();
+    c.specialist = "alpha".into();
+    c.act = "2026-01-01T00:00:00Z".into();
+    w.event(-5, Event::CharterOpened(c));
+    w
+}
+
+fn plan_of(w: &World) -> caster_contracts::flow::Plan {
+    let rel = w.repo.project_config().paths.plan.clone();
+    let text = std::fs::read_to_string(w.root().join(rel)).unwrap_or_default();
+    caster_formats::plan::parse(&text).unwrap()
+}
+
+fn opened(w: &World) -> Vec<(LedgerLine, CharterOpened)> {
+    w.ledger()
+        .into_iter()
+        .filter_map(|l| match l.event.clone() {
+            Event::CharterOpened(c) => Some((l, c)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn charter_open_records_act_and_adds_next_slice() {
+    let w = charter_world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    let entry = r.get("charter.open").expect("registered");
+    let schema = (entry.output_schema)().to_value();
+    let validator = jsonschema::validator_for(&schema).expect("the output schema compiles");
+
+    // Under --plan the next ID is shown and nothing is written.
+    let mut plan = owner_terminal(&w);
+    plan.opts.plan = true;
+    let out = r
+        .run_json(&plan, "charter.open", json!({"specialist": "alpha", "goal": "x"}))
+        .expect("planned charter open");
+    assert_eq!(
+        (out.json["recorded"].clone(), out.json["slice"]["id"].clone()),
+        (json!(false), json!("DOC0-S4"))
+    );
+    assert_eq!(
+        (owner_acts(&w), opened(&w).len()),
+        (0, 1),
+        "nothing written under --plan"
+    );
+
+    // By display name; the next step past the plan's and the ledger's, the goal on one line as the title.
+    let out = r
+        .run_json(
+            &ctx,
+            "charter.open",
+            json!({"specialist": "ana  maria", "goal": "  tighten\nthe canon  "}),
+        )
+        .expect("charter open");
+    let errors: Vec<String> = validator.iter_errors(&out.json).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}\n{}", out.json);
+    assert!(
+        out.text.contains("act charter alpha tighten the canon (tty) recorded"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("DOC0-S4") && out.text.contains(" in docs/process/plan.toml"),
+        "{}",
+        out.text
+    );
+    assert_eq!(out.json["recorded"], true, "{}", out.json);
+    assert_eq!(out.json["slice"]["id"], "DOC0-S4");
+    assert_eq!(out.json["slice"]["title"], "tighten the canon");
+    assert_eq!(out.json["plan_path"], "docs/process/plan.toml");
+    assert!(out.json.get("sha").is_none(), "no commit asked for: {}", out.json);
+
+    let (line, a) = act_lines(&w).pop().unwrap();
+    assert_eq!(a.act, ActKind::Charter);
+    assert_eq!(a.specialist.as_deref(), Some("alpha"), "the ID, not the name typed");
+    assert_eq!(
+        a.reason.as_deref(),
+        Some("tighten the canon"),
+        "on one line, as the title"
+    );
+    assert!(matches!(&a.provenance, Some(Provenance::Tty(t)) if t.user == "owner"));
+    assert_eq!(line.src.cli.as_deref(), Some("charter.open"));
+    let records = opened(&w);
+    let (rec_line, rec) = records.last().unwrap();
+    assert_eq!((rec.id.as_str(), rec.specialist.as_str()), ("DOC0-S4", "alpha"));
+    let act_ts = serde_json::to_value(line.ts).unwrap();
+    assert_eq!(json!(rec.act), act_ts, "the record names its act by the act line's ts");
+    assert_eq!(rec_line.src.cli.as_deref(), Some("charter.open"));
+    let all = w.ledger();
+    let at = |kind: &str| all.iter().rposition(|l| l.event.kind() == kind).unwrap();
+    assert!(at("owner.act") < at("charter.opened"), "the act comes first");
+    let planned = plan_of(&w);
+    let s = planned.slice.iter().find(|s| s.id == "DOC0-S4").expect("planned");
+    assert_eq!(s.title, "tighten the canon");
+    assert!(s.depends.is_empty());
+    assert_eq!(s.executor, caster_core::conventions::PRIMARY_EXECUTOR);
+
+    // The Head's charter, and a retired specialist's (its slice starts nothing while it is paused).
+    let out = r
+        .run_json(
+            &ctx,
+            "charter.open",
+            json!({"specialist": "head", "goal": "add an instrument"}),
+        )
+        .expect("the Head's charter");
+    assert_eq!(out.json["slice"]["id"], "CORE0-S1");
+    let out = r
+        .run_json(
+            &ctx,
+            "charter.open",
+            json!({"specialist": "beta", "goal": "fix the exam"}),
+        )
+        .expect("a retired specialist's charter");
+    assert_eq!(out.json["slice"]["id"], "UI0-S1");
+    // A second opening takes the next step again.
+    let out = r
+        .run_json(
+            &ctx,
+            "charter.open",
+            json!({"specialist": "alpha", "goal": "and the notes"}),
+        )
+        .expect("again");
+    assert_eq!(out.json["slice"]["id"], "DOC0-S5");
+
+    // From the app, with its provenance; with --commit, the plan commit names the slice.
+    let out = r
+        .run_json(
+            &app_ctx(&w, &[]),
+            "charter.open",
+            json!({"specialist": "alpha", "goal": "split the standards", "commit": true}),
+        )
+        .expect("charter open from the app, committed");
+    assert_eq!(out.json["slice"]["id"], "DOC0-S6");
+    assert_eq!(
+        act_lines(&w).last().unwrap().1.provenance,
+        Some(Provenance::App(AppProvenance::default()))
+    );
+    let sha = out.json["sha"].as_str().expect("a commit").to_string();
+    assert_eq!(sha, w.repo.head());
+    assert_eq!(out.json["subject"], "Plan DOC0: split the standards");
+    let body = w.repo.git(&["log", "-1", "--format=%B"]);
+    assert!(body.contains("Caster-Plan: DOC0-S6"), "{body}");
+    let ids: Vec<String> = opened(&w).into_iter().map(|(_, c)| c.id).collect();
+    assert_eq!(ids, ["DOC0-S3", "DOC0-S4", "CORE0-S1", "UI0-S1", "DOC0-S5", "DOC0-S6"]);
+}
+
+#[test]
+fn charter_open_refuses_what_it_cannot_open() {
+    let r = registry();
+    let w = charter_world();
+    let ctx = owner_terminal(&w);
+    let long = "x".repeat(201);
+    for (input, code, says) in [
+        (
+            json!({"specialist": "nobody", "goal": "x"}),
+            ErrorCode::NotFound,
+            "no specialist",
+        ),
+        (
+            json!({"specialist": "alpha", "goal": "  \n "}),
+            ErrorCode::Usage,
+            "goal is required",
+        ),
+        (
+            json!({"specialist": "alpha", "goal": long}),
+            ErrorCode::Usage,
+            "at most 200",
+        ),
+    ] {
+        let err = r.run_json(&ctx, "charter.open", input.clone()).unwrap_err();
+        assert_eq!(err.code, code, "{input}: {}", err.message);
+        assert!(err.message.contains(says), "{input}: {}", err.message);
+    }
+    // Assembled at run time, so this file holds no value the lint would refuse.
+    let secret = format!("{}{}", "gsk_", "abcdefghijklmnopqrstuvwxyz012345");
+    let goal = format!("use the key {secret}");
+    assert!(
+        r.run_json(&ctx, "charter.open", json!({"specialist": "alpha", "goal": goal}))
+            .is_err(),
+        "a secret in the goal"
+    );
+    assert_eq!((owner_acts(&w), opened(&w).len()), (0, 1), "nothing recorded");
+    assert_eq!(plan_of(&w).slice.len(), 2, "nothing planned");
+
+    // A project with no specialists has no charter to open, not even the Head's.
+    let w = world();
+    let err = r
+        .run_json(
+            &owner_terminal(&w),
+            "charter.open",
+            json!({"specialist": "head", "goal": "x"}),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound, "{}", err.message);
+    assert_eq!(owner_acts(&w), 0);
+}
+
+#[test]
+fn slice_new_refuses_charter_track_id() {
+    let w = charter_world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    // Every charter ID by its shape: a chartered track's step or the track itself, and a track no one charters.
+    for id in ["DOC0-S9", "DOC0", "CORE0-S1", "ZED0-S1"] {
+        for commit in [false, true] {
+            let err = r
+                .run_json(&ctx, "slice.new", json!({"id": id, "title": "sneak", "commit": commit}))
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Usage, "{id}: {}", err.message);
+            assert!(err.message.contains("caster charter open"), "{id}: {}", err.message);
+        }
+    }
+    assert_eq!(plan_of(&w).slice.len(), 2, "nothing planned");
+    // Other steps of a charter track, and other tracks, are slice new's as before.
+    for id in ["DOC1-S1", "DOC0-W1", "DOC10-S1"] {
+        r.run_json(&ctx, "slice.new", json!({"id": id, "title": "work"}))
+            .unwrap_or_else(|e| panic!("{id}: {}", e.message));
+    }
+    assert_eq!(plan_of(&w).slice.len(), 5);
+}
+
+/// The opening path refuses by itself, for a caller that skips the op (the hire will call it): without the owner
+/// capability, and in an agent's environment even when that capability holds (a role hint is no agent marker).
+#[test]
+fn charter_opening_refuses_without_the_owner_capability() {
+    use caster_state::charter::CharterOpening;
+    let w = charter_world();
+    let act = || {
+        let mut a = World::act(ActKind::Charter);
+        a.specialist = Some("alpha".into());
+        a
+    };
+    let marked = w.ctx_for(w.env(&[("CLAUDECODE", "1")], true));
+    let err = CharterOpening::begin(&marked, "charter.open", act())
+        .err()
+        .expect("refused");
+    assert_eq!(err.code, ErrorCode::OwnerOnly, "{}", err.message);
+    let lane = w.ctx_for(w.env(&[("CASTER_ROLE", "lane")], true));
+    assert!(lane.caps.owner_act);
+    let err = CharterOpening::begin(&lane, "charter.open", act())
+        .err()
+        .expect("refused");
+    assert_eq!(err.code, ErrorCode::PolicyDenied, "{}", err.message);
+    assert_eq!((owner_acts(&w), opened(&w).len()), (0, 1), "nothing recorded");
+}
+
+/// A config the validation would refuse (CFG031) opens nothing: a charter that makes no charter ID, and a track two
+/// specialists charter, whose slices the merge and the hooks give to neither.
+#[test]
+fn charter_open_refuses_a_charter_that_is_not_the_specialists_alone() {
+    let w = charter_world();
+    let r = registry();
+    for (charter, says) in [
+        ("DOC1", "makes no charter slice ID"),
+        ("DOC0", "two specialists charter"),
+    ] {
+        let mut ctx = owner_terminal(&w);
+        let p = ctx.project.as_mut().unwrap();
+        p.config.specialists.get_mut("beta").unwrap().charter = charter.into();
+        let err = r
+            .run_json(&ctx, "charter.open", json!({"specialist": "beta", "goal": "x"}))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigInvalid, "{charter}: {}", err.message);
+        assert!(err.message.contains(says), "{charter}: {}", err.message);
+    }
+    // A step number at the end of the range ends the track, with the entry to remove named.
+    w.plan_file(&format!("[[slice]]\nid = \"DOC0-S{}\"\ntitle = \"last\"\n", u64::MAX));
+    let err = r
+        .run_json(
+            &owner_terminal(&w),
+            "charter.open",
+            json!({"specialist": "alpha", "goal": "x"}),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Usage, "{}", err.message);
+    assert!(err.message.contains("DOC0 has no next charter step"), "{}", err.message);
+    assert_eq!((owner_acts(&w), opened(&w).len()), (0, 1), "nothing recorded");
 }

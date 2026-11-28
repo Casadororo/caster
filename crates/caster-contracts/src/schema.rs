@@ -110,6 +110,7 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster.decision.list/1", s::<owner::DecisionList>),
     ("caster.owner.state/1", s::<state::OwnerState>),
     ("caster.owner.act/1", s::<owner::OwnerActOutput>),
+    ("caster.charter.open/1", s::<owner::CharterOpenOutput>),
     ("caster.queue.note/1", s::<owner::QueueNote>),
     ("caster.queue.show/1", s::<owner::QueueShow>),
     // measure, workflow

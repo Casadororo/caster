@@ -758,6 +758,13 @@ failing artifact (the DPS table, the trace), never a commit.
   escape and teach promotion use the same path. `slice new` and `check_plan` refuse charter-track IDs. `slice new`'s
   agent check reads only environment markers (`crates/caster-state/src/ops.rs:700-701`,
   `crates/caster-op/src/env.rs:98-118`), which a lane could clear, so `CHARTER_SCOPE` at merge is the hard check.
+  As built (SP4.b, `crates/caster-state/src/charter.rs`): the slice is added in the owner act's own process, which
+  holds the owner capability the engine's process lacks, so no engine step is needed and it works with the engine
+  stopped. `CharterOpening` (begin, open per slice, finish) is the one path, no registry op, and the one hire uses:
+  under one hold of the ops lock it takes the next `S<n>` past the plan's and every `charter.opened` record's, then
+  appends the act, a `charter.opened` per slice (`act` = the act line's `ts`) and writes the plan, so no planned
+  charter slice lacks its record. Both refusals go by the ID's shape alone, whether or not a specialist charters the
+  track. The goal is the slice's title (one line, at most 200 characters); there is no prompt form.
 - **The exemption.** `Call::spec` (`crates/caster-hooks/src/lib.rs:130-141`) passes `(session_id, engine_step,
   agent_id)` into `spec::build` (`spec.rs:146-167`), which has no session parameter today. `files::step_slice` returns
   the registered slice on exactly `step_role`'s conditions (`crates/caster-hooks/src/files.rs:334-342`,

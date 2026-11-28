@@ -12,14 +12,15 @@ use caster_contracts::economy::{Budget, QuotaOutput, Usage};
 use caster_contracts::flow::PlannedSlice;
 use caster_contracts::input::{
     AllowProtectedInput, AskAddInput, AskAnswerInput, AskBoardInput, AskListInput, AskReleaseInput, AttestPrivateInput,
-    BudgetInput, CancelInput, DecisionAddInput, DecisionListInput, GoInput, HoldInput, IncludePart, NextInput,
-    OwnerStateInput, QueueNoteInput, QueueShowInput, QuotaInput, RecoverInput, RequestInput, SessionListInput,
-    SignoffInput, SliceExplainInput, SliceListInput, SliceNewInput, SliceShowInput, SpecialistListInput,
-    SpecialistShowInput, StatusInput,
+    BudgetInput, CancelInput, CharterOpenInput, DecisionAddInput, DecisionListInput, GoInput, HoldInput, IncludePart,
+    NextInput, OwnerStateInput, QueueNoteInput, QueueShowInput, QuotaInput, RecoverInput, RequestInput,
+    SessionListInput, SignoffInput, SliceExplainInput, SliceListInput, SliceNewInput, SliceShowInput,
+    SpecialistListInput, SpecialistShowInput, StatusInput,
 };
 use caster_contracts::ledger::{ActKind, OwnerAct, Provenance};
 use caster_contracts::owner::{
-    AskAdd, AskAnswer, AskBoard, AskList, AskRelease, DecisionAdd, DecisionList, OwnerActOutput, QueueNote, QueueShow,
+    AskAdd, AskAnswer, AskBoard, AskList, AskRelease, CharterOpenOutput, DecisionAdd, DecisionList, OwnerActOutput,
+    QueueNote, QueueShow,
 };
 use caster_contracts::session::SessionList;
 use caster_contracts::state::{
@@ -740,6 +741,24 @@ impl Op for CancelOp {
     }
 }
 
+/// `caster charter open` (an owner act): open a specialist's next charter slice (owner act).
+pub struct CharterOpenOp;
+
+impl Op for CharterOpenOp {
+    const NAME: &'static str = "charter.open";
+    const CLI: &'static [&'static str] = &["charter", "open"];
+    const FAMILY: Family = Family::Owner;
+    const EFFECT: Effect = Effect::Owner;
+    const ABOUT: &'static str = "Open a specialist's next charter slice (owner act)";
+    const DATA_CONTRACT: &'static str = "caster.charter.open/1";
+    type Input = CharterOpenInput;
+    type Output = Out<CharterOpenOutput>;
+
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::charter::charter_open(ctx, &input.specialist, &input.goal, input.commit).map(Into::into)
+    }
+}
+
 /// `caster queue note` (writes the ops dir): add a note to today's queue.
 pub struct QueueNoteOp;
 
@@ -840,7 +859,7 @@ fn specialist_row(p: &caster_op::ProjectHandle, id: &str, s: &SpecialistSection)
 
 /// The specialist `raw` names: its ID, or its display name folded as `request` folds it
 /// ([`caster_core::owner::request_target`]).
-fn find_specialist<'a>(
+pub(crate) fn find_specialist<'a>(
     p: &'a caster_op::ProjectHandle,
     raw: &str,
 ) -> Result<(&'a str, &'a SpecialistSection), CasterError> {
@@ -875,7 +894,8 @@ fn find_specialist<'a>(
 }
 
 /// `slice new <ID>`: a `[[slice]]` table appended to the plan. Never in an agent's environment
-/// ([`caster_op::refuse_agent_writer`], E3): the engine adds its planner's slices in its own process.
+/// ([`caster_op::refuse_agent_writer`], E3): the engine adds its planner's slices in its own process. Never a charter
+/// slice (specialists §9.3): those open only by an owner act ([`crate::charter`]).
 fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterError> {
     caster_op::refuse_agent_writer(&ctx.env, "slice new")?;
     let p = ctx.project()?;
@@ -891,6 +911,17 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
         return Err(CasterError::new(
             ErrorCode::Usage,
             format!("{id} is not a slice ID of this project's grammar (ids.track, ids.step)"),
+        ));
+    }
+    // Specialists §9.3: a charter slice opens only by an owner act, through [`crate::charter`], never through this
+    // op, whatever its input says.
+    if g.is_charter_id(id) {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            format!(
+                "{id} is a charter slice ID (<TRACK>0, <TRACK>0-S<n>), which only an owner act opens: the owner runs \
+                 caster charter open <specialist> \"<goal>\""
+            ),
         ));
     }
     for d in &input.depends {
@@ -969,7 +1000,7 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
     })?;
     let mut out = SliceNewOutput::default();
     let commit = if input.commit {
-        Some(PlanCommit::prepare(ctx, p, &g, &s)?)
+        Some(PlanCommit::prepare(ctx, p, &g, std::slice::from_ref(&s))?)
     } else {
         None
     };
@@ -1013,26 +1044,28 @@ fn undo_plan_write(ops_dir: &std::path::Path, path: &std::path::Path, written: &
     }
 }
 
-/// `slice new --commit`: the plan file committed alone on the integration branch, with the plan subject and a
-/// `Caster-Plan` trailer (architecture §3.4), through the main root's hooks like every caster commit.
-struct PlanCommit {
+/// `slice new --commit` (and `charter open --commit`): the plan file committed alone on the integration branch, with
+/// the plan subject and a `Caster-Plan` trailer per slice added (architecture §3.4), through the main root's hooks
+/// like every caster commit.
+pub(crate) struct PlanCommit {
     git: caster_io::gitx::Git,
     rel: String,
     /// The plan's index entry before the commit stages it, put back if the commit fails.
     staged_before: Option<caster_io::gitx::IndexEntry>,
-    subject: String,
+    pub(crate) subject: String,
     trailers: Vec<(String, String)>,
     hooks: std::path::PathBuf,
 }
 
 impl PlanCommit {
     /// Checks everything before the plan is written: the integration worktree is on its branch and holds no
-    /// other staged change, and the subject carries no secret.
-    fn prepare(
+    /// other staged change, and the subject carries no secret. The subject's summary is the title of a lone slice
+    /// (`plan <ID>` without one), or `plan <ID>, <ID>...` for several.
+    pub(crate) fn prepare(
         ctx: &Ctx,
         p: &caster_op::ProjectHandle,
         g: &caster_core::ids::IdGrammar,
-        s: &PlannedSlice,
+        slices: &[PlannedSlice],
     ) -> Result<Self, CasterError> {
         use crate::paths::{git_env, integration_dir};
         use caster_core::conventions::{CommitKind, Conventions};
@@ -1072,17 +1105,25 @@ impl PlanCommit {
                 ),
             ));
         }
-        let id = g
-            .parse(&s.id)
-            .ok_or_else(|| CasterError::new(ErrorCode::Usage, format!("{} is not a slice ID", s.id)))?;
-        let summary = if s.title.is_empty() {
-            format!("plan {}", s.id)
-        } else {
-            s.title.clone()
+        let ids = slices
+            .iter()
+            .map(|s| {
+                g.parse(&s.id)
+                    .ok_or_else(|| CasterError::new(ErrorCode::Usage, format!("{} is not a slice ID", s.id)))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let summary = match slices {
+            [] => return Err(CasterError::new(ErrorCode::Internal, "a plan commit adds no slice")),
+            [s] if !s.title.is_empty() => s.title.clone(),
+            [s] => format!("plan {}", s.id),
+            many => format!(
+                "plan {}",
+                many.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", ")
+            ),
         };
         caster_formats::secrets::guard(&summary)?;
         let conv = Conventions::from_cfg(&p.config.commits, g)?;
-        let kind = CommitKind::Plan { ids: vec![id] };
+        let kind = CommitKind::Plan { ids };
         let staged_before = git.index_entry(&rel)?;
         Ok(Self {
             subject: conv.subject_at(&kind, &summary, None, ctx.now().date_naive()),
@@ -1096,7 +1137,7 @@ impl PlanCommit {
 
     /// Stages the plan file and commits it; returns the SHA. When the commit fails (a refusing gate hook), the
     /// plan's index entry is put back as it was, so nothing stays staged.
-    fn commit(self) -> Result<String, CasterError> {
+    pub(crate) fn commit(self) -> Result<String, CasterError> {
         self.git.add(&[&self.rel])?;
         self.git
             .commit(&self.subject, "", &self.trailers, &self.hooks)
@@ -1810,7 +1851,7 @@ impl RenderText for Out<OwnerState> {
 
 fn act_line(a: &OwnerAct) -> String {
     let mut s = format!("act {}", act_word(a.act));
-    for v in [&a.request, &a.gate, &a.id, &a.remote_url, &a.reason]
+    for v in [&a.request, &a.specialist, &a.gate, &a.id, &a.remote_url, &a.reason]
         .into_iter()
         .flatten()
     {
@@ -1857,6 +1898,21 @@ impl RenderText for Out<OwnerActOutput> {
             "not recorded (plan)"
         };
         let _ = writeln!(out, "{} {state}", act_line(&self.0.act));
+    }
+}
+
+impl RenderText for Out<CharterOpenOutput> {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let c = &self.0;
+        let state = if c.recorded { "recorded" } else { "not recorded (plan)" };
+        let _ = writeln!(out, "{} {state}", act_line(&c.act));
+        let mut line = format!("opened {} in {}", opts.strong(&c.slice.id), c.plan_path);
+        if !c.sha.is_empty() {
+            let _ = write!(line, ", committed {}", c.sha.chars().take(7).collect::<String>());
+        } else if !c.subject.is_empty() {
+            let _ = write!(line, ", to commit as {:?}", c.subject);
+        }
+        let _ = writeln!(out, "{line}");
     }
 }
 
@@ -1914,6 +1970,7 @@ pub fn register(r: &mut Registry) {
     r.add::<AttestPrivateOp>();
     r.add::<RequestOp>();
     r.add::<CancelOp>();
+    r.add::<CharterOpenOp>();
     r.add::<QueueNoteOp>();
     r.add::<QueueShowOp>();
 }

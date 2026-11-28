@@ -889,6 +889,23 @@ pub struct CancelInput {
     pub request: String,
 }
 
+/// `charter open <SPECIALIST> <GOAL>` (an owner act): open the specialist's next charter slice, `<TRACK>0-S<n>`
+/// (docs/design/specialists.md §9.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CharterOpenInput {
+    /// The specialist's ID or display name, or `head` for the Head.
+    #[arg(value_name = "SPECIALIST")]
+    pub specialist: String,
+    /// What the charter slice is to change, in the owner's words; it is the slice's title.
+    #[arg(value_name = "GOAL")]
+    pub goal: String,
+    /// Also commit the plan file, alone, with the plan subject and a `Caster-Plan` trailer (through the gate hook).
+    #[arg(long)]
+    pub commit: bool,
+}
+
 /// `queue note <TEXT>`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]

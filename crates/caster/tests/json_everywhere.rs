@@ -243,6 +243,7 @@ fn json_run_is_one_envelope_for_every_op() {
             "attest-private",
             "request",
             "cancel",
+            "charter.open",
             "engine.start",
             "engine.stop"
         ],

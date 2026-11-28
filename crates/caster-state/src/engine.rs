@@ -25,8 +25,9 @@ pub use caster_core::config::DisplayNames;
 
 /// Whether a step of a slice is a control, whose contract gets no specialist block, and whether an ID is a
 /// specialist's, before it names a file (docs/design/specialists.md §9.2): [`caster_core::config::is_control_slice`],
-/// [`caster_core::config::is_specialist_id`].
-pub use caster_core::config::{is_control_slice, is_specialist_id};
+/// [`caster_core::config::is_specialist_id`]. Whether an ID is a charter slice's, which only an owner act opens and
+/// a plan step may not make (§9.3): [`caster_core::config::is_charter_slice`].
+pub use caster_core::config::{is_charter_slice, is_control_slice, is_specialist_id};
 
 /// The engine's directory in the ops dir.
 pub const ENGINE_DIR: &str = "engine";

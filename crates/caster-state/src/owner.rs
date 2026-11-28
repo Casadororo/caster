@@ -93,7 +93,7 @@ pub(crate) fn record_act(ctx: &Ctx, op: &str, act: OwnerAct) -> Result<OwnerActO
 
 /// The ledger line of an owner act, once the owner capability holds and every free text of the act passes the
 /// secret lint (R-SECRET-01), with the provenance and source of `ctx.surface`.
-fn owner_act_line(ctx: &Ctx, op: &str, mut act: OwnerAct) -> Result<LedgerLine, CasterError> {
+pub(crate) fn owner_act_line(ctx: &Ctx, op: &str, mut act: OwnerAct) -> Result<LedgerLine, CasterError> {
     ctx.caps.require(Capability::OwnerAct)?;
     for text in [
         &act.reason,

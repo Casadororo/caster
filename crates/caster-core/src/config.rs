@@ -45,7 +45,7 @@ mod names;
 mod specialists;
 
 pub use names::{DisplayNames, fold_name, substitute_display_names};
-pub use specialists::{is_control_slice, is_specialist_id, specialist_of};
+pub use specialists::{is_charter_slice, is_control_slice, is_specialist_id, specialist_of};
 
 use crate::conventions::Conventions;
 use crate::ids::IdGrammar;

@@ -217,6 +217,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         AttestPrivateInput,
         RequestInput,
         CancelInput,
+        CharterOpenInput,
         QueueNoteInput,
         QueueShowInput,
         MeasureCostInput,
@@ -292,6 +293,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         DecisionAdd,
         DecisionList,
         OwnerActOutput,
+        CharterOpenOutput,
         QueueNote,
         QueueShow,
         LaneReport,
@@ -1106,6 +1108,8 @@ fn schemas_cover_every_data_contract() {
         "gate.install",
         "review.decide",
         "merge.abort",
+        // The owner's charter act (docs/design/specialists.md §9.3).
+        "charter.open",
         "review",
         // The session feed (app.md §7 D3): no op serves it until D4.
         "session.feed",

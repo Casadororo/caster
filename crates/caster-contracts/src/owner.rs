@@ -176,6 +176,25 @@ pub struct OwnerActOutput {
     pub recorded: bool,
 }
 
+/// `charter open` (`caster.charter.open/1`): the owner act, and the charter slice it opened in the plan
+/// (docs/design/specialists.md §9.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CharterOpenOutput {
+    pub act: OwnerAct,
+    /// Whether the act, its `charter.opened` record and the plan entry were written (false under `--plan`).
+    pub recorded: bool,
+    /// The charter slice the act opened, `<TRACK>0-S<n>`.
+    pub slice: crate::flow::PlannedSlice,
+    pub plan_path: String,
+    /// With `--commit`: the plan commit's subject (also under `--plan`) and SHA.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sha: String,
+}
+
 /// `queue note` (`caster.queue.note/1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]

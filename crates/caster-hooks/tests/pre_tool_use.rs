@@ -147,6 +147,36 @@ fn request_is_an_owner_command() {
     assert_passed(&w.bash(&w.interactive(), "caster request head \"plan the next milestone\""));
 }
 
+/// R-OWN-01 (specialists §9.3): opening a charter slice, the one kind of slice that may change a specialist's canon
+/// and exam, is an owner act, so no agent runs `caster charter open`, however the call is spelled; the owner's own
+/// session may, and the other `charter` words are not taken by it.
+#[test]
+fn charter_open_is_an_owner_command() {
+    assert!(caster_hooks::OWNER_COMMANDS.contains(&&["caster", "charter", "open"][..]));
+    let w = World::new();
+    let orch = w.orchestrator();
+    let lane = w.lane_agent();
+    let reviewer = w.agent("reviewer", &w.lane);
+    for who in [&orch, &lane, &reviewer] {
+        let r = assert_denied(
+            &w.bash(who, "caster charter open alpha \"tighten the canon\""),
+            "R-OWN-01",
+        );
+        assert!(r.contains("caster charter open"), "{r}");
+        assert_denied(
+            &w.bash(who, "caster charter --json open head \"add an instrument\" --commit"),
+            "R-OWN-01",
+        );
+    }
+    assert_denied(
+        &w.bash(&lane, "cd .. && caster --plan charter open alpha \"x\""),
+        "R-OWN-01",
+    );
+    assert_denied(&w.bash(&orch, "caster.exe charter open alpha \"x\""), "R-OWN-01");
+    assert_passed(&w.bash(&w.interactive(), "caster charter open alpha \"tighten the canon\""));
+    assert_passed(&w.bash(&lane, "caster charter --help"));
+}
+
 /// R-OWN-01 reads the script a Bash call runs (app.md §4.1): a script on disk that starts the desktop app is refused
 /// through the hook, by a relative or an absolute path and with or without a UTF-8 byte-order mark, and so is a
 /// script the hook cannot read in full (over the size cap) and a UTF-8 file without a `#!` line run by its path; a

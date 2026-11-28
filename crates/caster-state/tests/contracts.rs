@@ -96,9 +96,10 @@ fn every_op_output_matches_its_schema() {
         check(&r, &w, name, input);
         ran.push(name);
     }
-    // `specialist show` needs a team, which tests/specialists.rs builds and validates the output of.
+    // `specialist show` and `charter open` need a team, which tests/specialists.rs and tests/owner.rs build and
+    // validate the output of.
     for e in r.iter() {
-        if !["signoff", "attest-private", "specialist.show"].contains(&e.name) {
+        if !["signoff", "attest-private", "specialist.show", "charter.open"].contains(&e.name) {
             assert!(ran.contains(&e.name), "{} is not exercised", e.name);
         }
     }

@@ -3861,3 +3861,35 @@ fn a_plan_step_cannot_make_a_control() {
     );
     assert!(mech::check_plan(&caster::registry(), &project.ctx(), &entries[1..]).is_ok());
 }
+
+/// Specialists §9.3: a charter slice changes its specialist's canon and exam and opens only by the owner's act, so a
+/// plan step (an agent's output) may not make one, by its shape alone: a chartered track's `S<n>`, the track itself,
+/// or a track no specialist charters. Each is named once, to the planner; the `slices` step that runs the same check
+/// adds nothing of such a plan, and other steps of a charter track pass.
+#[test]
+fn check_plan_refuses_charter_track_ids() {
+    let project = Project::new();
+    project.team("");
+    let entry = |id: &str| caster_contracts::engine::PlanEntry::new(id, "Rewrite the canon", vec![]);
+    let reg = caster::registry();
+    for id in ["DOC0-S1", "DOC0", "CORE0-S2", "ZED0-S1"] {
+        let problems = mech::check_plan(&reg, &project.ctx(), &[entry(id)]).unwrap_err();
+        assert_eq!(
+            problems,
+            [format!(
+                "`{id}` is a charter slice (`<TRACK>0`, `<TRACK>0-S<n>`), which only the owner opens; plan the work as \
+                 a slice of the specialist's other tracks, or ask the owner"
+            )],
+            "{id}"
+        );
+    }
+    let mut plan = caster_contracts::engine::EnginePlan::default();
+    plan.v = caster_contracts::engine::ENGINE_FILES_VERSION;
+    plan.step = "20261121-0004-plan".into();
+    plan.slices = vec![entry("DOC1-S1"), entry("DOC0-S1")];
+    caster_io::opsfs::write_json(&files::plan_path(&project.ops()), &plan).unwrap();
+    let err = mech::slices(&reg, &project.ctx()).unwrap_err();
+    assert!(err.message.contains("`DOC0-S1` is a charter slice"), "{}", err.message);
+    assert!(planned(&project).is_empty(), "nothing of the plan is added");
+    assert!(mech::check_plan(&reg, &project.ctx(), &[entry("DOC1-S1"), entry("DOC0-W1")]).is_ok());
+}

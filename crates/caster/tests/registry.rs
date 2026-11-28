@@ -11,9 +11,9 @@ use std::path::Path;
 
 /// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
 /// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded; plus `adopt commit`
-/// (E5a, engine.md §10); plus the owner's `request` and `cancel`, and the reads `specialist list` and `specialist
-/// show` (specialists §9.3).
-const OPS_IN_ARCHITECTURE: usize = 81;
+/// (E5a, engine.md §10); plus the owner's `request`, `cancel` and `charter open`, and the reads `specialist list`
+/// and `specialist show` (specialists §9.3).
+const OPS_IN_ARCHITECTURE: usize = 82;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[
@@ -293,6 +293,7 @@ fn owner_ops_are_refused_before_their_body_without_the_owner_capability() {
             "attest-private",
             "request",
             "cancel",
+            "charter.open",
             "engine.start",
             "engine.stop"
         ]
@@ -343,6 +344,46 @@ fn request_ops_refuse_agent_env() {
             let err = reg.run_json(&ctx, name, input.clone()).unwrap_err();
             assert_eq!(err.code, ErrorCode::OwnerOnly, "{name} {vars:?}: {err:?}");
         }
+    }
+}
+
+/// Specialists §9.3, R-OWN-01: `charter open` is an owner act, refused before its body under every agent marker (an
+/// engine step's, the engine's own, an agent shell's, Claude Code's) even on a terminal, and kept off MCP; the
+/// public `slice new` refuses a charter ID even in the owner's own shell, so no other op opens one.
+#[test]
+fn charter_open_refused_in_agent_env() {
+    let reg = registry();
+    let input = serde_json::json!({"specialist": "alpha", "goal": "tighten the canon", "commit": true});
+    let e = reg.iter().find(|e| e.name == "charter.open").expect("registered");
+    assert_eq!(
+        (e.effect, e.mcp.is_none(), e.cli),
+        (Effect::Owner, true, &["charter", "open"][..])
+    );
+    // A role hint alone leaves the owner capability (it is no agent marker), so the op's body refuses it.
+    for (vars, code) in [
+        (
+            &[
+                ("CASTER_ENGINE", "1"),
+                ("CASTER_ENGINE_STEP", "20261121-0004-plan"),
+                ("CASTER_ROLE", "planner"),
+                ("CLAUDECODE", "1"),
+            ][..],
+            ErrorCode::OwnerOnly,
+        ),
+        (&[("CASTER_ENGINE", "1")][..], ErrorCode::OwnerOnly),
+        (&[("CASTER_AGENT_SHELL", "1")][..], ErrorCode::OwnerOnly),
+        (&[("CLAUDECODE", "1")][..], ErrorCode::OwnerOnly),
+        (&[("CASTER_ROLE", "lane")][..], ErrorCode::PolicyDenied),
+    ] {
+        let mut ctx = fakes::ctx(Path::new("."));
+        ctx.env = EnvFacts::from_vars(
+            vars.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+            true,
+            true,
+        );
+        ctx.caps = Capabilities::compute(&ctx.env, &ctx.cwd, &ctx.user);
+        let err = reg.run_json(&ctx, "charter.open", input.clone()).unwrap_err();
+        assert_eq!(err.code, code, "{vars:?}: {err:?}");
     }
 }
 

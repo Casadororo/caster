@@ -8,6 +8,7 @@
 //! - [`next`] ranks the actions of architecture §13, each with a ready `do` payload;
 //! - [`Collector`] is the former terminal UI's collector thread.
 
+pub mod charter;
 mod collector;
 mod derive;
 mod economy;

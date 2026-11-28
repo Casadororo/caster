@@ -106,6 +106,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         AttestPrivateInput,
         RequestInput,
         CancelInput,
+        CharterOpenInput,
         QueueNoteInput,
         QueueShowInput,
         MeasureCostInput,
@@ -115,7 +116,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         WorkflowRenderInput,
     );
     // One input per op of the command tree (architecture §8.2).
-    assert_eq!(n, 75);
+    assert_eq!(n, 76);
 }
 
 #[test]
@@ -170,6 +171,21 @@ fn inputs_parse_the_documented_command_lines() {
     assert!(parse::<RequestInput>(&["head"]).is_err(), "a name without a text");
     let c: CancelInput = parse(&["R12"]).unwrap();
     assert_eq!(c.request, "R12");
+
+    // Specialists §9.3: the specialist, then the goal as one argument; the plan commit is asked for.
+    let co: CharterOpenInput = parse(&["alpha", "tighten the canon", "--commit"]).unwrap();
+    assert_eq!(
+        (co.specialist.as_str(), co.goal.as_str(), co.commit),
+        ("alpha", "tighten the canon", true)
+    );
+    assert!(
+        parse::<CharterOpenInput>(&["alpha"]).is_err(),
+        "a specialist without a goal"
+    );
+    assert!(
+        parse::<CharterOpenInput>(&["alpha", "tighten", "the canon"]).is_err(),
+        "an unquoted goal"
+    );
 
     let wf: WorkflowRenderInput = parse(&["review-fix", "--ids", "G1-S1", "G1-S2"]).unwrap();
     assert_eq!(wf.kind, caster_contracts::flow::WorkflowKind::ReviewFix);
