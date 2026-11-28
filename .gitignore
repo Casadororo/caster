@@ -1,4 +1,6 @@
 /target
+# The app's own target dir next to the workspace's (xtask app_target_dir: <CARGO_TARGET_DIR>-app).
+/target-app/
 /build/
 # Claude Code worktrees, one per change (AGENTS.md), and the owner's machine-local settings.
 /.claude/worktrees/
