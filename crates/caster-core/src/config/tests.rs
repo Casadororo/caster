@@ -1603,3 +1603,47 @@ fn a_config_with_a_specialist_error_is_refused_on_load() {
         "{found:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The specialist of a slice (docs/design/specialists.md §3.5, §9.2).
+
+#[test]
+fn specialist_of_a_slice_is_its_charters_or_its_slices_globs() {
+    let c = team();
+    for (slice, want) in [
+        ("DOC1-S2", Some("alpha")),
+        ("DOC0", Some("alpha")),
+        ("DOC0-S1", Some("alpha")),
+        ("CORE3-A1", Some("head")),
+        ("CORE0-S4", Some("head")),
+        // No specialist's slices, and not an ID of the grammar.
+        ("G1-S1", None),
+        ("doc1-s2", None),
+        ("DOC1-S2 ", None),
+        ("", None),
+    ] {
+        assert_eq!(specialist_of(&c, slice), want, "{slice:?}");
+    }
+    // A project with no specialist: none, whatever the slice.
+    assert_eq!(specialist_of(&valid(), "DOC1-S2"), None);
+
+    // The globs match the whole ID, not its track alone.
+    let mut by_step = team();
+    spec(&mut by_step, "alpha").slices = vec!["DOC1-*".into()];
+    assert_eq!(specialist_of(&by_step, "DOC1-S2"), Some("alpha"));
+    assert_eq!(specialist_of(&by_step, "DOC2-S1"), None);
+
+    // A charter ID is its charter's specialist's, whatever glob of another also matches it.
+    let mut claimed = team();
+    spec(&mut claimed, "head").slices.push("DOC0-*".into());
+    assert_eq!(specialist_of(&claimed, "DOC0-S1"), Some("alpha"));
+    // A slice two specialists claim is nobody's, and so is a charter two specialists name.
+    let mut both = team();
+    spec(&mut both, "head").slices.push("DOC1-*".into());
+    assert_eq!(specialist_of(&both, "DOC1-S2"), None);
+    assert_eq!(specialist_of(&both, "DOC2-S2"), Some("alpha"));
+    spec(&mut both, "head").charter = "DOC0".into();
+    assert_eq!(specialist_of(&both, "DOC0-S1"), None);
+    // A paused specialist still owns its slices: pausing is the scheduler's, not the mapping's.
+    assert!(team().specialists["alpha"].paused);
+}

@@ -977,3 +977,120 @@ fn an_uncorroborated_limit_never_extends_the_hold_past_six_hours() {
         );
     }
 }
+
+/// A config of two specialists, `head` on the `CORE` tracks and `alpha` on the `DOC` tracks, each with its
+/// `models` (role, model).
+fn team_config(head: &[(&str, &str)], alpha: &[(&str, &str)]) -> caster_contracts::config::ProjectConfig {
+    let mut cfg = caster_contracts::config::ProjectConfig::default();
+    for (id, track, models) in [("head", "CORE", head), ("alpha", "DOC", alpha)] {
+        let mut s = caster_contracts::config::SpecialistSection::default();
+        s.slices = vec![format!("{track}*")];
+        s.charter = format!("{track}0");
+        s.models = models
+            .iter()
+            .map(|(r, m)| ((*r).to_string(), (*m).to_string()))
+            .collect();
+        cfg.specialists.insert(id.into(), s);
+    }
+    cfg
+}
+
+/// Specialists §9.2: the slow verdict's opus check reads the model a step would run on, its specialist's
+/// `models.<role>` included. A specialist whose lanes run on sonnet launches under a slow verdict where a plain lane
+/// waits; a specialist whose reviews run on opus waits where a plain review goes.
+#[test]
+fn slow_verdict_opus_check_uses_override_model() {
+    let mut plain = caster_contracts::config::ProjectConfig::default();
+    plain.engine.max_agents = 4;
+    assert!(plain.roles.lane.model.contains("opus") && !plain.roles.reviewer.model.contains("opus"));
+    let mut team = team_config(&[("reviewer", "opus"), ("planner", "opus")], &[("lane", "sonnet")]);
+    team.engine.max_agents = 4;
+    let mut slow = TickView::default();
+    slow.verdict = Verdict::Slow;
+    slow.actions = vec![
+        action(ActionKind::Launch, Some("G1-S1"), "briefed"),
+        action(ActionKind::Review, Some("CORE1-S1"), "built"),
+        action(ActionKind::Review, Some("G1-S2"), "built"),
+        action(ActionKind::Launch, Some("DOC1-S1"), "briefed"),
+    ];
+    assert_eq!(
+        kinds_of(&plan(&slow, &[], &plain, true, 2, &[], None)),
+        [
+            (StepKind::Review, Some("CORE1-S1".into())),
+            (StepKind::Review, Some("G1-S2".into()))
+        ],
+        "no specialist: the roles' models"
+    );
+    assert_eq!(
+        kinds_of(&plan(&slow, &[], &team, true, 2, &[], None)),
+        [
+            (StepKind::Review, Some("G1-S2".into())),
+            (StepKind::Build, Some("DOC1-S1".into()))
+        ],
+        "the specialists' models"
+    );
+    // The plan step has no slice, so no specialist: the role's sonnet planner starts, whatever a specialist names
+    // for the planner.
+    assert_eq!(team.roles.planner.model, "sonnet");
+    slow.actions.clear();
+    slow.plan_empty = true;
+    assert_eq!(
+        kinds_of(&plan(&slow, &[], &team, true, 2, &[], None)),
+        [(StepKind::Plan, None)]
+    );
+}
+
+/// Specialists §9.2: a step's agent records the specialist whose slice it serves, resolved from the trusted
+/// config by the slice ID, and runs on that specialist's model; a slice no specialist claims records none and runs
+/// on the role's model.
+#[test]
+fn step_agent_records_specialist_of_slice_track() {
+    let project = Project::new();
+    project.team("lane = \"alpha-lane-model\"");
+    for (id, file) in [("DOC1-S1", "src/doc.txt"), (S1, "src/a.txt")] {
+        project.briefed(id, &format!("Add {file}"), file);
+    }
+    project.push();
+    let script = Script {
+        steps: vec![
+            hanging_build("DOC1-S1").steps[0].clone(),
+            hanging_build(S1).steps[0].clone(),
+        ],
+        ..Script::default()
+    };
+    let (mut engine, calls) = engine_with(&project, script);
+    let _guard = engine.open().unwrap();
+    let running = |id: &str| {
+        files::read_steps(&project.ops())
+            .into_iter()
+            .find(|s| s.kind == StepKind::Build && s.slice.as_deref() == Some(id) && s.state == StepState::Running)
+    };
+    for _ in 0..6 {
+        if running("DOC1-S1").is_some() && running(S1).is_some() {
+            break;
+        }
+        engine.tick().unwrap();
+    }
+    let doc = running("DOC1-S1").unwrap_or_else(|| panic!("{:#?}", step_states(&project)));
+    let plain = running(S1).unwrap_or_else(|| panic!("{:#?}", step_states(&project)));
+    let (doc, plain) = (doc.agent.unwrap(), plain.agent.unwrap());
+    assert_eq!(
+        (doc.specialist.as_deref(), doc.model.as_str()),
+        (Some("alpha"), "alpha-lane-model")
+    );
+    let lane = caster_contracts::config::ProjectConfig::default().roles.lane.model;
+    assert_eq!(
+        (plain.specialist.as_deref(), plain.model.as_str()),
+        (None, lane.as_str())
+    );
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| matches!(c, Call::Start { .. }))
+            .count(),
+        2
+    );
+    engine.shutdown("test over").unwrap();
+}

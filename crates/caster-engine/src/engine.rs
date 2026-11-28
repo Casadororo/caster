@@ -209,48 +209,82 @@ fn step_for(kind: ActionKind) -> Option<(StepKind, bool)> {
     }
 }
 
-/// The `[roles]` entry of a role. Every role that has one gets its own; a role that has none (the owner, a
-/// subagent, an interactive session, or a role this version does not name) is an error, never the lane's entry.
-pub(crate) fn role_model(cfg: &ProjectConfig, role: Role) -> Result<&RoleModel, CasterError> {
+/// The `[roles]` entry of a role, as a step of `specialist` runs it: with the specialist's `models.<role>` for its
+/// model when the trusted config names one (specialists §3.5), else as `[roles]` says. Every role that has an entry
+/// gets its own; a role that has none (the owner, a subagent, an interactive session, or a role this version does
+/// not name) is an error, never the lane's entry, whatever a specialist names for it. A specialist the config does
+/// not declare, or a step of none, changes nothing.
+pub(crate) fn role_model(cfg: &ProjectConfig, role: Role, specialist: Option<&str>) -> Result<RoleModel, CasterError> {
     let roles = &cfg.roles;
-    match role {
-        Role::Orchestrator => Ok(&roles.orchestrator),
-        Role::Lane => Ok(&roles.lane),
-        Role::Reviewer => Ok(&roles.reviewer),
-        Role::Fixer => Ok(&roles.fixer),
-        Role::BriefWriter => Ok(&roles.brief_writer),
-        Role::Merger => Ok(&roles.merger),
-        Role::Scribe => Ok(&roles.scribe),
-        Role::Digest => Ok(&roles.digest),
-        Role::Planner => Ok(&roles.planner),
-        Role::Decider => Ok(&roles.decider),
+    let rm = match role {
+        Role::Orchestrator => &roles.orchestrator,
+        Role::Lane => &roles.lane,
+        Role::Reviewer => &roles.reviewer,
+        Role::Fixer => &roles.fixer,
+        Role::BriefWriter => &roles.brief_writer,
+        Role::Merger => &roles.merger,
+        Role::Scribe => &roles.scribe,
+        Role::Digest => &roles.digest,
+        Role::Planner => &roles.planner,
+        Role::Decider => &roles.decider,
         // Owner, Subagent, Interactive, and any role added later.
-        other => Err(CasterError::new(
-            ErrorCode::Usage,
-            format!(
-                "the role {} has no [roles] entry: it runs no engine step",
-                other.as_str()
-            ),
-        )),
+        other => {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!(
+                    "the role {} has no [roles] entry: it runs no engine step",
+                    other.as_str()
+                ),
+            ));
+        }
+    };
+    let mut rm = rm.clone();
+    if let Some(model) = specialist
+        .and_then(|id| cfg.specialists.get(id))
+        .and_then(|s| s.models.get(role.as_str()))
+        .map(|m| m.trim())
+        .filter(|m| !m.is_empty())
+    {
+        rm.model = model.to_string();
     }
+    Ok(rm)
 }
 
-/// The role of an agent step's kind and that role's `[roles]` entry. A kind with no role (a mechanical step, or a
-/// kind this version does not name) is an error: it never runs as the lane.
-pub(crate) fn step_role(cfg: &ProjectConfig, kind: StepKind) -> Result<(Role, &RoleModel), CasterError> {
+/// The role of an agent step's kind and that role's `[roles]` entry, as a step of `specialist` runs it
+/// ([`role_model`]). A kind with no role (a mechanical step, or a kind this version does not name) is an error: it
+/// never runs as the lane.
+pub(crate) fn step_role(
+    cfg: &ProjectConfig,
+    kind: StepKind,
+    specialist: Option<&str>,
+) -> Result<(Role, RoleModel), CasterError> {
     let role = kind.role().ok_or_else(|| {
         CasterError::new(
             ErrorCode::Usage,
             format!("a {} step has no role: it runs no agent", kind.as_str()),
         )
     })?;
-    Ok((role, role_model(cfg, role)?))
+    Ok((role, role_model(cfg, role, specialist)?))
 }
 
-/// Whether the plan may start an agent step of this kind now: agents run, no budget hold, a free slot, and no
-/// opus-role step under a slow verdict. A kind whose role or `[roles]` entry is not known never runs.
-fn may_run(view: &TickView, cfg: &ProjectConfig, agents: bool, kind: StepKind, free: usize) -> bool {
-    let Ok((_, rm)) = step_role(cfg, kind) else {
+/// The specialist a step of the slice starts as (specialists §9.2): the trusted config's, by the slice ID; none for
+/// a step without a slice.
+fn specialist_for(cfg: &ProjectConfig, slice: Option<&str>) -> Option<String> {
+    slice.and_then(|id| files::specialist_of(cfg, id)).map(str::to_string)
+}
+
+/// Whether the plan may start an agent step of this kind, for this slice, now: agents run, no budget hold, a free
+/// slot, and no step on an opus model under a slow verdict: the model the step would run on, its specialist's
+/// `models.<role>` included. A kind whose role or `[roles]` entry is not known never runs.
+fn may_run(
+    view: &TickView,
+    cfg: &ProjectConfig,
+    agents: bool,
+    kind: StepKind,
+    slice: Option<&str>,
+    free: usize,
+) -> bool {
+    let Ok((_, rm)) = step_role(cfg, kind, specialist_for(cfg, slice).as_deref()) else {
         return false;
     };
     let opus_slowed = view.verdict == Verdict::Slow && is_opus(&rm.model);
@@ -579,7 +613,7 @@ pub fn plan(
             action: a.clone(),
         };
         if kind.is_agent() {
-            if !may_run(view, cfg, agents, kind, free) {
+            if !may_run(view, cfg, agents, kind, slice, free) {
                 continue;
             }
             free -= 1;
@@ -617,7 +651,7 @@ pub fn plan(
         let t = tries(steps, StepKind::Plan, false, None, PLAN_WHY, run_started);
         if t.failed_in_row >= max_attempts {
             left.push(left_note(StepKind::Plan.as_str(), None, &t));
-        } else if may_run(view, cfg, agents, StepKind::Plan, free) {
+        } else if may_run(view, cfg, agents, StepKind::Plan, None, free) {
             out.starts.push(Start {
                 kind: StepKind::Plan,
                 launch: false,
@@ -1441,7 +1475,9 @@ impl Engine {
 
     /// Hands a written agent step to [`Agents::start`] and records it running with its agent; a start that fails
     /// fails the step. A step whose kind has no role, or whose role has no `[roles]` entry, never reaches the
-    /// agents: it fails the same way, with no agent.
+    /// agents: it fails the same way, with no agent. The step's specialist comes from the trusted config by its
+    /// slice, and its model with it ([`role_model`]); the recorded agent names that specialist, whatever the agents
+    /// returned.
     fn launch_agent(
         &mut self,
         ctx: &Ctx,
@@ -1451,8 +1487,9 @@ impl Engine {
         cwd: PathBuf,
     ) -> String {
         let kind = rec.kind;
-        let (role, model) = match step_role(&p.config, kind) {
-            Ok((role, rm)) => (role, rm.model.clone()),
+        let specialist = specialist_for(&p.config, rec.slice.as_deref());
+        let (role, model) = match step_role(&p.config, kind, specialist.as_deref()) {
+            Ok((role, rm)) => (role, rm.model),
             Err(e) => return self.start_failed(ctx, rec, &e),
         };
         let id = rec.slice.clone().unwrap_or_default();
@@ -1484,9 +1521,11 @@ impl Engine {
             attempt: rec.attempt,
             action: action.clone(),
             note,
+            specialist: specialist.clone(),
         };
         match self.agents.start(ctx, &task) {
-            Ok(agent) => {
+            Ok(mut agent) => {
+                agent.specialist = specialist;
                 rec.agent = Some(agent);
                 self.begin(&rec, false);
             }
@@ -1495,6 +1534,7 @@ impl Engine {
                 agent.role = role;
                 agent.model = model;
                 agent.cwd = cwd.to_string_lossy().replace('\\', "/");
+                agent.specialist = specialist;
                 rec.agent = Some(agent);
                 return self.start_failed(ctx, rec, &e);
             }
@@ -1621,7 +1661,7 @@ mod tests {
         }
         let without = [Role::Owner, Role::Subagent, Role::Interactive];
         for &role in Role::ALL {
-            match role_model(&cfg, role) {
+            match role_model(&cfg, role, None) {
                 Ok(rm) => {
                     assert!(!without.contains(&role), "{role:?} has no [roles] entry");
                     assert_eq!(rm.model, format!("model-of-{}", role.as_str()), "{role:?}");
@@ -1633,6 +1673,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A config with two specialists, `head` on the `CORE` tracks and `alpha` on the `DOC` tracks; `alpha` names
+    /// the models of `models` (role, model).
+    fn team(models: &[(&str, &str)]) -> ProjectConfig {
+        let mut cfg = ProjectConfig::default();
+        for (id, track) in [("head", "CORE"), ("alpha", "DOC")] {
+            let mut s = caster_contracts::config::SpecialistSection::default();
+            s.slices = vec![format!("{track}*")];
+            s.charter = format!("{track}0");
+            cfg.specialists.insert(id.into(), s);
+        }
+        let alpha = cfg.specialists.get_mut("alpha").unwrap();
+        for (role, model) in models {
+            alpha.models.insert((*role).into(), (*model).into());
+        }
+        cfg
+    }
+
+    /// Specialists §3.5: a specialist's `models.<role>` is the model of its steps of that role; a role it names no
+    /// model for (or an empty one), a step of no specialist and a specialist the config does not declare run on
+    /// `[roles]`'s. The rest of the entry (turns, timeout) stays the role's, and a role with no `[roles]` entry is an
+    /// error whatever a specialist names for it.
+    #[test]
+    fn specialist_model_override_beats_role_model() {
+        let cfg = team(&[
+            ("lane", "alpha-lane-model"),
+            ("fixer", "  "),
+            ("owner", "alpha-owner-model"),
+        ]);
+        let roles = &cfg.roles;
+        let lane = role_model(&cfg, Role::Lane, Some("alpha")).unwrap();
+        assert_eq!(lane.model, "alpha-lane-model");
+        assert_eq!(
+            (lane.max_turns, lane.timeout_min),
+            (roles.lane.max_turns, roles.lane.timeout_min)
+        );
+        assert_eq!(role_model(&cfg, Role::Reviewer, Some("alpha")).unwrap(), roles.reviewer);
+        assert_eq!(role_model(&cfg, Role::Fixer, Some("alpha")).unwrap(), roles.fixer);
+        assert_eq!(role_model(&cfg, Role::Lane, Some("head")).unwrap(), roles.lane);
+        assert_eq!(role_model(&cfg, Role::Lane, None).unwrap(), roles.lane);
+        assert_eq!(role_model(&cfg, Role::Lane, Some("nobody")).unwrap(), roles.lane);
+        assert_eq!(
+            role_model(&cfg, Role::Owner, Some("alpha")).unwrap_err().code,
+            ErrorCode::Usage
+        );
+        let (role, rm) = step_role(&cfg, StepKind::Build, Some("alpha")).unwrap();
+        assert_eq!((role, rm.model.as_str()), (Role::Lane, "alpha-lane-model"));
+        // The plan's check reads the slice's specialist: the override reaches it, an unclaimed slice's does not.
+        assert_eq!(specialist_for(&cfg, Some("DOC1-S2")).as_deref(), Some("alpha"));
+        assert_eq!(specialist_for(&cfg, Some("G1-S1")), None);
+        assert_eq!(specialist_for(&cfg, None), None);
     }
 
     /// A kind with no role (every mechanical kind) has no `[roles]` entry and is never runnable as an agent step;
@@ -1648,9 +1740,9 @@ mod tests {
             StepKind::Cleanup,
             StepKind::Slices,
         ] {
-            let e = step_role(&cfg, kind).unwrap_err();
+            let e = step_role(&cfg, kind, None).unwrap_err();
             assert_eq!(e.code, ErrorCode::Usage, "{kind:?}");
-            assert!(!may_run(&view, &cfg, true, kind, 1), "{kind:?}");
+            assert!(!may_run(&view, &cfg, true, kind, None, 1), "{kind:?}");
         }
         for kind in [
             StepKind::Brief,
@@ -1660,8 +1752,8 @@ mod tests {
             StepKind::Decide,
             StepKind::Fix,
         ] {
-            assert_eq!(step_role(&cfg, kind).unwrap().0, kind.role().unwrap(), "{kind:?}");
-            assert!(may_run(&view, &cfg, true, kind, 1), "{kind:?}");
+            assert_eq!(step_role(&cfg, kind, None).unwrap().0, kind.role().unwrap(), "{kind:?}");
+            assert!(may_run(&view, &cfg, true, kind, None, 1), "{kind:?}");
         }
     }
 

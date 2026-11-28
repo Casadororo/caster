@@ -11,7 +11,9 @@
 //! registered a session for that step in `sessions.json` (as the SessionStart hook writes it) and the engine's
 //! record of the step is running with the registered role. No argument names the step, and a command an agent's
 //! shell runs records none. Every text of a question is made inert first ([`caster_formats::questions::neutral`]),
-//! so no text can forge a field such as `**Step:**` or `**Blocks:**`.
+//! so no text can forge a field such as `**Step:**` or `**Blocks:**`. The same holds for the question's group
+//! (specialists §3.5): a specialist's step asks in its specialist's ID, which the engine's record names, and no
+//! other asker's group may name a specialist.
 
 use crate::paths::{git_env, integration_dir, project_path, user_name};
 use caster_contracts::engine::StepState;
@@ -189,12 +191,21 @@ struct Registrations {
     sessions: Vec<Registration>,
 }
 
+/// The engine step that asks (engine §7), from its record.
+struct Asker {
+    step: String,
+    /// The role its step token registered, which its record names too.
+    role: Role,
+    /// The specialist its record names (specialists §3.5): the engine's, never the asker's.
+    specialist: Option<String>,
+}
+
 /// The engine step that asks, with the role its step token registered (engine §7). Only through the MCP server
 /// (`ctx.mcp`), whose environment the session's agent cannot change; only for a step that a step token registered
 /// a session of an agent role for; and only while the engine's record of that step is running, with that role.
 /// `None` otherwise, and the question records no step: a step waits only on questions that record it, so a
 /// question without one holds nothing back.
-fn asking_step(ctx: &Ctx, p: &ProjectHandle) -> Option<(String, Role)> {
+fn asking_step(ctx: &Ctx, p: &ProjectHandle) -> Option<Asker> {
     if !ctx.mcp {
         return None;
     }
@@ -215,9 +226,26 @@ fn asking_step(ctx: &Ctx, p: &ProjectHandle) -> Option<(String, Role)> {
         .max_by_key(|s| s.registered_at)
         .map(|s| s.role)?;
     let rec = crate::engine::read_step(&p.ops_dir, step)?;
-    let running =
-        rec.step == step && rec.state == StepState::Running && rec.agent.as_ref().is_some_and(|a| a.role == role);
-    running.then(|| (step.to_string(), role))
+    let agent = rec.agent.as_ref().filter(|a| a.role == role)?;
+    (rec.step == step && rec.state == StepState::Running).then(|| Asker {
+        step: step.to_string(),
+        role,
+        specialist: agent.specialist.clone(),
+    })
+}
+
+/// Whether a question group names a specialist of the project: its ID or its display name, compared as CFG034
+/// compares names ([`caster_core::locale::norm_word`]: case, spaces and a final `.` or `!` aside). Paused
+/// specialists count: their names are still theirs. This must match at least every group the questions file files
+/// under the same heading (`caster_formats::questions`: trimmed, one line, ASCII case aside), or a group could
+/// still land under a specialist's heading.
+fn names_a_specialist(cfg: &caster_contracts::config::ProjectConfig, group: &str) -> bool {
+    let g = caster_core::locale::norm_word(group);
+    !g.is_empty()
+        && cfg.specialists.iter().any(|(id, s)| {
+            caster_core::locale::norm_word(id) == g
+                || (!s.name.trim().is_empty() && caster_core::locale::norm_word(&s.name) == g)
+        })
 }
 
 /// `ask add`.
@@ -234,14 +262,20 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
     let inert = |t: &str| caster_formats::questions::neutral(t.trim(), &loc);
     let (title, question) = (inert(title), inert(question));
     let (context, default) = (context.map(inert), default.map(inert));
-    let group = group.map(inert);
+    let asker = asking_step(ctx, p);
     let mut q = NewQuestion::default();
-    q.group = group
-        .as_deref()
-        .map(str::trim)
-        .filter(|g| !g.is_empty())
-        .unwrap_or(DEFAULT_GROUP)
-        .to_string();
+    // Specialists §3.5: a specialist's step asks in its specialist's ID, from the engine's record and whatever
+    // group it gives; no other asker's group may name a specialist, so none speaks as one: it gets the default.
+    q.group = match asker.as_ref().and_then(|a| a.specialist.as_deref()).map(inert) {
+        Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+        _ => group
+            .map(inert)
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty() && !names_a_specialist(&p.config, g))
+            .unwrap_or(DEFAULT_GROUP)
+            .to_string(),
+    };
     q.title = title.trim().to_string();
     q.question = question.trim().to_string();
     q.context = context.as_deref().unwrap_or("").trim().to_string();
@@ -264,8 +298,7 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
         q.default = Some(d.to_string());
     }
     q.blocks = blocks.iter().map(|b| inert(b)).filter(|b| !b.is_empty()).collect();
-    let asker = asking_step(ctx, p);
-    q.step = asker.as_ref().map(|(step, _)| step.clone());
+    q.step = asker.as_ref().map(|a| a.step.clone());
     let path = questions_path(p);
     let lock = caster_io::opsfs::lock(&p.ops_dir)?;
     let text = read_text(&path)?;
@@ -285,7 +318,7 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
     ev.group = q.group.clone();
     ev.blocks = q.blocks.clone();
     ev.step = q.step.clone();
-    let role = asker.map_or(Role::Orchestrator, |(_, role)| role);
+    let role = asker.map_or(Role::Orchestrator, |a| a.role);
     let line = LedgerLine::new(ctx.now(), Source::cli("ask.add", role), Event::AskAdded(ev));
     Ledger::open(&p.ops_dir)?.append_line_held(&lock, &line)?;
     Ok(out)

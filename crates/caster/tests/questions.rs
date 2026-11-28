@@ -312,3 +312,119 @@ fn release_is_an_owner_act() {
     assert_eq!(acts[0]["act"], "release");
     assert!(acts[0]["provenance"]["tty"].is_object(), "{:#}", acts[0]);
 }
+
+/// A project with a team of two specialists (specialists §3.1, neutral IDs): `head` named Lead, `alpha` named Ana.
+fn adopted_team() -> World {
+    let cfg = format!(
+        "schema = 2\n\n[project]\nid = \"{PROJECT}\"\n\n[gate]\nverify = \"{VERIFY}\"\n\n\
+         [specialists.head]\nname = \"Lead\"\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\n\n\
+         [specialists.alpha]\nname = \"Ana\"\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\n"
+    );
+    let repo = FixtureRepo::new("main");
+    repo.write("README.md", "# demo\n");
+    repo.git(&["add", "--", "README.md"]);
+    World::new(repo.commit("Add the README", &[]).config(&cfg).push())
+}
+
+/// The engine's record of `STEP`, running, its lane agent of `specialist`.
+fn specialist_step(w: &World, state: StepState, specialist: Option<&str>) {
+    let mut rec = StepRecord::default();
+    rec.step = STEP.into();
+    rec.kind = StepKind::Build;
+    rec.slice = Some("DOC1-S1".into());
+    rec.attempt = 1;
+    rec.state = state;
+    let mut agent = StepAgent::default();
+    agent.role = Role::Lane;
+    agent.session_id = "headless-lane".into();
+    agent.specialist = specialist.map(str::to_string);
+    rec.agent = Some(agent);
+    write_step(w, &rec);
+}
+
+/// The group each ask of `groups` lands in, through `c`'s MCP server (`mcp`) or else the CLI; `None` asks with
+/// no group.
+fn groups_of(w: &World, c: impl Fn() -> Ctx, through_mcp: bool, groups: &[Option<&str>]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
+        let mut ask = json!({"title": format!("Ask {i}"), "question": "Which one?"});
+        if let Some(g) = g {
+            ask["group"] = json!(g);
+        }
+        let said = if through_mcp {
+            let res = mcp(c(), &[call(1, "ask_add", ask)]);
+            assert_eq!(res[&1]["result"]["isError"], false, "{:#}", res[&1]);
+            res[&1]["result"]["structuredContent"].clone()
+        } else {
+            registry().run_json(&c(), "ask.add", ask).unwrap().json
+        };
+        let n = said["n"].as_u64().unwrap();
+        let q = questions(w).into_iter().find(|q| q["n"] == n).unwrap();
+        assert_eq!(q["group"], said["group"], "the output says the group used: {q:#}");
+        out.push(said["group"].as_str().unwrap().to_string());
+    }
+    out
+}
+
+/// Specialists §3.5: a specialist's step asks in its specialist's ID, which the engine's record names, whatever
+/// group it gives: none, the default, another specialist's ID or name, any other.
+#[test]
+fn ask_add_group_is_specialist_id_from_step_record() {
+    let w = adopted_team();
+    register(&w, "headless-lane", STEP, Role::Lane);
+    specialist_step(&w, StepState::Running, Some("alpha"));
+    let env = [("CASTER_ENGINE_STEP", STEP), ("CASTER_ROLE", "lane")];
+    let got = groups_of(
+        &w,
+        || ctx(&w, &env, false),
+        true,
+        &[None, Some("Open"), Some("head"), Some("Lead"), Some("Release")],
+    );
+    assert_eq!(got, ["alpha"; 5]);
+    let qs = questions(&w);
+    assert!(qs.iter().all(|q| q["step"] == STEP), "{qs:#?}");
+    let added: Vec<Value> = w.ledger().into_iter().filter(|l| l["kind"] == "ask.added").collect();
+    assert_eq!(added.len(), 5);
+    assert!(added.iter().all(|l| l["group"] == "alpha"), "{added:#?}");
+}
+
+/// Specialists §3.5: no asker other than a specialist's own step can ask in a specialist's group: a step of no
+/// specialist, a shell (with a specialist's running step forged into its environment) or a session outside the
+/// engine that names a specialist, by ID or display name, in any case, gets the default group; any other group is
+/// kept. In a project without specialists a group is only a group.
+#[test]
+fn ask_add_group_argument_cannot_forge_specialist() {
+    let w = adopted_team();
+    register(&w, "headless-lane", STEP, Role::Lane);
+    let env = [("CASTER_ENGINE_STEP", STEP), ("CASTER_ROLE", "lane")];
+    let forged = [
+        Some("alpha"),
+        Some("ALPHA"),
+        Some(" Ana "),
+        Some("ana."),
+        Some("head"),
+        Some("Lead!"),
+        Some("Design"),
+    ];
+    let neutralised = ["Open", "Open", "Open", "Open", "Open", "Open", "Design"];
+
+    // A running engine step of no specialist, through its MCP server.
+    specialist_step(&w, StepState::Running, None);
+    assert_eq!(groups_of(&w, || ctx(&w, &env, false), true, &forged), neutralised);
+    // A shell with a running step of alpha forged into its environment, and a session outside the engine.
+    specialist_step(&w, StepState::Running, Some("alpha"));
+    assert_eq!(groups_of(&w, || ctx(&w, &env, false), false, &forged), neutralised);
+    assert_eq!(groups_of(&w, || ctx(&w, &[], false), false, &forged), neutralised);
+    // The MCP server of alpha's step that no longer runs is no asker either.
+    specialist_step(&w, StepState::WaitingOwner, Some("alpha"));
+    assert_eq!(groups_of(&w, || ctx(&w, &env, false), true, &forged), neutralised);
+    let qs = questions(&w);
+    assert!(qs.iter().all(|q| q["group"] != "alpha"), "{qs:#?}");
+
+    // No specialists: the group is the asker's, as before.
+    let plain = adopted();
+    assert_eq!(
+        groups_of(&plain, || ctx(&plain, &[], false), false, &[Some("alpha"), None]),
+        ["alpha", "Open"]
+    );
+}

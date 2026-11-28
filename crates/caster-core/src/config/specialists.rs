@@ -50,6 +50,44 @@ pub fn is_specialist_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// The specialist whose step a step of `slice` is (docs/design/specialists.md §3.5, §9.2), by the slice ID under
+/// the project's `[ids]` grammar: a charter ID (`<TRACK>0`, `<TRACK>0-S<n>`) is the specialist's whose `charter` is
+/// that track; any other ID, or a charter ID no specialist charters, is the specialist's with a `slices` glob that
+/// matches the whole ID (globs of slice IDs, as `CFG030` compares them). `None` when the project declares no
+/// specialist, when `slice` is not an ID of the grammar (or the grammar does not compile), and when no specialist,
+/// or more than one, claims it: a slice two specialists claim is nobody's, never the first one's.
+pub fn specialist_of<'a>(cfg: &'a ProjectConfig, slice: &str) -> Option<&'a str> {
+    if cfg.specialists.is_empty() {
+        return None;
+    }
+    let grammar = IdGrammar::from_cfg(&cfg.ids).ok()?;
+    let id = grammar.parse(slice)?;
+    let the_one = |hits: Vec<&'a str>| if hits.len() == 1 { hits.first().copied() } else { None };
+    if let Some(track) = grammar.charter_track_id(&id.raw) {
+        let chartered: Vec<&str> = cfg
+            .specialists
+            .iter()
+            .filter(|(_, s)| s.charter.trim() == track)
+            .map(|(k, _)| k.as_str())
+            .collect();
+        if !chartered.is_empty() {
+            return the_one(chartered);
+        }
+    }
+    the_one(
+        cfg.specialists
+            .iter()
+            .filter(|(_, s)| {
+                s.slices
+                    .iter()
+                    .map(|g| g.trim())
+                    .any(|g| !g.is_empty() && grammar.glob_match(g, &id))
+            })
+            .map(|(k, _)| k.as_str())
+            .collect(),
+    )
+}
+
 /// The globs of one specialist that compile.
 #[derive(Default)]
 struct Usable {

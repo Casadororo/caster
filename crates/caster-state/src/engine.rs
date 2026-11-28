@@ -14,6 +14,11 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// The specialist whose step a step of a slice is, from the trusted config (docs/design/specialists.md §3.5, §9.2):
+/// [`caster_core::config::specialist_of`]. The engine resolves it when a step starts and records it on the step's
+/// agent; a step keeps the specialist it started as.
+pub use caster_core::config::specialist_of;
+
 /// The engine's directory in the ops dir.
 pub const ENGINE_DIR: &str = "engine";
 /// The lock file in the engine's directory.

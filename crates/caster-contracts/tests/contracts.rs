@@ -1334,3 +1334,21 @@ fn charter_opened_event_round_trips() {
         other => panic!("unexpected event {other:?}"),
     }
 }
+
+/// `StepAgent.specialist` (specialists §9.1): a step of a specialist carries its ID; a record written before the
+/// field, or for a step of no specialist, reads as none and writes no key.
+#[test]
+fn step_agent_specialist_roundtrips_and_defaults_none() {
+    let old = json!({"role":"lane","model":"opus","session_id":"s","pid":null,"pid_started":null,"cwd":"/w"});
+    let agent: engine::StepAgent = serde_json::from_value(old).unwrap();
+    assert_eq!(agent.specialist, None);
+    let text = serde_json::to_value(&agent).unwrap();
+    assert!(text.get("specialist").is_none(), "{text}");
+
+    let mut agent = engine::StepAgent::default();
+    agent.role = ledger::Role::Lane;
+    agent.specialist = Some("alpha".into());
+    let back = round_trip(&agent);
+    assert_eq!(back.specialist.as_deref(), Some("alpha"));
+    assert_eq!(serde_json::to_value(&agent).unwrap()["specialist"], "alpha");
+}

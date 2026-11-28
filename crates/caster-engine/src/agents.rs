@@ -19,7 +19,8 @@ pub struct AgentTask {
     pub kind: StepKind,
     pub slice: Option<String>,
     pub role: Role,
-    /// `roles.<role>.model`.
+    /// The model the step runs on: its specialist's `models.<role>` when the trusted config names one, else
+    /// `roles.<role>.model` (specialists §3.5).
     pub model: String,
     /// The lane's worktree for a build, a review, a decide or a fix, else the main checkout.
     pub cwd: PathBuf,
@@ -30,6 +31,9 @@ pub struct AgentTask {
     pub action: NextAction,
     /// What the engine adds to the step's prompt: for a fix step after a conflicting merge, the merge's error (E3).
     pub note: String,
+    /// The specialist whose slice the step serves, from the trusted config (specialists §9.2); none for a step of
+    /// no specialist.
+    pub specialist: Option<String>,
 }
 
 /// How a running agent step is doing.

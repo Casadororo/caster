@@ -3250,3 +3250,79 @@ fn an_agent_step_that_ends_done_clears_the_hit_count() {
     assert_eq!((state.limit_hits, state.limit_stuck), (0, false), "{state:?}");
     assert!(!engine.limit_stuck());
 }
+
+/// The model a dumped run was given (`--model`), if any.
+fn model_of(dump: &Value) -> Option<String> {
+    let args = dump["args"].as_array()?;
+    let at = args.iter().position(|a| a == "--model")?;
+    args.get(at + 1)?.as_str().map(str::to_string)
+}
+
+/// Specialists §3.5, §9.2: a specialist's step starts on its specialist's `models.<role>` and records the
+/// specialist; a resume after a restart keeps both, and a record that lost its model resumes on its recorded
+/// specialist's model, never on the role's.
+#[test]
+fn resume_keeps_specialist_model() {
+    const DOC: &str = "DOC1-S1";
+    const MODEL: &str = "alpha-lane-model";
+    let project = Project::new();
+    project.team(&format!("lane = \"{MODEL}\""));
+    project.briefed(DOC, "Add the guide", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    for (name, said_text) in [("01-build", "Building."), ("02-build-resumed", "Going on.")] {
+        queue.push(
+            name,
+            &[init(), said(said_text)],
+            &[
+                ("FAKE_EXEC_DELAY_MS", "60000".into()),
+                ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump(&name[..2]))),
+                (
+                    "FAKE_EXEC_PID_FILE",
+                    fwd(&queue.dir.join(format!("{}.pid", &name[..2]))),
+                ),
+            ],
+        );
+    }
+    let mut engine_a = engine_for(&project, agents(), &queue);
+    let guard = engine_a.open().unwrap();
+    tick_until(&mut engine_a, &project, "the build runs", 60, |_| {
+        first(&project, StepKind::Build).is_some_and(|s| s.state == StepState::Running && s.agent.is_some())
+            && queue.dump("01").is_file()
+    });
+    let rec = first(&project, StepKind::Build).unwrap();
+    let agent = rec.agent.clone().unwrap();
+    assert_eq!(
+        (agent.specialist.as_deref(), agent.model.as_str()),
+        (Some("alpha"), MODEL)
+    );
+    assert_eq!(model_of(&queue.read_dump("01")).as_deref(), Some(MODEL));
+
+    // The owner's stop; the record then loses its model, as a record written before the model was known would.
+    let cancelled = engine_a.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    assert_eq!(cancelled, std::slice::from_ref(&rec.step));
+    assert!(fake_exec_gone(&queue.dir.join("01.pid")), "the stop killed the build");
+    let mut stopped = files::read_step(&project.ops(), &rec.step).unwrap();
+    assert_eq!(
+        (stopped.state, stopped.resumable),
+        (StepState::Cancelled, true),
+        "{stopped:#?}"
+    );
+    stopped.agent.as_mut().unwrap().model.clear();
+    store::write_step(&project.ops(), &stopped).unwrap();
+
+    // The next start resumes the session on the specialist's model, and the record keeps its specialist.
+    let mut engine_b = engine_for(&project, agents(), &queue);
+    let _guard = engine_b.open().unwrap();
+    tick_until(&mut engine_b, &project, "the resume runs", 60, |_| {
+        queue.dump("02").is_file()
+    });
+    let dump = queue.read_dump("02");
+    assert_eq!(dump["args"][1], "--resume", "{dump:#}");
+    assert_eq!(model_of(&dump).as_deref(), Some(MODEL), "{dump:#}");
+    let resumed = files::read_step(&project.ops(), &rec.step).unwrap();
+    assert_eq!(resumed.state, StepState::Running, "{resumed:#?}");
+    assert_eq!(resumed.agent.unwrap().specialist.as_deref(), Some("alpha"));
+    engine_b.shutdown("test over").unwrap();
+}

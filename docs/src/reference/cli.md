@@ -1032,7 +1032,9 @@ Options:
       --option <K=TEXT>      An option as `K=TEXT`. Repeatable
       --default <K>          The option key used until the owner answers
       --blocks <ID>...
-      --group <G>
+      --group <G>            The group the question goes in (default Open). A specialist's engine
+                             step asks in its specialist's ID whatever it gives; any other asker's
+                             group that names a specialist becomes Open
   -h, --help                 Print help
 
 Global options:

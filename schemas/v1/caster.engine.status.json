@@ -484,6 +484,13 @@
             "string",
             "null"
           ]
+        },
+        "specialist": {
+          "description": "The ID of the specialist whose slice the step serves, resolved by the engine from the trusted config when\nthe step starts (specialists §3.5, §9.2); absent for a step of no specialist.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

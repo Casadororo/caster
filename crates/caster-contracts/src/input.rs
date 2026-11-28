@@ -729,6 +729,8 @@ pub struct AskAddInput {
     pub default: Option<String>,
     #[arg(long, value_name = "ID", num_args = 1..)]
     pub blocks: Vec<String>,
+    /// The group the question goes in (default Open). A specialist's engine step asks in its specialist's ID
+    /// whatever it gives; any other asker's group that names a specialist becomes Open.
     #[arg(long, value_name = "G")]
     pub group: Option<String>,
 }

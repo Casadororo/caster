@@ -330,6 +330,20 @@ impl Project {
         ]);
     }
 
+    /// A team of two specialists (specialists §3.1) with neutral IDs, `head` on the `CORE` tracks and `alpha` on the
+    /// `DOC` tracks, `alpha`'s `models` table being `models` (TOML, such as `lane = "x"`); the file goes to schema 2,
+    /// committed as the owner.
+    pub fn team(&self, models: &str) {
+        let path = self.root().join("caster.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("schema = 1\n"), "{text}");
+        std::fs::write(&path, text.replacen("schema = 1\n", "schema = 2\n", 1)).unwrap();
+        self.configure(&format!(
+            "\n[specialists.head]\nname = \"Lead\"\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\n\n\
+             [specialists.alpha]\nname = \"Ana\"\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nmodels = {{ {models} }}\n"
+        ));
+    }
+
     /// Pushes main to the origin (the setup's commits), so no push action waits.
     pub fn push(&self) {
         self.repo.git(&["push", "-q", "origin", "main"]);

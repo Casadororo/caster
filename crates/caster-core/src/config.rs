@@ -43,6 +43,8 @@
 
 mod specialists;
 
+pub use specialists::specialist_of;
+
 use crate::conventions::Conventions;
 use crate::ids::IdGrammar;
 use caster_contracts::config::{

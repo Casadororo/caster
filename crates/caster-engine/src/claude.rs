@@ -1158,12 +1158,13 @@ impl ClaudeAgents {
 
     /// The session of a step this process did not start, rebuilt from its record, its tallies with it. Its role is
     /// its kind's, never the recorded agent's: a step whose kind has no role, or whose role has no `[roles]` entry,
-    /// has no session to rebuild.
+    /// has no session to rebuild. It keeps the specialist it started as, the one its agent names, and so the model:
+    /// the recorded one, else that specialist's `models.<role>`, else the role's (specialists §3.5).
     fn session_from_record(&self, ctx: &Ctx, rec: &StepRecord) -> Result<Session, CasterError> {
         let p = ctx.project()?;
         let agent = rec.agent.clone().unwrap_or_default();
-        let (role, rm) = step_role(&p.config, rec.kind)?;
-        let mut spec = self.base_spec(ctx, p, role, rm)?;
+        let (role, rm) = step_role(&p.config, rec.kind, agent.specialist.as_deref())?;
+        let mut spec = self.base_spec(ctx, p, role, &rm)?;
         spec.model = if agent.model.is_empty() {
             rm.model.clone()
         } else {
@@ -1175,7 +1176,7 @@ impl ClaudeAgents {
         spec.contract = Some(write_contract(&p.ops_dir, rec.kind)?);
         spec.jsonl = caster_state::engine::stream_path(&p.ops_dir, &rec.step);
         spec.step = rec.step.clone();
-        let (timeout, stall) = self.limits(p, rm);
+        let (timeout, stall) = self.limits(p, &rm);
         let slice = rec.slice.clone().unwrap_or_default();
         let mut s = Session::new(spec, &slice, &p.ops_dir, timeout, stall, Tally::of(rec));
         s.recovered = true;
@@ -1715,9 +1716,10 @@ impl Agents for ClaudeAgents {
     fn start(&mut self, ctx: &Ctx, task: &AgentTask) -> Result<StepAgent, CasterError> {
         let p = ctx.project()?.clone();
         let role = task.role;
-        let rm = role_model(&p.config, role)?.clone();
+        let rm = role_model(&p.config, role, task.specialist.as_deref())?;
         let slice = task.slice.clone().unwrap_or_default();
         let mut spec = self.base_spec(ctx, &p, role, &rm)?;
+        // The engine resolved the model with the specialist (`launch_agent`): the task's is the one that runs.
         spec.model = task.model.clone();
         spec.cwd = task.cwd.clone();
         spec.json_schema = schema_of(task.kind);
@@ -1751,6 +1753,7 @@ impl Agents for ClaudeAgents {
         agent.session_id = spec.session_id.clone();
         agent.cwd = fwd(&task.cwd);
         agent.review_sha = review_sha;
+        agent.specialist = task.specialist.clone();
         s.reported = pid;
         let agent = Self::agent_of(&agent, pid, s.control.pid_started());
         self.running.insert(task.step.clone(), s);

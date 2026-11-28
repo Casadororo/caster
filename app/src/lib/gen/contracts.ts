@@ -1164,6 +1164,11 @@ export interface StepAgent {
   cwd: string;
   /** A review step's: the review packet's commit at the step's start, which its review must name (engine §3.3). */
   review_sha?: string | null;
+  /**
+   * The ID of the specialist whose slice the step serves, resolved by the engine from the trusted config when
+   * the step starts (specialists §3.5, §9.2); absent for a step of no specialist.
+   */
+  specialist?: string | null;
 }
 
 /** What an agent step cost, from its final result message. */
