@@ -379,6 +379,7 @@ fn txn_checks_a_path_spelled_differently_from_its_root() {
     assert!(link_dir(&outside, &fx.p(".caster")), "could not create the link");
     // The canonical spelling: a verbatim `\\?\` prefix on Windows, the real path (no symlinked temp dir) on unix.
     let real = fs::canonicalize(&fx.root).unwrap();
+    #[cfg_attr(not(windows), allow(unused_mut))] // only the Windows block below adds a spelling
     let mut spellings = vec![real.join(".caster").join("hooks").join("pre-commit")];
     #[cfg(windows)]
     {
