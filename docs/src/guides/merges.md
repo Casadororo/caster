@@ -18,9 +18,10 @@ The plan shows readiness, blockers, commits and protected paths. Stage:
 1. refuses a dirty tree or another staged merge;
 2. refuses `REVIEW_STALE` when the lane moved past the reviewed or recorded fixed commit;
 3. refuses `REVIEW_UNDECIDED` while a finding lacks a decision;
-4. refuses `PROTECTED_PATH_TOUCHED` when the lane changed a protected path without the owner's allowance;
-5. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
-6. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
+4. refuses `CHARTER_SCOPE` when the lane changed a specialist's canon or exam, or an instrument, outside a charter slice the owner opened for it (no allowance lifts this);
+5. refuses `PROTECTED_PATH_TOUCHED` when the lane changed a protected path without the owner's allowance;
+6. cherry-picks an ordinary lane, or squashes a lane that holds the integration merge made by its fix step;
+7. runs `[merge] regen` twice and fails with `REGEN_DIRTY` if the second run changes anything.
 
 The engine never stages over an existing merge. It aborts only a stage it made itself after a conflict or failed finish.
 
@@ -33,6 +34,16 @@ caster allow-protected T7 --path ".github/workflows/**"
 ```
 
 Then the engine can stage again.
+
+### Charter scope
+
+A specialist's canon and exam (`specialists/<id>/canon/**` and `proof/**`, for any directory under `specialists/`, and a file or link in place of `specialists/` or of a directory directly under it) and the `[proof] instrument_paths` are its judge, so they change only in that specialist's charter slice `<TRACK>0-S<n>`, which only the owner opens:
+
+```sh
+caster charter open <specialist> "<goal>"
+```
+
+Stage refuses `CHARTER_SCOPE` for any other slice that changes them: an ordinary slice, a trial `T<n>` or control `C<n>`, another specialist's charter slice, and a charter-shaped ID without the `charter.opened` record and the owner act it names. Within its own charter slice a specialist changes its canon (but `notes.md`, which the engine writes) and its exam, and only the Head's charter slices change the instruments (but caster's own process paths an instrument glob covers). The check reads the config at the integration branch's head, runs before the protected-path check, and no `allow-protected` act lifts it; the charter slice then still needs the owner's allowance for those protected paths (R-SPEC-01). Finish checks it again on everything the merge commit would carry.
 
 ## Fix steps
 
@@ -53,7 +64,7 @@ caster merge finish T1 --summary "config file parsed"
 
 Finish:
 
-1. requires a clean `caster review check T1`;
+1. requires a clean `caster review check T1`, and refuses `CHARTER_SCOPE` and `PROTECTED_PATH_TOUCHED` again on everything the commit would carry;
 2. re-runs the committed brief's acceptance lines after BR009 and the merge policy check (R-ACC-01);
 3. runs the gate with `verify` from integration HEAD before the merge (R-GATE-01);
 4. appends STATUS, renders the review and commits through the pre-commit hook with merge trailers;

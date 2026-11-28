@@ -8,7 +8,9 @@ use caster_contracts::input::{
     MergeAbortInput, MergeFinishInput, MergePlanInput, MergeStageInput, PushInput, ReviewCheckInput, ReviewDecideInput,
     ReviewPacketInput, ReviewRecordInput, ReviewShowInput,
 };
-use caster_contracts::ledger::{ActKind, Event, LedgerLine, OwnerAct, Provenance, Role, Source, TtyProvenance};
+use caster_contracts::ledger::{
+    ActKind, CharterOpened, Event, LedgerLine, OwnerAct, Provenance, Role, Source, TtyProvenance,
+};
 use caster_contracts::review::DecisionValue;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::Project;
@@ -121,6 +123,43 @@ impl World {
         act.paths = paths.iter().map(|p| (*p).to_string()).collect();
         act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
         self.owner_act(act);
+    }
+
+    /// The owner act `charter open <specialist>` with a TTY provenance, at the time every fixture act has.
+    pub fn charter_act(&self, specialist: &str) {
+        let mut act = OwnerAct::default();
+        act.act = ActKind::Charter;
+        act.specialist = Some(specialist.to_string());
+        act.reason = Some("tighten the canon".into());
+        act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+        self.owner_act(act);
+    }
+
+    /// A `charter.opened` record of `id` for `specialist` naming the act at the fixture acts' time, with no act
+    /// written.
+    pub fn charter_record(&self, id: &str, specialist: &str) {
+        let mut c = CharterOpened::default();
+        c.id = id.to_string();
+        c.specialist = specialist.to_string();
+        c.act = serde_json::to_value(fakes::epoch())
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        Ledger::open(&self.ops)
+            .unwrap()
+            .append_at(
+                fakes::epoch(),
+                Event::CharterOpened(c),
+                Source::cli("charter.open", Role::Owner),
+            )
+            .unwrap();
+    }
+
+    /// What `caster charter open <specialist>` writes for `id`: the owner act, then its `charter.opened` record.
+    pub fn open_charter(&self, id: &str, specialist: &str) {
+        self.charter_act(specialist);
+        self.charter_record(id, specialist);
     }
 
     pub fn attest_private(&self, url: &str) {
@@ -285,6 +324,31 @@ impl World {
 /// The error code of a failed op.
 pub fn code<T: std::fmt::Debug>(r: Result<T, CasterError>) -> ErrorCode {
     r.expect_err("the op is refused").code
+}
+
+/// A project with the Head and two specialists, `alpha` and `beta`, each chartering a track (`CORE0`, `DOC0`,
+/// `ART0`), and the instrument glob `bench/judges/**` (docs/design/specialists.md §3.1).
+pub fn charter_config() -> String {
+    format!(
+        "schema = 2\n\n[project]\nid = \"fixture\"\n\n[git]\nrequire_private = false\n\n[gate]\nverify = \"{VERIFY}\"\n\n\
+         [proof]\ninstrument_paths = [\"bench/judges/**\"]\n\n\
+         [specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\nowns = [\"src/core/**\"]\n\n\
+         [specialists.alpha]\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nowns = [\"docs/guide/**\"]\n\n\
+         [specialists.beta]\nslices = [\"ART*\"]\ncharter = \"ART0\"\nowns = [\"assets/**\"]\n"
+    )
+}
+
+/// A pushed repository of [`charter_config`] with one lane per `(slice, files)`, each with its committed brief.
+pub fn charter_world(lanes: &[(&str, &[(&str, &str)])]) -> World {
+    let mut repo = FixtureRepo::new("main").config(&charter_config());
+    for (id, _) in lanes {
+        repo = repo.brief(id);
+    }
+    repo = repo.push();
+    for (id, files) in lanes {
+        repo = repo.lane(id, files);
+    }
+    World::new(repo)
 }
 
 /// A repository with a committed config and brief for each slice, pushed, then one lane per slice writing

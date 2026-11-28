@@ -424,6 +424,14 @@ impl<'a> Repo<'a> {
         self.events(&f)
     }
 
+    /// The owner acts and the `charter.opened` records of the ledger, in ledger order: what
+    /// [`caster_core::owner::charter_opened`] reads.
+    pub fn charter_events(&self) -> Result<Vec<LedgerLine>, CasterError> {
+        let mut f = Filter::default();
+        f.kinds = vec!["owner.act".into(), "charter.opened".into()];
+        self.events(&f)
+    }
+
     /// The last report a lane of `id` recorded, if any.
     pub fn last_report(&self, id: &SliceId) -> Result<Option<LaneReport>, CasterError> {
         let mut f = Filter::default();

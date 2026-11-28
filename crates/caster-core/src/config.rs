@@ -258,6 +258,36 @@ pub fn protected_paths(cfg: &ProjectConfig) -> Vec<String> {
     out
 }
 
+/// The path globs only a specialist's charter `S` slice may change, the scope of the merge's `CHARTER_SCOPE`
+/// (docs/design/specialists.md §7.5, §7.7 lock 2, R-SPEC-01): `specialists/*/canon/**` and `specialists/*/proof/**`
+/// for every directory under `specialists/`, configured or not (so no slice seeds the judge of a specialist the
+/// owner has not hired yet); the bare `specialists`, `specialists/*`, `specialists/*/canon` and
+/// `specialists/*/proof` (a file or a symbolic link there takes a directory's place, and could point a specialist's
+/// directory at other content); each configured specialist's directories as [`protected_paths`] writes them; and
+/// every `[proof] instrument_paths` glob. Which of them a slice may change is [`charter_exempt`]'s, the hooks'
+/// exemption.
+pub fn charter_scoped(cfg: &ProjectConfig) -> Vec<String> {
+    let mut out: Vec<String> = vec!["specialists".to_string(), "specialists/*".to_string()];
+    out.extend(
+        ["canon", "proof"]
+            .iter()
+            .flat_map(|d| [format!("specialists/*/{d}/**"), format!("specialists/*/{d}")]),
+    );
+    for id in cfg.specialists.keys() {
+        let dir = format!("specialists/{}", globset::escape(id));
+        out.push(format!("{dir}/canon/**"));
+        out.push(format!("{dir}/proof/**"));
+    }
+    out.extend(
+        cfg.proof
+            .instrument_paths
+            .iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty() && !p.starts_with("@ops/")),
+    );
+    out
+}
+
 /// The exemption of a charter step (docs/design/specialists.md §9.3, §7.7 lock 1): when `slice` is a charter `S`
 /// slice, `<TRACK>0-S<n>` of the project's `[ids]` grammar whose track is the `charter` of the one specialist
 /// [`specialist_of`] gives it, that specialist's ID and the protected globs its lane and fixer may change, for

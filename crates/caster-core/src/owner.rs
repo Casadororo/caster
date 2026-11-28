@@ -81,6 +81,32 @@ pub fn allowed_protected(events: &[LedgerLine], id: &str, paths: &[String]) -> b
     })
 }
 
+/// Whether an owner act opened the charter slice `id` for `specialist` (docs/design/specialists.md §9.3, R-SPEC-01): a
+/// `charter.opened {id, specialist, act}` record for exactly that slice and specialist, and the owner act it names, a
+/// `charter` act with a provenance for the same specialist whose line's `ts` is the record's `act`. A record whose act
+/// is missing, lacks a provenance, is another kind of act or names another specialist opens nothing, so a ledger line
+/// shaped like a record is not enough on its own (`charter open` writes the act and its records together, under one
+/// hold of the ops-dir lock). One act may open several slices, each with its own record.
+pub fn charter_opened(events: &[LedgerLine], id: &str, specialist: &str) -> bool {
+    let (id, specialist) = (id.trim(), specialist.trim());
+    if id.is_empty() || specialist.is_empty() {
+        return false;
+    }
+    events.iter().any(|l| {
+        let Event::CharterOpened(c) = &l.event else {
+            return false;
+        };
+        let Ok(at) = chrono::DateTime::parse_from_rfc3339(c.act.trim()) else {
+            return false;
+        };
+        c.id.trim() == id
+            && c.specialist.trim() == specialist
+            && acts(events).any(|(line, a)| {
+                a.act == ActKind::Charter && a.specialist.as_deref().map(str::trim) == Some(specialist) && line.ts == at
+            })
+    })
+}
+
 /// `a\b` and `./a/b` as `a/b`.
 fn normalise_path(p: &str) -> String {
     let p = p.trim().replace('\\', "/");
@@ -635,6 +661,55 @@ mod tests {
         assert!(!attested_private(&ev, "git@example.com:team/other.git"));
         assert!(!attested_private(&[line(0, a, false)], "git@example.com:team/repo.git"));
         assert!(!attested_private(&ev, ""));
+    }
+
+    #[test]
+    fn charter_record_counts_only_with_the_owner_act_it_names() {
+        let charter = |specialist: &str| {
+            let mut a = act(ActKind::Charter, Some("tighten the canon".into()));
+            a.specialist = Some(specialist.into());
+            a
+        };
+        let record = |min: i64, id: &str, specialist: &str, act_min: i64| {
+            let mut c = caster_contracts::ledger::CharterOpened::default();
+            c.id = id.into();
+            c.specialist = specialist.into();
+            c.act = serde_json::to_value(t(act_min)).unwrap().as_str().unwrap().to_string();
+            LedgerLine::new(t(min), Source::default(), Event::CharterOpened(c))
+        };
+        let ev = vec![line(3, charter("alpha"), true), record(3, "DOC0-S1", "alpha", 3)];
+        assert!(charter_opened(&ev, "DOC0-S1", "alpha"));
+        assert!(charter_opened(&ev, " DOC0-S1 ", "alpha"), "trimmed");
+        assert!(!charter_opened(&ev, "DOC0-S2", "alpha"), "another slice");
+        assert!(!charter_opened(&ev, "DOC0-S1", "beta"), "another specialist");
+        assert!(!charter_opened(&ev, "", "alpha"));
+        // One act may open several slices.
+        let mut two = ev.clone();
+        two.push(record(3, "DOC0-S2", "alpha", 3));
+        assert!(charter_opened(&two, "DOC0-S2", "alpha"));
+
+        // The record alone, or with an act that is not its own, opens nothing.
+        assert!(!charter_opened(&ev[1..], "DOC0-S1", "alpha"), "no act");
+        let refused = [
+            vec![line(3, charter("alpha"), false), record(3, "DOC0-S1", "alpha", 3)],
+            vec![line(3, charter("beta"), true), record(3, "DOC0-S1", "alpha", 3)],
+            vec![line(2, charter("alpha"), true), record(3, "DOC0-S1", "alpha", 3)],
+            vec![
+                line(3, act(ActKind::AllowProtected, None), true),
+                record(3, "DOC0-S1", "alpha", 3),
+            ],
+        ];
+        for (n, ev) in refused.iter().enumerate() {
+            assert!(!charter_opened(ev, "DOC0-S1", "alpha"), "case {n}");
+        }
+        let mut garbled = ev.clone();
+        if let Event::CharterOpened(c) = &mut garbled[1].event {
+            c.act = "yesterday".into();
+        }
+        assert!(
+            !charter_opened(&garbled, "DOC0-S1", "alpha"),
+            "an act time that does not parse"
+        );
     }
 
     #[test]

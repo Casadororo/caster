@@ -601,6 +601,16 @@ so a lane's first long import or build never freezes the loop.
 | `REBASELINE_PENDING` | `rebaseline` items without the owner's accept for this commit |
 | `EXAM_INVALID` | an exam that does not parse at the integration head: every slice touching its class paths or `affected_by` is refused |
 
+As built (SP4.c, `crates/caster-merge/src/lane.rs` `charter_refused`): the scope is
+`caster_core::config::charter_scoped`, every directory's `specialists/*/canon|proof` whether a specialist is
+configured for it or not, a file or link at `specialists` or `specialists/*`, and the instrument globs, each path
+read as Windows reads it (trailing dots and spaces, stream suffixes, the 8.3 name of `specialists`); a slice may change only what `config::charter_exempt` grants
+its charter step in the hooks (so `notes.md` is refused, and the Head's instrument globs that exemption leaves out,
+and caster's process paths an instrument glob covers, are the owner's alone), and only with the `charter.opened`
+record and the owner `charter` act it names (`caster_core::owner::charter_opened`). It runs before
+`PROTECTED_PATH_TOUCHED`, is recorded as `merge.refused`, is a `merge plan` blocker and runs again at `merge finish`
+on everything the commit would carry; an Allow never lifts it.
+
 `require_base` (`merge.rs:203-218`) still aborts a stage whose base moved. Engine commits are batched per tick.
 Acceptance is unchanged (R-ACC-01).
 

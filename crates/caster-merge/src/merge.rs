@@ -6,12 +6,18 @@
 //! picks the remaining commits and finishes the stage; on a complete stage it only reports it again.
 //!
 //! Enforcement reads the config committed at the integration branch's head, never a lane's copy (§4.3): the
-//! protected paths and `merge.regen` at stage, and `gate.verify` at finish, from the head before the merge, so a
-//! staged change to `caster.toml` cannot weaken the gate that judges it (R-GATE-01, R-CFG-01). Finish checks the
-//! protected paths again on everything the commit would carry, because a conflict resolution or `merge.regen`
-//! comes after the stage's check, and refuses when the integration branch moved after the stage.
+//! charter scope, the protected paths and `merge.regen` at stage, and `gate.verify` at finish, from the head before
+//! the merge, so a staged change to `caster.toml` cannot weaken the gate that judges it (R-GATE-01, R-CFG-01).
+//! Finish checks the charter scope and the protected paths again on everything the commit would carry, because a
+//! conflict resolution or `merge.regen` comes after the stage's check, and refuses when the integration branch moved
+//! after the stage.
+//!
+//! The charter scope comes first (docs/design/specialists.md §7.5, R-SPEC-01): a change to a specialist's canon or
+//! exam, or to an instrument, is refused with `CHARTER_SCOPE` unless the slice is that specialist's charter `S` slice
+//! an owner act opened, and then only for what its charter step may change ([`crate::lane::charter_refused`]). The
+//! owner's Allow never lifts it; it lifts only `PROTECTED_PATH_TOUCHED`, which a charter slice still needs.
 
-use crate::lane::{Lanes, protected_touched};
+use crate::lane::{Lanes, charter_refused, protected_touched};
 use crate::repo::{Repo, child_env, usage, verify_command};
 use crate::review::{decision_counts, fix_list, load_for, score};
 use caster_contracts::config::ProjectConfig;
@@ -24,7 +30,7 @@ use caster_contracts::review::Review;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::protected_paths;
 use caster_core::conventions::{CommitKind, PRIMARY_EXECUTOR};
-use caster_core::owner::allowed_protected;
+use caster_core::owner::{allowed_protected, charter_opened};
 use caster_formats::{brief, review, secrets, status};
 use caster_io::fsx::atomic_write;
 use caster_io::gitx::MergeTreeOutcome;
@@ -156,10 +162,31 @@ fn hints(repo: &Repo, id: &SliceId, r: Option<&Review>) -> Result<Vec<String>, C
     Ok(out)
 }
 
-/// The protected paths a range touches, by the patterns of `cfg`.
-fn touched(repo: &Repo, cfg: &ProjectConfig, base: &str, head: &str) -> Result<Vec<String>, CasterError> {
-    let changed = repo.git.changed_paths(&format!("{base}...{head}"))?;
-    protected_touched(&protected_paths(cfg), &changed)
+/// The paths a lane's work changes against the integration head `base`: from their merge base to `head`.
+fn changed(repo: &Repo, base: &str, head: &str) -> Result<Vec<String>, CasterError> {
+    repo.git.changed_paths(&format!("{base}...{head}"))
+}
+
+/// The paths of `paths` that `CHARTER_SCOPE` refuses for slice `id` under `cfg`, the integration head's config
+/// ([`charter_refused`]); the ledger is read only when the slice may change some of them.
+fn charter_scope(repo: &Repo, cfg: &ProjectConfig, id: &str, paths: &[String]) -> Result<Vec<String>, CasterError> {
+    charter_refused(cfg, id, paths, |specialist| {
+        Ok(charter_opened(&repo.charter_events()?, id, specialist))
+    })
+}
+
+/// The `CHARTER_SCOPE` refusal of `paths` for slice `id`. No Allow lifts it, so it names no `allow-protected`
+/// command: the change belongs in the specialist's charter slice, which only the owner opens.
+fn charter_refusal(id: &str, paths: &[String]) -> CasterError {
+    CasterError::new(
+        ErrorCode::CharterScope,
+        format!(
+            "{id} changes a specialist's canon or exam, or an instrument, outside what a charter slice the owner \
+             opened may change: {}; no allow-protected act lifts this (R-SPEC-01). Drop these changes from {id}; \
+             only the owner opens a charter slice (caster charter open <specialist> \"<goal>\")",
+            one_line(&paths.join(", "), 300)
+        ),
+    )
 }
 
 fn protected_refusal(id: &str, paths: &[String]) -> CasterError {
@@ -218,19 +245,27 @@ fn require_base(repo: &Repo, lock: &MergeLock) -> Result<String, CasterError> {
     .with_run(&format!("caster merge abort {}", lock.id)))
 }
 
-/// Refuses the protected paths a merge commit would carry that the owner has not allowed for this slice: the
-/// lane's commits, a conflict resolution and the output of `merge.regen` alike, since the last two come after the
-/// stage's check. `rewritten` are the paths `merge finish` writes whole from HEAD's content (the STATUS file and
-/// the rendered review), whatever the worktree held.
+/// Refuses what a merge commit would carry that the stage's checks refuse: a path outside the slice's charter scope
+/// (`CHARTER_SCOPE`), then a protected path the owner has not allowed for this slice; the lane's commits, a conflict
+/// resolution and the output of `merge.regen` alike, since the last two come after the stage's check. `rewritten`
+/// are the paths `merge finish` writes whole from HEAD's content (the STATUS file and the rendered review), whatever
+/// the worktree held.
 fn refuse_pending_protected(repo: &Repo, cfg: &ProjectConfig, id: &str, rewritten: &[&str]) -> Result<(), CasterError> {
     let rewritten: Vec<String> = rewritten
         .iter()
         .map(|p| p.trim().trim_start_matches("./").replace('\\', "/"))
         .collect();
-    let protected: Vec<String> = protected_touched(&protected_paths(cfg), &repo.pending_paths()?)?
+    let pending: Vec<String> = repo
+        .pending_paths()?
         .into_iter()
+        .map(|p| p.replace('\\', "/"))
         .filter(|p| !rewritten.contains(p))
         .collect();
+    let charter = charter_scope(repo, cfg, id, &pending)?;
+    if !charter.is_empty() {
+        return Err(charter_refusal(id, &charter));
+    }
+    let protected = protected_touched(&protected_paths(cfg), &pending)?;
     if protected.is_empty() || allowed_protected(&repo.owner_acts()?, id, &protected) {
         return Ok(());
     }
@@ -313,7 +348,15 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                         sha7(r.covered())
                     ));
                 }
-                row.protected = touched(&repo, &trusted, &head, &src.head)?;
+                let paths = changed(&repo, &head, &src.head)?;
+                let charter = charter_scope(&repo, &trusted, &id.raw, &paths)?;
+                if !charter.is_empty() {
+                    row.blockers.push(format!(
+                        "changes paths only a charter slice the owner opened may change (CHARTER_SCOPE): {}",
+                        one_line(&charter.join(", "), 200)
+                    ));
+                }
+                row.protected = protected_touched(&protected_paths(&trusted), &paths)?;
                 if !row.protected.is_empty() && !allowed_protected(&acts, &id.raw, &row.protected) {
                     row.blockers.push(format!(
                         "changes protected paths without an allow-protected act: {}",
@@ -423,7 +466,17 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
             ),
         ));
     }
-    let protected = touched(&repo, &trusted, &head, &src.head)?;
+    // The charter scope first: the owner's Allow never lifts it (R-SPEC-01).
+    let paths = changed(&repo, &head, &src.head)?;
+    let charter = charter_scope(&repo, &trusted, &id.raw, &paths)?;
+    if !charter.is_empty() {
+        let refusal = charter_refusal(&id.raw, &charter);
+        if ctx.plan_only() {
+            return Err(refusal);
+        }
+        return Err(record_refusal(&repo, &id.raw, &charter, refusal));
+    }
+    let protected = protected_touched(&protected_paths(&trusted), &paths)?;
     if !protected.is_empty() && !allowed_protected(&repo.owner_acts()?, &id.raw, &protected) {
         let refusal = protected_refusal(&id.raw, &protected);
         if ctx.plan_only() {

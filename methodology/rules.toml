@@ -338,7 +338,7 @@ tests = ["subagent_stop_blocks_malformed_report_once"]
 [[rule]]
 id = "R-LANE-04"
 tags = ["lane", "protected"]
-text = "Lanes and fixers never change protected paths; the one exception is the charter step of R-SPEC-02, in the hooks. A commit that touches a protected path is refused at merge unless the owner allows that slice and those paths."
+text = "Lanes and fixers never change protected paths; the one exception is the charter step of R-SPEC-02, in the hooks. A commit that touches a protected path is refused at merge unless the owner allows that slice and those paths, and a specialist's canon and exam and the instruments also need R-SPEC-01's charter slice."
 why = "Protected paths hold the process itself: config, hooks, workflows, briefs, plan and records. A worker that edits them can rewrite its own rules."
 strength = "hard"
 applies_to = ["lane", "fixer", "subagent"]
@@ -455,6 +455,29 @@ applies_to = ["all"]
 audience = "claude"
 enforced_by = ["cli:config.validate", "cli:doctor"]
 tests = ["config_scope_*"]
+
+[[rule]]
+id = "R-SPEC-01"
+tags = ["specialists", "protected"]
+text = "A specialist's canon and exam, and the instrument paths, change only in that owner's charter S slice opened by an owner act, and merge only with the owner's Allow for those paths at that commit."
+why = "A specialist's canon and exam are its judge, and the instruments are the programs its exam runs. A slice that could change them could weaken the check that measures its own work, so only a slice the owner opened for that specialist may change them, and the owner still allows the change."
+strength = "hard"
+applies_to = ["lane", "fixer", "planner", "orchestrator", "subagent"]
+audience = "claude"
+enforced_by = ["cli:merge.stage", "cli:slice.new"]
+tests = [
+  "charter_slice_requires_owner_open_act",
+  "trial_slice_specialist_dir_change_refused",
+  "charter_slice_with_open_record_stages",
+  "instrument_path_change_needs_head_charter",
+  "non_charter_specialist_dir_change_refused_despite_allow",
+  "merge_finish_refuses_charter_scope_written_by_regen",
+  "merge_charter_refused_agrees_with_the_charter_exemption",
+  "charter_record_counts_only_with_the_owner_act_it_names",
+  "charter_scope_covers_every_specialist_dir_and_the_instruments",
+  "slice_new_refuses_charter_track_id",
+  "check_plan_refuses_charter_track_ids",
+]
 
 [[rule]]
 id = "R-SPEC-02"

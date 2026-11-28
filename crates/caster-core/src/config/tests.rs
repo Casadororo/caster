@@ -1870,3 +1870,64 @@ fn charter_exempt_globs_exclude_notes_md() {
     let (_, alpha) = charter_exempt(&broad, "DOC0-S1").unwrap();
     assert_eq!(alpha.len(), 3, "{alpha:?}");
 }
+
+/// Specialists §7.5 `CHARTER_SCOPE`: every directory's canon and proof under `specialists/`, configured or not, and
+/// every instrument glob, whatever the owner's guard list says; and every glob the charter exemption grants lies
+/// inside that scope.
+#[test]
+fn charter_scope_covers_every_specialist_dir_and_the_instruments() {
+    let c = team();
+    assert!(c.guard.protected_paths.is_empty());
+    let scope = charter_scoped(&c);
+    for g in [
+        "specialists",
+        "specialists/*",
+        "specialists/*/canon/**",
+        "specialists/*/canon",
+        "specialists/*/proof/**",
+        "specialists/*/proof",
+        "specialists/alpha/canon/**",
+        "specialists/head/proof/**",
+        "bench/judges/**",
+        "bench/budgets.toml",
+    ] {
+        assert!(scope.iter().any(|s| s == g), "{g}: {scope:?}");
+    }
+    // Matched as the merge matches them: `*` stays inside one directory.
+    let set = |globs: &[String]| {
+        let mut b = globset::GlobSetBuilder::new();
+        for g in globs {
+            b.add(globset::GlobBuilder::new(g).literal_separator(true).build().unwrap());
+        }
+        b.build().unwrap()
+    };
+    let scoped = set(&scope);
+    for p in [
+        "specialists/hired-later/canon/charter.md",
+        "specialists/x/proof",
+        "specialists/alpha",
+        "specialists",
+        "bench/judges/a.py",
+    ] {
+        assert!(scoped.is_match(p), "{p}");
+    }
+    for p in [
+        "specialists/alpha/playbook/a.md",
+        "specialists/canon/x.md",
+        "src/core/a.rs",
+        "tools/proof/a.py",
+    ] {
+        assert!(!scoped.is_match(p), "{p}");
+    }
+    for slice in ["DOC0-S1", "CORE0-S1"] {
+        let (_, globs) = charter_exempt(&c, slice).unwrap();
+        for g in globs.iter().filter(|g| !g.starts_with('!')) {
+            assert!(scope.contains(g), "{g}: {scope:?}");
+        }
+    }
+    let mut odd = team();
+    odd.proof.instrument_paths = vec![" bench/x ".into(), "".into(), "@ops/x".into()];
+    let scope = charter_scoped(&odd);
+    assert!(scope.iter().any(|s| s == "bench/x"));
+    assert!(!scope.iter().any(|s| s.is_empty() || s.starts_with("@ops/")));
+}

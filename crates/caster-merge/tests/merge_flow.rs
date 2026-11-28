@@ -1311,3 +1311,272 @@ fn merge_ops_refuse_an_engine_steps_environment() {
     finish(&merger).unwrap();
     assert!(w.repo.subject("HEAD").starts_with("G1-S2 merged"));
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// CHARTER_SCOPE (docs/design/specialists.md §7.5, §7.7 lock 2, R-SPEC-01): a specialist's canon and exam, and the
+// instruments, merge only from that specialist's charter `S` slice an owner act opened, checked first and whatever
+// the owner's Allow says; the Allow then still lifts PROTECTED_PATH_TOUCHED (R-LANE-04).
+
+/// The `merge.refused` lines of the ledger, as (code, paths).
+fn refused_lines(w: &World) -> Vec<(String, Vec<String>)> {
+    w.ledger()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            Event::MergeRefused(r) => Some((r.code, r.paths)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Reviews `id` at its lane head and decides its one finding.
+fn reviewed(w: &World, id: &str) {
+    w.review_at_head(id, 1);
+    w.decide_all(id, 1);
+}
+
+#[test]
+fn charter_slice_requires_owner_open_act() {
+    const ID: &str = "DOC0-S1";
+    let w = charter_world(&[(ID, &[("specialists/alpha/canon/charter.md", "the charter\n")])]);
+    reviewed(&w, ID);
+    // The owner's Allow covers every protected path of the slice; it never lifts CHARTER_SCOPE.
+    w.allow_protected(ID, &[]);
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!((e.code, e.code.exit_code()), (ErrorCode::CharterScope, 6));
+    assert!(
+        e.message.contains("specialists/alpha/canon/charter.md"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("no allow-protected act lifts this"), "{}", e.message);
+    assert!(e.remediation.is_none(), "no Allow command for a refusal no Allow lifts");
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "", "nothing was picked");
+    assert_eq!(
+        refused_lines(&w),
+        vec![(
+            "CHARTER_SCOPE".to_string(),
+            vec!["specialists/alpha/canon/charter.md".to_string()]
+        )],
+        "recorded so the owner sees it"
+    );
+
+    // A record with no owner act behind it, a record for another specialist, and an act for another specialist
+    // open nothing: the ID's shape is not enough.
+    w.charter_record(ID, "alpha");
+    assert_eq!(code(w.stage(ID)), ErrorCode::CharterScope, "a record alone");
+    w.charter_act("beta");
+    w.charter_record(ID, "beta");
+    assert_eq!(
+        code(w.stage(ID)),
+        ErrorCode::CharterScope,
+        "another specialist's act and record"
+    );
+    let plan = w.plan(&[ID]).unwrap();
+    assert!(
+        plan.rows[0].blockers.iter().any(|b| b.contains("CHARTER_SCOPE")),
+        "{:?}",
+        plan.rows[0].blockers
+    );
+
+    // The owner act the record names: the slice stages.
+    w.charter_act("alpha");
+    assert!(w.plan(&[ID]).unwrap().rows[0].ready);
+    w.stage(ID).expect("an owner act opened the slice");
+    w.finish(ID).expect("the finish passes");
+    assert!(w.repo.subject("HEAD").starts_with("DOC0-S1 merged"));
+}
+
+#[test]
+fn trial_slice_specialist_dir_change_refused() {
+    let exam: &[(&str, &str)] = &[("specialists/alpha/proof/exam.toml", "items = []\n")];
+    let lanes: [(&str, &[(&str, &str)]); 5] = [
+        ("DOC0-T1", exam),
+        ("DOC0-C1", exam),
+        ("DOC0", exam),
+        ("DOC1-S1", exam),
+        ("ART0-S1", exam),
+    ];
+    let w = charter_world(&lanes);
+    w.charter_act("alpha");
+    w.charter_act("beta");
+    for (id, _) in lanes {
+        reviewed(&w, id);
+        w.allow_protected(id, &["specialists/**"]);
+        // A record naming the slice changes nothing: only a charter `S` slice of the directory's own specialist
+        // changes it.
+        w.charter_record(id, "alpha");
+        w.charter_record(id, "beta");
+        let e = w.stage(id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::CharterScope, "{id}: {}", e.message);
+        assert!(e.message.contains("specialists/alpha/proof/exam.toml"), "{}", e.message);
+    }
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "");
+}
+
+#[test]
+fn charter_slice_with_open_record_stages() {
+    const ID: &str = "DOC0-S2";
+    let w = charter_world(&[
+        (
+            ID,
+            &[
+                ("specialists/alpha/canon/charter.md", "the charter\n"),
+                ("specialists/alpha/canon/standards/style.md", "a standard\n"),
+                ("specialists/alpha/proof/exam.toml", "items = []\n"),
+                ("specialists/alpha/playbook/lessons.md", "a lesson\n"),
+                ("docs/guide/intro.md", "owned work\n"),
+            ],
+        ),
+        ("DOC0-S3", &[("specialists/alpha/canon/notes.md", "the notes\n")]),
+        ("DOC0-S4", &[("specialists/beta/canon/charter.md", "another charter\n")]),
+    ]);
+    for id in [ID, "DOC0-S3", "DOC0-S4"] {
+        w.open_charter(id, "alpha");
+        reviewed(&w, id);
+    }
+    // Past the charter scope, the protected-path check still holds: the owner allows those paths.
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched, "{}", e.message);
+    assert!(
+        e.remediation
+            .and_then(|r| r.command)
+            .is_some_and(|c| c.starts_with("caster allow-protected DOC0-S2")),
+    );
+    w.allow_protected(ID, &["specialists/alpha/**"]);
+
+    // The owner's notes are the engine's to write, and another specialist's directory is not this charter's: no
+    // Allow lifts either.
+    for (id, path) in [
+        ("DOC0-S3", "specialists/alpha/canon/notes.md"),
+        ("DOC0-S4", "specialists/beta/canon/charter.md"),
+    ] {
+        w.allow_protected(id, &[]);
+        let e = w.stage(id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::CharterScope, "{id}: {}", e.message);
+        assert!(e.message.contains(path), "{}", e.message);
+    }
+
+    let staged = w.stage(ID).expect("the charter slice stages");
+    assert_eq!(staged.picked.len(), 1);
+    let done = w.finish(ID).expect("the finish passes");
+    let files = w.repo.git(&["show", "--name-only", "--format=", &done.sha]);
+    for f in [
+        "specialists/alpha/canon/charter.md",
+        "specialists/alpha/proof/exam.toml",
+    ] {
+        assert!(files.lines().any(|l| l == f), "{files}");
+    }
+}
+
+#[test]
+fn instrument_path_change_needs_head_charter() {
+    let judge: &[(&str, &str)] = &[("bench/judges/score.py", "print(1)\n")];
+    let w = charter_world(&[
+        ("G1-S2", judge),
+        ("DOC0-S1", judge),
+        ("CORE1-S1", judge),
+        ("CORE0-S1", judge),
+    ]);
+    w.open_charter("DOC0-S1", "alpha");
+    w.open_charter("CORE0-S1", "head");
+    for id in ["G1-S2", "DOC0-S1", "CORE1-S1"] {
+        reviewed(&w, id);
+        w.allow_protected(id, &[]);
+        let e = w.stage(id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::CharterScope, "{id}: {}", e.message);
+        assert!(e.message.contains("bench/judges/score.py"), "{}", e.message);
+    }
+    // The Head's charter slice, opened by an owner act, changes the instruments once the owner allows them.
+    reviewed(&w, "CORE0-S1");
+    assert_eq!(code(w.stage("CORE0-S1")), ErrorCode::ProtectedPathTouched);
+    w.allow_protected("CORE0-S1", &["bench/judges/**"]);
+    w.stage("CORE0-S1").expect("the Head's charter slice stages");
+    w.finish("CORE0-S1").expect("the finish passes");
+}
+
+#[test]
+fn non_charter_specialist_dir_change_refused_despite_allow() {
+    const ID: &str = "G1-S2";
+    let w = charter_world(&[(
+        ID,
+        &[
+            ("src/ok.txt", "fine\n"),
+            ("specialists/alpha/canon/charter.md", "rewritten\n"),
+            // A directory no specialist is configured for yet: no slice seeds a future specialist's judge.
+            ("specialists/later/proof/exam.toml", "items = []\n"),
+        ],
+    )]);
+    reviewed(&w, ID);
+    let scoped = vec![
+        "specialists/alpha/canon/charter.md".to_string(),
+        "specialists/later/proof/exam.toml".to_string(),
+    ];
+
+    // `--plan` reports the refusal and records nothing.
+    let mut plan_ctx = w.ctx();
+    plan_ctx.opts.plan = true;
+    let mut input = MergeStageInput::default();
+    input.id = ID.into();
+    let e = caster_merge::merge::stage(&plan_ctx, input).unwrap_err();
+    assert_eq!(e.code, ErrorCode::CharterScope);
+    assert!(refused_lines(&w).is_empty());
+
+    // An Allow naming the paths, and one covering every path of the slice: CHARTER_SCOPE still, before the
+    // protected-path check.
+    w.allow_protected(
+        ID,
+        &[
+            "specialists/alpha/canon/charter.md",
+            "specialists/later/proof/exam.toml",
+        ],
+    );
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::CharterScope, "{}", e.message);
+    w.allow_protected(ID, &[]);
+    assert_eq!(code(w.stage(ID)), ErrorCode::CharterScope);
+    assert_eq!(
+        refused_lines(&w),
+        vec![
+            ("CHARTER_SCOPE".to_string(), scoped.clone()),
+            ("CHARTER_SCOPE".to_string(), scoped)
+        ]
+    );
+    let plan = w.plan(&[ID]).unwrap();
+    assert!(!plan.rows[0].ready);
+    assert!(
+        plan.rows[0]
+            .blockers
+            .iter()
+            .any(|b| b.contains("CHARTER_SCOPE") && b.contains("specialists/later/proof/exam.toml")),
+        "{:?}",
+        plan.rows[0].blockers
+    );
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    assert_eq!(w.dirty(), "");
+}
+
+/// `merge finish` checks the charter scope again on everything the commit would carry: a path `merge.regen`
+/// writes under a specialist's directory is refused even with an Allow covering every path.
+#[test]
+fn merge_finish_refuses_charter_scope_written_by_regen() {
+    let cfg = charter_config().replace(
+        "[proof]",
+        "[merge]\nregen = \"mkdir -p specialists/alpha/canon && echo x > specialists/alpha/canon/regen.md\"\n\n[proof]",
+    );
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&cfg)
+        .brief("G1-S2")
+        .push()
+        .lane("G1-S2", &[("src/ok.txt", "fine\n")]);
+    let w = World::new(repo);
+    reviewed(&w, "G1-S2");
+    w.allow_protected("G1-S2", &[]);
+    assert!(w.stage("G1-S2").unwrap().regen_clean);
+    let e = w.finish("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::CharterScope, "{}", e.message);
+    assert!(e.message.contains("specialists/alpha/canon/regen.md"), "{}", e.message);
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    assert!(w.abort("G1-S2").unwrap().restored);
+}

@@ -79,7 +79,7 @@ the agent's reach. **Soft** rules hold while Claude Code hooks fire. caster is *
 | Findings quietly dropped | One decision per finding; `review check` and merge refuse undecided work | merge gate |
 | Agent acts for owner | Provenance-only acts; owner commands denied; engine cannot make owner acts | R-OWN-01, R-OWN-02, soft |
 | Force-push or wrong remote | Only checked `caster push`; explicit refspec, private origin, fast-forward | R-GIT-01, soft on client |
-| Lane edits its judging rules | Protected paths refused unless owner allows exact paths; in the hooks only a charter `S` step writes its own specialist's canon and exam | R-LANE-04, hard; R-SPEC-02, soft |
+| Lane edits its judging rules | Protected paths refused unless owner allows exact paths; in the hooks only a charter `S` step writes its own specialist's canon and exam, and only its owner-opened charter slice merges them (`CHARTER_SCOPE`) | R-LANE-04, hard; R-SPEC-02, soft; R-SPEC-01, hard |
 | Agent writes integration or forges step output | Step-token registration; read-only reasoning roles; ops refuse engine-step writers | R-PATH-01/02, R-LANE-02 |
 | Usage cut loses work | Step record, pid plus start time, bounded resume; interactive `recover` payloads | recovery |
 | Workflow message forks a writer | SendMessage only to recorded Agent lanes and known sessions | R-WF-01, soft |

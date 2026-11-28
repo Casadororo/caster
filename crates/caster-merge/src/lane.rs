@@ -1,5 +1,6 @@
-//! Where a slice's work is: its lane branch, the commits a merge picks, and the protected paths they touch
-//! (architecture §3.4, §8.3 `merge stage`).
+//! Where a slice's work is: its lane branch, the commits a merge picks, the protected paths they touch
+//! (architecture §3.4, §8.3 `merge stage`) and the paths only a specialist's charter slice may change
+//! (docs/design/specialists.md §7.5 `CHARTER_SCOPE`).
 //!
 //! A slice's work is found on a lane branch (`git.lane_branch_globs`) with a commit beyond the integration branch
 //! that classifies as a lane commit of the slice (its trailers, else its subject), or, failing that, on a commit
@@ -9,11 +10,13 @@
 //! When several refs qualify, the one whose head is a hint wins, then one that contains a hint, then the newest.
 
 use crate::repo::Repo;
+use caster_contracts::config::ProjectConfig;
 use caster_contracts::ids::SliceId;
 use caster_contracts::{CasterError, ErrorCode};
+use caster_core::config::{charter_exempt, charter_scoped};
 use caster_core::conventions::CommitKind;
 use chrono::{DateTime, Utc};
-use globset::{GlobBuilder, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 /// A slice's work, ready to pick.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -142,26 +145,25 @@ impl Lanes {
     }
 }
 
-/// The paths of `paths` that match a protected pattern (`guard.protected_paths`, expanded). Matching ignores
-/// case, so a differently cased spelling of a protected file is still caught on any file system.
-pub(crate) fn protected_touched(patterns: &[String], paths: &[String]) -> Result<Vec<String>, CasterError> {
+/// The merge's matcher for `patterns`: `*` stays inside one directory, `**` crosses them, a leading `./` is dropped
+/// and case is ignored, so a differently cased spelling of a path is still caught on any file system. `key` names
+/// the config key in the error for a pattern that does not compile.
+fn glob_set<'a>(patterns: impl IntoIterator<Item = &'a str>, key: &str) -> Result<GlobSet, CasterError> {
     let mut set = GlobSetBuilder::new();
     for p in patterns {
         let glob = GlobBuilder::new(p.trim().trim_start_matches("./"))
             .literal_separator(true)
             .case_insensitive(true)
             .build()
-            .map_err(|_| {
-                CasterError::new(
-                    ErrorCode::ConfigInvalid,
-                    format!("guard.protected_paths: {p:?} is not a valid glob"),
-                )
-            })?;
+            .map_err(|_| CasterError::new(ErrorCode::ConfigInvalid, format!("{key}: {p:?} is not a valid glob")))?;
         set.add(glob);
     }
-    let set = set
-        .build()
-        .map_err(|_| CasterError::new(ErrorCode::ConfigInvalid, "guard.protected_paths does not compile"))?;
+    set.build()
+        .map_err(|_| CasterError::new(ErrorCode::ConfigInvalid, format!("{key} does not compile")))
+}
+
+/// The paths of `paths` that `set` matches, with `\` read as `/`, each once, in order.
+fn matching(set: &GlobSet, paths: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for p in paths {
         let norm = p.replace('\\', "/");
@@ -169,7 +171,87 @@ pub(crate) fn protected_touched(patterns: &[String], paths: &[String]) -> Result
             out.push(norm);
         }
     }
-    Ok(out)
+    out
+}
+
+/// The paths of `paths` that match a protected pattern (`guard.protected_paths`, expanded). Matching ignores
+/// case, so a differently cased spelling of a protected file is still caught on any file system.
+pub(crate) fn protected_touched(patterns: &[String], paths: &[String]) -> Result<Vec<String>, CasterError> {
+    let set = glob_set(patterns.iter().map(String::as_str), "guard.protected_paths")?;
+    Ok(matching(&set, paths))
+}
+
+/// The paths of `paths` that `CHARTER_SCOPE` refuses for slice `id` under `cfg`, the config at the integration head
+/// (docs/design/specialists.md §7.5, §7.7 lock 2, R-SPEC-01): those in [`charter_scoped`] (every specialist
+/// directory's canon and proof, and the instruments), each read as Windows reads it ([`windows_reading`]), that the
+/// slice may not change. A slice may change only what
+/// [`charter_exempt`] grants it, the same globs the hooks exempt (its own canon but the owner's notes, its own
+/// proof, and for the Head the instruments that cannot reach a specialist's directory, but caster's process paths),
+/// and only when `opened(specialist)` says an owner act opened the slice for that specialist; it is asked only then.
+/// A trial, a control, another track's slice and every slice of a project with no specialist get every scoped path
+/// refused. The owner's Allow plays no part here: it is the protected-path check's, which comes after.
+pub(crate) fn charter_refused(
+    cfg: &ProjectConfig,
+    id: &str,
+    paths: &[String],
+    opened: impl FnOnce(&str) -> Result<bool, CasterError>,
+) -> Result<Vec<String>, CasterError> {
+    let scope = glob_set(charter_scoped(cfg).iter().map(String::as_str), "proof.instrument_paths")?;
+    // Each scoped path as given (with `/`), and as Windows reads it, which both checks match.
+    let mut scoped: Vec<(String, String)> = Vec::new();
+    for p in paths {
+        let norm = p.replace('\\', "/");
+        let read = windows_reading(&norm);
+        if scope.is_match(&read) && !scoped.iter().any(|(n, _)| *n == norm) {
+            scoped.push((norm, read));
+        }
+    }
+    let refused = |keep: &dyn Fn(&str) -> bool| -> Vec<String> {
+        scoped
+            .iter()
+            .filter(|(_, read)| !keep(read))
+            .map(|(norm, _)| norm.clone())
+            .collect()
+    };
+    if scoped.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some((specialist, globs)) = charter_exempt(cfg, id) else {
+        return Ok(refused(&|_| false));
+    };
+    if !opened(specialist)? {
+        return Ok(refused(&|_| false));
+    }
+    let (out, within): (Vec<&String>, Vec<&String>) = globs.iter().partition(|g| g.starts_with('!'));
+    let within = glob_set(within.iter().map(|g| g.as_str()), "the charter exemption")?;
+    let out = glob_set(out.iter().map(|g| &g[1..]), "the charter exemption")?;
+    Ok(refused(&|read| within.is_match(read) && !out.is_match(read)))
+}
+
+/// `path` (`/`-separated) as Windows reads it, for the charter scope: each component without its trailing dots and
+/// spaces and without an NTFS stream suffix (`canon.`, `canon `, `canon::$DATA` are `canon`), and a first component
+/// that is an 8.3 short name `specialists` may have (`SPECIA~1`) as `specialists`. Git for Windows refuses most of
+/// these spellings at checkout, but a refusal no Allow lifts does not rest on that; `merge finish` also sees the real
+/// path an alias wrote. A component that would read as nothing stays as it is.
+fn windows_reading(path: &str) -> String {
+    path.split('/')
+        .enumerate()
+        .map(|(n, c)| {
+            let read = c.split(':').next().unwrap_or("").trim_end_matches(['.', ' ']);
+            let lower = read.to_ascii_lowercase();
+            let short = lower
+                .strip_prefix("specia~")
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+            if n == 0 && short {
+                "specialists"
+            } else if read.is_empty() {
+                c
+            } else {
+                read
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]
@@ -253,6 +335,122 @@ mod tests {
                 "Specialists/Alpha/Proof/exam.toml",
                 "tools/proof/judge.py",
             ])
+        );
+    }
+
+    /// The charter scope by path spelling: every case, the owner's notes under any name a file system reads as
+    /// them, the Head's process paths inside an instrument glob; and the ledger is asked only when the slice is a
+    /// charter `S` slice touching the scope.
+    #[test]
+    fn merge_charter_refused_agrees_with_the_charter_exemption() {
+        use caster_contracts::config::SpecialistSection;
+        let mut cfg = ProjectConfig::default();
+        cfg.schema = 2;
+        for (id, charter) in [("head", "CORE0"), ("alpha", "DOC0")] {
+            let mut sec = SpecialistSection::default();
+            sec.charter = charter.into();
+            cfg.specialists.insert(id.into(), sec);
+        }
+        cfg.proof.instrument_paths = s(&["bench/**", "docs/**"]);
+        let open = |_: &str| -> Result<bool, CasterError> { Ok(true) };
+        let paths = s(&[
+            "src/lib.rs",
+            "specialists/alpha/playbook/a.md",
+            "Specialists/Alpha/Canon/charter.md",
+            "specialists\\alpha\\proof\\exam.toml",
+            "specialists/alpha/canon/NOTES.md",
+            "specialists/alpha/canon/notes.md.",
+            "specialists/alpha/canon",
+            "specialists/beta/canon/x.md",
+            "bench/judge.py",
+        ]);
+        assert_eq!(
+            charter_refused(&cfg, "DOC0-S1", &paths, open).unwrap(),
+            s(&[
+                "specialists/alpha/canon/NOTES.md",
+                "specialists/alpha/canon/notes.md.",
+                "specialists/alpha/canon",
+                "specialists/beta/canon/x.md",
+                "bench/judge.py",
+            ])
+        );
+        let all_scoped = s(&[
+            "Specialists/Alpha/Canon/charter.md",
+            "specialists/alpha/proof/exam.toml",
+            "specialists/alpha/canon/NOTES.md",
+            "specialists/alpha/canon/notes.md.",
+            "specialists/alpha/canon",
+            "specialists/beta/canon/x.md",
+            "bench/judge.py",
+        ]);
+        // Not opened by an owner act, or not a charter `S` slice: every scoped path.
+        let closed = |_: &str| -> Result<bool, CasterError> { Ok(false) };
+        assert_eq!(charter_refused(&cfg, "DOC0-S1", &paths, closed).unwrap(), all_scoped);
+        let never = |_: &str| -> Result<bool, CasterError> { panic!("the ledger is not read") };
+        for id in ["DOC0-T1", "DOC0-C1", "DOC0", "G1-S2"] {
+            assert_eq!(charter_refused(&cfg, id, &paths, never).unwrap(), all_scoped, "{id}");
+        }
+        assert!(
+            charter_refused(&cfg, "DOC0-S1", &s(&["src/lib.rs"]), never)
+                .unwrap()
+                .is_empty()
+        );
+        // The Head: its instruments, but caster's process paths an instrument glob covers.
+        assert_eq!(
+            charter_refused(
+                &cfg,
+                "CORE0-S1",
+                &s(&[
+                    "bench/judge.py",
+                    "docs/guide.md",
+                    "docs/process/plan.toml",
+                    "docs/process/briefs/a.md"
+                ]),
+                open
+            )
+            .unwrap(),
+            s(&["docs/process/plan.toml", "docs/process/briefs/a.md"])
+        );
+        // Windows spellings of a scoped directory (trailing dots and spaces, a stream suffix, the 8.3 short name
+        // of `specialists`), and a file or link where a specialist's directory or `specialists` itself belongs, are
+        // in the scope, and read as Windows reads them for the exemption too.
+        let aliases = s(&[
+            "specialists/alpha/canon./charter.md",
+            "specialists/alpha/Proof /exam.toml",
+            "specialists./alpha/canon/x.md",
+            "SPECIA~1/alpha/canon/x.md",
+            "specialists/alpha/canon::$DATA",
+            "specialists/alpha/canon/notes.md::$DATA",
+            "specialists/alpha",
+            "specialists",
+            "specialists/README.md",
+        ]);
+        assert_eq!(charter_refused(&cfg, "G1-S2", &aliases, never).unwrap(), aliases);
+        assert_eq!(
+            charter_refused(&cfg, "DOC0-S1", &aliases, open).unwrap(),
+            s(&[
+                "specialists/alpha/canon::$DATA",
+                "specialists/alpha/canon/notes.md::$DATA",
+                "specialists/alpha",
+                "specialists",
+                "specialists/README.md",
+            ])
+        );
+        assert!(
+            charter_refused(
+                &cfg,
+                "G1-S2",
+                &s(&["specialistsx/alpha/canon/x.md", "specia~/alpha/canon/x"]),
+                never
+            )
+            .unwrap()
+            .is_empty()
+        );
+        // A ledger that cannot be read refuses the merge.
+        let broken = |_: &str| -> Result<bool, CasterError> { Err(CasterError::new(ErrorCode::Io, "unreadable")) };
+        assert_eq!(
+            charter_refused(&cfg, "DOC0-S1", &paths, broken).unwrap_err().code,
+            ErrorCode::Io
         );
     }
 }
