@@ -18,7 +18,7 @@
 use crate::paths::{git_env, integration_dir, project_path, user_name};
 use caster_contracts::engine::StepState;
 use caster_contracts::flow::Plan;
-use caster_contracts::input::AskAddInput;
+use caster_contracts::input::{AllowProtectedInput, AskAddInput};
 use caster_contracts::ledger::{
     ActKind, AppProvenance, AskAdded, Event, LedgerLine, MergeRefused, OwnerAct, Provenance, Role, RoleVia, Source,
     TtyProvenance,
@@ -108,7 +108,7 @@ pub(crate) fn owner_act_line(ctx: &Ctx, op: &str, mut act: OwnerAct) -> Result<L
     {
         caster_formats::secrets::guard(text)?;
     }
-    for text in act.paths.iter().chain(&act.to) {
+    for text in act.paths.iter().chain(&act.to).chain(&act.loosen) {
         caster_formats::secrets::guard(text)?;
     }
     let (provenance, source) = act_origin(ctx, op)?;
@@ -143,10 +143,16 @@ pub(crate) fn signoff(ctx: &Ctx, gate: &str, reason: Option<&str>) -> Result<Own
     record_act(ctx, "signoff", a)
 }
 
-/// `allow-protected <ID> --path GLOB...`.
-pub(crate) fn allow_protected(ctx: &Ctx, id: &str, paths: &[String]) -> Result<OwnerActOutput, CasterError> {
+/// `allow-protected <ID> [--sha SHA] [--loosen ITEM.FIELD=VALUE]... [--path GLOB]...`.
+///
+/// `--sha` binds the Allow to the refused commit (docs/design/specialists.md §9.3): it must begin the commit of the
+/// slice's latest protected refusal, still open ([`caster_core::owner::refused_commit`]), and the act records that
+/// commit in full; any other is refused, since an Allow bound to it could never lift anything. A bound act needs
+/// `--path` (it covers those paths only through them), and a blank `--sha` is refused. `--loosen` is
+/// shape-checked and recorded only, and needs `--sha`: a loosening names an exam change of one commit.
+pub(crate) fn allow_protected(ctx: &Ctx, input: &AllowProtectedInput) -> Result<OwnerActOutput, CasterError> {
     let p = ctx.project()?;
-    let id = id.trim();
+    let id = input.id.trim();
     if id.is_empty() {
         return Err(usage("caster allow-protected: a slice ID is required"));
     }
@@ -154,13 +160,52 @@ pub(crate) fn allow_protected(ctx: &Ctx, id: &str, paths: &[String]) -> Result<O
     if !g.is_id(id) {
         return Err(usage(format!("{id} is not a slice ID of this project's grammar")));
     }
-    let mut a = act(ActKind::AllowProtected, None);
-    a.id = Some(id.to_string());
-    a.paths = paths
+    let loosen: Vec<String> = input
+        .loosen
         .iter()
         .map(|x| x.trim().to_string())
         .filter(|x| !x.is_empty())
         .collect();
+    if let Some(bad) = loosen.iter().find(|l| !caster_core::owner::loosen_well_formed(l)) {
+        return Err(usage(format!(
+            "caster allow-protected: --loosen `{}` is not <item>.<field>=<value>",
+            caster_io::text::one_line(bad, 80)
+        )));
+    }
+    let paths: Vec<String> = input
+        .paths
+        .iter()
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect();
+    // A blank --sha (an empty shell variable) is refused, never read as the unbound 0.2 form.
+    let sha = input.sha.as_deref().map(str::trim);
+    if sha == Some("") {
+        return Err(usage(
+            "caster allow-protected: --sha is empty; give the refused commit's sha8",
+        ));
+    }
+    if !loosen.is_empty() && sha.is_none() {
+        return Err(usage(
+            "caster allow-protected: --loosen needs --sha, the refused commit it loosens the exam of",
+        ));
+    }
+    // A bound act covers a specialist's directory and the instruments only through its paths.
+    if sha.is_some() && paths.is_empty() {
+        return Err(usage(
+            "caster allow-protected: --sha allows only the paths it names; give each refused path with --path",
+        ));
+    }
+    let mut a = act(ActKind::AllowProtected, None);
+    if let Some(given) = sha {
+        let ledger = Ledger::open(&p.ops_dir)?.read(&Filter::default())?;
+        let full = caster_core::owner::refused_commit(&ledger, id, given)
+            .map_err(|why| usage(format!("caster allow-protected: {why}")).with_run("caster owner state"))?;
+        a.sha = Some(full);
+    }
+    a.id = Some(id.to_string());
+    a.paths = paths;
+    a.loosen = loosen;
     record_act(ctx, "allow-protected", a)
 }
 
@@ -721,14 +766,20 @@ pub(crate) fn owner_state(ctx: &Ctx) -> Result<OwnerState, CasterError> {
         })
         .collect();
     out.recent = acts[acts.len().saturating_sub(RECENT_ACTS)..].to_vec();
-    out.protected = protected_requests(&ledger);
+    out.protected = protected_requests(&p.config, &ledger);
     Ok(out)
 }
 
 /// The protected requests of a ledger (app.md §3.10): per slice, its latest `merge.refused` for protected paths,
 /// unless a later owner `allow_protected` act for that slice covers every path it names, or a later `merged` event
-/// records the slice. Oldest refusal first.
-pub(crate) fn protected_requests(ledger: &[LedgerLine]) -> Vec<ProtectedRequest> {
+/// records the slice. Oldest refusal first. A specialist's directory or an instrument path (`cfg`'s charter scope)
+/// is covered only by an act bound to the refusal's commit, as the merge reads it
+/// ([`caster_core::owner::allowed_protected`]); a scope that does not compile leaves every request open.
+pub(crate) fn protected_requests(
+    cfg: &caster_contracts::config::ProjectConfig,
+    ledger: &[LedgerLine],
+) -> Vec<ProtectedRequest> {
+    let scope = caster_core::config::CharterScope::of(cfg).ok();
     // `Debug` prints an error code's serialised name, as `merge stage` records it.
     let protected_code = format!("{:?}", ErrorCode::ProtectedPathTouched);
     let mut latest: Vec<(usize, &LedgerLine, &MergeRefused)> = Vec::new();
@@ -751,7 +802,20 @@ pub(crate) fn protected_requests(ledger: &[LedgerLine]) -> Vec<ProtectedRequest>
             let merged = after
                 .iter()
                 .any(|l| matches!(&l.event, Event::Merged(m) if m.id.trim() == id));
-            !merged && !caster_core::owner::allowed_protected(after, id, &r.paths)
+            // Ordinary paths by the acts after the refusal, as in 0.2; a specialist's directory and the instruments
+            // by the whole ledger, as the merge reads them (an act bound to this refusal's commit counts whenever it
+            // was recorded).
+            let allowed = scope.as_ref().is_some_and(|s| {
+                let covers = |events: &[LedgerLine], paths: &[String]| {
+                    caster_core::owner::allowed_protected(events, id, paths, s, &r.sha)
+                };
+                let (bound, ordinary): (Vec<String>, Vec<String>) = r.paths.iter().cloned().partition(|p| s.holds(p));
+                if bound.is_empty() {
+                    return covers(after, &r.paths);
+                }
+                (ordinary.is_empty() || covers(after, &ordinary)) && covers(ledger, &bound)
+            });
+            !merged && !allowed
         })
         .map(|(_, line, r)| {
             let mut req = ProtectedRequest::default();
@@ -759,6 +823,7 @@ pub(crate) fn protected_requests(ledger: &[LedgerLine]) -> Vec<ProtectedRequest>
             req.paths = r.paths.clone();
             req.at = line.ts;
             req.code = r.code.trim().to_string();
+            req.sha = r.sha.trim().to_string();
             req
         })
         .collect()

@@ -16,6 +16,11 @@
 //! exam, or to an instrument, is refused with `CHARTER_SCOPE` unless the slice is that specialist's charter `S` slice
 //! an owner act opened, and then only for what its charter step may change ([`crate::lane::charter_refused`]). The
 //! owner's Allow never lifts it; it lifts only `PROTECTED_PATH_TOUCHED`, which a charter slice still needs.
+//!
+//! For those paths (a specialist's directory and the instrument paths, [`CharterScope`]) the Allow is bound to the
+//! commit refused (specialists §9.3): each refusal records the lane head it judged, and only an act naming the
+//! commit of the slice's latest protected refusal, while the lane is still at it, lifts them
+//! ([`allowed_protected`]). Every other protected path keeps 0.2's Allow.
 
 use crate::lane::{Lanes, charter_refused, protected_touched};
 use crate::repo::{Repo, child_env, usage, verify_command};
@@ -28,7 +33,7 @@ use caster_contracts::ledger::{Event, MergeRefused, MergedEvent};
 use caster_contracts::owner::StatusEntry;
 use caster_contracts::review::Review;
 use caster_contracts::{CasterError, ErrorCode};
-use caster_core::config::protected_paths;
+use caster_core::config::{CharterScope, protected_paths};
 use caster_core::conventions::{CommitKind, PRIMARY_EXECUTOR};
 use caster_core::owner::{allowed_protected, charter_opened};
 use caster_formats::{brief, review, secrets, status};
@@ -189,32 +194,86 @@ fn charter_refusal(id: &str, paths: &[String]) -> CasterError {
     )
 }
 
-fn protected_refusal(id: &str, paths: &[String]) -> CasterError {
+fn sha8(sha: &str) -> String {
+    sha.chars().take(8).collect()
+}
+
+/// The protected paths of `paths` under `cfg`, the integration head's config: those its protected globs match, then
+/// those `scope` holds that only its Windows reading finds (`canon.`, `SPECIA~1`), so no spelling takes a
+/// specialist's directory or an instrument path out of the owner's commit-bound Allow. For a path outside the scope
+/// this is 0.2's list.
+fn protected_of(cfg: &ProjectConfig, scope: &CharterScope, paths: &[String]) -> Result<Vec<String>, CasterError> {
+    let mut out = protected_touched(&protected_paths(cfg), paths)?;
+    for p in paths {
+        let norm = p.replace('\\', "/");
+        if scope.holds(&norm) && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    Ok(out)
+}
+
+/// The `PROTECTED_PATH_TOUCHED` refusal of `paths` for slice `id`. When `bound` names the refused commit (some path
+/// is a specialist's directory or an instrument path, whose Allow binds to it), the message and the
+/// `allow-protected` command carry its sha8; otherwise both are 0.2's.
+fn protected_refusal(id: &str, paths: &[String], bound: Option<&str>) -> CasterError {
     let mut cmd = format!("caster allow-protected {id}");
+    if let Some(sha) = bound {
+        cmd.push_str(&format!(" --sha {}", sha8(sha)));
+    }
     for p in paths {
         cmd.push_str(&format!(" --path {p}"));
     }
-    CasterError::new(
-        ErrorCode::ProtectedPathTouched,
-        format!(
+    let message = match bound {
+        None => format!(
             "{id} changes protected paths: {}; only the owner can allow it",
             one_line(&paths.join(", "), 300)
         ),
-    )
-    .with_run(&cmd)
+        Some(sha) => format!(
+            "{id} changes protected paths at {}: {}; only the owner can allow it, for that commit (R-SPEC-01)",
+            sha8(sha),
+            one_line(&paths.join(", "), 300)
+        ),
+    };
+    CasterError::new(ErrorCode::ProtectedPathTouched, message).with_run(&cmd)
 }
 
-/// Appends `merge.refused {id, code, paths}` for a refusal under the ops-dir lock and returns the refusal, so the
-/// owner sees the request (`owner state`'s `protected`, the card's `protected_waiting`, app.md §3.10). When the line
-/// cannot be written, the refusal still returns, its message saying the request was not recorded.
-fn record_refusal(repo: &Repo, id: &str, paths: &[String], mut refusal: CasterError) -> CasterError {
+/// The `PROTECTED_PATH_TOUCHED` refusal of `protected` at commit `sha`, unless the owner's acts cover them
+/// ([`allowed_protected`]: a specialist's directory and the instrument paths only by an Allow bound to the slice's
+/// latest refusal at `sha`).
+fn unallowed(
+    repo: &Repo,
+    scope: &CharterScope,
+    id: &str,
+    protected: &[String],
+    sha: &str,
+) -> Result<Option<CasterError>, CasterError> {
+    if protected.is_empty() || allowed_protected(&repo.allow_events()?, id, protected, scope, sha) {
+        return Ok(None);
+    }
+    let bound = protected.iter().any(|p| scope.holds(p)).then_some(sha);
+    Ok(Some(protected_refusal(id, protected, bound)))
+}
+
+/// Appends `merge.refused {id, code, paths, sha}` for a refusal of the commit `sha` (written by op `op`) under the
+/// ops-dir lock and returns the refusal, so the owner sees the request (`owner state`'s `protected`, the card's
+/// `protected_waiting`, app.md §3.10) and can bind an Allow to that commit. When the line cannot be written, the
+/// refusal still returns, its message saying the request was not recorded.
+fn record_refusal(
+    repo: &Repo,
+    op: &str,
+    id: &str,
+    paths: &[String],
+    sha: &str,
+    mut refusal: CasterError,
+) -> CasterError {
     let mut event = MergeRefused::default();
     event.id = id.to_string();
     // Debug prints the serialised name, `PROTECTED_PATH_TOUCHED`.
     event.code = format!("{:?}", refusal.code);
     event.paths = paths.to_vec();
-    let written =
-        opsfs::lock(repo.ops_dir()).and_then(|held| repo.record_held(&held, "merge.stage", Event::MergeRefused(event)));
+    event.sha = sha.trim().to_ascii_lowercase();
+    let written = opsfs::lock(repo.ops_dir()).and_then(|held| repo.record_held(&held, op, Event::MergeRefused(event)));
     if let Err(e) = written {
         refusal.message = format!(
             "{} (the request was not recorded in the ledger: {})",
@@ -246,11 +305,22 @@ fn require_base(repo: &Repo, lock: &MergeLock) -> Result<String, CasterError> {
 }
 
 /// Refuses what a merge commit would carry that the stage's checks refuse: a path outside the slice's charter scope
-/// (`CHARTER_SCOPE`), then a protected path the owner has not allowed for this slice; the lane's commits, a conflict
-/// resolution and the output of `merge.regen` alike, since the last two come after the stage's check. `rewritten`
-/// are the paths `merge finish` writes whole from HEAD's content (the STATUS file and the rendered review), whatever
-/// the worktree held.
-fn refuse_pending_protected(repo: &Repo, cfg: &ProjectConfig, id: &str, rewritten: &[&str]) -> Result<(), CasterError> {
+/// (`CHARTER_SCOPE`), then a protected path the owner has not allowed for this slice at `source`, the staged lane
+/// head; the lane's commits, a conflict resolution and the output of `merge.regen` alike, since the last two come
+/// after the stage's check. `rewritten` are the paths `merge finish` writes whole from HEAD's content (the STATUS
+/// file and the rendered review), whatever the worktree held.
+///
+/// A protected refusal naming a specialist's directory or an instrument path is recorded at `source` (unless
+/// `record` is false, under `--plan`), so the owner can bind an Allow to it even when the stage had nothing to
+/// refuse; the others stay unrecorded, as in 0.2.
+fn refuse_pending_protected(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    id: &str,
+    source: &str,
+    rewritten: &[&str],
+    record: bool,
+) -> Result<(), CasterError> {
     let rewritten: Vec<String> = rewritten
         .iter()
         .map(|p| p.trim().trim_start_matches("./").replace('\\', "/"))
@@ -265,11 +335,31 @@ fn refuse_pending_protected(repo: &Repo, cfg: &ProjectConfig, id: &str, rewritte
     if !charter.is_empty() {
         return Err(charter_refusal(id, &charter));
     }
-    let protected = protected_touched(&protected_paths(cfg), &pending)?;
-    if protected.is_empty() || allowed_protected(&repo.owner_acts()?, id, &protected) {
+    let scope = CharterScope::of(cfg)?;
+    let protected = protected_of(cfg, &scope, &pending)?;
+    let Some(refusal) = unallowed(repo, &scope, id, &protected, source)? else {
         return Ok(());
+    };
+    let bound = protected.iter().any(|p| scope.holds(p));
+    if !record {
+        return Err(unrecorded(refusal, bound));
     }
-    Err(protected_refusal(id, &protected))
+    if bound {
+        return Err(record_refusal(repo, "merge.finish", id, &protected, source, refusal));
+    }
+    Err(refusal)
+}
+
+/// A refusal `--plan` returns without recording it. One bound to the commit says so: `allow-protected --sha` binds
+/// only a refusal the ledger records. Any other is 0.2's.
+fn unrecorded(mut refusal: CasterError, bound: bool) -> CasterError {
+    if bound {
+        refusal.message.push_str(
+            " (not recorded under --plan; allow-protected --sha binds only a refusal the ledger records, so run it \
+             without --plan first)",
+        );
+    }
+    refusal
 }
 
 /// The output of a stage, from its lock and review.
@@ -298,7 +388,7 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
     let head = repo.integration_head()?;
     let trusted = repo.trusted_at(&head)?;
     let lanes = Lanes::scan(&repo, &head)?;
-    let acts = repo.owner_acts()?;
+    let events = repo.allow_events()?;
     let staged = read_lock(repo.ops_dir())?;
     let mut rows: Vec<MergePlanRow> = Vec::new();
     let mut heads: Vec<(String, String)> = Vec::new();
@@ -356,10 +446,17 @@ pub fn plan(ctx: &Ctx, input: MergePlanInput) -> Result<MergePlan, CasterError> 
                         one_line(&charter.join(", "), 200)
                     ));
                 }
-                row.protected = protected_touched(&protected_paths(&trusted), &paths)?;
-                if !row.protected.is_empty() && !allowed_protected(&acts, &id.raw, &row.protected) {
+                let scope = CharterScope::of(&trusted)?;
+                row.protected = protected_of(&trusted, &scope, &paths)?;
+                if !row.protected.is_empty() && !allowed_protected(&events, &id.raw, &row.protected, &scope, &src.head)
+                {
+                    let at = if row.protected.iter().any(|p| scope.holds(p)) {
+                        format!(" for {}", sha8(&src.head))
+                    } else {
+                        String::new()
+                    };
                     row.blockers.push(format!(
-                        "changes protected paths without an allow-protected act: {}",
+                        "changes protected paths without an allow-protected act{at}: {}",
                         one_line(&row.protected.join(", "), 200)
                     ));
                 }
@@ -466,7 +563,8 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
             ),
         ));
     }
-    // The charter scope first: the owner's Allow never lifts it (R-SPEC-01).
+    // The charter scope first: the owner's Allow never lifts it (R-SPEC-01). Each refusal records the lane head it
+    // judged, the commit an Allow binds to.
     let paths = changed(&repo, &head, &src.head)?;
     let charter = charter_scope(&repo, &trusted, &id.raw, &paths)?;
     if !charter.is_empty() {
@@ -474,15 +572,29 @@ pub fn stage(ctx: &Ctx, input: MergeStageInput) -> Result<MergeStage, CasterErro
         if ctx.plan_only() {
             return Err(refusal);
         }
-        return Err(record_refusal(&repo, &id.raw, &charter, refusal));
+        return Err(record_refusal(
+            &repo,
+            "merge.stage",
+            &id.raw,
+            &charter,
+            &src.head,
+            refusal,
+        ));
     }
-    let protected = protected_touched(&protected_paths(&trusted), &paths)?;
-    if !protected.is_empty() && !allowed_protected(&repo.owner_acts()?, &id.raw, &protected) {
-        let refusal = protected_refusal(&id.raw, &protected);
+    let scope = CharterScope::of(&trusted)?;
+    let protected = protected_of(&trusted, &scope, &paths)?;
+    if let Some(refusal) = unallowed(&repo, &scope, &id.raw, &protected, &src.head)? {
         if ctx.plan_only() {
-            return Err(refusal);
+            return Err(unrecorded(refusal, protected.iter().any(|p| scope.holds(p))));
         }
-        return Err(record_refusal(&repo, &id.raw, &protected, refusal));
+        return Err(record_refusal(
+            &repo,
+            "merge.stage",
+            &id.raw,
+            &protected,
+            &src.head,
+            refusal,
+        ));
     }
 
     let lock = MergeLock {
@@ -826,7 +938,7 @@ pub fn finish(ctx: &Ctx, input: MergeFinishInput) -> Result<MergeResult, CasterE
     if let Some((rel, _)) = &rendered {
         rewritten.push(rel.as_str());
     }
-    refuse_pending_protected(&repo, &trusted, &id.raw, &rewritten)?;
+    refuse_pending_protected(&repo, &trusted, &id.raw, &lock.source, &rewritten, !ctx.plan_only())?;
     let kind = CommitKind::Merge {
         id: id.clone(),
         executor: Some(executor.clone()),

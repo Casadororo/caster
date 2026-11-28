@@ -683,7 +683,7 @@ impl Op for AllowProtectedOp {
     type Output = Out<OwnerActOutput>;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
-        owner::allow_protected(ctx, &input.id, &input.paths).map(Into::into)
+        owner::allow_protected(ctx, &input).map(Into::into)
     }
 }
 

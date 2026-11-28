@@ -1442,15 +1442,20 @@ Arguments:
   <ID>
 
 Options:
-      --path <GLOB>  A protected path glob. Repeatable
-  -h, --help         Print help
+      --path <GLOB>                A protected path glob. Repeatable
+      --sha <SHA>                  The refused commit: at least the first 8 hex digits of the sha
+                                   the slice's latest refusal prints. A specialist's directory and
+                                   the instrument paths need it
+      --loosen <ITEM.FIELD=VALUE>  An exam change to accept as a loosening,
+                                   `<item>.<field>=<value>`. Repeatable; needs --sha
+  -h, --help                       Print help
 
 Global options:
       --json             Print exactly one JSON envelope on stdout
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
-      --plan             Print the plan and change nothing [alias: --dry-run]
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
+      --plan             Print the plan and change nothing [alias: --dry-run]
       --yes              Answer yes to every confirmation
       --quiet            Print the shortest useful text
       --no-color         Never colour the text output

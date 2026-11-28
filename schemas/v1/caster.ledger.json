@@ -992,7 +992,7 @@
       ]
     },
     "MergeRefused": {
-      "description": "`merge.refused`: `merge stage` refused a slice, recorded before the error returns, so the owner sees the\nrequest (for `PROTECTED_PATH_TOUCHED`, a protected request in `owner state`).",
+      "description": "`merge.refused`: `merge stage` refused a slice, recorded before the error returns, so the owner sees the\nrequest (for `PROTECTED_PATH_TOUCHED`, a protected request in `owner state`). `merge finish` records one too when\nit refuses a specialist's directory or an instrument path, so the owner can bind an Allow to it.",
       "type": "object",
       "properties": {
         "id": {
@@ -1011,6 +1011,10 @@
             "type": "string"
           },
           "default": []
+        },
+        "sha": {
+          "description": "The commit refused, in full: the lane head the merge judged. An Allow for a specialist's directory or an\ninstrument path counts only when it names this commit and the slice's work is still at it\n(docs/design/specialists.md §9.3). Empty on lines written before 0.3, and then omitted.",
+          "type": "string"
         }
       },
       "required": [
@@ -1266,6 +1270,20 @@
         },
         "paths": {
           "description": "The protected path globs an `allow_protected` lifts.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sha": {
+          "description": "The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected\n`merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the\nslice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loosen": {
+          "description": "The exam changes an `allow_protected` accepts as loosenings, each `<item>.<field>=<value>` (specialists\n§6.5). Recorded only: nothing reads them before the ratchet.",
           "type": "array",
           "items": {
             "type": "string"

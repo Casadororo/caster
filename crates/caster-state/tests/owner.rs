@@ -181,10 +181,13 @@ fn hold_state_counts_app_acts() {
         json!({"id": "G1-S1", "paths": ["caster.toml"]}),
     )
     .expect("allow-protected from the app");
+    let scope = caster_core::config::CharterScope::of(&caster_contracts::config::ProjectConfig::default()).unwrap();
     assert!(caster_core::owner::allowed_protected(
         &w.ledger(),
         "G1-S1",
-        &["caster.toml".to_string()]
+        &["caster.toml".to_string()],
+        &scope,
+        ""
     ));
 
     let acts = act_lines(&w);
@@ -921,4 +924,200 @@ fn charter_open_refuses_a_charter_that_is_not_the_specialists_alone() {
     assert_eq!(err.code, ErrorCode::Usage, "{}", err.message);
     assert!(err.message.contains("DOC0 has no next charter step"), "{}", err.message);
     assert_eq!((owner_acts(&w), opened(&w).len()), (0, 1), "nothing recorded");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The commit-bound Allow (specialists §9.3): `allow-protected --sha` names the refused commit, `--loosen` is recorded.
+
+/// A protected refusal of `id` at commit `sha`, as `merge stage` records it.
+fn refusal_at(w: &World, minutes: i64, id: &str, paths: &[&str], sha: &str) {
+    let mut r = MergeRefused::default();
+    r.id = id.into();
+    r.code = "PROTECTED_PATH_TOUCHED".into();
+    r.paths = paths.iter().map(|p| (*p).to_string()).collect();
+    r.sha = sha.into();
+    w.event(minutes, Event::MergeRefused(r));
+}
+
+/// The commits of a refused lane, as git names them.
+const OLD: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+const NEW: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
+
+#[test]
+fn allow_protected_op_refuses_unknown_sha() {
+    let w = world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    let allow = |input: Value| r.run_json(&ctx, "allow-protected", input);
+
+    // No refusal of the slice yet: no commit to bind.
+    let e = allow(json!({"id": "G1-S1", "sha": &OLD[..8], "paths": ["specialists/alpha/**"]})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(e.message.contains("no open protected refusal"), "{}", e.message);
+
+    refusal_at(&w, 1, "G1-S1", &["specialists/alpha/canon/a.md"], OLD);
+    refusal_at(&w, 2, "G1-S1", &["specialists/alpha/canon/a.md"], NEW);
+    refusal_at(&w, 3, "G1-S2", &["caster.toml"], OLD);
+    // Too short, not hex, an older refusal's commit, another slice's commit: refused, nothing recorded.
+    for (sha, why) in [
+        (&NEW[..7], "is not a commit"),
+        ("9f8e7d6g", "is not a commit"),
+        (&OLD[..8], "which is 9f8e7d6c"),
+    ] {
+        let e = allow(json!({"id": "G1-S1", "sha": sha, "paths": ["specialists/alpha/**"]})).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{sha}");
+        assert!(e.message.contains(why), "{sha}: {}", e.message);
+    }
+    let e = allow(json!({"id": "G1-S2", "sha": &NEW[..8], "paths": ["caster.toml"]})).unwrap_err();
+    assert!(e.message.contains("which is 0a1b2c3d"), "{}", e.message);
+    // A bound act without paths would cover no scoped path, and a blank --sha is no 0.2 act.
+    let e = allow(json!({"id": "G1-S1", "sha": &NEW[..8]})).unwrap_err();
+    assert!(
+        e.message.contains("give each refused path with --path"),
+        "{}",
+        e.message
+    );
+    let e = allow(json!({"id": "G1-S1", "sha": " ", "paths": ["caster.toml"]})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(e.message.contains("--sha is empty"), "{}", e.message);
+    assert_eq!(owner_acts(&w), 0, "nothing recorded");
+
+    // The latest refusal's sha8, in any case, records its full commit.
+    let out = allow(json!({"id": "G1-S1", "sha": NEW[..8].to_uppercase(), "paths": ["specialists/alpha/**"]}))
+        .expect("the refused commit");
+    assert_eq!(out.json["act"]["sha"], json!(NEW), "{}", out.json);
+    let (_, act) = act_lines(&w).pop().unwrap();
+    assert_eq!(act.sha.as_deref(), Some(NEW));
+    assert_eq!(act.paths, ["specialists/alpha/**"]);
+
+    // A merge of the slice closes its refusal.
+    let mut m = MergedEvent::default();
+    m.id = "G1-S1".into();
+    w.event(4, Event::Merged(m));
+    let e = allow(json!({"id": "G1-S1", "sha": &NEW[..8], "paths": ["specialists/alpha/**"]})).unwrap_err();
+    assert!(e.message.contains("no open protected refusal"), "{}", e.message);
+
+    // Without --sha the 0.2 form still records, as before.
+    allow(json!({"id": "G1-S2", "paths": ["caster.toml"]})).expect("the 0.2 form");
+    let (_, act) = act_lines(&w).pop().unwrap();
+    assert_eq!((act.sha, act.loosen.len()), (None, 0));
+}
+
+#[test]
+fn loosen_value_shape_is_checked() {
+    let w = world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    refusal_at(&w, 1, "G1-S1", &["specialists/alpha/proof/exam.toml"], OLD);
+    let sha = &OLD[..8];
+    for bad in ["threshold=0.08", "item.=1", "item.field=", "item field.x=1", "a..b=1"] {
+        let e = r
+            .run_json(
+                &ctx,
+                "allow-protected",
+                json!({"id": "G1-S1", "sha": sha, "loosen": [bad]}),
+            )
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{bad}");
+        assert!(
+            e.message.contains("is not <item>.<field>=<value>"),
+            "{bad}: {}",
+            e.message
+        );
+    }
+    // A loosening names an exam change of one commit: --sha is required.
+    let e = r
+        .run_json(
+            &ctx,
+            "allow-protected",
+            json!({"id": "G1-S1", "loosen": ["exam.item.threshold=0.08"]}),
+        )
+        .unwrap_err();
+    assert!(e.message.contains("--loosen needs --sha"), "{}", e.message);
+    // A secret in a loosening is refused like any text of an act; assembled at run time, so this file holds no
+    // value the lint would refuse.
+    let secret = format!("{}{}", "gsk_", "abcdefghijklmnopqrstuvwxyz012345");
+    let e = r
+        .run_json(
+            &ctx,
+            "allow-protected",
+            json!({"id": "G1-S1", "sha": sha, "paths": ["specialists/alpha/proof/**"],
+                "loosen": [format!("exam.item.args={secret}")]}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::SecretDetected, "{}", e.message);
+    assert_eq!(owner_acts(&w), 0, "nothing recorded");
+
+    // Well-formed: recorded as given, trimmed; under --plan nothing is written.
+    let mut plan = owner_terminal(&w);
+    plan.opts.plan = true;
+    let input = json!({"id": "G1-S1", "sha": sha, "paths": ["specialists/alpha/proof/**"],
+        "loosen": [" exam.capture.threshold=0.08 ", "exam.capture.args=--scene lookdev"]});
+    let out = r.run_json(&plan, "allow-protected", input.clone()).expect("--plan");
+    assert_eq!(out.json["recorded"], json!(false), "{}", out.json);
+    assert_eq!(owner_acts(&w), 0);
+    r.run_json(&ctx, "allow-protected", input).expect("recorded");
+    let (_, act) = act_lines(&w).pop().unwrap();
+    assert_eq!(
+        act.loosen,
+        ["exam.capture.threshold=0.08", "exam.capture.args=--scene lookdev"]
+    );
+    assert_eq!(act.sha.as_deref(), Some(OLD));
+}
+
+/// `owner state` carries each request's refused commit, and a specialist's path waits for an Allow bound to it.
+#[test]
+fn protected_request_carries_refusal_sha() {
+    let w = world();
+    refusal_at(
+        &w,
+        1,
+        "G1-S1",
+        &["caster.toml", "specialists/alpha/canon/charter.md"],
+        OLD,
+    );
+    refusal_at(&w, 2, "G1-S2", &["AGENTS.md"], NEW);
+    let state = owner_state(&w);
+    let shas: Vec<(&str, &str)> = state
+        .protected
+        .iter()
+        .map(|r| (r.id.as_str(), r.sha.as_str()))
+        .collect();
+    assert_eq!(shas, [("G1-S1", OLD), ("G1-S2", NEW)]);
+    let v = serde_json::to_value(&state).unwrap();
+    assert_eq!(v["protected"][0]["sha"], json!(OLD));
+
+    // 0.2's Allow answers the ordinary request whatever the commit; the specialist's path still waits.
+    allow(&w, 3, "G1-S2", &[]);
+    allow(&w, 4, "G1-S1", &[]);
+    assert_eq!(
+        protected(&w),
+        [req("G1-S1", &["caster.toml", "specialists/alpha/canon/charter.md"])]
+    );
+    // An Allow bound to another commit, or without its paths, leaves it open; one bound to it, with them, answers it.
+    let bound = |minutes: i64, sha: &str, paths: &[&str]| {
+        let mut a = World::act(ActKind::AllowProtected);
+        a.id = Some("G1-S1".into());
+        a.sha = Some(sha.into());
+        a.paths = paths.iter().map(|p| (*p).to_string()).collect();
+        w.owner_act(minutes, a);
+    };
+    bound(5, NEW, &["specialists/alpha/**"]);
+    bound(6, OLD, &[]);
+    assert_eq!(protected(&w).len(), 1);
+    bound(7, OLD, &["specialists/alpha/canon/*"]);
+    assert!(protected(&w).is_empty());
+    // A refusal at a new commit opens a new request with that commit.
+    let third = "c".repeat(40);
+    refusal_at(&w, 8, "G1-S1", &["specialists/alpha/canon/charter.md"], &third);
+    assert_eq!(owner_state(&w).protected[0].sha, third);
+    // An act bound to a commit counts once a refusal of that commit is the latest, whenever it was recorded, as the
+    // merge reads it: the act at minute 5 names NEW, the one at minute 7 OLD (the lane back at an older commit).
+    refusal_at(&w, 9, "G1-S1", &["specialists/alpha/canon/charter.md"], NEW);
+    assert!(protected(&w).is_empty());
+    refusal_at(&w, 10, "G1-S1", &["specialists/alpha/canon/charter.md"], OLD);
+    assert!(protected(&w).is_empty());
+    // Ordinary paths keep 0.2's rule: only acts after the refusal answer it.
+    refusal_at(&w, 11, "G1-S1", &["caster.toml"], OLD);
+    assert_eq!(protected(&w), [req("G1-S1", &["caster.toml"])]);
 }

@@ -72,6 +72,20 @@
             "type": "string"
           }
         },
+        "sha": {
+          "description": "The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected\n`merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the\nslice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loosen": {
+          "description": "The exam changes an `allow_protected` accepts as loosenings, each `<item>.<field>=<value>` (specialists\n§6.5). Recorded only: nothing reads them before the ratchet.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "remote_url": {
           "description": "The remote URL an `attest_private` names.",
           "type": [

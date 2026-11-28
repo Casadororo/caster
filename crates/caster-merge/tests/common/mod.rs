@@ -125,6 +125,30 @@ impl World {
         self.owner_act(act);
     }
 
+    /// An `allow_protected` act bound to commit `sha`, as `allow-protected --sha` records it (in full), with no check
+    /// that a refusal names it.
+    pub fn allow_protected_at(&self, id: &str, sha: &str, paths: &[&str]) {
+        let mut act = OwnerAct::default();
+        act.act = ActKind::AllowProtected;
+        act.id = Some(id.to_string());
+        act.sha = Some(sha.to_string());
+        act.paths = paths.iter().map(|p| (*p).to_string()).collect();
+        act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+        self.owner_act(act);
+    }
+
+    /// The commit the latest `merge.refused` of `id` records, empty when there is none.
+    pub fn refused_sha(&self, id: &str) -> String {
+        self.ledger()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                Event::MergeRefused(r) if r.id == id => Some(r.sha),
+                _ => None,
+            })
+            .next_back()
+            .unwrap_or_default()
+    }
+
     /// The owner act `charter open <specialist>` with a TTY provenance, at the time every fixture act has.
     pub fn charter_act(&self, specialist: &str) {
         let mut act = OwnerAct::default();

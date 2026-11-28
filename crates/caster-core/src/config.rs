@@ -288,6 +288,78 @@ pub fn charter_scoped(cfg: &ProjectConfig) -> Vec<String> {
     out
 }
 
+/// [`charter_scoped`] as one matcher, the merge's reading of it: `*` stays inside one directory, `**` crosses them,
+/// a leading `./` is dropped, case is ignored, and each path is read as Windows reads it ([`windows_reading`]). The
+/// merge's `CHARTER_SCOPE` refuses by it, and the owner's Allow binds to the refused commit for exactly the paths it
+/// holds (a specialist's directory and the instrument paths, docs/design/specialists.md §9.3), so the two never
+/// disagree on which paths those are.
+#[derive(Debug, Clone)]
+pub struct CharterScope {
+    set: globset::GlobSet,
+}
+
+impl CharterScope {
+    /// The scope of `cfg`. `CONFIG_INVALID` when an instrument glob does not compile.
+    pub fn of(cfg: &ProjectConfig) -> Result<Self, CasterError> {
+        let invalid = |p: &str| {
+            CasterError::new(
+                ErrorCode::ConfigInvalid,
+                format!("proof.instrument_paths: {p:?} is not a valid glob"),
+            )
+        };
+        let mut set = globset::GlobSetBuilder::new();
+        for p in charter_scoped(cfg) {
+            let glob = globset::GlobBuilder::new(p.trim().trim_start_matches("./"))
+                .literal_separator(true)
+                .case_insensitive(true)
+                .build()
+                .map_err(|_| invalid(&p))?;
+            set.add(glob);
+        }
+        let set = set
+            .build()
+            .map_err(|_| CasterError::new(ErrorCode::ConfigInvalid, "proof.instrument_paths does not compile"))?;
+        Ok(Self { set })
+    }
+
+    /// `path` (`/` or `\` separated) as Windows reads it, when that reading is in the scope.
+    pub fn reading(&self, path: &str) -> Option<String> {
+        let read = windows_reading(&path.replace('\\', "/"));
+        self.set.is_match(&read).then_some(read)
+    }
+
+    /// Whether `path` is in the scope, read as Windows reads it.
+    pub fn holds(&self, path: &str) -> bool {
+        self.reading(path).is_some()
+    }
+}
+
+/// `path` (`/`-separated) as Windows reads it, for the charter scope: each component without its trailing dots and
+/// spaces and without an NTFS stream suffix (`canon.`, `canon `, `canon::$DATA` are `canon`), and a first component
+/// that is an 8.3 short name `specialists` may have (`SPECIA~1`) as `specialists`. Git for Windows refuses most of
+/// these spellings at checkout, but a refusal no Allow lifts does not rest on that; `merge finish` also sees the real
+/// path an alias wrote. A component that would read as nothing stays as it is.
+fn windows_reading(path: &str) -> String {
+    path.split('/')
+        .enumerate()
+        .map(|(n, c)| {
+            let read = c.split(':').next().unwrap_or("").trim_end_matches(['.', ' ']);
+            let lower = read.to_ascii_lowercase();
+            let short = lower
+                .strip_prefix("specia~")
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+            if n == 0 && short {
+                "specialists"
+            } else if read.is_empty() {
+                c
+            } else {
+                read
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// The exemption of a charter step (docs/design/specialists.md §9.3, §7.7 lock 1): when `slice` is a charter `S`
 /// slice, `<TRACK>0-S<n>` of the project's `[ids]` grammar whose track is the `charter` of the one specialist
 /// [`specialist_of`] gives it, that specialist's ID and the protected globs its lane and fixer may change, for

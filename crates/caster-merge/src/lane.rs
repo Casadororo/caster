@@ -13,7 +13,7 @@ use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
 use caster_contracts::ids::SliceId;
 use caster_contracts::{CasterError, ErrorCode};
-use caster_core::config::{charter_exempt, charter_scoped};
+use caster_core::config::{CharterScope, charter_exempt};
 use caster_core::conventions::CommitKind;
 use chrono::{DateTime, Utc};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -182,9 +182,9 @@ pub(crate) fn protected_touched(patterns: &[String], paths: &[String]) -> Result
 }
 
 /// The paths of `paths` that `CHARTER_SCOPE` refuses for slice `id` under `cfg`, the config at the integration head
-/// (docs/design/specialists.md §7.5, §7.7 lock 2, R-SPEC-01): those in [`charter_scoped`] (every specialist
-/// directory's canon and proof, and the instruments), each read as Windows reads it ([`windows_reading`]), that the
-/// slice may not change. A slice may change only what
+/// (docs/design/specialists.md §7.5, §7.7 lock 2, R-SPEC-01): those in [`CharterScope`] (every specialist
+/// directory's canon and proof, and the instruments), each read as Windows reads it, that the slice may not change.
+/// A slice may change only what
 /// [`charter_exempt`] grants it, the same globs the hooks exempt (its own canon but the owner's notes, its own
 /// proof, and for the Head the instruments that cannot reach a specialist's directory, but caster's process paths),
 /// and only when `opened(specialist)` says an owner act opened the slice for that specialist; it is asked only then.
@@ -196,13 +196,14 @@ pub(crate) fn charter_refused(
     paths: &[String],
     opened: impl FnOnce(&str) -> Result<bool, CasterError>,
 ) -> Result<Vec<String>, CasterError> {
-    let scope = glob_set(charter_scoped(cfg).iter().map(String::as_str), "proof.instrument_paths")?;
+    let scope = CharterScope::of(cfg)?;
     // Each scoped path as given (with `/`), and as Windows reads it, which both checks match.
     let mut scoped: Vec<(String, String)> = Vec::new();
     for p in paths {
         let norm = p.replace('\\', "/");
-        let read = windows_reading(&norm);
-        if scope.is_match(&read) && !scoped.iter().any(|(n, _)| *n == norm) {
+        if let Some(read) = scope.reading(&norm)
+            && !scoped.iter().any(|(n, _)| *n == norm)
+        {
             scoped.push((norm, read));
         }
     }
@@ -226,32 +227,6 @@ pub(crate) fn charter_refused(
     let within = glob_set(within.iter().map(|g| g.as_str()), "the charter exemption")?;
     let out = glob_set(out.iter().map(|g| &g[1..]), "the charter exemption")?;
     Ok(refused(&|read| within.is_match(read) && !out.is_match(read)))
-}
-
-/// `path` (`/`-separated) as Windows reads it, for the charter scope: each component without its trailing dots and
-/// spaces and without an NTFS stream suffix (`canon.`, `canon `, `canon::$DATA` are `canon`), and a first component
-/// that is an 8.3 short name `specialists` may have (`SPECIA~1`) as `specialists`. Git for Windows refuses most of
-/// these spellings at checkout, but a refusal no Allow lifts does not rest on that; `merge finish` also sees the real
-/// path an alias wrote. A component that would read as nothing stays as it is.
-fn windows_reading(path: &str) -> String {
-    path.split('/')
-        .enumerate()
-        .map(|(n, c)| {
-            let read = c.split(':').next().unwrap_or("").trim_end_matches(['.', ' ']);
-            let lower = read.to_ascii_lowercase();
-            let short = lower
-                .strip_prefix("specia~")
-                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
-            if n == 0 && short {
-                "specialists"
-            } else if read.is_empty() {
-                c
-            } else {
-                read
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 #[cfg(test)]

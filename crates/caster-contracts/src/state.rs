@@ -413,6 +413,10 @@ pub struct ProtectedRequest {
     pub at: DateTime<Utc>,
     /// The refusal's error code, `PROTECTED_PATH_TOUCHED`.
     pub code: String,
+    /// The commit refused, in full (`merge.refused`'s `sha`): the one an Allow for a specialist's directory or an
+    /// instrument path must name. Omitted when the refusal recorded none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sha: String,
 }
 
 /// `owner state` (`caster.owner.state/1`).

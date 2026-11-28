@@ -216,7 +216,7 @@ fn build_card(
     card.owner.open_questions = open;
     card.owner.gates_waiting = next::gates_waiting(p, e, slices);
     card.owner.gates_waiting.truncate(CARD_LIST_MAX);
-    card.owner.protected_waiting = crate::owner::protected_requests(&e.ledger)
+    card.owner.protected_waiting = crate::owner::protected_requests(&p.config, &e.ledger)
         .into_iter()
         .map(|r| r.id)
         .collect();

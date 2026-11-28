@@ -5,8 +5,10 @@
 //! print or SDK entrypoint, no relay marker) is the UserPromptSubmit handler's check, and the provenance is its
 //! to fill.
 
+use crate::config::CharterScope;
+use caster_contracts::ErrorCode;
 use caster_contracts::config::{OwnerSection, ProjectConfig};
-use caster_contracts::ledger::{ActKind, Event, LedgerLine, OwnerAct};
+use caster_contracts::ledger::{ActKind, Event, LedgerLine, MergeRefused, OwnerAct};
 use caster_contracts::locale::Locale;
 use caster_contracts::state::HoldState;
 
@@ -49,9 +51,16 @@ pub fn signed_off(events: &[LedgerLine], gate: &str) -> bool {
 }
 
 /// Whether `allow_protected` acts for slice `id` cover every one of `paths` (repository-relative, `/` or `\`
-/// separated). An act without paths covers every protected path of the slice; an act's paths are globs in which
-/// `*` stays inside one directory and `**` crosses them. With no act for the slice, nothing is covered.
-pub fn allowed_protected(events: &[LedgerLine], id: &str, paths: &[String]) -> bool {
+/// separated) of the commit `sha`, the lane head the merge judges. With no act for the slice, nothing is covered.
+///
+/// A path `scope` holds (a specialist's directory or an instrument path, docs/design/specialists.md §9.3) is
+/// covered only by an act whose `sha` is that of the slice's latest protected `merge.refused`, when that refusal's
+/// commit is `sha`, and only through the act's paths: an act without paths covers none of them. So an Allow binds to
+/// the commit the owner saw refused; a lane that moves after it, a fix included, needs a new refusal and a new Allow.
+///
+/// Every other protected path keeps 0.2's meaning, whatever an act's `sha` says: an act without paths covers every
+/// one of them, and an act's paths are globs in which `*` stays inside one directory and `**` crosses them.
+pub fn allowed_protected(events: &[LedgerLine], id: &str, paths: &[String], scope: &CharterScope, sha: &str) -> bool {
     let id = id.trim();
     let mine: Vec<&OwnerAct> = acts(events)
         .filter(|(_, a)| a.act == ActKind::AllowProtected && a.id.as_deref().map(str::trim) == Some(id))
@@ -60,10 +69,38 @@ pub fn allowed_protected(events: &[LedgerLine], id: &str, paths: &[String]) -> b
     if id.is_empty() || mine.is_empty() {
         return false;
     }
-    if mine.iter().any(|a| a.paths.iter().all(|p| p.trim().is_empty())) {
+    let (bound, ordinary): (Vec<&String>, Vec<&String>) = paths.iter().partition(|p| scope.holds(p));
+    let every = mine.iter().any(|a| a.paths.iter().all(|p| p.trim().is_empty()));
+    if !every && !covered(&mine, &ordinary, false) {
+        return false;
+    }
+    if bound.is_empty() {
         return true;
     }
-    let globs: Vec<globset::GlobMatcher> = mine
+    let sha = sha.trim();
+    let Some(refused) = latest_refusal(events, id)
+        .map(|(_, r)| r.sha.trim())
+        .filter(|r| same_sha(r, sha))
+    else {
+        return false;
+    };
+    let at_refusal: Vec<&OwnerAct> = mine
+        .into_iter()
+        .filter(|a| a.sha.as_deref().is_some_and(|s| same_sha(s.trim(), refused)))
+        .collect();
+    covered(&at_refusal, &bound, true)
+}
+
+/// Whether the paths of `acts` (globs, `*` inside one directory, `**` across them) cover every one of `paths`. With
+/// `exact`, an act's path equal to a path also covers it, so a file name holding a glob character (`[`, `{`), which
+/// the refusal prints as it is, is allowed by that name; 0.2's ordinary paths keep globs alone.
+fn covered(acts: &[&OwnerAct], paths: &[&String], exact: bool) -> bool {
+    let named: Vec<String> = acts
+        .iter()
+        .flat_map(|a| a.paths.iter())
+        .map(|p| normalise_path(p))
+        .collect();
+    let globs: Vec<globset::GlobMatcher> = acts
         .iter()
         .flat_map(|a| a.paths.iter())
         .filter_map(|p| {
@@ -77,8 +114,76 @@ pub fn allowed_protected(events: &[LedgerLine], id: &str, paths: &[String]) -> b
         .collect();
     paths.iter().all(|p| {
         let p = normalise_path(p);
-        globs.iter().any(|g| g.is_match(&p))
+        (exact && named.contains(&p)) || globs.iter().any(|g| g.is_match(&p))
     })
+}
+
+/// Two full commit names, in any case. An empty one names nothing.
+fn same_sha(a: &str, b: &str) -> bool {
+    !a.is_empty() && a.eq_ignore_ascii_case(b)
+}
+
+/// The slice's latest `merge.refused` for protected paths, the refusal an Allow answers, with its index in
+/// `events`.
+fn latest_refusal<'a>(events: &'a [LedgerLine], id: &str) -> Option<(usize, &'a MergeRefused)> {
+    let code = format!("{:?}", ErrorCode::ProtectedPathTouched);
+    events.iter().enumerate().rev().find_map(|(n, l)| match &l.event {
+        Event::MergeRefused(r) if r.id.trim() == id && r.code.trim() == code => Some((n, r)),
+        _ => None,
+    })
+}
+
+/// The fewest hex digits of a commit an Allow may name: the sha8 a refusal prints.
+pub const SHA_PREFIX_MIN: usize = 8;
+
+/// The refused commit an Allow for slice `id` binds to (docs/design/specialists.md §9.3), in full and lower case,
+/// from `given`, [`SHA_PREFIX_MIN`] to 64 hex digits in any case: the `sha` of the slice's latest protected
+/// `merge.refused`, when `given` begins it and no `merged` line for the slice follows that refusal. Only that
+/// refusal's commit can bind (an older refusal's commit is no longer the lane's work), so there is one candidate and
+/// no ambiguity. The reason, naming the commit that would bind, otherwise.
+pub fn refused_commit(events: &[LedgerLine], id: &str, given: &str) -> Result<String, String> {
+    let (id, given) = (id.trim(), given.trim());
+    if given.len() < SHA_PREFIX_MIN || given.len() > 64 || !given.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "`{}` is not a commit: give at least the first {SHA_PREFIX_MIN} hex digits of the refused commit",
+            given.chars().filter(|c| !c.is_control()).take(40).collect::<String>()
+        ));
+    }
+    let open = latest_refusal(events, id).filter(|(n, r)| {
+        !r.sha.trim().is_empty()
+            && !events[n + 1..]
+                .iter()
+                .any(|l| matches!(&l.event, Event::Merged(m) if m.id.trim() == id))
+    });
+    let Some((_, r)) = open else {
+        return Err(format!("{id} has no open protected refusal that names a commit"));
+    };
+    let full = r.sha.trim();
+    if !full.get(..given.len()).is_some_and(|p| p.eq_ignore_ascii_case(given)) {
+        return Err(format!(
+            "{given} is not the commit of {id}'s latest protected refusal, which is {}",
+            full.get(..SHA_PREFIX_MIN).unwrap_or(full)
+        ));
+    }
+    Ok(full.to_ascii_lowercase())
+}
+
+/// Whether `s` has the shape of a loosening an Allow may record (docs/design/specialists.md §6.5):
+/// `<item>.<field>=<value>`, the key two or more dot-separated names of ASCII letters, digits, `_` and `-` (an item
+/// ID holds dots of its own, so the field is the key's last name), and a value of one line, at most 200 characters,
+/// not blank. Nothing checks the item against an exam: the exam lint and the ratchet come later.
+pub fn loosen_well_formed(s: &str) -> bool {
+    let Some((key, value)) = s.split_once('=') else {
+        return false;
+    };
+    let names: Vec<&str> = key.split('.').collect();
+    names.len() >= 2
+        && names
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        && !value.trim().is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
 }
 
 /// Whether an owner act opened the charter slice `id` for `specialist` (docs/design/specialists.md §9.3, R-SPEC-01): a
@@ -608,48 +713,254 @@ mod tests {
         assert!(!signed_off(&[], ""));
     }
 
+    /// The scope of a project without specialists: every `specialists/*` canon and proof, no instrument.
+    fn no_specialists() -> CharterScope {
+        CharterScope::of(&ProjectConfig::default()).unwrap()
+    }
+
+    /// A `merge.refused` of `id` for protected paths at commit `sha`.
+    fn refusal(min: i64, id: &str, sha: &str) -> LedgerLine {
+        let mut r = MergeRefused::default();
+        r.id = id.into();
+        r.code = "PROTECTED_PATH_TOUCHED".into();
+        r.paths = vec!["caster.toml".into()];
+        r.sha = sha.into();
+        LedgerLine::new(t(min), Source::default(), Event::MergeRefused(r))
+    }
+
+    fn allow(id: &str, sha: Option<&str>, paths: &[&str]) -> OwnerAct {
+        let mut a = act(ActKind::AllowProtected, None);
+        a.id = Some(id.into());
+        a.sha = sha.map(str::to_string);
+        a.paths = paths.iter().map(|p| (*p).to_string()).collect();
+        a
+    }
+
+    fn p(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
     #[test]
     fn allowed_protected_covers_slice_and_paths() {
-        let mut a = act(ActKind::AllowProtected, None);
-        a.id = Some("G1-S2".into());
-        a.paths = vec!["caster.toml".into(), ".github/workflows/**".into()];
+        let scope = no_specialists();
+        let ok = |ev: &[LedgerLine], id: &str, paths: &[String]| allowed_protected(ev, id, paths, &scope, "");
+        let a = allow("G1-S2", None, &["caster.toml", ".github/workflows/**"]);
         let ev = vec![line(0, a.clone(), true)];
-        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(allowed_protected(&ev, "G1-S2", &p(&["caster.toml"])));
-        assert!(allowed_protected(
-            &ev,
-            "G1-S2",
-            &p(&[".github/workflows/ci.yml", "./caster.toml"])
-        ));
-        assert!(allowed_protected(&ev, "G1-S2", &p(&[".github\\workflows\\ci.yml"])));
+        assert!(ok(&ev, "G1-S2", &p(&["caster.toml"])));
+        assert!(ok(&ev, "G1-S2", &p(&[".github/workflows/ci.yml", "./caster.toml"])));
+        assert!(ok(&ev, "G1-S2", &p(&[".github\\workflows\\ci.yml"])));
         assert!(
-            !allowed_protected(&ev, "G1-S2", &p(&["caster.toml", "AGENTS.md"])),
+            !ok(&ev, "G1-S2", &p(&["caster.toml", "AGENTS.md"])),
             "AGENTS.md is not covered"
         );
-        assert!(!allowed_protected(&ev, "G1-S3", &p(&["caster.toml"])), "another slice");
-        assert!(!allowed_protected(
-            &[line(0, a.clone(), false)],
-            "G1-S2",
-            &p(&["caster.toml"])
-        ));
-        let mut all = act(ActKind::AllowProtected, None);
-        all.id = Some("G1-S3".into());
-        let ev = vec![line(0, all, true)];
-        assert!(allowed_protected(
-            &ev,
-            "G1-S3",
-            &p(&["AGENTS.md", ".caster/hooks/pre-commit"])
-        ));
-        assert!(!allowed_protected(&[], "G1-S3", &[]));
-        let mut star = act(ActKind::AllowProtected, None);
-        star.id = Some("G1-S4".into());
-        star.paths = vec!["docs/process/*".into()];
-        let ev = vec![line(0, star, true)];
-        assert!(allowed_protected(&ev, "G1-S4", &p(&["docs/process/STATUS.md"])));
+        assert!(!ok(&ev, "G1-S3", &p(&["caster.toml"])), "another slice");
+        assert!(!ok(&[line(0, a.clone(), false)], "G1-S2", &p(&["caster.toml"])));
+        let ev = vec![line(0, allow("G1-S3", None, &[]), true)];
+        assert!(ok(&ev, "G1-S3", &p(&["AGENTS.md", ".caster/hooks/pre-commit"])));
+        assert!(!ok(&[], "G1-S3", &[]));
+        let ev = vec![line(0, allow("G1-S4", None, &["docs/process/*"]), true)];
+        assert!(ok(&ev, "G1-S4", &p(&["docs/process/STATUS.md"])));
         assert!(
-            !allowed_protected(&ev, "G1-S4", &p(&["docs/process/reviews/a.md"])),
+            !ok(&ev, "G1-S4", &p(&["docs/process/reviews/a.md"])),
             "* stays in one dir"
         );
+    }
+
+    /// Protected paths outside a specialist's directory and the instruments keep 0.2's Allow: an act's `sha`, set,
+    /// absent or naming another commit, the commit judged and the refusals in the ledger change nothing for them.
+    #[test]
+    fn allow_covers_ordinary_protected_paths_without_sha() {
+        let scope = no_specialists();
+        let ordinary = p(&["caster.toml", ".github/workflows/ci.yml", "tools/proof/judge.py"]);
+        let head = "a".repeat(40);
+        for sha in [None, Some(head.as_str()), Some("0123456789abcdef")] {
+            for judged in ["", head.as_str(), "b"] {
+                let every = vec![refusal(0, "G1-S2", &head), line(1, allow("G1-S2", sha, &[]), true)];
+                assert!(
+                    allowed_protected(&every, "G1-S2", &ordinary, &scope, judged),
+                    "{sha:?} {judged}"
+                );
+                let globs = vec![line(
+                    1,
+                    allow("G1-S2", sha, &["caster.toml", ".github/**", "tools/**"]),
+                    true,
+                )];
+                assert!(
+                    allowed_protected(&globs, "G1-S2", &ordinary, &scope, judged),
+                    "{sha:?} {judged}"
+                );
+                let short = vec![line(1, allow("G1-S2", sha, &["caster.toml"]), true)];
+                assert!(
+                    !allowed_protected(&short, "G1-S2", &ordinary, &scope, judged),
+                    "{sha:?} {judged}"
+                );
+            }
+        }
+    }
+
+    /// For a specialist's directory and the instruments, an act without paths covers nothing, and an act counts only
+    /// at the commit of the slice's latest protected refusal, while that is the commit the merge judges.
+    #[test]
+    fn empty_paths_allow_covers_no_specialist_path() {
+        let mut cfg = ProjectConfig::default();
+        cfg.proof.instrument_paths = p(&["bench/judges/**"]);
+        let scope = CharterScope::of(&cfg).unwrap();
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let canon = p(&["specialists/alpha/canon/charter.md"]);
+        let ok =
+            |ev: &[LedgerLine], paths: &[String], judged: &str| allowed_protected(ev, "DOC0-S1", paths, &scope, judged);
+
+        // Without paths, with or without the refusal's commit: none of them.
+        for sha in [None, Some(a.as_str())] {
+            let ev = vec![refusal(0, "DOC0-S1", &a), line(1, allow("DOC0-S1", sha, &[]), true)];
+            assert!(!ok(&ev, &canon, &a), "{sha:?}");
+            assert!(!ok(&ev, &p(&["bench/judges/score.py"]), &a), "{sha:?}");
+            assert!(ok(&ev, &p(&["caster.toml"]), &a), "an ordinary path still is");
+            assert!(!ok(&ev, &p(&["caster.toml", "Specialists/Alpha/Canon/x.md"]), &a));
+        }
+        // With the paths: only at the latest refusal's commit, judged at that commit, in any case.
+        let at = |sha: &str| {
+            vec![
+                refusal(0, "DOC0-S1", &a),
+                line(
+                    1,
+                    allow("DOC0-S1", Some(sha), &["specialists/alpha/**", "bench/judges/**"]),
+                    true,
+                ),
+            ]
+        };
+        assert!(ok(&at(&a), &canon, &a));
+        assert!(ok(&at(&a.to_uppercase()), &p(&["bench/judges/score.py"]), &a));
+        assert!(
+            !ok(&at(&a), &p(&["bench/judges/score.py", "caster.toml"]), &a),
+            "caster.toml is not in its paths"
+        );
+        assert!(!ok(&at(&a), &canon, &b), "the lane moved after the refusal");
+        assert!(!ok(&at(&b), &canon, &b), "a commit no refusal names");
+        assert!(!ok(&at(&a[..8]), &canon, &a), "an act names the commit in full");
+        let mut newer = at(&a);
+        newer.push(refusal(2, "DOC0-S1", &b));
+        assert!(!ok(&newer, &canon, &b), "an older refusal's commit");
+        assert!(
+            !ok(&newer, &canon, &a),
+            "an older refusal's commit, even at that commit"
+        );
+        newer.push(line(
+            3,
+            allow("DOC0-S1", Some(&b), &["specialists/alpha/canon/*"]),
+            true,
+        ));
+        assert!(ok(&newer, &canon, &b));
+        // A refusal of another slice or code, or one without a commit, binds nothing.
+        let mut other = vec![
+            refusal(0, "DOC0-S2", &a),
+            line(1, allow("DOC0-S1", Some(&a), &["specialists/**"]), true),
+        ];
+        assert!(!ok(&other, &canon, &a));
+        other.push(refusal(2, "DOC0-S1", ""));
+        assert!(!ok(&other, &canon, &a));
+        assert!(!ok(&other, &canon, ""));
+        let mut scope_code = refusal(0, "DOC0-S1", &a);
+        if let Event::MergeRefused(r) = &mut scope_code.event {
+            r.code = "CHARTER_SCOPE".into();
+        }
+        let ev = vec![
+            scope_code,
+            line(1, allow("DOC0-S1", Some(&a), &["specialists/**"]), true),
+        ];
+        assert!(!ok(&ev, &canon, &a));
+        // The ordinary and the bound paths of one refusal, by two acts.
+        let ev = vec![
+            refusal(0, "DOC0-S1", &a),
+            line(1, allow("DOC0-S1", None, &[]), true),
+            line(
+                2,
+                allow("DOC0-S1", Some(&a), &["specialists/alpha/canon/charter.md"]),
+                true,
+            ),
+        ];
+        assert!(ok(&ev, &p(&["caster.toml", "specialists/alpha/canon/charter.md"]), &a));
+        assert!(!ok(&ev, &p(&["caster.toml", "specialists/alpha/canon/other.md"]), &a));
+        // A file name with glob characters, named as the refusal prints it, is covered by that name.
+        let odd = "specialists/alpha/canon/notes[1].md";
+        let ev = vec![
+            refusal(0, "DOC0-S1", &a),
+            line(1, allow("DOC0-S1", Some(&a), &[odd]), true),
+        ];
+        assert!(ok(&ev, &p(&[odd]), &a));
+        // Windows spellings of a scoped path are bound too.
+        let ev = vec![refusal(0, "DOC0-S1", &a), line(1, allow("DOC0-S1", None, &[]), true)];
+        for alias in [
+            "specialists/alpha/canon./charter.md",
+            "SPECIA~1/alpha/proof/exam.toml",
+            "specialists",
+        ] {
+            assert!(!ok(&ev, &p(&[alias]), &a), "{alias}");
+        }
+    }
+
+    /// `--sha` resolves against the slice's latest protected refusal only: 8 to 64 hex digits that begin its
+    /// commit, while no merge of the slice follows it.
+    #[test]
+    fn refused_commit_resolves_the_latest_refusal_only() {
+        let (a, b) = ("a1b2c3d4".repeat(5), "b".repeat(40));
+        let ev = vec![refusal(0, "DOC0-S1", &a), refusal(1, "DOC0-S2", &b)];
+        assert_eq!(refused_commit(&ev, "DOC0-S1", "a1b2c3d4"), Ok(a.clone()));
+        assert_eq!(refused_commit(&ev, " DOC0-S1 ", "A1B2C3D4A1"), Ok(a.clone()));
+        assert_eq!(refused_commit(&ev, "DOC0-S1", &a.to_uppercase()), Ok(a.clone()));
+        let long = "a".repeat(65);
+        for bad in ["a1b2c3d", "a1b2c3dx", "", "a1b2 c3d4", long.as_str()] {
+            let e = refused_commit(&ev, "DOC0-S1", bad).unwrap_err();
+            assert!(e.contains("is not a commit"), "{bad}: {e}");
+        }
+        let e = refused_commit(&ev, "DOC0-S1", "bbbbbbbb").unwrap_err();
+        assert!(e.contains("which is a1b2c3d4"), "{e}");
+        assert!(
+            refused_commit(&ev, "DOC0-S3", "bbbbbbbb")
+                .unwrap_err()
+                .contains("no open protected refusal")
+        );
+        // A newer refusal replaces the older one.
+        let mut moved = ev.clone();
+        moved.push(refusal(2, "DOC0-S1", &b));
+        assert!(refused_commit(&moved, "DOC0-S1", "a1b2c3d4").is_err());
+        assert_eq!(refused_commit(&moved, "DOC0-S1", "bbbbbbbb"), Ok(b.clone()));
+        // A merge of the slice closes it; a refusal without a commit names none.
+        let mut merged = ev.clone();
+        let mut m = caster_contracts::ledger::MergedEvent::default();
+        m.id = "DOC0-S1".into();
+        merged.push(LedgerLine::new(t(3), Source::default(), Event::Merged(m)));
+        assert!(refused_commit(&merged, "DOC0-S1", "a1b2c3d4").is_err());
+        assert!(refused_commit(&[refusal(0, "DOC0-S1", "")], "DOC0-S1", "a1b2c3d4").is_err());
+    }
+
+    #[test]
+    fn loosen_shape_is_item_field_value() {
+        for good in [
+            "graphics.capture.threshold=0.08",
+            "a.b=c",
+            "x-1.y_2=some value",
+            "a.b==c",
+        ] {
+            assert!(loosen_well_formed(good), "{good}");
+        }
+        for bad in [
+            "a=b",
+            ".a=b",
+            "a.=b",
+            "a..b=c",
+            "a.b=",
+            "a.b= ",
+            "a.b",
+            "a b.c=d",
+            "a.b=c\nd",
+            "\u{e9}.b=c",
+            "=x",
+        ] {
+            assert!(!loosen_well_formed(bad), "{bad}");
+        }
+        assert!(!loosen_well_formed(&format!("a.b={}", "x".repeat(201))));
+        assert!(loosen_well_formed(&format!("a.b={}", "x".repeat(200))));
     }
 
     #[test]

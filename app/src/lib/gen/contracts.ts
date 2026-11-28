@@ -681,6 +681,17 @@ export interface OwnerAct {
   id?: string | null;
   /** The protected path globs an `allow_protected` lifts. */
   paths?: string[];
+  /**
+   * The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected
+   * `merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the
+   * slice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it.
+   */
+  sha?: string | null;
+  /**
+   * The exam changes an `allow_protected` accepts as loosenings, each `<item>.<field>=<value>` (specialists
+   * §6.5). Recorded only: nothing reads them before the ratchet.
+   */
+  loosen?: string[];
   /** The remote URL an `attest_private` names. */
   remote_url?: string | null;
   /** The session a `claim_orchestrator` registers. */
@@ -831,6 +842,11 @@ export interface ProtectedRequest {
   at: string;
   /** The refusal's error code, `PROTECTED_PATH_TOUCHED`. */
   code: string;
+  /**
+   * The commit refused, in full (`merge.refused`'s `sha`): the one an Allow for a specialist's directory or an
+   * instrument path must name. Omitted when the refusal recorded none.
+   */
+  sha?: string;
 }
 
 /** Where an owner act came from (architecture §10.5). */

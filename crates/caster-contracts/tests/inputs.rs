@@ -159,6 +159,23 @@ fn inputs_parse_the_documented_command_lines() {
 
     let ap: AllowProtectedInput = parse(&["G1-S2", "--path", "caster.toml", "--path", ".github/**"]).unwrap();
     assert_eq!(ap.paths, ["caster.toml", ".github/**"]);
+    assert_eq!((ap.sha, ap.loosen.len()), (None, 0));
+    // Specialists §9.3, §6.5: the refused commit and repeatable loosenings.
+    let ap: AllowProtectedInput = parse(&[
+        "DOC0-S1",
+        "--sha",
+        "0a1b2c3d",
+        "--loosen",
+        "exam.capture.threshold=0.08",
+        "--loosen",
+        "exam.capture.tier=metric",
+        "--path",
+        "specialists/alpha/proof/**",
+    ])
+    .unwrap();
+    assert_eq!(ap.sha.as_deref(), Some("0a1b2c3d"));
+    assert_eq!(ap.loosen, ["exam.capture.threshold=0.08", "exam.capture.tier=metric"]);
+    assert_eq!(ap.paths, ["specialists/alpha/proof/**"]);
 
     // Specialists §5.1: one or more names, then the text; the text is the last argument.
     let rq: RequestInput = parse(&["head", "plan the next milestone"]).unwrap();

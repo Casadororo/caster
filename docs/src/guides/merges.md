@@ -45,6 +45,14 @@ caster charter open <specialist> "<goal>"
 
 Stage refuses `CHARTER_SCOPE` for any other slice that changes them: an ordinary slice, a trial `T<n>` or control `C<n>`, another specialist's charter slice, and a charter-shaped ID without the `charter.opened` record and the owner act it names. Within its own charter slice a specialist changes its canon (but `notes.md`, which the engine writes) and its exam, and only the Head's charter slices change the instruments (but caster's own process paths an instrument glob covers). The check reads the config at the integration branch's head, runs before the protected-path check, and no `allow-protected` act lifts it; the charter slice then still needs the owner's allowance for those protected paths (R-SPEC-01). Finish checks it again on everything the merge commit would carry.
 
+For these paths the allowance is bound to the commit refused. The `PROTECTED_PATH_TOUCHED` refusal records the lane head it judged and prints its first 8 hex digits:
+
+```sh
+caster allow-protected T0-S1 --sha 3f2a91c0 --path "specialists/<id>/canon/**"
+```
+
+Only an act naming the commit of the slice's latest protected refusal, and naming the paths, lifts a specialist's canon or exam or an instrument, and only while the lane is still at that commit: a lane that moves after the refusal (a fix included) is refused again at its new head, and an act without paths, without `--sha`, or naming another commit covers none of them. `allow-protected` refuses a `--sha` that does not begin the commit of the slice's open protected refusal, a blank one, and one without `--path`. When `merge.regen` or a conflict resolution writes one of these paths at finish, finish records the refusal at the staged commit so the owner can allow it. Every other protected path keeps the allowance above: an act without `--sha` covers it, and an act without paths covers all of them. `--loosen <item>.<field>=<value>` (repeatable, with `--sha`) records an exam change the owner accepts as a loosening; nothing reads it yet.
+
 ## Fix steps
 
 When FIX items remain or staging conflicts, the engine starts `caster:fixer` in the lane worktree instead of asking an agent to edit the integration checkout. The fixer:

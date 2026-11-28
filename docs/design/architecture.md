@@ -700,11 +700,11 @@ One JSON object per line:
 - `cost`
 - `txn`
 
-**`owner.act`** carries `{act: hold|go|signoff|answer|claim_orchestrator|allow_protected|attest_private, …, provenance}`, where `provenance` is one of `{user_prompt:{session_id, prompt_sha}}`, `{tty:{user}}` or `{cockpit_key:{}}`. `allow_protected` names a slice and the protected paths it may change (§8.3 `merge stage`); `attest_private` names a remote URL (§8.3 `push`).
+**`owner.act`** carries `{act: hold|go|signoff|answer|claim_orchestrator|allow_protected|attest_private, …, provenance}`, where `provenance` is one of `{user_prompt:{session_id, prompt_sha}}`, `{tty:{user}}` or `{cockpit_key:{}}`. `allow_protected` names a slice and the protected paths it may change (§8.3 `merge stage`), and for a specialist's directory and the instrument paths the refused commit it binds to (`sha`, specialists.md §9.3); `attest_private` names a remote URL (§8.3 `push`).
 
 The desktop app adds the provenance `{app:{}}`, written with `src` `{app: true}`: the owner clicked the act in the app and confirmed it in a native dialog while the app's owner check passed (app.md §4.1, §4.2). Readers accept any provenance kind, so an app act takes effect everywhere at once; a reader built before the variant cannot parse such a line and skips it.
 
-**`merge.refused`** carries `{id, code, paths}`: `merge stage` appends it under the ops lock before it returns `PROTECTED_PATH_TOUCHED`, naming the protected paths the slice changes (app.md §3.10). `owner state` lists, as `protected`, each slice's latest such refusal that no later `allow_protected` act for the slice covers and no later `merged` event ends; the StatusCard's `owner.protected_waiting` names those slices and counts them in `needs_owner`.
+**`merge.refused`** carries `{id, code, paths, sha}`: `merge stage` appends it under the ops lock before it returns `PROTECTED_PATH_TOUCHED`, naming the protected paths the slice changes and the lane head it refused (app.md §3.10, specialists.md §9.3). `owner state` lists, as `protected`, each slice's latest such refusal that no later `allow_protected` act for the slice covers and no later `merged` event ends; the StatusCard's `owner.protected_waiting` names those slices and counts them in `needs_owner`.
 
 **`session.role`** records how a session got its role: `{role, via: up_token|user_prompt|step_token}`, with `step` and `slice` for an engine step (§10.4, docs/design/engine.md §5). It is not an owner act.
 

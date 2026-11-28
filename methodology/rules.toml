@@ -477,6 +477,11 @@ tests = [
   "charter_scope_covers_every_specialist_dir_and_the_instruments",
   "slice_new_refuses_charter_track_id",
   "check_plan_refuses_charter_track_ids",
+  "allow_binds_refusal_sha_not_current_head",
+  "empty_paths_allow_covers_no_specialist_path",
+  "allow_covers_ordinary_protected_paths_without_sha",
+  "allow_protected_op_refuses_unknown_sha",
+  "protected_request_carries_refusal_sha",
 ]
 
 [[rule]]

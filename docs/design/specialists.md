@@ -800,6 +800,16 @@ failing artifact (the DPS table, the trace), never a commit.
   (`crates/caster-core/src/owner.rs:54-65`) requires the act's `sha` to equal that of the slice's latest
   `merge.refused`, and an empty path list covers none of them (0.2's meaning stays for other paths). The app binds the
   sha of the card it rendered; today it sends the ID only (`app/src/screens/NeedsYou.tsx:115`).
+  As built (SP6.a): the bound sha is the lane head the merge judged, which `merge.refused` records (`sha`); an
+  act counts for these paths only when its `sha` is that of the slice's latest `PROTECTED_PATH_TOUCHED` refusal
+  and that refusal's commit is still the one judged (the lane head at stage and plan, the staged head at finish),
+  so neither an older refusal's commit, nor the integration head, nor a lane head no refusal names passes, and a
+  fix after the refusal needs a new Allow. The paths are `caster_core::config::CharterScope`, the same matcher
+  `CHARTER_SCOPE` refuses by (Windows readings included), and those paths count as protected however they are
+  spelled. Finish records a refusal naming such a path, at the staged head, so a path `merge.regen` or a conflict
+  resolution writes can still be allowed. `allow-protected --sha` resolves 8 to 64 hex digits against the slice's
+  open protected refusal only (`owner::refused_commit`), needs `--path` and records the full sha; `--loosen` is shape-checked
+  (`owner::loosen_well_formed`), needs `--sha` and is recorded only.
 - **Prompts.** The UserPromptSubmit handler (`crates/caster-hooks/src/prompt.rs:73-92`) tries `match_request` after
   `match_owner_act`; `OWNER_COMMANDS` (`spec.rs:56-71`) gains every new act. A go or hold whose reason equals a
   display name (`go: Blable`) is refused with a question, since today it parses as a global go (`owner.rs:127-136`).

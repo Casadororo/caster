@@ -458,7 +458,8 @@ pub struct MergedEvent {
 }
 
 /// `merge.refused`: `merge stage` refused a slice, recorded before the error returns, so the owner sees the
-/// request (for `PROTECTED_PATH_TOUCHED`, a protected request in `owner state`).
+/// request (for `PROTECTED_PATH_TOUCHED`, a protected request in `owner state`). `merge finish` records one too when
+/// it refuses a specialist's directory or an instrument path, so the owner can bind an Allow to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -469,6 +470,11 @@ pub struct MergeRefused {
     pub code: String,
     /// The paths the refusal names: the protected paths the slice changes.
     pub paths: Vec<String>,
+    /// The commit refused, in full: the lane head the merge judged. An Allow for a specialist's directory or an
+    /// instrument path counts only when it names this commit and the slice's work is still at it
+    /// (docs/design/specialists.md §9.3). Empty on lines written before 0.3, and then omitted.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sha: String,
 }
 
 /// `charter.opened`: the engine added a charter `S` slice for an owner `charter` act, in its own process
@@ -604,6 +610,15 @@ pub struct OwnerAct {
     /// The protected path globs an `allow_protected` lifts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected
+    /// `merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the
+    /// slice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    /// The exam changes an `allow_protected` accepts as loosenings, each `<item>.<field>=<value>` (specialists
+    /// §6.5). Recorded only: nothing reads them before the ratchet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub loosen: Vec<String>,
     /// The remote URL an `attest_private` names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_url: Option<String>,

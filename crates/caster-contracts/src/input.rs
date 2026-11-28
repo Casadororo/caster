@@ -854,6 +854,13 @@ pub struct AllowProtectedInput {
     /// A protected path glob. Repeatable.
     #[arg(long = "path", value_name = "GLOB")]
     pub paths: Vec<String>,
+    /// The refused commit: at least the first 8 hex digits of the sha the slice's latest refusal prints. A
+    /// specialist's directory and the instrument paths need it.
+    #[arg(long, value_name = "SHA")]
+    pub sha: Option<String>,
+    /// An exam change to accept as a loosening, `<item>.<field>=<value>`. Repeatable; needs --sha.
+    #[arg(long = "loosen", value_name = "ITEM.FIELD=VALUE")]
+    pub loosen: Vec<String>,
 }
 
 /// `attest-private` (an owner act): the origin at this remote URL is private.

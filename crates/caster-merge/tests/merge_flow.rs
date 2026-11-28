@@ -217,7 +217,11 @@ fn merge_stage_refuses_protected() {
     let e = w.stage("G1-S2").unwrap_err();
     assert_eq!(e.code, ErrorCode::ProtectedPathTouched);
     assert_eq!(e.code.exit_code(), 6);
-    assert!(e.message.contains(".caster/hooks/pre-commit"), "{}", e.message);
+    // 0.2's refusal, word for word: no commit, since an Allow for these paths is not bound to one.
+    assert_eq!(
+        e.message,
+        "G1-S2 changes protected paths: .caster/hooks/pre-commit; only the owner can allow it"
+    );
     assert_eq!(
         e.remediation.unwrap().command.as_deref(),
         Some("caster allow-protected G1-S2 --path .caster/hooks/pre-commit")
@@ -228,11 +232,13 @@ fn merge_stage_refuses_protected() {
     assert_eq!(plan.rows[0].protected, vec![".caster/hooks/pre-commit".to_string()]);
     assert!(!plan.rows[0].ready);
 
-    // An act for another path or another slice does not lift it; one for this slice and path does.
+    // An act for another path or another slice does not lift it, nor does one bound to the refused commit for
+    // another path; one for this slice and path does, whatever commit it names or none.
     w.allow_protected("G1-S2", &["caster.toml"]);
     w.allow_protected("G1-S3", &[".caster/**"]);
+    w.allow_protected_at("G1-S2", &w.refused_sha("G1-S2"), &["caster.toml"]);
     assert_eq!(code(w.stage("G1-S2")), ErrorCode::ProtectedPathTouched);
-    w.allow_protected("G1-S2", &[".caster/hooks/*"]);
+    w.allow_protected_at("G1-S2", &w.repo.head(), &[".caster/hooks/*"]);
     let staged = w.stage("G1-S2").unwrap();
     assert_eq!(staged.picked.len(), 1);
     assert!(w.plan(&["G1-S2"]).unwrap().rows[0].blockers[0].starts_with("staged"));
@@ -286,6 +292,7 @@ fn merge_stage_records_refusal() {
     assert_eq!(r.id, "G1-S2");
     assert_eq!(r.code, "PROTECTED_PATH_TOUCHED");
     assert_eq!(r.paths, vec![".caster/hooks/pre-commit".to_string()]);
+    assert_eq!(r.sha, w.repo.lane_head("G1-S2").unwrap(), "the refused lane head");
     assert_eq!(src.cli.as_deref(), Some("merge.stage"));
     let line = w
         .ledger()
@@ -1379,8 +1386,13 @@ fn charter_slice_requires_owner_open_act() {
         plan.rows[0].blockers
     );
 
-    // The owner act the record names: the slice stages.
+    // The owner act the record names: past the charter scope, the protected-path check wants an Allow bound to the
+    // refused commit (the 0.2 Allow above covers none of the canon); with it, the slice stages.
     w.charter_act("alpha");
+    assert_eq!(code(w.stage(ID)), ErrorCode::ProtectedPathTouched);
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    assert_eq!(w.refused_sha(ID), head);
+    w.allow_protected_at(ID, &head, &["specialists/alpha/canon/charter.md"]);
     assert!(w.plan(&[ID]).unwrap().rows[0].ready);
     w.stage(ID).expect("an owner act opened the slice");
     w.finish(ID).expect("the finish passes");
@@ -1444,7 +1456,7 @@ fn charter_slice_with_open_record_stages() {
             .and_then(|r| r.command)
             .is_some_and(|c| c.starts_with("caster allow-protected DOC0-S2")),
     );
-    w.allow_protected(ID, &["specialists/alpha/**"]);
+    w.allow_protected_at(ID, &w.refused_sha(ID), &["specialists/alpha/**"]);
 
     // The owner's notes are the engine's to write, and another specialist's directory is not this charter's: no
     // Allow lifts either.
@@ -1491,7 +1503,7 @@ fn instrument_path_change_needs_head_charter() {
     // The Head's charter slice, opened by an owner act, changes the instruments once the owner allows them.
     reviewed(&w, "CORE0-S1");
     assert_eq!(code(w.stage("CORE0-S1")), ErrorCode::ProtectedPathTouched);
-    w.allow_protected("CORE0-S1", &["bench/judges/**"]);
+    w.allow_protected_at("CORE0-S1", &w.refused_sha("CORE0-S1"), &["bench/judges/**"]);
     w.stage("CORE0-S1").expect("the Head's charter slice stages");
     w.finish("CORE0-S1").expect("the finish passes");
 }
@@ -1579,4 +1591,118 @@ fn merge_finish_refuses_charter_scope_written_by_regen() {
     assert!(e.message.contains("specialists/alpha/canon/regen.md"), "{}", e.message);
     assert!(w.gate.calls().is_empty(), "nothing ran");
     assert!(w.abort("G1-S2").unwrap().restored);
+}
+
+/// The owner's Allow for a specialist's directory binds to the commit the merge refused (specialists §9.3,
+/// R-SPEC-01): never the integration head, never a lane head no refusal names, never an older refusal's commit once
+/// the lane moved, never an Allow without paths or without a commit; at `merge stage`, `merge plan` and `merge finish`.
+#[test]
+fn allow_binds_refusal_sha_not_current_head() {
+    const ID: &str = "DOC0-S1";
+    const CHARTER: &str = "specialists/alpha/canon/charter.md";
+    const REGEN: &str = "specialists/alpha/canon/regen.md";
+    let cfg = charter_config().replace(
+        "[proof]",
+        "[merge]\nregen = \"mkdir -p specialists/alpha/canon && echo x > specialists/alpha/canon/regen.md\"\n\n[proof]",
+    );
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&cfg)
+        .brief(ID)
+        .push()
+        .lane(ID, &[(CHARTER, "the charter\n")]);
+    let w = World::new(repo);
+    w.open_charter(ID, "alpha");
+    reviewed(&w, ID);
+    let integration = w.repo.head();
+    let first = w.repo.lane_head(ID).unwrap().to_string();
+
+    // `--plan` records nothing, and says that an Allow cannot bind to it yet.
+    let mut plan_ctx = w.ctx();
+    plan_ctx.opts.plan = true;
+    let mut input = MergeStageInput::default();
+    input.id = ID.into();
+    let e = caster_merge::merge::stage(&plan_ctx, input).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched);
+    assert!(e.message.contains("not recorded under --plan"), "{}", e.message);
+    assert_eq!(w.refused_sha(ID), "", "nothing recorded");
+
+    // The refusal records the lane head it judged and prints its sha8.
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched, "{}", e.message);
+    assert!(e.message.contains(&format!("at {}", &first[..8])), "{}", e.message);
+    assert_eq!(
+        e.remediation.unwrap().command.unwrap(),
+        format!("caster allow-protected {ID} --sha {} --path {CHARTER}", &first[..8])
+    );
+    assert_eq!(w.refused_sha(ID), first);
+
+    // The integration head, the refused commit without paths, a commit cut to its sha8, and 0.2's forms lift none of
+    // it.
+    w.allow_protected_at(ID, &integration, &[CHARTER]);
+    w.allow_protected_at(ID, &first, &[]);
+    w.allow_protected_at(ID, &first[..8], &[CHARTER]);
+    w.allow_protected(ID, &[CHARTER]);
+    w.allow_protected(ID, &[]);
+    assert_eq!(code(w.stage(ID)), ErrorCode::ProtectedPathTouched);
+    let plan = w.plan(&[ID]).unwrap();
+    assert!(
+        plan.rows[0]
+            .blockers
+            .iter()
+            .any(|b| b.contains(&format!("without an allow-protected act for {}", &first[..8]))),
+        "{:?}",
+        plan.rows[0].blockers
+    );
+
+    // The lane moves (a fix after the refusal): an Allow for the refused commit is stale, and one naming the new
+    // lane head is no refusal's commit, so the stage refuses and records the new head.
+    w.allow_protected_at(ID, &first, &[CHARTER]);
+    let w = World {
+        repo: w.repo.lane(ID, &[(CHARTER, "the charter, fixed\n")]),
+        ..w
+    };
+    let second = w.repo.lane_head(ID).unwrap().to_string();
+    reviewed(&w, ID);
+    w.allow_protected_at(ID, &second, &[CHARTER]);
+    assert!(!w.plan(&[ID]).unwrap().rows[0].ready);
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched, "{}", e.message);
+    assert!(e.message.contains(&format!("at {}", &second[..8])), "{}", e.message);
+    assert_eq!(w.refused_sha(ID), second);
+    assert!(read_lock(&w.ops).unwrap().is_none());
+    // Once the merge refuses that commit, the act naming it binds (the op and the prompt record a commit only for an
+    // open refusal, so an owner never names one ahead of it).
+    let staged = w.stage(ID).expect("the Allow bound to the refused commit");
+    assert!(staged.regen_clean);
+
+    // At finish: what `merge.regen` writes into the canon is refused at the staged commit, and recorded so the owner
+    // can bind an Allow to it; the integration head, an older refusal's commit and 0.2's form do not lift it.
+    let e = w.finish(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProtectedPathTouched, "{}", e.message);
+    assert!(e.message.contains(REGEN), "{}", e.message);
+    let run = e.remediation.unwrap().command.unwrap();
+    assert!(
+        run.contains(&format!("--sha {}", &second[..8])) && run.contains(REGEN),
+        "{run}"
+    );
+    let last = w
+        .ledger()
+        .into_iter()
+        .rfind(|l| l.event.kind() == "merge.refused")
+        .unwrap();
+    assert_eq!(last.src.cli.as_deref(), Some("merge.finish"));
+    assert_eq!(w.refused_sha(ID), second);
+    w.allow_protected_at(ID, &w.repo.head(), &[REGEN]);
+    w.allow_protected_at(ID, &first, &[REGEN]);
+    w.allow_protected(ID, &[REGEN]);
+    w.allow_protected(ID, &[]);
+    assert_eq!(code(w.finish(ID)), ErrorCode::ProtectedPathTouched);
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    w.allow_protected_at(ID, &second, &[REGEN]);
+    let done = w.finish(ID).expect("the Allow bound to the staged commit");
+    let files = w.repo.git(&["show", "--name-only", "--format=", &done.sha]);
+    assert!(
+        files.lines().any(|l| l == REGEN) && files.lines().any(|l| l == CHARTER),
+        "{files}"
+    );
 }

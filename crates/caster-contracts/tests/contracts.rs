@@ -544,6 +544,16 @@ fn merge_refused_and_protected_requests_round_trip() {
     assert_eq!(serde_json::to_value(&parsed).unwrap(), line);
     let lv = jsonschema::validator_for(schema::schema("caster.ledger/1").unwrap().as_value()).unwrap();
     assert!(lv.is_valid(&line));
+    // Specialists §9.3: a refusal names the commit refused; a line without one reads as empty and writes none.
+    match &parsed.event {
+        ledger::Event::MergeRefused(r) => assert_eq!(r.sha, ""),
+        other => panic!("unexpected event {other:?}"),
+    }
+    let mut with_sha = line.clone();
+    with_sha["sha"] = json!("0a1b2c3d4e5f60718293a4b5c6d7e8f901234567");
+    let parsed: ledger::LedgerLine = serde_json::from_value(with_sha.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), with_sha);
+    assert!(lv.is_valid(&with_sha));
 
     let empty = serde_json::to_value(state::OwnerState::default()).unwrap();
     assert!(empty.get("protected").is_none(), "{empty}");
@@ -564,6 +574,23 @@ fn merge_refused_and_protected_requests_round_trip() {
     );
     assert_eq!(round_trip(&owner), owner);
     let ov = jsonschema::validator_for(schema::schema("caster.owner.state/1").unwrap().as_value()).unwrap();
+    assert!(ov.is_valid(&v));
+    // The refused commit rides on the request; the Allow binding it, with its loosenings, on the act.
+    owner.protected[0].sha = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567".into();
+    let mut act = ledger::OwnerAct::default();
+    act.act = ledger::ActKind::AllowProtected;
+    act.id = Some("G1-S2".into());
+    act.sha = Some(owner.protected[0].sha.clone());
+    act.loosen = vec!["exam.capture.threshold=0.08".into()];
+    owner.recent = vec![act];
+    let v = serde_json::to_value(&owner).unwrap();
+    assert_eq!(
+        v["protected"][0]["sha"],
+        json!("0a1b2c3d4e5f60718293a4b5c6d7e8f901234567")
+    );
+    assert_eq!(v["recent"][0]["sha"], v["protected"][0]["sha"]);
+    assert_eq!(v["recent"][0]["loosen"], json!(["exam.capture.threshold=0.08"]));
+    assert_eq!(round_trip(&owner), owner);
     assert!(ov.is_valid(&v));
 
     let mut card = state::StatusCard::default();

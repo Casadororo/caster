@@ -424,6 +424,15 @@ impl<'a> Repo<'a> {
         self.events(&f)
     }
 
+    /// The owner acts and the `merge.refused` lines of the ledger, in ledger order: what
+    /// [`caster_core::owner::allowed_protected`] reads, since an Allow for a specialist's directory or an instrument
+    /// path binds to the slice's latest refusal.
+    pub fn allow_events(&self) -> Result<Vec<LedgerLine>, CasterError> {
+        let mut f = Filter::default();
+        f.kinds = vec!["owner.act".into(), "merge.refused".into()];
+        self.events(&f)
+    }
+
     /// The owner acts and the `charter.opened` records of the ledger, in ledger order: what
     /// [`caster_core::owner::charter_opened`] reads.
     pub fn charter_events(&self) -> Result<Vec<LedgerLine>, CasterError> {
