@@ -119,7 +119,7 @@ What the owner can tune lives in the project's `caster.toml`, with these default
 | Setting | Where | Default |
 |---|---|---|
 | What always reaches the owner | `taste = true` on a class (§3.1) | the templates mark as taste every class whose quality only the owner can judge: look, feel, all audible content, layout feel, a feel spec; every other class is verifiable and spot-checked |
-| Asking by name in their own Claude Code session | `[owner] vocative` | `true`, effective only once facts U1 and F-ENTRY are confirmed on that machine (§13); the terminal and the app work regardless |
+| Asking by name in their own Claude Code session | `[owner] vocative` | `false`; the owner turns it on once facts U1 and F-ENTRY are confirmed on that machine (§13); the terminal and the app work regardless |
 | Grace before intake | `[owner] request_grace_s` | 60 seconds, so a misfire costs one `cancela` |
 | Quotes that wait for the owner's go | `[owner] quote_hold_over` | above 15 tasks |
 | Spot-check rate per verifiable class | `sample` on the class | set by the template per class (for example vfx 0.33, shader 0.2, pipeline 0.1); never below 0.05 |
@@ -320,7 +320,11 @@ points (Zheng et al. 2024), while curated knowledge plus verifiers helps (Skills
   on only with `[owner] vocative = true` and only from an allowlist of interactive entrypoints (fact F-ENTRY), never
   from today's denylist (`crates/caster-hooks/src/prompt.rs:42-46`). The hook runs with `timeout 5` and `onFailure:
   continue` (`plugin/hooks/hooks.json:15`), so a failed hook hands the prompt to the model: the vocative stays off
-  until fact U1 is confirmed on the owner's machine. The terminal and the app work regardless.
+  until fact U1 is confirmed on the owner's machine. The terminal and the app work regardless. As built (SP7.b):
+  the allowlist holds `cli` alone, every entrypoint the session states must be on it and one must be stated; the
+  vocative reads only in a project that declares specialists; a name is a display name or a team word, never an
+  ID (IDs are plain words that start ordinary sentences); a name part with ` e ` is read every way, and one that
+  reads as different specialists is refused with a question.
 - **Recording.** `owner.act {act: request, to, text}` with provenance; the text is secret-linted as answers are
   (`prompt.rs:153-158`); the hook blocks the prompt with the acknowledgement as its reason.
 - **Prompt forms** are request, cancel (`cancela R12`) and, in cut B, teach. Acts that approve or weaken a judge

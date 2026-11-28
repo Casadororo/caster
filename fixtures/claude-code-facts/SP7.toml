@@ -1,0 +1,19 @@
+# Claude Code facts behind the vocative of the specialists (docs/design/specialists.md §5.1, §13), recorded by
+# SP7.b on 2026-11-28. Both are `live`: they need the owner's own session in a scratch project, which builders may
+# not start. Each ships with its fallback active, and this file is merged into fixtures/claude-code-facts.toml.
+
+[U1]
+fact = "a UserPromptSubmit hook's `decision: block` keeps the prompt from the model, and shows its reason to the user"
+method = "live"
+status = "unverified"
+checked = "2026-11-28"
+evidence = "Needs a prompt typed into a running session with the plugin's user-prompt hook, then a question to the model about what it was told."
+fallback = "active: `[owner] vocative` defaults to false, so no prompt is read as a request or a cancel until the owner turns it on after confirming U1 and F-ENTRY; `caster request` and `caster cancel` in a terminal work regardless. When on, a request prompt is blocked with the acknowledgement or the refusal as the reason; the hook runs with timeout 5 and onFailure continue, so a hook that fails or runs out of time hands the prompt to the model as well, with no acknowledgement shown."
+
+[F-ENTRY]
+fact = "which CLAUDE_CODE_ENTRYPOINT (or input `entrypoint`) the owner's interactive sessions state, whether it reaches hook processes, and whether a prompt the session schedules for itself (a loop, a wake-up, a queued command) fires UserPromptSubmit and with what mark"
+method = "live"
+status = "unverified"
+checked = "2026-11-28"
+evidence = "Needs the owner's terminal, editor and desktop sessions to print what the user-prompt hook receives, for a typed prompt and for one the session scheduled; the print-mode values are V5's."
+fallback = "active: requests by name are taken only from an allowlist (crates/caster-hooks/src/prompt.rs INTERACTIVE_ENTRYPOINTS) that holds `cli` alone; every entrypoint the session states must be on it, and a session that states none is refused, so an unconfirmed entrypoint never records a request. A prompt the model schedules in the owner's own `cli` session is not told apart yet: leave the vocative off where agents may schedule prompts until this is confirmed. The print and SDK denylist still guards the other owner acts."

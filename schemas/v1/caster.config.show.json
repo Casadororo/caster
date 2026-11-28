@@ -324,7 +324,7 @@
             ],
             "request_grace_s": 60,
             "quote_hold_over": 15,
-            "vocative": true,
+            "vocative": false,
             "away_after_days": 3
           }
         },
@@ -1175,9 +1175,9 @@
           "default": 15
         },
         "vocative": {
-          "description": "Whether the owner may ask a specialist by name in their own Claude Code session, once that is confirmed to\nwork on the machine; the terminal and the app work regardless.",
+          "description": "Whether the owner may ask a specialist by name in their own Claude Code session (`<Name>, <text>`, and\n`cancela R12`). Off by default: turn it on once a blocked prompt is confirmed to stay from the model and the\nsession's entrypoint to be `cli` on the machine (specialists §13, U1 and F-ENTRY); the terminal and the app\nwork regardless.",
           "type": "boolean",
-          "default": true
+          "default": false
         },
         "away_after_days": {
           "description": "Days without an owner act after which the owner counts as away.",

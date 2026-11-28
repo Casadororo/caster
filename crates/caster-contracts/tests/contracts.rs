@@ -751,7 +751,7 @@ hold_words = []
 hold_blocks = ["lane", "brief-writer"]
 request_grace_s = 60
 quote_hold_over = 15
-vocative = true
+vocative = false
 away_after_days = 3
 
 [orchestrator]
@@ -855,7 +855,7 @@ render = { sample = 0.25 }
             owner.vocative,
             owner.away_after_days
         ),
-        (60, 15, true, 3)
+        (60, 15, false, 3)
     );
 
     round_trip(&c);

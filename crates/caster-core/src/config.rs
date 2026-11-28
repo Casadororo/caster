@@ -1840,7 +1840,7 @@ static ROWS: &[Row] = &[
     p(
         "owner.vocative",
         Leaf,
-        "Whether the owner may ask a specialist by name in their own Claude Code session, once that is confirmed on the machine; the terminal and the app work regardless.",
+        "Whether the owner may ask a specialist by name in their own Claude Code session (`<Name>, <text>`, `cancela R12`); off until a blocked prompt is confirmed to stay from the model and the entrypoint to be `cli` on the machine; the terminal and the app work regardless.",
     ),
     p(
         "owner.away_after_days",

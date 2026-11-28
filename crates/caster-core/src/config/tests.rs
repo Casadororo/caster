@@ -855,7 +855,7 @@ protected_paths = []
 
 [owner]
 request_grace_s = 30
-vocative = false
+vocative = true
 
 [proof]
 instrument_paths = ["bench/judges/**", "bench/budgets.toml"]
@@ -1037,7 +1037,7 @@ fn schema_2_file_with_specialists_loads() {
     let o = &c.owner;
     assert_eq!(
         (o.request_grace_s, o.quote_hold_over, o.vocative, o.away_after_days),
-        (30, 15, false, 3)
+        (30, 15, true, 3)
     );
     assert!(validate(&c).is_empty(), "{:?}", validate(&c));
     assert!(
@@ -1075,10 +1075,10 @@ fn schema_1_file_with_specialist_tables_is_refused() {
     }
     // What a schema-1 caster would drop without losing anything loads at schema 1: an empty `[specialists]`,
     // `[proof]` at its defaults, and the new `[owner]` keys.
-    let harmless = format!("{MAIN_CFG}\n[owner]\nvocative = false\n\n[specialists]\n\n[proof]\nmax_jobs = 1\n");
+    let harmless = format!("{MAIN_CFG}\n[owner]\nvocative = true\n\n[specialists]\n\n[proof]\nmax_jobs = 1\n");
     write_cfg(tmp.path(), &harmless);
     let c = Project::load(&f).unwrap().cfg;
-    assert_eq!((c.schema, c.schema_needed(), c.owner.vocative), (1, 1, false));
+    assert_eq!((c.schema, c.schema_needed(), c.owner.vocative), (1, 1, true));
 }
 
 #[test]
@@ -1146,7 +1146,7 @@ fn specialist_keys_are_known_to_the_key_table() {
         ("proof.max_jobs", json!(1)),
         ("owner.request_grace_s", json!(60)),
         ("owner.quote_hold_over", json!(15)),
-        ("owner.vocative", json!(true)),
+        ("owner.vocative", json!(false)),
         ("owner.away_after_days", json!(3)),
     ] {
         let d = explain(key).unwrap_or_else(|| panic!("{key} does not explain"));
@@ -1501,7 +1501,8 @@ fn cfg034_display_name_collisions_act_words_and_id_shapes() {
     spec(&mut c, "alpha").name = String::new();
     spec(&mut c, "head").name = String::new();
     assert!(of_code(&c, "CFG034").is_empty());
-    // Act words: today's go, hold and sign-off words of every locale, the design's fixed words, the project's own.
+    // Act words: the go, hold, sign-off, cancel and team words of every locale, the design's fixed words, the
+    // project's own.
     let mut c = team();
     c.owner.go_words = vec!["Vai".into()];
     c.owner.hold_words = vec!["espera!".into()];
@@ -1529,6 +1530,9 @@ fn cfg034_display_name_collisions_act_words_and_id_shapes() {
         "certify",
         "teach",
         "cancel",
+        "Equipe",
+        "pessoal",
+        "Team",
         "vai",
         "Espera",
         "Go.",
@@ -1585,6 +1589,10 @@ fn cfg034_refuses_request_id_shapes_and_other_specialists_ids() {
         spec(&mut c, "alpha").name = ok.into();
         assert!(of_code(&c, "CFG034").is_empty(), "{ok}: {:?}", of_code(&c, "CFG034"));
     }
+    // The Head may go by `Head`: in a prompt `Head,` is the Head's whatever its name (SP7.b).
+    let mut c = team();
+    spec(&mut c, "head").name = "Head".into();
+    assert!(of_code(&c, "CFG034").is_empty(), "{:?}", of_code(&c, "CFG034"));
 }
 
 #[test]

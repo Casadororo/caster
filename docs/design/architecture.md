@@ -415,7 +415,7 @@ hold_words = []                            # en: "hold", "pause"
 hold_blocks = ["lane", "brief-writer", "executor"]
 request_grace_s = 60                       # requests to specialists (docs/design/specialists.md §2)
 quote_hold_over = 15
-vocative = true
+vocative = false
 away_after_days = 3
 
 # [[owner_gates]]: none by default; example below

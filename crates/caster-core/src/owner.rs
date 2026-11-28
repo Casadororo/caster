@@ -197,6 +197,153 @@ pub enum RequestTarget {
     Ambiguous(Vec<String>),
 }
 
+/// What a prompt asks of the specialists (specialists §5.1), when [`match_request`] reads it as a request or a
+/// cancel. The acts carry no request ID for a request and no provenance: the caller assigns both under the ops lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestMatch {
+    /// `<Name>, <text>`, `<Name>: <text>` or `<A> e <B>, <text>`: a `request` act whose `to` holds the IDs named,
+    /// each once and in the order named, and whose `text` is the rest of the prompt.
+    Request(OwnerAct),
+    /// `<cancel word> R<n>`: a `cancel` act naming `R<n>`.
+    Cancel(OwnerAct),
+    /// Names that read as more than one set of specialists: each reading's IDs. Nothing is recorded.
+    Ambiguous(Vec<Vec<String>>),
+}
+
+/// The longest name part a vocative reads, in bytes and in words: one or two display names.
+const VOCATIVE_MAX_BYTES: usize = 160;
+const VOCATIVE_MAX_WORDS: usize = 16;
+
+/// The request or cancel a trimmed prompt is, when it is one of the prompt forms of specialists §5.1:
+///
+/// - the vocative `<Name>, <text>` or `<Name>: <text>`: the prompt splits at its first `,` or `:`, the name part
+///   on the first line and the text after it not empty (it may span lines). The name part is one name, or two
+///   joined by a standalone `e`; every name is a specialist's display name or a team word of the locale (`Equipe`,
+///   `Pessoal`, `Head`, ...), which the Head answers. A specialist's ID is no vocative: IDs are plain words that
+///   start ordinary sentences, so they are for `caster request`. Each way of reading the name part in which every
+///   name resolves is a reading; several readings with different specialists are [`RequestMatch::Ambiguous`];
+/// - `<cancel word> R<n>` (`cancela R12`), and nothing else on the line.
+///
+/// Anything else is no request, including a name that does not resolve: the prompt is then an ordinary one.
+/// Whether the prompt may make the act (the vocative on, the entrypoint allowlisted, no agent or relay) is the
+/// UserPromptSubmit handler's check.
+pub fn match_request(prompt: &str, loc: &Locale, cfg: &ProjectConfig) -> Option<RequestMatch> {
+    let p = prompt.trim();
+    if p.is_empty() {
+        return None;
+    }
+    if let Some(a) = cancel_form(p, loc) {
+        return Some(RequestMatch::Cancel(a));
+    }
+    let sep = p.find([',', ':'])?;
+    let (names, text) = (&p[..sep], p[sep + 1..].trim());
+    // Two display names fit well within the bound; a longer head is a sentence, and reading it every way would
+    // cost the hook its time.
+    if names.len() > VOCATIVE_MAX_BYTES || names.contains(['\n', '\r']) || text.is_empty() {
+        return None;
+    }
+    let tokens: Vec<&str> = names.split_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > VOCATIVE_MAX_WORDS {
+        return None;
+    }
+    // One name, or two split at each standalone `e` in turn.
+    let mut splits: Vec<Vec<String>> = vec![vec![tokens.join(" ")]];
+    for i in 1..tokens.len().saturating_sub(1) {
+        if tokens[i].eq_ignore_ascii_case("e") {
+            splits.push(vec![tokens[..i].join(" "), tokens[i + 1..].join(" ")]);
+        }
+    }
+    let mut readings: Vec<Vec<String>> = Vec::new();
+    for split in splits {
+        for reading in resolve_names(cfg, loc, &split) {
+            let mut key = reading.clone();
+            key.sort();
+            if !readings.iter().any(|r| {
+                let mut k = r.clone();
+                k.sort();
+                k == key
+            }) {
+                readings.push(reading);
+            }
+        }
+    }
+    match readings.len() {
+        0 => None,
+        1 => {
+            let mut a = act(ActKind::Request, None);
+            a.to = readings.remove(0);
+            a.text = Some(text.to_string());
+            Some(RequestMatch::Request(a))
+        }
+        _ => Some(RequestMatch::Ambiguous(readings)),
+    }
+}
+
+/// `<cancel word> R<n>`, ignoring case and a final `.` or `!`; the act names `R<n>` in its written form.
+fn cancel_form(p: &str, loc: &Locale) -> Option<OwnerAct> {
+    if p.contains(['\n', '\r']) {
+        return None;
+    }
+    let p = p.trim_end_matches(['.', '!']).trim_end();
+    let (word, id) = p.rsplit_once(char::is_whitespace)?;
+    let n = request_number(id)?;
+    if !norm_words(loc.cancel.iter()).contains(&norm(word)) {
+        return None;
+    }
+    let mut a = act(ActKind::Cancel, None);
+    a.request = Some(request_id(n));
+    Some(a)
+}
+
+/// Every reading of `names` in which each name resolves (a display name two specialists share gives one reading
+/// per specialist), as IDs, each once, in the order named; none when a name does not resolve.
+fn resolve_names(cfg: &ProjectConfig, loc: &Locale, names: &[String]) -> Vec<Vec<String>> {
+    let mut readings: Vec<Vec<String>> = vec![Vec::new()];
+    for name in names {
+        let ids = match vocative_target(cfg, loc, name) {
+            RequestTarget::One(id) => vec![id],
+            RequestTarget::Ambiguous(ids) => ids,
+            _ => return Vec::new(),
+        };
+        let mut next = Vec::new();
+        for r in &readings {
+            for id in &ids {
+                let mut r = r.clone();
+                if !r.contains(id) {
+                    r.push(id.clone());
+                }
+                next.push(r);
+            }
+        }
+        readings = next;
+    }
+    readings
+}
+
+/// The specialist a name in a vocative addresses: `head` or a team word of the locale is the Head's; else a
+/// display name, compared as CFG034 compares them ([`crate::locale::norm_word`]). Never an ID (see
+/// [`match_request`]).
+fn vocative_target(cfg: &ProjectConfig, loc: &Locale, name: &str) -> RequestTarget {
+    let n = crate::locale::norm_word(name);
+    if n.is_empty() {
+        return RequestTarget::Unknown;
+    }
+    if n == HEAD || norm_words(loc.team.iter()).contains(&n) {
+        return RequestTarget::One(HEAD.to_string());
+    }
+    let named: Vec<String> = cfg
+        .specialists
+        .iter()
+        .filter(|(_, s)| !s.name.trim().is_empty() && crate::locale::norm_word(&s.name) == n)
+        .map(|(id, _)| id.clone())
+        .collect();
+    match named.as_slice() {
+        [] => RequestTarget::Unknown,
+        [one] => RequestTarget::One(one.clone()),
+        _ => RequestTarget::Ambiguous(named),
+    }
+}
+
 /// The owner act a trimmed prompt is, when it matches one exactly (architecture §10.4):
 ///
 /// - a go word or a hold word (the locale's and `[owner]`'s, ignoring case and a final `.` or `!`), with an
@@ -667,6 +814,142 @@ mod tests {
         assert_eq!(
             request_target(&cfg, "LEAD"),
             RequestTarget::Ambiguous(vec!["delta".into(), HEAD.into()])
+        );
+    }
+
+    /// A team: the Head (`Lead`), `alpha` (`Ana Maria`), `beta` (`Bruno`), `gamma` without a display name.
+    fn team() -> ProjectConfig {
+        let mut cfg = ProjectConfig::default();
+        for (id, name) in [(HEAD, "Lead"), ("alpha", "Ana Maria"), ("beta", "Bruno"), ("gamma", "")] {
+            let mut s = caster_contracts::config::SpecialistSection::default();
+            s.name = name.into();
+            cfg.specialists.insert(id.into(), s);
+        }
+        cfg
+    }
+
+    fn requested(m: Option<RequestMatch>) -> (Vec<String>, String) {
+        match m {
+            Some(RequestMatch::Request(a)) => {
+                assert_eq!(
+                    (a.act, a.request.as_deref(), &a.provenance),
+                    (ActKind::Request, None, &None)
+                );
+                (a.to, a.text.unwrap_or_default())
+            }
+            other => panic!("not a request: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn match_request_forms_and_non_forms() {
+        let cfg = team();
+        let pt = preset("pt-BR");
+        let r = |p: &str| match_request(p, &pt, &cfg);
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // `<Name>, <text>` and `<Name>: <text>`, the name by display name only, case and spaces aside.
+        assert_eq!(
+            requested(r("Ana Maria, split the guide into two chapters")),
+            (ids(&["alpha"]), "split the guide into two chapters".to_string())
+        );
+        assert_eq!(
+            requested(r("  bruno:  10:30, the review  ")),
+            (ids(&["beta"]), "10:30, the review".into())
+        );
+        // The text may span lines; the name may not.
+        assert_eq!(requested(r("Bruno, first\nthen second")).1, "first\nthen second");
+        assert_eq!(r("Bru\nno, first"), None);
+        // Two names joined by `e`, each once, in the order named.
+        assert_eq!(requested(r("Bruno e Ana Maria, pair on it")).0, ids(&["beta", "alpha"]));
+        assert_eq!(requested(r("Bruno E bruno: once")).0, ids(&["beta"]));
+        // The team words and `Head` go to the Head; so does its display name.
+        for p in [
+            "Equipe, plan it",
+            "pessoal: plan it",
+            "Head, plan it",
+            "Lead, plan it",
+            "team, plan it",
+        ] {
+            assert_eq!(requested(r(p)).0, ids(&[HEAD]), "{p}");
+        }
+        assert_eq!(requested(r("Equipe e Bruno, plan it")).0, ids(&[HEAD, "beta"]));
+        // A cancel names a request ID, in its written form.
+        for p in ["cancela R12", "Cancela r012.", "cancel R12"] {
+            match r(p) {
+                Some(RequestMatch::Cancel(a)) => assert_eq!(a.request.as_deref(), Some("R12"), "{p}"),
+                other => panic!("{p}: {other:?}"),
+            }
+        }
+        for not in [
+            // An ID is no vocative, nor a name that does not resolve, nor a sentence that starts with a name.
+            "alpha, split the guide",
+            "gamma: anything",
+            "Ana, split the guide",
+            "Bom dia, tudo bem?",
+            "Bruno said: ship it",
+            "Bruno e Carla, pair on it",
+            "Ana Maria e, pair on it",
+            "Bruno, ",
+            "Bruno:",
+            "Bruno pair on it",
+            ", Bruno",
+            "",
+            // Cancel takes exactly one request ID.
+            "cancela",
+            "cancela R12 now",
+            "cancela 12",
+            "cancel, then retry",
+            "cancela R0",
+            "cancela R12\nnow",
+            "/caster:go",
+            "Q3: b",
+        ] {
+            assert_eq!(r(not), None, "{not:?}");
+        }
+        // A long name part is a sentence, never read every way (which would take the hook's time).
+        assert_eq!(r(&format!("{}Bruno: x", "Bruno e ".repeat(20_000))), None);
+        // The English locale has `cancel` and `team` only.
+        let en = preset("en");
+        assert_eq!(match_request("cancela R1", &en, &cfg), None);
+        assert_eq!(match_request("Equipe, plan it", &en, &cfg), None);
+        assert!(matches!(
+            match_request("cancel R1", &en, &cfg),
+            Some(RequestMatch::Cancel(_))
+        ));
+    }
+
+    #[test]
+    fn match_request_reads_names_with_e_both_ways() {
+        let mut cfg = team();
+        let pt = preset("pt-BR");
+        let mut s = caster_contracts::config::SpecialistSection::default();
+        s.name = "Rosa e Silva".into();
+        cfg.specialists.insert("delta".into(), s);
+        // A display name that holds ` e ` reads as one name when the halves are no names.
+        assert_eq!(
+            requested(match_request("Rosa e Silva, go on", &pt, &cfg)).0,
+            vec!["delta"]
+        );
+        // When the halves are names too, the prompt reads two ways and asks nothing.
+        let mut s = caster_contracts::config::SpecialistSection::default();
+        s.name = "Rosa".into();
+        cfg.specialists.insert("epsilon".into(), s);
+        let mut s = caster_contracts::config::SpecialistSection::default();
+        s.name = "Silva".into();
+        cfg.specialists.insert("zeta".into(), s);
+        assert_eq!(
+            match_request("rosa e silva: go on", &pt, &cfg),
+            Some(RequestMatch::Ambiguous(vec![
+                vec!["delta".to_string()],
+                vec!["epsilon".to_string(), "zeta".to_string()]
+            ]))
+        );
+        // At most two names: three are no form, unless two of them are one display name.
+        assert_eq!(match_request("Rosa e Bruno e Lead, go on", &pt, &cfg), None);
+        cfg.specialists.remove("epsilon");
+        assert_eq!(
+            requested(match_request("Rosa e Silva e Bruno, go on", &pt, &cfg)).0,
+            vec!["delta", "beta"]
         );
     }
 }

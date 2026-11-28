@@ -28,4 +28,9 @@ pub struct Locale {
     pub signoff: Vec<String>,
     /// Words that mark a recommended option.
     pub recommend: Vec<String>,
+    /// Words that withdraw a request in a prompt: `<word> R12` (specialists §5.1).
+    pub cancel: Vec<String>,
+    /// Words that address the whole team in a prompt, which the Head answers as it answers `head`: `<word>, <text>`
+    /// (specialists §5.1).
+    pub team: Vec<String>,
 }

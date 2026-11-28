@@ -5,6 +5,12 @@
 //! `CASTER_AGENT_SHELL` (a session an agent started), never in a print/SDK session (V5), never when the prompt
 //! carries a relay marker of `fixtures/hooks/relay_markers.toml` (V6), and never for a subagent. The trimmed
 //! prompt must also be exactly one of the short forms `caster_core::owner::match_owner_act` reads.
+//!
+//! A request to the specialists by name (the vocative `<Name>, <text>`) and its `cancela R12` (specialists §5.1)
+//! are read only when `[owner] vocative` is on in the trusted config of a project that declares specialists, and
+//! recorded only from an entrypoint on an allowlist ([`INTERACTIVE_ENTRYPOINTS`]), never from the print denylist.
+//! Such a prompt is blocked, recorded or not, with the outcome as the reason, so the model does not act on it too
+//! (fact U1 is unconfirmed: hence the default off).
 
 use crate::Call;
 use crate::facts;
@@ -12,9 +18,12 @@ use crate::files;
 use crate::util;
 use caster_contracts::hook::{HookEvent, HookOutput};
 use caster_contracts::ledger::{
-    ActKind, Event, OwnerAct, Provenance, Role, RoleVia, SessionRole, Source, UserPromptProvenance,
+    ActKind, Event, LedgerLine, OwnerAct, Provenance, Role, RoleVia, SessionRole, Source, UserPromptProvenance,
 };
+use caster_contracts::{CasterError, ErrorCode};
 use caster_core::ids::IdGrammar;
+use caster_core::owner::{HEAD, RequestMatch, RequestTarget};
+use caster_io::ledger::{Filter, Ledger};
 use caster_io::opsfs::OpsLock;
 use serde::Deserialize;
 use std::path::Path;
@@ -45,6 +54,13 @@ fn is_print_entrypoint(v: &str) -> bool {
     v.starts_with("sdk") || v.contains("print") || v == "headless" || v.contains("github-action") || v == "mcp"
 }
 
+/// The entrypoints of sessions the owner types into, the only ones a request by name is taken from (specialists
+/// §5.1): an allowlist, unlike [`is_print_entrypoint`]. Fact F-ENTRY (which entrypoints the owner's sessions
+/// state, and whether `CLAUDE_CODE_ENTRYPOINT` reaches the hooks) is unconfirmed
+/// (`fixtures/claude-code-facts/SP7.toml`), so it holds only `cli`, the interactive terminal; an editor's or the
+/// desktop's session joins it once confirmed. A session that states no entrypoint is not on it.
+pub(crate) const INTERACTIVE_ENTRYPOINTS: &[&str] = &["cli"];
+
 /// Why a prompt cannot carry an owner act, or `None` when it can.
 pub(crate) fn refusal(c: &Call, prompt: &str) -> Option<&'static str> {
     if c.agent_id().is_some() || crate::role::is_subagent(c.role) {
@@ -69,6 +85,36 @@ pub(crate) fn refusal(c: &Call, prompt: &str) -> Option<&'static str> {
     None
 }
 
+/// Why a prompt cannot make a request or a cancel, or `None` when it can: every refusal of an owner act, and an
+/// entrypoint off [`INTERACTIVE_ENTRYPOINTS`]. Each entrypoint the session states (the environment's
+/// `CLAUDE_CODE_ENTRYPOINT`, the input's `entrypoint`) must be on it, compared whole without case, and one must
+/// be stated.
+fn vocative_refusal(c: &Call, prompt: &str) -> Option<String> {
+    if let Some(why) = refusal(c, prompt) {
+        return Some(why.to_string());
+    }
+    let entry_env = c.ctx.env.get("CLAUDE_CODE_ENTRYPOINT").unwrap_or("");
+    let entry_input = c.input.extra.get("entrypoint").and_then(|v| v.as_str()).unwrap_or("");
+    let stated: Vec<String> = [entry_env, entry_input]
+        .iter()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
+        .collect();
+    let trusted = INTERACTIVE_ENTRYPOINTS.join("`, `");
+    if stated.is_empty() {
+        return Some(format!(
+            "the session states no entrypoint, and requests by name are taken only from `{trusted}`"
+        ));
+    }
+    if let Some(other) = stated.iter().find(|v| !INTERACTIVE_ENTRYPOINTS.contains(&v.as_str())) {
+        return Some(format!(
+            "the session's entrypoint `{}` is not one requests by name are taken from (`{trusted}`)",
+            util::one_line_redacted(other, 40)
+        ));
+    }
+    None
+}
+
 /// The UserPromptSubmit handler.
 pub(crate) fn user_prompt(c: &Call) -> HookOutput {
     let prompt = c.input.prompt.as_deref().unwrap_or("");
@@ -81,6 +127,18 @@ pub(crate) fn user_prompt(c: &Call) -> HookOutput {
         match refusal(c, prompt) {
             Some(why) => lines.push(format!("Not recorded as an owner act: {why}.")),
             None => lines.push(record_act(c, ops, prompt, act)),
+        }
+    } else if let Some(m) = request_match(c, p) {
+        match vocative_refusal(c, prompt) {
+            Some(why) => lines.push(format!("Not recorded as a request: {why}.")),
+            // Recorded or not, the prompt stays from the model, which would otherwise act on it as well.
+            None => {
+                let reason = match record_request(c, ops, prompt, m) {
+                    Ok(ack) => ack,
+                    Err(why) => format!("{why} The prompt was kept from the model too."),
+                };
+                return HookOutput::block(reason);
+            }
         }
     }
     if let Some(h) = facts::hold_sentence(&files::hold(ops)) {
@@ -99,24 +157,33 @@ fn owner_act(c: &Call, p: &str) -> Option<OwnerAct> {
     caster_core::owner::match_owner_act(p, &loc, &cfg.owner)
 }
 
+/// The request or cancel a trimmed prompt is, read only when `[owner] vocative` is on in the trusted config of a
+/// project that declares specialists (specialists §5.1).
+fn request_match(c: &Call, p: &str) -> Option<RequestMatch> {
+    let cfg = &c.project.config;
+    if c.degraded.is_some() || !cfg.owner.vocative || cfg.specialists.is_empty() {
+        return None;
+    }
+    caster_core::owner::match_request(p, &caster_core::locale::resolve(cfg), cfg)
+}
+
 fn source(c: &Call) -> Source {
     Source::hook(HookEvent::UserPrompt.event_name(), c.session(), None)
 }
 
-/// Appends an owner act with its `user_prompt` provenance.
-fn append_act(
-    c: &Call,
-    ops: &Path,
-    lock: &OpsLock,
-    prompt: &str,
-    mut a: OwnerAct,
-) -> Result<(), caster_contracts::CasterError> {
+/// The ledger line of an owner act with its `user_prompt` provenance.
+fn act_line(c: &Call, prompt: &str, mut a: OwnerAct) -> LedgerLine {
     let mut prov = UserPromptProvenance::default();
     prov.session_id = c.session().to_string();
     prov.prompt_sha = util::sha256(prompt.as_bytes());
     a.provenance = Some(Provenance::UserPrompt(prov));
     a.session_id = Some(c.session().to_string()).filter(|s| !s.is_empty());
-    files::append(ops, lock, c.now(), &source(c), Event::OwnerAct(a))
+    LedgerLine::new(c.now(), source(c), Event::OwnerAct(a))
+}
+
+/// Appends an owner act with its `user_prompt` provenance.
+fn append_act(c: &Call, ops: &Path, lock: &OpsLock, prompt: &str, a: OwnerAct) -> Result<(), CasterError> {
+    Ledger::open(ops)?.append_line_held(lock, &act_line(c, prompt, a))
 }
 
 /// Records an owner act, after the checks of its kind; returns the fact sentence.
@@ -156,6 +223,23 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
                 return format!("answer not recorded: it matches the {} pattern", hit.class);
             }
         }
+        ActKind::Go | ActKind::Hold => {
+            // `go: <Name>` reads as a go of all work with a reason, which is not what the owner meant
+            // (specialists §9.3): ask instead.
+            if let Some(ids) = a.reason.as_deref().and_then(|r| names_specialist(cfg, r)) {
+                let (word, all) = match kind {
+                    ActKind::Go => ("go", "lift the hold on all work"),
+                    _ => ("hold", "hold all work"),
+                };
+                return format!(
+                    "{} not recorded: `{}` is the name of {}. Did you mean to {all}? Then type `{word}` alone, or \
+                     give a reason that is no name; a {word} of one specialist is not an act yet.",
+                    capitalized(word),
+                    caster_io::text::one_line(a.reason.as_deref().unwrap_or(""), 60),
+                    ids.join(" and ")
+                );
+            }
+        }
         _ => {}
     }
     let r = files::lock(ops).and_then(|lock| {
@@ -179,6 +263,134 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
             )
         }
     }
+}
+
+/// The specialists a go or hold reason names in full (an ID, a display name or `head`), in a project that declares
+/// specialists.
+fn names_specialist(cfg: &caster_contracts::config::ProjectConfig, reason: &str) -> Option<Vec<String>> {
+    if cfg.specialists.is_empty() {
+        return None;
+    }
+    match caster_core::owner::request_target(cfg, reason) {
+        RequestTarget::One(id) => Some(vec![id]),
+        RequestTarget::Ambiguous(ids) => Some(ids),
+        _ => None,
+    }
+}
+
+/// Records a request or a cancel a prompt makes (specialists §5.1), after the checks the terminal's `caster
+/// request` and `caster cancel` make: every named specialist takes requests, the text passes the secret lint and
+/// fits one ledger line, and a cancel names an open request. The request's ID is the ledger's next `R<n>`, read
+/// and appended under one hold of the ops-dir lock. Returns the acknowledgement, or the refusal as the error; the
+/// handler blocks the prompt with either, and neither echoes the text.
+fn record_request(c: &Call, ops: &Path, prompt: &str, m: RequestMatch) -> Result<String, String> {
+    let cfg = &c.project.config;
+    let loc = caster_core::locale::resolve(cfg);
+    let cancel_word = loc.cancel.first().map_or("cancel", String::as_str);
+    let r = match m {
+        RequestMatch::Request(mut a) => {
+            // The Head takes every request; a retired specialist starts nothing (R-SPEC-05), so it takes none.
+            let retired: Vec<&str> =
+                a.to.iter()
+                    .filter(|id| *id != HEAD && cfg.specialists.get(*id).is_some_and(|s| s.paused))
+                    .map(String::as_str)
+                    .collect();
+            if !retired.is_empty() {
+                return Err(format!(
+                    "Request not recorded: {} is retired (paused = true) and starts nothing; ask the Head instead.",
+                    retired.join(" and ")
+                ));
+            }
+            if let Some(hit) = caster_formats::secrets::scan(a.text.as_deref().unwrap_or("")).first() {
+                return Err(format!(
+                    "Request not recorded: its text matches the {} pattern.",
+                    hit.class
+                ));
+            }
+            files::lock(ops).and_then(|lock| {
+                let acts = owner_act_lines(ops)?;
+                let id = caster_core::owner::next_request_id(&acts).ok_or_else(|| {
+                    CasterError::new(ErrorCode::Internal, "the ledger holds the last request ID there is")
+                })?;
+                a.request = Some(id.clone());
+                let to = a.to.join(" and ");
+                append_sized(ops, &lock, &act_line(c, prompt, a), "request")?;
+                Ok(format!(
+                    "Request {id} recorded for {to}. To withdraw it, type `{cancel_word} {id}`."
+                ))
+            })
+        }
+        RequestMatch::Cancel(a) => {
+            let id = a.request.clone().unwrap_or_default();
+            files::lock(ops).and_then(|lock| {
+                let acts = owner_act_lines(ops)?;
+                if caster_core::owner::request_act(&acts, &id).is_none() {
+                    return Err(CasterError::new(
+                        ErrorCode::NotFound,
+                        format!("there is no request {id}"),
+                    ));
+                }
+                let n = caster_core::owner::request_number(&id);
+                let open = caster_core::owner::open_requests(&acts)
+                    .iter()
+                    .any(|r| r.request.as_deref().and_then(caster_core::owner::request_number) == n);
+                if !open {
+                    return Err(CasterError::new(
+                        ErrorCode::NotFound,
+                        format!("request {id} is not open: it was already cancelled"),
+                    ));
+                }
+                append_sized(ops, &lock, &act_line(c, prompt, a), "cancel")?;
+                Ok(format!("Request {id} cancelled."))
+            })
+        }
+        RequestMatch::Ambiguous(readings) => {
+            let readings: Vec<String> = readings.iter().map(|r| r.join(" and ")).collect();
+            return Err(format!(
+                "Request not recorded: its names read as {}. Which did you mean? Ask again with names that read one \
+                 way, or run `caster request <ID>... \"<text>\"` in a terminal.",
+                readings.join(" or as ")
+            ));
+        }
+    };
+    r.map_err(|e| {
+        if !matches!(e.code, ErrorCode::NotFound | ErrorCode::Usage) {
+            files::log_error(
+                ops,
+                c.now(),
+                "user-prompt",
+                c.role,
+                &format!("{}: {}", e.code, e.message),
+            );
+        }
+        format!(
+            "Not recorded: {}.",
+            util::one_line_redacted(&e.message, 200).trim_end_matches('.')
+        )
+    })
+}
+
+/// The ledger's owner-act lines, rotated files included (read under the held ops lock).
+fn owner_act_lines(ops: &Path) -> Result<Vec<LedgerLine>, CasterError> {
+    let mut f = Filter::default();
+    f.kinds = vec![Event::OwnerAct(OwnerAct::default()).kind().to_string()];
+    Ledger::open(ops)?.read(&f)
+}
+
+/// Appends an act's line under the held lock; one over a ledger line is refused with a hint, never cut.
+fn append_sized(ops: &Path, lock: &OpsLock, line: &LedgerLine, what: &str) -> Result<(), CasterError> {
+    let bytes = serde_json::to_string(line).map_or(usize::MAX, |s| s.len() + 1);
+    if bytes > caster_io::ledger::MAX_LINE_BYTES {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            format!(
+                "the {what} is {bytes} bytes as a ledger line, over the {}-byte limit; shorten it, or write the \
+                 detail to a file and name the file",
+                caster_io::ledger::MAX_LINE_BYTES
+            ),
+        ));
+    }
+    Ledger::open(ops)?.append_line_held(lock, line)
 }
 
 fn capitalized(s: &str) -> String {

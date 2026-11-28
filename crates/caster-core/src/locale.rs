@@ -1,8 +1,9 @@
 //! Locale presets: `en`, `pt-BR` and `legacy` (architecture §6.6, §10.4). The type lives in caster-contracts.
 //!
 //! A locale names the question markers of `questions.md` and the owner's words: the go and hold words, the
-//! sign-off words and the mark of a recommended option. `[owner] go_words` and `hold_words` add to the locale's
-//! words when an owner act is matched ([`crate::owner::match_owner_act`]).
+//! sign-off words, the mark of a recommended option, and the words of a request in a prompt (the cancel words and
+//! the team words the Head answers to). `[owner] go_words` and `hold_words` add to the locale's words when an owner
+//! act is matched ([`crate::owner::match_owner_act`]).
 
 use caster_contracts::config::ProjectConfig;
 pub use caster_contracts::locale::Locale;
@@ -28,6 +29,8 @@ fn en() -> Locale {
     l.hold = words(&["hold", "pause"]);
     l.signoff = words(&["signoff", "sign-off", "sign off"]);
     l.recommend = words(&["recommended"]);
+    l.cancel = words(&["cancel"]);
+    l.team = words(&["team"]);
     l
 }
 
@@ -46,6 +49,8 @@ fn pt_br() -> Locale {
     l.hold = words(&["hold", "pause", "pausa", "para"]);
     l.signoff = words(&["signoff", "sign-off", "aprovo"]);
     l.recommend = words(&["recomendo", "recomendado"]);
+    l.cancel = words(&["cancela", "cancel"]);
+    l.team = words(&["equipe", "pessoal", "team"]);
     l
 }
 
@@ -99,9 +104,9 @@ pub fn resolve(p: &ProjectConfig) -> Locale {
     l
 }
 
-/// The acts the owner types that a name must not be, beyond the locales' go, hold and sign-off words: the new acts
-/// of the specialists design (§1.2, §6, §9.1) in English and pt-BR. SP7 adds locale words to the presets, which
-/// [`act_words`] then picks up.
+/// The acts the owner types that a name must not be, beyond the locales' go, hold, sign-off, cancel and team
+/// words: the new acts of the specialists design (§1.2, §6, §9.1) in English and pt-BR that no prompt form reads
+/// yet. A word that joins a preset leaves this list.
 const ACT_WORDS: &[&str] = &[
     "allow",
     "accept",
@@ -109,11 +114,9 @@ const ACT_WORDS: &[&str] = &[
     "escape",
     "escaped",
     "teach",
-    "cancel",
     "audit",
     "charter",
     "aceito",
-    "cancela",
     "efetivar",
     "efetivado",
     "ensina",
@@ -126,14 +129,20 @@ pub fn norm_word(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-/// Every word a specialist's display name may not equal (CFG034), normalised by [`norm_word`]: the go, hold and
-/// sign-off words of every preset (a name is read in any of the owner's languages), the project's own
-/// `[owner] go_words` and `hold_words`, and [`ACT_WORDS`].
+/// Every word a specialist's display name may not equal (CFG034), normalised by [`norm_word`]: the go, hold,
+/// sign-off, cancel and team words of every preset (a name is read in any of the owner's languages), the project's
+/// own `[owner] go_words` and `hold_words`, and [`ACT_WORDS`].
 pub fn act_words(p: &ProjectConfig) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for tag in TAGS {
         let l = preset(tag);
-        out.extend(l.go.iter().chain(&l.hold).chain(&l.signoff).map(|w| norm_word(w)));
+        let all =
+            l.go.iter()
+                .chain(&l.hold)
+                .chain(&l.signoff)
+                .chain(&l.cancel)
+                .chain(&l.team);
+        out.extend(all.map(|w| norm_word(w)));
     }
     out.extend(p.owner.go_words.iter().chain(&p.owner.hold_words).map(|w| norm_word(w)));
     out.extend(ACT_WORDS.iter().map(|w| (*w).to_string()));
@@ -172,6 +181,7 @@ mod tests {
                 assert!(!w.is_empty(), "{tag}");
             }
             assert!(!l.go.is_empty() && !l.hold.is_empty() && !l.signoff.is_empty() && !l.recommend.is_empty());
+            assert!(!l.cancel.is_empty() && !l.team.is_empty(), "{tag}");
             assert!(is_known(tag));
         }
         assert!(is_known("custom") && !is_known("fr"));

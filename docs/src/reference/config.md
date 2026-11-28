@@ -204,7 +204,7 @@ hold_blocks = [
 ]
 request_grace_s = 60
 quote_hold_over = 15
-vocative = true
+vocative = false
 away_after_days = 3
 
 [orchestrator]

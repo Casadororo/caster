@@ -720,8 +720,10 @@ pub struct OwnerSection {
     pub request_grace_s: u32,
     /// A quote of more tasks than this waits for the owner's go.
     pub quote_hold_over: u32,
-    /// Whether the owner may ask a specialist by name in their own Claude Code session, once that is confirmed to
-    /// work on the machine; the terminal and the app work regardless.
+    /// Whether the owner may ask a specialist by name in their own Claude Code session (`<Name>, <text>`, and
+    /// `cancela R12`). Off by default: turn it on once a blocked prompt is confirmed to stay from the model and the
+    /// session's entrypoint to be `cli` on the machine (specialists §13, U1 and F-ENTRY); the terminal and the app
+    /// work regardless.
     pub vocative: bool,
     /// Days without an owner act after which the owner counts as away.
     pub away_after_days: u32,
@@ -735,7 +737,7 @@ impl Default for OwnerSection {
             hold_blocks: strings(&["lane", "brief-writer"]),
             request_grace_s: 60,
             quote_hold_over: 15,
-            vocative: true,
+            vocative: false,
             away_after_days: 3,
         }
     }
