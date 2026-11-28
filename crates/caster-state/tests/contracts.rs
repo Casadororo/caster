@@ -74,6 +74,8 @@ fn every_op_output_matches_its_schema() {
         ("owner.state", json!({})),
         ("go", json!({})),
         ("allow-protected", json!({"id": "G1-S2", "paths": ["Cargo.lock"]})),
+        ("request", json!({"to": ["head"], "text": "plan the next milestone"})),
+        ("cancel", json!({"request": "R1"})),
         ("status", json!({})),
         ("status", json!({"full": true})),
         ("next", json!({})),

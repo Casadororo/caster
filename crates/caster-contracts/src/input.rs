@@ -832,6 +832,29 @@ pub struct AttestPrivateInput {
     pub remote: Option<String>,
 }
 
+/// `request <NAME>... <TEXT>` (an owner act): ask specialists by name (docs/design/specialists.md §5.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RequestInput {
+    /// A specialist's ID or display name, or `head` for the Head. Several names make one request to all of them.
+    #[arg(value_name = "NAME", required = true, num_args = 1..)]
+    pub to: Vec<String>,
+    /// What the owner asks, in their own words.
+    #[arg(value_name = "TEXT", required = true)]
+    pub text: String,
+}
+
+/// `cancel <REQUEST>` (an owner act): withdraw an open request (docs/design/specialists.md §5.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CancelInput {
+    /// The request's ID, `R<n>`, as `caster request` printed it.
+    #[arg(value_name = "REQUEST")]
+    pub request: String,
+}
+
 /// `queue note <TEXT>`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]

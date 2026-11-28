@@ -104,6 +104,8 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         SignoffInput,
         AllowProtectedInput,
         AttestPrivateInput,
+        RequestInput,
+        CancelInput,
         QueueNoteInput,
         QueueShowInput,
         MeasureCostInput,
@@ -113,7 +115,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         WorkflowRenderInput,
     );
     // One input per op of the command tree (architecture §8.2).
-    assert_eq!(n, 73);
+    assert_eq!(n, 75);
 }
 
 #[test]
@@ -156,6 +158,18 @@ fn inputs_parse_the_documented_command_lines() {
 
     let ap: AllowProtectedInput = parse(&["G1-S2", "--path", "caster.toml", "--path", ".github/**"]).unwrap();
     assert_eq!(ap.paths, ["caster.toml", ".github/**"]);
+
+    // Specialists §5.1: one or more names, then the text; the text is the last argument.
+    let rq: RequestInput = parse(&["head", "plan the next milestone"]).unwrap();
+    assert_eq!(
+        (rq.to.as_slice(), rq.text.as_str()),
+        (&["head".to_string()][..], "plan the next milestone")
+    );
+    let rq: RequestInput = parse(&["alpha", "Lead", "split the parser", "--plan"]).unwrap();
+    assert_eq!((rq.to.len(), rq.text.as_str()), (2, "split the parser"));
+    assert!(parse::<RequestInput>(&["head"]).is_err(), "a name without a text");
+    let c: CancelInput = parse(&["R12"]).unwrap();
+    assert_eq!(c.request, "R12");
 
     let wf: WorkflowRenderInput = parse(&["review-fix", "--ids", "G1-S1", "G1-S2"]).unwrap();
     assert_eq!(wf.kind, caster_contracts::flow::WorkflowKind::ReviewFix);

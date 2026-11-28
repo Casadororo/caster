@@ -25,6 +25,8 @@ fn owner_calls() -> Vec<(&'static str, Value)> {
         ("ask.answer", json!({"n": 1, "text": "A"})),
         ("allow-protected", json!({"id": "G1-S1", "paths": ["Cargo.lock"]})),
         ("attest-private", json!({})),
+        ("request", json!({"to": ["head"], "text": "plan the next milestone"})),
+        ("cancel", json!({"request": "R1"})),
     ]
 }
 
@@ -387,4 +389,237 @@ fn queue_uses_the_local_date_and_still_reads_utc_named_files() {
     i.date = Some("2026-11-16".into());
     let old = QueueShowOp::run(&ctx, i).expect("queue show --date").0;
     assert_eq!(old.notes, ["- 01:11 written in UTC"]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Requests (specialists §5.1): `request` and `cancel` are owner acts with the ledger as their only record.
+
+/// A fixture team: the Head and two specialists, one of them retired (schema 2).
+fn team_world() -> World {
+    let team = r#"[specialists.head]
+name = "Lead"
+slices = ["CORE*"]
+charter = "CORE0"
+owns = ["src/core/**"]
+
+[specialists.alpha]
+name = "Ana Maria"
+slices = ["DOC*"]
+charter = "DOC0"
+owns = ["docs/**"]
+
+[specialists.beta]
+name = "Bruno"
+slices = ["UI*"]
+charter = "UI0"
+owns = ["ui/**"]
+paused = true
+"#;
+    let cfg = config(team).replacen("schema = 1", "schema = 2", 1);
+    World::new(caster_testkit::FixtureRepo::new("main").config(&cfg))
+}
+
+fn owner_terminal(w: &World) -> Ctx {
+    let ctx = w.ctx_for(w.env(&[("USERNAME", "owner")], true));
+    assert!(ctx.caps.owner_act);
+    ctx
+}
+
+fn open_ids(w: &World) -> Vec<String> {
+    caster_core::owner::open_requests(&w.ledger())
+        .iter()
+        .filter_map(|a| a.request.clone())
+        .collect()
+}
+
+#[test]
+fn request_records_act_with_tty_provenance() {
+    let w = team_world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    // Names resolve by ID or display name (case and spaces aside), each once, in the order given.
+    let out = r
+        .run_json(
+            &ctx,
+            "request",
+            json!({"to": ["ana  maria", "Lead", "alpha"], "text": "  split the guide\ninto two chapters  "}),
+        )
+        .expect("request");
+    assert_eq!(out.json["recorded"], true, "{}", out.json);
+    assert_eq!(out.json["act"]["request"], "R1", "{}", out.json);
+    // The Head answers to `head` too; the next request takes the next ID.
+    let out = r
+        .run_json(
+            &ctx,
+            "request",
+            json!({"to": ["HEAD"], "text": "plan the next milestone"}),
+        )
+        .expect("request to the Head");
+    assert_eq!(out.json["act"]["request"], "R2");
+    // Under --plan the ID is shown and nothing is written.
+    let mut plan = owner_terminal(&w);
+    plan.opts.plan = true;
+    let out = r
+        .run_json(&plan, "request", json!({"to": ["head"], "text": "x"}))
+        .expect("planned request");
+    assert_eq!(out.json["recorded"], false);
+    assert_eq!(out.json["act"]["request"], "R3");
+
+    let acts = act_lines(&w);
+    assert_eq!(acts.len(), 2);
+    let (line, a) = &acts[0];
+    assert_eq!(a.act, ActKind::Request);
+    assert_eq!(a.request.as_deref(), Some("R1"));
+    assert_eq!(a.to, ["alpha", "head"]);
+    assert_eq!(a.text.as_deref(), Some("split the guide\ninto two chapters"));
+    assert!(matches!(&a.provenance, Some(Provenance::Tty(t)) if t.user == "owner"));
+    assert_eq!(line.src.cli.as_deref(), Some("request"));
+    let v = serde_json::to_value(line).unwrap();
+    assert_eq!(v["kind"], "owner.act", "{v}");
+    assert_eq!(v["act"], "request", "{v}");
+    assert_eq!(acts[1].1.to, ["head"]);
+    assert_eq!(open_ids(&w), ["R1", "R2"]);
+
+    // The app records the same act with its own provenance.
+    let out = r
+        .run_json(
+            &app_ctx(&w, &[]),
+            "request",
+            json!({"to": ["alpha"], "text": "a glossary"}),
+        )
+        .expect("request from the app");
+    assert_eq!(out.json["act"]["request"], "R3");
+    assert_eq!(
+        act_lines(&w)[2].1.provenance,
+        Some(Provenance::App(AppProvenance::default()))
+    );
+
+    // A project with no specialists has the Head alone.
+    let w = world();
+    let out = r
+        .run_json(
+            &owner_terminal(&w),
+            "request",
+            json!({"to": ["head"], "text": "plan the next milestone"}),
+        )
+        .expect("request to the Head alone");
+    assert_eq!(out.json["act"]["to"], json!(["head"]));
+}
+
+#[test]
+fn request_text_with_secret_refused() {
+    let w = team_world();
+    let ctx = owner_terminal(&w);
+    // Assembled at run time, so this file holds no value the lint would refuse.
+    let secret = format!("{}{}", "gsk_", "abcdefghijklmnopqrstuvwxyz012345");
+    let err = registry()
+        .run_json(
+            &ctx,
+            "request",
+            json!({"to": ["alpha"], "text": format!("use the key {secret}")}),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::SecretDetected, "{}", err.message);
+    // A text over one ledger line is refused before anything is written, never cut.
+    let err = registry()
+        .run_json(&ctx, "request", json!({"to": ["alpha"], "text": "word ".repeat(1000)}))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Usage, "{}", err.message);
+    assert!(err.message.contains("over the 4096-byte limit"), "{}", err.message);
+    let err = registry()
+        .run_json(&ctx, "request", json!({"to": ["alpha"], "text": "  \n "}))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Usage, "{}", err.message);
+    assert_eq!(owner_acts(&w), 0, "nothing recorded");
+}
+
+#[test]
+fn request_to_unknown_name_is_not_found() {
+    let w = team_world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    // One unknown name refuses the whole request; the error points at a forgotten quote.
+    let err = r
+        .run_json(&ctx, "request", json!({"to": ["alpha", "split"], "text": "the guide"}))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound, "{}", err.message);
+    assert!(
+        err.message.contains("\"split\"") && err.message.contains("quote"),
+        "{}",
+        err.message
+    );
+    // Without specialists only the Head answers.
+    let err = r
+        .run_json(
+            &owner_terminal(&world()),
+            "request",
+            json!({"to": ["alpha"], "text": "x"}),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound, "{}", err.message);
+    // A retired specialist starts nothing, so it takes no request.
+    for name in ["beta", "Bruno"] {
+        let err = r
+            .run_json(&ctx, "request", json!({"to": [name], "text": "x"}))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Usage, "{name}: {}", err.message);
+        assert!(err.message.contains("retired"), "{}", err.message);
+    }
+    let err = r.run_json(&ctx, "request", json!({"to": [], "text": "x"})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Usage, "{}", err.message);
+    assert_eq!(owner_acts(&w), 0, "nothing recorded");
+}
+
+#[test]
+fn cancel_names_an_open_request() {
+    let w = team_world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    for text in ["one", "two"] {
+        r.run_json(&ctx, "request", json!({"to": ["head"], "text": text}))
+            .expect("request");
+    }
+    // Under --plan the cancel is shown and nothing is written.
+    let mut plan = owner_terminal(&w);
+    plan.opts.plan = true;
+    let out = r
+        .run_json(&plan, "cancel", json!({"request": "R2"}))
+        .expect("planned cancel");
+    assert_eq!(out.json["recorded"], false);
+    assert_eq!(open_ids(&w), ["R1", "R2"]);
+    // Any written form of the ID; the act records the canonical one.
+    let out = r.run_json(&ctx, "cancel", json!({"request": "r002"})).expect("cancel");
+    assert_eq!(out.json["act"]["request"], "R2", "{}", out.json);
+    let (line, a) = act_lines(&w).pop().unwrap();
+    assert_eq!((a.act, a.request.as_deref()), (ActKind::Cancel, Some("R2")));
+    assert!(a.to.is_empty() && a.text.is_none());
+    assert_eq!(line.src.cli.as_deref(), Some("cancel"));
+    assert_eq!(open_ids(&w), ["R1"]);
+
+    // A second cancel, an unknown request and a malformed ID are refused, and record nothing.
+    for (id, code, says) in [
+        ("R2", ErrorCode::NotFound, "already cancelled"),
+        ("R3", ErrorCode::NotFound, "no request R3"),
+        ("Q1", ErrorCode::Usage, "not a request ID"),
+        ("R0", ErrorCode::Usage, "not a request ID"),
+    ] {
+        let err = r.run_json(&ctx, "cancel", json!({"request": id})).unwrap_err();
+        assert_eq!(err.code, code, "{id}: {}", err.message);
+        assert!(err.message.contains(says), "{id}: {}", err.message);
+    }
+    // A request line without a provenance is no request: it cannot be cancelled, and its ID is not given again.
+    let mut forged = World::act(ActKind::Request);
+    forged.request = Some("R3".into());
+    w.event(1, Event::OwnerAct(forged));
+    let err = r.run_json(&ctx, "cancel", json!({"request": "R3"})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound, "{}", err.message);
+    let out = r
+        .run_json(&ctx, "request", json!({"to": ["head"], "text": "three"}))
+        .expect("request");
+    assert_eq!(out.json["act"]["request"], "R4");
+    assert_eq!(
+        act_lines(&w).len(),
+        5,
+        "two requests, one cancel, the forged line, one request"
+    );
 }

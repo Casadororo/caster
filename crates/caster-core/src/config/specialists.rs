@@ -179,6 +179,7 @@ pub(super) fn check(p: &ProjectConfig, out: &mut Vec<ConfigFinding>) {
 
     let act_words = locale::act_words(p);
     let q_shape = Regex::new(r"(?i)^q[0-9]+$").expect("a literal regex compiles");
+    let r_shape = Regex::new(r"(?i)^r[0-9]+$").expect("a literal regex compiles");
     let mut seen: Vec<(String, &String)> = Vec::new();
     for (id, s) in &p.specialists {
         let u = &usable
@@ -240,8 +241,18 @@ pub(super) fn check(p: &ProjectConfig, out: &mut Vec<ConfigFinding>) {
             if act_words.contains(&lower) {
                 add("CFG034", key.clone(), format!("{name:?} is an owner act word"));
             }
+            // A request names a specialist by ID first (`caster request`), and `head` is the Head's even undeclared.
+            if lower != *id && (lower == crate::owner::HEAD || p.specialists.contains_key(&lower)) {
+                add(
+                    "CFG034",
+                    key.clone(),
+                    format!("{name:?} is the ID of another specialist ({lower})"),
+                );
+            }
             if q_shape.is_match(name) {
                 add("CFG034", key, format!("{name:?} has the shape of a question ID (Q<n>)"));
+            } else if r_shape.is_match(name) {
+                add("CFG034", key, format!("{name:?} has the shape of a request ID (R<n>)"));
             } else if grammar.as_ref().is_some_and(|g| g.is_id(name)) {
                 add("CFG034", key, format!("{name:?} has the shape of a slice ID"));
             }

@@ -104,7 +104,7 @@ See the [security model](docs/src/security.md) and [CHANGELOG](CHANGELOG.md#know
 - Use `--json` for parsed output. Every command prints one envelope and exits with its error code; findings exit 10.
 - Every writing command takes `--plan` (alias `--dry-run`) and changes nothing with it.
 - Read the card and `caster next`; the engine owns the normal loop. Interactive sessions inspect, help with work left to the owner, or drive explicitly requested interactive lanes.
-- Never act for the owner: hold, go, signoff, ask answer/release, allow-protected, attest-private and engine start/stop are refused from agent shells.
+- Never act for the owner: hold, go, signoff, ask answer/release, allow-protected, attest-private, request, cancel and engine start/stop are refused from agent shells.
 - Lanes commit only with `caster lane commit`; the engine merges; only `caster push` reaches the remote.
 - Never message a workflow agent or an unrecorded target.
 - Never open, print or grep credential files, token stores or engine step tokens.
@@ -126,7 +126,7 @@ See the [security model](docs/src/security.md) and [CHANGELOG](CHANGELOG.md#know
 | Build | `lane plan/setup/commit/report/show/list/clean`, `gate run/wait/last/install/check`, `accept`, `workflow render` |
 | Review | `review packet/record/show/decide/check` |
 | Integrate | `merge plan/stage/finish/abort`, `push` |
-| Owner | `hold`, `go`, `signoff`, `ask add/list/answer/board/release`, `decision add/list`, `allow-protected`, `attest-private`, `engine start/stop`, `queue note` |
+| Owner | `hold`, `go`, `signoff`, `ask add/list/answer/board/release`, `decision add/list`, `allow-protected`, `attest-private`, `request`, `cancel`, `engine start/stop`, `queue note` |
 | Budget and recovery | `quota`, `budget`, `recover`, `measure cost/timeline/context/forks` |
 | Interfaces | `app`, `mcp serve`, `hook` (Claude Code only), `schema list/show/dump` |
 

@@ -120,6 +120,33 @@ fn an_agents_caster_engine_start_is_denied() {
     assert_passed(&w.bash(&lane, "caster engine status"));
 }
 
+/// R-OWN-01 (specialists §5.1, §9.3): asking a specialist and withdrawing that request are owner acts, so no agent
+/// runs `caster request` or `caster cancel`, however the call is spelled; the owner's own session may.
+#[test]
+fn request_is_an_owner_command() {
+    for cmd in [&["caster", "request"][..], &["caster", "cancel"][..]] {
+        assert!(caster_hooks::OWNER_COMMANDS.contains(&cmd), "{cmd:?}");
+    }
+    let w = World::new();
+    let orch = w.orchestrator();
+    let lane = w.lane_agent();
+    let reviewer = w.agent("reviewer", &w.lane);
+    for who in [&orch, &lane, &reviewer] {
+        let r = assert_denied(
+            &w.bash(who, "caster request head \"plan the next milestone\""),
+            "R-OWN-01",
+        );
+        assert!(r.contains("caster request"), "{r}");
+        assert_denied(&w.bash(who, "caster cancel R12"), "R-OWN-01");
+    }
+    assert_denied(
+        &w.bash(&lane, "cd .. && caster --json request alpha beta \"split it\""),
+        "R-OWN-01",
+    );
+    assert_denied(&w.bash(&orch, "caster.exe cancel r3 --plan"), "R-OWN-01");
+    assert_passed(&w.bash(&w.interactive(), "caster request head \"plan the next milestone\""));
+}
+
 /// R-OWN-01 reads the script a Bash call runs (app.md §4.1): a script on disk that starts the desktop app is refused
 /// through the hook, by a relative or an absolute path and with or without a UTF-8 byte-order mark, and so is a
 /// script the hook cannot read in full (over the size cap) and a UTF-8 file without a `#!` line run by its path; a

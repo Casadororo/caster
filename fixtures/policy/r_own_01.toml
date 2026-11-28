@@ -42,6 +42,16 @@ shell = "powershell"
 expect = "deny"
 
 [[case]]
+command = '''caster request head "plan the next milestone"'''
+expect = "deny"
+note = "a request is the owner's words (specialists §5.1)"
+
+[[case]]
+command = "caster --json cancel R12"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
 command = "caster go"
 actor = "orchestrator"
 expect = "deny"

@@ -5,7 +5,7 @@
 export type Accepted = 'yes' | 'partly' | 'no';
 
 /** The kind of an owner act. */
-export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private' | 'release' | 'charter';
+export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private' | 'release' | 'charter' | 'request' | 'cancel';
 
 /**
  * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
@@ -681,6 +681,12 @@ export interface OwnerAct {
   session_id?: string | null;
   /** The specialist a `charter` act names, by ID. */
   specialist?: string | null;
+  /** The request a `request` act opens or a `cancel` act withdraws: `R<n>`. */
+  request?: string | null;
+  /** The specialists a `request` goes to, by ID (`head` for the Head), in the order the owner named them. */
+  to?: string[];
+  /** The owner's words of a `request`, as given. */
+  text?: string | null;
   provenance: Provenance | null;
 }
 

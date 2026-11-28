@@ -64,6 +64,9 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
     &["caster", "ask", "release"],
     &["caster", "allow-protected"],
     &["caster", "attest-private"],
+    // Specialists §5.1: asking a specialist and withdrawing the request are the owner's words.
+    &["caster", "request"],
+    &["caster", "cancel"],
     &["caster", "decision", "add"],
     // Kept one release after the cockpit was removed, so an old `caster-cockpit` binary on PATH stays owner-only.
     &["caster-cockpit"],

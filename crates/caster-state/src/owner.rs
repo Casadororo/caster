@@ -77,27 +77,43 @@ pub(crate) fn act_origin(ctx: &Ctx, op: &str) -> Result<(Provenance, Source), Ca
 }
 
 /// Records an owner act with the provenance and source of `ctx.surface`; under `--plan` nothing is written.
-pub(crate) fn record_act(ctx: &Ctx, op: &str, mut act: OwnerAct) -> Result<OwnerActOutput, CasterError> {
+pub(crate) fn record_act(ctx: &Ctx, op: &str, act: OwnerAct) -> Result<OwnerActOutput, CasterError> {
     let p = ctx.project()?;
+    let line = owner_act_line(ctx, op, act)?;
+    let mut out = OwnerActOutput::default();
+    if !ctx.plan_only() {
+        Ledger::open(&p.ops_dir)?.append_line(&line)?;
+        out.recorded = true;
+    }
+    if let Event::OwnerAct(a) = line.event {
+        out.act = a;
+    }
+    Ok(out)
+}
+
+/// The ledger line of an owner act, once the owner capability holds and every free text of the act passes the
+/// secret lint (R-SECRET-01), with the provenance and source of `ctx.surface`.
+fn owner_act_line(ctx: &Ctx, op: &str, mut act: OwnerAct) -> Result<LedgerLine, CasterError> {
     ctx.caps.require(Capability::OwnerAct)?;
-    for text in [&act.reason, &act.answer, &act.gate, &act.remote_url]
-        .into_iter()
-        .flatten()
+    for text in [
+        &act.reason,
+        &act.answer,
+        &act.gate,
+        &act.remote_url,
+        &act.text,
+        &act.request,
+    ]
+    .into_iter()
+    .flatten()
     {
         caster_formats::secrets::guard(text)?;
     }
-    for path in &act.paths {
-        caster_formats::secrets::guard(path)?;
+    for text in act.paths.iter().chain(&act.to) {
+        caster_formats::secrets::guard(text)?;
     }
     let (provenance, source) = act_origin(ctx, op)?;
     act.provenance = Some(provenance);
-    let mut out = OwnerActOutput::default();
-    if !ctx.plan_only() {
-        Ledger::open(&p.ops_dir)?.append_at(ctx.now(), Event::OwnerAct(act.clone()), source)?;
-        out.recorded = true;
-    }
-    out.act = act;
-    Ok(out)
+    Ok(LedgerLine::new(ctx.now(), source, Event::OwnerAct(act)))
 }
 
 /// An act of `kind` with a trimmed, non-empty reason.
@@ -164,6 +180,134 @@ pub(crate) fn attest_private(ctx: &Ctx, remote: Option<&str>) -> Result<OwnerAct
     let mut a = act(ActKind::AttestPrivate, None);
     a.remote_url = Some(url);
     record_act(ctx, "attest-private", a)
+}
+
+/// `request <NAME>... <TEXT>` (an owner act, specialists §5.1): one request to every named specialist, `to`
+/// holding their IDs in the order named, each once, and `text` the owner's words as given (trimmed). Each name is
+/// resolved by [`caster_core::owner::request_target`]; an unknown or ambiguous one, or a retired (paused) specialist
+/// other than the Head, refuses the whole request. The request's ID is the ledger's next `R<n>`, taken and
+/// appended under one hold of the ops-dir lock, so two requests made at once never get the same one. The act is
+/// inert until intake reads it.
+pub(crate) fn request(ctx: &Ctx, names: &[String], text: &str) -> Result<OwnerActOutput, CasterError> {
+    let p = ctx.project()?;
+    ctx.caps.require(Capability::OwnerAct)?;
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(usage("caster request: the request's text is required"));
+    }
+    let mut to: Vec<String> = Vec::new();
+    for name in names {
+        let shown = name.trim();
+        let id = match caster_core::owner::request_target(&p.config, shown) {
+            caster_core::owner::RequestTarget::One(id) => id,
+            caster_core::owner::RequestTarget::Ambiguous(ids) => {
+                return Err(usage(format!(
+                    "{shown:?} is the display name of {}: name one by its ID",
+                    ids.join(" and ")
+                )));
+            }
+            caster_core::owner::RequestTarget::Unknown => {
+                return Err(CasterError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no specialist is named {shown:?}: name one by its ID or display name, or the Head (head), \
+                         and quote the text as one argument"
+                    ),
+                ));
+            }
+        };
+        // The Head takes every request; a retired specialist starts nothing (R-SPEC-05), so it takes none.
+        if id != caster_core::owner::HEAD && p.config.specialists.get(&id).is_some_and(|s| s.paused) {
+            return Err(usage(format!(
+                "{id} is retired (paused = true) and starts nothing: ask the Head (head)"
+            )));
+        }
+        if !to.contains(&id) {
+            to.push(id);
+        }
+    }
+    if to.is_empty() {
+        return Err(usage("caster request: name a specialist, or the Head (head)"));
+    }
+    let mut a = act(ActKind::Request, None);
+    a.to = to;
+    a.text = Some(text.to_string());
+    record_on_ledger(ctx, "request", |acts| {
+        let id = caster_core::owner::next_request_id(acts)
+            .ok_or_else(|| CasterError::new(ErrorCode::Internal, "the ledger holds the last request ID there is"))?;
+        a.request = Some(id);
+        Ok(a)
+    })
+}
+
+/// Records the owner act `build` makes from the ledger's owner-act lines, reading them and appending the act under
+/// one hold of the ops-dir lock, so no other act lands in between (a request's ID, a cancel's open request). An
+/// act over one ledger line is refused before anything is written, never cut; under `--plan` nothing is written.
+fn record_on_ledger(
+    ctx: &Ctx,
+    op: &str,
+    build: impl FnOnce(&[LedgerLine]) -> Result<OwnerAct, CasterError>,
+) -> Result<OwnerActOutput, CasterError> {
+    let p = ctx.project()?;
+    ctx.caps.require(Capability::OwnerAct)?;
+    let lock = caster_io::opsfs::lock(&p.ops_dir)?;
+    let ledger = Ledger::open(&p.ops_dir)?;
+    let mut acts = Filter::default();
+    acts.kinds = vec![Event::OwnerAct(OwnerAct::default()).kind().to_string()];
+    let act = build(&ledger.read(&acts)?)?;
+    let line = owner_act_line(ctx, op, act)?;
+    let bytes = serde_json::to_string(&line).map_or(usize::MAX, |s| s.len() + 1);
+    if bytes > caster_io::ledger::MAX_LINE_BYTES {
+        return Err(usage(format!(
+            "the {op} is {bytes} bytes as a ledger line, over the {}-byte limit: shorten it, or write the detail \
+             to a file and name the file",
+            caster_io::ledger::MAX_LINE_BYTES
+        )));
+    }
+    let mut out = OwnerActOutput::default();
+    if !ctx.plan_only() {
+        ledger.append_line_held(&lock, &line)?;
+        out.recorded = true;
+    }
+    if let Event::OwnerAct(a) = line.event {
+        out.act = a;
+    }
+    Ok(out)
+}
+
+/// `cancel <REQUEST>` (an owner act, specialists §5.1): withdraws an open request, written `R<n>` (any case,
+/// leading zeros aside), before its intake. A request that is unknown or no longer open is refused, checked and
+/// recorded under one hold of the ops-dir lock: a cancel never unplans what intake already planned (hold those
+/// slices instead), and a second cancel is refused.
+pub(crate) fn cancel(ctx: &Ctx, request: &str) -> Result<OwnerActOutput, CasterError> {
+    ctx.project()?;
+    ctx.caps.require(Capability::OwnerAct)?;
+    let given = request.trim();
+    let Some(n) = caster_core::owner::request_number(given) else {
+        return Err(usage(format!(
+            "{given:?} is not a request ID: write it R<n>, as `caster request` printed it"
+        )));
+    };
+    let id = caster_core::owner::request_id(n);
+    record_on_ledger(ctx, "cancel", |acts| {
+        if caster_core::owner::request_act(acts, &id).is_none() {
+            return Err(
+                CasterError::new(ErrorCode::NotFound, format!("no request {id}")).with_run("caster owner state")
+            );
+        }
+        let open = caster_core::owner::open_requests(acts)
+            .iter()
+            .any(|a| a.request.as_deref().and_then(caster_core::owner::request_number) == Some(n));
+        if !open {
+            return Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!("request {id} is not open: it was already cancelled"),
+            ));
+        }
+        let mut a = act(ActKind::Cancel, None);
+        a.request = Some(id.clone());
+        Ok(a)
+    })
 }
 
 /// The questions file of a project.

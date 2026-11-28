@@ -5,7 +5,7 @@
 //! print or SDK entrypoint, no relay marker) is the UserPromptSubmit handler's check, and the provenance is its
 //! to fill.
 
-use caster_contracts::config::OwnerSection;
+use caster_contracts::config::{OwnerSection, ProjectConfig};
 use caster_contracts::ledger::{ActKind, Event, LedgerLine, OwnerAct};
 use caster_contracts::locale::Locale;
 use caster_contracts::state::HoldState;
@@ -97,6 +97,104 @@ pub fn attested_private(events: &[LedgerLine], remote_url: &str) -> bool {
     !url.is_empty()
         && acts(events)
             .any(|(_, a)| a.act == ActKind::AttestPrivate && a.remote_url.as_deref().map(str::trim) == Some(url))
+}
+
+/// The ID the Head goes by in a request (specialists §4, §5.1): `[specialists.head]`'s, and the Head's when the
+/// project declares no specialist (it then runs as in 0.2, the Head alone).
+pub const HEAD: &str = "head";
+
+/// The number of a request ID: `R12`, `r12` and `R012` are 12. `None` for anything else, `R0` and an overflow.
+pub fn request_number(id: &str) -> Option<u32> {
+    let digits = id.trim().strip_prefix(['R', 'r'])?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok().filter(|n| *n > 0)
+}
+
+/// The written form of request `n`: `R12`.
+pub fn request_id(n: u32) -> String {
+    format!("R{n}")
+}
+
+/// The ID the next request gets (specialists §5.1): one past the highest request ID that any `request` line of
+/// the ledger names, with a provenance or not, so no ID is given twice; `None` once that is `R4294967295`. The
+/// ledger is the only source: the caller reads it (rotated files too) and appends the act under the same ops-dir
+/// lock.
+pub fn next_request_id(events: &[LedgerLine]) -> Option<String> {
+    let highest = events
+        .iter()
+        .filter_map(|l| match &l.event {
+            Event::OwnerAct(a) if a.act == ActKind::Request => a.request.as_deref().and_then(request_number),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    highest.checked_add(1).map(request_id)
+}
+
+/// The owner's request `id` (any written form of it): its act, when one with a provenance opened it.
+pub fn request_act<'a>(events: &'a [LedgerLine], id: &str) -> Option<&'a OwnerAct> {
+    let n = request_number(id)?;
+    acts(events)
+        .map(|(_, a)| a)
+        .find(|a| a.act == ActKind::Request && a.request.as_deref().and_then(request_number) == Some(n))
+}
+
+/// The open requests, oldest first: `request` acts that no `cancel` act withdrew. A request leaves this list for
+/// good; its intake outcome will close it too (specialists §5.1 `requests_open`).
+pub fn open_requests(events: &[LedgerLine]) -> Vec<&OwnerAct> {
+    let cancelled: Vec<u32> = acts(events)
+        .filter(|(_, a)| a.act == ActKind::Cancel)
+        .filter_map(|(_, a)| a.request.as_deref().and_then(request_number))
+        .collect();
+    let mut seen: Vec<u32> = Vec::new();
+    acts(events)
+        .map(|(_, a)| a)
+        .filter(|a| a.act == ActKind::Request)
+        .filter(|a| match a.request.as_deref().and_then(request_number) {
+            Some(n) if !cancelled.contains(&n) && !seen.contains(&n) => {
+                seen.push(n);
+                true
+            }
+            _ => false,
+        })
+        .collect()
+}
+
+/// The specialist a request names by `name` (specialists §5.1), by ID: an ID (any case) first, so the stable key
+/// always wins; else the display names, compared as CFG034 compares them ([`crate::locale::norm_word`]); `head`
+/// is the Head's, declared or not. Paused specialists answer to their names too; refusing them is the caller's.
+pub fn request_target(cfg: &ProjectConfig, name: &str) -> RequestTarget {
+    let n = crate::locale::norm_word(name);
+    if n.is_empty() {
+        return RequestTarget::Unknown;
+    }
+    if n == HEAD || cfg.specialists.contains_key(&n) {
+        return RequestTarget::One(n);
+    }
+    let named: Vec<String> = cfg
+        .specialists
+        .iter()
+        .filter(|(_, s)| !s.name.trim().is_empty() && crate::locale::norm_word(&s.name) == n)
+        .map(|(id, _)| id.clone())
+        .collect();
+    match named.as_slice() {
+        [] => RequestTarget::Unknown,
+        [one] => RequestTarget::One(one.clone()),
+        _ => RequestTarget::Ambiguous(named),
+    }
+}
+
+/// What a name in a request resolves to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestTarget {
+    /// One specialist, by ID.
+    One(String),
+    /// No specialist answers to the name.
+    Unknown,
+    /// Several specialists share the display name (a config CFG034 refuses), by ID.
+    Ambiguous(Vec<String>),
 }
 
 /// The owner act a trimmed prompt is, when it matches one exactly (architecture §10.4):
@@ -479,5 +577,96 @@ mod tests {
         assert_eq!(m("Q3:"), None);
         assert_eq!(m("Q: b"), None);
         assert_eq!(m("Question 3: b"), None);
+    }
+
+    fn request(id: &str) -> OwnerAct {
+        let mut a = act(ActKind::Request, None);
+        a.request = Some(id.into());
+        a.to = vec![HEAD.into()];
+        a.text = Some("plan the next milestone".into());
+        a
+    }
+
+    fn cancel(id: &str) -> OwnerAct {
+        let mut a = act(ActKind::Cancel, None);
+        a.request = Some(id.into());
+        a
+    }
+
+    #[test]
+    fn request_ids_parse_in_any_written_form() {
+        for (id, n) in [
+            ("R12", 12),
+            ("r12", 12),
+            ("R012", 12),
+            (" R1 ", 1),
+            ("R4294967295", u32::MAX),
+        ] {
+            assert_eq!(request_number(id), Some(n), "{id}");
+        }
+        for bad in ["R0", "R", "12", "Q12", "R-1", "R1a", "R 1", "R4294967296", "RR1", "R+1"] {
+            assert_eq!(request_number(bad), None, "{bad}");
+        }
+        assert_eq!(request_id(7), "R7");
+    }
+
+    #[test]
+    fn request_ids_count_from_the_ledger_and_cancels_close_them() {
+        assert_eq!(next_request_id(&[]).as_deref(), Some("R1"));
+        assert_eq!(
+            next_request_id(&[line(0, request("R4294967295"), false)]),
+            None,
+            "never given twice"
+        );
+        // A line without a provenance is no request, but its ID is still never given again.
+        let ev = vec![
+            line(0, request("R1"), true),
+            line(1, request("r3"), false),
+            line(2, request("R2"), true),
+            line(3, cancel("R2"), true),
+            line(4, cancel("R1"), false),
+        ];
+        assert_eq!(next_request_id(&ev).as_deref(), Some("R4"));
+        let open: Vec<&str> = open_requests(&ev).iter().filter_map(|a| a.request.as_deref()).collect();
+        assert_eq!(open, ["R1"], "R2 is cancelled; R3 and R1's cancel have no provenance");
+        assert!(request_act(&ev, "r1").is_some());
+        assert!(request_act(&ev, "R3").is_none(), "no provenance, no request");
+        assert!(request_act(&ev, "R9").is_none());
+    }
+
+    #[test]
+    fn request_targets_resolve_ids_names_and_the_head() {
+        let mut cfg = ProjectConfig::default();
+        // No specialist declared: the Head alone.
+        assert_eq!(request_target(&cfg, "Head"), RequestTarget::One(HEAD.into()));
+        assert_eq!(request_target(&cfg, "alpha"), RequestTarget::Unknown);
+        let named = |name: &str| {
+            let mut s = caster_contracts::config::SpecialistSection::default();
+            s.name = name.into();
+            s
+        };
+        cfg.specialists.insert(HEAD.into(), named("Lead"));
+        cfg.specialists.insert("alpha".into(), named("Ana Maria"));
+        cfg.specialists.insert("beta".into(), named(""));
+        for (name, id) in [
+            ("lead", HEAD),
+            ("HEAD", HEAD),
+            ("Alpha", "alpha"),
+            (" ana  MARIA ", "alpha"),
+            ("beta", "beta"),
+        ] {
+            assert_eq!(request_target(&cfg, name), RequestTarget::One(id.into()), "{name}");
+        }
+        for unknown in ["", "  ", "ana", "gamma", "Lead specialist"] {
+            assert_eq!(request_target(&cfg, unknown), RequestTarget::Unknown, "{unknown:?}");
+        }
+        // An ID wins over a display name; two equal display names are ambiguous.
+        cfg.specialists.insert("gamma".into(), named("beta"));
+        assert_eq!(request_target(&cfg, "beta"), RequestTarget::One("beta".into()));
+        cfg.specialists.insert("delta".into(), named("lead"));
+        assert_eq!(
+            request_target(&cfg, "LEAD"),
+            RequestTarget::Ambiguous(vec!["delta".into(), HEAD.into()])
+        );
     }
 }

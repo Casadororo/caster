@@ -37,6 +37,8 @@ Commands:
   signoff          Sign off an owner gate (owner act)
   allow-protected  Let a slice change protected paths at merge (owner act)
   attest-private   Attest that the origin remote is private (owner act)
+  request          Ask specialists by name, or the Head (owner act)
+  cancel           Withdraw an open request (owner act)
   queue            Commands: note, show
   brief            Commands: new, lint, show, commit
   lane             Commands: plan, setup, commit, report, show, list, clean
@@ -1389,6 +1391,60 @@ Global options:
       --json             Print exactly one JSON envelope on stdout
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
       --plan             Print the plan and change nothing [alias: --dry-run]
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster request`
+
+```text
+Ask specialists by name, or the Head (owner act)
+
+Usage: caster request [OPTIONS] <NAME>... <TEXT>
+
+Arguments:
+  <NAME>...  A specialist's ID or display name, or `head` for the Head. Several names make one
+             request to all of them
+  <TEXT>     What the owner asks, in their own words
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --plan             Print the plan and change nothing [alias: --dry-run]
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster cancel`
+
+```text
+Withdraw an open request (owner act)
+
+Usage: caster cancel [OPTIONS] <REQUEST>
+
+Arguments:
+  <REQUEST>  The request's ID, `R<n>`, as `caster request` printed it
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --plan             Print the plan and change nothing [alias: --dry-run]
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
       --yes              Answer yes to every confirmation

@@ -102,6 +102,27 @@
             "null"
           ]
         },
+        "request": {
+          "description": "The request a `request` act opens or a `cancel` act withdraws: `R<n>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The specialists a `request` goes to, by ID (`head` for the Head), in the order the owner named them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "description": "The owner's words of a `request`, as given.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "provenance": {
           "anyOf": [
             {
@@ -143,6 +164,16 @@
           "description": "`charter open <specialist> \"<goal>\"`: the owner's word that the specialist's charter changes (specialists §9.3).\nThe goal rides in `reason`, the specialist in `specialist`.",
           "type": "string",
           "const": "charter"
+        },
+        {
+          "description": "`request <name|head>... \"<text>\"`: the owner asks specialists by name (specialists §5.1). The request's ID\nrides in `request`, the specialists in `to`, the owner's words in `text`.",
+          "type": "string",
+          "const": "request"
+        },
+        {
+          "description": "`cancel <R-id>`: the owner withdraws an open request (specialists §5.1). The request rides in `request`.",
+          "type": "string",
+          "const": "cancel"
         }
       ]
     },

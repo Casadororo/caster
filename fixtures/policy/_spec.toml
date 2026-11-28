@@ -33,6 +33,8 @@ owner_commands = [
   ["caster", "ask", "answer"],
   ["caster", "allow-protected"],
   ["caster", "attest-private"],
+  ["caster", "request"],
+  ["caster", "cancel"],
   ["caster", "decision", "add"],
   ["caster-cockpit"],
 ]

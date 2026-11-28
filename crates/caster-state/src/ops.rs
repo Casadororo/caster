@@ -11,9 +11,9 @@ use caster_contracts::economy::{Budget, QuotaOutput, Usage};
 use caster_contracts::flow::PlannedSlice;
 use caster_contracts::input::{
     AllowProtectedInput, AskAddInput, AskAnswerInput, AskBoardInput, AskListInput, AskReleaseInput, AttestPrivateInput,
-    BudgetInput, DecisionAddInput, DecisionListInput, GoInput, HoldInput, IncludePart, NextInput, OwnerStateInput,
-    QueueNoteInput, QueueShowInput, QuotaInput, RecoverInput, SessionListInput, SignoffInput, SliceExplainInput,
-    SliceListInput, SliceNewInput, SliceShowInput, StatusInput,
+    BudgetInput, CancelInput, DecisionAddInput, DecisionListInput, GoInput, HoldInput, IncludePart, NextInput,
+    OwnerStateInput, QueueNoteInput, QueueShowInput, QuotaInput, RecoverInput, RequestInput, SessionListInput,
+    SignoffInput, SliceExplainInput, SliceListInput, SliceNewInput, SliceShowInput, StatusInput,
 };
 use caster_contracts::ledger::{ActKind, OwnerAct, Provenance};
 use caster_contracts::owner::{
@@ -629,6 +629,42 @@ impl Op for AttestPrivateOp {
     }
 }
 
+/// `caster request` (an owner act): ask specialists by name, or the Head (owner act).
+pub struct RequestOp;
+
+impl Op for RequestOp {
+    const NAME: &'static str = "request";
+    const CLI: &'static [&'static str] = &["request"];
+    const FAMILY: Family = Family::Owner;
+    const EFFECT: Effect = Effect::Owner;
+    const ABOUT: &'static str = "Ask specialists by name, or the Head (owner act)";
+    const DATA_CONTRACT: &'static str = "caster.owner.act/1";
+    type Input = RequestInput;
+    type Output = Out<OwnerActOutput>;
+
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::request(ctx, &input.to, &input.text).map(Into::into)
+    }
+}
+
+/// `caster cancel` (an owner act): withdraw an open request (owner act).
+pub struct CancelOp;
+
+impl Op for CancelOp {
+    const NAME: &'static str = "cancel";
+    const CLI: &'static [&'static str] = &["cancel"];
+    const FAMILY: Family = Family::Owner;
+    const EFFECT: Effect = Effect::Owner;
+    const ABOUT: &'static str = "Withdraw an open request (owner act)";
+    const DATA_CONTRACT: &'static str = "caster.owner.act/1";
+    type Input = CancelInput;
+    type Output = Out<OwnerActOutput>;
+
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        owner::cancel(ctx, &input.request).map(Into::into)
+    }
+}
+
 /// `caster queue note` (writes the ops dir): add a note to today's queue.
 pub struct QueueNoteOp;
 
@@ -935,6 +971,8 @@ fn act_word(a: ActKind) -> &'static str {
         ActKind::AttestPrivate => "attest_private",
         ActKind::Release => "release",
         ActKind::Charter => "charter",
+        ActKind::Request => "request",
+        ActKind::Cancel => "cancel",
         _ => "act",
     }
 }
@@ -1501,11 +1539,20 @@ impl RenderText for Out<OwnerState> {
 
 fn act_line(a: &OwnerAct) -> String {
     let mut s = format!("act {}", act_word(a.act));
-    for v in [&a.gate, &a.id, &a.remote_url, &a.reason].into_iter().flatten() {
+    for v in [&a.request, &a.gate, &a.id, &a.remote_url, &a.reason]
+        .into_iter()
+        .flatten()
+    {
         let _ = write!(s, " {v}");
     }
     if let Some(n) = a.question {
         let _ = write!(s, " Q{n}");
+    }
+    if !a.to.is_empty() {
+        let _ = write!(s, " to {}", a.to.join(", "));
+    }
+    if let Some(t) = &a.text {
+        let _ = write!(s, ": {}", shortened(t, ACT_TEXT_SHOWN));
     }
     let via = match &a.provenance {
         Some(Provenance::Tty(_)) => "tty",
@@ -1516,6 +1563,19 @@ fn act_line(a: &OwnerAct) -> String {
     };
     let _ = write!(s, " ({via})");
     s
+}
+
+/// How much of a request's text an act line shows.
+const ACT_TEXT_SHOWN: usize = 80;
+
+/// `t` on one line, cut at `max` characters with an ellipsis.
+fn shortened(t: &str, max: usize) -> String {
+    let one: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let cut: String = one.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
 }
 
 impl RenderText for Out<OwnerActOutput> {
@@ -1579,6 +1639,8 @@ pub fn register(r: &mut Registry) {
     r.add::<SignoffOp>();
     r.add::<AllowProtectedOp>();
     r.add::<AttestPrivateOp>();
+    r.add::<RequestOp>();
+    r.add::<CancelOp>();
     r.add::<QueueNoteOp>();
     r.add::<QueueShowOp>();
 }

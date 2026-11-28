@@ -529,6 +529,11 @@ pub enum ActKind {
     /// `charter open <specialist> "<goal>"`: the owner's word that the specialist's charter changes (specialists §9.3).
     /// The goal rides in `reason`, the specialist in `specialist`.
     Charter,
+    /// `request <name|head>... "<text>"`: the owner asks specialists by name (specialists §5.1). The request's ID
+    /// rides in `request`, the specialists in `to`, the owner's words in `text`.
+    Request,
+    /// `cancel <R-id>`: the owner withdraws an open request (specialists §5.1). The request rides in `request`.
+    Cancel,
 }
 
 /// Where an owner act came from (architecture §10.5).
@@ -608,6 +613,15 @@ pub struct OwnerAct {
     /// The specialist a `charter` act names, by ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specialist: Option<String>,
+    /// The request a `request` act opens or a `cancel` act withdraws: `R<n>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// The specialists a `request` goes to, by ID (`head` for the Head), in the order the owner named them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    /// The owner's words of a `request`, as given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     pub provenance: Option<Provenance>,
 }
 

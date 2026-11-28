@@ -241,6 +241,8 @@ fn json_run_is_one_envelope_for_every_op() {
             "signoff",
             "allow-protected",
             "attest-private",
+            "request",
+            "cancel",
             "engine.start",
             "engine.stop"
         ],

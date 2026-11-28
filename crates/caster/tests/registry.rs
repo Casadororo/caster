@@ -11,8 +11,8 @@ use std::path::Path;
 
 /// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
 /// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded; plus `adopt commit`
-/// (E5a, engine.md §10).
-const OPS_IN_ARCHITECTURE: usize = 77;
+/// (E5a, engine.md §10); plus the owner's `request` and `cancel` (specialists §9.3).
+const OPS_IN_ARCHITECTURE: usize = 79;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[
@@ -265,6 +265,8 @@ fn owner_ops_are_refused_before_their_body_without_the_owner_capability() {
             "signoff",
             "allow-protected",
             "attest-private",
+            "request",
+            "cancel",
             "engine.start",
             "engine.stop"
         ]
@@ -272,6 +274,49 @@ fn owner_ops_are_refused_before_their_body_without_the_owner_capability() {
     for name in owner_ops {
         let err = reg.run_json(&ctx, name, serde_json::json!({})).unwrap_err();
         assert_eq!(err.code, ErrorCode::OwnerOnly, "{name}");
+    }
+}
+
+/// Specialists §5.1, R-OWN-01: `request` and `cancel` are owner acts, refused before their body under every agent
+/// marker (an engine step's, the engine's own, an agent shell's, Claude Code's) even on a terminal, and kept off
+/// MCP.
+#[test]
+fn request_ops_refuse_agent_env() {
+    let reg = registry();
+    let calls = [
+        (
+            "request",
+            serde_json::json!({"to": ["head"], "text": "plan the next milestone"}),
+        ),
+        ("cancel", serde_json::json!({"request": "R1"})),
+    ];
+    for (name, _) in &calls {
+        let e = reg.iter().find(|e| e.name == *name).expect("registered");
+        assert_eq!((e.effect, e.mcp.is_none()), (Effect::Owner, true), "{name}");
+    }
+    for vars in [
+        &[
+            ("CASTER_ENGINE", "1"),
+            ("CASTER_ENGINE_STEP", "20261121-0004-plan"),
+            ("CASTER_ROLE", "planner"),
+            ("CLAUDECODE", "1"),
+        ][..],
+        &[("CASTER_ENGINE", "1")][..],
+        &[("CASTER_AGENT_SHELL", "1")][..],
+        &[("CLAUDECODE", "1")][..],
+    ] {
+        let mut ctx = fakes::ctx(Path::new("."));
+        ctx.env = EnvFacts::from_vars(
+            vars.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+            true,
+            true,
+        );
+        ctx.caps = Capabilities::compute(&ctx.env, &ctx.cwd, &ctx.user);
+        assert!(!ctx.caps.owner_act, "{vars:?}");
+        for (name, input) in &calls {
+            let err = reg.run_json(&ctx, name, input.clone()).unwrap_err();
+            assert_eq!(err.code, ErrorCode::OwnerOnly, "{name} {vars:?}: {err:?}");
+        }
     }
 }
 

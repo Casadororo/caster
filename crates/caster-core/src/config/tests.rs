@@ -1555,6 +1555,38 @@ fn cfg034_display_name_collisions_act_words_and_id_shapes() {
     }
 }
 
+/// The open ends SP1.b left to the requests (specialists §5.1): `caster request` reads a name as an ID first and
+/// `caster cancel` takes `R<n>`, so a display name may be neither another specialist's ID nor a request ID.
+#[test]
+fn cfg034_refuses_request_id_shapes_and_other_specialists_ids() {
+    let mut c = team();
+    for bad in ["R12", "r7", "R0", "R0012"] {
+        spec(&mut c, "alpha").name = bad.into();
+        let found = of_code(&c, "CFG034");
+        assert_eq!(found.len(), 1, "{bad}: {found:?}");
+        assert!(found[0].1.contains("request ID (R<n>)"), "{bad}: {found:?}");
+    }
+    // Another specialist's ID, in any case; the Head's ID even for a project that would not declare it.
+    for (bad, other) in [("head", "head"), ("HEAD", "head"), (" Alpha ", "alpha")] {
+        let who = if other == "alpha" { "head" } else { "alpha" };
+        let mut c = team();
+        spec(&mut c, who).name = bad.into();
+        let found = of_code(&c, "CFG034");
+        assert_eq!(found.len(), 1, "{bad}: {found:?}");
+        assert!(
+            found[0].1.contains(&format!("the ID of another specialist ({other})")),
+            "{found:?}"
+        );
+        assert_eq!(found[0].0, format!("specialists.{who}.name"));
+    }
+    // Its own ID is its own name; a name that only starts like an ID or a request ID is fine.
+    for ok in ["alpha", "Alpha", "R2D2", "Rex", "R", "alphas", "headline"] {
+        let mut c = team();
+        spec(&mut c, "alpha").name = ok.into();
+        assert!(of_code(&c, "CFG034").is_empty(), "{ok}: {:?}", of_code(&c, "CFG034"));
+    }
+}
+
 #[test]
 fn cfg035_produces_inside_foreign_owns_or_unknown_specialist() {
     // An unknown target, among a known one.
