@@ -124,6 +124,7 @@
         "OWNER_ONLY",
         "OWNER_ANSWER_REQUIRED",
         "PROTECTED_PATH_TOUCHED",
+        "CHARTER_SCOPE",
         "GIT_FAILED",
         "DIRTY_TREE",
         "MERGE_CONFLICT",

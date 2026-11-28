@@ -934,6 +934,7 @@ fn act_word(a: ActKind) -> &'static str {
         ActKind::AllowProtected => "allow_protected",
         ActKind::AttestPrivate => "attest_private",
         ActKind::Release => "release",
+        ActKind::Charter => "charter",
         _ => "act",
     }
 }

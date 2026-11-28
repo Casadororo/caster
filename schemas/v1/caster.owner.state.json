@@ -181,6 +181,13 @@
             "null"
           ]
         },
+        "specialist": {
+          "description": "The specialist a `charter` act names, by ID.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "provenance": {
           "anyOf": [
             {
@@ -217,6 +224,11 @@
           "description": "`ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).",
           "type": "string",
           "const": "release"
+        },
+        {
+          "description": "`charter open <specialist> \"<goal>\"`: the owner's word that the specialist's charter changes (specialists §9.3).\nThe goal rides in `reason`, the specialist in `specialist`.",
+          "type": "string",
+          "const": "charter"
         }
       ]
     },

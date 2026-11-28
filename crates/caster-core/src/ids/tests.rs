@@ -380,3 +380,18 @@ proptest! {
         check_agreement(&g, &ids, &noise);
     }
 }
+
+#[test]
+fn charter_track_id_grammar() {
+    let g = IdGrammar::default();
+    assert_eq!(g.charter_track_id("DOC0").as_deref(), Some("DOC0"));
+    assert_eq!(g.charter_track_id("DOC0-S1").as_deref(), Some("DOC0"));
+    assert_eq!(g.charter_track_id("DOC0-S12").as_deref(), Some("DOC0"));
+    assert!(g.is_charter_id("G0-S3"));
+    // a work track, a track with a digit before the zero, a non-charter step, and text that is no ID
+    assert!(!g.is_charter_id("DOC1-S1"));
+    assert!(!g.is_charter_id("DOC10"));
+    assert!(!g.is_charter_id("DOC0-E1"));
+    assert!(!g.is_charter_id("0"));
+    assert!(!g.is_charter_id("not an id"));
+}

@@ -230,6 +230,30 @@ impl IdGrammar {
     pub fn step_regex(&self) -> String {
         self.step.rust()
     }
+
+    /// The charter track of `id`, when it is a charter ID: `<TRACK>0` (a track ending in `0` that is not
+    /// preceded by a digit, so `DOC0` but not `DOC10`) alone or with a step `S<n>`, `<TRACK>0-S<n>`
+    /// (specialists §9.3). `None` for any other ID or text.
+    pub fn charter_track_id(&self, id: &str) -> Option<String> {
+        let id = self.parse(id)?;
+        let t = id.track.as_str();
+        let stem = t.strip_suffix('0')?;
+        if stem.is_empty() || stem.ends_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        if let Some(step) = id.step.as_deref() {
+            let n = step.strip_prefix('S')?;
+            if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        Some(t.to_string())
+    }
+
+    /// Whether `id` is a charter ID: see [`IdGrammar::charter_track_id`].
+    pub fn is_charter_id(&self, id: &str) -> bool {
+        self.charter_track_id(id).is_some()
+    }
 }
 
 /// The short form of an ID: its step, or the whole ID when it has none (`G28-E6B` -> `E6B`, `D1` -> `D1`).

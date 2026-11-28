@@ -286,6 +286,8 @@ pub enum Event {
     StepEnded(StepEnded),
     #[serde(rename = "step.waiting")]
     StepWaiting(StepWaiting),
+    #[serde(rename = "charter.opened")]
+    CharterOpened(CharterOpened),
     /// A line without a kind, or of a kind this version does not know.
     #[default]
     #[serde(rename = "other", other)]
@@ -320,6 +322,7 @@ impl Event {
             Self::StepStarted(_) => "step.started",
             Self::StepEnded(_) => "step.ended",
             Self::StepWaiting(_) => "step.waiting",
+            Self::CharterOpened(_) => "charter.opened",
             Self::Other => "other",
         }
     }
@@ -468,6 +471,21 @@ pub struct MergeRefused {
     pub paths: Vec<String>,
 }
 
+/// `charter.opened`: the engine added a charter `S` slice for an owner `charter` act, in its own process
+/// (specialists §9.3). Merge accepts a change under a specialist's `canon` or `proof` only from the slice this
+/// names (`CHARTER_SCOPE`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct CharterOpened {
+    /// The opened slice, `<TRACK>0-S<n>`.
+    pub id: String,
+    /// The specialist whose charter it is.
+    pub specialist: String,
+    /// The `ts` of the owner act that opened it.
+    pub act: String,
+}
+
 /// `pushed`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -508,6 +526,9 @@ pub enum ActKind {
     AttestPrivate,
     /// `ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).
     Release,
+    /// `charter open <specialist> "<goal>"`: the owner's word that the specialist's charter changes (specialists §9.3).
+    /// The goal rides in `reason`, the specialist in `specialist`.
+    Charter,
 }
 
 /// Where an owner act came from (architecture §10.5).
@@ -584,6 +605,9 @@ pub struct OwnerAct {
     /// The session a `claim_orchestrator` registers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The specialist a `charter` act names, by ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub specialist: Option<String>,
     pub provenance: Option<Provenance>,
 }
 

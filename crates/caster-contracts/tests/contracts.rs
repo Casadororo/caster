@@ -240,6 +240,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         MergeRefused,
         PushedEvent,
         AskAdded,
+        CharterOpened,
         UserPromptProvenance,
         TtyProvenance,
         CockpitKeyProvenance,
@@ -1186,6 +1187,7 @@ fn error_codes_map_to_their_exit_codes() {
         ("OWNER_ONLY", "owner", 6),
         ("OWNER_ANSWER_REQUIRED", "owner", 6),
         ("PROTECTED_PATH_TOUCHED", "owner", 6),
+        ("CHARTER_SCOPE", "owner", 6),
         ("GIT_FAILED", "git", 1),
         ("DIRTY_TREE", "git", 5),
         ("MERGE_CONFLICT", "git", 5),
@@ -1294,4 +1296,41 @@ fn flag_and_decision_values_accept_both_spellings_in_both_adapters() {
     }
     // The canonical forms are unchanged: snake_case in JSON.
     assert_eq!(serde_json::to_value(Flag::StaleReview).unwrap(), json!("stale_review"));
+}
+
+#[test]
+fn error_code_table_lists_charter_scope() {
+    let code = ErrorCode::CharterScope;
+    assert_eq!(code.as_str(), "CHARTER_SCOPE");
+    assert_eq!(code.exit_code(), 6);
+    assert!(ErrorCode::ALL.contains(&code));
+}
+
+/// `charter.opened` and the `charter` act (specialists §9.3): the goal rides in `reason`, the specialist on the
+/// act and on the event, the opened slice and the act's `ts` on the event.
+#[test]
+fn charter_opened_event_round_trips() {
+    let line = json!({"v":1,"ts":"2026-11-15T10:00:00Z","src":{"cli":"engine"},
+        "kind":"charter.opened","id":"DOC0-S1","specialist":"alpha","act":"2026-11-15T09:59:00Z"});
+    let parsed: ledger::LedgerLine = serde_json::from_value(line.clone()).unwrap();
+    assert_eq!(parsed.event.kind(), "charter.opened");
+    match &parsed.event {
+        ledger::Event::CharterOpened(c) => {
+            assert_eq!((c.id.as_str(), c.specialist.as_str()), ("DOC0-S1", "alpha"));
+            assert_eq!(c.act, "2026-11-15T09:59:00Z");
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+    assert_eq!(serde_json::to_value(&parsed).unwrap()["kind"], "charter.opened");
+
+    let act = json!({"v":1,"ts":"2026-11-15T09:59:00Z","src":{"cli":"charter.open"},"kind":"owner.act",
+        "act":"charter","reason":"tighten the canon","specialist":"alpha","provenance":{"tty":{"user":"owner"}}});
+    let parsed: ledger::LedgerLine = serde_json::from_value(act).unwrap();
+    match &parsed.event {
+        ledger::Event::OwnerAct(a) => {
+            assert_eq!(a.act, ledger::ActKind::Charter);
+            assert_eq!(a.specialist.as_deref(), Some("alpha"));
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
 }

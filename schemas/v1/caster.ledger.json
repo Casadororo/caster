@@ -336,6 +336,19 @@
       ]
     },
     {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "charter.opened"
+        }
+      },
+      "$ref": "#/$defs/CharterOpened",
+      "required": [
+        "kind"
+      ]
+    },
+    {
       "description": "A line without a kind, or of a kind this version does not know.",
       "type": "object",
       "properties": {
@@ -1093,6 +1106,11 @@
           "description": "`ask release`: the engine's waiting steps resume now, unanswered questions with their defaults (engine §7).",
           "type": "string",
           "const": "release"
+        },
+        {
+          "description": "`charter open <specialist> \"<goal>\"`: the owner's word that the specialist's charter changes (specialists §9.3).\nThe goal rides in `reason`, the specialist in `specialist`.",
+          "type": "string",
+          "const": "charter"
         }
       ]
     },
@@ -1252,6 +1270,13 @@
         },
         "session_id": {
           "description": "The session a `claim_orchestrator` registers.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "specialist": {
+          "description": "The specialist a `charter` act names, by ID.",
           "type": [
             "string",
             "null"
@@ -1790,6 +1815,32 @@
         "step_kind",
         "slice",
         "questions"
+      ]
+    },
+    "CharterOpened": {
+      "description": "`charter.opened`: the engine added a charter `S` slice for an owner `charter` act, in its own process\n(specialists §9.3). Merge accepts a change under a specialist's `canon` or `proof` only from the slice this\nnames (`CHARTER_SCOPE`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The opened slice, `<TRACK>0-S<n>`.",
+          "type": "string",
+          "default": ""
+        },
+        "specialist": {
+          "description": "The specialist whose charter it is.",
+          "type": "string",
+          "default": ""
+        },
+        "act": {
+          "description": "The `ts` of the owner act that opened it.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "id",
+        "specialist",
+        "act"
       ]
     }
   }
