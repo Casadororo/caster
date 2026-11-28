@@ -45,6 +45,15 @@
 //! Q<n>[, Q<m>]` ([`waiting_on`]), naming only questions this step asked, is not applied: the step waits on the owner
 //! ([`AgentPoll::Waiting`]) and keeps its session. [`Agents::resume_with`] resumes it later with the owner's answers
 //! in one message on stdin, through the same resume path (a fresh step token, the JSONL marked first).
+//!
+//! **Display names** (specialists §5.1, R-SPEC-04). Every text the engine writes for a step names a specialist by
+//! its ID: a run's stdin (the prompt of a start, the message of a resume) leaves through one door,
+//! `Session::launch`, which replaces each display name of the project's `[specialists]` (as they were when the
+//! session was made) with "the `<id>` specialist (`` `<id>` ``)" ([`DisplayNames`]). So the plan's project name and
+//! milestone, a brief's plan entry, the build's lane plan, the review packet, the findings of a decide or a fix,
+//! the owner's answers and whatever later prompt joins them carry no display name; the ledger, the review records
+//! and the plan keep the owner's words. The contract the step's system prompt appends is caster's own text
+//! (`write_contract`). What a step reads for itself (the config, a file) is not the engine's text.
 
 use crate::agents::{AgentEnd, AgentLimit, AgentPoll, AgentTask, AgentWait, Agents, process_matches};
 use crate::engine::{role_model, step_role};
@@ -57,6 +66,7 @@ use caster_contracts::{CasterError, ErrorCode};
 use caster_hooks::files::StepToken;
 use caster_merge::review::FixRecord;
 use caster_op::{Ctx, ProjectHandle};
+use caster_state::engine::DisplayNames;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -473,6 +483,9 @@ struct Session {
     /// A session this process rebuilt from the step's record (a step an earlier engine ran): its run's end may
     /// have come while no engine read it, so its waiting line counts even for questions answered since (engine §7).
     recovered: bool,
+    /// The project's display names when the session was made (a start, or a rebuild after a restart), which no run's
+    /// stdin carries (R-SPEC-04).
+    names: DisplayNames,
 }
 
 /// A run's step token, which the run's thread removes as soon as the run's session is registered (its hook
@@ -504,12 +517,12 @@ impl RunToken {
 }
 
 impl Session {
-    fn new(spec: StepSpec, slice: &str, ops: &Path, timeout: Duration, stall: Duration, tally: Tally) -> Self {
+    fn new(spec: StepSpec, p: &ProjectHandle, slice: &str, timeout: Duration, stall: Duration, tally: Tally) -> Self {
         let (_, rx) = mpsc::channel();
         Self {
             spec,
             slice: slice.to_string(),
-            ops: ops.to_path_buf(),
+            ops: p.ops_dir.clone(),
             control: StepControl::new(),
             stop: Arc::new(AtomicBool::new(false)),
             rx,
@@ -523,6 +536,7 @@ impl Session {
             reported: None,
             checkpoint: Instant::now(),
             recovered: false,
+            names: DisplayNames::new(&p.config.specialists),
         }
     }
 
@@ -553,8 +567,16 @@ impl Session {
         Ok(nonce)
     }
 
-    /// Spawns a run of `spec` (the first, or a resume) on a thread of its own.
-    fn launch(&mut self, spec: StepSpec) {
+    /// Spawns a run of `spec` (the first, or a resume) on a thread of its own. This is the one way a text reaches a
+    /// step's stdin: its prompt, or its resume's message, goes with every display name replaced by its specialist's
+    /// ID (R-SPEC-04).
+    fn launch(&mut self, mut spec: StepSpec) {
+        if !self.names.is_empty() {
+            spec.prompt = self.names.substitute(&spec.prompt);
+            if let Some(r) = spec.resume.as_mut() {
+                r.message = self.names.substitute(&r.message);
+            }
+        }
         let (tx, rx) = mpsc::channel();
         let control = StepControl::new();
         let now = Instant::now();
@@ -1117,7 +1139,10 @@ fn prompt_of(ctx: &Ctx, kind: StepKind, id: &str) -> Result<(String, Option<Stri
     }
 }
 
-/// Writes the contract of a kind to `@ops/engine/contracts/<kind>.md`; its path.
+/// Writes the contract of a kind to `@ops/engine/contracts/<kind>.md`; its path. The contract is caster's own
+/// template text, with no word of the owner's, so it carries no display name (R-SPEC-04) and is not rewritten: a
+/// display name that is also an ordinary word of it (a modal verb, say) would only mangle it. Owner-written text that
+/// joins a contract (the notes of a specialist block, once wired) must go through [`DisplayNames`] first.
 fn write_contract(ops: &Path, kind: StepKind) -> Result<PathBuf, CasterError> {
     let text = caster_templates::engine_contract(kind.as_str())?;
     let path = caster_state::engine::dir(ops)
@@ -1178,7 +1203,7 @@ impl ClaudeAgents {
         spec.step = rec.step.clone();
         let (timeout, stall) = self.limits(p, &rm);
         let slice = rec.slice.clone().unwrap_or_default();
-        let mut s = Session::new(spec, &slice, &p.ops_dir, timeout, stall, Tally::of(rec));
+        let mut s = Session::new(spec, p, &slice, timeout, stall, Tally::of(rec));
         s.recovered = true;
         Ok(s)
     }
@@ -1730,7 +1755,7 @@ impl Agents for ClaudeAgents {
         spec.step = task.step.clone();
         spec.session_id = session_uuid()?;
         let (timeout, stall) = self.limits(&p, &rm);
-        let mut s = Session::new(spec.clone(), &slice, &p.ops_dir, timeout, stall, Tally::default());
+        let mut s = Session::new(spec.clone(), &p, &slice, timeout, stall, Tally::default());
         spec.step_token = s.write_token(ctx, false)?;
         s.launch(spec.clone());
         let pid = s.wait_spawned(SPAWN_WAIT);

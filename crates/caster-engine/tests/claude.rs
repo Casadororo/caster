@@ -3326,3 +3326,177 @@ fn resume_keeps_specialist_model() {
     assert_eq!(resumed.agent.unwrap().specialist.as_deref(), Some("alpha"));
     engine_b.shutdown("test over").unwrap();
 }
+
+/// How the engine names `alpha` and the Head of the team fixture ([`Project::team`]) in a prompt.
+const ALPHA_SAID: &str = "the alpha specialist (`alpha`)";
+const HEAD_SAID: &str = "the head specialist (`head`)";
+
+/// The words of `text` that are a display name of the team fixture (`Lead`, `Ana`), case and accents aside.
+fn display_names_in(text: &str) -> Vec<String> {
+    let plain: String = text
+        .chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .collect::<String>()
+        .to_lowercase()
+        .replace(['á', 'â', 'à', 'ã'], "a")
+        .replace(['é', 'ê'], "e");
+    plain
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| ["lead", "ana"].contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Sets `[project] name` and `milestone` in `caster.toml`, committed as the owner.
+fn name_project(project: &Project, name: &str, milestone: &str) {
+    let path = project.root().join("caster.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (mut named, mut aimed) = (false, false);
+    let lines: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if !named && l.starts_with("name = ") {
+                named = true;
+                format!("name = {name:?}")
+            } else if !aimed && l.starts_with("milestone = ") {
+                aimed = true;
+                format!("milestone = {milestone:?}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    assert!(named && aimed, "{text}");
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    project.configure("");
+}
+
+/// Specialists §5.1, R-SPEC-04: a display name never reaches a step. The project's name and milestone, an open
+/// request, a review's findings and the owner's answer all name the team by display names (in any case, with
+/// accents); the plan step's prompt, the decide step's prompt and its resume with the answer name it by IDs, and
+/// their contracts carry no display name. The ledger, the review record and the config keep the owner's words.
+#[test]
+fn display_name_never_reaches_any_prompt() {
+    // A plan step.
+    {
+        let project = Project::new();
+        name_project(
+            &project,
+            "Lead's and Âna's shop",
+            "Ána writes the guide; LEAD reviews it",
+        );
+        project.team("");
+        project.push();
+        let request = "Write the guide with Lead, Ana";
+        project.op("request", json!({"to": ["Ana"], "text": request}));
+        let queue = Queue::new(&project);
+        let output = plan_output(&[(S1, "Add the greeting", &[])]);
+        queue.push("01-plan", &[init(), result("Planned.", Some(output))], &[]);
+        let mut engine = engine_for(&project, agents(), &queue);
+        let _guard = engine.open().unwrap();
+        tick_until(
+            &mut engine,
+            &project,
+            "the plan step ends",
+            120,
+            ended(&project, StepKind::Plan),
+        );
+        let plan = first(&project, StepKind::Plan).unwrap();
+        assert_eq!(plan.state, StepState::Done, "{plan:#?}");
+        let prompt = &prompts(&project, &plan.step)[0];
+        assert!(
+            prompt.starts_with(&format!(
+                "Plan the first milestone of the project {HEAD_SAID}'s and {ALPHA_SAID}'s shop ("
+            )),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(&format!(
+                "The milestone: {ALPHA_SAID} writes the guide; {HEAD_SAID} reviews it."
+            )),
+            "{prompt}"
+        );
+        assert!(display_names_in(prompt).is_empty(), "{prompt}");
+        let contract = std::fs::read_to_string(files::dir(&project.ops()).join("contracts/plan.md")).unwrap();
+        assert!(display_names_in(&contract).is_empty(), "{contract}");
+        // The owner's words stay theirs: the request act and the config.
+        let acts = ledger(&project, "owner.act");
+        let asked = acts.iter().find(|a| a["act"] == "request").expect("the request");
+        assert_eq!((&asked["text"], &asked["to"]), (&json!(request), &json!(["alpha"])));
+        let toml = std::fs::read_to_string(project.root().join("caster.toml")).unwrap();
+        assert!(toml.contains("Ána writes the guide; LEAD reviews it"), "{toml}");
+    }
+
+    // A decide step whose finding names the team, waiting on a question the owner answers by name.
+    let project = Project::new();
+    project.team("");
+    let sha = built_by_hand(&project, S1, FILE);
+    let finding = "Ana's greeting has no period, and Lead reads it as a fragment.";
+    let mut review = review_with_findings(1);
+    review["findings"][0]["summary"] = json!(finding);
+    review["id"] = json!(S1);
+    review["sha"] = json!(sha);
+    review["reviewer"] = json!("sonnet");
+    let file = project.ops().join(format!("{S1}.review.md"));
+    std::fs::write(&file, format!("```json\n{review}\n```\n")).unwrap();
+    project.op("review.record", json!({"id": S1, "file": file}));
+    let queue = Queue::new(&project);
+    queue.push(
+        "01-decide",
+        &[
+            init(),
+            said("The wording is the owner's call."),
+            result("I asked the owner.\nStatus: waiting on Q1", None),
+        ],
+        &[("FAKE_EXEC_DELAY_MS", "1500".into())],
+    );
+    let decided = json!({"decisions": [{"n": 1, "decision": "no_change", "reason": "It reads fine."}]});
+    queue.push("02-decide-answered", &[init(), result("Decided.", Some(decided))], &[]);
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    let decide_now = || first(&project, StepKind::Decide);
+    tick_until(&mut engine, &project, "the decide step runs", 60, |_| {
+        decide_now().is_some_and(|d| d.state == StepState::Running && d.agent.as_ref().is_some_and(|a| a.pid.is_some()))
+    });
+    let running = decide_now().unwrap();
+    register(&project, &running, Role::Decider);
+    assert_eq!(ask_from(&project, &running.step, "Wording", None, &[]), 1);
+    tick_until(&mut engine, &project, "the decide step waits on the owner", 60, |_| {
+        decide_now().is_some_and(|d| d.state == StepState::WaitingOwner)
+    });
+    let answer = "Let Ana decide; LEAD agrees";
+    answer_through_the_cli(&project, 1, answer);
+    tick_until(
+        &mut engine,
+        &project,
+        "the decide step ends",
+        120,
+        ended(&project, StepKind::Decide),
+    );
+    let done = decide_now().unwrap();
+    assert_eq!(done.state, StepState::Done, "{done:#?}");
+    let sent = prompts(&project, &done.step);
+    assert_eq!(sent.len(), 2, "the start and the resume with the answer: {sent:#?}");
+    assert!(
+        sent[0].contains(&format!(
+            "{ALPHA_SAID}'s greeting has no period, and {HEAD_SAID} reads it as a fragment."
+        )),
+        "{}",
+        sent[0]
+    );
+    assert_eq!(
+        sent[1],
+        format!("The owner answered:\nQ1: Let {ALPHA_SAID} decide; {HEAD_SAID} agrees\nGo on from where you stopped.")
+    );
+    for prompt in &sent {
+        assert!(display_names_in(prompt).is_empty(), "{prompt}");
+    }
+    let contract = std::fs::read_to_string(files::dir(&project.ops()).join("contracts/decide.md")).unwrap();
+    assert!(display_names_in(&contract).is_empty(), "{contract}");
+    // The owner's words stay theirs: the answer act and the review record.
+    let acts = ledger(&project, "owner.act");
+    let answered = acts.iter().find(|a| a["act"] == "answer").expect("the answer");
+    assert_eq!(answered["answer"], answer, "{answered:#}");
+    let shown = project.op("review.show", json!({"id": S1}));
+    assert_eq!(shown["review"]["findings"][0]["summary"], finding);
+}

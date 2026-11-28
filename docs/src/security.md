@@ -74,6 +74,7 @@ This table restates `methodology/rules.toml`, which is the source; chapter [14](
 | R-WF-01 | soft | SendMessage guard for interactive lanes and workflows | `sendmessage_to_workflow_denied`, `sendmessage_unknown_target_denied` |
 | R-WF-02 | hard | workflow templates without commit, push or message steps; hold preamble | `workflow_template_has_no_commit` |
 | R-SCOPE-01 | hard | `CONFIG_SCOPE` at load | `config_scope_*` |
+| R-SPEC-04 | soft | the engine started by `caster engine start` replaces display names with specialist IDs in every prompt and resume message it sends a step; step contracts are caster's own text; CFG034 keeps names unambiguous | `display_name_never_reaches_any_prompt`, `substitution_ignores_case_and_accents_whole_word`, `display_name_is_not_replaced_inside_longer_word` |
 | R-PROJ-* | soft | PreToolUse from `[policy] deny_bash` | `policy_table_r_proj` |
 
 `cargo run -p xtask -- rules` fails when an enforced rule has no matching test, and `caster doctor --rules` shows which rules are live.

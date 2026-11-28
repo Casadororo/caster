@@ -16,6 +16,7 @@
 //! only when a foreign owns glob certainly covers it).
 
 use super::finding;
+use super::names::fold_name;
 use crate::ids::IdGrammar;
 use crate::locale;
 use caster_contracts::config::{ConfigFinding, FindingLevel, ProjectConfig, SpecialistSection};
@@ -234,19 +235,22 @@ pub(super) fn check(p: &ProjectConfig, out: &mut Vec<ConfigFinding>) {
         if !name.is_empty() {
             let key = format!("specialists.{id}.name");
             let lower = locale::norm_word(name);
-            if let Some((_, first)) = seen.iter().find(|(n, _)| *n == lower) {
+            // Duplicates and IDs compare as the engine's prompts replace names (`fold_name`: accents aside too), so
+            // one word of a prompt never names two specialists, nor a display name another specialist's ID.
+            let folded = fold_name(name);
+            if let Some((_, first)) = seen.iter().find(|(n, _)| *n == folded) {
                 add("CFG034", key.clone(), format!("{name:?} is also the name of {first}"));
             }
-            seen.push((lower.clone(), id));
+            seen.push((folded.clone(), id));
             if act_words.contains(&lower) {
                 add("CFG034", key.clone(), format!("{name:?} is an owner act word"));
             }
             // A request names a specialist by ID first (`caster request`), and `head` is the Head's even undeclared.
-            if lower != *id && (lower == crate::owner::HEAD || p.specialists.contains_key(&lower)) {
+            if folded != *id && (folded == crate::owner::HEAD || p.specialists.contains_key(&folded)) {
                 add(
                     "CFG034",
                     key.clone(),
-                    format!("{name:?} is the ID of another specialist ({lower})"),
+                    format!("{name:?} is the ID of another specialist ({folded})"),
                 );
             }
             if q_shape.is_match(name) {

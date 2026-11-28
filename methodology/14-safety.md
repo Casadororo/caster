@@ -49,6 +49,7 @@ The full matrix of mechanisms and tests is on the security page. The table is ge
 | R-WF-01 | soft | SendMessage goes only to recorded Agent lanes and known sessions. Workflow lanes resume with resumeFromRunId; lost lanes are relaunched. |
 | R-WF-02 | hard | Workflows never commit, push or send messages. Commits happen between workflow parts, through the engine or the owner's session. |
 | R-SCOPE-01 | hard | Project process facts live in caster.toml and machine facts in the user config. A key in the wrong file fails with CONFIG_SCOPE. |
+| R-SPEC-04 | soft | Engine-authored contract and prompt text carries no display name. |
 | R-PROJ-* | soft | Project rules from [policy] deny_bash deny the commands the project names, unless the rule's unless pattern matches. |
 <!-- <<< caster rules-table -->
 

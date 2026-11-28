@@ -38,11 +38,13 @@
 //! | CFG031 | error | a `charter` that is not `<TRACK>0` or not covered by its `slices`; no `head` once a specialist exists |
 //! | CFG032 | error | a specialist ID outside `[a-z][a-z0-9-]{0,31}`; a `models` key that is not an engine role |
 //! | CFG033 | error | class `paths` outside `owns`; a `sample` outside 0.05 to 1 |
-//! | CFG034 | error | a display name duplicated, an owner act word, another specialist's ID (or `head`), or shaped like `Q<n>`, `R<n>` or a slice ID |
+//! | CFG034 | error | a display name duplicated (case, spacing and accents aside), an owner act word, another specialist's ID (or `head`), or shaped like `Q<n>`, `R<n>` or a slice ID |
 //! | CFG035 | error | a `produces` path inside another specialist's `owns`, or naming an unknown specialist |
 
+mod names;
 mod specialists;
 
+pub use names::{DisplayNames, fold_name, substitute_display_names};
 pub use specialists::specialist_of;
 
 use crate::conventions::Conventions;

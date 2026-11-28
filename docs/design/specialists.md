@@ -332,6 +332,15 @@ points (Zheng et al. 2024), while curated knowledge plus verifiers helps (Skills
   `allow-protected <ID>`, which now must carry the sha8.
 - **Display names never reach a prompt.** The engine replaces each one (whole word, case and accents ignored) with
   "the graphics specialist (`graphics`)" before intake or a brief sees the text; the ledger keeps the owner's words.
+  As built (SP7.d): the replacement sits at the one door a text the engine writes leaves for a step (a run's
+  stdin: every start's prompt and every resume's message, the owner's answers included), so a later prompt such as
+  intake's inherits it; `caster_core::config::DisplayNames`. The step contract is caster's own template text and
+  is not rewritten (a name that is also an ordinary word would only mangle it); owner text that joins it (a
+  specialist block's notes) must pass `DisplayNames`. A name glued to a word by `/`, `\`, `.`, `-`, `@` or `:`, or
+  led by `-` or `.`, is part of a path, an identifier or a flag and stays (so do two names glued that way); a name
+  that folds to a specialist's ID is the key already; a name that is also an ordinary word is replaced wherever
+  it is a whole word. CFG034 compares duplicates and IDs accents aside too. What a step reads for itself (the
+  config, the interactive orchestrator's `caster lane plan` and `review packet`) is not the engine's text.
 - **Grace.** Intake waits `request_grace_s` (60 s), so a misfire costs one `cancela`.
 - **Intake** is a plan step (planner, sonnet) with the roster, the named specialist's charter and the request. It
   returns `work` (slices with class, touches, lenses, depends, route, optional `rebaseline`) or `answer` (≤ 15 lines

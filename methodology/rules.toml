@@ -456,6 +456,21 @@ enforced_by = ["cli:config.validate", "cli:doctor"]
 tests = ["config_scope_*"]
 
 [[rule]]
+id = "R-SPEC-04"
+tags = ["specialists", "prompts"]
+text = "Engine-authored contract and prompt text carries no display name."
+why = "A display name is the owner's label for a teammate. In a prompt it invites the model to play a persona, and a rename would change whom the text seems to address; the ID is the key every track, directory and check uses."
+strength = "soft"
+applies_to = ["planner", "brief_writer", "lane", "reviewer", "decider", "fixer"]
+audience = "claude"
+enforced_by = ["cli:engine.start"]
+tests = [
+  "display_name_never_reaches_any_prompt",
+  "substitution_ignores_case_and_accents_whole_word",
+  "display_name_is_not_replaced_inside_longer_word",
+]
+
+[[rule]]
 id = "R-PROJ-*"
 tags = ["project", "policy"]
 text = "Project rules from [policy] deny_bash deny the commands the project names, unless the rule's unless pattern matches."

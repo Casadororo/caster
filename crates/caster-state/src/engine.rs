@@ -19,6 +19,10 @@ use std::path::{Path, PathBuf};
 /// agent; a step keeps the specialist it started as.
 pub use caster_core::config::specialist_of;
 
+/// The specialists' display names, which the engine replaces with their IDs in every text it sends a step
+/// (docs/design/specialists.md §5.1, R-SPEC-04): [`caster_core::config::DisplayNames`].
+pub use caster_core::config::DisplayNames;
+
 /// The engine's directory in the ops dir.
 pub const ENGINE_DIR: &str = "engine";
 /// The lock file in the engine's directory.

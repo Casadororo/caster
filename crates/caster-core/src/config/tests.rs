@@ -1497,6 +1497,27 @@ fn cfg034_display_name_collisions_act_words_and_id_shapes() {
     spec(&mut c, "alpha").name = " lead ".into();
     let found = of_code(&c, "CFG034");
     assert_eq!(found.len(), 1, "{found:?}");
+    // ... and without accents, as the engine replaces names in its prompts: one word never names two specialists,
+    // nor a display name another's ID.
+    let mut c = team();
+    spec(&mut c, "alpha").name = "LÉAD".into();
+    let found = of_code(&c, "CFG034");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.contains("also the name of"), "{found:?}");
+    let mut c = team();
+    spec(&mut c, "alpha").name = "Héad".into();
+    let found = of_code(&c, "CFG034");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.contains("ID of another specialist (head)"), "{found:?}");
+    let mut c = team();
+    spec(&mut c, "head").name = "Álpha".into();
+    assert!(
+        of_code(&c, "CFG034")
+            .iter()
+            .any(|f| f.1.contains("ID of another specialist (alpha)")),
+        "{:?}",
+        of_code(&c, "CFG034")
+    );
     let mut c = team();
     spec(&mut c, "alpha").name = String::new();
     spec(&mut c, "head").name = String::new();

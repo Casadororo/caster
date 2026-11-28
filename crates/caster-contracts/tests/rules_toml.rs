@@ -6,7 +6,8 @@ use caster_contracts::ledger::Role;
 use caster_contracts::rules::{ALL_ROLES, Audience, ENFORCER_PREFIXES, RulesFile, Strength};
 use std::collections::BTreeSet;
 
-/// Every rule ID of architecture §11 and §15, with its strength (§15; R-PROJ-* is hook-enforced).
+/// Every rule ID of architecture §11 and §15, with its strength (§15; R-PROJ-* is hook-enforced), and each row of
+/// specialists §9.6 once its change lands.
 const RULES: &[(&str, Strength)] = &[
     ("R-SEND-01", Strength::Hard),
     ("R-CRED-01", Strength::Hard),
@@ -36,6 +37,7 @@ const RULES: &[(&str, Strength)] = &[
     ("R-WF-01", Strength::Soft),
     ("R-WF-02", Strength::Hard),
     ("R-SCOPE-01", Strength::Hard),
+    ("R-SPEC-04", Strength::Soft),
     ("R-PROJ-*", Strength::Soft),
 ];
 
