@@ -82,6 +82,14 @@
       "format": "uint32",
       "minimum": 0,
       "default": 0
+    },
+    "specialists": {
+      "description": "The project's specialists as the app names them: the display name and area of each, by ID, so a step's\n`agent.specialist` and a question's group (an ID) can be shown by name (specialists §9.5). Empty without\n`[specialists]`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SpecialistLabel"
+      },
+      "default": []
     }
   },
   "required": [
@@ -95,7 +103,8 @@
     "last_tick",
     "waiting",
     "steps",
-    "more"
+    "more",
+    "specialists"
   ],
   "$defs": {
     "EngineWord": {
@@ -582,6 +591,32 @@
         "input",
         "output",
         "cache_read"
+      ]
+    },
+    "SpecialistLabel": {
+      "description": "A specialist's ID with the name and the area it is shown by, in `engine status` (specialists §9.5).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Its ID, the key of `[specialists.<id>]`.",
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "description": "Its display name.",
+          "type": "string",
+          "default": ""
+        },
+        "scope": {
+          "description": "What it covers, in one sentence (its frente).",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "scope"
       ]
     }
   }

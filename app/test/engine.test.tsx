@@ -10,7 +10,7 @@ import { resetEngine } from '../src/lib/engine';
 import { setIpc, type TestIpc } from '../src/lib/ipc';
 import { reset, useAppStore } from '../src/lib/stores/app';
 import { resetReads } from '../src/lib/stores/reads';
-import type { AppInfo, EngineStatus, FeedKind, ProjectsView, SessionFeed, StatusSnapshot, StepRecord } from '../src/lib/gen/contracts';
+import type { AppInfo, AskList, EngineStatus, FeedKind, ProjectsView, SessionFeed, StatusSnapshot, StepRecord } from '../src/lib/gen/contracts';
 import { settle, snapshot, snapshotIpc } from './fixtures';
 
 const BUILD = '20261121-0004-build-G1-S2';
@@ -225,6 +225,59 @@ describe('Agents', () => {
     await settle();
     expect(dom.getByTestId('screen-agents').dataset.ready).toBe('true');
     expect(dom.getByTestId('screen-agents').textContent).toContain('No engine step yet');
+  });
+});
+
+/** A generic specialist in the engine status: its ID, display name and area; the build step is its lane's. */
+function withSpecialist(): EngineStatus {
+  const s = engine('running');
+  s.specialists = [{ id: 'sp-a', name: 'Ana', scope: 'the greeting texts' }];
+  s.steps.find((x) => x.step === BUILD)!.agent!.specialist = 'sp-a';
+  return s;
+}
+
+/** The project's language set to `lang`, as the Settings screen saves it. */
+function inLanguage(lang: 'en' | 'pt-BR'): AppInfo {
+  const info = snapshot<AppInfo>('app_info');
+  return { ...info, settings: { ...info.settings, owner_language: lang } };
+}
+
+describe('specialist names', () => {
+  it('agents_step_card_shows_specialist_display_name', async () => {
+    await mount({ engine_status: () => withSpecialist(), app_info: inLanguage('pt-BR') });
+    expect(dom.getByTestId('engine-step-who').textContent).toBe('Ana · pleno · the greeting texts · lane');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', ctrlKey: true, bubbles: true }));
+    await settle();
+    const card = dom.getAllByTestId('agents-step').find((c) => c.getAttribute('aria-label') === `Step ${BUILD}`)!;
+    expect(within(card).getByTestId('agents-step-who').textContent).toBe('Ana · pleno · the greeting texts · lane');
+    expect(card.textContent).toContain('G1-S2');
+    cleanup(); reset(); resetEngine();
+    await mount({ engine_status: () => withSpecialist(), app_info: inLanguage('en') });
+    expect(dom.getByTestId('engine-step-who').textContent).toBe('Ana · mid-level · the greeting texts · lane');
+  });
+
+  it('agents_step_card_without_specialist_unchanged', async () => {
+    await mount({ app_info: inLanguage('pt-BR') });
+    expect(dom.getByTestId('engine-step-who').textContent).toBe('lane');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', ctrlKey: true, bubbles: true }));
+    await settle();
+    const card = dom.getAllByTestId('agents-step').find((c) => c.getAttribute('aria-label') === `Step ${BUILD}`)!;
+    expect(within(card).getByTestId('agents-step-who').textContent).toBe('lane');
+    // A specialist the config no longer lists falls back to the role too.
+    cleanup(); reset(); resetEngine();
+    const gone = withSpecialist();
+    gone.specialists = [];
+    await mount({ engine_status: () => gone });
+    expect(dom.getByTestId('engine-step-who').textContent).toBe('lane');
+  });
+
+  it('needs_you_question_group_shows_name_asks', async () => {
+    const q = (n: number, group: string) => ({ n, group, title: `T${n}`, question: `Question ${n}?`, context: '', options: [], default: null, blocks: [], source: null, answer: null, step: null });
+    const asked = { questions: [q(1, 'sp-a'), q(2, 'plain-group')] } as unknown as AskList;
+    await mount({ engine_status: () => withSpecialist(), questions: asked, app_info: inLanguage('pt-BR') });
+    useAppStore.setState({ screen: 'needs' });
+    await settle();
+    expect(dom.getAllByTestId('question-group').map((g) => g.textContent)).toEqual(['· Ana pergunta', '· plain-group']);
   });
 });
 

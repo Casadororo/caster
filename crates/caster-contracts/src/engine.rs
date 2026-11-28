@@ -349,6 +349,23 @@ pub struct EngineStatus {
     pub steps: Vec<StepRecord>,
     /// Steps not listed (older than the newest `--limit`).
     pub more: u32,
+    /// The project's specialists as the app names them: the display name and area of each, by ID, so a step's
+    /// `agent.specialist` and a question's group (an ID) can be shown by name (specialists §9.5). Empty without
+    /// `[specialists]`.
+    pub specialists: Vec<SpecialistLabel>,
+}
+
+/// A specialist's ID with the name and the area it is shown by, in `engine status` (specialists §9.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistLabel {
+    /// Its ID, the key of `[specialists.<id>]`.
+    pub id: String,
+    /// Its display name.
+    pub name: String,
+    /// What it covers, in one sentence (its frente).
+    pub scope: String,
 }
 
 /// A step that waits on the owner, in `engine status`.

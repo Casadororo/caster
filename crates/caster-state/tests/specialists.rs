@@ -176,3 +176,19 @@ fn specialist_reads_are_read_ops_with_no_mcp_tool() {
         assert!(e.mcp.is_none(), "{name}");
     }
 }
+
+#[test]
+fn engine_status_lists_specialist_names_for_the_app() {
+    let w = team_world();
+    let ctx = w.ctx();
+    let status = caster_state::engine::status(ctx.project().unwrap(), &ctx.env, 10);
+    let seen: Vec<(&str, &str, &str)> = status
+        .specialists
+        .iter()
+        .map(|l| (l.id.as_str(), l.name.as_str(), l.scope.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [("alpha", "Ana Maria", "The written guides."), ("head", "Lead", "")]
+    );
+}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EngineStatus, FeedItem, SessionFeed, StepRecord } from '../lib/gen/contracts';
 import * as api from '../lib/gen/ipc';
-import { ENGINE_POLL_MS, KIND_TEXT, STATE_TEXT, engineWords, roleText, runningFirst, stepElapsed, useEnginePoll, useEngineStatus, usd } from '../lib/engine';
+import { ENGINE_POLL_MS, KIND_TEXT, STATE_TEXT, engineWords, roleText, runningFirst, specialistLine, stepElapsed, useEnginePoll, useEngineStatus, useOwnerLanguage, usd } from '../lib/engine';
 import { minutes } from '../lib/format';
 import { appended, prepended } from '../lib/session';
 import { read, useAppStore } from '../lib/stores/app';
@@ -37,6 +37,8 @@ export function Agents() {
 function StepCard({ project, step, status, open, onToggle }: { project: string; step: StepRecord; status: EngineStatus; open: boolean; onToggle: () => void }) {
   const age = stepElapsed(step, status);
   const tone = step.state === 'running' ? 'ok' : step.state === 'waiting_owner' || step.state === 'limited' ? 'warn' : step.state === 'failed' ? 'bad' : 'mute';
+  const lang = useOwnerLanguage();
+  const line = specialistLine(status, step, lang);
   const who = step.agent ? roleText(step.agent.role) : '';
   return <article className={`step-card${step.state === 'running' ? ' live' : ''}`} data-testid="agents-step" data-state={step.state} aria-label={`Step ${step.step}`}>
     <header className="step-h">
@@ -46,7 +48,7 @@ function StepCard({ project, step, status, open, onToggle }: { project: string; 
       <Badge tone={tone}>{STATE_TEXT[step.state] ?? step.state}</Badge>
       {step.state === 'waiting_owner' && step.questions.length > 0 && <span className="t3">on {step.questions.join(', ')}</span>}
       <span className="sp"/>
-      {step.agent && <span className="step-who"><Icon name="agent" size={13}/>{who}{step.agent.model && <span className="t3"> · {step.agent.model}</span>}</span>}
+      {step.agent && <span className="step-who"><Icon name="agent" size={13}/><span data-testid="agents-step-who">{line ?? who}</span>{step.agent.model && <span className="t3"> · {step.agent.model}</span>}</span>}
       {age !== null && <span className="step-age"><Icon name="clock" size={12}/>{minutes(age)}</span>}
       {step.cost && <span className="num step-cost">{usd(step.cost.usd_estimate)}</span>}
       {step.agent && <Button ghost small aria-expanded={open} data-testid="agents-stream-toggle" onClick={onToggle}>{open ? 'Hide stream' : 'Show stream'}</Button>}

@@ -215,6 +215,18 @@ pub fn status(p: &ProjectHandle, env: &EnvFacts, limit: usize) -> EngineStatus {
     steps.truncate(limit);
     out.more = u32::try_from(total - steps.len()).unwrap_or(u32::MAX);
     out.steps = steps;
+    out.specialists = p
+        .config
+        .specialists
+        .iter()
+        .map(|(id, s)| {
+            let mut l = caster_contracts::engine::SpecialistLabel::default();
+            l.id = id.clone();
+            l.name = s.name.trim().to_string();
+            l.scope = s.scope.trim().to_string();
+            l
+        })
+        .collect();
     out
 }
 

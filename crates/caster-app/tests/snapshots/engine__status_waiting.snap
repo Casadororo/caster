@@ -133,5 +133,6 @@ expression: "pinned(&redact(v, scratch))"
       "resumable": false
     }
   ],
-  "more": 0
+  "more": 0,
+  "specialists": []
 }

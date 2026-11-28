@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
-import type { EngineStatus, EngineStepItem, EngineSummary, StepRecord } from '../lib/gen/contracts';
+import type { EngineStatus, EngineStepItem, EngineSummary, OwnerLanguage, StepRecord } from '../lib/gen/contracts';
 import * as api from '../lib/gen/ipc';
 import * as acts from '../lib/acts';
-import { ENGINE_POLL_MS, KIND_TEXT, type EngineWords, actsOff, engineWords, lastLine, roleText, startEngine, stepElapsed, stopEngine, usd, useEngineStatus } from '../lib/engine';
+import { ENGINE_POLL_MS, KIND_TEXT, type EngineWords, actsOff, engineWords, lastLine, roleText, specialistLine, startEngine, stepElapsed, stopEngine, usd, useEngineStatus, useOwnerLanguage } from '../lib/engine';
 import { minutes } from '../lib/format';
 import { useAppStore } from '../lib/stores/app';
 import { Badge } from './ds/Badge';
@@ -40,20 +40,22 @@ interface Row {
   kind: StepRecord['kind'];
   slice: string | null;
   role: string;
+  /** `<nome> · pleno · <frente> · lane` of a specialist's step; empty for any other. */
+  line: string;
   model: string;
   age: number | null;
   cost: string;
 }
 
-function rows(status: EngineStatus | null, summary: EngineSummary | null | undefined): Row[] {
+function rows(status: EngineStatus | null, summary: EngineSummary | null | undefined, lang: OwnerLanguage): Row[] {
   if (status) {
     return status.steps.filter((s) => s.state === 'running').map((s) => ({
-      step: s.step, kind: s.kind, slice: s.slice, role: roleText(s.agent?.role), model: s.agent?.model ?? '',
+      step: s.step, kind: s.kind, slice: s.slice, role: roleText(s.agent?.role), line: specialistLine(status, s, lang) ?? '', model: s.agent?.model ?? '',
       age: stepElapsed(s, status), cost: usd(s.cost?.usd_estimate),
     }));
   }
   return (summary?.running ?? []).map((s: EngineStepItem) => ({
-    step: s.step, kind: s.kind, slice: s.slice, role: roleText(s.role), model: '', age: s.age_min, cost: '',
+    step: s.step, kind: s.kind, slice: s.slice, role: roleText(s.role), line: '', model: '', age: s.age_min, cost: '',
   }));
 }
 
@@ -87,14 +89,15 @@ export function EnginePanel({ summary }: { summary: EngineSummary | null | undef
   const project = useAppStore((s) => s.view?.focused ?? '');
   const status = useEngineStatus();
   const words = engineWords(status, summary);
-  const running = rows(status, summary);
+  const lang = useOwnerLanguage();
+  const running = rows(status, summary, lang);
   const lines = useLastLines(project, running.filter((r) => r.role !== '').map((r) => r.step).join(','));
   const tone = words.word === 'running' ? 'ok' : words.word === 'stopped' ? (words.interrupted ? 'bad' : 'mute') : 'warn';
   return <section data-testid="engine-panel" aria-label="Engine">
     <div className="sh"><h2>Engine</h2><Badge tone={tone}><span data-testid="engine-state">{words.label}</span></Badge><span className="n">{running.length} running</span><div className="r"><EngineActs words={words}/></div></div>
     {(words.reason || words.interrupted) && <p className="engine-reason" data-testid="engine-reason">{words.interrupted && <Icon name="warn" size={13}/>}{words.reason || 'The engine ended without a stop.'}</p>}
     <List>{running.length ? running.map((r) => <div className="eng-row" data-testid="engine-step" key={r.step}>
-      <div className="eng-top"><span className="pulse"/><b>{KIND_TEXT[r.kind] ?? r.kind}</b>{r.slice && <Chip id={r.slice}/>}{r.role && <span className="t3">{r.role}</span>}{r.model && <span className="mono t3">{r.model}</span>}<span className="sp"/>{r.age !== null && <span className="age"><Icon name="clock" size={12}/>{minutes(r.age)}</span>}{r.cost && <span className="num">{r.cost}</span>}</div>
+      <div className="eng-top"><span className="pulse"/><b>{KIND_TEXT[r.kind] ?? r.kind}</b>{r.slice && <Chip id={r.slice}/>}{r.role && <span className="t3" data-testid="engine-step-who">{r.line || r.role}</span>}{r.model && <span className="mono t3">{r.model}</span>}<span className="sp"/>{r.age !== null && <span className="age"><Icon name="clock" size={12}/>{minutes(r.age)}</span>}{r.cost && <span className="num">{r.cost}</span>}</div>
       <div className="eng-line" data-testid="engine-step-line">{lines[r.step] || (r.role ? 'No stream line yet.' : 'A mechanical step.')}</div>
     </div>) : <EmptyState title={words.live ? 'No step running' : 'The engine is not running'}>{words.live ? 'The engine waits for its next action.' : 'Nothing new runs until it starts.'}</EmptyState>}</List>
   </section>;

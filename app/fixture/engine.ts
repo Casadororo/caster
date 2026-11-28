@@ -54,7 +54,7 @@ function status(name: EngineFixture): EngineStatus {
     live: name !== 'interrupted', interrupted: name === 'interrupted', pid: name === 'interrupted' ? null : 4242,
     started_at: '2026-11-20T14:30:00Z', last_tick: '2026-11-20T15:04:00Z',
     waiting: name === 'waiting' ? [{ step: build.step, kind: build.kind, slice: build.slice, questions: build.questions, since: build.waiting_since ?? null }] : [],
-    steps: all, more: 3,
+    steps: all, more: 3, specialists: [],
   };
 }
 

@@ -13,5 +13,6 @@ expression: "pinned(&redact(v, scratch))"
   "last_tick": null,
   "waiting": [],
   "steps": [],
-  "more": 0
+  "more": 0,
+  "specialists": []
 }

@@ -385,6 +385,12 @@ export interface EngineStatus {
   steps: StepRecord[];
   /** Steps not listed (older than the newest `--limit`). */
   more: number;
+  /**
+   * The project's specialists as the app names them: the display name and area of each, by ID, so a step's
+   * `agent.specialist` and a question's group (an ID) can be shown by name (specialists §9.5). Empty without
+   * `[specialists]`.
+   */
+  specialists: SpecialistLabel[];
 }
 
 /** One running step in the StatusCard's engine summary. */
@@ -1113,6 +1119,16 @@ export interface SmokeScreen {
   ms?: number;
   /** Whether it showed its data with no error. */
   ok?: boolean;
+}
+
+/** A specialist's ID with the name and the area it is shown by, in `engine status` (specialists §9.5). */
+export interface SpecialistLabel {
+  /** Its ID, the key of `[specialists.<id>]`. */
+  id: string;
+  /** Its display name. */
+  name: string;
+  /** What it covers, in one sentence (its frente). */
+  scope: string;
 }
 
 /** A slice's stage. The highest stage with evidence wins. */

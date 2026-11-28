@@ -4,7 +4,7 @@
 
 import { useEffect } from 'react';
 import { useStore } from 'zustand';
-import type { AppInfo, EngineStatus, EngineSummary, FeedItem, StepKind, StepRecord, StepState } from './gen/contracts';
+import type { AppInfo, EngineStatus, EngineSummary, FeedItem, OwnerLanguage, SpecialistLabel, StepKind, StepRecord, StepState } from './gen/contracts';
 import * as api from './gen/ipc';
 import { acting, actResult, message } from './acts';
 import { loadStatus, read, useAppStore } from './stores/app';
@@ -109,6 +109,40 @@ export function engineWords(status: EngineStatus | null, summary: EngineSummary 
 /** A role as the screens show it: `brief writer`. */
 export function roleText(role: string | null | undefined): string {
   return (role ?? '').replace(/_/g, ' ');
+}
+
+/** The words of a specialist's line, in the owner's language (specialists §9.5); `pt-BR` first, English the fallback. */
+const SPECIALIST_WORDS: Record<OwnerLanguage, { mid: string; asks: string }> = {
+  'pt-BR': { mid: 'pleno', asks: 'pergunta' },
+  en: { mid: 'mid-level', asks: 'asks' },
+};
+
+/** The app's language for these words: the owner language of the settings. */
+export function useOwnerLanguage(): OwnerLanguage {
+  return useAppStore((s) => s.info?.settings.owner_language) ?? 'en';
+}
+
+/** The specialist `id` as `engine status` lists it, or null for none (no ID, or one the config no longer has). */
+export function specialistOf(status: EngineStatus | null | undefined, id: string | null | undefined): SpecialistLabel | null {
+  return id ? status?.specialists.find((l) => l.id === id) ?? null : null;
+}
+
+/** A specialist's display name; its ID when the config gives it none. */
+export function specialistName(label: SpecialistLabel): string {
+  return label.name || label.id;
+}
+
+/** `<nome> · pleno · <frente> · lane` for a step of a specialist (the slice shows beside it); null for any other step. */
+export function specialistLine(status: EngineStatus | null | undefined, step: StepRecord, lang: OwnerLanguage): string | null {
+  const label = specialistOf(status, step.agent?.specialist);
+  if (!label) return null;
+  return [specialistName(label), (SPECIALIST_WORDS[lang] ?? SPECIALIST_WORDS.en).mid, label.scope, roleText(step.agent?.role)].filter((x) => x).join(' · ');
+}
+
+/** A question's group as Needs you shows it: `<nome> pergunta` for a specialist's ID, the group as it is otherwise. */
+export function groupText(status: EngineStatus | null | undefined, group: string, lang: OwnerLanguage): string {
+  const label = specialistOf(status, group);
+  return label ? `${specialistName(label)} ${(SPECIALIST_WORDS[lang] ?? SPECIALIST_WORDS.en).asks}` : group;
 }
 
 /** What a step kind does, for a step's title. */
