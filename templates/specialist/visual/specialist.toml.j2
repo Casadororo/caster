@@ -1,0 +1,20 @@
+{#- The config block of a hired specialist (docs/design/specialists.md §3.1), rendered by
+    `caster_templates::specialist_template`. Variables: `id`, `name`, `scope`, `slice_globs`, `charter`, `owns`,
+    `lenses`, `produces` (list of {path, to}), `classes` (list of {name, taste, sample, paths}). -#}
+[specialists.{{ id }}]
+name = {{ name | toml }}
+scope = {{ scope | toml }}
+slices = {{ slice_globs | toml }}
+charter = {{ charter | toml }}
+owns = {{ owns | toml }}
+lenses = {{ lenses | toml }}
+{% if produces %}
+produces = {{ produces | toml }}
+{% endif %}
+{% if classes %}
+
+[specialists.{{ id }}.classes]
+{% for c in classes %}
+{{ c.name }} = { {% if c.taste %}taste = true{% else %}sample = {{ c.sample }}{% endif %}, paths = {{ c.paths | toml }} }
+{% endfor %}
+{% endif %}

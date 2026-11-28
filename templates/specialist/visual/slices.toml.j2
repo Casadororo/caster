@@ -1,0 +1,81 @@
+{#- The preparation of a visual front (docs/design/specialists.md §6.2): the slices of its charter track, what
+    the Head's charter slices must provide, and the evidence media. Variables: `charter` (the track, `<TRACK>0`).
+    Parsed by `caster_templates::parse_preparation`. -#}
+[[slice]]
+id = "{{ charter }}-S1"
+title = "Research: dossier, exam item list, instruments, operators, evidence media"
+depends = []
+owner_act = "answers"
+goal = """
+Write research/dossier.md with sources: the pitfalls of the project's tools for this front, the guidelines and
+thresholds that apply, reference material with its licence terms. Produce four lists in it: the exam items this
+front needs (what a capture compares and what a measurement bounds), the instruments those items run (a capture
+tool and a comparison tool), the operators that turn a golden into known-bad artifacts, and the evidence media
+the front produces (images, and any video or string tables, which the app cannot show). Taste questions carry a
+default."""
+
+[[slice]]
+id = "{{ charter }}-S2"
+title = "Canon: charter, standards, proof data"
+depends = ["{{ charter }}-S1"]
+owner_act = "allow"
+goal = """
+Write canon/charter.md, canon/standards.md and proof/data/ from the dossier, under the charter exemption. Merge
+refuses until the owner allows the commit."""
+
+[[slice]]
+id = "{{ charter }}-S3"
+title = "Pipeline: capture tools and the noise floor"
+depends = ["{{ charter }}-S2"]
+owner_act = "none"
+goal = """
+Build the production tools in the owned paths, with tests. Its proof job runs the noise-floor item: one capture
+repeated ten times, whose receipt the exam thresholds cite."""
+
+[[slice]]
+id = "{{ charter }}-S4"
+title = "Exam: items, goldens, mutants"
+depends = ["{{ charter }}-S3"]
+owner_act = "allow, accept"
+goal = """
+Write proof/exam.toml items that cite the noise floor, propose goldens from evidence for the owner to accept, and
+write proof/mutants.toml. The kill table must show every mutant failing and every golden passing."""
+
+[[slice]]
+id = "{{ charter }}-S5"
+title = "Rubric and playbook"
+depends = ["{{ charter }}-S4"]
+owner_act = "allow"
+goal = """
+Write proof/rubric.toml with binary items, each tied to a golden, and playbook/procedures/ for the recurring
+work."""
+
+[[need]]
+kind = "instrument"
+name = "capture"
+path = "tools/proof/capture"
+purpose = "Renders a named scene to an image under a lease on the display; the exam capture items run it."
+
+[[need]]
+kind = "instrument"
+name = "compare"
+path = "tools/proof/compare"
+purpose = "Measures the difference between a capture and a golden, or a property of one capture, as a number."
+
+[[need]]
+kind = "operator"
+name = "degrade"
+path = "tools/proof/mutate/degrade"
+purpose = "Turns a golden into a known-bad artifact by a stated amount, so the kill table can show the exam catches it."
+
+[[media]]
+kind = "image"
+shown_by_app = true
+
+[[media]]
+kind = "video"
+shown_by_app = false
+
+[[media]]
+kind = "string-table"
+shown_by_app = false

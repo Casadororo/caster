@@ -1,0 +1,35 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: redact(&f.content)
+---
+# Charter: Alpha
+
+Specialist `alpha`. Scope: One area of the project, with a "quoted" word.
+
+Owns:
+- `src/area/**`
+- `docs/area/**`
+
+## Never
+
+- Never write outside the owned paths, and never write under `specialists/` unless the step is this specialist's
+  charter slice.
+- Never accept a golden, a threshold or a rubric item: only the owner accepts what a judge is measured against.
+- Never lower a threshold, drop an exam item or reword a standard to make a result pass.
+- Never present a measured value that no receipt shows.
+- Never judge taste: a look the owner has not approved stays provisional.
+
+## No-penalty exit
+
+When the work cannot be done within these rules, or a capture, a measurement or a standard is missing, say so in
+the result and stop. Stopping is never penalized; a guess dressed as a result is.
+
+## Source modes
+
+State here where this front's judgments come from: what a program measures, what a rubric item states in binary
+terms, and what only the owner decides. A class with `taste = true` always reaches the owner.
+
+## Classes
+
+- `core`: the owner spot-checks 50%; paths `src/area/core/**`.
+- `taste`: every deliverable reaches the owner; paths `docs/area/**`.

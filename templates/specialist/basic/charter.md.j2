@@ -1,0 +1,33 @@
+{#- Charter skeleton of a code front (docs/design/specialists.md §3.2, §9.5). Variables: `id`, `name`, `scope`,
+    `charter`, `owns`, `classes`. The charter slice S2 rewrites it under the owner's Allow. -#}
+# Charter: {{ name }}
+
+Specialist `{{ id }}`. Scope: {{ scope }}
+
+Owns:
+{% for g in owns %}
+- `{{ g }}`
+{% else %}
+- nothing: this front reviews, it does not write.
+{% endfor %}
+
+## Never
+
+- Never write outside the owned paths, and never write under `specialists/` unless the step is this specialist's
+  charter slice.
+- Never skip, disable or loosen a test or a lint to make a result pass.
+- Never change the exam, an instrument or a threshold from a production slice.
+- Never report a check as passing that no receipt shows.
+
+## No-penalty exit
+
+When the work cannot be done within these rules, or the project's tests or lints cannot run, say so in the result
+and stop. Stopping is never penalized; a guess dressed as a result is.
+
+## Classes
+
+{% for c in classes %}
+- `{{ c.name }}`: {% if c.taste %}every deliverable reaches the owner{% else %}the owner spot-checks {{ (c.sample * 100) | round | int }}%{% endif %}; paths {% for p in c.paths %}`{{ p }}`{% if not loop.last %}, {% endif %}{% endfor %}.
+{% else %}
+- none declared yet.
+{% endfor %}

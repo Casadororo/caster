@@ -1,0 +1,32 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: redact(&f.content)
+---
+# proof/exam.toml (caster.exam/1): a skeleton. Slice S3 measures the noise floor and slice S4 fills the scenes,
+# the thresholds and the goldens in.
+
+[items."alpha.capture"]
+kind        = "producer"
+tier        = "baseline"
+label       = "the capture equals the reference"
+instrument  = "tools/proof/capture"
+uses        = ["tools/proof/capture"]
+args        = "--scene {scene} --out {out}"
+scenes      = []                       # accepted scene names, from slice S3
+lease       = "display"
+affected_by = ["src/area/**", "docs/area/**"]
+
+[items."alpha.golden"]
+kind        = "judge"
+tier        = "metric"
+instrument  = "tools/proof/compare"
+uses        = ["tools/proof/compare"]
+from        = "alpha.capture"
+affected_by = ["src/area/**", "docs/area/**"]
+# threshold = { <metric>_max = { value = <number>, direction = "lower_is_tighter", noise_floor = "<slice>@<sha8>" } }
+
+[classes.core]
+required = ["alpha.capture", "alpha.golden"]
+
+[classes.taste]
+required = ["alpha.capture", "alpha.golden"]

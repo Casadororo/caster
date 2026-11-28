@@ -1,0 +1,56 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: t.preparation
+---
+Preparation {
+    slice: [
+        PreparationSlice {
+            id: "ALP0-S1",
+            title: "Research: dossier, exam item list, instruments, operators, evidence media",
+            depends: [],
+            owner_act: "answers",
+            goal: "Write research/dossier.md with sources: how the project builds, tests and lints the owned paths, the conventions\nof its languages and libraries, the risks of this area. Produce four lists in it: the exam items this front needs\n(the tests and lints over the owned paths, and any further check a program can make), the instruments those items\nrun, the operators for known-bad variants of the owned code (optional), and the evidence media (text logs). Taste\nquestions carry a default.",
+        },
+        PreparationSlice {
+            id: "ALP0-S2",
+            title: "Canon: charter, standards, proof data",
+            depends: [
+                "ALP0-S1",
+            ],
+            owner_act: "allow",
+            goal: "Write canon/charter.md, canon/standards.md and proof/data/ from the dossier, under the charter exemption. Merge\nrefuses until the owner allows the commit.",
+        },
+        PreparationSlice {
+            id: "ALP0-S3",
+            title: "Exam: tests and lints over the owned paths",
+            depends: [
+                "ALP0-S2",
+            ],
+            owner_act: "allow",
+            goal: "Write proof/exam.toml items that run the project tests and lints over the owned paths through the instrument, and\nthe class memberships. Optionally write proof/mutants.toml with known-bad variants. The kill table must show every\nmutant failing and the current code passing.",
+        },
+        PreparationSlice {
+            id: "ALP0-S4",
+            title: "Rubric and playbook",
+            depends: [
+                "ALP0-S3",
+            ],
+            owner_act: "allow",
+            goal: "Write proof/rubric.toml with binary items for what a program cannot judge, and playbook/procedures/ for the\nrecurring work.",
+        },
+    ],
+    need: [
+        PreparationNeed {
+            kind: "instrument",
+            name: "run-checks",
+            path: "tools/proof/run-checks",
+            purpose: "Runs the project test and lint commands over a set of paths and reports pass or fail per check.",
+        },
+    ],
+    media: [
+        PreparationMedia {
+            kind: "text-log",
+            shown_by_app: true,
+        },
+    ],
+}

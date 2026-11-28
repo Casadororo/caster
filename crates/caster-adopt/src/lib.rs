@@ -16,6 +16,7 @@
 //! POSIX sh git hooks only.
 
 mod commit;
+mod hire;
 mod init;
 mod nonce;
 mod ops;
@@ -27,6 +28,7 @@ mod setup;
 mod ui;
 mod uninstall;
 
+pub use hire::{DRAFT_FILE_MAX_BYTES, HireDraft, load_hire_draft, validate_hire_draft};
 pub use init::{BOOTSTRAP_VERIFY, preset_name, slug, verify_command};
 pub use nonce::{new_nonce, try_nonce};
 pub use ops::*;

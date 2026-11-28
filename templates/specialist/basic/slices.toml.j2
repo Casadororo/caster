@@ -1,0 +1,52 @@
+{#- The preparation of a code front: four slices, with no pipeline slice (it has no capture tool and no noise
+    floor) and no golden to accept. Variables: `charter` (the track, `<TRACK>0`). Parsed by
+    `caster_templates::parse_preparation`. -#}
+[[slice]]
+id = "{{ charter }}-S1"
+title = "Research: dossier, exam item list, instruments, operators, evidence media"
+depends = []
+owner_act = "answers"
+goal = """
+Write research/dossier.md with sources: how the project builds, tests and lints the owned paths, the conventions
+of its languages and libraries, the risks of this area. Produce four lists in it: the exam items this front needs
+(the tests and lints over the owned paths, and any further check a program can make), the instruments those items
+run, the operators for known-bad variants of the owned code (optional), and the evidence media (text logs). Taste
+questions carry a default."""
+
+[[slice]]
+id = "{{ charter }}-S2"
+title = "Canon: charter, standards, proof data"
+depends = ["{{ charter }}-S1"]
+owner_act = "allow"
+goal = """
+Write canon/charter.md, canon/standards.md and proof/data/ from the dossier, under the charter exemption. Merge
+refuses until the owner allows the commit."""
+
+[[slice]]
+id = "{{ charter }}-S3"
+title = "Exam: tests and lints over the owned paths"
+depends = ["{{ charter }}-S2"]
+owner_act = "allow"
+goal = """
+Write proof/exam.toml items that run the project tests and lints over the owned paths through the instrument, and
+the class memberships. Optionally write proof/mutants.toml with known-bad variants. The kill table must show every
+mutant failing and the current code passing."""
+
+[[slice]]
+id = "{{ charter }}-S4"
+title = "Rubric and playbook"
+depends = ["{{ charter }}-S3"]
+owner_act = "allow"
+goal = """
+Write proof/rubric.toml with binary items for what a program cannot judge, and playbook/procedures/ for the
+recurring work."""
+
+[[need]]
+kind = "instrument"
+name = "run-checks"
+path = "tools/proof/run-checks"
+purpose = "Runs the project test and lint commands over a set of paths and reports pass or fail per check."
+
+[[media]]
+kind = "text-log"
+shown_by_app = true

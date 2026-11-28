@@ -1,0 +1,15 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: redact(&t.config_block)
+---
+[specialists.alpha]
+name = "Alpha"
+scope = 'One area of the project, with a "quoted" word.'
+slices = ["ALP*"]
+charter = "ALP0"
+owns = ["src/area/**", "docs/area/**"]
+lenses = ["look", "readability", "correctness", "tests"]
+
+[specialists.alpha.classes]
+core = { sample = 0.5, paths = ["src/area/core/**"] }
+taste = { taste = true, paths = ["docs/area/**"] }

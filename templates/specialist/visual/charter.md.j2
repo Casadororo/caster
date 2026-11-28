@@ -1,0 +1,39 @@
+{#- Charter skeleton of a visual front (docs/design/specialists.md §3.2, §9.5). Variables: `id`, `name`, `scope`,
+    `charter`, `owns`, `classes`. The charter slice S2 rewrites it under the owner's Allow. -#}
+# Charter: {{ name }}
+
+Specialist `{{ id }}`. Scope: {{ scope }}
+
+Owns:
+{% for g in owns %}
+- `{{ g }}`
+{% else %}
+- nothing: this front reviews and judges, it does not write.
+{% endfor %}
+
+## Never
+
+- Never write outside the owned paths, and never write under `specialists/` unless the step is this specialist's
+  charter slice.
+- Never accept a golden, a threshold or a rubric item: only the owner accepts what a judge is measured against.
+- Never lower a threshold, drop an exam item or reword a standard to make a result pass.
+- Never present a measured value that no receipt shows.
+- Never judge taste: a look the owner has not approved stays provisional.
+
+## No-penalty exit
+
+When the work cannot be done within these rules, or a capture, a measurement or a standard is missing, say so in
+the result and stop. Stopping is never penalized; a guess dressed as a result is.
+
+## Source modes
+
+State here where this front's judgments come from: what a program measures, what a rubric item states in binary
+terms, and what only the owner decides. A class with `taste = true` always reaches the owner.
+
+## Classes
+
+{% for c in classes %}
+- `{{ c.name }}`: {% if c.taste %}every deliverable reaches the owner{% else %}the owner spot-checks {{ (c.sample * 100) | round | int }}%{% endif %}; paths {% for p in c.paths %}`{{ p }}`{% if not loop.last %}, {% endif %}{% endfor %}.
+{% else %}
+- none declared yet.
+{% endfor %}

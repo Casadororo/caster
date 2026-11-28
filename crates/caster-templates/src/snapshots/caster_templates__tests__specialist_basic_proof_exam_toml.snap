@@ -1,0 +1,29 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: redact(&f.content)
+---
+# proof/exam.toml (caster.exam/1): a skeleton. Slice S3 sets the commands the instrument runs for each check.
+
+[items."alpha.tests"]
+kind        = "producer"
+tier        = "baseline"
+label       = "the project tests over the owned paths pass"
+instrument  = "tools/proof/run-checks"
+uses        = ["tools/proof/run-checks"]
+args        = "--check tests"
+affected_by = ["src/area/**", "docs/area/**"]
+
+[items."alpha.lints"]
+kind        = "producer"
+tier        = "baseline"
+label       = "the project lints over the owned paths pass"
+instrument  = "tools/proof/run-checks"
+uses        = ["tools/proof/run-checks"]
+args        = "--check lints"
+affected_by = ["src/area/**", "docs/area/**"]
+
+[classes.core]
+required = ["alpha.tests", "alpha.lints"]
+
+[classes.taste]
+required = ["alpha.tests", "alpha.lints"]

@@ -1,0 +1,28 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: redact(&f.content)
+---
+# Standards: Alpha
+
+Each standard is one rule a person or a program can check, with its measure where one exists. Slice S2 fills this
+from the research dossier (`research/dossier.md`); a rule the owner has not answered carries its default.
+
+## Look
+
+- One rule per line, for example how colour is chosen per area and what a surface's lightness may be.
+
+## Readability
+
+- What must stay legible at the smallest size and under the busiest effects, with the number that decides it.
+
+## Motion and flashing
+
+- Limits on flashing and on motion that the research dossier cites.
+
+## Measured values
+
+- Each value names the receipt it comes from. A value no receipt shows is not a standard.
+
+## Open taste questions
+
+- A question the owner answers, each with its default.

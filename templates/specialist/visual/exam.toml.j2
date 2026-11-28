@@ -1,0 +1,29 @@
+{#- The exam skeleton of a visual front (docs/design/specialists.md §3.3). Variables: `id`, `owns`, `classes`.
+    Slice S4 completes it; it is not a passing exam. -#}
+# proof/exam.toml (caster.exam/1): a skeleton. Slice S3 measures the noise floor and slice S4 fills the scenes,
+# the thresholds and the goldens in.
+
+[items."{{ id }}.capture"]
+kind        = "producer"
+tier        = "baseline"
+label       = "the capture equals the reference"
+instrument  = "tools/proof/capture"
+uses        = ["tools/proof/capture"]
+args        = "--scene {scene} --out {out}"
+scenes      = []                       # accepted scene names, from slice S3
+lease       = "display"
+affected_by = {{ owns | toml }}
+
+[items."{{ id }}.golden"]
+kind        = "judge"
+tier        = "metric"
+instrument  = "tools/proof/compare"
+uses        = ["tools/proof/compare"]
+from        = "{{ id }}.capture"
+affected_by = {{ owns | toml }}
+# threshold = { <metric>_max = { value = <number>, direction = "lower_is_tighter", noise_floor = "<slice>@<sha8>" } }
+{% for c in classes %}
+
+[classes.{{ c.name }}]
+required = ["{{ id }}.capture", "{{ id }}.golden"]
+{% endfor %}

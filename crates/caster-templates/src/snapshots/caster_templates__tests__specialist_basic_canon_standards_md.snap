@@ -1,0 +1,24 @@
+---
+source: crates/caster-templates/src/tests.rs
+expression: redact(&f.content)
+---
+# Standards: Alpha
+
+Each standard is one rule a person or a program can check. Slice S2 fills this from the research dossier
+(`research/dossier.md`); a rule the owner has not answered carries its default.
+
+## Tests
+
+- Which tests cover the owned paths, and what a new change in them must add.
+
+## Lints and formatting
+
+- The project's lint and format commands over the owned paths, and what may never be silenced.
+
+## Structure
+
+- How the owned code is laid out and what it may depend on.
+
+## Open questions
+
+- A question the owner answers, each with its default.

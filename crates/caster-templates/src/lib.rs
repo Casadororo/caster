@@ -606,6 +606,9 @@ fn environment() -> &'static Environment<'static> {
     })
 }
 
+mod specialist;
+pub use specialist::*;
+
 #[cfg(test)]
 mod tests;
 

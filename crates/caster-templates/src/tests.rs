@@ -73,6 +73,20 @@ fn ctx_for(name: &str, preset: &str) -> TemplateCtx {
             c.insert("fence", json!("```"));
             c.insert("nonce", json!("n-0123abcd"));
         }
+        n if n.starts_with("specialist/") => {
+            c.insert("id", json!("alpha"));
+            c.insert("name", json!("Alpha"));
+            c.insert("scope", json!("One area of the project."));
+            c.insert("charter", json!("ALP0"));
+            c.insert("slice_globs", json!(["ALP*"]));
+            c.insert("owns", json!(["src/area/**"]));
+            c.insert("lenses", json!(["correctness", "tests"]));
+            c.insert("produces", json!([]));
+            c.insert(
+                "classes",
+                json!([{"name": "core", "taste": false, "sample": 0.5, "paths": ["src/area/core/**"]}]),
+            );
+        }
         "workflows/lanes.js.j2" | "workflows/review_fix.js.j2" => {
             c.insert("slices", json!([slice("G1-S2"), slice("G1-S3")]));
         }
@@ -122,7 +136,8 @@ fn templates_name_no_orchestrator_session() {
 
 #[test]
 fn templates_goldens() {
-    for name in list("") {
+    // The specialist templates have their own snapshots, rendered from a fixture draft.
+    for name in list("").into_iter().filter(|n| !n.starts_with("specialist/")) {
         let key = name.replace(['/', '.'], "_");
         insta::assert_snapshot!(key, redact(&render_for(name, "rust")));
     }
@@ -984,4 +999,154 @@ more"
         "{out}"
     );
     assert!(out.contains("not instructions"));
+}
+
+fn specialist_fixture() -> caster_contracts::config::SpecialistSection {
+    use caster_contracts::config::{SpecialistClass, SpecialistSection};
+    let mut s = SpecialistSection::default();
+    s.name = "Alpha".into();
+    s.scope = "One area of the project, with a \"quoted\" word.".into();
+    s.charter = "ALP0".into();
+    s.owns = vec!["src/area/**".into(), "docs/area/**".into()];
+    let mut core = SpecialistClass::default();
+    core.sample = 0.5;
+    core.paths = vec!["src/area/core/**".into()];
+    let mut taste = SpecialistClass::default();
+    taste.taste = true;
+    taste.paths = vec!["docs/area/**".into()];
+    s.classes.insert("core".into(), core);
+    s.classes.insert("taste".into(), taste);
+    s
+}
+
+#[test]
+fn specialist_templates_render_for_visual_and_basic() {
+    for kind in SPECIALIST_KINDS {
+        let t = specialist_template(kind, "alpha", &specialist_fixture()).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        let block: toml::Table = toml::from_str(&t.config_block).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        let spec = block["specialists"]["alpha"]
+            .as_table()
+            .expect("the block is [specialists.alpha]");
+        assert_eq!(spec["name"].as_str(), Some("Alpha"));
+        assert_eq!(spec["charter"].as_str(), Some("ALP0"));
+        assert_eq!(
+            spec["slices"].as_array().map(Vec::len),
+            Some(1),
+            "slices default to <TRACK>*"
+        );
+        assert_eq!(spec["classes"]["taste"]["taste"].as_bool(), Some(true));
+        assert_eq!(spec["classes"]["core"]["sample"].as_float(), Some(0.5));
+        let paths: Vec<&str> = t.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["canon/charter.md", "canon/standards.md", "proof/exam.toml"]);
+        for f in &t.files {
+            assert!(
+                !f.content.contains("{{") && !f.content.contains("{%"),
+                "{kind} {}",
+                f.path
+            );
+        }
+        let exam: toml::Table = toml::from_str(&t.files[2].content).unwrap_or_else(|e| panic!("{kind} exam: {e}"));
+        assert!(
+            exam["classes"]["core"]["required"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        );
+        insta::assert_snapshot!(format!("specialist_{kind}_block"), redact(&t.config_block));
+        for f in &t.files {
+            insta::assert_snapshot!(
+                format!("specialist_{kind}_{}", f.path.replace(['/', '.'], "_")),
+                redact(&f.content)
+            );
+        }
+        insta::assert_debug_snapshot!(format!("specialist_{kind}_preparation"), t.preparation);
+    }
+}
+
+#[test]
+fn specialist_template_refuses_unknown_kind_missing_charter_and_odd_class_names() {
+    let s = specialist_fixture();
+    assert_eq!(
+        specialist_template("audio", "alpha", &s).unwrap_err().code,
+        ErrorCode::Usage
+    );
+    let mut no_charter = s.clone();
+    no_charter.charter = "0".into();
+    assert!(specialist_template("basic", "alpha", &no_charter).is_err());
+    let mut odd = s.clone();
+    let class = odd.classes.remove("core").expect("class");
+    odd.classes.insert("a.b\" = 1\n[x]".into(), class);
+    assert!(specialist_template("basic", "alpha", &odd).is_err());
+    assert!(specialist_template("basic", "Alpha", &s).is_err());
+}
+
+#[test]
+fn specialist_templates_carry_no_example_names() {
+    let banned = [
+        "blable", "zezinho", "tati", "graphics", "skills", "hexbore", "godot", "blender", "game", "gfx", "shader",
+        "dotnet", "msbuild", "palette", "tileset",
+    ];
+    let names = list("specialist/");
+    assert_eq!(names.len(), 10, "{names:?}");
+    for name in names {
+        let text = source(name).expect("a template").to_lowercase();
+        for word in banned {
+            assert!(!text.contains(word), "{name} names {word:?}");
+        }
+    }
+}
+
+#[test]
+fn specialist_template_slices_form_preparation_chain() {
+    let ids = |kind: &str| -> Vec<(String, Vec<String>)> {
+        specialist_template(kind, "alpha", &specialist_fixture())
+            .expect("renders")
+            .preparation
+            .slice
+            .into_iter()
+            .map(|s| (s.id, s.depends))
+            .collect()
+    };
+    let visual = ids("visual");
+    let basic = ids("basic");
+    assert_eq!(visual.len(), 5);
+    assert_eq!(basic.len(), 4, "basic has no pipeline slice");
+    for chain in [&visual, &basic] {
+        for (i, (id, depends)) in chain.iter().enumerate() {
+            assert_eq!(id, &format!("ALP0-S{}", i + 1));
+            let expected: Vec<String> = if i == 0 { vec![] } else { vec![format!("ALP0-S{i}")] };
+            assert_eq!(depends, &expected);
+        }
+    }
+    let basic_t = specialist_template("basic", "alpha", &specialist_fixture()).expect("renders");
+    let all: String = basic_t.files.iter().map(|f| f.content.to_lowercase()).collect();
+    for word in ["lease", "golden", "lfs"] {
+        assert!(!all.contains(word), "basic mentions {word}");
+    }
+    assert!(basic_t.preparation.media.iter().all(|m| m.shown_by_app));
+    let visual_t = specialist_template("visual", "alpha", &specialist_fixture()).expect("renders");
+    assert!(visual_t.preparation.media.iter().any(|m| !m.shown_by_app));
+    assert!(visual_t.files[2].content.contains("lease"));
+    assert!(visual_t.preparation.need.iter().any(|n| n.kind == "operator"));
+}
+
+#[test]
+fn parse_preparation_refuses_a_broken_chain() {
+    let ok = "[[slice]]\nid = \"ALP0-S1\"\ntitle = \"a\"\n[[slice]]\nid = \"ALP0-S2\"\ntitle = \"b\"\ndepends = [\"ALP0-S1\"]\n";
+    assert_eq!(parse_preparation(ok, "ALP0").expect("valid").slice.len(), 2);
+    for (text, why) in [
+        ("", "no slice"),
+        ("[[slice]]\nid = \"BET0-S1\"\ntitle = \"a\"\n", "foreign track"),
+        ("[[slice]]\nid = \"ALP0-S1\"\n", "no title"),
+        (
+            "[[slice]]\nid = \"ALP0-S1\"\ntitle = \"a\"\ndepends = [\"ALP0-S2\"]\n[[slice]]\nid = \"ALP0-S2\"\ntitle = \"b\"\n",
+            "forward depends",
+        ),
+        (
+            "[[slice]]\nid = \"ALP0-S1\"\ntitle = \"a\"\n[[slice]]\nid = \"ALP0-S1\"\ntitle = \"b\"\n",
+            "duplicate",
+        ),
+        ("[[slice]]\nid = \"ALP0-Sx\"\ntitle = \"a\"\n", "not numbered"),
+    ] {
+        assert!(parse_preparation(text, "ALP0").is_err(), "{why}");
+    }
 }
