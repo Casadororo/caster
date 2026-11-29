@@ -77,7 +77,8 @@ export const hold = (project: string, reason: string) => act('Hold', () => api.a
 export const go = (project: string) => act('Go', () => api.actGo(project));
 export const signoff = (project: string, gate: string) => act(`Sign-off of ${gate}`, () => api.actSignoff(project, gate));
 export const answer = (project: string, n: number, text: string) => act(`Q${n}`, () => api.actAnswer(project, n, text));
-export const allowProtected = (project: string, id: string) => act(`Protected paths of ${id}`, () => api.actAllowProtected(project, id));
+/** `sha` is the full commit the card showed (empty when the refusal recorded none); Rust refuses when the refusal moved. */
+export const allowProtected = (project: string, id: string, sha: string) => act(`Protected paths of ${id}`, () => api.actAllowProtected(project, id, sha));
 /** Asks `to` (a specialist's ID, or `head`); the request's ID (`R12`) when the owner confirmed it, else null. */
 export async function request(project: string, to: string, text: string): Promise<string | null> {
   const made = { id: null as string | null };

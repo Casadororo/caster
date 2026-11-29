@@ -101,9 +101,20 @@ describe('Needs you acts', () => {
     await settle();
     expect(sent('act_go')).toEqual([{ project: 'demo' }]);
     expect(sent('act_signoff')).toEqual([{ project: 'demo', gate: 'first' }]);
-    expect(sent('act_allow_protected')).toEqual([{ project: 'demo', id: 'G1-S2' }]);
+    expect(sent('act_allow_protected')).toEqual([{ project: 'demo', id: 'G1-S2', sha: '' }]);
+    expect(dom.queryByTestId('needs-protected-sha')).toBeNull();
     key('S'); await settle();
     expect(sent('act_signoff')).toHaveLength(2);
+  });
+  it('needs_you_allow_sends_sha8_of_the_card', async () => {
+    const full = '0123456789abcdef0123456789abcdef01234567';
+    const owner = snapshot<{ protected: Record<string, unknown>[] }>('owner_state', 'acts');
+    owner.protected = owner.protected.map((p) => ({ ...p, sha: full }));
+    await open('needs', { owner_state: owner, act_allow_protected: recorded });
+    expect(dom.getByTestId('needs-protected-sha').textContent).toBe('commit 01234567');
+    await fireEvent.click(dom.getByTestId('act-allow'));
+    await settle();
+    expect(sent('act_allow_protected')).toEqual([{ project: 'demo', id: 'G1-S2', sha: full }]);
   });
   it('does not offer sign-off for a gate already signed off', async () => {
     const owner = snapshot<Record<string, unknown>>('owner_state', 'acts');

@@ -95,8 +95,14 @@ fn ask(world: &StatusDemo) {
 
 /// A merge refusal for protected paths, as `merge stage` appends it.
 fn refuse_merge(world: &StatusDemo, id: &str, paths: &[&str]) {
+    refuse_merge_at(world, id, paths, "");
+}
+
+/// The same refusal naming the commit it refused, as the 0.3 merge stage records it.
+fn refuse_merge_at(world: &StatusDemo, id: &str, paths: &[&str], sha: &str) {
     let mut r = MergeRefused::default();
     r.id = id.into();
+    r.sha = sha.into();
     r.code = "PROTECTED_PATH_TOUCHED".into();
     r.paths = paths.iter().map(|p| (*p).to_string()).collect();
     caster_io::ledger::Ledger::open(&ops_dir(world))
@@ -217,7 +223,7 @@ fn app_act_records_app_provenance() {
     acts::act_go(&t.core, "demo", None).unwrap();
     acts::act_signoff(&t.core, "demo", "first", Some("looks right")).unwrap();
     acts::act_answer(&t.core, "demo", 1, "a (Fixed delay, 3 tries)").unwrap();
-    let allowed = acts::act_allow_protected(&t.core, "demo", "G1-S2").unwrap();
+    let allowed = acts::act_allow_protected(&t.core, "demo", "G1-S2", "").unwrap();
     assert_eq!(
         allowed.recorded.unwrap().act.paths,
         ["caster.toml", "docs/process/plan.toml"],
@@ -288,12 +294,98 @@ fn app_act_inputs_are_checked_before_the_dialog() {
     );
     assert_eq!(code(acts::act_signoff(&t.core, "demo", "nope", None)), ErrorCode::Usage);
     assert_eq!(
-        code(acts::act_allow_protected(&t.core, "demo", "G1-S2")),
+        code(acts::act_allow_protected(&t.core, "demo", "G1-S2", "")),
         ErrorCode::Usage,
         "no request"
     );
     assert_eq!(
-        code(acts::act_allow_protected(&t.core, "demo", "../G1-S2")),
+        code(acts::act_allow_protected(&t.core, "demo", "../G1-S2", "")),
+        ErrorCode::Usage
+    );
+    t.untouched();
+}
+
+const SHA_A: &str = "0123456789abcdef0123456789abcdef01234567";
+const SHA_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn act_allow_protected_binds_rendered_sha() {
+    let t = Acts::new(Choice::Act);
+    refuse_merge_at(&t.world, "G1-S2", &["caster.toml", "docs/process/plan.toml"], SHA_A);
+    // The card reads the refusal's full sha from owner state.
+    let state = caster_app::reads::owner_state(&t.core, "demo").unwrap();
+    assert_eq!(state["protected"][0]["sha"], json!(SHA_A), "{state}");
+
+    let out = acts::act_allow_protected(&t.core, "demo", "G1-S2", SHA_A).unwrap();
+    let act = out.recorded.expect("recorded").act;
+    assert_eq!(act.sha.as_deref(), Some(SHA_A), "the full sha of the refusal");
+    assert_eq!(act.paths, ["caster.toml", "docs/process/plan.toml"]);
+    let lines = t.acts();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(app_act(&lines[0]).act, ActKind::AllowProtected, "provenance app");
+
+    // The dialog names the commit by its sha8 and the paths it covers.
+    let shown = t.confirm.shown();
+    assert_eq!(shown.len(), 1);
+    assert!(
+        shown[0].message.contains("Commit refused: 01234567"),
+        "{}",
+        shown[0].message
+    );
+    assert!(!shown[0].message.contains(SHA_A), "sha8 only: {}", shown[0].message);
+    assert!(
+        shown[0].message.contains("caster.toml, docs/process/plan.toml"),
+        "{}",
+        shown[0].message
+    );
+    assert!(shown[0].message.contains("commit 01234567"), "{}", shown[0].message);
+
+    // Upper case from the frontend still resolves to the recorded (lower case) sha; the act never sends its own.
+    let t = Acts::new(Choice::Act);
+    refuse_merge_at(&t.world, "G1-S2", &["caster.toml"], SHA_A);
+    let out = acts::act_allow_protected(&t.core, "demo", "G1-S2", &SHA_A.to_ascii_uppercase()).unwrap();
+    assert_eq!(out.recorded.unwrap().act.sha.as_deref(), Some(SHA_A));
+}
+
+#[test]
+fn act_allow_protected_refuses_when_refusal_moved() {
+    let t = Acts::new(Choice::Act);
+    refuse_merge_at(&t.world, "G1-S2", &["caster.toml"], SHA_A);
+    // The lane moved and was refused again after the card was drawn with SHA_A.
+    refuse_merge_at(&t.world, "G1-S2", &["caster.toml"], SHA_B);
+    let e = acts::act_allow_protected(&t.core, "demo", "G1-S2", SHA_A).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage);
+    assert!(e.message.contains("changed since the card was drawn"), "{}", e.message);
+    // A card without a sha cannot allow a refusal that has one, and a typed prefix is no sha of the card.
+    assert_eq!(
+        code(acts::act_allow_protected(&t.core, "demo", "G1-S2", "")),
+        ErrorCode::Usage
+    );
+    assert_eq!(
+        code(acts::act_allow_protected(&t.core, "demo", "G1-S2", &SHA_B[..8])),
+        ErrorCode::Usage
+    );
+    t.untouched();
+    // The current sha allows.
+    acts::act_allow_protected(&t.core, "demo", "G1-S2", SHA_B).unwrap();
+    assert_eq!(t.acts().len(), 1);
+}
+
+#[test]
+fn act_allow_protected_without_recorded_sha_keeps_the_0_2_act() {
+    let t = Acts::new(Choice::Act);
+    refuse_merge(&t.world, "G1-S2", &["caster.toml"]);
+    let out = acts::act_allow_protected(&t.core, "demo", "G1-S2", "").unwrap();
+    let act = out.recorded.unwrap().act;
+    assert_eq!(act.sha, None, "no commit to bind");
+    assert_eq!(act.paths, ["caster.toml"]);
+    let shown = t.confirm.shown();
+    assert!(!shown[0].message.contains("Commit refused"), "{}", shown[0].message);
+    // A sha the refusal never recorded does not slip in.
+    let t = Acts::new(Choice::Act);
+    refuse_merge(&t.world, "G1-S2", &["caster.toml"]);
+    assert_eq!(
+        code(acts::act_allow_protected(&t.core, "demo", "G1-S2", SHA_A)),
         ErrorCode::Usage
     );
     t.untouched();
@@ -473,7 +565,7 @@ fn all_refused(t: &Acts) {
         acts::act_go(&t.core, "demo", None).map(drop),
         acts::act_signoff(&t.core, "demo", "first", None).map(drop),
         acts::act_answer(&t.core, "demo", 1, "a").map(drop),
-        acts::act_allow_protected(&t.core, "demo", "G1-S2").map(drop),
+        acts::act_allow_protected(&t.core, "demo", "G1-S2", "").map(drop),
         acts::queue_note(&t.core, "demo", "x").map(drop),
         acts::act_engine_start(&t.core, "demo").map(drop),
         acts::act_engine_stop(&t.core, "demo").map(drop),
@@ -703,7 +795,11 @@ fn app_act_answer_through_the_ipc_records_once_or_not_at_all() {
     ] {
         call(cmd, body).unwrap_or_else(|e| panic!("{cmd}: {e}"));
     }
-    let e = call("act_allow_protected", json!({"project": "demo", "id": "G1-S2"})).unwrap_err();
+    let e = call(
+        "act_allow_protected",
+        json!({"project": "demo", "id": "G1-S2", "sha": ""}),
+    )
+    .unwrap_err();
     assert_eq!(e["code"], "USAGE", "no open request: {e}");
     assert_eq!(t.acts().len(), 4);
 }

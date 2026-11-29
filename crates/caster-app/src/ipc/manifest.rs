@@ -53,6 +53,9 @@ pub enum Input {
     Specialist,
     /// A request's ID, `R<n>`: at most 11 characters, checked as `owner::request_number`.
     RequestId,
+    /// The full commit of a protected refusal, as the card read it from `owner state`, or empty for a refusal that
+    /// recorded none: at most 64 characters; the act compares it with the open refusal's and never forwards it.
+    Sha,
     /// A launcher row's opaque key (`p` and 16 hex digits): Rust maps it back to the folder it listed (§11.5).
     RowKey,
     /// A new project's folder name: 1 to 64 of `A-Z a-z 0-9 . _ -`, checked as `ProjectName` in Rust (§11.2).
@@ -93,6 +96,7 @@ impl Input {
             Input::Request => "request",
             Input::Specialist => "specialist",
             Input::RequestId => "request_id",
+            Input::Sha => "sha",
             Input::RowKey => "row_key",
             Input::ProjectName => "project_name",
             Input::StepId => "step_id",
@@ -114,6 +118,7 @@ impl Input {
             Input::Request => Some(crate::acts::REQUEST_MAX),
             Input::Specialist => Some(crate::acts::SPECIALIST_MAX),
             Input::RequestId => Some(crate::acts::REQUEST_ID_MAX),
+            Input::Sha => Some(crate::acts::SHA_MAX),
             Input::RowKey => Some(crate::launcher::ROW_KEY_LEN),
             Input::StepId => Some(crate::feed::STEP_ID_MAX),
             Input::Screen => Some(crate::diagnostics::SCREEN_MAX),
@@ -437,10 +442,18 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "act_allow_protected",
-        args: &[PROJECT, SLICE],
+        args: &[
+            PROJECT,
+            SLICE,
+            Arg {
+                name: "sha",
+                ty: ArgType::Str(Input::Sha),
+                optional: false,
+            },
+        ],
         returns: Shape::App("ActOutcomeOwnerAct"),
         confirm: true,
-        about: "Allows exactly the paths of a slice's open protected request after the native confirm (registry op `allow-protected`).",
+        about: "Allows exactly the paths of a slice's open protected request after the native confirm, bound to the commit the card showed (registry op `allow-protected`); refused when the refusal has moved.",
     },
     CommandSpec {
         name: "queue_note",

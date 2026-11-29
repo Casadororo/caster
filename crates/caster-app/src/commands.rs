@@ -198,9 +198,10 @@ pub async fn act_allow_protected(
     core: State<'_, Shared>,
     project: String,
     id: String,
+    sha: String,
 ) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
     let core = core.inner().clone();
-    blocking(move || acts::act_allow_protected(&core, &project, &id)).await
+    blocking(move || acts::act_allow_protected(&core, &project, &id, &sha)).await
 }
 
 #[tauri::command]

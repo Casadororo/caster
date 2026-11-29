@@ -119,9 +119,9 @@ export function actAnswer(project: string, n: QuestionNumber, answer: string): P
   return ipc().invoke<ActOutcomeAskAnswer>('act_answer', { project, n, answer });
 }
 
-/** Allows exactly the paths of a slice's open protected request after the native confirm (registry op `allow-protected`). */
-export function actAllowProtected(project: string, id: string): Promise<ActOutcomeOwnerAct> {
-  return ipc().invoke<ActOutcomeOwnerAct>('act_allow_protected', { project, id });
+/** Allows exactly the paths of a slice's open protected request after the native confirm, bound to the commit the card showed (registry op `allow-protected`); refused when the refusal has moved. */
+export function actAllowProtected(project: string, id: string, sha: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_allow_protected', { project, id, sha });
 }
 
 /** Adds a note to today's queue after the native confirm (registry op `queue.note`). */

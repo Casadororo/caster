@@ -48,6 +48,8 @@ const REQUEST_BYTES_MAX: usize = 2500;
 pub const SPECIALIST_MAX: usize = 64;
 /// The longest request ID: `R` and the ten digits of a `u32`.
 pub const REQUEST_ID_MAX: usize = 11;
+/// The longest commit name an Allow may carry: a full sha-256 commit, 64 hex digits.
+pub const SHA_MAX: usize = 64;
 /// The longest gate name or slice ID.
 const NAME_MAX: usize = 64;
 /// How much of a free text the dialog shows before it says how much more there is (§2.8).
@@ -391,13 +393,40 @@ fn question_title(core: &AppCore, ctx: &Ctx, n: u32) -> Option<String> {
 }
 
 /// `act_allow_protected`: allows exactly the paths of the open protected request of slice `id`, never typed globs.
-pub fn act_allow_protected(core: &AppCore, project: &str, id: &str) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+///
+/// `sha` is the full commit the card showed (`ProtectedRequest.sha`, empty when the refusal recorded none). It is
+/// never forwarded: the act re-reads the open request and refuses when its commit is not the one the card showed
+/// (the lane moved and was refused again between render and click). What the op records is the commit of that
+/// re-read, which the op checks again against the ledger ([`caster_core::owner::refused_commit`]). A refusal that
+/// recorded no commit records an Allow without one, as 0.2 did.
+pub fn act_allow_protected(
+    core: &AppCore,
+    project: &str,
+    id: &str,
+    sha: &str,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
     core.require_slot(project)?;
+    let shown_sha = capped(sha, SHA_MAX, "commit")?;
     let ctx = crate::reads::slice_ctx(core, project, id)?;
     drop(ctx);
     let id = id.to_string();
     run(core, project, |_, ctx| {
         let state = owner_state(core, ctx)?;
+        // The latest request of the slice is the open refusal: the card's one row, oldest first.
+        let Some(open) = state.protected.iter().rev().find(|r| r.id == id) else {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("{id} has no open protected request"),
+            ));
+        };
+        let recorded = open.sha.trim().to_ascii_lowercase();
+        if !shown_sha.eq_ignore_ascii_case(&recorded) {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("the protected refusal of {id} changed since the card was drawn; look at it again"),
+            )
+            .with_run("caster owner state"));
+        }
         let mut paths: Vec<String> = state
             .protected
             .iter()
@@ -412,15 +441,31 @@ pub fn act_allow_protected(core: &AppCore, project: &str, id: &str) -> Result<Ac
                 format!("{id} has no open protected request"),
             ));
         }
+        let (input, commit, writes) = if recorded.is_empty() {
+            (
+                json!({ "id": id, "paths": paths }),
+                String::new(),
+                "Records the allowance of exactly these paths in the ledger (provenance: app).".to_string(),
+            )
+        } else {
+            let sha8: String = recorded.chars().take(8).collect();
+            (
+                json!({ "id": id, "paths": paths, "sha": recorded }),
+                format!("\nCommit refused: {sha8}"),
+                format!(
+                    "Records the allowance of exactly these paths for commit {sha8} in the ledger (provenance: app). A specialist's directory or an instrument path is allowed only at that commit."
+                ),
+            )
+        };
         Ok(Plan {
             op: "allow-protected",
-            input: json!({ "id": id, "paths": paths }),
+            input,
             title: format!("Allow protected paths for {id}"),
             what: format!(
-                "{id}: merge stage refused its change of protected paths:\n    {}",
+                "{id}: merge stage refused its change of protected paths:\n    {}{commit}",
                 shown(&paths.join(", "))
             ),
-            writes: "Records the allowance of exactly these paths in the ledger (provenance: app).".into(),
+            writes,
             verb: "Allow",
             note: false,
             texts: paths.clone(),

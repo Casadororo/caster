@@ -489,7 +489,7 @@
     },
     {
       "name": "act_allow_protected",
-      "about": "Allows exactly the paths of a slice's open protected request after the native confirm (registry op `allow-protected`).",
+      "about": "Allows exactly the paths of a slice's open protected request after the native confirm, bound to the commit the card showed (registry op `allow-protected`); refused when the refusal has moved.",
       "args": [
         {
           "name": "project",
@@ -507,6 +507,16 @@
           "schema": {
             "type": "string",
             "x-input": "slice_id"
+          }
+        },
+        {
+          "name": "sha",
+          "ts": "sha",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "sha",
+            "maxLength": 64
           }
         }
       ],

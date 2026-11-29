@@ -416,7 +416,7 @@ Every command is listed in `command_list.rs`; `build.rs` passes the list to `tau
 | `act_go` | `project`, `reason?` | same, registry op `go` | `ActOutcome` wrapping `caster.owner.act/1` | native | D5a |
 | `act_signoff` | `project`, `gate`, `reason?` | same, registry op `signoff` (the gate must be in `owner.state` gates, ready) | `ActOutcome` wrapping `caster.owner.act/1` | native | D5a |
 | `act_answer` | `project`, `n`, `answer` | same, registry op `ask.answer` | `ActOutcome` wrapping `caster.ask.answer/1` | native | D5a |
-| `act_allow_protected` | `project`, `id` | same, registry op `allow-protected` with the paths of the open request for `id` | `ActOutcome` wrapping `caster.owner.act/1` | native | D5a |
+| `act_allow_protected` | `project`, `id`, `sha` | same, registry op `allow-protected` with the paths of the open request for `id` and, when it recorded one, its full commit (`sha` is the card's own and only a staleness token: refused when the refusal moved) | `ActOutcome` wrapping `caster.owner.act/1` | native | D5a |
 | `queue_note` | `project`, `text` | secret lint, confirm; registry op `queue.note` | `ActOutcome` wrapping `caster.queue.note/1` | native | D5a |
 | `smoke_report` | `report` | accepted only in `--smoke` mode | nothing | no | D1b |
 
