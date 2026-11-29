@@ -11,18 +11,141 @@ use std::path::{Component, Path, PathBuf};
 
 /// The absolute, normalised form of `raw`. `home` expands `~`; `canon` canonicalises an existing directory.
 pub fn normalize(raw: &str, cwd: &Path, home: Option<&Path>, canon: &dyn Fn(&Path) -> Option<PathBuf>) -> PathBuf {
+    normalize_checked(raw, cwd, home, canon).0
+}
+
+/// [`normalize`], and why its result may not be the path the OS opens, when it may not. A `..` is resolved where
+/// the directory before it really is: after an existing one (a link may point elsewhere, so `l/..` is the parent of
+/// the link's target, not the directory holding `l`) its canonical form, after the cwd as given, and lexically after
+/// a directory of the text that does not exist yet, which is then the reason (an earlier command may create it as a
+/// link). On Windows each component of the text is read as Windows reads it: an NTFS stream suffix (`x::$DATA`,
+/// `x:alt`) and trailing dots and spaces dropped (`caster.toml.` is `caster.toml`), and a component with nothing
+/// left (`...`, `. .`) is a reason.
+pub(crate) fn normalize_checked(
+    raw: &str,
+    cwd: &Path,
+    home: Option<&Path>,
+    canon: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> (PathBuf, Option<&'static str>) {
     let raw = raw.trim();
     let expanded = expand_home(raw, home);
     let text = strip_verbatim(&expanded);
     let text = msys_to_native(&text);
+    let path = Path::new(&text);
+    let mut out = PathBuf::new();
+    // The normal components of `out`, and how many of the last ones come from the text with no lookup since.
+    let (mut normals, mut typed) = (0usize, 0usize);
+    let mut unsure = None;
+    // The first component that may be a Windows short (8.3) name, `CASTER~1` for `.caster`, with what precedes it.
+    let mut short: Option<PathBuf> = None;
+    let prefixed = matches!(path.components().next(), Some(Component::Prefix(_)));
+    if !path.is_absolute() && !prefixed {
+        // Relative to the cwd; a root-relative `\x` keeps only the cwd's drive.
+        for comp in cwd.components() {
+            match comp {
+                Component::Prefix(_) => out.push(comp.as_os_str()),
+                _ if path.has_root() => {}
+                Component::RootDir => out.push(comp.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if normals > 0 {
+                        out.pop();
+                        normals -= 1;
+                    }
+                }
+                Component::Normal(part) => {
+                    out.push(part);
+                    normals += 1;
+                }
+            }
+        }
+    }
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(_) | Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normals == 0 {
+                    if !out.has_root() {
+                        out.push("..");
+                    }
+                    continue;
+                }
+                if let Some(real) = canon(&out) {
+                    out = PathBuf::from(strip_verbatim(&real.to_string_lossy()));
+                    normals = out.components().filter(|c| matches!(c, Component::Normal(_))).count();
+                    typed = 0;
+                    if normals == 0 {
+                        continue;
+                    }
+                } else if typed > 0 {
+                    unsure.get_or_insert("`..` after a directory that does not exist yet");
+                    typed -= 1;
+                }
+                out.pop();
+                normals -= 1;
+            }
+            Component::Normal(part) => match windows_name(part) {
+                Some(name) => {
+                    let alias = cfg!(windows) && short_alias(&name);
+                    out.push(name);
+                    if alias && short.is_none() {
+                        short = Some(out.clone());
+                    }
+                    normals += 1;
+                    typed += 1;
+                }
+                None => {
+                    unsure.get_or_insert("a name Windows reads as another directory");
+                }
+            },
+        }
+    }
+    // An existing one is read through its long name below; one that is not there yet cannot be.
+    if short.is_some_and(|s| canon(&s).is_none()) {
+        unsure.get_or_insert("a short (8.3) name that does not exist yet");
+    }
+    (resolve_existing(&out, canon), unsure)
+}
+
+/// [`normalize`] as a shell's `cd` places a directory by default (`cd -L`): `..` removes the component before it
+/// whatever that is, and only then is the result looked up.
+pub(crate) fn normalize_logical(
+    raw: &str,
+    cwd: &Path,
+    home: Option<&Path>,
+    canon: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> PathBuf {
+    let expanded = expand_home(raw.trim(), home);
+    let text = msys_to_native(&strip_verbatim(&expanded));
     let path = Path::new(&text);
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
         cwd.join(path)
     };
-    let lexical = lexical(&joined);
-    resolve_existing(&lexical, canon)
+    resolve_existing(&lexical(&joined), canon)
+}
+
+/// A path component as Windows reads it (elsewhere, as written): its NTFS stream suffix and trailing dots and
+/// spaces dropped. `None` when nothing is left.
+fn windows_name(part: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    if !cfg!(windows) {
+        return Some(part.to_os_string());
+    }
+    let Some(s) = part.to_str() else {
+        return Some(part.to_os_string());
+    };
+    let read = s.split(':').next().unwrap_or("").trim_end_matches(['.', ' ']);
+    (!read.is_empty()).then(|| read.into())
+}
+
+/// Whether a name may be a Windows short (8.3) name: a `~` and a digit (`CASTER~1`, `AGENTS~1.MD`).
+fn short_alias(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|s| {
+        s.char_indices()
+            .any(|(i, c)| c == '~' && s[i + 1..].starts_with(|d: char| d.is_ascii_digit()))
+    })
 }
 
 /// `~` and `~/rest` (or `~\rest`) against `home`; anything else unchanged.
@@ -315,7 +438,8 @@ impl PatternSet {
 }
 
 /// One entry's part of [`PatternSet::hits`]; `tg` is the target's matcher when the target is a glob.
-fn entry_hits((m, literal, has_meta): &Entry, target: &str, reach: Reach, tg: Option<&GlobMatcher>) -> bool {
+fn entry_hits(entry: &Entry, target: &str, reach: Reach, tg: Option<&GlobMatcher>) -> bool {
+    let (m, literal, has_meta) = entry;
     if m.is_match(target) {
         return true;
     }
@@ -344,7 +468,46 @@ fn entry_hits((m, literal, has_meta): &Entry, target: &str, reach: Reach, tg: Op
             }
         }
     }
+    // Below the literal of a pattern with a metacharacter, a directory may hold what it names (`rm -rf
+    // specialists/x` against `specialists/*/canon/**`, for a directory no config declares), and a glob may match
+    // it: compared component by component.
+    let glob_target = tg.is_some() && has_glob_meta(target);
+    if (*has_meta && reach == Reach::Tree && inside(target, literal)) || (glob_target && same_branch(target, literal)) {
+        let pattern: Vec<&str> = m.glob().glob().split('/').collect();
+        let target: Vec<&str> = target.split('/').collect();
+        return components_meet(&pattern, &target, reach == Reach::Tree, glob_target);
+    }
     false
+}
+
+/// Whether a glob target's literal prefix and a pattern's literal lie on one branch of the tree.
+fn same_branch(target: &str, literal: &str) -> bool {
+    let prefix = literal_prefix(target);
+    inside(&prefix, literal) || inside(literal, &prefix)
+}
+
+/// Whether a path the pattern names, component by component, is the target's or lies below it (`tree`); the target
+/// may be a glob (`glob`). Errs towards yes: `**` on either side meets anything, and two components that are both
+/// globs meet.
+fn components_meet(pattern: &[&str], target: &[&str], tree: bool, glob: bool) -> bool {
+    match (pattern.first(), target.first()) {
+        (Some(&"**"), _) => true,
+        (_, Some(&"**")) if glob => true,
+        (None, None) => true,
+        // Below what the pattern names: the pattern's own `/**` entry answers for that.
+        (None, Some(_)) => false,
+        // Above it: a tree reaches it, a file does not.
+        (Some(_), None) => tree,
+        (Some(p), Some(t)) => {
+            let meets = match (has_glob_meta(p), glob && has_glob_meta(t)) {
+                (true, true) => true,
+                (true, false) => matcher(p).is_some_and(|m| m.is_match(t)),
+                (false, true) => matcher(t).is_some_and(|m| m.is_match(p)),
+                (false, false) => p == t,
+            };
+            meets && components_meet(&pattern[1..], &target[1..], tree, glob)
+        }
+    }
 }
 
 /// The paths a write can change, as the exemption reads them: never fewer than the write reaches.
@@ -541,6 +704,80 @@ mod tests {
             key(&got),
             key(&Path::new(root).join("secret").join("new").join("file.txt"))
         );
+    }
+
+    /// `..` is resolved where the directory before it really is: through a link to its target's parent, from the cwd
+    /// as given, and lexically after a directory of the text that does not exist yet, which makes the key unsure.
+    /// A `cd` takes the logical form.
+    #[test]
+    fn normalize_resolves_dotdot_where_the_directory_is() {
+        let root = Path::new(if cfg!(windows) { "C:\\w" } else { "/w" });
+        let cwd = root.join("lane");
+        let (link, target, here) = (cwd.join("l"), root.join("out").join("deep"), cwd.clone());
+        let canon = move |p: &Path| -> Option<PathBuf> {
+            if key(p) == key(&link) {
+                Some(target.clone())
+            } else {
+                (key(p) == key(&here)).then(|| here.clone())
+            }
+        };
+        let (p, unsure) = normalize_checked("l/../x", &cwd, None, &canon);
+        assert_eq!((key(&p), unsure), (key(&root.join("out").join("x")), None));
+        let (p, unsure) = normalize_checked("../x", &cwd, None, &canon);
+        assert_eq!((key(&p), unsure), (key(&root.join("x")), None));
+        let (p, unsure) = normalize_checked("new/../x", &cwd, None, &canon);
+        assert_eq!(key(&p), key(&cwd.join("x")));
+        assert!(unsure.is_some());
+        assert_eq!(key(&normalize_logical("l/..", &cwd, None, &canon)), key(&cwd));
+        assert_eq!(
+            key(&normalize("l/../x", &cwd, None, &canon)),
+            key(&root.join("out").join("x"))
+        );
+    }
+
+    /// On Windows a component is read as Windows reads it; a component with nothing left makes the key unsure.
+    #[cfg(windows)]
+    #[test]
+    fn normalize_reads_names_as_windows_does() {
+        let cwd = Path::new("C:\\w\\lane");
+        for (raw, want) in [
+            ("caster.toml.", "c:/w/lane/caster.toml"),
+            ("caster.toml::$DATA", "c:/w/lane/caster.toml"),
+            ("notes.md:alt:$DATA", "c:/w/lane/notes.md"),
+            ("docs. /process/plan.toml", "c:/w/lane/docs/process/plan.toml"),
+            ("C:\\w\\lane\\AGENTS.md . ", "c:/w/lane/agents.md"),
+        ] {
+            let (p, unsure) = normalize_checked(raw, cwd, None, &none);
+            assert_eq!((key(&p).as_str(), unsure), (want, None), "{raw}");
+        }
+        for raw in [
+            "x/.../y",
+            "x/. ./y",
+            "CASTER~1/a",
+            "specialists/zz/CANON~1/a",
+            "AGENTS~1.MD",
+        ] {
+            assert!(normalize_checked(raw, cwd, None, &none).1.is_some(), "{raw}");
+        }
+    }
+
+    /// A directory below a pattern's literal may hold what the pattern names, configured or not, and a glob there
+    /// may match it; another branch of the tree does not.
+    #[test]
+    fn pattern_set_reaches_below_a_literal() {
+        let mut set = PatternSet::default();
+        set.add_under("/r", "s/*/canon/**");
+        set.add_under("/r", "top.toml");
+        assert!(set.hits("/r/s/zzz", Reach::Tree, false));
+        assert!(!set.hits("/r/s/zzz", Reach::File, false));
+        assert!(!set.hits("/r/s/zzz/other", Reach::Tree, false));
+        assert!(!set.hits("/r/b/s/zzz", Reach::Tree, false));
+        assert!(set.hits("/r/s/z*", Reach::Tree, true));
+        assert!(set.hits("/r/s/*/canon", Reach::Tree, true));
+        assert!(set.hits("/r/s/z?/c?non/x", Reach::File, true));
+        assert!(!set.hits("/r/s/z?/d?non/x", Reach::File, true));
+        assert!(!set.hits("/r/s/z?", Reach::File, true));
+        assert!(set.hits("/r/s/**", Reach::File, true));
     }
 
     #[test]

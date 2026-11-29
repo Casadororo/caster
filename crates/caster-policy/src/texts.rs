@@ -157,5 +157,13 @@ pub(crate) fn texts(h: &Hit) -> (String, Option<String>) {
             format!("`{word}` is computed when the command runs, so it cannot be checked"),
             s("write the path literally"),
         ),
+        What::Unprovable(word, why) => (
+            format!("`{word}` may write other paths than it names ({why}), so it cannot be checked"),
+            s("name each path literally, relative to the command's directory or absolute"),
+        ),
+        What::CwdUnknown(path, why) => (
+            format!("the command's directory is not known at this write (`{path}` as far as it shows): {why}"),
+            s("write with an absolute path, or run the `cd` to an existing directory as its own command first"),
+        ),
     }
 }

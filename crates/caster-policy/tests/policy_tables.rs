@@ -310,6 +310,75 @@ fn policy_deny_carries_the_hint() {
     }
 }
 
+// ---- SEC.a: where directories exist ------------------------------------------------------------------------------
+
+/// The shell model where the directories exist (the tables have none): a `cd` it can follow keeps the cwd known,
+/// one `CDPATH` may move does not; `..` is resolved where the directory before it really is, so a link and `..`
+/// leave the worktree; a relative symbolic link target is read from the link's directory.
+#[test]
+fn shell_model_places_writes_through_existing_dirs_and_links() {
+    let spec: PolicySpec = toml::Value::Table(fixture("_spec.toml")).try_into().expect("spec");
+    let r = root();
+    // Existing directories, and `build/l`, a link to a directory outside the worktree.
+    let dirs: Vec<(String, PathBuf)> = [
+        ("wt/lane", "wt/lane"),
+        ("wt/lane/build", "wt/lane/build"),
+        ("wt/lane/src", "wt/lane/src"),
+        ("wt/lane/build/l", "outside/deep"),
+        ("wt", "wt"),
+        ("outside", "outside"),
+        ("outside/deep", "outside/deep"),
+    ]
+    .iter()
+    .map(|(k, v)| {
+        (
+            path_key(Path::new(&format!("{r}/{k}"))),
+            PathBuf::from(format!("{r}/{v}")),
+        )
+    })
+    .collect();
+    let canon = move |p: &Path| dirs.iter().find(|(k, _)| *k == path_key(p)).map(|(_, v)| v.clone());
+    let lane = PathBuf::from(format!("{r}/wt/lane"));
+    let check = |cmd: &str| {
+        let mut ctx = BashContext::default();
+        ctx.cwd = Some(&lane);
+        ctx.canon = Some(&canon);
+        check_bash_with(&spec, &cmd.replace("{root}", r), Shell::Sh, false, &ctx)
+    };
+    let mut failures = Vec::new();
+    for cmd in [
+        "cd ./build && echo x > y",
+        "cd {root}/wt/lane/src && touch y",
+        "cd ./build; cd .. && touch y",
+        "pushd ./build && echo x > y",
+        "echo x > build/../y",
+        "ln -s ../src build/src-link",
+        "mkdir -p build/{a,b}",
+    ] {
+        let v = check(cmd);
+        if !v.is_allow() {
+            failures.push(format!("  `{cmd}`: expected allow, got {v:?}"));
+        }
+    }
+    for (cmd, rule) in [
+        ("cd build && echo x > y", "DYNAMIC"),
+        ("(cd ./build) && echo x > y", "DYNAMIC"),
+        ("cd ./missing && echo x > y", "DYNAMIC"),
+        ("echo x > build/l/../y", "R-PATH-02"),
+        ("rm -rf build/l/..", "R-PATH-02"),
+        ("cd ./build/l/.. && touch y", "R-PATH-02"),
+        ("echo x > build/l/f", "R-PATH-02"),
+        ("ln -s ../../outside build/o", "R-PATH-02"),
+        ("ln -s ../caster.toml build/c", "R-LANE-04"),
+    ] {
+        let v = check(cmd);
+        if v.rule() != Some(rule) || !v.is_deny() {
+            failures.push(format!("  `{cmd}`: expected deny {rule}, got {v:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
 // ---- the charter exemption (specialists §9.3): strict containment of `protected_exempt` ------------------------
 
 /// The base spec with the protected globs a project with two specialists has (`own` and `other`, beside the built-in
@@ -497,13 +566,24 @@ fn charter_tree_write_spanning_other_specialist_denied() {
         let v = check_bash_with(&spec, cmd, Shell::PowerShell, false, &ctx);
         assert!(v.is_allow(), "`{cmd}`: {v:?}");
     }
-    for cmd in [
-        "Push-Location specialists/other; Set-Content -Path specialists/own/proof/exam.toml -Value x",
+    let v = check_bash_with(
+        &spec,
         "[IO.Directory]::SetCurrentDirectory('x'); Set-Content -Path specialists/own/proof/exam.toml -Value x",
-    ] {
-        let v = check_bash_with(&spec, cmd, Shell::PowerShell, false, &ctx);
-        assert_eq!(v.rule(), Some("R-LANE-04"), "`{cmd}`: {v:?}");
-    }
+        Shell::PowerShell,
+        false,
+        &ctx,
+    );
+    assert_eq!(v.rule(), Some("R-LANE-04"), "{v:?}");
+    // `Push-Location` moves the cwd (since SEC.a), here to a directory that does not exist: where the write lands
+    // is then unknown.
+    let v = check_bash_with(
+        &spec,
+        "Push-Location specialists/other; Set-Content -Path specialists/own/proof/exam.toml -Value x",
+        Shell::PowerShell,
+        false,
+        &ctx,
+    );
+    assert_eq!(v.rule(), Some("DYNAMIC"), "{v:?}");
     // Git's pathspec magic names paths from the top, whatever the text under the exempt tree says.
     let v = bash_in(
         &spec,

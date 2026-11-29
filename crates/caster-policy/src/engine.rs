@@ -140,6 +140,10 @@ pub(crate) enum What {
     ReviewerWrite,
     Project(String, String),
     NotLiteral(String),
+    /// A write target whose key may not be what the shell writes through it, and why.
+    Unprovable(String, &'static str),
+    /// A write after the command's cwd stopped being known, and why it did.
+    CwdUnknown(String, &'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -421,13 +425,7 @@ impl<'a> View<'a> {
         if background && self.kind.subagent() {
             return Out::Deny(hit(Rule::Lane01, What::Background));
         }
-        let mut st = St {
-            cwd: at.cwd.clone(),
-            cwd_known: true,
-            nest: 0,
-            inexact: false,
-            segments: 0,
-        };
+        let mut st = St::new(at.cwd.clone());
         self.command_in(command, shell, at, &mut st)
     }
 
@@ -458,6 +456,9 @@ impl<'a> View<'a> {
     fn segment(&self, segs: &[Seg], i: usize, st: &mut St, at: &At) -> Out {
         st.segments += 1;
         let seg = &segs[i];
+        if seg.funcdef {
+            st.lose_cwd(CWD_FUNCTION);
+        }
         for (k, v) in &seg.env {
             if git_env_denied(k, v) {
                 return Out::Deny(hit(Rule::Git02, What::GitEnv(k.clone())));
@@ -586,9 +587,12 @@ impl<'a> View<'a> {
         take!(self.read_paths(seg, &name, &cwd, at));
         if matches!(
             name.as_str(),
-            "cd" | "pushd" | "chdir" | "set-location" | "sl" | "popd" | "pop-location"
+            "cd" | "pushd" | "chdir" | "set-location" | "sl" | "popd" | "pop-location" | "push-location"
         ) {
             self.change_dir(seg, &name, st, at);
+        }
+        if seg.dialect == Dialect::Sh && matches!(name.as_str(), "source" | ".") {
+            st.lose_cwd(CWD_SOURCE);
         }
         ask.map_or(Out::Allow, Out::Ask)
     }
@@ -687,27 +691,50 @@ impl<'a> View<'a> {
         })
     }
 
+    /// A change of directory. The cwd stays known only where the shell's own steps can be followed exactly: a
+    /// top-level `cd` (not in a subshell, a pipeline, a compound command or a nested shell, where it may not last
+    /// or not run) to a directory that exists now (else the `cd` may fail and leave the cwd as it was), named so
+    /// that `CDPATH` cannot move it (`/`, `~`, `.` or `..` first), and not through a link and `..` (where a shell's
+    /// logical `cd` and the real directory part). Otherwise the cwd becomes the likeliest guess, no longer known.
     fn change_dir(&self, seg: &Seg, name: &str, st: &mut St, at: &At) {
         if matches!(name, "popd" | "pop-location") {
-            st.cwd_known = false;
+            st.lose_cwd(CWD_POPD);
             return;
         }
+        let scoped = seg.depth > 0 || seg.scoped;
         let target = seg
             .words
             .iter()
             .skip(1)
             .find(|w| !w.text.starts_with('-') || w.text == "-");
-        match target {
-            None => {
-                if let Some(h) = self.home() {
-                    st.cwd = h.to_path_buf();
-                }
-            }
-            Some(w) if w.text == "-" => st.cwd_known = false,
-            Some(w) => match self.literal(w) {
-                Some(t) => st.cwd = self.abs(&t, &st.cwd, at),
-                None => st.cwd_known = false,
+        let text = match target {
+            None => match self.home() {
+                Some(h) => h.to_string_lossy().into_owned(),
+                None => return st.lose_cwd(CWD_COMPUTED),
             },
+            Some(w) if w.text == "-" => return st.lose_cwd(CWD_POPD),
+            Some(w) => match self.literal(w) {
+                Some(t) => t,
+                None => return st.lose_cwd(CWD_COMPUTED),
+            },
+        };
+        let (dir, unsure) = self.abs_checked(&text, &st.cwd, at);
+        let logical = paths::normalize_logical(&text, &st.cwd, self.home(), at.canon);
+        let cdpath = seg.dialect == Dialect::Sh
+            && matches!(name, "cd" | "pushd")
+            && !(text.starts_with(['/', '\\'])
+                || text.as_bytes().get(1) == Some(&b':')
+                || matches!(text.split(['/', '\\']).next(), Some("." | "..")));
+        let exists = (at.canon)(&dir).is_some();
+        st.cwd = dir;
+        if scoped {
+            st.lose_cwd(CWD_SCOPED);
+        } else if cdpath {
+            st.lose_cwd(CWD_CDPATH);
+        } else if !exists {
+            st.lose_cwd(CWD_MISSING);
+        } else if unsure.is_some() || key(&logical) != key(&st.cwd) {
+            st.lose_cwd(CWD_LINK);
         }
     }
 
@@ -749,15 +776,12 @@ impl<'a> View<'a> {
                 _ => None,
             })
         {
-            if st.nest >= lex::MAX_DEPTH {
-                return self.fail();
-            }
-            st.nest += 1;
             let rest = argv[sub_index + 1..]
                 .iter()
                 .map(|a| quote_sh(a))
                 .collect::<Vec<_>>()
                 .join(" ");
+            let shell = alias.starts_with('!');
             let expanded = match alias.strip_prefix('!') {
                 Some(shell) => format!("{shell} {rest}"),
                 None => {
@@ -769,8 +793,12 @@ impl<'a> View<'a> {
                     format!("git {globals} {alias} {rest}")
                 }
             };
-            let out = self.command_in(&expanded, Shell::Sh, at, st);
-            st.nest -= 1;
+            // A `!` alias is a shell command git runs from the top of the work tree; any other is git itself.
+            let out = if shell {
+                self.nested(&expanded, at, st)
+            } else {
+                self.nested_here(&expanded, at, st)
+            };
             if out != Out::Allow {
                 return out;
             }
@@ -859,17 +887,36 @@ impl<'a> View<'a> {
         if matches!(sub, "rm" | "mv") {
             let reach = Reach::Tree;
             for p in &pos {
-                let target = self.abs(p, &dir, at);
+                let (target, unsure) = self.abs_checked(p, &dir, at);
                 // A pathspec with magic (`:/x`, `:(top)x`) names paths from elsewhere than its text.
                 // Nor under `-C`, `--work-tree` or `--git-dir`, which move where git resolves a pathspec.
                 let relocated = call
                     .globals
                     .iter()
                     .any(|g| matches!(g, GitGlobal::Dir(_) | GitGlobal::WorkTree(_) | GitGlobal::GitDir(_)));
-                let exact =
-                    seg.depth == 0 && !relocated && shell_exact(p, paths::has_glob_meta(p)) && !p.starts_with(':');
+                // The word the pathspec came from, for what the shell did to it.
+                let word = seg
+                    .words
+                    .iter()
+                    .find(|w| w.text == *p)
+                    .cloned()
+                    .unwrap_or_else(|| Word {
+                        glob: paths::has_glob_meta(p),
+                        ..Word::lit(*p)
+                    });
+                let exact = seg.depth == 0
+                    && !relocated
+                    && !word.brace
+                    && unsure.is_none()
+                    && shell_exact(p, paths::has_glob_meta(p))
+                    && !p.starts_with(':');
                 if let Some(h) = self.write_verdict(&key(&target), reach, paths::has_glob_meta(p), true, exact, st) {
                     return Out::Deny(h);
+                }
+                if let Some(why) = unsure.or_else(|| self.unprovable(&word))
+                    && self.writes_guarded()
+                {
+                    return Out::Deny(self.not_placed(p, why));
                 }
             }
         }
@@ -905,14 +952,36 @@ impl<'a> View<'a> {
         Out::Allow
     }
 
+    /// A command git runs for this one (an alias, `rebase --exec`, `submodule foreach`, `bisect run`): in a shell of
+    /// its own, from the top of the work tree or a submodule, so its cwd is not this command's and no change of
+    /// directory in it outlasts it.
     fn nested(&self, command: &str, at: &At, st: &mut St) -> Out {
+        self.nested_in(command, at, st, true)
+    }
+
+    /// A git alias that is git itself: it works in this command's cwd.
+    fn nested_here(&self, command: &str, at: &At, st: &mut St) -> Out {
+        self.nested_in(command, at, st, false)
+    }
+
+    fn nested_in(&self, command: &str, at: &At, st: &mut St, from_top: bool) -> Out {
         if st.nest >= lex::MAX_DEPTH {
             return self.fail();
         }
         st.nest += 1;
+        let (cwd, known, why) = (st.cwd.clone(), st.cwd_known, st.cwd_why);
+        if from_top {
+            st.lose_cwd(CWD_GIT_RUNS);
+        }
         let out = self.command_in(command, Shell::Sh, at, st);
+        (st.cwd, st.cwd_known, st.cwd_why) = (cwd, known, why);
         st.nest -= 1;
         out
+    }
+
+    pub(crate) fn abs_checked(&self, text: &str, cwd: &Path, at: &At) -> (PathBuf, Option<&'static str>) {
+        let expanded = expand_home_vars(text, self.home());
+        paths::normalize_checked(&expanded, cwd, self.home(), at.canon)
     }
 
     fn hooks_path_ok(&self, value: Option<&str>, dir: &Path, at: &At) -> bool {
@@ -1140,16 +1209,23 @@ impl<'a> View<'a> {
     /// Whether a write to `k` (a key) is refused. `bash` is true for a Bash write target, false for a tool. `exact`
     /// is false when the target's text can reach paths its key does not name ([`shell_exact`], git's pathspec
     /// magic): the exemption then does not apply.
+    ///
+    /// When the cwd is not known, `k` is placed from the likeliest one: a write the rules refuse there is refused
+    /// for that, and any other is refused for a subagent role (DYNAMIC), since it may land elsewhere.
     fn write_verdict(&self, k: &str, reach: Reach, glob: bool, bash: bool, exact: bool, st: &St) -> Option<Hit> {
+        self.write_rules(k, reach, glob, bash, exact, st).or_else(|| {
+            (!st.cwd_known && self.kind.strict())
+                .then(|| hit(Rule::Dynamic, What::CwdUnknown(k.to_string(), st.cwd_why)))
+        })
+    }
+
+    fn write_rules(&self, k: &str, reach: Reach, glob: bool, bash: bool, exact: bool, st: &St) -> Option<Hit> {
         if self.secret.hits(k, reach, glob) || (paths::opaque_key(k) && !self.secret.is_empty()) {
             return Some(hit(Rule::Path01, What::Secret(k.to_string())));
         }
         let covers = |root: &String| inside(k, root) || (reach == Reach::Tree && inside(root, k));
         if [&self.ops, &self.git_caster].into_iter().flatten().any(covers) {
             return Some(hit(Rule::Path01, What::OpsWrite(k.to_string())));
-        }
-        if !st.cwd_known && self.kind.strict() {
-            return Some(hit(Rule::Dynamic, What::NotLiteral(k.to_string())));
         }
 
         if self.kind.reviewer() {
@@ -1219,17 +1295,18 @@ impl<'a> View<'a> {
             canon,
             read: None,
         };
-        let k = key(&self.abs(raw, cwd, &at));
+        let (path, unsure) = self.abs_checked(raw, cwd, &at);
+        let k = key(&path);
         let glob = paths::has_glob_meta(raw);
-        let st = St {
-            cwd: cwd.to_path_buf(),
-            cwd_known: true,
-            nest: 0,
-            inexact: false,
-            segments: 0,
-        };
+        let st = St::new(cwd.to_path_buf());
         let found = match access {
-            Access::Write => self.write_verdict(&k, Reach::File, glob, false, true, &st),
+            Access::Write => self
+                .write_verdict(&k, Reach::File, glob, false, unsure.is_none(), &st)
+                .or_else(|| {
+                    unsure
+                        .filter(|_| self.writes_guarded())
+                        .map(|why| self.not_placed(raw, why))
+                }),
             Access::Search => self.read_verdict(&k, Reach::Tree, glob, true),
             _ => self.read_verdict(&k, Reach::File, glob, true),
         };
@@ -1271,13 +1348,67 @@ impl<'a> View<'a> {
         if paths::is_device(&text) {
             return None;
         }
-        let k = key(&self.abs(&text, cwd, at));
+        let (path, unsure) = self.abs_checked(&text, cwd, at);
+        let k = key(&path);
         if write {
-            let exact = exemptable && shell_exact(&w.text, w.glob) && shell_exact(&text, w.glob);
-            self.write_verdict(&k, reach, w.glob, true, exact, st)
+            let exact = exemptable
+                && unsure.is_none()
+                && !w.brace
+                && shell_exact(&w.text, w.glob)
+                && shell_exact(&text, w.glob);
+            self.write_verdict(&k, reach, w.glob, true, exact, st).or_else(|| {
+                let why = unsure.or_else(|| self.unprovable(w));
+                why.filter(|_| self.writes_guarded())
+                    .map(|why| self.not_placed(&w.text, why))
+            })
         } else {
             self.read_verdict(&k, reach, w.glob, true)
         }
+    }
+
+    /// Why a write target's key may not be every path the shell writes through it, when it may not (fail closed:
+    /// the rules then cannot clear it): an extended glob, a glob component that may match `.` or `..` (`.?`, `.*`,
+    /// a bracket first: dash and bash before 5.2 match them) or a glob before a `..` (the key resolves the `..`
+    /// before the shell expands the glob, which may also match a link), a tilde the shell expands to another
+    /// directory (`~-` is `$OLDPWD`, `~+`, `~user`, `~1`), or a `~` with the home directory unknown.
+    fn unprovable(&self, w: &Word) -> Option<&'static str> {
+        if w.extglob {
+            return Some("an extended glob");
+        }
+        if w.glob {
+            let mut globbed = false;
+            for c in w.text.split(['/', '\\']) {
+                let meta = paths::has_glob_meta(c);
+                if meta && (c.starts_with('.') || c.starts_with('[')) {
+                    return Some("a glob that may match `.` or `..`");
+                }
+                if c == ".." && globbed {
+                    return Some("a glob before `..`");
+                }
+                globbed |= meta;
+            }
+        }
+        if w.text.starts_with('~') && !w.first_quoted {
+            let bare = w.text == "~" || w.text.starts_with("~/") || w.text.starts_with("~\\");
+            if !bare {
+                return Some("a tilde the shell expands to another directory");
+            }
+            if self.home().is_none() {
+                return Some("`~` with the home directory unknown");
+            }
+        }
+        None
+    }
+
+    /// The actors whose writes the rules confine or keep off protected paths: a write they cannot place is refused.
+    fn writes_guarded(&self) -> bool {
+        self.writes_confined() || self.kind.guards_protected()
+    }
+
+    /// A write target the rules cannot place: the confinement's rule for the actor ([`Self::not_literal`]'s).
+    fn not_placed(&self, text: &str, why: &'static str) -> Hit {
+        let rule = self.not_literal(text).rule;
+        hit(rule, What::Unprovable(text.to_string(), why))
     }
 
     /// The actor's writes are confined to a root, so a target the check cannot read is refused.
@@ -1304,16 +1435,71 @@ impl<'a> View<'a> {
                 return Out::Deny(h);
             }
         }
-        let unpacks = matches!(
-            name,
-            "tar" | "bsdtar" | "unzip" | "7z" | "7za" | "jar" | "expand-archive"
-        );
-        for (w, reach) in write_targets(seg, name) {
+        let unpacks = EXTRACTORS.contains(&name) || name == "expand-archive";
+        let targets = write_targets(seg, name);
+        // The archive tools are programs, read alike from any shell; the other options are sh's.
+        if (seg.dialect == Dialect::Sh || EXTRACTORS.contains(&name) || OTHER_UNPACKERS.contains(&name))
+            && self.writes_guarded()
+        {
+            let why = if other_unpack(&seg.words, name) || (!targets.is_empty() && archive_anywhere(&seg.words, name)) {
+                Some("an archive whose members may name any path")
+            } else if !targets.is_empty() && option_unplaced(&seg.words, name) {
+                Some("an option whose path this check cannot place")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                return Out::Deny(self.not_placed(name, why));
+            }
+        }
+        for (w, reach) in targets {
             if let Some(h) = self.target(&w, reach, true, !unpacks && seg.depth == 0, cwd, st, at) {
                 return Out::Deny(h);
             }
         }
+        for (link, src, kind) in link_pairs(seg, name) {
+            // The link itself (the write tables hold it too, but not for every tool), then what it points to.
+            let made = (link.clone(), Reach::Tree);
+            for (w, reach) in std::iter::once(made).chain(self.link_targets(&link, &src, kind, cwd, at)) {
+                if let Some(h) = self.target(&w, reach, true, false, cwd, st, at) {
+                    return Out::Deny(h);
+                }
+            }
+        }
         Out::Allow
+    }
+
+    /// What a link points to, as write targets: a write through a hard link changes that file, and one through a
+    /// symbolic link or junction made earlier in the same command is not seen where it lands. A relative symbolic
+    /// target is read from the link's directory: the link's parent, and the link itself when it names a path that
+    /// exists (a directory: the link is then made inside it).
+    fn link_targets(&self, link: &Word, src: &Word, kind: LinkKind, cwd: &Path, at: &At) -> Vec<(Word, Reach)> {
+        let absolute = src.text.starts_with(['/', '\\', '~']) || src.text.as_bytes().get(1) == Some(&b':');
+        match kind {
+            LinkKind::Hard => return vec![(src.clone(), Reach::File)],
+            LinkKind::FromCwd => return vec![(src.clone(), Reach::Tree)],
+            LinkKind::Symbolic if absolute => return vec![(src.clone(), Reach::Tree)],
+            LinkKind::Symbolic => {}
+        }
+        let l = link.text.trim_end_matches(['/', '\\']);
+        let below = |dir: &str| Word {
+            text: format!("{dir}/{}", src.text),
+            dynamic: link.dynamic || src.dynamic,
+            glob: link.glob || src.glob,
+            ..src.clone()
+        };
+        let from_parent = match l.rfind(['/', '\\']) {
+            Some(i) => below(&l[..i]),
+            None => src.clone(),
+        };
+        let mut out = vec![(from_parent, Reach::Tree)];
+        let exists = self
+            .literal(link)
+            .is_some_and(|t| (at.canon)(&self.abs(&t, cwd, at)).is_some());
+        if exists {
+            out.push((below(l), Reach::Tree));
+        }
+        out
     }
 
     fn read_paths(&self, seg: &Seg, name: &str, cwd: &Path, at: &At) -> Out {
@@ -1593,8 +1779,11 @@ impl<'a> View<'a> {
 }
 
 struct St {
+    /// The directory the next segment runs in: exact while `cwd_known`, else the likeliest one.
     cwd: PathBuf,
     cwd_known: bool,
+    /// Why the cwd is not known, for the deny.
+    cwd_why: &'static str,
     nest: u8,
     /// A key of this command may name other paths than the shell reaches: the command (or one it runs) holds an
     /// extended glob (`+(.)`, `!(x)`, which the lexer ends at its parenthesis), a .NET change of the current
@@ -1606,6 +1795,42 @@ struct St {
     /// `builtin cd`, a computed command name), and a nested one runs after its wrapper.
     segments: u32,
 }
+
+impl St {
+    fn new(cwd: PathBuf) -> St {
+        St {
+            cwd,
+            cwd_known: true,
+            cwd_why: "",
+            nest: 0,
+            inexact: false,
+            segments: 0,
+        }
+    }
+
+    /// From here on the cwd is only a guess.
+    fn lose_cwd(&mut self, why: &'static str) {
+        if self.cwd_known {
+            self.cwd_known = false;
+            self.cwd_why = why;
+        }
+    }
+}
+
+/// Why the cwd stops being known (St::lose_cwd).
+const CWD_POPD: &str = "`popd` or `cd -` goes back to a directory this command does not show";
+const CWD_COMPUTED: &str = "the directory a `cd` names is computed when the command runs";
+const CWD_CDPATH: &str =
+    "`cd` or `pushd` with a name that does not start with `/`, `./` or `../` may go elsewhere through CDPATH";
+const CWD_MISSING: &str =
+    "the directory of a `cd` does not exist yet, so the `cd` may fail and leave the cwd as it was";
+const CWD_SCOPED: &str =
+    "a `cd` inside `( )`, a pipeline, a compound command or a nested shell may not outlast it, or may not run";
+const CWD_LINK: &str = "a `cd` through a link and `..` lands elsewhere than its path reads";
+const CWD_SOURCE: &str = "`source` or `.` runs a script in this shell, which may change directory";
+const CWD_FUNCTION: &str = "a function defined in this command may change directory when it is called";
+const CWD_GIT_RUNS: &str = "a command git runs (a `!` alias, `rebase --exec`, `submodule foreach`, `bisect run`) works \
+                            from the top of the work tree or a submodule";
 
 /// Whether a command's text may make its keys inexact for the exemption: an extended glob's opener, which a shell
 /// with `extglob` set expands, or a .NET change of the current directory.
@@ -1893,31 +2118,68 @@ fn positionals<'w>(words: &'w [Word], with_value: &[&str]) -> Vec<&'w Word> {
     out
 }
 
+/// The first value of an option ([`opt_values`]).
 fn opt_value(words: &[Word], short: &str, long: &str) -> Option<Word> {
-    let mut i = 1;
-    while i < words.len() {
-        let t = words[i].text.as_str();
+    opt_values(words, short, long).into_iter().next()
+}
+
+/// A GNU long option as written, whole or abbreviated (getopt takes any prefix that names one option: `--direc` is
+/// `--directory`, and an ambiguous one is an error that writes nothing): `Some` with the value after its `=`, if
+/// any, when `t` is `long`.
+fn long_opt<'t>(t: &'t str, long: &str) -> Option<Option<&'t str>> {
+    let (name, value) = match t.split_once('=') {
+        Some((n, v)) => (n, Some(v)),
+        None => (t, None),
+    };
+    (name.len() > 2 && name.starts_with("--") && long.starts_with("--") && long.starts_with(name)).then_some(value)
+}
+
+/// Whether `letter` sits in a word of bundled short options after its first letter (`-rt dir`, `-xvC dir`), where
+/// whether it or an earlier letter takes the value depends on the program's own option table. Not `-t.caster`,
+/// which is `-t` with its value attached ([`opt_values`]).
+fn tangled(words: &[Word], letter: char) -> bool {
+    words.iter().skip(1).take_while(|w| w.text != "--").any(|w| {
+        let t = w.text.as_str();
+        t.len() > 2
+            && t.starts_with('-')
+            && !t.starts_with("--")
+            && !t[1..].starts_with(letter)
+            && t[2..].contains(letter)
+    })
+}
+
+/// The values of a short option bundled after other letters (`-sLo file`, `-qO-`): the rest of the word after the
+/// letter, else the next word. Read as if no earlier letter took the value, so it may be a word that names no
+/// path: only for tools whose targets add checks and replace none.
+fn cluster_values(words: &[Word], letter: char) -> Vec<Word> {
+    let mut out = Vec::new();
+    for (i, w) in words.iter().enumerate().skip(1) {
+        let t = w.text.as_str();
         if t == "--" {
-            return None;
+            break;
         }
-        if t == short || t == long {
-            return words.get(i + 1).cloned();
+        if !(t.len() > 2 && t.starts_with('-') && !t.starts_with("--") && !t[1..].starts_with(letter)) {
+            continue;
         }
-        if let Some(v) = t.strip_prefix(&format!("{long}=")) {
-            return Some(Word {
-                text: v.to_string(),
-                ..words[i].clone()
-            });
+        if let Some(k) = t[2..].find(letter) {
+            let rest = &t[2 + k + letter.len_utf8()..];
+            if rest.is_empty() {
+                out.extend(words.get(i + 1).cloned());
+            } else {
+                out.push(Word {
+                    text: rest.to_string(),
+                    ..w.clone()
+                });
+            }
         }
-        i += 1;
     }
-    None
+    out
 }
 
 fn has_short(words: &[Word], letters: &str, longs: &[&str]) -> bool {
     words.iter().skip(1).any(|w| {
         let t = w.text.as_str();
-        longs.contains(&t)
+        longs.iter().any(|l| long_opt(t, l).is_some())
             || (t.starts_with('-') && !t.starts_with("--") && t[1..].chars().any(|c| letters.contains(c)))
     })
 }
@@ -1965,9 +2227,19 @@ fn sh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
                     }
                 }
             };
+            // `cp -l` and `cp -s` link instead of copying: what they link to is written through the links.
+            let linked = name == "cp" && has_short(words, "ls", &["--link", "--symbolic-link"]);
+            let source_reach = if has_short(words, "s", &["--symbolic-link"]) {
+                Reach::Tree
+            } else {
+                src_reach
+            };
             if let Some(dest) = opt_value(words, "-t", "--target-directory") {
                 if name == "mv" {
                     out.extend(pos.iter().map(|w| ((*w).clone(), Reach::Tree)));
+                }
+                if linked {
+                    out.extend(pos.iter().map(|w| ((*w).clone(), source_reach)));
                 }
                 into(&mut out, &dest, &pos, true);
             } else if name == "install" && has_short(words, "d", &["--directory"]) {
@@ -1977,39 +2249,29 @@ fn sh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
                 if name == "mv" {
                     out.extend(sources.iter().map(|w| ((*w).clone(), Reach::Tree)));
                 }
+                if linked {
+                    out.extend(sources.iter().map(|w| ((*w).clone(), source_reach)));
+                }
                 into(&mut out, dest[0], sources, false);
             }
             out
         }
-        "ln" => {
-            let pos = positionals(words, &["-t", "--target-directory", "-S", "--suffix"]);
-            if let Some(dest) = opt_value(words, "-t", "--target-directory") {
-                return vec![(dest, Reach::File)];
-            }
-            match pos.len() {
-                0 => Vec::new(),
-                1 => {
-                    let base = pos[0]
-                        .text
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .unwrap_or(&pos[0].text)
-                        .to_string();
-                    vec![(
-                        Word {
-                            text: base,
-                            ..pos[0].clone()
-                        },
-                        Reach::File,
-                    )]
+        // The link, a tree since a link may stand for a directory; what it points to is `link_pairs`'.
+        "ln" | "link" => {
+            let mut out: Vec<(Word, Reach)> = Vec::new();
+            for (link, _, _) in sh_links(words, name) {
+                if !out.iter().any(|(w, _)| w.text == link.text) {
+                    out.push((link, Reach::Tree));
                 }
-                n => vec![(pos[n - 1].clone(), Reach::File)],
             }
+            out
         }
         "sed" => {
             let in_place = words.iter().skip(1).any(|w| {
                 let t = w.text.as_str();
-                t.starts_with("--in-place") || (t.starts_with('-') && !t.starts_with("--") && t.contains('i'))
+                t.starts_with("--in-place")
+                    || long_opt(t, "--in-place").is_some()
+                    || (t.starts_with('-') && !t.starts_with("--") && t.contains('i'))
             });
             if !in_place {
                 return Vec::new();
@@ -2051,7 +2313,8 @@ fn sh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
         "curl" => {
             let mut out = Vec::new();
             for (s, l) in [("-o", "--output"), ("-D", "--dump-header"), ("-c", "--cookie-jar")] {
-                if let Some(w) = opt_value(words, s, l) {
+                let bundled = cluster_values(words, s.chars().nth(1).unwrap_or('-'));
+                for w in opt_values(words, s, l).into_iter().chain(bundled) {
                     out.push((w, Reach::File));
                 }
             }
@@ -2064,16 +2327,17 @@ fn sh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
                 ("-o", "--output-file", Reach::File),
                 ("-P", "--directory-prefix", Reach::Tree),
             ] {
-                if let Some(w) = opt_value(words, s, l) {
+                let bundled = cluster_values(words, s.chars().nth(1).unwrap_or('-'));
+                for w in opt_values(words, s, l).into_iter().chain(bundled) {
                     out.push((w, reach));
                 }
             }
             out
         }
-        "tar" => {
+        "tar" | "bsdtar" | "gtar" => {
             let extract = words.iter().skip(1).any(|w| {
-                w.text == "--extract"
-                    || w.text == "--get"
+                long_opt(&w.text, "--extract").is_some()
+                    || long_opt(&w.text, "--get").is_some()
                     || (!w.text.starts_with("--")
                         && w.text
                             .trim_start_matches('-')
@@ -2083,38 +2347,341 @@ fn sh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
             if !extract {
                 return Vec::new();
             }
-            opt_value(words, "-C", "--directory")
-                .map(|w| vec![(w, Reach::Tree)])
-                .unwrap_or_default()
+            // The members land below the directory, the cwd without `-C` (anywhere with -P: archive_anywhere).
+            archive_dest(opt_values(words, "-C", "--directory"))
         }
-        "unzip" => opt_value(words, "-d", "--directory")
-            .map(|w| vec![(w, Reach::Tree)])
-            .unwrap_or_default(),
+        // Listing, testing, printing members or the comment writes no file: an option word of those letters alone
+        // (not `-dl`, whose `l` is the directory `-d` names).
+        "unzip"
+            if words.iter().skip(1).any(|w| {
+                let t = w.text.as_str();
+                t.len() > 1
+                    && t.starts_with('-')
+                    && t[1..].chars().all(|c| "ltvZpczq".contains(c))
+                    && t[1..].chars().any(|c| "ltvZpcz".contains(c))
+            }) =>
+        {
+            Vec::new()
+        }
+        "unzip" => archive_dest(opt_values(words, "-d", "--directory")),
+        "7z" | "7za" | "7zr" | "7zz" | "7zzs" => {
+            // The command is the first word that is not a switch; commands and switches take any case.
+            let command = words.iter().skip(1).find(|w| !w.text.starts_with('-'));
+            if !command.is_some_and(|w| matches!(w.text.to_ascii_lowercase().as_str(), "x" | "e")) {
+                return Vec::new();
+            }
+            let dirs = words
+                .iter()
+                .skip(1)
+                .filter_map(|w| {
+                    w.text
+                        .strip_prefix("-o")
+                        .or_else(|| w.text.strip_prefix("-O"))
+                        .map(|d| Word {
+                            text: d.to_string(),
+                            ..w.clone()
+                        })
+                })
+                .collect();
+            archive_dest(dirs)
+        }
+        "jar" => {
+            let extract = words.iter().skip(1).any(|w| {
+                long_opt(&w.text, "--extract").is_some()
+                    || (!w.text.starts_with("--")
+                        && w.text.trim_start_matches('-').starts_with(char::is_alphabetic)
+                        && w.text.contains('x'))
+            });
+            if !extract {
+                return Vec::new();
+            }
+            archive_dest(opt_values(words, "-C", "--dir"))
+        }
         _ => Vec::new(),
     }
 }
 
+/// The archive extractors whose destination the write tables place ([`sh_write_targets`]).
+const EXTRACTORS: &[&str] = &[
+    "tar", "bsdtar", "gtar", "unzip", "7z", "7za", "7zr", "7zz", "7zzs", "jar",
+];
+
+/// Extractors whose members this check does not place at all ([`other_unpack`]).
+const OTHER_UNPACKERS: &[&str] = &["cpio", "bsdcpio", "pax", "unrar", "rar", "unar", "ar"];
+
+/// An extraction by a tool whose members may keep absolute or `../` names, or whose destination is not read here:
+/// `cpio -i`, `pax -r`, `unrar x|e`, `unar`, `ar x`.
+fn other_unpack(words: &[Word], name: &str) -> bool {
+    let command = || {
+        words
+            .iter()
+            .skip(1)
+            .find(|w| !w.text.starts_with('-'))
+            .map(|w| w.text.to_ascii_lowercase())
+    };
+    match name {
+        "cpio" | "bsdcpio" => has_short(words, "i", &["--extract"]),
+        "pax" => has_short(words, "r", &[]),
+        "unrar" | "rar" => command().is_some_and(|c| matches!(c.as_str(), "x" | "e")),
+        "unar" => true,
+        "ar" => words
+            .get(1)
+            .is_some_and(|w| w.text.trim_start_matches('-').contains('x')),
+        _ => false,
+    }
+}
+
+/// An extraction whose members may land anywhere, not only below its directory: `tar -P` keeps absolute member
+/// names (`--absolute-paths` for bsdtar), `unzip -:` keeps `../`, `7z -spf` full paths.
+fn archive_anywhere(words: &[Word], name: &str) -> bool {
+    match name {
+        "tar" | "bsdtar" | "gtar" => {
+            let bundle = words
+                .get(1)
+                .filter(|w| !w.text.starts_with('-'))
+                .map(|w| w.text.as_str());
+            has_short(words, "P", &["--absolute-names", "--absolute-paths"]) || bundle.is_some_and(|b| b.contains('P'))
+        }
+        "unzip" => words
+            .iter()
+            .skip(1)
+            .any(|w| w.text.starts_with('-') && w.text.contains(':')),
+        "7z" | "7za" | "7zr" | "7zz" | "7zzs" => words.iter().any(|w| w.text.to_ascii_lowercase().starts_with("-spf")),
+        _ => false,
+    }
+}
+
+/// Where an archive's members land: below each named directory, or below the cwd when none is named.
+fn archive_dest(dirs: Vec<Word>) -> Vec<(Word, Reach)> {
+    if dirs.is_empty() {
+        return vec![(Word::lit("."), Reach::Tree)];
+    }
+    dirs.into_iter().map(|d| (d, Reach::Tree)).collect()
+}
+
+/// Every value of an option, in order: `-C dir`, `-Cdir`, `--directory dir`, `--directory=dir`, and the long
+/// option abbreviated ([`long_opt`]). A bundle with the letter after its first (`-xC dir`) is [`tangled`]'s.
+fn opt_values(words: &[Word], short: &str, long: &str) -> Vec<Word> {
+    let mut out = Vec::new();
+    let mut i = 1;
+    while i < words.len() {
+        let w = &words[i];
+        let t = w.text.as_str();
+        if t == "--" {
+            break;
+        }
+        let attached = |v: &str| Word {
+            text: v.to_string(),
+            ..w.clone()
+        };
+        let next = |out: &mut Vec<Word>| {
+            if let Some(v) = words.get(i + 1) {
+                out.push(v.clone());
+            }
+        };
+        if t == short {
+            next(&mut out);
+            i += 2;
+            continue;
+        }
+        if short.len() == 2 && t.len() > 2 && t.starts_with(short) && !t.starts_with("--") {
+            out.push(attached(&t[2..]));
+        } else if let Some(value) = long_opt(t, long) {
+            match value {
+                Some(v) => out.push(attached(v)),
+                None => {
+                    next(&mut out);
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// sh: an option of a command that writes, spelled so that this check cannot tell which path it names: a target
+/// directory or an archive's destination in a bundle of short options, or a tar file list (which may hold `-C`).
+fn option_unplaced(words: &[Word], name: &str) -> bool {
+    match name {
+        "cp" | "mv" | "install" | "ln" | "link" => tangled(words, 't'),
+        "tar" | "bsdtar" | "gtar" => {
+            let bundle = words.get(1).filter(|w| !w.text.starts_with('-'));
+            tangled(words, 'C')
+                || tangled(words, 'T')
+                || bundle.is_some_and(|b| b.text.contains(['C', 'T']))
+                || !opt_values(words, "-T", "--files-from").is_empty()
+        }
+        "unzip" => tangled(words, 'd'),
+        _ => false,
+    }
+}
+
+/// How a link's target text is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkKind {
+    /// A hard link: the file, from the cwd.
+    Hard,
+    /// A symbolic link: from the link's own directory, when it is relative.
+    Symbolic,
+    /// A symbolic link or a junction whose target the tool places from the cwd (`ln -r`, `mklink /J`).
+    FromCwd,
+}
+
+/// The links a command makes, each with what it points to and how that text is read: `ln` and `link`, PowerShell's
+/// `New-Item -ItemType SymbolicLink|HardLink|Junction`, cmd's `mklink`.
+fn link_pairs(seg: &Seg, name: &str) -> Vec<(Word, Word, LinkKind)> {
+    let words = &seg.words;
+    if name == "fsutil" {
+        return fsutil_links(words);
+    }
+    match seg.dialect {
+        Dialect::Sh => sh_links(words, name),
+        Dialect::Pwsh => pwsh_links(words, name),
+        Dialect::Cmd => cmd_links(words, name),
+    }
+}
+
+fn sh_links(words: &[Word], name: &str) -> Vec<(Word, Word, LinkKind)> {
+    if !matches!(name, "ln" | "link") {
+        return Vec::new();
+    }
+    let kind = if name == "link" || !has_short(words, "s", &["--symbolic"]) {
+        LinkKind::Hard
+    } else if has_short(words, "r", &["--relative"]) {
+        LinkKind::FromCwd
+    } else {
+        LinkKind::Symbolic
+    };
+    let pos = positionals(words, &["-t", "--target-directory", "-S", "--suffix"]);
+    let (link, sources): (Word, Vec<&Word>) = if let Some(dir) = opt_value(words, "-t", "--target-directory") {
+        (dir, pos)
+    } else {
+        match pos.len() {
+            0 => return Vec::new(),
+            // `ln x`: the link is `x`'s name, in the cwd.
+            1 => {
+                let base = pos[0]
+                    .text
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(&pos[0].text)
+                    .to_string();
+                let link = Word {
+                    text: base,
+                    ..pos[0].clone()
+                };
+                (link, pos)
+            }
+            n => (pos[n - 1].clone(), pos[..n - 1].to_vec()),
+        }
+    };
+    sources.into_iter().map(|s| (link.clone(), s.clone(), kind)).collect()
+}
+
+/// The switches of the PowerShell file cmdlets: they take no value.
+const PS_SWITCHES: &[&str] = &["recurse", "force", "whatif", "confirm", "passthru", "container"];
+
+fn pwsh_links(words: &[Word], name: &str) -> Vec<(Word, Word, LinkKind)> {
+    if !matches!(name, "new-item" | "ni") {
+        return Vec::new();
+    }
+    let Some(item) = lex::ps_param(words, &["itemtype", "type"], None, PS_SWITCHES) else {
+        return Vec::new();
+    };
+    // The file system provider reads the type as the pattern `<value>*` against directory, container, file,
+    // symboliclink, junction and hardlink, in that order (`-ItemType s` is a symbolic link); a computed or wildcard
+    // value may be any of them.
+    let t = item.text.to_ascii_lowercase();
+    let is = |full: &str| !t.is_empty() && full.starts_with(t.as_str());
+    let kinds = if item.dynamic || item.glob || t.contains(['*', '?', '[']) {
+        vec![LinkKind::FromCwd, LinkKind::Symbolic]
+    } else if is("directory") || is("container") || is("file") {
+        return Vec::new();
+    } else if is("symboliclink") {
+        vec![LinkKind::Symbolic]
+    } else if is("junction") {
+        vec![LinkKind::FromCwd]
+    } else if is("hardlink") {
+        vec![LinkKind::Hard]
+    } else {
+        return Vec::new();
+    };
+    let Some(target) = lex::ps_param(words, &["target", "value"], None, PS_SWITCHES) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for link in pwsh_item_paths(words) {
+        out.extend(kinds.iter().map(|k| (link.clone(), target.clone(), *k)));
+    }
+    out
+}
+
+/// `fsutil hardlink create <new> <existing>`, from any shell.
+fn fsutil_links(words: &[Word]) -> Vec<(Word, Word, LinkKind)> {
+    let arg = |i: usize| words.get(i).map(|w| w.text.to_ascii_lowercase());
+    if arg(1).as_deref() != Some("hardlink") || arg(2).as_deref() != Some("create") {
+        return Vec::new();
+    }
+    match (words.get(3), words.get(4)) {
+        (Some(link), Some(target)) => vec![(link.clone(), target.clone(), LinkKind::Hard)],
+        _ => Vec::new(),
+    }
+}
+
+/// The item a PowerShell `New-Item` makes: `-Path` (joined with `-Name`), or `-Name` alone.
+fn pwsh_item_paths(words: &[Word]) -> Vec<Word> {
+    let name = lex::ps_param(words, &["name"], None, PS_SWITCHES);
+    match lex::ps_param(words, &["path", "literalpath", "pspath", "lp"], Some(0), PS_SWITCHES) {
+        Some(mut p) => {
+            if let Some(n) = name {
+                p.text = format!("{}/{}", p.text, n.text);
+            }
+            vec![p]
+        }
+        None => name.into_iter().collect(),
+    }
+}
+
+/// `mklink [/D | /H | /J] Link Target`.
+fn cmd_links(words: &[Word], name: &str) -> Vec<(Word, Word, LinkKind)> {
+    if name != "mklink" {
+        return Vec::new();
+    }
+    let pos: Vec<&Word> = words.iter().skip(1).filter(|w| !w.text.starts_with('/')).collect();
+    let [link, target, ..] = pos.as_slice() else {
+        return Vec::new();
+    };
+    let flag = |f: &str| words.iter().any(|w| w.text.eq_ignore_ascii_case(f));
+    let kind = if flag("/h") {
+        LinkKind::Hard
+    } else if flag("/j") {
+        LinkKind::FromCwd
+    } else {
+        LinkKind::Symbolic
+    };
+    vec![((*link).clone(), (*target).clone(), kind)]
+}
+
 fn pwsh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
-    const SWITCHES: &[&str] = &["recurse", "force", "whatif", "confirm", "passthru", "container"];
-    let path = || lex::ps_param(words, &["path", "literalpath", "pspath", "lp"], Some(0), SWITCHES);
+    let path = || lex::ps_param(words, &["path", "literalpath", "pspath", "lp"], Some(0), PS_SWITCHES);
     match name {
         "remove-item" | "ri" | "rm" | "del" | "erase" | "rd" | "rmdir" => {
             path().map(|w| vec![(w, Reach::Tree)]).unwrap_or_default()
         }
         "clear-content" | "clc" => path().map(|w| vec![(w, Reach::File)]).unwrap_or_default(),
         "new-item" | "ni" | "mkdir" | "md" => {
-            let mut out = Vec::new();
-            if let Some(mut p) = path() {
-                if let Some(n) = lex::ps_param(words, &["name"], None, SWITCHES) {
-                    p.text = format!("{}/{}", p.text, n.text);
-                }
-                out.push((p, Reach::File));
-            } else if let Some(n) = lex::ps_param(words, &["name"], None, SWITCHES) {
-                out.push((n, Reach::File));
-            }
-            out
+            // A link (`-ItemType SymbolicLink`, `HardLink`, `Junction`) is a tree, as for `ln`.
+            let reach = if pwsh_links(words, name).is_empty() {
+                Reach::File
+            } else {
+                Reach::Tree
+            };
+            pwsh_item_paths(words).into_iter().map(|p| (p, reach)).collect()
         }
-        "copy-item" | "cpi" | "cp" | "copy" => lex::ps_param(words, &["destination"], Some(1), SWITCHES)
+        "copy-item" | "cpi" | "cp" | "copy" => lex::ps_param(words, &["destination"], Some(1), PS_SWITCHES)
             .map(|w| vec![(w, Reach::Tree)])
             .unwrap_or_default(),
         "move-item" | "mi" | "mv" | "move" => {
@@ -2122,7 +2689,7 @@ fn pwsh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
             if let Some(p) = path() {
                 out.push((p, Reach::Tree));
             }
-            if let Some(d) = lex::ps_param(words, &["destination"], Some(1), SWITCHES) {
+            if let Some(d) = lex::ps_param(words, &["destination"], Some(1), PS_SWITCHES) {
                 out.push((d, Reach::Tree));
             }
             out
@@ -2130,7 +2697,7 @@ fn pwsh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
         "rename-item" | "rni" | "ren" => {
             let mut out = Vec::new();
             if let Some(p) = path() {
-                if let Some(n) = lex::ps_param(words, &["newname"], Some(1), SWITCHES) {
+                if let Some(n) = lex::ps_param(words, &["newname"], Some(1), PS_SWITCHES) {
                     let parent = match p.text.rfind(['/', '\\']) {
                         Some(i) => p.text[..i].to_string(),
                         None => ".".to_string(),
@@ -2147,12 +2714,18 @@ fn pwsh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
             }
             out
         }
-        "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => lex::ps_param(words, &["outfile"], None, SWITCHES)
-            .map(|w| vec![(w, Reach::File)])
-            .unwrap_or_default(),
-        "expand-archive" => lex::ps_param(words, &["destinationpath"], Some(1), SWITCHES)
-            .map(|w| vec![(w, Reach::Tree)])
-            .unwrap_or_default(),
+        "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => {
+            lex::ps_param(words, &["outfile"], None, PS_SWITCHES)
+                .map(|w| vec![(w, Reach::File)])
+                .unwrap_or_default()
+        }
+        "expand-archive" => archive_dest(
+            lex::ps_param(words, &["destinationpath"], Some(1), PS_SWITCHES)
+                .into_iter()
+                .collect(),
+        ),
+        // The archive programs read their arguments alike from any shell.
+        _ if EXTRACTORS.contains(&name) => sh_write_targets(words, name),
         _ => Vec::new(),
     }
 }
@@ -2172,6 +2745,12 @@ fn cmd_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
             .map(|w| vec![((*w).clone(), Reach::Tree)])
             .unwrap_or_default(),
         "move" | "ren" | "rename" => pos.into_iter().map(|w| (w.clone(), Reach::Tree)).collect(),
+        // `mklink [/D | /H | /J] Link Target`: the link, and what it points to as `ln` does.
+        "mklink" => cmd_links(words, name)
+            .into_iter()
+            .map(|(link, _, _)| (link, Reach::Tree))
+            .collect(),
+        _ if EXTRACTORS.contains(&name) => sh_write_targets(words, name),
         _ => Vec::new(),
     }
 }
@@ -3201,13 +3780,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&c.exempt, &p.exempt), "no exemption, no shared set");
         assert!(!Arc::ptr_eq(&c.exempt, &o.exempt), "another exemption, another set");
         let k = "/policy-exempt-cache-test/repo/guarded/mine/x";
-        let mut st = St {
-            cwd: PathBuf::from("/policy-exempt-cache-test/repo"),
-            cwd_known: true,
-            nest: 0,
-            inexact: false,
-            segments: 0,
-        };
+        let mut st = St::new(PathBuf::from("/policy-exempt-cache-test/repo"));
         assert!(c.protected.hits(k, Reach::File, false));
         assert!(c.exempt_covers(k, Reach::File, false, true, &st));
         assert!(

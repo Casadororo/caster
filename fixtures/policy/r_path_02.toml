@@ -81,3 +81,155 @@ path = "{root}/repo/docs/process/briefs/G1-S3.md"
 access = "write"
 actor = "brief_writer"
 expect = "allow"
+
+# SEC.a: write targets whose key may not be what the shell writes, refused for want of proof (fail closed).
+
+[[case]]
+command = "rm -rf {build/x,../outside}"
+expect = "deny"
+note = "a brace word is the words bash makes of it"
+
+[[case]]
+command = "{rm,-rf,../outside}"
+expect = "deny"
+note = "a brace that makes the command itself"
+
+[[case]]
+command = "rm -rf build/{1..100}"
+expect = "deny"
+note = "a brace this model does not expand (more than 64 words)"
+
+[[case]]
+command = "mkdir -p build/{a,b}/{c,d}"
+expect = "allow"
+
+[[case]]
+command = "tee build/.?/.?/x < /dev/null"
+expect = "deny"
+note = "a glob that may match `..` (dash, bash before 5.2)"
+
+[[case]]
+command = "rm -rf build/*/../x"
+expect = "deny"
+note = "a glob before `..`, which a link among its matches leads elsewhere"
+
+[[case]]
+command = "rm -rf build/@(..)/x"
+expect = "deny"
+note = "an extended glob"
+
+[[case]]
+command = "rm -rf !(src)"
+expect = "deny"
+note = "an extended glob as an argument, not a negated subshell"
+
+[[case]]
+command = "rm -rf ~-/x"
+expect = "deny"
+note = "`~-` is $OLDPWD"
+
+[[case]]
+command = "touch ~root/x"
+expect = "deny"
+
+[[case]]
+command = "echo x > build/new/../x"
+expect = "deny"
+note = "`..` after a directory that does not exist yet, which an earlier command may make a link"
+
+[[case]]
+command = "ln -s ../../outside build/l"
+expect = "deny"
+note = "a link to outside the worktree, which a later write in the command would go through"
+
+[[case]]
+command = "ln -s /tmp build/t && echo x > build/t/x"
+expect = "deny"
+
+[[case]]
+command = "function f { touch ../x; }"
+expect = "deny"
+
+[[case]]
+command = "trap 'touch ../x' EXIT"
+expect = "deny"
+
+[[case]]
+command = "echo x > build/.../x"
+os = "windows"
+expect = "deny"
+note = "a component Windows reads as nothing"
+
+[[case]]
+command = "touch build/*.txt build/a.{rs,md}"
+expect = "allow"
+
+[[case]]
+command = "tar -xPf build/a.tar -C build/out"
+expect = "deny"
+note = "-P keeps absolute member names"
+
+[[case]]
+command = "unzip -: build/a.zip -d build/out"
+expect = "deny"
+note = "-: keeps ../ in member names"
+
+[[case]]
+command = "unzip -l build/a.zip"
+expect = "allow"
+note = "a listing writes nothing"
+
+# SEC.a, after the review: option spellings that hide a path, other extractors, Windows short names.
+
+[[case]]
+command = "unzip -od.caster build/a.zip"
+expect = "deny"
+note = "-d bundled after another option"
+
+[[case]]
+command = "cp -rt .caster build/x"
+expect = "deny"
+note = "-t bundled after another option"
+
+[[case]]
+command = "tar xfC build/a.tar build/out"
+expect = "deny"
+note = "an old-style bundle whose C takes an argument in turn"
+
+[[case]]
+command = "tar -xf build/a.tar -T build/list"
+expect = "deny"
+note = "a file list may hold -C"
+
+[[case]]
+command = "bsdtar xf build/a.tar --absolute-paths -C build/out"
+expect = "deny"
+
+[[case]]
+command = "tar -xf build/a.tar -C build/out --abs"
+expect = "deny"
+note = "an abbreviated --absolute-names"
+
+[[case]]
+command = "cpio -idv < build/a.cpio"
+expect = "deny"
+
+[[case]]
+command = "unar build/a.rar"
+expect = "deny"
+
+[[case]]
+command = "New-Item -ItemType s -Path build/x -Target ../../outside"
+shell = "powershell"
+expect = "deny"
+note = "s is SymbolicLink"
+
+[[case]]
+command = "echo x > CASTER~1/a"
+os = "windows"
+expect = "deny"
+note = "a short name of a directory this check cannot see"
+
+[[case]]
+command = "unzip -o build/a.zip -d build/out"
+expect = "allow"

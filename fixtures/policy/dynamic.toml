@@ -61,3 +61,71 @@ expect = "allow"
 command = "echo 'unterminated"
 spec = { fail = "open" }
 expect = "allow"
+
+# SEC.a: after a change of directory the model cannot follow, a subagent's write is refused (the cwd is unknown).
+# In these tables no directory exists, so every `cd` may fail; crates/caster-policy/tests/policy_tables.rs runs
+# the cases where it exists.
+
+[[case]]
+command = "cd src && rm -rf x"
+expect = "deny"
+note = "CDPATH may send `cd src` elsewhere"
+
+[[case]]
+command = "cd ./build && echo x > y"
+expect = "deny"
+note = "the directory does not exist, so the cd may fail and leave the cwd as it was"
+
+[[case]]
+command = "cd /tmp && (cd {root}/wt/lane) && rm -rf x"
+expect = "deny"
+note = "a cd in a subshell does not outlast it"
+
+[[case]]
+command = "cd /tmp; cd {root}/wt/lane | true; rm -rf x"
+expect = "deny"
+
+[[case]]
+command = "if true; then cd {root}/wt/lane; fi; rm -rf x"
+expect = "deny"
+
+[[case]]
+command = "source build/env.sh; rm -rf build/x"
+expect = "deny"
+
+[[case]]
+command = ". build/env.sh && touch build/x"
+expect = "deny"
+
+[[case]]
+command = "f() { cd /tmp; }; cd {root}/wt/lane; f; rm -rf x"
+expect = "deny"
+
+[[case]]
+command = "trap 'cd {root}/wt/lane/src' DEBUG; rm -rf build/x"
+expect = "deny"
+
+[[case]]
+command = "git -c 'alias.x=!rm -rf build/y' x"
+expect = "deny"
+note = "a `!` alias runs from the top of the work tree"
+
+[[case]]
+command = "/bin/r? -rf build/x"
+expect = "deny"
+note = "a command name the shell expands"
+
+[[case]]
+command = "Push-Location src; Remove-Item -Recurse x"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "cd src && rm -rf x"
+actor = "orchestrator"
+expect = "allow"
+
+[[case]]
+command = "[ -d build ] && echo ok > build/log"
+expect = "allow"
+note = "`[` is the test command, not a glob"

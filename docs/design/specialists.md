@@ -768,7 +768,8 @@ failing artifact (the DPS table, the trace), never a commit.
 - **Schema 2.** A file holding these tables must say `schema = 2`, so a 0.2 binary refuses it (`ConfigSchemaNewer`,
   `crates/caster-core/src/config.rs:850-866`) instead of dropping them with a CFG020 warning (`config.rs:683-712`) and
   losing protection.
-- **Protection.** `protected_paths` (`crates/caster-core/src/config.rs:219-226`) appends each specialist's `canon/**`
+- **Protection.** `protected_paths` (`crates/caster-core/src/config.rs:219-226`) appends `specialists/*/canon/**` and
+  `specialists/*/proof/**` (every directory under `specialists/`, declared or not: SEC.a), each specialist's `canon/**`
   and `proof/**` and the instrument paths; the hooks (`spec.rs:289`), the merge (`merge.rs:162`, `:230`) and
   `fix_scope` (`crates/caster-merge/src/review.rs:632`) already call it.
 - **Codes.** Exam content is checked by the exam lint, never as a config error, so a bad exam cannot make the trusted

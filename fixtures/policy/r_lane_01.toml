@@ -66,3 +66,8 @@ expect = "allow"
 [[case]]
 command = "caster gate run --detach"
 expect = "allow"
+
+[[case]]
+command = "coproc cargo test"
+expect = "deny"
+note = "SEC.a: a coprocess runs in the background, and its command was dropped with the keyword before"

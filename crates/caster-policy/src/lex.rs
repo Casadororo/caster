@@ -93,6 +93,12 @@ pub(crate) struct Word {
     pub block: bool,
     /// The word calls a .NET member: `$f.Delete()`, `[IO.File]::WriteAllText(...)`, `$items.ForEach('x')`.
     pub invokes: bool,
+    /// sh: the word holds an unquoted `{`, or is one of the words a brace expansion made (`{a,b}`, `{1..3}`).
+    pub brace: bool,
+    /// sh: the word holds an extended glob (`@(..)`, `+(.)`, `!(x)`), which a shell with `extglob` expands.
+    pub extglob: bool,
+    /// sh: part of the text is the value of a variable the lexer knew, put in before brace expansion would run.
+    pub substituted: bool,
 }
 
 impl AsRef<str> for Word {
@@ -165,6 +171,12 @@ pub(crate) struct Seg {
     /// `[IO.File]::WriteAllText(...)`) or an assignment to a member or provider path (`$f.IsReadOnly = 1`,
     /// `${c:.txt} = 'x'`). The segment is kept even when its words are an expression and were dropped.
     pub net_member: bool,
+    /// sh: the segment may run in a subshell or only on a condition: inside `( )`, a compound command (`{ }`,
+    /// `if`, a loop, `case`) or a pipeline. A change of directory there may not outlast it, or may not happen.
+    pub scoped: bool,
+    /// sh: a function was defined here (no words): a later command may be its name and run its body, which can
+    /// change the directory unseen.
+    pub funcdef: bool,
     /// The PowerShell code a `pwsh -Command` or `-EncodedCommand` wrapper ran this segment from (decoded), or the
     /// whole PowerShell tool command for its .NET member calls and WMI or CIM process calls, for the rules that
     /// judge the whole line rather than one command (R-OWN-01's desktop-app check).
@@ -305,6 +317,7 @@ impl WordBuf {
             if i > 0 {
                 self.break_word();
             }
+            self.cur.substituted = true;
             self.push_str(part);
         }
         if value.ends_with(ws) {
@@ -342,6 +355,69 @@ struct Lx {
     heredocs: Vec<Heredoc>,
     /// The segment being finished follows a `|`, so a PowerShell `foreach` is `ForEach-Object`, not the loop.
     after_pipe: bool,
+    /// sh: the word being read is an argument or a redirection target, not a command name: `!(` there opens an
+    /// extended glob, not a negated subshell.
+    in_args: bool,
+    /// sh: compound commands open around the segment being finished (`{`, `if`, `while`, `until`, `for`,
+    /// `select`, `case`), for [`Seg::scoped`].
+    compound: u32,
+    /// sh: the segment being finished is inside `( )` or a pipeline, for [`Seg::scoped`].
+    in_subshell: bool,
+}
+
+/// The words bash makes of one sh word by brace expansion ([`crate::brace`]), each still marked [`Word::brace`]. A
+/// word whose braces it cannot expand exactly stays one word, marked computed: a quoted, escaped or substituted part
+/// beside them (the text no longer shows which braces bash sees), or a form `brace::expand` does not take.
+fn expand_braces(w: Word) -> Vec<Word> {
+    if !w.brace {
+        return vec![w];
+    }
+    match crate::brace::expand(&w.text) {
+        Some(words) if words.len() == 1 && words[0] == w.text => vec![w],
+        Some(words) if !w.quoted && !w.dynamic && !w.substituted => words
+            .into_iter()
+            .map(|text| Word {
+                glob: w.glob && text.contains(['*', '?', '[']),
+                text,
+                ..w.clone()
+            })
+            .collect(),
+        _ => vec![Word { dynamic: true, ..w }],
+    }
+}
+
+/// sh: the command name is a pattern the shell expands (`/bin/r?`, `@(rm)`), so what runs is only known then. A
+/// lone `[` (the test command) or a `[` without its `]` is no pattern.
+fn sh_command_glob(seg: &Seg, w0: &Word) -> bool {
+    let t = w0.text.as_str();
+    seg.dialect == Dialect::Sh
+        && (w0.extglob || (w0.glob && (t.contains(['*', '?']) || t.find('[').is_some_and(|i| t[i..].contains(']')))))
+}
+
+/// The sh keywords that open a compound command, and those that close one.
+const SH_OPENERS: &[&str] = &["{", "if", "while", "until", "for", "select", "case"];
+const SH_CLOSERS: &[&str] = &["}", "fi", "done", "esac"];
+
+/// PowerShell: a statement that starts with this word is an expression, not a command: a number (`7`, `0x1F`,
+/// `1.5e3`, `10kb`, `5d`) or a range (`1..5`). A word that only starts with a digit (`7z`) names a command.
+fn ps_number(t: &str) -> bool {
+    if !t.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    if t.contains("..") {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    let t = ["kb", "mb", "gb", "tb", "pb"]
+        .iter()
+        .find_map(|m| lower.strip_suffix(m))
+        .unwrap_or(&lower);
+    if let Some(hex) = t.strip_prefix("0x") {
+        let hex = hex.trim_end_matches(['l', 'u', 'y', 's', 'n']);
+        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    let t = t.trim_end_matches(['d', 'l', 'u', 'y', 's', 'n']);
+    !t.is_empty() && t.parse::<f64>().is_ok()
 }
 
 fn is_name(s: &str) -> bool {
@@ -405,7 +481,7 @@ const SH_LEAD_KEYWORDS: &[&str] = &[
     "!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac",
 ];
 
-const SH_STATEMENTS: &[&str] = &["for", "select", "case", "function", "[[", "]]", "in", "coproc"];
+const SH_STATEMENTS: &[&str] = &["for", "select", "case", "[[", "]]", "in"];
 
 const PWSH_KEYWORDS: &[&str] = &[
     "if",
@@ -461,6 +537,9 @@ impl Lx {
             nest,
             heredocs: Vec::new(),
             after_pipe: false,
+            in_args: false,
+            compound: 0,
+            in_subshell: false,
         }
     }
 
@@ -572,6 +651,14 @@ impl Lx {
 
     /// Parses commands up to `term` (consumed) or the end of input.
     fn parse_list(&mut self, term: Option<char>, depth: u8, env: &mut Env) -> R<()> {
+        // A nested list (`$( )`) counts its own compound commands.
+        let outer = std::mem::take(&mut self.compound);
+        let out = self.parse_list_in(term, depth, env);
+        self.compound = outer;
+        out
+    }
+
+    fn parse_list_in(&mut self, term: Option<char>, depth: u8, env: &mut Env) -> R<()> {
         let mut parens = 0u32;
         let mut piped = false;
         loop {
@@ -628,6 +715,7 @@ impl Lx {
             let raw = self.parse_command(depth, env, term)?;
             let sep = self.read_sep();
             self.after_pipe = piped;
+            self.in_subshell = parens > 0 || piped || sep == Sep::Pipe;
             self.finish(raw, sep, depth, env)?;
             piped = sep == Sep::Pipe;
             if self.pos == start {
@@ -697,7 +785,9 @@ impl Lx {
                 continue;
             }
             let before = self.pos;
+            self.in_args = !raw.words.is_empty();
             let words = self.read_word(depth, env)?;
+            self.in_args = false;
             if self.pos == before {
                 break;
             }
@@ -710,7 +800,7 @@ impl Lx {
                     raw.assigns.push((k, v, w.dynamic));
                     continue;
                 }
-                raw.words.push(w);
+                raw.words.extend(expand_braces(w));
             }
         }
         Ok(raw)
@@ -879,9 +969,19 @@ impl Lx {
         };
         let stdout = to_stdout && op != RedirOp::Read;
         self.skip_blanks();
-        let words = self.read_word(depth, env)?;
-        let Some(target) = words.into_iter().next() else {
+        let in_args = std::mem::replace(&mut self.in_args, true);
+        let words = self.read_word(depth, env);
+        self.in_args = in_args;
+        let Some(target) = words?.into_iter().next() else {
             return Err(self.err("a redirection has no target"));
+        };
+        // A target that expands to several words is an error in bash, which then writes nothing: computed here.
+        let target = match expand_braces(target.clone()).as_slice() {
+            [one] => one.clone(),
+            _ => Word {
+                dynamic: true,
+                ..target
+            },
         };
         Ok(Some(vec![Redir { op, stdout, target }]))
     }
@@ -898,7 +998,10 @@ impl Lx {
 
     fn read_word_sh(&mut self, depth: u8, env: &Env) -> R<Vec<Word>> {
         let mut wb = WordBuf::default();
+        // The last character read is an unquoted `?`, `*`, `+`, `@` or `!`: a `(` after it opens an extended glob.
+        let mut glob_opener = false;
         while let Some(c) = self.peek() {
+            let opener = std::mem::take(&mut glob_opener);
             match c {
                 ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | ')' => break,
                 '(' => {
@@ -921,6 +1024,13 @@ impl Lx {
                                 _ => {}
                             }
                         }
+                        continue;
+                    }
+                    // An extended glob (`@(..)`, `x/+(.)`, `!(keep)` as an argument), which bash reads as one word
+                    // with `extglob` set and refuses without it. A command that starts with `!(` is a negated
+                    // subshell instead.
+                    if opener && (wb.cur.text != "!" || self.in_args) {
+                        self.read_extglob(&mut wb)?;
                         continue;
                     }
                     break;
@@ -969,14 +1079,46 @@ impl Lx {
                     self.bump();
                     wb.cur.glob = true;
                     wb.push_char(c);
+                    glob_opener = c != '[';
                 }
                 _ => {
                     self.bump();
+                    wb.cur.brace |= c == '{';
                     wb.push_char(c);
+                    glob_opener = matches!(c, '+' | '@' | '!');
                 }
             }
         }
         Ok(wb.finish())
+    }
+
+    /// The body of an extended glob, from its `(` to the matching `)`, into the word.
+    fn read_extglob(&mut self, wb: &mut WordBuf) -> R<()> {
+        let mut level = 0u32;
+        loop {
+            let Some(x) = self.next_char() else {
+                return Err(self.err("an extended glob is not closed"));
+            };
+            wb.push_char(x);
+            match x {
+                '\\' => {
+                    if let Some(y) = self.next_char() {
+                        wb.push_char(y);
+                    }
+                }
+                '(' => level += 1,
+                ')' => {
+                    level -= 1;
+                    if level == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        wb.cur.extglob = true;
+        wb.cur.glob = true;
+        Ok(())
     }
 
     fn read_dquote_sh(&mut self, wb: &mut WordBuf, depth: u8, env: &Env) -> R<()> {
@@ -1011,7 +1153,10 @@ impl Lx {
 
     fn substitute(&self, wb: &mut WordBuf, name: &str, quoted: bool, written: &str) {
         match self.vars.get(name) {
-            Some(value) if quoted => wb.push_str(value),
+            Some(value) if quoted => {
+                wb.cur.substituted = true;
+                wb.push_str(value);
+            }
             Some(value) => wb.split_value(value),
             None => {
                 wb.cur.dynamic = true;
@@ -1649,12 +1794,22 @@ impl Lx {
 
     fn finish(&mut self, raw: Raw, sep: Sep, depth: u8, env: &mut Env) -> R<()> {
         if raw.funcdef {
-            return Ok(());
+            // `name()`: its body follows as segments of its own; this marks where the function came to exist.
+            let mark = Seg {
+                depth,
+                sep,
+                dialect: self.dialect,
+                funcdef: true,
+                scoped: self.compound > 0 || self.in_subshell,
+                ..Seg::default()
+            };
+            return self.emit(mark);
         }
         let mut words = raw.words;
         let mut prefix: Env = Vec::new();
         let mut call = raw.call;
         let mut net_member = self.dialect == Dialect::Pwsh && words.iter().any(|w| w.invokes);
+        let (mut funcdef, mut detached) = (false, false);
         for (k, v, dynamic) in &raw.assigns {
             prefix.push((k.clone(), v.clone()));
             if words.is_empty() && !dynamic {
@@ -1663,9 +1818,30 @@ impl Lx {
         }
         match self.dialect {
             Dialect::Sh => {
-                while let Some(w0) = words.first() {
-                    if !w0.quoted && SH_LEAD_KEYWORDS.contains(&w0.text.as_str()) {
+                while let Some(w0) = words.first().filter(|w| !w.quoted) {
+                    let t = w0.text.as_str();
+                    if SH_LEAD_KEYWORDS.contains(&t) {
+                        if SH_OPENERS.contains(&t) {
+                            self.compound += 1;
+                        } else if SH_CLOSERS.contains(&t) {
+                            self.compound = self.compound.saturating_sub(1);
+                        }
                         words.remove(0);
+                    } else if t == "function" {
+                        // `function NAME [{] body...`: the body's first command may follow on this segment.
+                        funcdef = true;
+                        words.drain(..words.len().min(2));
+                    } else if t == "coproc" {
+                        // `coproc [NAME] command`: the command runs in the background (a NAME only before a
+                        // compound command).
+                        detached = true;
+                        words.remove(0);
+                        if words
+                            .get(1)
+                            .is_some_and(|w| !w.quoted && SH_OPENERS.contains(&w.text.as_str()))
+                        {
+                            words.remove(0);
+                        }
                     } else {
                         break;
                     }
@@ -1674,6 +1850,9 @@ impl Lx {
                     && !w0.quoted
                 {
                     if SH_STATEMENTS.contains(&w0.text.as_str()) {
+                        if SH_OPENERS.contains(&w0.text.as_str()) {
+                            self.compound += 1;
+                        }
                         words.clear();
                     } else if matches!(
                         w0.text.as_str(),
@@ -1707,6 +1886,17 @@ impl Lx {
             }
         }
         let has_prefix = !prefix.is_empty();
+        let scoped = self.dialect == Dialect::Sh && (self.compound > 0 || self.in_subshell);
+        if funcdef {
+            let mark = Seg {
+                depth,
+                dialect: self.dialect,
+                funcdef: true,
+                scoped,
+                ..Seg::default()
+            };
+            self.emit(mark)?;
+        }
         let seg = Seg {
             words,
             env: full_env,
@@ -1715,6 +1905,8 @@ impl Lx {
             sep,
             dialect: self.dialect,
             net_member,
+            detached,
+            scoped,
             ..Seg::default()
         };
         if seg.words.is_empty() && !has_prefix && seg.redirects.is_empty() && !seg.net_member {
@@ -1773,7 +1965,7 @@ impl Lx {
                 || w0.text.starts_with('@')
                 || w0.text.starts_with('[')
                 || (w0.dynamic && !w0.block)
-                || w0.text.starts_with(|c: char| c.is_ascii_digit())
+                || ps_number(&w0.text)
                 || (w0.text.starts_with('-') && w0.text.len() > 1);
             if w0.block || (!*call && expression) {
                 if *call && w0.dynamic {
@@ -1834,7 +2026,7 @@ impl Lx {
             }
         }
         if let Some(w0) = seg.words.first() {
-            if w0.dynamic && !w0.block {
+            if (w0.dynamic && !w0.block) || sh_command_glob(&seg, w0) {
                 seg.dynamic = true;
             }
             if seg.dialect == Dialect::Pwsh {
@@ -1853,12 +2045,32 @@ impl Lx {
         let Some(w0) = seg.words.first() else {
             return Ok(Step::Done);
         };
-        if w0.dynamic {
+        if w0.dynamic || sh_command_glob(seg, w0) {
             return Ok(Step::Done);
         }
         let name = command_name(&w0.text);
         let pwsh = seg.dialect == Dialect::Pwsh;
         match name.as_str() {
+            "trap" if seg.dialect == Dialect::Sh => {
+                // `trap [--] action signal...`: the action is a command string this shell runs later, as `eval`
+                // would. `-` resets, `-l` and `-p` list, and a lone signal resets.
+                let i = if seg.words.get(1).is_some_and(|w| w.text == "--") {
+                    2
+                } else {
+                    1
+                };
+                match seg.words.get(i) {
+                    Some(action) if seg.words.len() > i + 1 && !(action.text.starts_with('-') && !action.quoted) => {
+                        if action.dynamic {
+                            seg.dynamic = true;
+                            return Ok(Step::Done);
+                        }
+                        let text = action.text.clone();
+                        self.wrap_string(seg, &text, Dialect::Sh, self.vars.clone())
+                    }
+                    _ => Ok(Step::Done),
+                }
+            }
             "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "mksh" => self.unwrap_sh(seg),
             "pwsh" | "powershell" => self.unwrap_pwsh(seg),
             "cmd" => self.unwrap_cmd(seg),
@@ -2985,6 +3197,91 @@ mod tests {
         let deep = "sh -c \"sh -c 'sh -c \\\"sh -c true\\\"'\"";
         assert!(split(deep, Shell::Sh).is_err());
         assert!(split("echo $(echo $(echo $(echo $(true))))", Shell::Sh).is_err());
+    }
+
+    /// Bash expands braces first, so the words that run are the expansion's: options, the command and the
+    /// destination included. Quoted braces, `{}` and assignments are no brace expressions; a brace word beside a
+    /// quoted or substituted part, or one too large, is computed.
+    #[test]
+    fn lexer_expands_braces_as_bash_does() {
+        assert_eq!(sh("mv {x,caster.toml}"), vec![v(&["mv", "x", "caster.toml"])]);
+        assert_eq!(sh("{rm,-rf,x}"), vec![v(&["rm", "-rf", "x"])]);
+        assert_eq!(
+            sh("mkdir -p a/{b,c}/{1..2}"),
+            vec![v(&["mkdir", "-p", "a/b/1", "a/b/2", "a/c/1", "a/c/2"])]
+        );
+        assert_eq!(sh("echo '{a,b}' {} x > {y,z}"), vec![v(&["echo", "{a,b}", "{}", "x"])]);
+        let segs = lex(
+            "X={a,b} env; echo \"a b\"/{c,d}; Y=1; echo $Y{c,d}; echo {1..99}",
+            Shell::Sh,
+        )
+        .unwrap();
+        assert_eq!(segs[0].env, vec![("X".to_string(), "{a,b}".to_string())]);
+        assert!(segs[0].words.iter().all(|w| !w.dynamic));
+        for (n, text) in [(1, "a b/{c,d}"), (3, "1{c,d}"), (4, "{1..99}")] {
+            let w = &segs[n].words[1];
+            assert_eq!(segs[n].words.len(), 2, "{text}");
+            assert!(w.dynamic && w.text == text, "{w:?}");
+        }
+        // A redirection target that expands to two words is an error in bash: computed.
+        assert!(segs.iter().all(|s| s.redirects.is_empty()));
+        let segs = lex("echo x > {y,z}", Shell::Sh).unwrap();
+        assert!(segs[0].redirects[0].target.dynamic);
+    }
+
+    /// An extended glob is one word; at a command's start `!(` is a negated subshell. The keywords `function` and
+    /// `coproc` keep the command after them, a trap's action is lexed one level deeper, and a pattern as the command
+    /// name is computed (a lone `[` is the test command).
+    #[test]
+    fn lexer_reads_extended_globs_and_keyword_commands() {
+        let segs = lex("rm -rf x/@(..)/y !(keep)", Shell::Sh).unwrap();
+        assert_eq!(segs.len(), 1);
+        assert!(
+            segs[0].words[2].extglob && segs[0].words[3].extglob,
+            "{:?}",
+            segs[0].words
+        );
+        assert_eq!(sh("!(rm -rf x)"), vec![v(&["rm", "-rf", "x"])]);
+        let segs = lex("function f { rm x; }; coproc cargo test", Shell::Sh).unwrap();
+        assert!(segs[0].funcdef && segs[0].words.is_empty());
+        assert_eq!(segs[1].argv(), v(&["rm", "x"]));
+        assert_eq!(segs[2].argv(), v(&["cargo", "test"]));
+        assert!(segs[2].detached);
+        let segs = lex("f() { cd /tmp; }", Shell::Sh).unwrap();
+        assert!(segs[0].funcdef);
+        let segs = lex("trap 'rm -rf x' EXIT; trap - INT", Shell::Sh).unwrap();
+        assert_eq!(segs[0].argv(), v(&["rm", "-rf", "x"]));
+        assert_eq!(segs[0].depth, 1);
+        assert_eq!(segs[1].argv(), v(&["trap", "-", "INT"]));
+        let segs = lex("/bin/r? x; [ -f x ]; [a]b", Shell::Sh).unwrap();
+        assert_eq!(segs.iter().map(|s| s.dynamic).collect::<Vec<_>>(), [true, false, true]);
+    }
+
+    /// A segment inside `( )`, a pipeline or a compound command is scoped: a `cd` there may not last or not run.
+    #[test]
+    fn lexer_marks_scoped_segments() {
+        let segs = lex(
+            "(cd a); cd b | cat; if x; then cd c; fi; { cd d; }; for i in 1; do cd e; done; cd f",
+            Shell::Sh,
+        )
+        .unwrap();
+        let cds: Vec<(String, bool)> = segs
+            .iter()
+            .filter(|s| s.words.first().is_some_and(|w| w.text == "cd"))
+            .map(|s| (s.words[1].text.clone(), s.scoped))
+            .collect();
+        let want: Vec<(String, bool)> = [
+            ("a", true),
+            ("b", true),
+            ("c", true),
+            ("d", true),
+            ("e", true),
+            ("f", false),
+        ]
+        .iter()
+        .map(|(d, s)| (d.to_string(), *s))
+        .collect();
+        assert_eq!(cds, want);
     }
 
     #[test]

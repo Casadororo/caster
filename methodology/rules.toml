@@ -345,7 +345,12 @@ strength = "hard"
 applies_to = ["lane", "fixer", "subagent"]
 audience = "all"
 enforced_by = ["hook:pre-tool-use", "cli:merge.stage"]
-tests = ["policy_table_r_lane_04", "protected_path_write_denied", "merge_stage_refuses_protected"]
+tests = [
+    "policy_table_r_lane_04",
+    "protected_path_write_denied",
+    "merge_stage_refuses_protected",
+    "shell_shapes_the_model_cannot_place_denied",
+]
 
 [[rule]]
 id = "R-PATH-01"
@@ -367,7 +372,11 @@ strength = "soft"
 applies_to = ["lane", "fixer", "brief_writer"]
 audience = "claude"
 enforced_by = ["hook:pre-tool-use"]
-tests = ["policy_table_r_path_02"]
+tests = [
+    "policy_table_r_path_02",
+    "shell_model_places_writes_through_existing_dirs_and_links",
+    "shell_shapes_the_model_cannot_place_denied",
+]
 
 [[rule]]
 id = "R-PATH-03"

@@ -8,8 +8,9 @@
 //! at most 64 alternatives) are expanded, a path glob is split on `/`, a segment `**` stands for any number of
 //! segments (a trailing one for at least one: `a/**` matches `a/b`, not `a`), and two segments overlap when some
 //! string matches both, decided exactly for literals, `*` and `?`. A segment with a character class `[..]`
-//! overlaps only an identical segment, and a glob that cannot be expanded overlaps nothing. Paths compare
-//! case-sensitively and a trailing `/` means `/**`. Slice ID globs are one segment, compared the same way.
+//! overlaps only an identical segment, and a glob that cannot be expanded overlaps nothing. Paths compare with case
+//! ignored on every platform (Windows and macOS fold it, and so does the merge's protection) and a trailing `/`
+//! means `/**`. Slice ID globs are one segment, compared the same way but case-sensitively.
 //!
 //! **Inside** (`CFG033`, `CFG035`) is a structural test that errs towards "inside" for `CFG033` (a class path that
 //! the owns globs might cover is not refused) and towards "not inside" for `CFG035` (a produced path is refused
@@ -461,9 +462,12 @@ pub(crate) fn glob_overlap_ids(a: &str, b: &str) -> bool {
     xs.iter().any(|x| ys.iter().any(|y| seg_overlap(x, y)))
 }
 
-/// Whether some path matches both globs.
+/// Whether some path matches both globs, case ignored: on Windows and on a case-insensitive macOS volume two globs
+/// that differ only in case name the same files, the merge's protection folds case the same way, and one config
+/// gets one verdict on every platform.
 pub(crate) fn glob_overlap_paths(a: &str, b: &str) -> bool {
-    let (Some(xs), Some(ys)) = (alternatives(a), alternatives(b)) else {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let (Some(xs), Some(ys)) = (alternatives(&a), alternatives(&b)) else {
         return false;
     };
     xs.iter().any(|x| ys.iter().any(|y| segs_overlap(x, y)))

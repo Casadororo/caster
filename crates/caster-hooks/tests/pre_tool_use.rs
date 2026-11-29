@@ -465,6 +465,72 @@ fn protected_path_write_denied() {
     ));
 }
 
+/// The shapes the shell model cannot place, on a real file system with the trusted config: a link and `..`, a
+/// hard link, an archive's members, a brace list, a specialist directory no config declares, a `cd` the shell may
+/// read through `CDPATH`, a sourced script, and (on Windows) a name with a trailing dot or a stream. Each is
+/// denied, by the rule that fires; the plain shapes beside them still pass.
+#[test]
+fn shell_shapes_the_model_cannot_place_denied() {
+    let w = World::new();
+    let lane = w.lane_agent();
+    let build = w.lane.join("build");
+    let outside = w.scratch().join("outside").join("deep");
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let link = build.join("l");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    // A symbolic link needs a privilege on Windows; a directory junction does not.
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(&outside, &link).is_ok()
+        || std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .is_ok_and(|o| o.status.success());
+    assert!(
+        linked,
+        "the test needs a link (a symbolic link, or a junction on Windows)"
+    );
+    for (cmd, rule) in [
+        // `build/l/..` is the link target's parent, outside the worktree.
+        ("echo x > build/l/../escaped.txt", "R-PATH-02"),
+        ("rm -rf build/l/..", "R-PATH-02"),
+        ("cd ./build/l/.. && touch escaped.txt", "R-PATH-02"),
+        ("ln caster.toml build/hard", "R-LANE-04"),
+        ("ln -s ../caster.toml build/soft", "R-LANE-04"),
+        ("rm -rf specialists/zzz", "R-LANE-04"),
+        ("rm -rf {build/x,caster.toml}", "R-LANE-04"),
+        ("tar -xf build/a.tar", "R-LANE-04"),
+        ("unzip build/a.zip", "R-LANE-04"),
+        ("tee build/.?/.?/x < /dev/null", "R-PATH-02"),
+        ("cd build && echo x > y.txt", "DYNAMIC"),
+        ("source build/env.sh; rm -rf build/x", "DYNAMIC"),
+    ] {
+        assert_denied(&w.bash(&lane, cmd), rule);
+    }
+    for cmd in [
+        "cd ./build && echo x > y.txt",
+        "echo x > build/new.txt",
+        "mkdir -p build/{a,b}",
+        "tar -xf build/a.tar -C build/out",
+    ] {
+        assert_passed(&w.bash(&lane, cmd));
+    }
+    #[cfg(windows)]
+    {
+        assert_denied(&w.bash(&lane, "echo x > 'caster.toml.'"), "R-LANE-04");
+        let stream = format!("{}::$DATA", w.at_lane("AGENTS.md"));
+        assert_denied(
+            &w.pre(&lane, "Write", json!({"file_path": stream, "content": "x"})),
+            "R-LANE-04",
+        );
+    }
+}
+
 #[test]
 fn reviewer_reads_of_reviews_denied() {
     let w = World::new();

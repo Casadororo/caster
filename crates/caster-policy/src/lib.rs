@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod brace;
 mod engine;
 pub mod git;
 pub mod lex;

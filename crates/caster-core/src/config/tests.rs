@@ -832,8 +832,8 @@ fn protected_paths_expand_the_path_keys() {
     ];
     assert_eq!(
         protected_paths(&c),
-        ["process/briefs/**"],
-        "@ops and unknown keys are dropped"
+        ["process/briefs/**", "specialists/*/canon/**", "specialists/*/proof/**"],
+        "@ops and unknown keys are dropped; every specialist directory is protected"
     );
 }
 
@@ -914,6 +914,8 @@ fn specialist_dir_is_protected() {
     let p = Project::load(&write_cfg(tmp.path(), TEAM_CFG)).unwrap();
     assert!(p.cfg.guard.protected_paths.is_empty(), "the owner's list is empty");
     let appended = [
+        "specialists/*/canon/**",
+        "specialists/*/proof/**",
         "specialists/alpha/canon/**",
         "specialists/alpha/proof/**",
         "specialists/head/canon/**",
@@ -949,20 +951,31 @@ fn specialist_dir_is_protected() {
     want.extend(appended.iter().filter(|g| **g != "bench/budgets.toml"));
     assert_eq!(protected_paths(&c), want);
 
-    // An ID is matched literally: a glob character in it neither widens nor breaks the pattern.
+    // An ID is matched literally: a glob character in it neither widens nor breaks the pattern. The directory of
+    // a specialist no config declares is protected all the same, by the `specialists/*` globs.
     let mut c = valid();
     c.guard.protected_paths = Vec::new();
     c.specialists.insert("a*".into(), SpecialistSection::default());
     let globs = protected_paths(&c);
-    assert!(protects(&globs, "specialists/a*/canon/notes.md"), "{globs:?}");
-    assert!(!protects(&globs, "specialists/ab/canon/notes.md"), "{globs:?}");
+    let own: Vec<String> = globs
+        .iter()
+        .filter(|g| !g.starts_with("specialists/*/"))
+        .cloned()
+        .collect();
+    assert!(protects(&own, "specialists/a*/canon/notes.md"), "{own:?}");
+    assert!(!protects(&own, "specialists/ab/canon/notes.md"), "{own:?}");
+    assert!(protects(&globs, "specialists/ab/canon/notes.md"), "{globs:?}");
+    assert!(protects(&globs, "specialists/zzz/proof/exam.toml"), "{globs:?}");
 
     // An instrument glob is trimmed, so every matcher reads the same one; one that names no path of the
     // repository protects nothing and makes the config invalid.
     c.specialists.clear();
     c.schema = 2;
     c.proof.instrument_paths = vec![" bench/judges/** ".into()];
-    assert_eq!(protected_paths(&c), ["bench/judges/**"]);
+    assert_eq!(
+        protected_paths(&c),
+        ["specialists/*/canon/**", "specialists/*/proof/**", "bench/judges/**"]
+    );
     assert!(validate(&c).is_empty(), "{:?}", validate(&c));
     for bad in ["/bench/**", "../judges/**", "bench/../../x", "@ops/judges/**"] {
         c.proof.instrument_paths = vec![bad.into()];
@@ -976,9 +989,12 @@ fn specialist_dir_is_protected() {
     }
     c.proof.instrument_paths.clear();
 
-    // With no specialist and no instrument nothing is appended, and the built-in defaults cover every specialist
-    // and the instruments' usual home.
-    assert!(protected_paths(&c).is_empty());
+    // With no specialist and no instrument only every specialist's directories are appended, and the built-in
+    // defaults cover them and the instruments' usual home.
+    assert_eq!(
+        protected_paths(&c),
+        ["specialists/*/canon/**", "specialists/*/proof/**"]
+    );
     let defaults = protected_paths(&valid());
     for path in [
         "specialists/any/canon/charter.md",
@@ -1253,6 +1269,9 @@ fn cfg030_overlapping_owns_between_specialists() {
         ("docs/{guide,ref}/**", "docs/ref/**"),
         ("src/core/", "src/core/x/y.rs"),
         ("**/*.png", "docs/guide/*.png"),
+        // Case: one directory on Windows and on a case-insensitive macOS volume (SEC.a).
+        ("Src/**", "src/**"),
+        ("docs/Guide/*.MD", "docs/guide/*.md"),
     ] {
         let mut c = team();
         spec(&mut c, "alpha").owns = vec![mine.into()];
@@ -1294,7 +1313,6 @@ fn cfg030_overlapping_owns_between_specialists() {
         ("src/a?/**", "src/b?/**"),
         ("src/[ab]/**", "src/[cd]/**"),
         ("src/{a,b}/**", "src/{c,d}/**"),
-        ("Src/**", "src/**"),
     ] {
         let mut c = team();
         spec(&mut c, "alpha").owns = vec![mine.into()];

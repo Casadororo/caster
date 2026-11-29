@@ -228,12 +228,16 @@ pub fn ops_root(user: &UserConfig) -> PathBuf {
         .join("ops")
 }
 
-/// The protected path globs: `guard.protected_paths` with every `{paths.<key>}` expanded, then each specialist's
-/// `specialists/<id>/canon/**` and `specialists/<id>/proof/**` and every `[proof] instrument_paths` glob. The
-/// appended globs hold whatever `guard.protected_paths` says, an empty list included: the locks on a specialist's
-/// canon, its proof and the instruments rest on them (docs/design/specialists.md §3.1, §7.7). A pattern that expands
-/// into the ops dir (`@ops/`) or names an unknown key is dropped: the ops dir is protected on its own, and
-/// [`validate`] reports the key.
+/// Every specialist's canon and exam, whether or not a config declares the specialist.
+const SPECIALIST_DIRS: [&str; 2] = ["specialists/*/canon/**", "specialists/*/proof/**"];
+
+/// The protected path globs: `guard.protected_paths` with every `{paths.<key>}` expanded, then
+/// `specialists/*/canon/**` and `specialists/*/proof/**` (every directory under `specialists/`, configured or not),
+/// each specialist's `specialists/<id>/canon/**` and `specialists/<id>/proof/**` and every `[proof]
+/// instrument_paths` glob. The appended globs hold whatever `guard.protected_paths` says, an empty list included:
+/// the locks on a specialist's canon, its proof and the instruments rest on them (docs/design/specialists.md §3.1,
+/// §7.7). A pattern that expands into the ops dir (`@ops/`) or names an unknown key is dropped: the ops dir is
+/// protected on its own, and [`validate`] reports the key.
 pub fn protected_paths(cfg: &ProjectConfig) -> Vec<String> {
     let mut out: Vec<String> = cfg
         .guard
@@ -242,7 +246,9 @@ pub fn protected_paths(cfg: &ProjectConfig) -> Vec<String> {
         .filter_map(|p| expand_paths(p, cfg).ok())
         .filter(|p| !p.starts_with("@ops/") && !p.trim().is_empty())
         .collect();
-    let mut appended: Vec<String> = Vec::new();
+    // Every directory under `specialists/`, configured or not, as the merge's `CHARTER_SCOPE` reads them
+    // ([`charter_scoped`]): no lane seeds the canon or exam of a specialist not hired yet.
+    let mut appended: Vec<String> = SPECIALIST_DIRS.iter().map(|g| g.to_string()).collect();
     for id in cfg.specialists.keys() {
         // The ID is a table key, matched literally: a glob character in it never widens or breaks the pattern.
         let dir = format!("specialists/{}", globset::escape(id));

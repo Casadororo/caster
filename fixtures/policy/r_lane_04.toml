@@ -109,3 +109,214 @@ expect = "deny"
 command = "cp NOTES.md docs/"
 expect = "allow"
 note = "docs/NOTES.md is not protected, though docs/process/ is"
+
+# SEC.a: shapes the shell model did not place. Bash expands braces before anything else, so their words are the
+# words that run; a directory below a pattern's literal can hold what the pattern names, configured or not.
+
+[[case]]
+command = "rm -rf {build/x,.caster}"
+expect = "deny"
+note = "a brace that names a protected tree"
+
+[[case]]
+command = "mv {build/x,caster.toml}"
+expect = "deny"
+note = "the brace makes the destination: mv build/x caster.toml"
+
+[[case]]
+command = "rm -rf specialists/zzz"
+spec = { protected_paths = ["caster.toml", "specialists/*/canon/**", "specialists/*/proof/**"] }
+expect = "deny"
+note = "a specialist directory no config declares holds what the built-in globs name"
+
+[[case]]
+command = "rm -rf specialists/z*"
+spec = { protected_paths = ["caster.toml", "specialists/*/canon/**", "specialists/*/proof/**"] }
+expect = "deny"
+
+[[case]]
+command = "tee specialists/zz?/c?non/x < /dev/null"
+spec = { protected_paths = ["caster.toml", "specialists/*/canon/**", "specialists/*/proof/**"] }
+expect = "deny"
+note = "a glob that may match a protected file below the literal"
+
+[[case]]
+command = "rm -rf build/specialists/zzz"
+spec = { protected_paths = ["caster.toml", "specialists/*/canon/**", "specialists/*/proof/**"] }
+expect = "allow"
+note = "another branch of the tree"
+
+[[case]]
+command = "tar -xf build/a.tar"
+expect = "deny"
+note = "an archive's members land anywhere below the cwd, here the worktree root"
+
+[[case]]
+command = "unzip build/a.zip"
+expect = "deny"
+
+[[case]]
+command = "tar -xf build/a.tar -C build/out"
+expect = "allow"
+
+[[case]]
+command = "ln caster.toml build/x"
+expect = "deny"
+note = "a write through the hard link changes caster.toml"
+
+[[case]]
+command = "ln -s ../caster.toml build/c"
+expect = "deny"
+note = "a symbolic link's target is read from the link's directory"
+
+[[case]]
+command = "cp -l AGENTS.md build/a"
+expect = "deny"
+
+[[case]]
+command = "New-Item -ItemType HardLink -Path build/x -Target caster.toml"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "ln -s src src-link"
+expect = "allow"
+
+[[case]]
+command = "function f { echo x > caster.toml; }"
+expect = "deny"
+note = "the body of a function defined with the keyword"
+
+[[case]]
+command = "trap 'echo x > caster.toml' EXIT"
+expect = "deny"
+note = "a trap's action is a command string"
+
+[[case]]
+command = "echo x > 'caster.toml.'"
+os = "windows"
+expect = "deny"
+note = "Windows drops trailing dots"
+
+[[case]]
+command = "echo x > 'caster.toml::$DATA'"
+os = "windows"
+expect = "deny"
+note = "the main stream of caster.toml"
+
+[[case]]
+command = "Set-Content -Path 'AGENTS.md ' -Value x"
+shell = "powershell"
+os = "windows"
+expect = "deny"
+
+[[case]]
+command = "echo x > docs/process/briefs./G1-S2.md"
+os = "windows"
+expect = "deny"
+
+[[case]]
+path = "{root}/wt/lane/caster.toml."
+access = "write"
+os = "windows"
+expect = "deny"
+
+# SEC.a, after the review: archives from PowerShell, option spellings getopt takes (attached, abbreviated), other
+# archive and link tools.
+
+[[case]]
+command = "tar -xf build/a.tar"
+shell = "powershell"
+expect = "deny"
+note = "tar.exe reads its arguments as from sh"
+
+[[case]]
+command = "unzip build/a.zip -d .caster"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "tar -xf build/a.tar -C build/out"
+shell = "powershell"
+expect = "allow"
+
+[[case]]
+command = "unzip -d.caster build/a.zip"
+expect = "deny"
+note = "the value attached to -d"
+
+[[case]]
+command = "tar --extr -f build/a.tar"
+expect = "deny"
+note = "an abbreviated --extract, to the cwd"
+
+[[case]]
+command = "7z -y x build/a.7z -o.caster"
+expect = "deny"
+note = "the command after a switch"
+
+[[case]]
+command = "7z X build/a.7z"
+expect = "deny"
+
+[[case]]
+command = "gtar -xf build/a.tar"
+expect = "deny"
+
+[[case]]
+command = "jar -f build/a.jar -x"
+expect = "deny"
+
+[[case]]
+command = "7z x build/a.7z -obuild/out"
+expect = "allow"
+
+[[case]]
+command = "cp -t.caster build/x"
+expect = "deny"
+
+[[case]]
+command = "cp --target .caster build/x"
+expect = "deny"
+note = "an abbreviated --target-directory"
+
+[[case]]
+command = "rm --rec specialists/zzz"
+spec = { protected_paths = ["caster.toml", "specialists/*/canon/**", "specialists/*/proof/**"] }
+expect = "deny"
+note = "an abbreviated --recursive"
+
+[[case]]
+command = "sed --in-pl s/a/b/ caster.toml"
+expect = "deny"
+
+[[case]]
+command = "fsutil hardlink create build/x caster.toml"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "New-Item -ItemType h -Path build/x -Target caster.toml"
+shell = "powershell"
+expect = "deny"
+note = "the provider reads the type as a prefix: h is HardLink"
+
+[[case]]
+command = "New-Item -ItemType d -Path build/x"
+shell = "powershell"
+expect = "allow"
+
+[[case]]
+command = "7z x build/a.7z"
+shell = "powershell"
+expect = "deny"
+note = "a word that only starts with a digit names a command in PowerShell"
+
+[[case]]
+command = "curl -sLo caster.toml https://example.invalid/x"
+expect = "deny"
+note = "-o bundled after other letters"
+
+[[case]]
+command = "curl -sLo build/x https://example.invalid/x"
+expect = "allow"
