@@ -20,9 +20,12 @@
 //! | own PID file | `--pid-file <path>` | `FAKE_EXEC_PID_FILE` | none |
 //! | environment dump file (the stream goes on) | `--env-file <path>` | `FAKE_EXEC_ENV_FILE` | none |
 //! | never read stdin | `--no-stdin` | `FAKE_EXEC_NO_STDIN=1` | off |
+//! | what `--version` prints (empty: nothing) | none | `FAKE_EXEC_VERSION` | `0.0.0-fake (Claude Code)` |
+//! | the contract nonce echo | none | `FAKE_EXEC_ECHO` (`auto`, `off`, or a line to echo instead) | `auto` |
 //!
-//! In a script, `{id}`, `{session}`, `{cwd}`, `{prompt}` and `{head}` (the cwd's `HEAD` after the commit, empty
-//! outside a repository) are replaced (JSON-escaped). `env-dump` prints one JSON object
+//! In a script, `{id}`, `{session}`, `{cwd}`, `{prompt}`, `{head}` (the cwd's `HEAD` after the commit, empty
+//! outside a repository) and `{nonce}` (the contract nonce of the `--append-system-prompt-file` file, empty when it
+//! names none) are replaced (JSON-escaped). `env-dump` prints one JSON object
 //! `{"args": [...], "cwd": "...", "env": {...}}` with the variables sorted by name; `--env-file` writes the same
 //! object to a file before the stream.
 //!
@@ -33,6 +36,13 @@
 //! run only. A run that finds the queue empty fails with exit code 2. Only a session run (`-p` or `--print` among
 //! the arguments) takes from the queue: another call of the same CLI (`claude agents --json`, which the status
 //! collector makes) plays as if there were no queue.
+//!
+//! **`--version`** outside a session run prints `FAKE_EXEC_VERSION` (or its default) on one line and exits 0.
+//!
+//! **The contract nonce** (specialists §9.2). The fake plays a model its contract reached: when its prompt asks
+//! for the `contract nonce` and the contract file names one (`Contract nonce: <nonce>`), every `result` line's
+//! `result` gets the nonce as its first line (`FAKE_EXEC_ECHO=auto`). `off` leaves the result as it is; any other
+//! value is put first instead of the nonce.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -42,6 +52,12 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 const SESSION: &str = "fake-session-0001";
+
+/// What `--version` prints by default.
+const VERSION: &str = "0.0.0-fake (Claude Code)";
+
+/// The contract line that names the nonce (`caster-templates`' specialist block).
+const NONCE_LINE: &str = "Contract nonce: ";
 
 #[derive(Debug, Default)]
 struct Opts {
@@ -58,6 +74,10 @@ struct Opts {
     pid_file: Option<PathBuf>,
     env_file: Option<PathBuf>,
     no_stdin: bool,
+    /// The `--append-system-prompt-file` file.
+    contract: Option<PathBuf>,
+    /// `FAKE_EXEC_ECHO`: `None` for `auto`.
+    echo: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -78,6 +98,13 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    if !session_run && args.iter().skip(1).any(|a| a == "--version") {
+        let version = vars.get("FAKE_EXEC_VERSION").map_or(VERSION, String::as_str);
+        if !version.is_empty() {
+            println!("{version}");
+        }
+        return ExitCode::SUCCESS;
     }
     let opts = match parse(&args, &vars) {
         Ok(o) => o,
@@ -157,11 +184,24 @@ fn main() -> ExitCode {
         None => builtin_script(),
     };
     let id = opts.id.as_deref().unwrap_or("S1");
+    let nonce = opts.contract.as_deref().and_then(contract_nonce).unwrap_or_default();
+    let echo = match opts.echo.as_deref() {
+        _ if !prompt.contains("contract nonce") => None,
+        None | Some("auto") => Some(nonce.clone()).filter(|n| !n.is_empty()),
+        Some("off") => None,
+        Some(other) => Some(other.to_string()),
+    };
     for (n, line) in lines.iter().enumerate() {
         if n > 0 && opts.delay_ms > 0 {
             std::thread::sleep(Duration::from_millis(opts.delay_ms));
         }
-        let line = substitute(line, id, &cwd, &prompt).replace("{head}", &head);
+        let line = substitute(line, id, &cwd, &prompt)
+            .replace("{head}", &head)
+            .replace("{nonce}", &nonce);
+        let line = match &echo {
+            Some(first) => echoed(&line, first),
+            None => line,
+        };
         if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
             // The reader went away; a vendor CLI would stop too.
             return ExitCode::from(opts.exit);
@@ -216,6 +256,7 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     o.no_stdin = vars.get("FAKE_EXEC_NO_STDIN").is_some_and(|v| v == "1");
+    o.echo = vars.get("FAKE_EXEC_ECHO").filter(|v| !v.is_empty()).cloned();
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
@@ -237,6 +278,9 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
             "--pid-file" => o.pid_file = Some(PathBuf::from(value("--pid-file")?)),
             "--env-file" => o.env_file = Some(PathBuf::from(value("--env-file")?)),
             "--no-stdin" => o.no_stdin = true,
+            "--append-system-prompt-file" => {
+                o.contract = Some(PathBuf::from(value("--append-system-prompt-file")?));
+            }
             // A vendor flag: ignored.
             _ => {}
         }
@@ -284,6 +328,29 @@ fn spawn_sleeper(path: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("spawn sleeping child: {e}"))?;
     std::fs::write(path, child.id().to_string()).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// The nonce a contract file names on its last `Contract nonce: ` line; `None` without one.
+fn contract_nonce(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix(NONCE_LINE))
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+}
+
+/// A stream line with `first` put as the first line of its final message, when it is a `result` line.
+fn echoed(line: &str, first: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(line) else {
+        return line.to_string();
+    };
+    if v.get("type").and_then(Value::as_str) != Some("result") {
+        return line.to_string();
+    }
+    let text = v.get("result").and_then(Value::as_str).unwrap_or_default();
+    v["result"] = json!(format!("{first}\n{text}"));
+    v.to_string()
 }
 
 /// Replaces `{id}`, `{session}`, `{cwd}` and `{prompt}` with JSON-escaped values (without the quotes).

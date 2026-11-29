@@ -352,6 +352,8 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         // engine
         EngineLock,
         EngineState,
+        PausedSpecialist,
+        ConfirmedContract,
         StepAgent,
         StepCost,
         StepRecord,
@@ -1457,4 +1459,42 @@ fn step_agent_contract_rev_roundtrips_and_defaults_none() {
     agent.contract_rev = Some("0123abcd".into());
     assert_eq!(round_trip(&agent).contract_rev.as_deref(), Some("0123abcd"));
     assert_eq!(serde_json::to_value(&agent).unwrap()["contract_rev"], "0123abcd");
+}
+
+/// Specialists §9.2 (SP2.c): a step's echo check and Claude Code version, and the engine's paused specialists and
+/// confirmed contracts, read back; records and states written before them read with none.
+#[test]
+fn step_agent_echo_and_engine_pauses_roundtrip_and_default_none() {
+    let old = json!({"role":"lane","model":"opus","session_id":"s","cwd":"/w","specialist":"alpha",
+                     "contract_rev":"0123abcd"});
+    let agent: engine::StepAgent = serde_json::from_value(old).unwrap();
+    assert_eq!((agent.claude_version.as_deref(), agent.echo), (None, None));
+    let v = serde_json::to_value(&agent).unwrap();
+    assert!(v.get("claude_version").is_none() && v.get("echo").is_none(), "{v}");
+
+    let mut agent = engine::StepAgent::default();
+    agent.claude_version = Some("2.1.0".into());
+    agent.echo = Some(engine::EchoCheck::Missing);
+    assert_eq!(round_trip(&agent), agent);
+    assert_eq!(serde_json::to_value(&agent).unwrap()["echo"], "missing");
+
+    let state: engine::EngineState = serde_json::from_value(json!({"v":1,"state":"running"})).unwrap();
+    assert!(state.paused_specialists.is_empty() && state.confirmed_contracts.is_empty());
+    let v = serde_json::to_value(&state).unwrap();
+    assert!(
+        v.get("paused_specialists").is_none() && v.get("confirmed_contracts").is_none(),
+        "{v}"
+    );
+    let mut state = engine::EngineState::default();
+    let mut paused = engine::PausedSpecialist::default();
+    paused.specialist = "alpha".into();
+    paused.step = "20260101-0001-build-DOC1-S1".into();
+    paused.question = Some(3);
+    state.paused_specialists.push(paused);
+    let mut confirmed = engine::ConfirmedContract::default();
+    confirmed.specialist = "head".into();
+    confirmed.claude_version = "2.1.0".into();
+    confirmed.contract_rev = "0123abcd".into();
+    state.confirmed_contracts.push(confirmed);
+    assert_eq!(round_trip(&state), state);
 }

@@ -351,6 +351,13 @@ export interface DiffLine {
   text: string;
 }
 
+/**
+ * The contract nonce check of a specialist's step (specialists §9.2). The engine asks a specialist's first step
+ * after the Claude Code version changed (or whenever the version is unknown) to make its contract's nonce the
+ * first line of its final message; that line shows the contract reached the model.
+ */
+export type EchoCheck = 'asked' | 'echoed' | 'missing';
+
 /** `engine start` (`caster.engine.start/1`). */
 export interface EngineStartOutput {
   project: string;
@@ -1234,6 +1241,17 @@ export interface StepAgent {
    * Absent for a step of no specialist and for a control, which get the plain `<kind>.md`.
    */
   contract_rev?: string | null;
+  /**
+   * The Claude Code version the engine read (`claude --version`) when a specialist's step started, which its
+   * contract's nonce is derived from (specialists §9.2). Absent for a step of no specialist, a control, and when
+   * the version could not be read.
+   */
+  claude_version?: string | null;
+  /**
+   * The contract nonce check of a specialist's step (specialists §9.2): absent when the engine did not ask for
+   * the echo.
+   */
+  echo?: EchoCheck | null;
 }
 
 /** What an agent step cost, from its final result message. */

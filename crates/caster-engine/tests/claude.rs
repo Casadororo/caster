@@ -6,7 +6,7 @@ mod common;
 
 use caster_contracts::engine::{StepCost, StepKind, StepRecord, StepState};
 use caster_contracts::ledger::Role;
-use caster_engine::claude::{ASK_TOOL, CONTINUE, SCHEMA_TOOL, role_tools};
+use caster_engine::claude::{ASK_TOOL, CONTINUE, ECHO_ASK, SCHEMA_TOOL, role_tools};
 use caster_engine::{ClaudeAgents, CtxFactory, Engine, EngineOptions, MAX_WAIT_ROUNDS, mech, process_matches, store};
 use caster_state::engine as files;
 use common::*;
@@ -3683,7 +3683,7 @@ fn contract_file_is_per_kind_specialist_and_rev() {
         ],
     );
     let ctx = project.ctx();
-    let build = contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S1").unwrap();
+    let build = contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S1", None).unwrap();
     let text = std::fs::read_to_string(&build.path).unwrap();
     let rev = build.rev.clone().unwrap();
     assert_eq!(&caster_io::fsx::sha256_hex(text.as_bytes())[..8], rev);
@@ -3712,19 +3712,26 @@ fn contract_file_is_per_kind_specialist_and_rev() {
     project.git(&["add", "--", "other.txt"]);
     project.git(&["commit", "-q", "-m", "Owner 2026-01-01: other\n\nCaster-Stage: owner"]);
     assert_eq!(
-        contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S2").unwrap(),
+        contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S2", None).unwrap(),
         build
     );
     assert_eq!(std::fs::read_to_string(&build.path).unwrap(), text);
+    // The Claude Code version is in the nonce, so in the text and the name (SP2.c).
+    let on = |v: &str| contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S1", Some(v)).unwrap();
+    let (v1, v2) = (on("2.1.0"), on("2.2.0"));
+    assert!(v1.rev != v2.rev && v1.rev != build.rev, "{v1:?} {v2:?}");
+    assert_eq!(on("2.1.0"), v1);
+    let nonces = [&build, &v1, &v2].map(|w| contract::nonce_in(&w.path).expect("a nonce"));
+    assert!(nonces[0] != nonces[1] && nonces[1] != nonces[2], "{nonces:?}");
     // Another kind, another specialist.
-    let review = contract::write(&ctx, StepKind::Review, Some("alpha"), "DOC1-S1").unwrap();
-    let head = contract::write(&ctx, StepKind::Build, Some("head"), "CORE1-S1").unwrap();
+    let review = contract::write(&ctx, StepKind::Review, Some("alpha"), "DOC1-S1", None).unwrap();
+    let head = contract::write(&ctx, StepKind::Build, Some("head"), "CORE1-S1", None).unwrap();
     let name = |w: &contract::Written| w.path.file_name().unwrap().to_string_lossy().into_owned();
     assert!(name(&review).starts_with("review-alpha-"), "{}", name(&review));
     assert!(name(&head).starts_with("build-head-"), "{}", name(&head));
     // A canon change: a new revision beside the old one.
     project.canon("alpha", &[("notes.md", Some("Keep the guides short.\n"))]);
-    let changed = contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S1").unwrap();
+    let changed = contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC1-S1", None).unwrap();
     assert_ne!(changed.rev, build.rev);
     assert!(changed.path.is_file() && build.path.is_file());
     assert!(
@@ -3743,7 +3750,7 @@ fn contract_without_specialist_is_unchanged() {
     project.team("");
     let ctx = project.ctx();
     for slice in [S1, "DOC1-S1", ""] {
-        let w = contract::write(&ctx, StepKind::Build, None, slice).unwrap();
+        let w = contract::write(&ctx, StepKind::Build, None, slice, None).unwrap();
         assert_eq!(w.rev, None);
         assert_eq!(
             fwd(&w.path),
@@ -3766,7 +3773,7 @@ fn contract_for_control_step_has_no_specialist_block() {
     project.team("");
     project.canon("alpha", &[("charter.md", None)]);
     let ctx = project.ctx();
-    let control = contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC0-C1").unwrap();
+    let control = contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC0-C1", None).unwrap();
     assert_eq!(control.rev, None);
     assert_eq!(
         fwd(&control.path),
@@ -3776,7 +3783,7 @@ fn contract_for_control_step_has_no_specialist_block() {
         std::fs::read_to_string(&control.path).unwrap(),
         caster_templates::engine_contract("build").unwrap()
     );
-    assert!(contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC0-S1").is_err());
+    assert!(contract::write(&ctx, StepKind::Build, Some("alpha"), "DOC0-S1", None).is_err());
 }
 
 /// Specialists §3.5: a specialist's step never runs without its rules. A charter that lacks its no-penalty exit, or
@@ -3791,7 +3798,7 @@ fn specialist_step_without_charter_rules_does_not_start() {
     let no_exit = CHARTER.split("## No-penalty exit").next().unwrap().to_string();
     project.canon("alpha", &[("charter.md", Some(&no_exit))]);
     let ctx = project.ctx();
-    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC).unwrap_err();
+    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC, None).unwrap_err();
     assert_eq!(e.code, caster_contracts::ErrorCode::Usage, "{e:?}");
     assert!(
         e.message.starts_with("specialists/alpha/canon/charter.md at main ")
@@ -3807,7 +3814,7 @@ fn specialist_step_without_charter_rules_does_not_start() {
             ("notes.md", Some(&"n".repeat(256 * 1024 + 1))),
         ],
     );
-    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC).unwrap_err();
+    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC, None).unwrap_err();
     assert!(
         e.message.starts_with("specialists/alpha/canon/notes.md at main ") && e.message.contains(" is over 256 KiB"),
         "{}",
@@ -3815,7 +3822,7 @@ fn specialist_step_without_charter_rules_does_not_start() {
     );
     project.canon("alpha", &[("notes.md", None), ("charter.md", None)]);
     project.canon("alpha", &[("charter.md/rules.md", Some(CHARTER))]);
-    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC).unwrap_err();
+    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC, None).unwrap_err();
     assert!(
         e.message
             .starts_with("specialists/alpha/canon/charter.md is not a regular file at main "),
@@ -3823,7 +3830,7 @@ fn specialist_step_without_charter_rules_does_not_start() {
         e.message
     );
     project.canon("alpha", &[("charter.md/rules.md", None)]);
-    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC).unwrap_err();
+    let e = contract::write(&ctx, StepKind::Build, Some("alpha"), DOC, None).unwrap_err();
     assert_eq!(e.code, caster_contracts::ErrorCode::NotFound, "{e:?}");
 
     project.briefed(DOC, "Add the guide", FILE);
@@ -4461,4 +4468,211 @@ fn check_plan_refuses_foreign_class_owned_paths_and_retired_tracks() {
         entry("G1-S1", "", &["tools/x.sh"], ""),
     ];
     assert!(mech::check_plan(&reg, &project.ctx(), &ok).is_ok());
+}
+
+/// Every file under the ops dir but the contracts, with its text, for a leak check.
+fn ops_texts(project: &Project) -> Vec<(PathBuf, String)> {
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n != "contracts") {
+                    walk(&p, out);
+                }
+            } else if let Ok(b) = std::fs::read(&p) {
+                out.push((p, String::from_utf8_lossy(&b).into_owned()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&project.ops(), &mut out);
+    out
+}
+
+/// Specialists §9.2 (SP2.c): a specialist's step asked for its contract nonce gets the ask on stdin and the nonce
+/// only in its contract, which is derived from the Claude Code version `claude --version` gave; a step of no
+/// specialist gets neither the ask nor a nonce, in its prompt or its plain contract. No file the engine writes under
+/// the ops dir, the contracts aside, holds the nonce: not a step record, its stream, the ledger nor `state.json`.
+#[test]
+fn nonce_is_not_in_prompt_of_non_specialist_steps() {
+    const DOC: &str = "DOC1-S1";
+    let project = Project::new();
+    project.team("");
+    project.briefed(DOC, "Add the guide", "src/guide.txt");
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let queue = Queue::new(&project);
+    for name in ["01-build", "02-build"] {
+        queue.push(
+            name,
+            &[init(), said("Building.")],
+            &[
+                ("FAKE_EXEC_DELAY_MS", "60000".into()),
+                (
+                    "FAKE_EXEC_PID_FILE",
+                    fwd(&queue.dir.join(format!("{}.pid", &name[..2]))),
+                ),
+            ],
+        );
+    }
+    let mut engine = engine_with_env(
+        &project,
+        agents(),
+        &queue,
+        &[("FAKE_EXEC_VERSION", "2.1.7 (Claude Code)")],
+    );
+    let _guard = engine.open().unwrap();
+    let running = |id: &str| {
+        files::read_steps(&project.ops()).into_iter().find(|s| {
+            s.kind == StepKind::Build
+                && s.slice.as_deref() == Some(id)
+                && s.agent.as_ref().is_some_and(|a| a.pid.is_some())
+        })
+    };
+    tick_until(&mut engine, &project, "both builds run", 120, |_| {
+        [DOC, S1]
+            .iter()
+            .all(|id| running(id).is_some_and(|s| of_type(&stream(&project, &s.step), "system").len() == 1))
+    });
+    let prompt_of = |s: &StepRecord| {
+        of_type(&stream(&project, &s.step), "system")[0]["note"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let contracts = files::dir(&project.ops()).join("contracts");
+
+    // The specialist's step: the ask on stdin, the nonce in its contract only.
+    let doc = running(DOC).unwrap();
+    let agent = doc.agent.clone().unwrap();
+    assert_eq!(
+        (agent.echo, agent.claude_version.as_deref()),
+        (Some(caster_contracts::engine::EchoCheck::Asked), Some("2.1.7"))
+    );
+    let contract = contracts.join(format!("build-alpha-{}.md", agent.contract_rev.unwrap()));
+    let nonce = caster_engine::contract::nonce_in(&contract).expect("the contract names its nonce");
+    assert_eq!(nonce.len(), 16, "{nonce}");
+    let prompt = prompt_of(&doc);
+    assert!(prompt.contains(ECHO_ASK), "{prompt}");
+    assert!(!prompt.contains(&nonce), "{prompt}");
+
+    // The step of no specialist: no ask, no nonce, the plain contract.
+    let plain = running(S1).unwrap();
+    let agent = plain.agent.clone().unwrap();
+    assert_eq!(
+        (agent.echo, agent.claude_version, agent.contract_rev),
+        (None, None, None)
+    );
+    let prompt = prompt_of(&plain);
+    assert!(
+        !prompt.to_lowercase().contains("contract nonce") && !prompt.contains(&nonce),
+        "{prompt}"
+    );
+    let plain_contract = std::fs::read_to_string(contracts.join("build.md")).unwrap();
+    assert!(
+        !plain_contract.contains(caster_engine::contract::NONCE_LINE.trim()),
+        "{plain_contract}"
+    );
+
+    // Nothing else the engine wrote holds it.
+    let texts = ops_texts(&project);
+    assert!(texts.iter().any(|(p, _)| p.ends_with("state.json")), "{texts:#?}");
+    for (path, text) in &texts {
+        assert!(!text.contains(&nonce), "{} holds the nonce", path.display());
+    }
+    engine.shutdown("test over").unwrap();
+}
+
+/// Specialists §9.2 (SP2.c), through the fake `claude`: a build whose stream shows a tool's output holding the
+/// nonce (the contract file read) is not taken as an echo: it fails unapplied and pauses its specialist. Once the
+/// owner answers, the next build echoes it from its contract and goes on: the nonce's line is taken out of the
+/// final message before `lane report` and replaced in the step's stream, so no file under the ops dir but the
+/// contract keeps it, and its Claude Code version is confirmed.
+#[test]
+fn fake_claude_echo_read_from_a_tool_pauses_and_a_real_echo_is_taken_out() {
+    const DOC: &str = "DOC1-S1";
+    const DOC2: &str = "DOC1-S2";
+    const GUIDE: &str = "src/guide.txt";
+    let project = Project::new();
+    project.team("");
+    project.briefed(DOC, "Add the guide", "src/first.txt");
+    project.push();
+    let queue = Queue::new(&project);
+    let read = json!({"type": "user", "message": {"role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": "Contract nonce: {nonce}"}]}});
+    queue.push("01-build", &[init(), read, result("Built.", None)], &[]);
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "the build ends", 120, |_| {
+        files::read_state(&project.ops()).is_some_and(|s| !s.paused_specialists.is_empty())
+    });
+    let failed = first(&project, StepKind::Build).unwrap();
+    assert_eq!(failed.state, StepState::Failed, "{failed:#?}");
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("a tool's input or output"),
+        "{failed:#?}"
+    );
+    assert!(ledger(&project, "lane.reported").is_empty(), "nothing applied");
+    let n = files::read_state(&project.ops()).unwrap().paused_specialists[0]
+        .question
+        .unwrap();
+
+    // The owner answers; the next build of alpha echoes the nonce its contract gives.
+    let report = format!(
+        "Slice: {DOC2}\nCommit: {{head}}\nAccepted: yes\nChanged: {GUIDE} (+1 -0)\nNumbers: 1 check\n\
+         Deviations: none\nOpen: none\nGate: passed full 0m01s"
+    );
+    queue.push(
+        "02-build",
+        &[init(), said("Building."), result(&report, None)],
+        &[
+            ("FAKE_EXEC_COMMIT", GUIDE.to_string()),
+            ("FAKE_EXEC_COMMIT_MESSAGE", format!("{DOC2}: add the guide")),
+            ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("02"))),
+        ],
+    );
+    project.briefed(DOC2, "Add the guide again", GUIDE);
+    project.push();
+    project.op("ask.answer", json!({"n": n, "text": "go on"}));
+    tick_until(&mut engine, &project, "the second build ends", 120, |steps| {
+        steps
+            .iter()
+            .any(|s| s.kind == StepKind::Build && s.slice.as_deref() == Some(DOC2) && s.state.is_final())
+    });
+    let build = files::read_steps(&project.ops())
+        .into_iter()
+        .find(|s| s.kind == StepKind::Build && s.slice.as_deref() == Some(DOC2))
+        .unwrap();
+    assert_eq!(build.state, StepState::Done, "{build:#?}");
+    let agent = build.agent.clone().unwrap();
+    assert_eq!(agent.echo, Some(caster_contracts::engine::EchoCheck::Echoed));
+    let contract = contract_of(&queue.read_dump("02")).unwrap();
+    let nonce = caster_engine::contract::nonce_in(&contract).unwrap();
+    let last = stream(&project, &build.step);
+    let said_result = of_type(&last, "result")[0]["result"].as_str().unwrap().to_string();
+    assert!(
+        said_result.starts_with("[contract nonce]\n"),
+        "the fake echoed, and the engine replaced it: {said_result}"
+    );
+    for (path, text) in ops_texts(&project) {
+        assert!(!text.contains(&nonce), "{} holds the nonce", path.display());
+    }
+    let reported = ledger(&project, "lane.reported");
+    assert_eq!(reported.len(), 1, "{reported:#?}");
+    assert!(!reported[0].to_string().contains(&nonce), "{reported:#?}");
+    let state = files::read_state(&project.ops()).unwrap();
+    assert!(state.paused_specialists.is_empty(), "{state:#?}");
+    assert_eq!(
+        state
+            .confirmed_contracts
+            .iter()
+            .map(|c| (c.specialist.as_str(), c.claude_version.as_str()))
+            .collect::<Vec<_>>(),
+        [("alpha", "0.0.0-fake")]
+    );
+    engine.shutdown("test over").unwrap();
 }

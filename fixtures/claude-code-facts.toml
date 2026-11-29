@@ -1,7 +1,7 @@
 # The Claude Code facts of architecture §20, merged by integration (build plan §3 I2a) from the per-slice
-# files under fixtures/claude-code-facts/ (F5, F7, A3, A4, A5, SP7). Each table keeps its slice's record verbatim and
-# names that slice in `slice`. Doctor check FCT001 reads this file; `cargo xtask real` updates the `live` facts
-# with the owner's go. The per-slice files stay as the record of who checked what; the test
+# files under fixtures/claude-code-facts/ (F5, F7, A3, A4, A5, SP7, SP2). Each table keeps its slice's record
+# verbatim and names that slice in `slice`. Doctor check FCT001 reads this file; `cargo xtask real` updates the
+# `live` facts with the owner's go. The per-slice files stay as the record of who checked what; the test
 # `facts_merged_file_holds_every_slice_record` keeps the two in step.
 #
 # Methods: `docs` from the current documentation, `cli-readonly` from read-only commands, `live` only from a
@@ -302,3 +302,21 @@ status = "unverified"
 checked = "2026-11-28"
 evidence = "Needs the owner's terminal, editor and desktop sessions to print what the user-prompt hook receives, for a typed prompt and for one the session scheduled; the print-mode values are V5's."
 fallback = "active: requests by name are taken only from an allowlist (crates/caster-hooks/src/prompt.rs INTERACTIVE_ENTRYPOINTS) that holds `cli` alone; every entrypoint the session states must be on it, and a session that states none is refused, so an unconfirmed entrypoint never records a request. A prompt the model schedules in the owner's own `cli` session is not told apart yet: leave the vocative off where agents may schedule prompts until this is confirmed. The print and SDK denylist still guards the other owner acts."
+
+[S4]
+slice = "SP2"
+fact = "the contract appended with --append-system-prompt-file lands in the model's context after the --agent prompt of a `claude -p --agent caster:<role>` step, so a step can echo the contract's nonce; and the `result` of a step's final result line carries the model's final message, also for a --json-schema step (brief, review, decide)"
+method = "live"
+status = "unverified"
+checked = "2026-11-29"
+evidence = "Needs a specialist's engine step of each kind on the owner's machine, asked for the echo (crates/caster-engine/src/claude.rs ECHO_ASK), and its stream read: the nonce as the first line of `result`, or of an assistant text for a --json-schema step."
+fallback = "active: a specialist's first step after the Claude Code version changes (and every step while the version is unknown) is asked to make its contract's nonce the first line of its final message; without it, or when a tool's input or output in the step's stream holds the nonce or a tool call names the contracts directory, the step fails with its output unapplied and the engine pauses that specialist with an owner question, whose answer (`caster ask answer`, an owner act) lifts the pause and asks the next step again. A --json-schema step whose final text does not reach `result` pauses its specialist too."
+
+[ClaudeVersion]
+slice = "SP2"
+fact = "`claude --version` prints the installed Claude Code version as the first word of its first line (`2.1.325 (Claude Code)`), without starting a session, and the next `claude -p` of the same CLI runs that version"
+method = "cli-readonly"
+status = "unverified"
+checked = "2026-11-29"
+evidence = "Slice A5 ran `claude --version` on 2026-11-14 and recorded 2.1.325, but not the exact text it printed. The engine reads the first dotted word of the first line (caster_claude::headless::parse_version); the step's own `system/init` line was not used, since its version field is unconfirmed and comes only after the step was spawned, too late to ask that step for the echo."
+fallback = "active: a version the command does not give (it fails, runs past 15 s, or prints no dotted first word) is unknown; an unknown version never matches the one a specialist's contract was confirmed on, so every specialist step on it is asked for the echo, and it is never recorded as confirmed."

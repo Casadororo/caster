@@ -1,0 +1,19 @@
+# Claude Code facts behind the contract nonce of the specialists (docs/design/specialists.md §9.2, §13), recorded by
+# SP2.c on 2026-11-29. No `claude` was run to check them: builders may not start a session, and the 0.3 acceptance
+# confirms them live. Each ships with its fallback active, and this file is merged into fixtures/claude-code-facts.toml.
+
+[S4]
+fact = "the contract appended with --append-system-prompt-file lands in the model's context after the --agent prompt of a `claude -p --agent caster:<role>` step, so a step can echo the contract's nonce; and the `result` of a step's final result line carries the model's final message, also for a --json-schema step (brief, review, decide)"
+method = "live"
+status = "unverified"
+checked = "2026-11-29"
+evidence = "Needs a specialist's engine step of each kind on the owner's machine, asked for the echo (crates/caster-engine/src/claude.rs ECHO_ASK), and its stream read: the nonce as the first line of `result`, or of an assistant text for a --json-schema step."
+fallback = "active: a specialist's first step after the Claude Code version changes (and every step while the version is unknown) is asked to make its contract's nonce the first line of its final message; without it, or when a tool's input or output in the step's stream holds the nonce or a tool call names the contracts directory, the step fails with its output unapplied and the engine pauses that specialist with an owner question, whose answer (`caster ask answer`, an owner act) lifts the pause and asks the next step again. A --json-schema step whose final text does not reach `result` pauses its specialist too."
+
+[ClaudeVersion]
+fact = "`claude --version` prints the installed Claude Code version as the first word of its first line (`2.1.325 (Claude Code)`), without starting a session, and the next `claude -p` of the same CLI runs that version"
+method = "cli-readonly"
+status = "unverified"
+checked = "2026-11-29"
+evidence = "Slice A5 ran `claude --version` on 2026-11-14 and recorded 2.1.325, but not the exact text it printed. The engine reads the first dotted word of the first line (caster_claude::headless::parse_version); the step's own `system/init` line was not used, since its version field is unconfirmed and comes only after the step was spawned, too late to ask that step for the echo."
+fallback = "active: a version the command does not give (it fails, runs past 15 s, or prints no dotted first word) is unknown; an unknown version never matches the one a specialist's contract was confirmed on, so every specialist step on it is asked for the echo, and it is never recorded as confirmed."

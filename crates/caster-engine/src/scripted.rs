@@ -2,11 +2,13 @@
 //! release build enables). A JSON script says, per kind and slice, how many polls a step runs, how it ends, and
 //! what the "agent" did, applied through the same ops a real lane or reviewer reaches: files written in the
 //! worktree and `lane commit`, then `lane report`, for a build; `review record` for a review. Every call is
-//! logged for the tests to read.
+//! logged for the tests to read. A step the engine asks to echo its contract nonce (specialists §9.2) echoes it,
+//! as a model its contract reached does, unless its script step says `no_echo`; the Claude Code version the fake
+//! reports is the script's, which a test may change while the engine runs ([`ScriptedAgents::claude_version_handle`]).
 
 use crate::agents::{AgentEnd, AgentPoll, AgentTask, Agents};
 use crate::mech;
-use caster_contracts::engine::{StepAgent, StepKind, StepRecord};
+use caster_contracts::engine::{EchoCheck, StepAgent, StepKind, StepRecord};
 use caster_contracts::flow::LaneCommitOutput;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_op::Ctx;
@@ -50,6 +52,8 @@ pub struct ScriptStep {
     pub review: Option<Value>,
     /// The step's result line.
     pub result: String,
+    /// Asked to echo its contract nonce, the step does not: it ends failed with the echo `missing`, nothing applied.
+    pub no_echo: bool,
 }
 
 /// A whole script.
@@ -61,6 +65,8 @@ pub struct Script {
     pub live_pids: Vec<u32>,
     /// The pid a resume gives its step.
     pub resume_pid: Option<u32>,
+    /// The Claude Code version the fake reports ([`Agents::claude_version`]); none: not known.
+    pub claude_version: Option<String>,
 }
 
 /// One call the engine made.
@@ -97,16 +103,24 @@ pub struct ScriptedAgents {
     running: BTreeMap<String, Running>,
     calls: Arc<Mutex<Vec<Call>>>,
     next_pid: u32,
+    version: Arc<Mutex<Option<String>>>,
 }
 
 impl ScriptedAgents {
     pub fn new(script: Script) -> Self {
         Self {
             used: vec![false; script.steps.len()],
+            version: Arc::new(Mutex::new(script.claude_version.clone())),
             script,
             next_pid: 40_000,
             ..Self::default()
         }
+    }
+
+    /// The Claude Code version the fake reports, shared: a test changes it while the engine runs, as an update of
+    /// Claude Code would.
+    pub fn claude_version_handle(&self) -> Arc<Mutex<Option<String>>> {
+        Arc::clone(&self.version)
     }
 
     /// The script in a JSON file.
@@ -220,6 +234,10 @@ impl ScriptedAgents {
 }
 
 impl Agents for ScriptedAgents {
+    fn claude_version(&mut self, _ctx: &Ctx) -> Option<String> {
+        self.version.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     fn start(&mut self, _ctx: &Ctx, task: &AgentTask) -> Result<StepAgent, CasterError> {
         self.log(Call::Start {
             step: task.step.clone(),
@@ -267,6 +285,15 @@ impl Agents for ScriptedAgents {
         self.running.remove(&step.step);
         if script.outcome == Outcome::Failed {
             return AgentPoll::Ended(AgentEnd::failed("the scripted step failed"));
+        }
+        if let Some(agent) = step.agent.as_mut().filter(|a| a.echo == Some(EchoCheck::Asked)) {
+            if script.no_echo {
+                agent.echo = Some(EchoCheck::Missing);
+                return AgentPoll::Ended(AgentEnd::failed(
+                    "the contract nonce was not echoed (scripted): its output was not applied",
+                ));
+            }
+            agent.echo = Some(EchoCheck::Echoed);
         }
         match Self::apply(ctx, step, &script) {
             Ok(line) => AgentPoll::Ended(AgentEnd::done(line)),

@@ -806,6 +806,17 @@ failing artifact (the DPS table, the trace), never a commit.
   "unused" is named by no step that may still run or resume.
 - **A nonce, not a probe.** Each contract carries a nonce that a specialist's first step after a Claude Code version
   change must echo (fact S4); otherwise the specialist pauses with a card. No probe step kind is added.
+  As built (SP2.c): the nonce is the first 16 hex characters of a SHA-256 over the contract's text without it and the
+  Claude Code version, which the engine reads with `claude --version` once a tick, for a specialist step (an unknown
+  version is asked every time and never confirmed; facts S4 and ClaudeVersion in
+  `fixtures/claude-code-facts/SP2.toml`). The ask is a paragraph of the step's prompt that names no nonce. The echo is
+  the nonce as the first line of the final message (or of an assistant text, for a structured step), taken out of the
+  output before it is applied and out of the step's stream; a tool's input or output holding it, or a tool call naming
+  the contracts directory, fails the check. A missing echo fails the step unapplied and adds the specialist to
+  `state.json`'s `paused_specialists` with an owner question (the card): no agent step of its slices starts (its
+  merges go on) until the owner answers, which lifts the pause and asks the next step again. An echo records the
+  version in `confirmed_contracts`. SP18 grows this pause with the config's and the owner's (`hold <name>`,
+  `go <name>`).
 - `ClaudeAgents::start` (`claude.rs:1701`) sets `agent.specialist`. `launch_agent` (`engine.rs:1392-1402`) and
   `may_run` (`engine.rs:497-500`) read `models.<role>` first, so the slow-verdict opus check sees the real model.
 - **Fail-open fallbacks closed.** `role_model`'s `_ => &cfg.roles.lane` (`engine.rs:220`) and `launch_agent`'s

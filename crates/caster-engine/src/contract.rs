@@ -8,10 +8,12 @@
 //!   head commit, read through git and never from a working copy (the lane's or the integration worktree's). The
 //!   block holds the charter's `Never` list and `No-penalty exit` (its `##` sections, [`parse_charter`]), the
 //!   standards index (one line per `##` section of `standards.md`, naming the file) and `notes.md` as the owner's
-//!   notes, each with every display name replaced by its specialist's ID (R-SPEC-04). The class's required items
-//!   (the exam, SP10) and the nonce (SP2.c) are not there yet. `rev8` is the first 8 hex characters of the SHA-256
-//!   of the whole text: one name is one text, so a file never changes under a step that has yet to read it, and the
-//!   name holds across commits that leave the block's text as it was.
+//!   notes, each with every display name replaced by its specialist's ID (R-SPEC-04), and last the contract nonce
+//!   ([`nonce_for`]: derived from the text without it and the Claude Code version the step starts on), which a step
+//!   the engine asks echoes as the first line of its final message (specialists §9.2). The class's required items
+//!   (the exam, SP10) are not there yet. `rev8` is the first 8 hex characters of the SHA-256 of the whole text, the
+//!   nonce included: one name is one text, so a file never changes under a step that has yet to read it, and the
+//!   name holds across commits that leave the block's text as it was, on one Claude Code version.
 //! - A specialist's step whose block cannot be rendered does not start (no charter at the head, no `Never` list or
 //!   exit, a canon file over [`CANON_MAX_BYTES`] or not a regular file, git failing): it never runs without its
 //!   rules.
@@ -64,9 +66,22 @@ fn dir(ops: &Path) -> PathBuf {
     caster_state::engine::dir(ops).join("contracts")
 }
 
+/// The line of a specialist contract that names its nonce.
+pub const NONCE_LINE: &str = "Contract nonce: ";
+
+/// The Claude Code version a nonce is derived from when the version is not known.
+const UNKNOWN_VERSION: &str = "unknown";
+
 /// Writes the contract of a step of `kind` that starts now for `slice`, of `specialist` when it has one: the plain
-/// `<kind>.md`, or the specialist's `<kind>-<id>-<rev8>.md` rendered from the integration head (module docs).
-pub fn write(ctx: &Ctx, kind: StepKind, specialist: Option<&str>, slice: &str) -> Result<Written, CasterError> {
+/// `<kind>.md`, or the specialist's `<kind>-<id>-<rev8>.md` rendered from the integration head, its nonce derived
+/// with `claude_version` (`None`: not known) (module docs).
+pub fn write(
+    ctx: &Ctx,
+    kind: StepKind,
+    specialist: Option<&str>,
+    slice: &str,
+    claude_version: Option<&str>,
+) -> Result<Written, CasterError> {
     let p = ctx.project()?;
     let Some(id) = specialist else {
         return write_plain(&p.ops_dir, kind);
@@ -74,7 +89,7 @@ pub fn write(ctx: &Ctx, kind: StepKind, specialist: Option<&str>, slice: &str) -
     if is_control_slice(&p.config, slice) {
         return write_plain(&p.ops_dir, kind);
     }
-    let text = specialist_text(ctx, p, kind, id)?;
+    let text = specialist_text(ctx, p, kind, id, claude_version)?;
     let rev = rev_of(&text);
     let path = dir(&p.ops_dir).join(file_name(kind, id, &rev));
     put(&path, &text)?;
@@ -107,6 +122,31 @@ pub fn recorded(ops: &Path, kind: StepKind, agent: &StepAgent) -> Option<PathBuf
     let id = agent.specialist.as_deref().filter(|id| is_specialist_id(id))?;
     let rev = agent.contract_rev.as_deref().filter(|r| is_rev(r))?;
     Some(dir(ops).join(file_name(kind, id, rev)))
+}
+
+/// The nonce a contract file names: its last [`NONCE_LINE`], the one the engine writes after every word of the
+/// owner's (a canon line of the same shape is quoted before it); `None` when the file cannot be read or names none
+/// (a plain contract).
+pub fn nonce_in(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix(NONCE_LINE))
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+}
+
+/// The nonce of a specialist contract (specialists §9.2): the first 16 hex characters of the SHA-256 of a domain
+/// tag, the contract's text without its nonce, and the Claude Code version (`unknown` when it is not known). It
+/// changes with the text and with the version, so a step on a new Claude Code version gets a nonce no earlier step
+/// was given; it names no secret, since the only place it is written is the contract file itself.
+pub fn nonce_for(text_without_nonce: &str, claude_version: Option<&str>) -> String {
+    let version = claude_version
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(UNKNOWN_VERSION);
+    let input = format!("caster contract nonce\0{text_without_nonce}\0{version}");
+    caster_io::fsx::sha256_hex(input.as_bytes())[..16].to_string()
 }
 
 /// Removes, at engine start, every specialist contract (`<kind>-<id>-<rev8>.md`) that no step that may still run or
@@ -169,17 +209,28 @@ fn is_rev(s: &str) -> bool {
     s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// The contract of a step of `kind` for the specialist `id`, from its canon at the integration head.
-fn specialist_text(ctx: &Ctx, p: &ProjectHandle, kind: StepKind, id: &str) -> Result<String, CasterError> {
+/// The contract of a step of `kind` for the specialist `id`, from its canon at the integration head, with its nonce
+/// ([`nonce_for`] of the text without it and `claude_version`).
+fn specialist_text(
+    ctx: &Ctx,
+    p: &ProjectHandle,
+    kind: StepKind,
+    id: &str,
+    claude_version: Option<&str>,
+) -> Result<String, CasterError> {
     let canon = read_canon(ctx, p, id)?;
     let names = DisplayNames::new(&p.config.specialists);
-    let block = block_of(id, &canon, &names)?;
-    caster_templates::specialist_contract(kind.as_str(), &block).map_err(|e| {
-        CasterError::new(
-            e.code,
-            format!("the contract of specialist `{id}` at {}: {}", canon.at, e.message),
-        )
-    })
+    let mut block = block_of(id, &canon, &names)?;
+    let render = |block: &SpecialistBlock| {
+        caster_templates::specialist_contract(kind.as_str(), block).map_err(|e| {
+            CasterError::new(
+                e.code,
+                format!("the contract of specialist `{id}` at {}: {}", canon.at, e.message),
+            )
+        })
+    };
+    block.nonce = nonce_for(&render(&block)?, claude_version);
+    render(&block)
 }
 
 /// A specialist's charter at the integration branch's head, for intake's prompt (specialists §5.1): where it was read
@@ -493,6 +544,31 @@ fn standards_index(text: &str, path: &str, names: &DisplayNames) -> Vec<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contract_nonce_follows_text_and_version_and_reads_back() {
+        let n = nonce_for("text", Some("2.1.0"));
+        assert_eq!(n.len(), 16);
+        assert!(
+            n.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "{n}"
+        );
+        assert_eq!(n, nonce_for("text", Some(" 2.1.0 ")));
+        assert_ne!(n, nonce_for("text", Some("2.1.1")), "a new version, a new nonce");
+        assert_ne!(n, nonce_for("other text", Some("2.1.0")), "a new text, a new nonce");
+        assert_eq!(nonce_for("text", None), nonce_for("text", Some(" ")), "unknown");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("build-alpha-0123abcd.md");
+        std::fs::write(&file, format!("# Contract\n\n{NONCE_LINE}{n}\n\nThe nonce shows...\n")).unwrap();
+        assert_eq!(nonce_in(&file).as_deref(), Some(n.as_str()));
+        // A canon line of the same shape, quoted before the engine's, is not the nonce.
+        let planted = format!("```text\n{NONCE_LINE}planted\n```\n\n{NONCE_LINE}{n}\n\nThe nonce shows...\n");
+        std::fs::write(&file, planted).unwrap();
+        assert_eq!(nonce_in(&file).as_deref(), Some(n.as_str()));
+        std::fs::write(&file, "# A plain contract\n").unwrap();
+        assert_eq!(nonce_in(&file), None);
+        assert_eq!(nonce_in(&dir.path().join("missing.md")), None);
+    }
 
     #[test]
     fn contract_charter_parse_reads_never_items_and_exit() {

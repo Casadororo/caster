@@ -6,13 +6,14 @@
 //! 1. reconciles the running agent steps ([`Agents::poll`]); a run that ends waiting on the owner leaves its step
 //!    `waiting_owner` (engine §7);
 //! 2. reads the hold, the budget verdict, the owner's questions and the ranked actions of `next`
-//!    ([`caster_state::tick_view`]);
+//!    ([`caster_state::tick_view`]), and tends the specialists it paused: a pause whose question the owner answered
+//!    lifts (specialists §9.2, the contract nonce);
 //! 3. resumes the waiting steps whose questions are all answered, or that an `ask release` let go, with the answers
 //!    in one message ([`reply_to`], [`Agents::resume_with`]);
 //! 4. plans what may start ([`plan`]): at most `[engine] max_agents` agent steps at once, none during an owner
 //!    hold, no agent step under a budget hold and no opus-role step under a slow verdict, no launch of a slice an
-//!    open question of a waiting step blocks; mechanical steps one at a time, after which the tick ends because the
-//!    project changed;
+//!    open question of a waiting step blocks, no agent step of a paused specialist's slice; mechanical steps one
+//!    at a time, after which the tick ends because the project changed;
 //! 5. starts it: a mechanical step runs to its end inside the tick, an agent step is handed to [`Agents`];
 //! 6. writes `state.json`.
 
@@ -21,7 +22,9 @@ use crate::sessions::{CachedSessions, SESSIONS_TTL, SessionsMemo};
 use crate::{mech, store};
 use caster_contracts::config::{ProjectConfig, RoleModel};
 use caster_contracts::economy::Verdict;
-use caster_contracts::engine::{EngineState, EngineWord, StepAgent, StepKind, StepRecord, StepState};
+use caster_contracts::engine::{
+    ConfirmedContract, EchoCheck, EngineState, EngineWord, PausedSpecialist, StepAgent, StepKind, StepRecord, StepState,
+};
 use caster_contracts::ledger::{EngineStarted, EngineStopped, Event, Role, StepEnded, StepStarted, StepWaiting};
 use caster_contracts::owner::Question;
 use caster_contracts::state::{ActionKind, LaneList, NextAction};
@@ -30,6 +33,7 @@ use caster_op::{Ctx, ProjectHandle, Registry};
 use caster_state::TickView;
 use caster_state::engine as files;
 use chrono::{DateTime, Utc};
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -533,7 +537,10 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   done in this run and left it open, is left to the owner and the next one is taken in;
 /// - neither while those slices are a request's whose quote waits for the owner's go (`view.quote`, specialists
 ///   §5.1): the reason says so, an intake waiting meanwhile too, and the state word is `waiting` when nothing else
-///   starts or runs.
+///   starts or runs;
+/// - no agent step of a slice whose specialist the engine paused (`view.paused_specialists`, specialists §9.2), a fix
+///   a merge turned into included, while its mechanical steps go on: the reason names each pause and how the owner
+///   lifts it, and the state word is `waiting` when such a step is held back and nothing else starts or runs.
 pub fn plan(
     view: &TickView,
     steps: &[StepRecord],
@@ -621,6 +628,8 @@ pub fn plan(
     let mut free = max.saturating_sub(running);
     let blocked = blocked_slices(view, steps);
     let mut held_back: Vec<String> = Vec::new();
+    // A step a paused specialist's slice would start (specialists §9.2).
+    let mut paused_back = false;
     // A mechanical step or a launch ends the plan: it changes the project.
     let mut closed = false;
     for a in &view.actions {
@@ -644,6 +653,11 @@ pub fn plan(
             if needs_fix(view, steps, slice) {
                 kind = StepKind::Fix;
             }
+        }
+        // A paused specialist's slice starts no agent step; its mechanical steps (a merge) go on.
+        if kind.is_agent() && specialist_for(cfg, slice).is_some_and(|id| view.paused_specialists.contains_key(&id)) {
+            paused_back = true;
+            continue;
         }
         let t = tries(steps, kind, launch, slice, &a.why, run_started);
         if t.failed_in_row >= max_attempts {
@@ -746,12 +760,14 @@ pub fn plan(
             held_back.join(", ")
         ));
     }
+    left.extend(view.paused_specialists.values().cloned());
     if let Some(note) = waiting_note(steps) {
         if out.state == EngineWord::Running && out.starts.is_empty() && running == 0 {
             out.state = EngineWord::Waiting;
         }
         left.insert(0, note);
-    } else if quote_waits && out.state == EngineWord::Running && out.starts.is_empty() && running == 0 {
+    } else if (quote_waits || paused_back) && out.state == EngineWord::Running && out.starts.is_empty() && running == 0
+    {
         out.state = EngineWord::Waiting;
     }
     if !left.is_empty() {
@@ -849,6 +865,13 @@ pub struct Engine {
     limit_hits: u32,
     /// Repeated hits hold the engine `limited` with no reset, until `engine start` (E3).
     limit_stuck: bool,
+    /// The specialists whose steps the engine starts no more of, until the owner answers their questions
+    /// (specialists §9.2); kept in `state.json` across restarts.
+    paused: Vec<PausedSpecialist>,
+    /// Per specialist, the Claude Code version its contract was last confirmed on (specialists §9.2).
+    confirmed: Vec<ConfirmedContract>,
+    /// The Claude Code version read for this tick's starts, once read: `<cli> --version` runs at most once a tick.
+    version_read: Option<Option<String>>,
     /// The Claude sessions every context of this engine reads, cached ([`crate::sessions`]).
     sessions: Arc<Mutex<SessionsMemo>>,
 }
@@ -870,6 +893,9 @@ impl Engine {
             limited_until: None,
             limit_hits: 0,
             limit_stuck: false,
+            paused: Vec::new(),
+            confirmed: Vec::new(),
+            version_read: None,
             sessions: Arc::new(Mutex::new(SessionsMemo::default())),
         }
     }
@@ -910,6 +936,9 @@ impl Engine {
         self.limited_until = before.limited_until.filter(|u| *u > now);
         self.limit_hits = before.limit_hits;
         self.limit_stuck = before.limit_stuck;
+        // The specialists an earlier engine paused stay paused, and their confirmed versions stay confirmed.
+        self.paused = before.paused_specialists;
+        self.confirmed = before.confirmed_contracts;
         let mut ev = EngineStarted::default();
         ev.pid = self.pid;
         ev.version = VERSION.to_string();
@@ -961,6 +990,7 @@ impl Engine {
     /// One tick; returns the steps it started.
     pub fn tick(&mut self) -> Result<Vec<String>, CasterError> {
         let ctx = self.ctx()?;
+        self.version_read = None;
         self.reconcile(&ctx);
         let mut view = caster_state::tick_view(&ctx)?;
         if self.limited_until.is_some_and(|u| u <= ctx.now()) {
@@ -969,6 +999,7 @@ impl Engine {
         view.limited_until = self.limited_until;
         view.limit_stuck = self.limit_stuck;
         let p = ctx.project()?.clone();
+        self.tend_pauses(&ctx, &p, &mut view);
         let mut started = self.resume_waiting(&ctx, &p, &view);
         started.extend(self.resume_limited(&ctx, &p, &view));
         let steps = files::read_steps(&self.ops);
@@ -1030,6 +1061,7 @@ impl Engine {
     /// and starts again (not a recovery); a running mechanical step failed with the engine; a step a stop cancelled
     /// is resumed.
     pub fn recover(&mut self, ctx: &Ctx) {
+        self.version_read = None;
         let now = ctx.now();
         for mut rec in files::read_steps(&self.ops) {
             let resumable = rec.state == StepState::Cancelled && rec.resumable && rec.agent.is_some();
@@ -1177,7 +1209,10 @@ impl Engine {
             .filter(|s| s.state == StepState::Running && s.agent.is_some())
         {
             let before = rec.clone();
-            match self.agents.poll(ctx, &mut rec) {
+            let poll = self.agents.poll(ctx, &mut rec);
+            // A pause reaches `state.json` before the step's end does: a crash between the two leaves the pause.
+            self.on_echo(ctx, &before, &rec);
+            match poll {
                 AgentPoll::Ended(end) => self.ended(&mut rec, end, ctx.now()),
                 AgentPoll::Waiting(wait) => self.waiting(&mut rec, wait, ctx.now()),
                 AgentPoll::Limited(limit) => self.limited(ctx, &mut rec, limit),
@@ -1190,6 +1225,114 @@ impl Engine {
                 _ => {}
             }
         }
+    }
+
+    /// What a step asked for its contract's nonce answered, once its agents read it (specialists §9.2): an echo
+    /// records the Claude Code version the step started on as its specialist's confirmed one (never an unknown
+    /// version); a missing echo pauses its specialist. `state.json` is written at once.
+    fn on_echo(&mut self, ctx: &Ctx, before: &StepRecord, rec: &StepRecord) {
+        let asked = before.agent.as_ref().is_some_and(|a| a.echo == Some(EchoCheck::Asked));
+        let Some(agent) = rec.agent.as_ref().filter(|_| asked) else {
+            return;
+        };
+        let Some(id) = agent.specialist.clone().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        match agent.echo {
+            Some(EchoCheck::Echoed) => {
+                let Some(version) = agent.claude_version.clone().filter(|v| !v.trim().is_empty()) else {
+                    return;
+                };
+                let mut c = ConfirmedContract::default();
+                c.specialist = id.clone();
+                c.claude_version = version;
+                c.contract_rev = agent.contract_rev.clone().unwrap_or_default();
+                c.step = rec.step.clone();
+                c.at = Some(ctx.now());
+                self.confirmed.retain(|x| x.specialist != id);
+                self.confirmed.push(c);
+            }
+            Some(EchoCheck::Missing) => {
+                if self.paused.iter().any(|p| p.specialist == id) {
+                    return;
+                }
+                let mut p = PausedSpecialist::default();
+                p.specialist = id;
+                p.since = Some(ctx.now());
+                p.step = rec.step.clone();
+                p.claude_version = agent.claude_version.clone();
+                p.question = self.ask_pause(ctx, &p);
+                eprintln!("caster-engine: {}", pause_note(&p));
+                self.paused.push(p);
+            }
+            _ => return,
+        }
+        let written = self.write_state(ctx);
+        self.note(written);
+    }
+
+    /// Asks the owner, through `ask add`, about a paused specialist (specialists §9.2): the question is the card that
+    /// says why and how its steps start again, and its answer, an owner act no agent may make, lifts the pause. It
+    /// names the specialist by ID and never the nonce. `None` when it could not be asked.
+    fn ask_pause(&self, ctx: &Ctx, p: &PausedSpecialist) -> Option<u32> {
+        let id = &p.specialist;
+        let on = p.claude_version.as_deref().map_or_else(
+            || "a Claude Code version caster could not read".to_string(),
+            |v| format!("Claude Code {v}"),
+        );
+        let input = json!({
+            "title": pause_title(id),
+            "question": format!(
+                "The engine starts no step of specialist `{id}` until you answer this question. Its step {} ran on \
+                 {on} and did not echo its contract nonce, so its contract (its charter's rules) may not have reached \
+                 the model; that step's output was not applied. Answer anything to let its steps start again: the \
+                 next one is asked for the nonce again.",
+                p.step
+            ),
+            "context": "A Claude Code update can stop the contract appended to a step's system prompt from reaching the \
+                        model (fact S4 of docs/design/specialists.md). A model that ignored the request fails the check \
+                        too. Answering lifts the pause; it never marks the version as checked.",
+        });
+        let out = self.registry.run_json(ctx, "ask.add", input).ok()?;
+        out.json.get("n")?.as_u64().and_then(|n| u32::try_from(n).ok())
+    }
+
+    /// The pauses at a tick (specialists §9.2): one whose question the owner answered lifts; one whose specialist the
+    /// config no longer declares goes; one whose question is not in the questions file (never asked, or removed) is
+    /// asked again. The view gets each pause left with its reason line.
+    fn tend_pauses(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &mut TickView) {
+        let mut kept = Vec::new();
+        for mut pause in std::mem::take(&mut self.paused) {
+            if !p.config.specialists.contains_key(&pause.specialist) {
+                continue;
+            }
+            let title = pause_title(&pause.specialist);
+            let asked = pause
+                .question
+                .and_then(|n| view.questions.iter().find(|q| q.n == n && q.title.trim() == title));
+            match asked {
+                Some(q) if !q.is_open() => continue,
+                Some(_) => {}
+                None => pause.question = self.ask_pause(ctx, &pause),
+            }
+            kept.push(pause);
+        }
+        self.paused = kept;
+        view.paused_specialists = self
+            .paused
+            .iter()
+            .map(|p| (p.specialist.clone(), pause_note(p)))
+            .collect();
+    }
+
+    /// Whether a step of specialist `id` on Claude Code `version` needs no echo: that version is the one its contract
+    /// was last confirmed on. An unknown version never is.
+    fn confirmed_on(&self, id: &str, version: Option<&str>) -> bool {
+        version.is_some_and(|v| {
+            self.confirmed
+                .iter()
+                .any(|c| c.specialist == id && c.claude_version == v)
+        })
     }
 
     /// A run that ended waiting on the owner: the step is `waiting_owner` on its questions, keeps its session, and
@@ -1558,11 +1701,25 @@ impl Engine {
         self.launch_agent(ctx, p, rec, &s.action, cwd)
     }
 
+    /// The Claude Code version the agents read ([`Agents::claude_version`]), read once a tick.
+    fn claude_version(&mut self, ctx: &Ctx) -> Option<String> {
+        if self.version_read.is_none() {
+            self.version_read = Some(self.agents.claude_version(ctx));
+        }
+        self.version_read.clone().flatten()
+    }
+
     /// Hands a written agent step to [`Agents::start`] and records it running with its agent; a start that fails
     /// fails the step. A step whose kind has no role, or whose role has no `[roles]` entry, never reaches the
     /// agents: it fails the same way, with no agent. The step's specialist comes from the trusted config by its
     /// slice, and its model with it ([`role_model`]); the recorded agent names that specialist, whatever the agents
     /// returned.
+    ///
+    /// The contract nonce (specialists §9.2): a step of a paused specialist never starts (it fails, with the
+    /// pause's reason). A specialist's step that gets the block (not a control) starts with the Claude Code version
+    /// the agents read ([`Agents::claude_version`]), and is asked to echo its contract's nonce unless that version is
+    /// the one its specialist's contract was confirmed on: a version change, or an unknown version, asks. The
+    /// recorded agent's `claude_version` and `echo` are the engine's, whatever the agents returned.
     fn launch_agent(
         &mut self,
         ctx: &Ctx,
@@ -1578,6 +1735,19 @@ impl Engine {
             Err(e) => return self.start_failed(ctx, rec, &e),
         };
         let id = rec.slice.clone().unwrap_or_default();
+        if let Some(paused) = specialist
+            .as_deref()
+            .and_then(|s| self.paused.iter().find(|p| p.specialist == s))
+        {
+            let e = CasterError::new(ErrorCode::HoldActive, pause_note(paused));
+            return self.start_failed(ctx, rec, &e);
+        }
+        let block = specialist.is_some() && !files::is_control_slice(&p.config, &id);
+        let claude_version = if block { self.claude_version(ctx) } else { None };
+        let ask_echo = block
+            && !specialist
+                .as_deref()
+                .is_some_and(|s| self.confirmed_on(s, claude_version.as_deref()));
         // A fix step after a conflict learns the merge's error, and keeps the paths its stage left conflicted, which
         // its fix may change (E3).
         let note = if kind == StepKind::Fix {
@@ -1612,10 +1782,14 @@ impl Engine {
             } else {
                 None
             },
+            claude_version: claude_version.clone(),
+            ask_echo,
         };
         match self.agents.start(ctx, &task) {
             Ok(mut agent) => {
                 agent.specialist = specialist;
+                agent.claude_version = claude_version;
+                agent.echo = ask_echo.then_some(EchoCheck::Asked);
                 rec.agent = Some(agent);
                 self.begin(&rec, false);
             }
@@ -1710,8 +1884,27 @@ impl Engine {
         s.limited_until = self.limited_until.filter(|u| *u > now);
         s.limit_hits = self.limit_hits;
         s.limit_stuck = self.limit_stuck;
+        s.paused_specialists = self.paused.clone();
+        s.confirmed_contracts = self.confirmed.clone();
         store::write_state(&self.ops, &s)
     }
+}
+
+/// The title of the owner question about a paused specialist (specialists §9.2).
+fn pause_title(id: &str) -> String {
+    format!("Specialist `{id}` is paused: its contract nonce was not echoed")
+}
+
+/// The reason line of a paused specialist: why, and how the owner lifts it.
+fn pause_note(p: &PausedSpecialist) -> String {
+    let how = match p.question {
+        Some(n) => format!("answer {} to let its steps start again", tag(n)),
+        None => "the engine could not ask the owner yet and asks again at its next tick".to_string(),
+    };
+    format!(
+        "specialist `{}` is paused: its step {} did not echo its contract nonce; {how}",
+        p.specialist, p.step
+    )
 }
 
 /// The error of an engine that is asked to run in another project than its `--project`.

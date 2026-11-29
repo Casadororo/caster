@@ -76,6 +76,14 @@ pub struct EngineState {
     /// clears it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub limit_stuck: bool,
+    /// The specialists whose steps the engine starts no more of, each until the owner answers its question
+    /// (specialists §9.2). Omitted when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paused_specialists: Vec<PausedSpecialist>,
+    /// Per specialist, the Claude Code version its contract was last confirmed on (specialists §9.2). Omitted when
+    /// none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub confirmed_contracts: Vec<ConfirmedContract>,
 }
 
 /// What a step does (engine §3).
@@ -216,6 +224,68 @@ pub struct StepAgent {
     /// Absent for a step of no specialist and for a control, which get the plain `<kind>.md`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contract_rev: Option<String>,
+    /// The Claude Code version the engine read (`claude --version`) when a specialist's step started, which its
+    /// contract's nonce is derived from (specialists §9.2). Absent for a step of no specialist, a control, and when
+    /// the version could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_version: Option<String>,
+    /// The contract nonce check of a specialist's step (specialists §9.2): absent when the engine did not ask for
+    /// the echo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub echo: Option<EchoCheck>,
+}
+
+/// The contract nonce check of a specialist's step (specialists §9.2). The engine asks a specialist's first step
+/// after the Claude Code version changed (or whenever the version is unknown) to make its contract's nonce the
+/// first line of its final message; that line shows the contract reached the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum EchoCheck {
+    /// Asked at the step's start; its first final message has not been read yet.
+    Asked,
+    /// Its first final message showed the nonce, which no tool of the step had shown it.
+    Echoed,
+    /// It did not: the step failed without its output applied, and its specialist is paused.
+    Missing,
+}
+
+/// A specialist whose steps the engine starts no more of (specialists §9.2, the nonce; SP18 adds the owner's and
+/// the config's pauses): one of its steps did not echo its contract nonce. The owner's answer to the engine's
+/// question lifts it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct PausedSpecialist {
+    /// Its ID, the key of `[specialists.<id>]`.
+    pub specialist: String,
+    pub since: Option<DateTime<Utc>>,
+    /// The step whose echo was missing.
+    pub step: String,
+    /// The Claude Code version that step ran on; absent when it was not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_version: Option<String>,
+    /// The owner question (`Q<n>`) whose answer lifts the pause; absent while it could not be asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<u32>,
+}
+
+/// The Claude Code version on which a specialist's contract was last confirmed: a step of it echoed the nonce of
+/// its contract (specialists §9.2). Its steps on that version are not asked again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ConfirmedContract {
+    /// Its ID, the key of `[specialists.<id>]`.
+    pub specialist: String,
+    pub claude_version: String,
+    /// The rev of the contract whose nonce was echoed (`@ops/engine/contracts/<kind>-<id>-<rev>.md`). The nonce
+    /// itself is in no record: that file holds it, and the engine takes it out of the step's output and stream.
+    /// Empty when the step recorded none.
+    pub contract_rev: String,
+    /// The step that echoed it.
+    pub step: String,
+    pub at: Option<DateTime<Utc>>,
 }
 
 /// What an agent step cost, from its final result message.

@@ -5,7 +5,7 @@ mod common;
 
 use caster_contracts::ErrorCode;
 use caster_contracts::economy::Verdict;
-use caster_contracts::engine::{EngineLock, EngineWord, StepAgent, StepKind, StepRecord, StepState};
+use caster_contracts::engine::{EchoCheck, EngineLock, EngineWord, StepAgent, StepKind, StepRecord, StepState};
 use caster_contracts::state::ActionKind;
 use caster_engine::scripted::{Call, Outcome, Script, ScriptStep, ScriptedAgents};
 use caster_engine::{Engine, mech, plan, store};
@@ -586,6 +586,7 @@ fn restart_follows_live_steps_and_resumes_dead_ones_once() {
             .collect(),
         live_pids: vec![111],
         resume_pid: Some(444),
+        ..Script::default()
     };
 
     // The first start: the live step is followed, the dead one resumed once, the twice-dead one and the
@@ -1420,5 +1421,284 @@ fn stale_contract_revisions_are_pruned_at_engine_start() {
     let mut want: Vec<String> = kept.iter().map(|s| s.to_string()).collect();
     want.sort();
     assert_eq!(left, want);
+    engine.shutdown("test over").unwrap();
+}
+
+/// A build of `id` that ends at its first poll with nothing applied, echoing its contract nonce when asked unless
+/// `no_echo`.
+fn quick_build(id: &str, no_echo: bool) -> ScriptStep {
+    ScriptStep {
+        kind: StepKind::Build,
+        slice: Some(id.into()),
+        no_echo,
+        ..ScriptStep::default()
+    }
+}
+
+/// The build steps of `id`, oldest first.
+fn builds_of(project: &Project, id: &str) -> Vec<StepRecord> {
+    files::read_steps(&project.ops())
+        .into_iter()
+        .filter(|s| s.kind == StepKind::Build && s.slice.as_deref() == Some(id))
+        .collect()
+}
+
+/// Ticks until `ok`, at most 12 ticks.
+fn ticks_until(engine: &mut Engine, project: &Project, what: &str, mut ok: impl FnMut() -> bool) {
+    for _ in 0..12 {
+        if ok() {
+            return;
+        }
+        engine.tick().unwrap();
+    }
+    assert!(ok(), "{what}: {:#?}", step_states(project));
+}
+
+/// The owner's questions whose title names `id`'s pause.
+fn pause_questions(project: &Project, id: &str) -> Vec<caster_contracts::owner::Question> {
+    caster_state::tick_view(&project.ctx())
+        .unwrap()
+        .questions
+        .into_iter()
+        .filter(|q| q.title.contains(&format!("`{id}` is paused")))
+        .collect()
+}
+
+/// Specialists §9.2 (SP2.c): a specialist's step asked for its contract nonce that does not echo it fails with its
+/// output unapplied, and pauses its specialist with an owner question that says why and how to resume: the engine
+/// starts no further step of that specialist (its retry, its other slices), across a restart too, while the other
+/// specialist and a slice of no specialist go on. No agent can lift the pause: only the owner's answer does, and
+/// the next step is asked for the nonce again.
+#[test]
+fn specialist_pauses_without_nonce_echo() {
+    const DOC: &str = "DOC1-S1";
+    const DOC2: &str = "DOC1-S2";
+    const CORE: &str = "CORE1-S1";
+    let project = Project::new();
+    project.team("");
+    project.configure("\n[engine]\nmax_agents = 4\n");
+    project.briefed(DOC, "Add the guide", "src/doc.txt");
+    project.push();
+    let script = Script {
+        steps: vec![
+            quick_build(DOC, true),
+            hanging_build(CORE).steps[0].clone(),
+            hanging_build(S1).steps[0].clone(),
+            hanging_build(DOC2).steps[0].clone(),
+        ],
+        claude_version: Some("2.1.0".into()),
+        ..Script::default()
+    };
+    let (mut engine, _calls) = engine_with(&project, script.clone());
+    let guard = engine.open().unwrap();
+    ticks_until(&mut engine, &project, "the build ends", || {
+        builds_of(&project, DOC)
+            .first()
+            .is_some_and(|s| s.state == StepState::Failed)
+    });
+    let failed = builds_of(&project, DOC).remove(0);
+    let agent = failed.agent.clone().unwrap();
+    assert_eq!(
+        (agent.echo, agent.claude_version.as_deref()),
+        (Some(EchoCheck::Missing), Some("2.1.0"))
+    );
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("contract nonce was not echoed"),
+        "{failed:#?}"
+    );
+    let state = files::read_state(&project.ops()).unwrap();
+    assert_eq!(state.paused_specialists.len(), 1, "{state:#?}");
+    let paused = state.paused_specialists[0].clone();
+    assert_eq!(
+        (
+            paused.specialist.as_str(),
+            paused.step.as_str(),
+            paused.claude_version.as_deref()
+        ),
+        ("alpha", failed.step.as_str(), Some("2.1.0"))
+    );
+    let n = paused.question.expect("the engine asked the owner");
+    let asked = pause_questions(&project, "alpha");
+    assert_eq!(asked.len(), 1, "{asked:#?}");
+    assert_eq!(asked[0].n, n);
+    assert!(asked[0].is_open());
+    for part in ["answer anything to let its steps start again", failed.step.as_str()] {
+        assert!(
+            asked[0].question.to_lowercase().contains(&part.to_lowercase()),
+            "{part}: {:#?}",
+            asked[0]
+        );
+    }
+
+    // The other specialist and a slice of no specialist go on; alpha's retry and its new slice do not start.
+    for (id, file) in [(CORE, "src/core.txt"), (S1, "src/a.txt"), (DOC2, "src/doc2.txt")] {
+        project.briefed(id, &format!("Add {file}"), file);
+    }
+    project.push();
+    ticks_until(&mut engine, &project, "the others build", || {
+        [CORE, S1]
+            .iter()
+            .all(|id| builds_of(&project, id).iter().any(|s| s.state == StepState::Running))
+    });
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(builds_of(&project, DOC).len(), 1, "{:#?}", step_states(&project));
+    assert!(builds_of(&project, DOC2).is_empty(), "{:#?}", step_states(&project));
+    let (_, reason) = engine.state();
+    assert!(
+        reason.contains("specialist `alpha` is paused") && reason.contains(&format!("answer Q{n}")),
+        "{reason}"
+    );
+    assert_eq!(pause_questions(&project, "alpha").len(), 1, "asked once");
+
+    // An agent cannot answer the question, so the pause stays.
+    let agent_ctx = caster::context_in(
+        project.root(),
+        project.env_with(&[("CASTER_ENGINE", "1"), ("CASTER_ROLE", "lane")]),
+    )
+    .unwrap();
+    let refused = caster::registry().run_json(&agent_ctx, "ask.answer", json!({"n": n, "text": "go on"}));
+    assert!(refused.is_err(), "an agent answers no question");
+    engine.tick().unwrap();
+    assert!(pause_questions(&project, "alpha")[0].is_open());
+    assert_eq!(files::read_state(&project.ops()).unwrap().paused_specialists.len(), 1);
+
+    // A restart keeps the pause.
+    engine.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    let (mut engine, _calls) = engine_with(&project, script);
+    let _guard = engine.open().unwrap();
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(builds_of(&project, DOC).len(), 1, "{:#?}", step_states(&project));
+    assert_eq!(files::read_state(&project.ops()).unwrap().paused_specialists.len(), 1);
+
+    // The owner's answer lifts it: alpha's steps start again, the next one asked for the nonce again.
+    project.op("ask.answer", json!({"n": n, "text": "Checked: go on"}));
+    ticks_until(&mut engine, &project, "alpha starts again", || {
+        !builds_of(&project, DOC2).is_empty()
+    });
+    assert!(files::read_state(&project.ops()).unwrap().paused_specialists.is_empty());
+    let next = builds_of(&project, DOC2).remove(0);
+    assert_eq!(
+        next.agent.unwrap().echo,
+        Some(EchoCheck::Asked),
+        "an answer does not confirm the version"
+    );
+    engine.shutdown("test over").unwrap();
+}
+
+/// Specialists §9.2 (SP2.c): a specialist's step that echoes its contract nonce goes on as any step does, and the
+/// Claude Code version it started on becomes its specialist's confirmed one: no pause, no question.
+#[test]
+fn specialist_continues_when_nonce_echoed() {
+    const DOC: &str = "DOC1-S1";
+    let project = Project::new();
+    project.team("");
+    project.briefed(DOC, "Add the guide", "src/doc.txt");
+    project.push();
+    let mut script = build_and_review(DOC, "src/doc.txt");
+    script.claude_version = Some("2.1.0".into());
+    let (mut engine, _calls) = engine_with(&project, script);
+    let _guard = engine.open().unwrap();
+    ticks_until(&mut engine, &project, "the build ends", || {
+        builds_of(&project, DOC).first().is_some_and(|s| s.state.is_final())
+    });
+    let build = builds_of(&project, DOC).remove(0);
+    assert_eq!(build.state, StepState::Done, "{build:#?}");
+    assert_eq!(build.agent.clone().unwrap().echo, Some(EchoCheck::Echoed));
+    let state = files::read_state(&project.ops()).unwrap();
+    assert!(state.paused_specialists.is_empty(), "{state:#?}");
+    assert_eq!(state.confirmed_contracts.len(), 1, "{state:#?}");
+    let c = &state.confirmed_contracts[0];
+    assert_eq!(
+        (c.specialist.as_str(), c.claude_version.as_str(), c.step.as_str()),
+        ("alpha", "2.1.0", build.step.as_str())
+    );
+    assert!(pause_questions(&project, "alpha").is_empty());
+    // Its review, on the same version, is not asked.
+    ticks_until(&mut engine, &project, "the review ends", || {
+        files::read_steps(&project.ops())
+            .iter()
+            .any(|s| s.kind == StepKind::Review && s.state.is_final())
+    });
+    let review = files::read_steps(&project.ops())
+        .into_iter()
+        .find(|s| s.kind == StepKind::Review)
+        .unwrap();
+    assert_eq!((review.state, review.agent.unwrap().echo), (StepState::Done, None));
+    engine.shutdown("test over").unwrap();
+}
+
+/// Specialists §9.2 (SP2.c): the echo is asked only of a specialist's first step after the Claude Code version its
+/// contract was confirmed on changes; on the same version it is not. An unknown version is asked every time and is
+/// never recorded as confirmed; the other specialist's first step follows its own record, and a step of no
+/// specialist is never asked.
+#[test]
+fn nonce_not_demanded_when_claude_version_unchanged() {
+    let project = Project::new();
+    project.team("");
+    // Lanes that never report stay open: room for all of them.
+    let toml = project.root().join("caster.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replacen("[lane]\n", "[lane]\nmax_parallel = 8\n", 1)).unwrap();
+    project.git(&["commit", "-qam", "Owner 2026-01-01: more lanes\n\nCaster-Stage: owner"]);
+    project.push();
+    let ids = ["DOC1-S1", "DOC1-S2", "DOC1-S3", "DOC1-S4", "DOC1-S5", "CORE1-S1", S1];
+    let agents = ScriptedAgents::new(Script {
+        steps: ids.iter().map(|id| quick_build(id, false)).collect(),
+        claude_version: Some("2.1.0".into()),
+        ..Script::default()
+    });
+    let version = agents.claude_version_handle();
+    let mut engine = project.engine(Box::new(agents));
+    let _guard = engine.open().unwrap();
+    let asked = |engine: &mut Engine, id: &str, on: Option<&str>| {
+        *version.lock().unwrap() = on.map(str::to_string);
+        project.briefed(id, "Add a file", &format!("src/{id}.txt"));
+        project.push();
+        ticks_until(engine, &project, id, || {
+            builds_of(&project, id).first().is_some_and(|s| s.state.is_final())
+        });
+        let build = builds_of(&project, id).remove(0);
+        assert_eq!(build.state, StepState::Done, "{build:#?}");
+        let agent = build.agent.unwrap();
+        assert_eq!(agent.claude_version.as_deref(), on.filter(|_| !id.starts_with("G1")));
+        agent.echo.is_some()
+    };
+    let confirmed = || {
+        files::read_state(&project.ops())
+            .unwrap()
+            .confirmed_contracts
+            .into_iter()
+            .map(|c| (c.specialist, c.claude_version))
+            .collect::<Vec<_>>()
+    };
+    let alpha_on = |v: &str| vec![("alpha".to_string(), v.to_string())];
+    assert!(asked(&mut engine, "DOC1-S1", Some("2.1.0")), "nothing confirmed yet");
+    assert_eq!(confirmed(), alpha_on("2.1.0"));
+    assert!(
+        !asked(&mut engine, "DOC1-S2", Some("2.1.0")),
+        "the version is unchanged"
+    );
+    assert!(asked(&mut engine, "DOC1-S3", Some("2.2.0")), "the version changed");
+    assert_eq!(confirmed(), alpha_on("2.2.0"));
+    assert!(asked(&mut engine, "DOC1-S4", None), "an unknown version is asked");
+    assert!(asked(&mut engine, "DOC1-S5", None), "every time");
+    assert_eq!(confirmed(), alpha_on("2.2.0"), "an unknown version is never confirmed");
+    assert!(
+        asked(&mut engine, "CORE1-S1", Some("2.2.0")),
+        "the head's own first step"
+    );
+    assert!(
+        !asked(&mut engine, S1, Some("2.3.0")),
+        "a step of no specialist is never asked"
+    );
     engine.shutdown("test over").unwrap();
 }

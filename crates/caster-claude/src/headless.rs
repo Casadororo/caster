@@ -312,11 +312,7 @@ fn one_line_json(text: &str) -> String {
 /// [`NOT_INHERITED`] and, unless inheritance was requested, the API credentials; then the step's own variables.
 /// On Windows names compare without case, as the OS compares them.
 pub fn environment(spec: &StepSpec) -> BTreeMap<String, String> {
-    let mut env = spec.env.clone();
-    env.retain(|name, _| {
-        !NOT_INHERITED.iter().any(|d| same_name(name, d))
-            && (spec.inherit_auth || !AUTH_VARS.iter().any(|d| same_name(name, d)))
-    });
+    let mut env = inherited(spec);
     env.insert("CASTER_ROLE".into(), spec.role.as_str().into());
     env.insert("CASTER_ENGINE_STEP".into(), spec.step.clone());
     if !spec.step_token.trim().is_empty() {
@@ -330,6 +326,64 @@ pub fn environment(spec: &StepSpec) -> BTreeMap<String, String> {
         env.insert("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into());
     }
     env
+}
+
+/// The step's starting environment without the variables of [`NOT_INHERITED`] and, unless inheritance was
+/// requested, the API credentials.
+fn inherited(spec: &StepSpec) -> BTreeMap<String, String> {
+    let mut env = spec.env.clone();
+    env.retain(|name, _| {
+        !NOT_INHERITED.iter().any(|d| same_name(name, d))
+            && (spec.inherit_auth || !AUTH_VARS.iter().any(|d| same_name(name, d)))
+    });
+    env
+}
+
+/// How long `claude --version` may take.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The version of the Claude Code a step of `spec` would run on (specialists §9.2, the contract nonce):
+/// `<cli> --version`, which starts no session and spends no quota, run as a step's program is (the same CLI and
+/// its Windows `.cmd` fallback, the step's environment without its own variables, its cwd when it exists), and
+/// read by [`parse_version`]. `None` when it cannot be started, fails, runs past `timeout`, or prints no version:
+/// the caller then takes the version as unknown. What the command prints is fact `ClaudeVersion` of
+/// `fixtures/claude-code-facts/SP2.toml`, unverified.
+pub fn version(spec: &StepSpec, timeout: Duration) -> Option<String> {
+    let cli = if spec.cli.trim().is_empty() {
+        "claude"
+    } else {
+        spec.cli.trim()
+    };
+    let env = inherited(spec);
+    let cwd = Some(spec.cwd.as_path()).filter(|d| d.is_dir());
+    for candidate in cli::candidates(cli) {
+        let call = Call::new(&["--version"]).cwd(cwd);
+        let mut cmd = cli::command(&candidate, &call);
+        cmd.env_clear().envs(&env);
+        match crate::proc::run(cmd, timeout) {
+            Ok(done) if done.success => return parse_version(&done.stdout_text()),
+            Ok(_) => return None,
+            Err(crate::proc::RunError::Spawn) => continue,
+            Err(crate::proc::RunError::Timeout) => return None,
+        }
+    }
+    None
+}
+
+/// The version in what `claude --version` printed: the first word of its first non-empty line (`2.1.325` of
+/// `2.1.325 (Claude Code)`), a leading `v` dropped, when it starts with a digit, holds a dot, and has only ASCII
+/// letters, digits, `.`, `-` and `+`, in at most 64 characters. Anything else is `None`: not a version.
+pub fn parse_version(stdout: &str) -> Option<String> {
+    let line = stdout.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let word = line.split_whitespace().next()?;
+    let word = word.strip_prefix('v').unwrap_or(word);
+    let ok = word.len() <= 64
+        && word.starts_with(|c: char| c.is_ascii_digit())
+        && word.contains('.')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+    ok.then(|| word.to_string())
 }
 
 /// Spawns a step (or its resume) with its stdout on its JSONL, and returns how it ended. The prompt (or the resume
@@ -960,5 +1014,25 @@ mod tests {
         let mut r = parse_result(&v).unwrap();
         r.exit_code = Some(0);
         assert!(!r.ok());
+    }
+
+    #[test]
+    fn headless_version_is_the_first_dotted_word_or_none() {
+        for (out, want) in [
+            ("2.1.325 (Claude Code)\n", Some("2.1.325")),
+            ("\n  v2.0.1-beta+3 \nmore\n", Some("2.0.1-beta+3")),
+            ("1.0\r\n", Some("1.0")),
+            ("Claude Code 2.1.325\n", None),
+            ("{\"type\":\"system\"}\n", None),
+            ("2\n", None),
+            ("2.1;rm\n", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_version(out).as_deref(), want, "{out:?}");
+        }
+        assert_eq!(parse_version(&format!("1.{}", "0".repeat(70))), None, "too long");
+        let mut s = spec();
+        s.cli = "no-such-claude-cli-for-the-version".into();
+        assert_eq!(version(&s, Duration::from_secs(5)), None, "a CLI that does not start");
     }
 }

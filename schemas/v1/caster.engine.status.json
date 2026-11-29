@@ -514,6 +514,24 @@
             "string",
             "null"
           ]
+        },
+        "claude_version": {
+          "description": "The Claude Code version the engine read (`claude --version`) when a specialist's step started, which its\ncontract's nonce is derived from (specialists §9.2). Absent for a step of no specialist, a control, and when\nthe version could not be read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "echo": {
+          "description": "The contract nonce check of a specialist's step (specialists §9.2): absent when the engine did not ask for\nthe echo.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EchoCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -561,6 +579,26 @@
           "description": "The engine's decide step: reads in the lane's worktree, as a reviewer does, and returns one decision per open\nfinding; writes nothing (engine §3.2, E3).",
           "type": "string",
           "const": "decider"
+        }
+      ]
+    },
+    "EchoCheck": {
+      "description": "The contract nonce check of a specialist's step (specialists §9.2). The engine asks a specialist's first step\nafter the Claude Code version changed (or whenever the version is unknown) to make its contract's nonce the\nfirst line of its final message; that line shows the contract reached the model.",
+      "oneOf": [
+        {
+          "description": "Asked at the step's start; its first final message has not been read yet.",
+          "type": "string",
+          "const": "asked"
+        },
+        {
+          "description": "Its first final message showed the nonce, which no tool of the step had shown it.",
+          "type": "string",
+          "const": "echoed"
+        },
+        {
+          "description": "It did not: the step failed without its output applied, and its specialist is paused.",
+          "type": "string",
+          "const": "missing"
         }
       ]
     },

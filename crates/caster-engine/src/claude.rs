@@ -64,7 +64,7 @@ use crate::engine::{role_model, step_role};
 use crate::mech;
 use caster_claude::headless::{self, ProcessWatch, StepControl, StepOutcome, StepResult, StepSpec};
 use caster_contracts::config::{ClaudeAuth, RoleModel};
-use caster_contracts::engine::{EnginePlan, PlanEntry, StepAgent, StepCost, StepKind, StepRecord};
+use caster_contracts::engine::{EchoCheck, EnginePlan, PlanEntry, StepAgent, StepCost, StepKind, StepRecord};
 use caster_contracts::ledger::Role;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_hooks::files::StepToken;
@@ -113,6 +113,17 @@ const PLAN_HINT: &str = "three to eight slices, never more than thirty";
 
 /// The start of the line a final message ends with when the step cannot go on without the owner (engine §7).
 pub const WAITING_LINE: &str = "Status: waiting on ";
+
+/// What the engine adds to the prompt of a specialist's step it asks to echo its contract nonce (specialists §9.2).
+/// It names no nonce: only the contract the step's system prompt appends does.
+pub const ECHO_ASK: &str = "Contract check: this step must show that its contract reached you. Make the first line of \
+                            your final message the contract nonce that your system prompt's contract gives, alone on \
+                            that line, then go on with your final message as your contract asks. Take the nonce only \
+                            from your system prompt, never from a file or a tool. If your system prompt gives no \
+                            contract nonce, make that first line `no contract nonce` instead.";
+
+/// What stands for a contract nonce left in a step's output after its echo line was taken out.
+const NONCE_MARK: &str = "[contract nonce]";
 
 /// How long a run's thread waits for its process before it gives the run up.
 const PID_WAIT: Duration = Duration::from_secs(20);
@@ -425,6 +436,138 @@ pub fn waiting_on(text: &str) -> Option<Vec<u32>> {
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// How a step the engine asked to echo its contract's nonce answered (specialists §9.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Echo {
+    /// The nonce is the first line of its final message, or of a text it wrote in its stream: the final message
+    /// with that first line taken out and any other copy of the nonce replaced.
+    Shown(String),
+    /// Neither: its contract may not have reached the model.
+    Missing,
+    /// A tool's input or output in the step's stream holds the nonce: the step may have read it from a file, so its
+    /// echo shows nothing.
+    Revealed,
+}
+
+/// Whether `line` is the nonce: the line, a `Contract nonce:` before it and backticks, asterisks or quotes around
+/// it aside.
+fn is_nonce_line(line: &str, nonce: &str) -> bool {
+    const LABEL: &str = "contract nonce:";
+    let l = line.trim();
+    let l = match l.get(..LABEL.len()) {
+        Some(head) if head.eq_ignore_ascii_case(LABEL) => &l[LABEL.len()..],
+        _ => l,
+    };
+    !nonce.is_empty() && l.trim_matches(|c: char| c.is_whitespace() || matches!(c, '`' | '*' | '"' | '\'')) == nonce
+}
+
+/// The first non-empty line of a text.
+fn first_line(text: &str) -> &str {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default()
+}
+
+/// Whether a tool call's input names the engine's contracts directory (`@ops/engine/contracts/`), whatever the
+/// case or the path separator: a step that reads a contract file may read its nonce in any shape.
+fn names_contracts(input: &Value) -> bool {
+    let text = input
+        .to_string()
+        .to_ascii_lowercase()
+        .replace("\\\\", "/")
+        .replace('\\', "/");
+    text.contains("engine/contracts")
+}
+
+/// What a step asked for its contract's nonce answered (specialists §9.2): its final message (`result`) and the
+/// step's stream (every run's lines in `jsonl`) are read. [`Echo::Revealed`], whatever the message says, when a
+/// `user` line (a tool's result) holds the nonce in any case or a contract's `Contract nonce:` line, or a tool call
+/// other than the structured output's ([`SCHEMA_TOOL`], whose input is the output the engine scrubs) holds the nonce
+/// or names the contracts directory: the contract tells the model never to write it anywhere else, and a model its
+/// contract did not reach could only have found it in a contract file. A stream that cannot be read shows nothing:
+/// [`Echo::Missing`]. Else the nonce as the first line of the final message, or of an assistant text in the stream
+/// (a step with a structured output may write it before it returns the output), is [`Echo::Shown`], with the final
+/// message as [`take_out`] leaves it.
+pub fn echo_of(result: &str, jsonl: &Path, nonce: &str) -> Echo {
+    let Ok(text) = std::fs::read(jsonl) else {
+        return Echo::Missing;
+    };
+    let nonce_lc = nonce.to_ascii_lowercase();
+    let label = contract::NONCE_LINE.trim().to_ascii_lowercase();
+    let mut written = false;
+    for line in String::from_utf8_lossy(&text).lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        match v.get("type").and_then(Value::as_str) {
+            Some("user") => {
+                let lc = line.to_ascii_lowercase();
+                if lc.contains(&nonce_lc) || lc.contains(&label) {
+                    return Echo::Revealed;
+                }
+            }
+            Some("assistant") => {
+                for item in v["message"]["content"].as_array().into_iter().flatten() {
+                    match item.get("type").and_then(Value::as_str) {
+                        Some("tool_use") if item["name"].as_str() == Some(SCHEMA_TOOL) => {}
+                        Some("tool_use")
+                            if item["input"].to_string().to_ascii_lowercase().contains(&nonce_lc)
+                                || names_contracts(&item["input"]) =>
+                        {
+                            return Echo::Revealed;
+                        }
+                        Some("text") => {
+                            written |= is_nonce_line(first_line(item["text"].as_str().unwrap_or("")), nonce)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !is_nonce_line(first_line(result), nonce) && !written {
+        return Echo::Missing;
+    }
+    Echo::Shown(take_out(result, nonce))
+}
+
+/// A final message with the nonce taken out (specialists §9.2): a first line that is the nonce goes, and any other
+/// copy becomes `[contract nonce]`, so no record the output makes keeps it.
+pub fn take_out(result: &str, nonce: &str) -> String {
+    if nonce.is_empty() {
+        return result.to_string();
+    }
+    let rest = if is_nonce_line(first_line(result), nonce) {
+        let t = result.trim_start();
+        t.split_once('\n').map_or("", |(_, rest)| rest).trim_start()
+    } else {
+        result
+    };
+    rest.replace(nonce, NONCE_MARK)
+}
+
+/// The step's stream with every copy of the nonce replaced, once its run is over (specialists §9.2): the final
+/// message's echo stays in no file but the contract. Best effort.
+fn redact_stream(jsonl: &Path, nonce: &str) {
+    if nonce.is_empty() {
+        return;
+    }
+    if let Ok(text) = std::fs::read_to_string(jsonl)
+        && text.contains(nonce)
+    {
+        let _ = caster_io::fsx::atomic_write(jsonl, text.replace(nonce, NONCE_MARK).as_bytes());
+    }
+}
+
+/// Every string of a structured output with the nonce replaced, so no record keeps it.
+fn scrub(v: &mut Value, nonce: &str) {
+    match v {
+        Value::String(s) if s.contains(nonce) => *s = s.replace(nonce, NONCE_MARK),
+        Value::Array(items) => items.iter_mut().for_each(|i| scrub(i, nonce)),
+        Value::Object(map) => map.values_mut().for_each(|i| scrub(i, nonce)),
+        _ => {}
+    }
 }
 
 /// Why an output was not applied.
@@ -1629,12 +1772,72 @@ impl ClaudeAgents {
         wanted.iter().all(|n| asked.contains(&u64::from(*n))).then_some(wanted)
     }
 
+    /// The contract nonce of a finished run (specialists §9.2). A step whose agent's `echo` is still `asked` is
+    /// checked ([`echo_of`]): `Ok` and the `echo` set to `echoed`, or `Err` with why the step fails unapplied and the
+    /// `echo` set to `missing`; the nonce is read back from the contract the session started with, and one that names
+    /// none fails the check. Every run of a step whose contract names a nonce (asked or not, a later run after a
+    /// send-back or a waiting turn included) then has it taken out of what is applied ([`take_out`], the structured
+    /// output scrubbed) and out of its stream. No message quotes the model's line: it may be the nonce.
+    fn check_echo(
+        rec: &mut StepRecord,
+        contract: Option<&Path>,
+        jsonl: &Path,
+        r: &mut StepResult,
+    ) -> Result<(), String> {
+        let nonce = contract.and_then(contract::nonce_in);
+        let verdict = match rec.agent.as_mut().filter(|a| a.echo == Some(EchoCheck::Asked)) {
+            Some(agent) => {
+                let verdict = Self::echo_verdict(nonce.as_deref(), &r.result, jsonl);
+                agent.echo = Some(if verdict.is_ok() {
+                    EchoCheck::Echoed
+                } else {
+                    EchoCheck::Missing
+                });
+                verdict
+            }
+            None => Ok(()),
+        };
+        if let Some(n) = nonce.as_deref() {
+            r.result = take_out(&r.result, n);
+            if let Some(out) = r.structured_output.as_mut() {
+                scrub(out, n);
+            }
+            redact_stream(jsonl, n);
+        }
+        verdict
+    }
+
+    /// Why an asked step's echo does not show its contract reached the model; `Ok` when it does.
+    fn echo_verdict(nonce: Option<&str>, result: &str, jsonl: &Path) -> Result<(), String> {
+        match nonce {
+            Some(nonce) => match echo_of(result, jsonl, nonce) {
+                Echo::Shown(_) => Ok(()),
+                Echo::Missing => Err(
+                    "the contract nonce was not echoed: the engine asked this step to make its contract's nonce the \
+                     first line of its final message, and it did not, so its contract may not have reached the model; \
+                     its output was not applied"
+                        .to_string(),
+                ),
+                Echo::Revealed => Err(
+                    "the contract nonce was not echoed from the contract: a tool's input or output in this step's \
+                     stream holds it, so the step may have read it from a file; its output was not applied"
+                        .to_string(),
+                ),
+            },
+            None => Err(
+                "the contract nonce could not be checked: the step's contract file names none; its output was not \
+                 applied"
+                    .to_string(),
+            ),
+        }
+    }
+
     /// What the end of a run asks for: an applied output, a resume, or a failure. The run is closed already.
-    fn on_run(&mut self, ctx: &Ctx, rec: &StepRecord, run: Run) -> Next {
+    fn on_run(&mut self, ctx: &Ctx, rec: &mut StepRecord, run: Run) -> Next {
         let Some(s) = self.running.get_mut(&rec.step) else {
             return Next::Ended(AgentEnd::failed("the step's session is gone"));
         };
-        let base = rec.agent.clone().unwrap_or_default();
+        let mut base = rec.agent.clone().unwrap_or_default();
         let ended = |s: &Session, mut end: AgentEnd, session: Option<&str>| {
             end.cost = s.tally.cost.clone();
             end.session_id = session.filter(|x| !x.is_empty()).map(str::to_string);
@@ -1643,7 +1846,7 @@ impl ClaudeAgents {
             Next::Ended(end)
         };
         match run {
-            Run::Finished(r) => {
+            Run::Finished(mut r) => {
                 s.add_cost(&r);
                 // The session the CLI reports is the one to resume.
                 if !r.session_id.trim().is_empty() {
@@ -1669,6 +1872,12 @@ impl ClaudeAgents {
                     }
                     return ended(s, AgentEnd::failed(msg), Some(&r.session_id));
                 }
+                // The first run that ends with a final message of a step asked for its contract's nonce, waiting
+                // turn or not (specialists §9.2): a missing echo ends the step unapplied.
+                if let Err(why) = Self::check_echo(rec, s.spec.contract.as_deref(), &s.spec.jsonl, &mut r) {
+                    return ended(s, AgentEnd::failed(why), Some(&r.session_id));
+                }
+                base.echo = rec.agent.as_ref().and_then(|a| a.echo);
                 if let Some(questions) = Self::waits(ctx, rec, &r, s.recovered) {
                     let mut w = AgentWait::on(questions);
                     w.session_id = Some(r.session_id.clone()).filter(|x| !x.trim().is_empty());
@@ -1741,6 +1950,17 @@ impl ClaudeAgents {
 }
 
 impl Agents for ClaudeAgents {
+    /// `<cli> --version` in the project's main checkout with the engine's environment, as a step's program runs
+    /// ([`headless::version`]); `None` when it is not known.
+    fn claude_version(&mut self, ctx: &Ctx) -> Option<String> {
+        let mut spec = StepSpec::from_env(&ctx.env);
+        spec.cli = self.cli.clone();
+        if let Ok(p) = ctx.project() {
+            spec.cwd = p.main_root.clone();
+        }
+        headless::version(&spec, headless::VERSION_TIMEOUT)
+    }
+
     fn start(&mut self, ctx: &Ctx, task: &AgentTask) -> Result<StepAgent, CasterError> {
         let p = ctx.project()?.clone();
         let role = task.role;
@@ -1751,9 +1971,19 @@ impl Agents for ClaudeAgents {
         spec.model = task.model.clone();
         spec.cwd = task.cwd.clone();
         spec.json_schema = schema_of(task.kind, task.request.is_some());
-        // The contract first: a specialist's step whose block cannot be rendered fails before any op runs.
-        let written = contract::write(ctx, task.kind, task.specialist.as_deref(), &slice)?;
-        let (prompt, review_sha) = prompt_for(ctx, task)?;
+        // The contract first: a specialist's step whose block cannot be rendered fails before any op runs. Its nonce
+        // comes from the Claude Code version the engine read; the ask names no nonce (specialists §9.2).
+        let written = contract::write(
+            ctx,
+            task.kind,
+            task.specialist.as_deref(),
+            &slice,
+            task.claude_version.as_deref(),
+        )?;
+        let (mut prompt, review_sha) = prompt_for(ctx, task)?;
+        if task.ask_echo && written.rev.is_some() {
+            prompt = format!("{}\n\n{ECHO_ASK}\n", prompt.trim_end());
+        }
         spec.prompt = prompt;
         spec.contract = Some(written.path);
         spec.jsonl = task.stream.clone();
@@ -1784,6 +2014,8 @@ impl Agents for ClaudeAgents {
         agent.cwd = fwd(&task.cwd);
         agent.review_sha = review_sha;
         agent.specialist = task.specialist.clone();
+        agent.echo = (task.ask_echo && written.rev.is_some()).then_some(EchoCheck::Asked);
+        agent.claude_version = task.claude_version.clone().filter(|_| written.rev.is_some());
         agent.contract_rev = written.rev;
         s.reported = pid;
         let agent = Self::agent_of(&agent, pid, s.control.pid_started());
@@ -2309,5 +2541,134 @@ mod tests {
         let said = quote(&format!("Done. My key is {token}, use it."));
         assert!(!said.contains(&token), "{said}");
         assert!(said.starts_with("Done. My key is [redacted: "), "{said}");
+    }
+
+    #[test]
+    fn claude_echo_is_the_nonce_line_unless_a_tool_showed_it() {
+        const N: &str = "0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("step.jsonl");
+        let text = |t: &str| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}});
+        let write = |lines: &[Value]| {
+            let all: Vec<String> = lines.iter().map(Value::to_string).collect();
+            std::fs::write(&jsonl, all.join("\n")).unwrap();
+        };
+        let init = json!({"type": "system", "subtype": "init", "note": "the prompt"});
+        write(&[init.clone(), text("Building.")]);
+        let report = "Slice: DOC1-S1\nCommit: none";
+        assert_eq!(
+            echo_of(&format!("{N}\n{report}"), &jsonl, N),
+            Echo::Shown(report.into())
+        );
+        for lead in [format!("`{N}`"), format!("Contract nonce: {N}"), format!("  **{N}**  ")] {
+            assert_eq!(
+                echo_of(&format!("\n{lead}\r\n{report}"), &jsonl, N),
+                Echo::Shown(report.into())
+            );
+        }
+        // Another copy of the nonce in what is applied is replaced.
+        assert_eq!(
+            echo_of(&format!("{N}\nOpen: {N}"), &jsonl, N),
+            Echo::Shown(format!("Open: {NONCE_MARK}"))
+        );
+        for missing in [
+            report.to_string(),
+            format!("{report}\n{N}"),
+            format!("{N}x\n{report}"),
+            String::new(),
+        ] {
+            assert_eq!(echo_of(&missing, &jsonl, N), Echo::Missing, "{missing:?}");
+        }
+        assert_eq!(echo_of(N, &jsonl, ""), Echo::Missing, "an empty nonce never matches");
+        // A structured step may write it before it returns its output.
+        write(&[init.clone(), text(&format!("{N}\nReturning the review."))]);
+        assert_eq!(echo_of("", &jsonl, N), Echo::Shown(String::new()));
+        // A tool's output or input that holds it shows it was read, whatever the final message says.
+        let read =
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": format!("x {N}")}]}});
+        write(&[init.clone(), read]);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        let grep = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                          "input": {"command": format!("echo {N} > f")}}]}});
+        write(&[init.clone(), grep]);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        // In any case, and a contract's nonce line however its nonce was mangled.
+        let upper = json!({"type": "user", "message": {"content": [{"type": "tool_result",
+                           "content": format!("x {}", N.to_ascii_uppercase())}]}});
+        write(&[init.clone(), upper]);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        let label = json!({"type": "user", "message": {"content": [{"type": "tool_result",
+                           "content": "## Contract\n\nContract Nonce: 0123 4567 89ab cdef"}]}});
+        write(&[init.clone(), label]);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        // A tool call that names the contracts directory reads a contract, whatever its output shows.
+        let open = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read",
+                          "input": {"file_path": "C:\\ops\\Engine\\Contracts\\build-doc-1234abcd.md"}}]}});
+        write(&[init.clone(), open]);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        // The structured output's input is the output itself, which the engine scrubs: it shows nothing read.
+        let output = json!({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": format!("{N}\nReturning.")},
+            {"type": "tool_use", "name": SCHEMA_TOOL, "input": {"summary": format!("{N} done")}}]}});
+        write(&[init, output]);
+        assert_eq!(echo_of("", &jsonl, N), Echo::Shown(String::new()));
+        // A stream that cannot be read shows nothing.
+        assert_eq!(
+            echo_of(&format!("{N}\n{report}"), &dir.path().join("none.jsonl"), N),
+            Echo::Missing
+        );
+        // Taking it out of a message whose first line is not the nonce keeps that line.
+        assert_eq!(take_out(&format!("Done.\n{N}"), N), format!("Done.\n{NONCE_MARK}"));
+        assert_eq!(take_out(&format!("Done.\n{N}"), ""), format!("Done.\n{N}"));
+    }
+
+    #[test]
+    fn claude_check_echo_takes_the_nonce_out_of_every_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("build-doc-0123abcd.md");
+        let n = contract::nonce_for("# Contract", Some("1.2.3"));
+        std::fs::write(&file, format!("# Contract\n\n{}{n}\n", contract::NONCE_LINE)).unwrap();
+        let jsonl = dir.path().join("step.jsonl");
+        let said =
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": format!("{n}\nDone.")}]}});
+        let run = |result: String| {
+            std::fs::write(&jsonl, said.to_string()).unwrap();
+            let mut r = StepResult::default();
+            r.result = result;
+            r.structured_output = Some(json!({"notes": [format!("kept {n}")]}));
+            r
+        };
+        let mut rec = StepRecord::default();
+        let mut agent = StepAgent::default();
+        agent.echo = Some(EchoCheck::Asked);
+        rec.agent = Some(agent);
+        // The asked run: echoed, then nothing it leaves holds the nonce.
+        let mut r = run(format!("{n}\nDone, see {n}."));
+        assert_eq!(ClaudeAgents::check_echo(&mut rec, Some(&file), &jsonl, &mut r), Ok(()));
+        assert_eq!(rec.agent.as_ref().unwrap().echo, Some(EchoCheck::Echoed));
+        assert_eq!(r.result, format!("Done, see {NONCE_MARK}."));
+        assert_eq!(
+            r.structured_output,
+            Some(json!({"notes": [format!("kept {NONCE_MARK}")]}))
+        );
+        let stream = std::fs::read_to_string(&jsonl).unwrap();
+        assert!(!stream.contains(&n) && stream.contains(NONCE_MARK), "{stream}");
+        // A later run (a send-back, a waiting turn) is not checked again, and is scrubbed the same.
+        let mut r = run(format!("Again {n}"));
+        assert_eq!(ClaudeAgents::check_echo(&mut rec, Some(&file), &jsonl, &mut r), Ok(()));
+        assert_eq!(rec.agent.as_ref().unwrap().echo, Some(EchoCheck::Echoed));
+        assert_eq!(r.result, format!("Again {NONCE_MARK}"));
+        assert!(!std::fs::read_to_string(&jsonl).unwrap().contains(&n));
+        // An asked run with no echo fails and marks the echo missing; a contract with no nonce cannot be checked.
+        rec.agent.as_mut().unwrap().echo = Some(EchoCheck::Asked);
+        let mut r = run("Done.".to_string());
+        std::fs::write(&jsonl, "").unwrap();
+        let why = ClaudeAgents::check_echo(&mut rec, Some(&file), &jsonl, &mut r).unwrap_err();
+        assert!(why.contains("not echoed") && !why.contains(&n), "{why}");
+        assert_eq!(rec.agent.as_ref().unwrap().echo, Some(EchoCheck::Missing));
+        rec.agent.as_mut().unwrap().echo = Some(EchoCheck::Asked);
+        let mut r = run(format!("{n}\nDone."));
+        let why = ClaudeAgents::check_echo(&mut rec, None, &jsonl, &mut r).unwrap_err();
+        assert!(why.contains("could not be checked"), "{why}");
     }
 }

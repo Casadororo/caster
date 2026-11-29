@@ -37,6 +37,13 @@ pub struct AgentTask {
     /// For a plan step in intake mode, the owner request (`R<n>`) it takes in, as its record names it (specialists
     /// §5.1); none for the plan of a milestone and for every other kind.
     pub request: Option<String>,
+    /// The Claude Code version the engine read for a specialist's step ([`Agents::claude_version`]), which its
+    /// contract's nonce is derived from (specialists §9.2); none when it is not known, or for a step of no
+    /// specialist.
+    pub claude_version: Option<String>,
+    /// The engine asks the step to echo its contract's nonce as the first line of its final message (specialists
+    /// §9.2): a specialist's step on a Claude Code version its contract was not confirmed on, or on an unknown one.
+    pub ask_echo: bool,
 }
 
 /// How a running agent step is doing.
@@ -104,6 +111,11 @@ impl AgentWait {
 
 /// How an agent step ended. The implementation has applied the step's output through ops before it reports the
 /// end (E1c: the lane report, the review record, the brief), so the engine only records it.
+///
+/// A step the engine asked to echo its contract's nonce ([`AgentTask::ask_echo`], its agent's `echo` set to
+/// `asked`) is checked on its first run that ends with a final message: the implementation sets the agent's
+/// `echo` (on the record [`Agents::poll`] takes) to `echoed`, with the nonce's line taken out of the output it
+/// applies, or to `missing`, and then ends the step failed without applying its output.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
 pub struct AgentEnd {
@@ -150,6 +162,12 @@ pub trait Agents: Send {
     /// the mechanical steps only, and makes no lane worktree, since no lane would build in it.
     fn enabled(&self) -> bool {
         true
+    }
+
+    /// The version of the Claude Code the next step would run on (specialists §9.2, the contract nonce); `None`
+    /// when it is not known, and for an implementation that runs no Claude Code.
+    fn claude_version(&mut self, _ctx: &Ctx) -> Option<String> {
+        None
     }
 
     /// Starts the step and returns its agent (role, model, session, pid, cwd).
