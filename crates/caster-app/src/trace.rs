@@ -272,6 +272,7 @@ fn redacted_args(command: &str, body: &Value) -> Value {
                         crate::ipc::manifest::Input::Answer
                             | crate::ipc::manifest::Input::Reason
                             | crate::ipc::manifest::Input::Note
+                            | crate::ipc::manifest::Input::Request
                             | crate::ipc::manifest::Input::GateCommand
                             | crate::ipc::manifest::Input::RemoteAddress
                     )

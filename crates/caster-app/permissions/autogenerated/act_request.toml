@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-act-request"
+description = "Enables the act_request command without any pre-configured scope."
+commands.allow = ["act_request"]
+
+[[permission]]
+identifier = "deny-act-request"
+description = "Denies the act_request command without any pre-configured scope."
+commands.deny = ["act_request"]

@@ -1014,6 +1014,74 @@
       "confirm": true
     },
     {
+      "name": "act_request",
+      "about": "Asks a specialist by name (or the Head) after the native confirm; the op resolves the name and numbers the request (registry op `request`, provenance app).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "to",
+          "ts": "to",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "specialist",
+            "maxLength": 64
+          }
+        },
+        {
+          "name": "text",
+          "ts": "text",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "request",
+            "maxLength": 1000
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeOwnerAct"
+      },
+      "confirm": true
+    },
+    {
+      "name": "act_cancel",
+      "about": "Cancels an open request after the native confirm (registry op `cancel`, provenance app).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "request",
+          "ts": "request",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "request_id",
+            "maxLength": 11
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeOwnerAct"
+      },
+      "confirm": true
+    },
+    {
       "name": "frontend_error",
       "about": "A screen's crash, caught by its error boundary: capped, redacted and written to app.log.",
       "args": [

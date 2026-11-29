@@ -300,6 +300,138 @@ fn app_act_inputs_are_checked_before_the_dialog() {
 }
 
 #[test]
+fn act_request_dialog_shows_text_and_records_app_provenance() {
+    let t = Acts::new(Choice::Cancel);
+    let out = acts::act_request(&t.core, "demo", "Head", "add a retry test").unwrap();
+    assert!(out.cancelled && out.recorded.is_none(), "{out:?}");
+    assert!(t.acts().is_empty(), "Cancel records nothing");
+
+    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Act)));
+    let out = acts::act_request(
+        &t.core,
+        "demo",
+        "head",
+        "  add a retry test
+with a backoff  ",
+    )
+    .unwrap();
+    let rec = out.recorded.expect("the request is recorded");
+    assert_eq!(rec.act.request.as_deref(), Some("R1"));
+    let lines = t.acts();
+    assert_eq!(lines.len(), 1, "one act");
+    let a = app_act(&lines[0]);
+    assert_eq!(a.act, ActKind::Request);
+    assert_eq!(a.to, ["head"]);
+    assert_eq!(
+        a.text.as_deref(),
+        Some(
+            "add a retry test
+with a backoff"
+        )
+    );
+    assert_eq!(a.request.as_deref(), Some("R1"));
+    assert!(t.deliver.copies().is_empty(), "nothing copied");
+
+    // The dialog states what is written.
+    let confirm = Arc::new(FakeConfirm::new(Choice::Cancel));
+    t.core.set_confirm(confirm.clone());
+    acts::act_request(&t.core, "demo", "head", "add a retry test").unwrap();
+    let shown = confirm.shown();
+    assert_eq!(shown[0].title, "Ask head · demo");
+    assert!(
+        shown[0].message.contains(
+            "Ask head:
+add a retry test"
+        ),
+        "{}",
+        shown[0].message
+    );
+    assert!(shown[0].message.contains("(provenance: app)"), "{}", shown[0].message);
+    assert_eq!(shown[0].buttons.ok, ("Ask".into(), Choice::Act));
+
+    // Refused before any dialog: no name, no text, a text over the cap, a name nobody answers to.
+    assert_eq!(code(acts::act_request(&t.core, "demo", " ", "x")), ErrorCode::Usage);
+    assert_eq!(code(acts::act_request(&t.core, "demo", "head", "  ")), ErrorCode::Usage);
+    assert_eq!(
+        code(acts::act_request(&t.core, "demo", "head", &"x".repeat(1001))),
+        ErrorCode::Usage
+    );
+    assert_eq!(
+        code(acts::act_request(&t.core, "demo", "nobody", "x")),
+        ErrorCode::NotFound
+    );
+    assert_eq!(confirm.shown().len(), 1, "no dialog for a refused request");
+    assert_eq!(t.acts().len(), 1);
+}
+
+#[test]
+fn act_request_refuses_secret_text() {
+    let t = Acts::new(Choice::Act);
+    let secret = format!("{}{}", "gsk_", "abcdefghijklmnopqrstuvwxyz012345");
+    let e = acts::act_request(&t.core, "demo", "head", &format!("use key {secret}")).unwrap_err();
+    assert_eq!(e.code, ErrorCode::SecretDetected);
+    assert!(!e.message.contains(&secret), "{}", e.message);
+    let e = acts::act_request(&t.core, "demo", &secret, "x").unwrap_err();
+    assert_eq!(e.code, ErrorCode::SecretDetected);
+    assert!(!e.message.contains(&secret), "{}", e.message);
+    // Past the op's ledger line in bytes, though under the character cap: refused before the dialog.
+    assert_eq!(
+        code(acts::act_request(&t.core, "demo", "head", &"\u{1F600}".repeat(900))),
+        ErrorCode::Usage
+    );
+    t.untouched();
+}
+
+#[test]
+fn act_cancel_records_cancel() {
+    let t = Acts::new(Choice::Act);
+    // Nothing to cancel yet: the op refuses after the dialog, and records nothing.
+    assert!(acts::act_cancel(&t.core, "demo", "R1").is_err());
+    assert!(t.acts().is_empty());
+    assert_eq!(code(acts::act_cancel(&t.core, "demo", "fix it")), ErrorCode::Usage);
+    assert_eq!(code(acts::act_cancel(&t.core, "demo", "R0")), ErrorCode::Usage);
+
+    acts::act_request(&t.core, "demo", "head", "add a retry test").unwrap();
+    let confirm = Arc::new(FakeConfirm::new(Choice::Cancel));
+    t.core.set_confirm(confirm.clone());
+    assert!(acts::act_cancel(&t.core, "demo", "r001").unwrap().cancelled);
+    assert_eq!(t.acts().len(), 1, "Cancel of the dialog records nothing");
+    assert_eq!(confirm.shown()[0].title, "Cancel request R1 · demo");
+    assert_eq!(confirm.shown()[0].buttons.ok, ("Withdraw".into(), Choice::Act));
+
+    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Act)));
+    let out = acts::act_cancel(&t.core, "demo", "r001").unwrap();
+    assert_eq!(out.recorded.expect("recorded").act.request.as_deref(), Some("R1"));
+    let lines = t.acts();
+    assert_eq!(lines.len(), 2);
+    let a = app_act(&lines[1]);
+    assert_eq!((a.act, a.request.as_deref()), (ActKind::Cancel, Some("R1")));
+    // A second cancel names a request that is not open any more.
+    assert!(acts::act_cancel(&t.core, "demo", "R1").is_err());
+    assert_eq!(t.acts().len(), 2);
+}
+
+#[test]
+fn act_ops_list_matches_owner_ops() {
+    let t = Acts::new(Choice::Act);
+    for op in acts::ACT_OPS {
+        let e = t
+            .core
+            .registry
+            .get(op)
+            .unwrap_or_else(|| panic!("{op} is a registry op"));
+        assert!(
+            matches!(e.effect, caster_op::Effect::Owner | caster_op::Effect::Ops),
+            "{op}: {:?}",
+            e.effect
+        );
+    }
+    for op in ["request", "cancel"] {
+        assert!(acts::ACT_OPS.contains(&op), "{op}");
+    }
+}
+
+#[test]
 fn app_act_refuses_secrets() {
     let t = Acts::new(Choice::Act);
     // Assembled at run time, so this file holds no value the lint would refuse.

@@ -264,6 +264,16 @@ export function actRelease(project: string): Promise<ActOutcomeAskRelease> {
   return ipc().invoke<ActOutcomeAskRelease>('act_release', { project });
 }
 
+/** Asks a specialist by name (or the Head) after the native confirm; the op resolves the name and numbers the request (registry op `request`, provenance app). */
+export function actRequest(project: string, to: string, text: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_request', { project, to, text });
+}
+
+/** Cancels an open request after the native confirm (registry op `cancel`, provenance app). */
+export function actCancel(project: string, request: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_cancel', { project, request });
+}
+
 /** A screen's crash, caught by its error boundary: capped, redacted and written to app.log. */
 export function frontendError(screen: string, name: string, message: string, stack: string, components: string): Promise<void> {
   return ipc().invoke<void>('frontend_error', { screen, name, message, stack, components });

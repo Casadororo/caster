@@ -6,6 +6,8 @@ import { ownerState, queue, questions } from './stores/reads';
 export const ANSWER_MAX = 2000;
 export const REASON_MAX = 200;
 export const NOTE_MAX = 500;
+export const REQUEST_MAX = 1000;
+export const REQUEST_ID_MAX = 11;
 
 export function canAct(info: AppInfo | null | undefined): boolean {
   return Boolean(info?.owner.acts && info.caster_cli);
@@ -76,6 +78,17 @@ export const go = (project: string) => act('Go', () => api.actGo(project));
 export const signoff = (project: string, gate: string) => act(`Sign-off of ${gate}`, () => api.actSignoff(project, gate));
 export const answer = (project: string, n: number, text: string) => act(`Q${n}`, () => api.actAnswer(project, n, text));
 export const allowProtected = (project: string, id: string) => act(`Protected paths of ${id}`, () => api.actAllowProtected(project, id));
+/** Asks `to` (a specialist's ID, or `head`); the request's ID (`R12`) when the owner confirmed it, else null. */
+export async function request(project: string, to: string, text: string): Promise<string | null> {
+  const made = { id: null as string | null };
+  const ok = await act('Request', async () => {
+    const out = await api.actRequest(project, to, text);
+    made.id = out.recorded?.act.request ?? null;
+    return out;
+  });
+  return ok ? made.id : null;
+}
+export const cancelRequest = (project: string, id: string) => act(`Cancel of ${id}`, () => api.actCancel(project, id));
 export const queueNote = (project: string, text: string) => act('Queue note', () => api.queueNote(project, text));
 
 export function resetActs(): void {

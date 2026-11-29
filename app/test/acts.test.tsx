@@ -12,7 +12,7 @@ import { settle, snapshot, snapshotIpc } from './fixtures';
 let ipc: TestIpc;
 const recorded = () => snapshot('act_answer', 'acts');
 const cancelled = () => snapshot('act_cancelled', 'acts');
-async function open(id: 'needs' | 'decisions', over = {}) {
+async function open(id: 'needs' | 'decisions' | 'project', over = {}) {
   ipc = snapshotIpc({ project_status: snapshot('project_status_seeded'), ...over });
   setIpc(ipc);
   render(<App/>);
@@ -149,5 +149,29 @@ describe('the queue note', () => {
     info.owner.acts = false;
     await open('decisions', { app_info: info });
     expect(dom.queryByTestId('queue-add')).toBeNull();
+  });
+});
+
+describe('the request box', () => {
+  it('asks and cancels through the owner dialog acts, and only with owner acts on', async () => {
+    const made = { cancelled: false, recorded: { act: { act: 'request', request: 'R3', to: ['head'] }, recorded: true } };
+    await open('project', { act_request: () => made, act_cancel: () => ({ cancelled: false, recorded: { act: { act: 'cancel', request: 'R3' }, recorded: true } }) });
+    const ask = dom.getByTestId('act-request') as HTMLButtonElement;
+    expect(ask.disabled).toBe(true);
+    await fireEvent.input(dom.getByTestId('request-text'), { target: { value: 'a retry test' } });
+    await fireEvent.click(ask);
+    await settle();
+    expect(sent('act_request')).toEqual([{ project: 'demo', to: 'head', text: 'a retry test' }]);
+    expect(dom.getByTestId('request-last').textContent).toBe('Last request: R3');
+    expect((dom.getByTestId('request-text') as HTMLInputElement).value).toBe('');
+    await fireEvent.click(dom.getByTestId('act-cancel-request'));
+    await settle();
+    expect(sent('act_cancel')).toEqual([{ project: 'demo', request: 'R3' }]);
+    cleanup(); reset(); resetReads();
+    const info = snapshot<{ owner: { acts: boolean } }>('app_info');
+    info.owner.acts = false;
+    await open('project', { app_info: info });
+    expect(dom.queryByTestId('act-request')).toBeNull();
+    expect(dom.getByTestId('request-off')).toBeTruthy();
   });
 });

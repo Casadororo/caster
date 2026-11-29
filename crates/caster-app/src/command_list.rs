@@ -55,5 +55,7 @@ pub const COMMANDS: &[&str] = &[
     "act_engine_start",
     "act_engine_stop",
     "act_release",
+    "act_request",
+    "act_cancel",
     "frontend_error",
 ];

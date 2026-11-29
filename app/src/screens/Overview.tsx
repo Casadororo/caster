@@ -8,6 +8,7 @@ import { loadStatus, refresh, useAppStore } from '../lib/stores/app';
 import { selected } from '../lib/stores/reads';
 import { engineWords, useEnginePoll, useEngineStatus } from '../lib/engine';
 import { EnginePanel } from '../components/EnginePanel';
+import { RequestBox } from '../components/RequestBox';
 import { SliceDrawer } from '../components/SliceDrawer';
 import { Badge } from '../components/ds/Badge';
 import { Button } from '../components/ds/Button';
@@ -90,6 +91,7 @@ export function Overview() {
       <section><div className="sh"><h2>Next up</h2><span className="n">{card.next.length}</span><div className="r">{readyText}</div></div><List>{card.next.length ? card.next.map((a, i) => <NextRow action={a} first={i === 0} key={a.rank}/>) : <EmptyState title="No action ranked">The engine is caught up.</EmptyState>}</List></section>
       <section><div className="sh"><h2>Running now</h2><span className="n">{card.running.length}</span><div className="r"><Button ghost small onClick={() => useAppStore.setState({ screen: 'work' })}>Work map <Icon name="arrowr" size={12}/></Button></div></div><List>{card.running.length ? card.running.map((r, i) => { const slice = status?.slices.find((s) => s.id === r.id); return <button type="button" className="run-row" onClick={() => selected.setState(r.id)} aria-label={`Open ${r.id}`} key={`${r.id}-${i}`}><div className="run-top"><span className="pulse"/><Chip id={r.id}/><span className="tt">{slice?.title}</span><span className="ex"><Icon name="cpu" size={13}/>{r.kind}</span></div><div className="run-bot"><span>{slice?.stage} · <span className="t3">{r.state}</span></span><span className="age"><Icon name="clock" size={12}/>{minutes(r.age_min)}</span></div><div className="ibar"/></button>; }) : <EmptyState title="Nothing running">No lane or engine step is running.</EmptyState>}</List></section>
     </div><div className="col">
+      <RequestBox project={entry.id} specialists={engine?.specialists ?? []} can={allowed}/>
       <section><div className="sh"><h2>Needs attention</h2><span className="n">{card.owner.open_questions + card.owner.gates_waiting.length + card.warnings.length}</span></div><List>
         {status?.questions.filter((q) => !q.answer).map((q) => <div className="att-row" key={q.n}><span className="ai"><Icon name="question" size={15}/></span><div><div className="at">Q{q.n} {q.title}</div><div className="ad">{q.question}</div></div><Button small onClick={() => useAppStore.setState({ screen: 'needs' })}>Open</Button></div>)}
         {card.owner.gates_waiting.map((g) => <div className="att-row" key={g}><span className="ai mute"><Icon name="flag" size={15}/></span><div><div className="at">Gate <span className="mono">{g}</span></div><div className="ad">Waits for owner sign-off</div></div></div>)}

@@ -1,6 +1,7 @@
 //! The owner act impls behind the commands of docs/design/app.md §3.4 (D5a's rows): hold, go, sign off, answer,
-//! allow protected paths, and the queue note; and the engine's acts of docs/design/engine.md §9 (E4): Start and
-//! Resume engine, Stop, and Send answers.
+//! allow protected paths, and the queue note; the engine's acts of docs/design/engine.md §9 (E4): Start and
+//! Resume engine, Stop, and Send answers; and the request box's two (docs/design/specialists.md §5.1, §9.5): ask a
+//! specialist by name, and cancel an open request.
 //!
 //! Every act runs the same steps, in this order:
 //!
@@ -39,6 +40,14 @@ pub const ANSWER_MAX: usize = 2000;
 pub const REASON_MAX: usize = 200;
 /// The longest queue note.
 pub const NOTE_MAX: usize = 500;
+/// The longest request text (§5.1): well inside one ledger line, which the op refuses past 4096 bytes.
+pub const REQUEST_MAX: usize = 1000;
+/// The longest request text in bytes, so the op's ledger line (4096 bytes) never refuses what the dialog showed.
+const REQUEST_BYTES_MAX: usize = 2500;
+/// The longest specialist name or ID in a request.
+pub const SPECIALIST_MAX: usize = 64;
+/// The longest request ID: `R` and the ten digits of a `u32`.
+pub const REQUEST_ID_MAX: usize = 11;
 /// The longest gate name or slice ID.
 const NAME_MAX: usize = 64;
 /// How much of a free text the dialog shows before it says how much more there is (§2.8).
@@ -57,6 +66,8 @@ pub const ACT_OPS: &[&str] = &[
     "engine.start",
     "engine.stop",
     "ask.release",
+    "request",
+    "cancel",
 ];
 
 /// How many steps the engine acts read to word their dialogs.
@@ -569,6 +580,92 @@ pub fn act_release(core: &AppCore, project: &str) -> Result<ActOutcome<AskReleas
             verb: "Send answers",
             note: false,
             texts: Vec::new(),
+        })
+    })
+}
+
+/// `act_request`: the request box's Ask… (specialists §5.1). One name (an ID or a display name; `head` for the
+/// Head) and the owner's text; the op resolves the name, numbers the request `R<n>` and records it. The dialog names
+/// the specialist by its label when the project has one. Refused before the dialog for a name nobody answers to.
+pub fn act_request(
+    core: &AppCore,
+    project: &str,
+    to: &str,
+    text: &str,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    core.require_slot(project)?;
+    let to = capped(to, SPECIALIST_MAX, "specialist name")?;
+    let text = capped(text, REQUEST_MAX, "request")?;
+    caster_formats::secrets::guard(&to)?;
+    if text.len() > REQUEST_BYTES_MAX {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            format!("the request is longer than {REQUEST_BYTES_MAX} bytes"),
+        ));
+    }
+    if to.is_empty() || text.is_empty() {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            "a specialist and the request text are required",
+        ));
+    }
+    run(core, project, |_, ctx| {
+        let p = ctx.project()?;
+        let shown_to: String = to.chars().take(SPECIALIST_MAX).collect();
+        let id = match caster_core::owner::request_target(&p.config, &to) {
+            caster_core::owner::RequestTarget::One(id) => id,
+            caster_core::owner::RequestTarget::Ambiguous(_) => {
+                return Err(CasterError::new(
+                    ErrorCode::Usage,
+                    format!("more than one specialist is named {shown_to:?}"),
+                ));
+            }
+            _ => {
+                return Err(CasterError::new(
+                    ErrorCode::NotFound,
+                    format!("no specialist is named {shown_to:?}"),
+                ));
+            }
+        };
+        let who = match p.config.specialists.get(&id) {
+            Some(s) if !s.name.trim().is_empty() => format!("{} ({id})", one_line(&s.name)),
+            _ => id.clone(),
+        };
+        Ok(Plan {
+            op: "request",
+            input: json!({ "to": [id], "text": text }),
+            title: format!("Ask {who}"),
+            what: format!("Ask {who}:
+{}", shown(&text)),
+            writes: "Records the request in the ledger as your act (provenance: app), with the next request ID; the engine reads it later, and you can cancel it until it is planned."
+                .into(),
+            verb: "Ask",
+            note: false,
+            texts: vec![text.clone()],
+        })
+    })
+}
+
+/// `act_cancel`: Cancel on a request of the request box (specialists §5.1). The op names open requests only; the
+/// dialog says that slices intake already planned stay in the plan.
+pub fn act_cancel(core: &AppCore, project: &str, request: &str) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    core.require_slot(project)?;
+    let request = capped(request, REQUEST_ID_MAX, "request ID")?;
+    let Some(n) = caster_core::owner::request_number(&request) else {
+        return Err(CasterError::new(ErrorCode::Usage, "a request ID looks like R12"));
+    };
+    let id = caster_core::owner::request_id(n);
+    run(core, project, |_, _| {
+        Ok(Plan {
+            op: "cancel",
+            input: json!({ "request": id }),
+            title: format!("Cancel request {id}"),
+            what: format!("Cancel request {id}: it is withdrawn and nothing reads it again."),
+            writes: "Records the cancel in the ledger as your act (provenance: app). Slices already planned from the request stay in the plan: hold them to stop them."
+                .into(),
+            verb: "Withdraw",
+            note: false,
+            texts: vec![id.clone()],
         })
     })
 }

@@ -120,6 +120,8 @@ pub fn builder<R: Runtime>(core: Arc<AppCore>, b: tauri::Builder<R>) -> tauri::B
                 act_engine_start(core, project),
                 act_engine_stop(core, project),
                 act_release(core, project),
+                act_request(core, project, to, text),
+                act_cancel(core, project, request),
                 frontend_error(core, screen, name, message, stack, components),
             ],
         ))

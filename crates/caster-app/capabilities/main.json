@@ -59,6 +59,8 @@
     "allow-act-engine-start",
     "allow-act-engine-stop",
     "allow-act-release",
+    "allow-act-request",
+    "allow-act-cancel",
     "allow-frontend-error"
   ]
 }

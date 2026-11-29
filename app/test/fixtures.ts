@@ -64,6 +64,8 @@ export function snapshotIpc(over: Record<string, Answer> = {}): TestIpc {
     act_engine_start: { cancelled: true, recorded: null },
     act_engine_stop: { cancelled: true, recorded: null },
     act_release: { cancelled: true, recorded: null },
+    act_request: { cancelled: true, recorded: null },
+    act_cancel: { cancelled: true, recorded: null },
     frontend_error: null,
     settings_get: snapshot('settings_get'),
     settings_set: (a: Record<string, unknown>) => ({

@@ -404,6 +404,27 @@ pub async fn act_release(core: State<'_, Shared>, project: String) -> Result<Act
 }
 
 #[tauri::command]
+pub async fn act_request(
+    core: State<'_, Shared>,
+    project: String,
+    to: String,
+    text: String,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_request(&core, &project, &to, &text)).await
+}
+
+#[tauri::command]
+pub async fn act_cancel(
+    core: State<'_, Shared>,
+    project: String,
+    request: String,
+) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    let core = core.inner().clone();
+    blocking(move || acts::act_cancel(&core, &project, &request)).await
+}
+
+#[tauri::command]
 pub async fn frontend_error(
     core: State<'_, Shared>,
     screen: String,

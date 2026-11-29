@@ -47,6 +47,12 @@ pub enum Input {
     Reason,
     /// A queue note: free text of at most 500 characters, secret-linted.
     Note,
+    /// A request's text to a specialist: free text of at most 1,000 characters, secret-linted.
+    Request,
+    /// A specialist's ID or display name (`head` for the Head) in a request: at most 64 characters, resolved by the op.
+    Specialist,
+    /// A request's ID, `R<n>`: at most 11 characters, checked as `owner::request_number`.
+    RequestId,
     /// A launcher row's opaque key (`p` and 16 hex digits): Rust maps it back to the folder it listed (§11.5).
     RowKey,
     /// A new project's folder name: 1 to 64 of `A-Z a-z 0-9 . _ -`, checked as `ProjectName` in Rust (§11.2).
@@ -84,6 +90,9 @@ impl Input {
             Input::Answer => "answer",
             Input::Reason => "reason",
             Input::Note => "note",
+            Input::Request => "request",
+            Input::Specialist => "specialist",
+            Input::RequestId => "request_id",
             Input::RowKey => "row_key",
             Input::ProjectName => "project_name",
             Input::StepId => "step_id",
@@ -102,6 +111,9 @@ impl Input {
             Input::Answer => Some(crate::acts::ANSWER_MAX),
             Input::Reason => Some(crate::acts::REASON_MAX),
             Input::Note => Some(crate::acts::NOTE_MAX),
+            Input::Request => Some(crate::acts::REQUEST_MAX),
+            Input::Specialist => Some(crate::acts::SPECIALIST_MAX),
+            Input::RequestId => Some(crate::acts::REQUEST_ID_MAX),
             Input::RowKey => Some(crate::launcher::ROW_KEY_LEN),
             Input::StepId => Some(crate::feed::STEP_ID_MAX),
             Input::Screen => Some(crate::diagnostics::SCREEN_MAX),
@@ -644,6 +656,39 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         returns: Shape::App("ActOutcomeAskRelease"),
         confirm: true,
         about: "Send answers: the steps waiting on the owner resume now, after the owner check and the native confirm (registry op `ask.release`, provenance app).",
+    },
+    CommandSpec {
+        name: "act_request",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "to",
+                ty: ArgType::Str(Input::Specialist),
+                optional: false,
+            },
+            Arg {
+                name: "text",
+                ty: ArgType::Str(Input::Request),
+                optional: false,
+            },
+        ],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Asks a specialist by name (or the Head) after the native confirm; the op resolves the name and numbers the request (registry op `request`, provenance app).",
+    },
+    CommandSpec {
+        name: "act_cancel",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "request",
+                ty: ArgType::Str(Input::RequestId),
+                optional: false,
+            },
+        ],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Cancels an open request after the native confirm (registry op `cancel`, provenance app).",
     },
     CommandSpec {
         name: "frontend_error",
