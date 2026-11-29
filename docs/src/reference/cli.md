@@ -1419,13 +1419,16 @@ Usage: caster go [OPTIONS]
 
 Options:
       --reason <R>
-  -h, --help        Print help
+      --request <REQUEST>  The request, `R<n>`, whose quote waits for the owner's go (more tasks
+                           than `[owner] quote_hold_over`): its planned slices go into the plan. The
+                           hold on all work stays as it is
+  -h, --help               Print help
 
 Global options:
       --json             Print exactly one JSON envelope on stdout
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
-      --plan             Print the plan and change nothing [alias: --dry-run]
   -C, --project <DIR>    Run as if started in DIR
+      --plan             Print the plan and change nothing [alias: --dry-run]
       --config <FILE>    Read the user config from FILE
       --yes              Answer yes to every confirmation
       --quiet            Print the shortest useful text

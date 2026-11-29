@@ -352,11 +352,22 @@ points (Zheng et al. 2024), while curated knowledge plus verifiers helps (Skills
   always; a project with none has the Head alone on every track. The engine sets each route itself (`named`, `owns`,
   `class`, else `judgment` with the planner's one-line `why`). The outcome is recorded under the ops-dir lock after
   the request is read again there: `request.planned {request, step, slices, summary}` then `@ops/engine/plan.json`,
-  or `request.answered {request, step, summary, answer}`; a request cancelled meanwhile gets none. Grace, the quote
-  and its hold, and the trigger are not built yet.
+  or `request.answered {request, step, summary, answer}`; a request cancelled meanwhile gets none. The trigger is
+  not built yet.
+  As built (SP8.c, the quote; `caster_core::owner::plan_quote`): a request's tasks are its slices (the larger of the
+  `request.planned` line's and the plan file's), and the estimate is the median time from a slice's first step to
+  its merge over the newest 20 merged slices, times the rounds of `[engine] max_agents` slices at once (none below 5
+  merged slices); both end the intake step's result line. A plan of more tasks than `quote_hold_over` (read when
+  checked) waits in `@ops/engine/plan.json`: the tick starts no `slices` step and no plan step, its reason names the
+  quote and the way on (state `waiting` when nothing else runs), and the `slices` step refuses it (`HOLD_ACTIVE`).
+  The go is `caster go --request R<n>` (the terminal; the app's button comes later), recorded as `owner.act {act: go,
+  request}` under the ops-dir lock only while that quote waits; it counts only after that request's
+  `request.planned` line, and it moves no hold (`owner::moves_the_hold`; the hook's ledger tail reads it so too). A
+  typed `go: R<n>` or `hold: R<n>` is refused with the way to do it. Removing the plan file drops a held quote.
 - **`requests_open`** counts Request acts with neither an intake outcome nor a cancel. The plan trigger
   (`crates/caster-engine/src/engine.rs:567-584`) becomes `(plan_empty || requests_open) && !plan_pending`, so
-  planning stops once intake has answered.
+  planning stops once intake has answered. As built (SP8.c): `caster_core::owner::requests_open` is
+  `open_requests` less those younger than `request_grace_s` (or dated after now); the trigger (SP8.d) reads it.
 
 ### 5.2 A chain and its hand-offs
 

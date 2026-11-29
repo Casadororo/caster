@@ -488,7 +488,9 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   step (E3); a merge that failed `max_attempts` times in a row in this run is left to the owner, fix steps
 ///   between them or not, so a conflict that comes back after every fix ends with the owner;
 /// - when no mechanical step or launch ended the plan: a `slices` step while a plan step's slices wait in
-///   `@ops/engine/plan.json`, else a plan step while the plan has no slice (E3).
+///   `@ops/engine/plan.json`, else a plan step while the plan has no slice (E3);
+/// - neither while those slices are a request's whose quote waits for the owner's go (`view.quote`, specialists
+///   §5.1): the reason says so, and the state word is `waiting` when nothing else starts or runs.
 pub fn plan(
     view: &TickView,
     steps: &[StepRecord],
@@ -628,8 +630,12 @@ pub fn plan(
             break;
         }
     }
-    // The plan (E3): a plan step's slices first, then a plan step when the plan has none.
-    if !closed && view.plan_pending && !busy(steps, StepKind::Slices, false, None) {
+    // The plan (E3): a plan step's slices first, then a plan step when the plan has none. A request's quote that
+    // waits for the owner's go (specialists §5.1) adds none of its slices, and no plan step starts meanwhile.
+    let quote_waits = view.plan_pending && view.quote.as_ref().is_some_and(|q| q.held);
+    if let Some(q) = view.quote.as_ref().filter(|_| quote_waits) {
+        left.push(q.waits());
+    } else if !closed && view.plan_pending && !busy(steps, StepKind::Slices, false, None) {
         let t = tries(steps, StepKind::Slices, false, None, SLICES_WHY, run_started);
         if t.failed_in_row >= max_attempts {
             left.push(left_note(StepKind::Slices.as_str(), None, &t));
@@ -672,6 +678,8 @@ pub fn plan(
             out.state = EngineWord::Waiting;
         }
         left.insert(0, note);
+    } else if quote_waits && out.state == EngineWord::Running && out.starts.is_empty() && running == 0 {
+        out.state = EngineWord::Waiting;
     }
     if !left.is_empty() {
         let notes = left.join("; ");

@@ -1150,6 +1150,34 @@ fn go_with_display_name_reason_is_refused_with_question() {
     assert!(c.contains("Owner act recorded: go (alpha)."), "{c}");
 }
 
+/// Specialists §5.1: a request's quote goes on by `caster go --request` alone; a go or hold whose reason starts with
+/// a request ID is refused with how to do what was meant, in any project, rather than read as a go or hold of all
+/// work.
+#[test]
+fn go_or_hold_with_request_id_reason_is_refused() {
+    let w = World::new();
+    let owner = w.interactive();
+    let c = prompt(&w, &owner, "go: R3");
+    assert_eq!(
+        c,
+        "Go not recorded: `R3` is a request. To let its quote into the plan, run `caster go --request R3` in a \
+         terminal; to lift the hold on all work, type `go` alone."
+    );
+    for (text, word) in [
+        ("/caster:go r03", "Go"),
+        ("go: R3 please", "Go"),
+        ("go - R3, now", "Go"),
+        ("hold (R12)", "Hold"),
+        ("/caster:hold R1", "Hold"),
+    ] {
+        let c = prompt(&w, &owner, text);
+        assert!(c.starts_with(&format!("{word} not recorded: `R")), "{text}: {c}");
+    }
+    assert!(owner_acts(&w).is_empty());
+    let c = prompt(&w, &owner, "go: looks right, R3 too");
+    assert!(c.contains("Owner act recorded: go (looks right, R3 too)."), "{c}");
+}
+
 // ----- the commit-bound Allow typed in a prompt (specialists §9.3) -----
 
 /// The commits of a refused lane, as git names them.

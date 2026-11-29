@@ -355,6 +355,65 @@ pub(crate) fn cancel(ctx: &Ctx, request: &str) -> Result<OwnerActOutput, CasterE
     })
 }
 
+/// `go --request <REQUEST>` (an owner act, specialists §5.1): lets the held quote of a request into the plan. The
+/// request's plan must wait in `@ops/engine/plan.json` with more tasks than `[owner] quote_hold_over` and no go of
+/// the owner's for it since intake ([`caster_core::owner::plan_quote`]); anything else is refused and nothing is
+/// written. Checked and recorded under one hold of the ops-dir lock, so the go names the quote the owner was shown.
+/// The act is a `go` that names the request, which leaves the hold on all work as it is
+/// ([`caster_core::owner::moves_the_hold`]).
+pub(crate) fn go_request(ctx: &Ctx, request: &str, reason: Option<&str>) -> Result<OwnerActOutput, CasterError> {
+    let p = ctx.project()?;
+    ctx.caps.require(Capability::OwnerAct)?;
+    let given = request.trim();
+    let Some(n) = caster_core::owner::request_number(given) else {
+        return Err(usage(format!(
+            "{given:?} is not a request ID: write it R<n>, as `caster request` printed it"
+        )));
+    };
+    let id = caster_core::owner::request_id(n);
+    let ops = p.ops_dir.clone();
+    let (hold_over, parallel) = (p.config.owner.quote_hold_over, p.config.engine.max_agents);
+    record_on_ledger(ctx, "go", |acts| {
+        let quote = crate::engine::read_plan(&ops)
+            .and_then(|plan| caster_core::owner::plan_quote(acts, &plan, hold_over, parallel))
+            .filter(|q| q.request == id);
+        match quote {
+            Some(q) if q.held && q.recorded => {}
+            Some(q) if q.held => {
+                return Err(CasterError::new(ErrorCode::NotFound, q.waits()));
+            }
+            Some(q) => {
+                return Err(CasterError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "{id}'s quote waits for no go: {} is not over quote_hold_over ({hold_over}), or a go let it \
+                         on already",
+                        q.line()
+                    ),
+                ));
+            }
+            None if caster_core::owner::request_act(acts, &id).is_none() => {
+                return Err(
+                    CasterError::new(ErrorCode::NotFound, format!("no request {id}")).with_run("caster owner state")
+                );
+            }
+            None => {
+                return Err(CasterError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "{id} has no quote waiting for a go: no plan of its own waits in @ops/engine/plan.json \
+                         (intake has not planned it, its slices are in the plan already, or its plan was dropped)"
+                    ),
+                )
+                .with_run("caster engine status"));
+            }
+        }
+        let mut a = act(ActKind::Go, reason);
+        a.request = Some(id.clone());
+        Ok(a)
+    })
+}
+
 /// The questions file of a project.
 pub(crate) fn questions_path(p: &ProjectHandle) -> PathBuf {
     project_path(p, &p.config.paths.questions)

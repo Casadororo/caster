@@ -34,8 +34,13 @@ pub use caster_core::config::{is_charter_slice, is_control_slice, is_specialist_
 pub use caster_core::config::{path_inside, paths_overlap};
 
 /// The owner's requests intake takes in (§5.1), read from the ledger lines of [`REQUEST_KINDS`]:
-/// [`caster_core::owner::open_requests`], [`caster_core::owner::request_act`], and the Head's ID.
-pub use caster_core::owner::{HEAD, REQUEST_KINDS, open_requests, request_act, request_number};
+/// [`caster_core::owner::open_requests`], [`caster_core::owner::requests_open`] (those past `[owner]
+/// request_grace_s`), [`caster_core::owner::request_act`], and the Head's ID.
+pub use caster_core::owner::{HEAD, REQUEST_KINDS, open_requests, request_act, request_number, requests_open};
+
+/// A request's quote (§5.1), read from the ledger lines of [`QUOTE_KINDS`]: [`caster_core::owner::plan_quote`]; a
+/// held one's slices wait for the owner's go before the engine adds them.
+pub use caster_core::owner::{QUOTE_KINDS, Quote, plan_quote};
 
 /// The engine's directory in the ops dir.
 pub const ENGINE_DIR: &str = "engine";

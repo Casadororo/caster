@@ -4032,7 +4032,8 @@ fn intake_work_outcome_writes_routed_plan_entries() {
     assert!(end.ok, "{end:?}");
     assert_eq!(
         end.result,
-        "intake R1: work, 3 slice(s), CORE1-S1, DOC1-S1, CORE1-S2; the engine adds them to the plan"
+        "intake R1: work, 3 slice(s), CORE1-S1, DOC1-S1, CORE1-S2; quote R1: 3 tasks, no estimate yet; the engine \
+         adds them to the plan"
     );
     let sent = prompts(&project, &rec.step);
     assert_eq!(sent.len(), 2, "the start and the one refusal: {sent:#?}");
@@ -4149,6 +4150,110 @@ fn intake_outcome_of_a_request_cancelled_meanwhile_is_dropped() {
     );
     assert!(files::read_plan(&project.ops()).is_none());
     assert!(ledger(&project, "request.planned").is_empty());
+}
+
+/// Specialists §5.1: a quote of more tasks than `[owner] quote_hold_over` waits for the owner's go. The intake step
+/// says so with the quote; the tick starts no `slices` step and says what waits and how it goes on (the state word
+/// `waiting`), and the step itself refuses the plan. Neither a go of all work nor an agent lets it on; `caster go
+/// --request` of another request, or before the quote, is refused; the owner's `go --request R1` lets the slices
+/// into the plan and leaves the hold on all work as it is.
+#[test]
+fn request_above_quote_hold_over_waits_for_go() {
+    let project = Project::new();
+    intake_team(&project, true);
+    project.configure("\n[owner]\nquote_hold_over = 2\n");
+    project.push();
+    project.op(
+        "request",
+        json!({"to": ["alpha"], "text": "Write the guide, and the hook it needs"}),
+    );
+    let early = caster::registry()
+        .run_json(&project.owner_ctx(), "go", json!({"request": "R1"}))
+        .unwrap_err();
+    assert_eq!(early.code, caster_contracts::ErrorCode::NotFound, "{}", early.message);
+    assert!(
+        early.message.contains("R1 has no quote waiting for a go"),
+        "{}",
+        early.message
+    );
+    let queue = Queue::new(&project);
+    let work = json!({"outcome": "work", "summary": "the hook, then the guide", "slices": [
+        work_slice("CORE1-S1", "Add the hook", &[], "", &["src/hook.rs"], ""),
+        work_slice("DOC1-S1", "Write the guide", &["CORE1-S1"], "guide", &["docs/guide/intro.md"], ""),
+        work_slice("CORE1-S2", "Add the hook's tests", &["CORE1-S1"], "", &["src/hook_tests.rs"], "")]});
+    queue.push("01-intake", &[init(), result("Planned.", Some(work))], &[]);
+    let (_, end) = run_intake(&project, &queue, "R1", || {});
+    assert!(end.ok, "{end:?}");
+    let waits = "R1's quote waits for the owner's go: R1: 3 tasks, no estimate yet, over quote_hold_over (2); \
+                 `caster go --request R1` lets its slices into the plan, removing @ops/engine/plan.json drops them";
+    assert_eq!(
+        end.result,
+        format!("intake R1: work, 3 slice(s), CORE1-S1, DOC1-S1, CORE1-S2; {waits}")
+    );
+
+    // The tick: no slices step, the reason says what waits; the step itself refuses.
+    let view = caster_state::tick_view(&project.ctx()).unwrap();
+    let quote = view.quote.clone().expect("the plan is R1's");
+    assert!(view.plan_pending && quote.held && quote.tasks == 3, "{quote:?}");
+    let cfg = project.ctx().project().unwrap().config.clone();
+    let p = caster_engine::plan(&view, &[], &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "{:?}", p.starts);
+    assert_eq!(p.reason, waits);
+    assert_eq!(p.state, caster_contracts::engine::EngineWord::Waiting);
+    let mut engine = project.engine(Box::new(caster_engine::NoAgents));
+    let _guard = engine.open().unwrap();
+    engine.tick().unwrap();
+    assert!(
+        first(&project, StepKind::Slices).is_none(),
+        "no slices step while the quote waits"
+    );
+    let err = mech::slices(&caster::registry(), &project.ctx()).unwrap_err();
+    assert_eq!(err.code, caster_contracts::ErrorCode::HoldActive);
+    assert_eq!(err.message, format!("no slice is added: {waits}"));
+    assert!(planned(&project).is_empty());
+
+    // Neither an agent, nor another request, nor a go of all work lets it on.
+    let agent = caster::registry().run_json(&intake_ctx(&project, &queue), "go", json!({"request": "R1"}));
+    assert!(agent.is_err(), "an agent records no go");
+    project.op("request", json!({"to": ["head"], "text": "Where does the guide live?"}));
+    let other = caster::registry()
+        .run_json(&project.owner_ctx(), "go", json!({"request": "R2"}))
+        .unwrap_err();
+    assert!(
+        other.message.contains("R2 has no quote waiting for a go"),
+        "{}",
+        other.message
+    );
+    let none = caster::registry()
+        .run_json(&project.owner_ctx(), "go", json!({"request": "R9"}))
+        .unwrap_err();
+    assert_eq!(none.message, "no request R9");
+    project.op("hold", json!({"reason": "lunch"}));
+    project.op("go", json!({}));
+    assert!(caster_state::tick_view(&project.ctx()).unwrap().quote.unwrap().held);
+
+    // The owner's go of R1 lets it on, and leaves a hold as it is.
+    project.op("hold", json!({"reason": "lunch"}));
+    let went = project.op("go", json!({"request": "r01"}));
+    assert_eq!(went["act"]["act"], "go");
+    assert_eq!(went["act"]["request"], "R1");
+    let view = caster_state::tick_view(&project.ctx()).unwrap();
+    assert!(view.hold.active, "a request's go is no go of all work");
+    assert!(!view.quote.as_ref().unwrap().held, "{:?}", view.quote);
+    let again = caster::registry()
+        .run_json(&project.owner_ctx(), "go", json!({"request": "R1"}))
+        .unwrap_err();
+    assert!(
+        again.message.contains("R1's quote waits for no go"),
+        "{}",
+        again.message
+    );
+    project.op("go", json!({}));
+    engine.tick().unwrap();
+    let slices = first(&project, StepKind::Slices).expect("a slices step after the go");
+    assert_eq!(slices.state, StepState::Done, "{slices:#?}");
+    assert_eq!(planned(&project).len(), 3);
+    assert!(caster_state::tick_view(&project.ctx()).unwrap().quote.is_none());
 }
 
 /// Specialists §4, §5.1: the intake prompt holds the request (by ID, the owner's words quoted as data), the roster

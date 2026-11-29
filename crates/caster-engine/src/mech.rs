@@ -450,13 +450,33 @@ fn quote_id(id: &str) -> String {
 /// one, in order, after the file's slices checked again ([`check_plan`]: the file may have changed since the plan
 /// step wrote it), so a file that does not check adds nothing. A slice already planned as this very entry is
 /// skipped, so a plan added in part resumes where it stopped; one planned as another slice fails the step. The file
-/// goes once every slice is in; on a failure it stays, and the next tick runs this step again.
+/// goes once every slice is in; on a failure it stays, and the next tick runs this step again. A request's plan
+/// whose quote waits for the owner's go (specialists §5.1) adds nothing: `HOLD_ACTIVE`, whatever the tick read.
 pub fn slices(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
     let p = ctx.project()?;
     let path = caster_state::engine::plan_path(&p.ops_dir);
     let Some(plan) = caster_state::engine::read_plan(&p.ops_dir) else {
         return Ok("no plan waits to be added".into());
     };
+    let mut kinds = caster_io::ledger::Filter::default();
+    kinds.kinds = caster_state::engine::QUOTE_KINDS
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+    let events = caster_io::ledger::Ledger::open(&p.ops_dir)?.read(&kinds)?;
+    if let Some(q) = caster_state::engine::plan_quote(
+        &events,
+        &plan,
+        p.config.owner.quote_hold_over,
+        p.config.engine.max_agents,
+    )
+    .filter(|q| q.held)
+    {
+        return Err(CasterError::new(
+            ErrorCode::HoldActive,
+            format!("no slice is added: {}", q.waits()),
+        ));
+    }
     let checked = check_plan(reg, ctx, &plan.slices).map_err(|problems| {
         CasterError::new(
             ErrorCode::Usage,

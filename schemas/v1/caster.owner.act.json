@@ -108,7 +108,7 @@
           ]
         },
         "request": {
-          "description": "The request a `request` act opens or a `cancel` act withdraws: `R<n>`.",
+          "description": "The request a `request` act opens, a `cancel` act withdraws, or a `go` act lets into the plan past its quote\nhold (such a go leaves the hold on all work as it is): `R<n>`.",
           "type": [
             "string",
             "null"

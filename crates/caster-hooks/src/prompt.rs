@@ -235,6 +235,27 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
             }
         }
         ActKind::Go | ActKind::Hold => {
+            // `go: R3` (or `go: R3 please`) reads as a go of all work with a reason, which is not what the owner
+            // meant: a request's quote goes on by `caster go --request` alone (specialists §5.1), never by a prompt.
+            // A reason whose first word is a request ID is refused.
+            let first = a
+                .reason
+                .as_deref()
+                .and_then(|r| r.split_whitespace().next())
+                .map(|w| w.trim_end_matches([',', '.', ';', ':', '!', '?']));
+            if let Some(n) = first.and_then(caster_core::owner::request_number) {
+                let id = caster_core::owner::request_id(n);
+                return match kind {
+                    ActKind::Go => format!(
+                        "Go not recorded: `{id}` is a request. To let its quote into the plan, run `caster go \
+                         --request {id}` in a terminal; to lift the hold on all work, type `go` alone."
+                    ),
+                    _ => format!(
+                        "Hold not recorded: `{id}` is a request, and a hold of one request is not an act. To hold all \
+                         work, type `hold` alone; `caster cancel {id}` withdraws it before intake."
+                    ),
+                };
+            }
             // `go: <Name>` reads as a go of all work with a reason, which is not what the owner meant
             // (specialists §9.3): ask instead.
             if let Some(ids) = a.reason.as_deref().and_then(|r| names_specialist(cfg, r)) {

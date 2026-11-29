@@ -8,9 +8,11 @@
 use crate::config::CharterScope;
 use caster_contracts::ErrorCode;
 use caster_contracts::config::{OwnerSection, ProjectConfig};
+use caster_contracts::engine::EnginePlan;
 use caster_contracts::ledger::{ActKind, Event, LedgerLine, MergeRefused, OwnerAct};
 use caster_contracts::locale::Locale;
 use caster_contracts::state::HoldState;
+use chrono::{DateTime, Utc};
 
 /// The owner acts of `events` that carry a provenance, in ledger order, with their lines.
 fn acts(events: &[LedgerLine]) -> impl Iterator<Item = (&LedgerLine, &OwnerAct)> {
@@ -20,11 +22,22 @@ fn acts(events: &[LedgerLine]) -> impl Iterator<Item = (&LedgerLine, &OwnerAct)>
     })
 }
 
-/// The hold after replaying the owner's hold and go acts in ledger order. A hold while one is active keeps its
-/// start and takes the newer reason, when it gives one.
+/// Whether an owner act moves the hold on all work: every `hold`, and a `go` that names no request. A go that names
+/// a request lets that request's held quote go on and leaves the hold as it is (specialists §5.1). Every reader of
+/// the hold decides by this one test.
+pub fn moves_the_hold(a: &OwnerAct) -> bool {
+    match a.act {
+        ActKind::Hold => true,
+        ActKind::Go => a.request.is_none(),
+        _ => false,
+    }
+}
+
+/// The hold after replaying the owner's hold and go acts in ledger order ([`moves_the_hold`]). A hold while one is
+/// active keeps its start and takes the newer reason, when it gives one.
 pub fn hold_state(events: &[LedgerLine]) -> HoldState {
     let mut h = HoldState::default();
-    for (line, act) in acts(events) {
+    for (line, act) in acts(events).filter(|(_, a)| moves_the_hold(a)) {
         match act.act {
             ActKind::Hold => {
                 if !h.active {
@@ -377,6 +390,11 @@ fn outcome_of(l: &LedgerLine) -> Option<u32> {
 /// engine's closed (specialists §5.1 `requests_open`). A request leaves this list for good. `events` must hold the
 /// lines of every kind of [`REQUEST_KINDS`].
 pub fn open_requests(events: &[LedgerLine]) -> Vec<&OwnerAct> {
+    open_request_lines(events).into_iter().map(|(_, a)| a).collect()
+}
+
+/// [`open_requests`] with the line of each act.
+fn open_request_lines(events: &[LedgerLine]) -> Vec<(&LedgerLine, &OwnerAct)> {
     let cancelled: Vec<u32> = acts(events)
         .filter(|(_, a)| a.act == ActKind::Cancel)
         .filter_map(|(_, a)| a.request.as_deref().and_then(request_number))
@@ -384,9 +402,8 @@ pub fn open_requests(events: &[LedgerLine]) -> Vec<&OwnerAct> {
         .collect();
     let mut seen: Vec<u32> = Vec::new();
     acts(events)
-        .map(|(_, a)| a)
-        .filter(|a| a.act == ActKind::Request)
-        .filter(|a| match a.request.as_deref().and_then(request_number) {
+        .filter(|(_, a)| a.act == ActKind::Request)
+        .filter(|(_, a)| match a.request.as_deref().and_then(request_number) {
             Some(n) if !cancelled.contains(&n) && !seen.contains(&n) => {
                 seen.push(n);
                 true
@@ -394,6 +411,187 @@ pub fn open_requests(events: &[LedgerLine]) -> Vec<&OwnerAct> {
             _ => false,
         })
         .collect()
+}
+
+/// The requests intake may take in at `now` (specialists §5.1 `requests_open`), oldest first: the open requests
+/// ([`open_requests`]: no cancel, no intake outcome of the engine's) whose act is at least `grace_s` seconds old
+/// (`[owner] request_grace_s`), so a misfire costs one cancel. A request inside its grace is open and waits; so does
+/// one whose time lies ahead of `now`. `events` must hold the lines of every kind of [`REQUEST_KINDS`].
+pub fn requests_open(events: &[LedgerLine], grace_s: u32, now: DateTime<Utc>) -> Vec<&OwnerAct> {
+    let grace = chrono::Duration::seconds(i64::from(grace_s));
+    open_request_lines(events)
+        .into_iter()
+        .filter(|(l, _)| l.ts <= now && now - l.ts >= grace)
+        .map(|(_, a)| a)
+        .collect()
+}
+
+/// The ledger kinds a request's quote reads ([`plan_quote`]): those of [`REQUEST_KINDS`] (the intake outcome and the
+/// owner's go), and the slices' first steps and merges, for the estimate.
+pub const QUOTE_KINDS: [&str; 6] = [
+    "owner.act",
+    "request.planned",
+    "request.answered",
+    "step.started",
+    "lane.started",
+    "merged",
+];
+
+/// The merged slices an estimate reads at most, the newest.
+const ETA_WINDOW: usize = 20;
+/// The merged slices an estimate needs at least: with fewer, there is none.
+pub const ETA_MIN_SAMPLE: usize = 5;
+
+/// A request's quote (specialists §5.1): the tasks intake planned for it, whether they wait for the owner's go, and
+/// an estimate of the time they take. The engine adds none of a held quote's slices to the plan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Quote {
+    /// The request, `R<n>`.
+    pub request: String,
+    /// The plan step that took it in.
+    pub step: String,
+    /// Its tasks: the slices intake planned for it.
+    pub tasks: u32,
+    /// `[owner] quote_hold_over` when the quote was read.
+    pub hold_over: u32,
+    /// More tasks than `hold_over`, and no go of the owner's names the request after intake planned it.
+    pub held: bool,
+    /// Intake's `request.planned` line of its step is in the ledger. A plan without one waits for no go: no go can
+    /// follow a line that is not there, so only dropping the plan ends a held one.
+    pub recorded: bool,
+    /// About how many minutes the tasks take ([`eta_minutes`]); `None` while too few slices have merged.
+    pub eta_min: Option<u32>,
+    /// How many merged slices the estimate rests on.
+    pub eta_sample: u32,
+}
+
+impl Quote {
+    /// The quote in one line: `R3: 22 tasks, ~9 h (from 20 merged slices)`.
+    pub fn line(&self) -> String {
+        let eta = match self.eta_min {
+            Some(m) => format!("~{} (from {} merged slices)", duration_words(m), self.eta_sample),
+            None => "no estimate yet".to_string(),
+        };
+        format!(
+            "{}: {} task{}, {eta}",
+            self.request,
+            self.tasks,
+            if self.tasks == 1 { "" } else { "s" }
+        )
+    }
+
+    /// Why a held quote waits, and the owner's ways on: the go that lets it on, or dropping the plan.
+    pub fn waits(&self) -> String {
+        if !self.recorded {
+            return format!(
+                "{}'s plan waits with no intake line found in the ledger: {}, over quote_hold_over ({}); no go lets \
+                 it on, removing @ops/engine/plan.json drops it",
+                self.request,
+                self.line(),
+                self.hold_over
+            );
+        }
+        format!(
+            "{}'s quote waits for the owner's go: {}, over quote_hold_over ({}); `caster go --request {}` lets its \
+             slices into the plan, removing @ops/engine/plan.json drops them",
+            self.request,
+            self.line(),
+            self.hold_over,
+            self.request
+        )
+    }
+}
+
+/// Minutes in words: `45 min`, `9 h`, `3 days`.
+fn duration_words(min: u32) -> String {
+    match min {
+        0..=89 => format!("{} min", min.max(1)),
+        90..=2879 => format!("{} h", min.div_ceil(60)),
+        _ => format!("{} days", min.div_ceil(1440)),
+    }
+}
+
+/// The quote of the plan that waits in `@ops/engine/plan.json`, when it is a request's (specialists §5.1): the
+/// engine-written `request.planned` line of the plan's step names the request, else the plan's first entry that
+/// names one does (so a plan that lost its line is a request's still, and no go can let it on). `None` for a
+/// milestone's plan. Its tasks are the larger of the line's slices and the plan's entries; it is held when they are
+/// more than `hold_over` and no `go` act naming the request follows that line in ledger order (a go before intake,
+/// or one of an earlier plan, lets nothing on). The estimate assumes `parallel` slices at once (`[engine]
+/// max_agents`). `events` must hold the lines of every kind of [`QUOTE_KINDS`]; the estimate needs only some.
+pub fn plan_quote(events: &[LedgerLine], plan: &EnginePlan, hold_over: u32, parallel: u32) -> Option<Quote> {
+    let planned = events.iter().enumerate().find_map(|(i, l)| match &l.event {
+        Event::RequestPlanned(p) if l.src.engine == Some(true) && p.step == plan.step => {
+            request_number(&p.request).map(|n| (i, n, p.slices.len()))
+        }
+        _ => None,
+    });
+    let (at, n, listed) = match planned {
+        Some((i, n, listed)) => (Some(i), n, listed),
+        None => (None, plan.slices.iter().find_map(|e| request_number(&e.request))?, 0),
+    };
+    let tasks = u32::try_from(listed.max(plan.slices.len())).unwrap_or(u32::MAX);
+    let gone = at.is_some_and(|at| {
+        events[at + 1..].iter().any(|l| match &l.event {
+            Event::OwnerAct(a) => {
+                a.provenance.is_some()
+                    && a.act == ActKind::Go
+                    && a.request.as_deref().and_then(request_number) == Some(n)
+            }
+            _ => false,
+        })
+    });
+    let (eta_min, eta_sample) = eta_minutes(events, tasks, parallel);
+    Some(Quote {
+        request: request_id(n),
+        step: plan.step.clone(),
+        tasks,
+        hold_over,
+        held: tasks > hold_over && !gone,
+        recorded: at.is_some(),
+        eta_min,
+        eta_sample,
+    })
+}
+
+/// About how many minutes `tasks` slices take at this project's pace, and how many merged slices that rests on: the
+/// median time from a slice's first step (`step.started` or `lane.started` naming it) to its `merged` line, over the
+/// newest [`ETA_WINDOW`] merged slices, times the rounds of `parallel` slices at once. `None` with fewer than
+/// [`ETA_MIN_SAMPLE`] such slices. A rough figure: dependencies serialize slices, waits on the owner stretch them.
+pub fn eta_minutes(events: &[LedgerLine], tasks: u32, parallel: u32) -> (Option<u32>, u32) {
+    let mut first: std::collections::HashMap<&str, DateTime<Utc>> = std::collections::HashMap::new();
+    let mut merged: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut leads: Vec<i64> = Vec::new();
+    for l in events {
+        let started = match &l.event {
+            Event::StepStarted(s) => s.slice.as_deref(),
+            Event::LaneStarted(s) => s.id.as_deref(),
+            _ => None,
+        };
+        if let Some(id) = started.map(str::trim).filter(|id| !id.is_empty()) {
+            first.entry(id).or_insert(l.ts);
+        }
+        if let Event::Merged(m) = &l.event {
+            let id = m.id.trim();
+            if !merged.insert(id) {
+                continue;
+            }
+            if let Some(start) = first.get(id).filter(|s| **s <= l.ts) {
+                leads.push((l.ts - *start).num_seconds());
+            }
+        }
+    }
+    let from = leads.len().saturating_sub(ETA_WINDOW);
+    let window = &mut leads[from..];
+    let sample = u32::try_from(window.len()).unwrap_or(u32::MAX);
+    if window.len() < ETA_MIN_SAMPLE {
+        return (None, sample);
+    }
+    window.sort_unstable();
+    let median_s = window[window.len() / 2];
+    let rounds = i64::from(tasks.div_ceil(parallel.max(1)));
+    let min = median_s.saturating_mul(rounds).saturating_add(59) / 60;
+    (Some(u32::try_from(min.max(1)).unwrap_or(u32::MAX)), sample)
 }
 
 /// The specialist a request names by `name` (specialists §5.1), by ID: an ID (any case) first, so the stable key
@@ -1508,7 +1706,203 @@ mod tests {
         assert!(REQUEST_KINDS.contains(&"owner.act"));
         for e in &ev {
             assert!(REQUEST_KINDS.contains(&e.event.kind()), "{}", e.event.kind());
+            assert!(QUOTE_KINDS.contains(&e.event.kind()), "{}", e.event.kind());
         }
+    }
+
+    /// An engine-written `request.planned` of `req` by `step`, with `slices` slices, `min` minutes in.
+    fn planned_line(min: i64, req: &str, step: &str, slices: usize) -> LedgerLine {
+        let mut p = caster_contracts::ledger::RequestPlanned::default();
+        p.request = req.into();
+        p.step = step.into();
+        p.slices = (1..=slices).map(|i| format!("G1-S{i}")).collect();
+        LedgerLine::new(t(min), Source::engine(), Event::RequestPlanned(p))
+    }
+
+    /// A go act, naming `req` when given.
+    fn go(req: Option<&str>) -> OwnerAct {
+        let mut a = act(ActKind::Go, None);
+        a.request = req.map(str::to_string);
+        a
+    }
+
+    #[test]
+    fn requests_open_counts_requests_without_outcome_or_cancel() {
+        let mut ev = vec![
+            line(0, request("R1"), true),
+            line(1, request("R2"), true),
+            line(2, request("R3"), true),
+            line(3, request("R4"), false),
+            line(4, cancel("R2"), true),
+            planned_line(5, "R3", "20260101-0001-plan", 2),
+        ];
+        let ids = |ev: &[LedgerLine], now: DateTime<Utc>| -> Vec<String> {
+            requests_open(ev, 60, now)
+                .iter()
+                .filter_map(|a| a.request.clone())
+                .collect()
+        };
+        assert_eq!(
+            ids(&ev, t(10)),
+            ["R1"],
+            "R2 cancelled, R3 taken in, R4 without a provenance is no act"
+        );
+        ev.push(line(11, request("R5"), true));
+        assert_eq!(ids(&ev, t(20)), ["R1", "R5"], "oldest first");
+        ev.push(line(21, cancel("r001"), true));
+        assert_eq!(ids(&ev, t(30)), ["R5"]);
+    }
+
+    #[test]
+    fn request_inside_grace_is_not_open() {
+        let ev = vec![line(0, request("R1"), true)];
+        let at = |secs: i64| t(0) + Duration::seconds(secs);
+        assert!(requests_open(&ev, 60, at(59)).is_empty(), "inside the grace");
+        assert_eq!(requests_open(&ev, 60, at(60)).len(), 1, "the grace has passed");
+        assert_eq!(open_requests(&ev).len(), 1, "open all along");
+        assert_eq!(requests_open(&ev, 0, at(0)).len(), 1, "no grace");
+        assert!(requests_open(&ev, 0, at(-1)).is_empty(), "a request ahead of now waits");
+        assert!(requests_open(&ev, u32::MAX, at(86_400)).is_empty());
+    }
+
+    #[test]
+    fn a_go_naming_a_request_leaves_the_hold() {
+        let hold = line(0, act(ActKind::Hold, Some("lunch".into())), true);
+        let ev = vec![
+            hold.clone(),
+            line(1, go(Some("R3")), true),
+            line(2, act(ActKind::Hold, None), true),
+        ];
+        let h = hold_state(&ev);
+        assert!(h.active, "a request's go is no go of all work");
+        assert_eq!(h.since, Some(t(0)), "the hold keeps its start");
+        assert!(!moves_the_hold(&go(Some("R3"))) && moves_the_hold(&go(None)));
+        assert!(moves_the_hold(&act(ActKind::Hold, None)));
+        let ev = vec![hold, line(1, go(None), true)];
+        assert!(!hold_state(&ev).active);
+    }
+
+    #[test]
+    fn plan_quote_holds_above_the_threshold_until_a_go_after_intake() {
+        let step = "20260101-0001-plan";
+        let mut plan = EnginePlan::default();
+        plan.step = step.into();
+        plan.slices = (1..=3)
+            .map(|i| {
+                let mut e = caster_contracts::engine::PlanEntry::new(format!("G1-S{i}"), "t", Vec::new());
+                e.request = "R3".into();
+                e
+            })
+            .collect();
+        let mut ev = vec![
+            line(0, request("R3"), true),
+            line(1, go(Some("R3")), true),
+            planned_line(2, "R3", step, 3),
+        ];
+        let q = plan_quote(&ev, &plan, 2, 1).unwrap();
+        assert_eq!((q.request.as_str(), q.step.as_str(), q.tasks), ("R3", step, 3));
+        assert!(q.held, "a go before intake lets nothing on");
+        assert!(!plan_quote(&ev, &plan, 3, 1).unwrap().held, "3 tasks are not over 3");
+        ev.push(line(3, go(Some("R4")), true));
+        ev.push(line(4, go(None), true));
+        let mut unproven = go(Some("R3"));
+        unproven.provenance = None;
+        ev.push(LedgerLine::new(t(5), Source::default(), Event::OwnerAct(unproven)));
+        assert!(
+            plan_quote(&ev, &plan, 2, 1).unwrap().held,
+            "another request's go, a go of all work and a go without provenance let nothing on"
+        );
+        ev.push(line(6, go(Some("r003")), true));
+        assert!(!plan_quote(&ev, &plan, 2, 1).unwrap().held);
+        // A go of an earlier plan of the same request lets a later one wait.
+        let mut later = plan.clone();
+        later.step = "20260101-0009-plan".into();
+        ev.push(planned_line(9, "R3", &later.step, 3));
+        assert!(plan_quote(&ev, &later, 2, 1).unwrap().held);
+        // A plan that lost its line is the request's by its entries, and no go lets it on.
+        let mut lost = plan.clone();
+        lost.step = "20260101-0010-plan".into();
+        ev.push(line(11, go(Some("R3")), true));
+        let q = plan_quote(&ev, &lost, 2, 1).unwrap();
+        assert!(q.held && !q.recorded && q.request == "R3", "{q:?}");
+        assert!(
+            q.waits().contains("no intake line found in the ledger"),
+            "{}",
+            q.waits()
+        );
+        assert!(plan_quote(&ev, &plan, 2, 1).unwrap().recorded);
+        // The plan's entries count when they outnumber the line's slices; a milestone's plan has no quote.
+        let short = vec![planned_line(0, "R3", step, 1)];
+        assert_eq!(plan_quote(&short, &plan, 2, 1).unwrap().tasks, 3);
+        let mut milestone = plan.clone();
+        milestone.step = "20260101-0011-plan".into();
+        for e in &mut milestone.slices {
+            e.request.clear();
+        }
+        assert_eq!(plan_quote(&ev, &milestone, 0, 1), None);
+        // A line another writer appended is no intake outcome.
+        let mut forged = planned_line(0, "R7", "20260101-0012-plan", 1);
+        forged.src = Source::default();
+        let mut p7 = milestone.clone();
+        p7.step = "20260101-0012-plan".into();
+        assert_eq!(plan_quote(&[forged], &p7, 0, 1), None);
+    }
+
+    #[test]
+    fn eta_is_the_median_lead_time_per_round_of_parallel_slices() {
+        let started = |min: i64, id: &str, lane: bool| {
+            let event = if lane {
+                let mut s = caster_contracts::ledger::LaneStarted::default();
+                s.id = Some(id.into());
+                Event::LaneStarted(s)
+            } else {
+                let mut s = caster_contracts::ledger::StepStarted::default();
+                s.slice = Some(id.into());
+                Event::StepStarted(s)
+            };
+            LedgerLine::new(t(min), Source::default(), event)
+        };
+        let merged = |min: i64, id: &str| {
+            let mut m = caster_contracts::ledger::MergedEvent::default();
+            m.id = id.into();
+            LedgerLine::new(t(min), Source::default(), Event::Merged(m))
+        };
+        let mut ev = Vec::new();
+        // Leads of 10, 20, 30, 40 minutes: four slices, too few.
+        for (i, lead) in [10, 20, 30, 40].into_iter().enumerate() {
+            let id = format!("G1-S{i}");
+            ev.push(started(0, &id, i % 2 == 0));
+            ev.push(started(5, &id, false));
+            ev.push(merged(lead, &id));
+        }
+        assert_eq!(eta_minutes(&ev, 4, 2), (None, 4));
+        ev.push(started(0, "G1-S9", false));
+        ev.push(merged(50, "G1-S9"));
+        ev.push(merged(500, "G1-S9"));
+        ev.push(merged(60, "G2-S1"));
+        // The median of 10..50 is 30 minutes; 4 tasks two at a time are two rounds.
+        assert_eq!(eta_minutes(&ev, 4, 2), (Some(60), 5));
+        assert_eq!(eta_minutes(&ev, 5, 2), (Some(90), 5));
+        assert_eq!(eta_minutes(&ev, 5, 0), (Some(150), 5), "no parallel is one at a time");
+        let mut q = Quote {
+            request: "R3".into(),
+            tasks: 22,
+            hold_over: 15,
+            recorded: true,
+            ..Quote::default()
+        };
+        assert_eq!(q.line(), "R3: 22 tasks, no estimate yet");
+        q.eta_min = Some(540);
+        q.eta_sample = 20;
+        assert_eq!(q.line(), "R3: 22 tasks, ~9 h (from 20 merged slices)");
+        assert!(
+            q.waits()
+                .contains("over quote_hold_over (15); `caster go --request R3`"),
+            "{}",
+            q.waits()
+        );
+        assert_eq!(duration_words(0), "1 min");
+        assert_eq!(duration_words(4320), "3 days");
     }
 
     #[test]

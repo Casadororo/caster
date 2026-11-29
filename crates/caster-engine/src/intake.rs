@@ -19,6 +19,8 @@
 //! - **The outcome** ([`apply`]) is recorded under one hold of the ops-dir lock, after the request is read again
 //!   there and found still open: `request.planned` then `@ops/engine/plan.json` (the engine's `slices` step adds the
 //!   slices), or `request.answered`. A request cancelled meanwhile, or taken in by another step, gets no outcome.
+//! - **The quote** of a `work` outcome (its tasks, an estimate) ends the step's result line; with more tasks than
+//!   `[owner] quote_hold_over`, the slices wait in the plan file for the owner's go (`caster go --request R<n>`).
 
 use crate::claude::Problem;
 use crate::mech;
@@ -30,7 +32,8 @@ use caster_contracts::{CasterError, ErrorCode};
 use caster_io::ledger::{Filter, Ledger};
 use caster_op::Ctx;
 use caster_state::engine::{
-    HEAD, REQUEST_KINDS, open_requests, path_inside, paths_overlap, request_act, request_number, specialist_of,
+    HEAD, QUOTE_KINDS, Quote, REQUEST_KINDS, open_requests, path_inside, paths_overlap, plan_quote, request_act,
+    request_number, specialist_of,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -651,8 +654,14 @@ pub(crate) fn apply(ctx: &Ctx, rec: &StepRecord, out: Option<&Value>) -> Result<
             if let Some(dropped) = record(ctx, n, &rec.step, &line, Some(&plan))? {
                 return Ok(dropped);
             }
+            let quote = match quote_of(ctx, &plan) {
+                Some(q) if q.held => format!("; {}", q.waits()),
+                Some(q) => format!("; quote {}; the engine adds them to the plan", q.line()),
+                None => "; the ledger could not be read for the quote: the slices step reads it before it adds them"
+                    .to_string(),
+            };
             Ok(format!(
-                "intake {}: work, {} slice(s), {}; the engine adds them to the plan",
+                "intake {}: work, {} slice(s), {}{quote}",
                 req.id,
                 ids.len(),
                 ids.join(", ")
@@ -710,6 +719,21 @@ pub(crate) fn apply(ctx: &Ctx, rec: &StepRecord, out: Option<&Value>) -> Result<
             Err(refused(problems))
         }
     }
+}
+
+/// The quote of a request's plan just recorded (specialists §5.1): its tasks, its estimate, and whether it waits for
+/// the owner's go; `None` when the ledger cannot be read.
+fn quote_of(ctx: &Ctx, plan: &EnginePlan) -> Option<Quote> {
+    let p = ctx.project().ok()?;
+    let mut f = Filter::default();
+    f.kinds = QUOTE_KINDS.iter().map(|k| k.to_string()).collect();
+    let events = Ledger::open(&p.ops_dir).and_then(|l| l.read(&f)).ok()?;
+    plan_quote(
+        &events,
+        plan,
+        p.config.owner.quote_hold_over,
+        p.config.engine.max_agents,
+    )
 }
 
 /// Whether `events` hold the engine's outcome of request `n` from the plan step `step`.

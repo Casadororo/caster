@@ -838,13 +838,18 @@ pub struct HoldInput {
     pub reason: Option<String>,
 }
 
-/// `go` (an owner act).
+/// `go` (an owner act): lifts the hold on all work, or, with `--request`, lets one request's held quote into the
+/// plan and leaves the hold as it is (docs/design/specialists.md §5.1).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct GoInput {
     #[arg(long, value_name = "R")]
     pub reason: Option<String>,
+    /// The request, `R<n>`, whose quote waits for the owner's go (more tasks than `[owner] quote_hold_over`): its
+    /// planned slices go into the plan. The hold on all work stays as it is.
+    #[arg(long, value_name = "REQUEST")]
+    pub request: Option<String>,
 }
 
 /// `signoff <GATE>` (an owner act).

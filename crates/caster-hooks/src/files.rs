@@ -633,14 +633,14 @@ pub(crate) fn ledger_tail(ops: &Path) -> (Vec<LedgerLine>, bool) {
     (lines, !rotated && len <= LEDGER_TAIL)
 }
 
-/// The hold as the ledger's tail shows it: `Some` when the tail is the whole ledger or holds a hold or go act
-/// (the newest such act decides), `None` when the tail cannot tell.
+/// The hold as the ledger's tail shows it: `Some` when the tail is the whole ledger or holds an act that moves the
+/// hold (a hold, or a go that names no request: [`caster_core::owner::moves_the_hold`]; the newest such act decides),
+/// `None` when the tail cannot tell. A go that names a request lets its quote on and decides nothing here.
 pub(crate) fn hold_from_ledger(ops: &Path) -> Option<HoldState> {
     let (lines, complete) = ledger_tail(ops);
-    let decisive = lines.iter().any(|l| {
-        matches!(&l.event, Event::OwnerAct(a) if a.provenance.is_some()
-            && matches!(a.act, caster_contracts::ledger::ActKind::Hold | caster_contracts::ledger::ActKind::Go))
-    });
+    let decisive = lines.iter().any(
+        |l| matches!(&l.event, Event::OwnerAct(a) if a.provenance.is_some() && caster_core::owner::moves_the_hold(a)),
+    );
     (complete || decisive).then(|| caster_core::owner::hold_state(&lines))
 }
 
@@ -1163,5 +1163,39 @@ mod tests {
         assert!(h.active);
         assert_eq!(h.since, Some(t(3)));
         assert_eq!(h.reason.as_deref(), Some("ci red"));
+    }
+
+    /// Specialists §5.1: a go that names a request lets its quote on and moves no hold, so a tail that holds only
+    /// such a go cannot tell the hold (which a rotated file may hold), rather than reading it lifted.
+    #[test]
+    fn a_go_naming_a_request_decides_no_hold_in_the_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ops = tmp.path();
+        let owner = |kind: ActKind, request: Option<&str>| {
+            let mut a = OwnerAct::default();
+            a.act = kind;
+            a.request = request.map(str::to_string);
+            a.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+            Event::OwnerAct(a)
+        };
+        // The hold, rotated away by the next append; then a go that names a request, in the live file.
+        let ledger = Ledger::open(ops).unwrap();
+        ledger
+            .append_at(t(0), owner(ActKind::Hold, None), Source::default())
+            .unwrap();
+        let rotating = Ledger::open(ops).unwrap().with_rotation_at(1);
+        rotating
+            .append_at(t(1), owner(ActKind::Go, Some("R3")), Source::default())
+            .unwrap();
+        assert!(ledger.files().len() >= 2, "{:?}", ledger.files());
+        assert_eq!(hold_from_ledger(ops), None, "the tail cannot tell");
+        ledger
+            .append_at(t(2), owner(ActKind::Go, None), Source::default())
+            .unwrap();
+        assert_eq!(
+            hold_from_ledger(ops),
+            Some(HoldState::default()),
+            "a go of all work decides"
+        );
     }
 }

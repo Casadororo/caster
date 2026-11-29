@@ -670,7 +670,8 @@ pub struct OwnerAct {
     /// The specialist a `charter` or `hire` act names, by ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specialist: Option<String>,
-    /// The request a `request` act opens or a `cancel` act withdraws: `R<n>`.
+    /// The request a `request` act opens, a `cancel` act withdraws, or a `go` act lets into the plan past its quote
+    /// hold (such a go leaves the hold on all work as it is): `R<n>`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
     /// The specialists a `request` goes to, by ID (`head` for the Head), in the order the owner named them.

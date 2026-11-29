@@ -633,7 +633,8 @@ impl Op for HoldOp {
     }
 }
 
-/// `caster go` (an owner act): lift the hold (owner act).
+/// `caster go` (an owner act): lift the hold (owner act); with `--request`, let one request's held quote into the
+/// plan instead (specialists §5.1).
 pub struct GoOp;
 
 impl Op for GoOp {
@@ -647,7 +648,10 @@ impl Op for GoOp {
     type Output = Out<OwnerActOutput>;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
-        owner::record_act(ctx, "go", owner::act(ActKind::Go, input.reason.as_deref())).map(Into::into)
+        match input.request.as_deref() {
+            Some(request) => owner::go_request(ctx, request, input.reason.as_deref()).map(Into::into),
+            None => owner::record_act(ctx, "go", owner::act(ActKind::Go, input.reason.as_deref())).map(Into::into),
+        }
     }
 }
 

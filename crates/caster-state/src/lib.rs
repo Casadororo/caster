@@ -200,6 +200,9 @@ pub struct TickView {
     pub plan_empty: bool,
     /// A plan step's slices wait in `@ops/engine/plan.json` to be added to the plan (E3).
     pub plan_pending: bool,
+    /// The quote of the request whose plan waits in `@ops/engine/plan.json` (specialists §5.1): while it is held,
+    /// the engine adds none of its slices. `None` for a milestone's plan, or no plan.
+    pub quote: Option<engine::Quote>,
     /// The slices whose review has findings decided `fix` and no fix yet: their merge is a fix step first (E3).
     pub to_fix: Vec<String>,
     /// The reset of a usage limit, while it holds: no agent step starts before it (E3). The engine sets it; the
@@ -214,10 +217,10 @@ pub struct TickView {
 pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
     let c = snapshot::compute(ctx, &mut evidence::Readers::default(), economy::QuotaMode::Live)?;
     snapshot::store(ctx, &c.snapshot);
-    let plan_pending = engine::read_plan(&ctx.project()?.ops_dir).is_some();
     Ok(TickView {
         plan_empty: c.plan_empty,
-        plan_pending,
+        plan_pending: c.plan_pending,
+        quote: c.quote,
         to_fix: c.to_fix,
         limited_until: None,
         limit_stuck: false,

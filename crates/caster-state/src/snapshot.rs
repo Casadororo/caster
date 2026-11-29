@@ -42,6 +42,10 @@ pub(crate) struct Computed {
     pub to_fix: Vec<String>,
     /// Whether the plan has no slice and no slice is known otherwise (E3: the engine plans).
     pub plan_empty: bool,
+    /// Whether a plan step's slices wait in `@ops/engine/plan.json` (E3).
+    pub plan_pending: bool,
+    /// The quote of the request whose plan waits in `@ops/engine/plan.json` (specialists §5.1).
+    pub quote: Option<caster_core::owner::Quote>,
 }
 
 /// The grammar and conventions of a project.
@@ -67,6 +71,9 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
     let p = ctx.project()?;
     let now = ctx.now();
     let (g, c) = grammar(p)?;
+    // The engine's pending plan before the ledger: intake appends its outcome line before it writes the plan, so a
+    // plan read here has its line in the ledger read next, and its quote is never missed.
+    let pending = crate::engine::read_plan(&p.ops_dir);
     let e = gather_with(ctx, readers)?;
     let slices = derive_all(&e, &g, &c, now);
     let usage = economy::usages(ctx, quotas);
@@ -120,6 +127,14 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         .map(|s| s.id.raw.clone())
         .collect();
     let plan_empty = slices.is_empty() && e.plan.as_ref().is_none_or(|p| p.slice.is_empty());
+    let quote = pending.as_ref().and_then(|plan| {
+        caster_core::owner::plan_quote(
+            &e.ledger,
+            plan,
+            p.config.owner.quote_hold_over,
+            p.config.engine.max_agents,
+        )
+    });
     Ok(Computed {
         budget,
         actions,
@@ -127,6 +142,8 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         released_at,
         to_fix,
         plan_empty,
+        plan_pending: pending.is_some(),
+        quote,
     })
 }
 

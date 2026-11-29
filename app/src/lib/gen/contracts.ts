@@ -699,7 +699,10 @@ export interface OwnerAct {
   session_id?: string | null;
   /** The specialist a `charter` or `hire` act names, by ID. */
   specialist?: string | null;
-  /** The request a `request` act opens or a `cancel` act withdraws: `R<n>`. */
+  /**
+   * The request a `request` act opens, a `cancel` act withdraws, or a `go` act lets into the plan past its quote
+   * hold (such a go leaves the hold on all work as it is): `R<n>`.
+   */
   request?: string | null;
   /** The specialists a `request` goes to, by ID (`head` for the Head), in the order the owner named them. */
   to?: string[];
