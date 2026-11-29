@@ -19,8 +19,9 @@
 //! `caster.lane.list/1`), the ledger, `hooks.log` (errors only, never payloads), and `reviews/<key>.json` for a
 //! reviewer's final message. PreToolUse never spawns git and never reads the whole ledger: it reads
 //! `sessions.json`, `lanes.json`, `snapshot.json` and, on the rare launch path, the ledger's tail. SessionStart reads
-//! the ledger's `charter.opened` records only when a step token registers a lane or fixer for a charter slice, and
-//! marks the registration, which the charter exemption then reads from `sessions.json` (specialists §9.3).
+//! the ledger's `charter.opened` records and owner acts only when a step token registers a lane or fixer for a
+//! charter slice, and marks the registration when an owner act opened it, which the charter exemption then reads
+//! from `sessions.json` (specialists §9.3).
 //!
 //! **Answers.** Denials carry `<RULE>: <reason>. Use: <command>` and never an `updatedInput`. Nothing here
 //! returns `permissionDecision: allow`: an allow is the absence of a decision, so the user's own permission

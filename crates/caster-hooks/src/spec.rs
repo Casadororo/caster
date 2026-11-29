@@ -214,7 +214,8 @@ pub(crate) fn build(
 /// - the session is an engine step's (`CASTER_ENGINE_STEP`) that a step token registered for that step as a lane or
 ///   fixer acting as `actor` ([`files::step_slice`], on exactly [`files::step_role`]'s conditions);
 /// - the registered slice is a charter `S` slice of `p`'s config (a trusted one that loaded: [`build`] never calls
-///   this for a degraded spec), and the registration found its `charter.opened` record naming the same specialist.
+///   this for a degraded spec), and the registration found that an owner act opened it for the same specialist
+///   ([`files::charter_opened`]: its `charter.opened` record and the act it names).
 fn charter_exemption(p: &ProjectHandle, actor: Actor, caller: &Caller) -> Vec<String> {
     let globs = || -> Option<Vec<String>> {
         if !matches!(actor, Actor::Lane | Actor::Fixer) || caller.agent_id.is_some() {

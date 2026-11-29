@@ -849,6 +849,11 @@ failing artifact (the DPS table, the trace), never a commit.
   `write_verdict` (`crates/caster-policy/src/engine.rs:1143`) a hit is exempt only for a single file inside an exempt
   glob, or a reach under which every protected literal is exempt. `fix_scope`
   (`crates/caster-merge/src/review.rs:617-645`) subtracts the same globs.
+  As built (SP5.c): `fix_scope(repo, base, reviewed, id, files)` takes the slice ID and drops from its protected
+  hits exactly what `CHARTER_SCOPE` keeps (`lane::charter_granted`, which `charter_refused` now uses too:
+  `charter_exempt`'s globs over each path as Windows reads it), only when `owner::charter_opened` finds the record
+  and the owner act it names; `never_fixable` and the lane's own changes still hold. The hooks' registration now
+  asks `owner::charter_opened` too (`files::charter_opened`), so a record with no act behind it gives no exemption.
 - **The commit-bound Allow.** For a specialist's directory and the instrument paths, `allowed_protected`
   (`crates/caster-core/src/owner.rs:54-65`) requires the act's `sha` to equal that of the slice's latest
   `merge.refused`, and an empty path list covers none of them (0.2's meaning stays for other paths). The app binds the

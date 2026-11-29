@@ -187,46 +187,84 @@ pub(crate) fn protected_touched(patterns: &[String], paths: &[String]) -> Result
 /// A slice may change only what
 /// [`charter_exempt`] grants it, the same globs the hooks exempt (its own canon but the owner's notes, its own
 /// proof, and for the Head the instruments that cannot reach a specialist's directory, but caster's process paths),
-/// and only when `opened(specialist)` says an owner act opened the slice for that specialist; it is asked only then.
-/// A trial, a control, another track's slice and every slice of a project with no specialist get every scoped path
-/// refused. The owner's Allow plays no part here: it is the protected-path check's, which comes after.
+/// and only when `opened(specialist)` says an owner act opened the slice for that specialist ([`charter_granted`]; it
+/// is asked only when the slice may change some of them). A trial, a control, another track's slice and every slice
+/// of a project with no specialist get every scoped path refused. The owner's Allow plays no part here: it is the
+/// protected-path check's, which comes after.
 pub(crate) fn charter_refused(
     cfg: &ProjectConfig,
     id: &str,
     paths: &[String],
     opened: impl FnOnce(&str) -> Result<bool, CasterError>,
 ) -> Result<Vec<String>, CasterError> {
+    let scoped = scoped(cfg, paths)?;
+    let granted = granted(cfg, id, &scoped, opened)?;
+    Ok(scoped
+        .into_iter()
+        .map(|(norm, _)| norm)
+        .filter(|norm| !granted.contains(norm))
+        .collect())
+}
+
+/// The paths of `paths` that slice `id`'s charter step may change under `cfg`, the config at the integration head
+/// (docs/design/specialists.md §9.3, R-SPEC-02): exactly what [`charter_refused`] keeps, so `fix_scope` and
+/// `CHARTER_SCOPE` never disagree, and what the hooks exempt for the lane and fixer of that step: [`charter_exempt`]'s
+/// globs (its own canon but the owner's notes in any spelling, its own proof, and for the Head the instruments but
+/// caster's process paths), each path read as Windows reads it, and only when `opened(specialist)` says an owner act
+/// opened the slice for that specialist. `opened` is asked only when some path is one the globs grant. Every other
+/// slice, and every other path, gets none.
+pub(crate) fn charter_granted(
+    cfg: &ProjectConfig,
+    id: &str,
+    paths: &[String],
+    opened: impl FnOnce(&str) -> Result<bool, CasterError>,
+) -> Result<Vec<String>, CasterError> {
+    granted(cfg, id, &scoped(cfg, paths)?, opened)
+}
+
+/// Each path of `paths` in the charter scope ([`CharterScope`]) as given (with `/`), and as Windows reads it, which
+/// both the scope and the exemption match; each once, in order. What the exemption grants lies in the scope, so a
+/// path outside it is granted nothing.
+fn scoped(cfg: &ProjectConfig, paths: &[String]) -> Result<Vec<(String, String)>, CasterError> {
     let scope = CharterScope::of(cfg)?;
-    // Each scoped path as given (with `/`), and as Windows reads it, which both checks match.
-    let mut scoped: Vec<(String, String)> = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     for p in paths {
         let norm = p.replace('\\', "/");
         if let Some(read) = scope.reading(&norm)
-            && !scoped.iter().any(|(n, _)| *n == norm)
+            && !out.iter().any(|(n, _)| *n == norm)
         {
-            scoped.push((norm, read));
+            out.push((norm, read));
         }
     }
-    let refused = |keep: &dyn Fn(&str) -> bool| -> Vec<String> {
-        scoped
-            .iter()
-            .filter(|(_, read)| !keep(read))
-            .map(|(norm, _)| norm.clone())
-            .collect()
-    };
+    Ok(out)
+}
+
+/// The paths of `scoped` ([`scoped`]'s pairs) that [`charter_exempt`] grants slice `id`, by their Windows reading,
+/// when `opened(specialist)` holds; `opened` is asked only when some path would be granted.
+fn granted(
+    cfg: &ProjectConfig,
+    id: &str,
+    scoped: &[(String, String)],
+    opened: impl FnOnce(&str) -> Result<bool, CasterError>,
+) -> Result<Vec<String>, CasterError> {
     if scoped.is_empty() {
         return Ok(Vec::new());
     }
     let Some((specialist, globs)) = charter_exempt(cfg, id) else {
-        return Ok(refused(&|_| false));
+        return Ok(Vec::new());
     };
-    if !opened(specialist)? {
-        return Ok(refused(&|_| false));
-    }
     let (out, within): (Vec<&String>, Vec<&String>) = globs.iter().partition(|g| g.starts_with('!'));
     let within = glob_set(within.iter().map(|g| g.as_str()), "the charter exemption")?;
     let out = glob_set(out.iter().map(|g| &g[1..]), "the charter exemption")?;
-    Ok(refused(&|read| within.is_match(read) && !out.is_match(read)))
+    let granted: Vec<String> = scoped
+        .iter()
+        .filter(|(_, read)| within.is_match(read) && !out.is_match(read))
+        .map(|(norm, _)| norm.clone())
+        .collect();
+    if granted.is_empty() || !opened(specialist)? {
+        return Ok(Vec::new());
+    }
+    Ok(granted)
 }
 
 #[cfg(test)]
@@ -426,6 +464,79 @@ mod tests {
         assert_eq!(
             charter_refused(&cfg, "DOC0-S1", &paths, broken).unwrap_err().code,
             ErrorCode::Io
+        );
+    }
+
+    /// `fix_scope`'s exemption (SP5.c) is exactly what `CHARTER_SCOPE` keeps: for every slice and path spelling, the
+    /// scoped paths split into what `charter_granted` grants and what `charter_refused` refuses; a path outside the
+    /// scope is granted nothing, and the ledger is asked only when a path would be granted.
+    #[test]
+    fn merge_charter_granted_is_what_charter_refused_keeps() {
+        use caster_contracts::config::SpecialistSection;
+        let mut cfg = ProjectConfig::default();
+        cfg.schema = 2;
+        for (id, charter) in [("head", "CORE0"), ("alpha", "DOC0")] {
+            let mut sec = SpecialistSection::default();
+            sec.charter = charter.into();
+            cfg.specialists.insert(id.into(), sec);
+        }
+        cfg.proof.instrument_paths = s(&["bench/**", "docs/**"]);
+        let paths = s(&[
+            "src/lib.rs",
+            "caster.toml",
+            "Specialists/Alpha/Canon/charter.md",
+            "specialists\\alpha\\proof\\exam.toml",
+            "specialists/alpha/canon/NOTES.md",
+            "specialists/alpha/canon/notes.md::$DATA",
+            "specialists/alpha/canon./charter.md",
+            "specialists/alpha",
+            "specialists/beta/canon/x.md",
+            "specialists/head/proof/exam.toml",
+            "bench/judge.py",
+            "docs/guide.md",
+            "docs/process/plan.toml",
+        ]);
+        let open = |_: &str| -> Result<bool, CasterError> { Ok(true) };
+        let scope = CharterScope::of(&cfg).unwrap();
+        for id in ["DOC0-S1", "CORE0-S1", "DOC0-T1", "DOC1-S1", "G1-S2"] {
+            let granted = charter_granted(&cfg, id, &paths, open).unwrap();
+            let refused = charter_refused(&cfg, id, &paths, open).unwrap();
+            for p in &paths {
+                let norm = p.replace('\\', "/");
+                let (g, r) = (granted.contains(&norm), refused.contains(&norm));
+                assert_eq!(g || r, scope.holds(&norm), "{id} {p}");
+                assert!(!(g && r), "{id} {p}");
+            }
+        }
+        assert_eq!(
+            charter_granted(&cfg, "DOC0-S1", &paths, open).unwrap(),
+            s(&[
+                "Specialists/Alpha/Canon/charter.md",
+                "specialists/alpha/proof/exam.toml",
+                "specialists/alpha/canon./charter.md",
+            ])
+        );
+        assert_eq!(
+            charter_granted(&cfg, "CORE0-S1", &paths, open).unwrap(),
+            s(&["specialists/head/proof/exam.toml", "bench/judge.py", "docs/guide.md"])
+        );
+        let closed = |_: &str| -> Result<bool, CasterError> { Ok(false) };
+        assert!(charter_granted(&cfg, "DOC0-S1", &paths, closed).unwrap().is_empty());
+        let never = |_: &str| -> Result<bool, CasterError> { panic!("the ledger is not read") };
+        for id in ["DOC0-T1", "DOC1-S1", "G1-S2"] {
+            assert!(charter_granted(&cfg, id, &paths, never).unwrap().is_empty(), "{id}");
+        }
+        // Nothing the exemption grants: the owner's notes, another specialist's canon, a process path.
+        let none = s(&[
+            "specialists/alpha/canon/notes.md",
+            "specialists/beta/canon/x.md",
+            "caster.toml",
+        ]);
+        assert!(charter_granted(&cfg, "DOC0-S1", &none, never).unwrap().is_empty());
+        // Nor is it asked by CHARTER_SCOPE then: every scoped path is refused without reading the ledger.
+        assert_eq!(
+            charter_refused(&cfg, "DOC0-S1", &none, never).unwrap(),
+            s(&["specialists/alpha/canon/notes.md", "specialists/beta/canon/x.md"])
         );
     }
 }

@@ -23,6 +23,7 @@ use caster_contracts::review::{
     ReviewShow,
 };
 use caster_contracts::{CasterError, ErrorCode};
+use caster_core::owner::charter_opened;
 use caster_formats::{brief, review, secrets};
 use caster_io::fsx::sha256_hex;
 use caster_io::opsfs;
@@ -535,7 +536,7 @@ pub fn record_fix(
         .map(|f| repo_path(&f.file))
         .filter(|f| !f.is_empty())
         .collect();
-    let out = fix_scope(&repo, &base, &sha, &fixed_files)?;
+    let out = fix_scope(&repo, &base, &sha, &id.raw, &fixed_files)?;
     if !out.is_empty() {
         return Ok(FixRecord::OutOfScope(out));
     }
@@ -610,14 +611,25 @@ pub fn record_fix(
 /// The git mode of a regular, non-executable file: the only kind a test beside a FIX file may be at a fix's head.
 const REGULAR_FILE: &str = "100644";
 
-/// The FIX items' files a fix may not change (E3), each as `<file> (<why>)`: a file no fix changes whatever a review
-/// says ([`never_fixable`], or a protected path of the integration branch's config), or a file outside the lane's
-/// own changes, one that does not differ between the merge base of the integration branch and the reviewed commit,
-/// and that commit. A reviewer's free text names a FIX item's file, so it opens no file the lane did not change.
+/// The FIX items' files a fix of slice `id` may not change (E3), each as `<file> (<why>)`: a file no fix changes
+/// whatever a review says ([`never_fixable`], or a protected path of the integration branch's config), or a file
+/// outside the lane's own changes, one that does not differ between the merge base of the integration branch and the
+/// reviewed commit, and that commit. A reviewer's free text names a FIX item's file, so it opens no file the lane did
+/// not change.
+///
+/// The one exception to the protected paths is a charter `S` slice an owner act opened (docs/design/specialists.md
+/// §9.3, R-SPEC-02): its fix may change the protected paths its charter step may write, exactly what the hooks exempt
+/// for its lane and fixer and what `CHARTER_SCOPE` keeps ([`crate::lane::charter_granted`]: its specialist's canon but
+/// the owner's notes, its proof, and for the Head the instruments but caster's process paths), with the slice opened
+/// as the merge decides it ([`charter_opened`]: its `charter.opened` record and the owner act it names; the ledger is
+/// read only when a protected FIX file is one the exemption grants). [`never_fixable`] and the lane's own changes
+/// still hold for those files, and the merge's `CHARTER_SCOPE` and the owner's Allow bound to the refused commit
+/// still decide whether the fix lands.
 pub(crate) fn fix_scope(
     repo: &Repo,
     base: &str,
     reviewed: &str,
+    id: &str,
     files: &BTreeSet<String>,
 ) -> Result<Vec<String>, CasterError> {
     if files.is_empty() {
@@ -628,8 +640,14 @@ pub(crate) fn fix_scope(
         None => BTreeSet::new(),
     };
     let listed: Vec<String> = files.iter().cloned().collect();
-    let protected =
-        crate::lane::protected_touched(&caster_core::config::protected_paths(&repo.trusted_at(base)?), &listed)?;
+    let cfg = repo.trusted_at(base)?;
+    let mut protected = crate::lane::protected_touched(&caster_core::config::protected_paths(&cfg), &listed)?;
+    if !protected.is_empty() {
+        let granted = crate::lane::charter_granted(&cfg, id, &protected, |specialist| {
+            Ok(charter_opened(&repo.charter_events()?, id, specialist))
+        })?;
+        protected.retain(|p| !granted.contains(p));
+    }
     let mut out = Vec::new();
     for f in files {
         let why = match never_fixable(f) {

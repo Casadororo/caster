@@ -4,7 +4,9 @@
 mod common;
 
 use caster_contracts::hook::{HookEvent, HookOutput, PermissionDecision};
-use caster_contracts::ledger::{CharterOpened, Event, Role, RoleVia, Source};
+use caster_contracts::ledger::{
+    ActKind, CharterOpened, Event, OwnerAct, Provenance, Role, RoleVia, Source, TtyProvenance,
+};
 use caster_contracts::state::Stage;
 use caster_hooks::files::StepToken;
 use caster_io::ledger::Ledger;
@@ -901,12 +903,39 @@ fn charter_world_with(instruments: &str) -> World {
     w
 }
 
-/// Appends the `charter.opened` record the owner act `charter open` writes for `id`.
+/// What the owner act `charter open <specialist>` writes for `id`: the act, with a provenance, then the slice's
+/// `charter.opened` record naming the act's time.
 fn record_charter(w: &World, id: &str, specialist: &str) {
+    charter_act(w, ActKind::Charter, specialist, true);
+    forge_record(w, id, specialist);
+}
+
+/// An owner act of kind `kind` for `specialist` at the fixture's time, with a TTY provenance when `provenance`; a
+/// `hire` act names its commit, as every hire records one.
+fn charter_act(w: &World, kind: ActKind, specialist: &str, provenance: bool) {
+    let mut a = OwnerAct::default();
+    a.act = kind;
+    a.specialist = Some(specialist.into());
+    if kind == ActKind::Hire {
+        a.sha = Some("0123456789abcdef0123456789abcdef01234567".into());
+    }
+    a.provenance = provenance.then(|| Provenance::Tty(TtyProvenance::default()));
+    Ledger::open(&w.ops)
+        .unwrap()
+        .append_at(fakes::epoch(), Event::OwnerAct(a), Source::cli("owner", Role::Owner))
+        .unwrap();
+}
+
+/// A `charter.opened` record of `id` for `specialist` naming an act at the fixture's time, with no act written.
+fn forge_record(w: &World, id: &str, specialist: &str) {
     let mut c = CharterOpened::default();
     c.id = id.into();
     c.specialist = specialist.into();
-    c.act = "2026-01-01T00:00:00Z".into();
+    c.act = serde_json::to_value(fakes::epoch())
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
     Ledger::open(&w.ops)
         .unwrap()
         .append_at(fakes::epoch(), Event::CharterOpened(c), Source::default())
@@ -1213,6 +1242,45 @@ fn charter_step_without_its_record_gets_no_exemption() {
     assert_denied(&write_at(&w, &lane, canon), "R-LANE-04");
     let again = charter_step(&w, "headless-doc0-s2-again", Role::Lane, "DOC0-S2");
     assert_passed(&write_at(&w, &again, canon));
+}
+
+/// SP5.c: the registration asks what the merge asks (`owner::charter_opened`), the slice's record and the owner act
+/// it names. A forged record, a `charter.opened` line with no act of its own behind it, gives no exemption: alone,
+/// with another specialist's act, with an act that has no provenance, or with an act of another kind at its time.
+/// The specialist's own hire act at the record's time opens it, as `charter open`'s act does.
+#[test]
+fn forged_charter_record_without_act_gets_no_exemption() {
+    let w = charter_world();
+    let canon = "specialists/alpha/canon/charter.md";
+    let no_exemption = |n: usize| {
+        let session = format!("headless-forged-{n}");
+        let lane = charter_step(&w, &session, Role::Lane, "DOC0-S1");
+        assert_eq!(w.sessions().get(&session).unwrap().charter, None, "case {n}");
+        assert_denied(&write_at(&w, &lane, canon), "R-LANE-04");
+        assert_denied(
+            &w.bash(&lane, "echo x > specialists/alpha/proof/exam.toml"),
+            "R-LANE-04",
+        );
+    };
+    forge_record(&w, "DOC0-S1", "alpha");
+    no_exemption(0);
+    charter_act(&w, ActKind::Charter, "beta", true);
+    no_exemption(1);
+    charter_act(&w, ActKind::Charter, "alpha", false);
+    no_exemption(2);
+    charter_act(&w, ActKind::AllowProtected, "alpha", true);
+    no_exemption(3);
+    let fixer = charter_step(&w, "headless-fix-forged", Role::Fixer, "DOC0-S1");
+    assert_denied(&write_at(&w, &fixer, canon), "R-LANE-04");
+
+    charter_act(&w, ActKind::Hire, "alpha", true);
+    let lane = charter_step(&w, "headless-hired", Role::Lane, "DOC0-S1");
+    assert_eq!(
+        w.sessions().get("headless-hired").unwrap().charter.as_deref(),
+        Some("alpha")
+    );
+    assert_passed(&write_at(&w, &lane, canon));
+    assert_denied(&write_at(&w, &lane, "specialists/alpha/canon/notes.md"), "R-LANE-04");
 }
 
 #[test]

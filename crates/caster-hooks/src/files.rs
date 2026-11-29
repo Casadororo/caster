@@ -190,8 +190,9 @@ pub struct SessionEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// The specialist of the registered charter `S` slice (specialists §9.3): set when a step token registered a lane
-    /// or fixer for a charter slice of the trusted config whose `charter.opened` record names that slice and that
-    /// specialist, checked once at the registration (the record is append-only). Every registration clears it first.
+    /// or fixer for a charter slice of the trusted config that an owner act opened for that specialist (its
+    /// `charter.opened` record and the act it names, [`charter_opened`]), checked once at the registration (the ledger
+    /// is append-only). Every registration clears it first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub charter: Option<String>,
 }
@@ -305,8 +306,8 @@ impl SessionsFile {
     }
 
     /// Marks the step registration of `session_id` as the charter step of `specialist`, once the registration's
-    /// caller has found the slice's `charter.opened` record ([`charter_recorded`]). A session no step token
-    /// registered is left as it is.
+    /// caller has found that an owner act opened the slice ([`charter_opened`]: its `charter.opened` record and the
+    /// act it names). A session no step token registered is left as it is.
     pub fn mark_charter(&mut self, session_id: &str, specialist: &str) {
         if let Some(e) = self
             .sessions
@@ -387,28 +388,45 @@ pub(crate) fn step_slice(ops: &Path, session_id: &str, step: &str) -> Option<Ste
     })
 }
 
-/// Whether the ledger holds a `charter.opened` record for exactly the slice `id` and the specialist `specialist`
-/// (specialists §9.3): only an owner act writes one. It reads every ledger file, newest first, and parses only the
-/// lines that name the kind, stopping at the first match; a file that cannot be read counts as holding none. Read
-/// once per step registration, never per tool call.
-pub(crate) fn charter_recorded(ops: &Path, id: &str, specialist: &str) -> bool {
-    const KIND: &str = "charter.opened";
+/// Whether an owner act opened the charter slice `id` for the specialist `specialist` (specialists §9.3, R-SPEC-02),
+/// decided as the merge's `CHARTER_SCOPE` and `fix_scope` decide it ([`caster_core::owner::charter_opened`]): the
+/// slice's `charter.opened` record for exactly that slice and specialist, and the owner act it names (a `charter` or
+/// `hire` act with a provenance, at the record's time). A record alone, which a forged ledger line could be, opens
+/// nothing. It reads every ledger file and parses the lines that name a `charter.opened` record of `id`, and the
+/// owner acts only when such a record names that slice and specialist; a file that cannot be read counts as holding
+/// none, so a lost line can only take the exemption away. Read once per step registration, never per tool call.
+pub(crate) fn charter_opened(ops: &Path, id: &str, specialist: &str) -> bool {
+    const RECORD: &str = "charter.opened";
+    const ACT: &str = "owner.act";
+    let (id, specialist) = (id.trim(), specialist.trim());
     if id.is_empty() || specialist.is_empty() {
         return false;
     }
     let Ok(ledger) = Ledger::open(ops) else {
         return false;
     };
-    ledger.files().iter().rev().any(|file| {
-        let Ok(bytes) = std::fs::read(file) else {
-            return false;
+    let mut lines: Vec<LedgerLine> = Vec::new();
+    let mut acts: Vec<String> = Vec::new();
+    for file in ledger.files() {
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue;
         };
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .filter(|l| l.contains(KIND) && l.contains(id))
-            .filter_map(|l| serde_json::from_str::<LedgerLine>(l).ok())
-            .any(|l| matches!(&l.event, Event::CharterOpened(c) if c.id == id && c.specialist == specialist))
-    })
+        for l in String::from_utf8_lossy(&bytes).lines() {
+            if l.contains(RECORD) && l.contains(id) {
+                lines.extend(serde_json::from_str::<LedgerLine>(l).ok());
+            } else if l.contains(ACT) {
+                acts.push(l.to_string());
+            }
+        }
+    }
+    let recorded = lines
+        .iter()
+        .any(|l| matches!(&l.event, Event::CharterOpened(c) if c.id.trim() == id && c.specialist.trim() == specialist));
+    if !recorded {
+        return false;
+    }
+    lines.extend(acts.iter().filter_map(|l| serde_json::from_str::<LedgerLine>(l).ok()));
+    caster_core::owner::charter_opened(&lines, id, specialist)
 }
 
 /// Whether a step token registered a session for the engine step `step` at `since` or later: the engine's sign
@@ -1065,49 +1083,104 @@ mod tests {
         assert_eq!(step_slice(ops, "s", step).unwrap().charter, None);
     }
 
-    /// Specialists §9.3: the record lookup matches the slice and the specialist exactly, across rotated files.
+    /// Specialists §9.3 (SP5.c): the registration's lookup is the merge's, the slice's `charter.opened` record for
+    /// exactly that slice and specialist and the owner act it names, read across rotated files; a record whose act
+    /// is missing, lacks a provenance or a hire's commit, or is another specialist's opens nothing.
     #[test]
-    fn charter_record_names_the_slice_and_its_specialist() {
+    fn hook_charter_opened_reads_the_record_and_its_act_across_files() {
         use caster_contracts::ledger::CharterOpened;
         let tmp = tempfile::tempdir().unwrap();
         let ops = tmp.path();
-        assert!(!charter_recorded(ops, "DOC0-S1", "alpha"), "no ledger");
-        let record = |id: &str, specialist: &str| {
+        assert!(!charter_opened(ops, "DOC0-S1", "alpha"), "no ledger");
+        let record = |id: &str, specialist: &str, act: i64| {
             let mut c = CharterOpened::default();
             c.id = id.into();
             c.specialist = specialist.into();
-            c.act = "2026-01-01T00:00:00Z".into();
+            c.act = serde_json::to_value(t(act)).unwrap().as_str().unwrap().to_string();
             Event::CharterOpened(c)
         };
-        // An older record, rotated away by the next append; then a line that names the kind and a slice in its
-        // text, and another record, in the live file.
+        let charter = |specialist: &str, provenance: bool| {
+            let mut a = OwnerAct::default();
+            a.act = ActKind::Charter;
+            a.specialist = Some(specialist.into());
+            a.provenance = provenance.then(|| Provenance::Tty(TtyProvenance::default()));
+            Event::OwnerAct(a)
+        };
+        // An act and its record, rotated away by the next append; then a line that names the kinds and a slice in
+        // its text, and more records, in the live file.
         let ledger = Ledger::open(ops).unwrap();
         ledger
-            .append_at(t(0), record("DOC0-S1", "alpha"), Source::default())
+            .append_at(t(0), charter("alpha", true), Source::default())
+            .unwrap();
+        ledger
+            .append_at(t(0), record("DOC0-S1", "alpha", 0), Source::default())
             .unwrap();
         let mut act = OwnerAct::default();
         act.act = ActKind::Hold;
-        act.reason = Some("DOC0-S2 charter.opened".into());
+        act.reason = Some("DOC0-S2 charter.opened owner.act".into());
         let rotating = Ledger::open(ops).unwrap().with_rotation_at(1);
         rotating
             .append_at(t(1), Event::OwnerAct(act), Source::default())
             .unwrap();
         ledger
-            .append_at(t(2), record("DOC0-S3", "beta"), Source::default())
+            .append_at(t(2), charter("beta", true), Source::default())
+            .unwrap();
+        ledger
+            .append_at(t(2), record("ART0-S1", "beta", 2), Source::default())
+            .unwrap();
+        // Records with no act of their own behind them: none at that time, another specialist's, one without a
+        // provenance.
+        ledger
+            .append_at(t(3), record("DOC0-S2", "alpha", 9), Source::default())
+            .unwrap();
+        ledger
+            .append_at(t(3), record("DOC0-S3", "alpha", 2), Source::default())
+            .unwrap();
+        ledger
+            .append_at(t(4), charter("alpha", false), Source::default())
+            .unwrap();
+        ledger
+            .append_at(t(4), record("DOC0-S4", "alpha", 4), Source::default())
+            .unwrap();
+        // A hire act (specialists §6.1): it opens the Head's slices whoever is hired, never another specialist's;
+        // one that names no commit opens nothing.
+        let hire = |specialist: &str, sha: bool| {
+            let mut a = OwnerAct::default();
+            a.act = ActKind::Hire;
+            a.specialist = Some(specialist.into());
+            a.sha = sha.then(|| "0123456789abcdef0123456789abcdef01234567".into());
+            a.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+            Event::OwnerAct(a)
+        };
+        ledger.append_at(t(5), hire("beta", true), Source::default()).unwrap();
+        ledger
+            .append_at(t(5), record("CORE0-S1", "head", 5), Source::default())
+            .unwrap();
+        ledger
+            .append_at(t(5), record("DOC0-S6", "alpha", 5), Source::default())
+            .unwrap();
+        ledger.append_at(t(6), hire("alpha", false), Source::default()).unwrap();
+        ledger
+            .append_at(t(6), record("DOC0-S7", "alpha", 6), Source::default())
             .unwrap();
         assert!(ledger.files().len() >= 2, "{:?}", ledger.files());
-        assert!(charter_recorded(ops, "DOC0-S1", "alpha"), "found in the rotated file");
-        assert!(charter_recorded(ops, "DOC0-S3", "beta"));
+        assert!(charter_opened(ops, "DOC0-S1", "alpha"), "found in the rotated file");
+        assert!(charter_opened(ops, "ART0-S1", "beta"));
+        assert!(charter_opened(ops, "CORE0-S1", "head"), "the Head's slice of a hire");
         for (id, specialist) in [
             ("DOC0-S1", "beta"),
-            ("DOC0-S3", "alpha"),
+            ("ART0-S1", "alpha"),
             ("DOC0-S2", "alpha"),
+            ("DOC0-S3", "alpha"),
+            ("DOC0-S4", "alpha"),
+            ("DOC0-S5", "alpha"),
+            ("DOC0-S6", "alpha"),
+            ("DOC0-S7", "alpha"),
             ("DOC0-S", "alpha"),
-            ("DOC0-S1 ", "alpha"),
             ("DOC0-S1", ""),
             ("", "alpha"),
         ] {
-            assert!(!charter_recorded(ops, id, specialist), "{id:?} {specialist:?}");
+            assert!(!charter_opened(ops, id, specialist), "{id:?} {specialist:?}");
         }
     }
 

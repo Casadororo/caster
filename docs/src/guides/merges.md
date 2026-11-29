@@ -64,7 +64,7 @@ When FIX items remain or staging conflicts, the engine starts `caster:fixer` in 
 3. changes only FIX files, tests beside them and conflicted paths, within the lane's own reviewed scope;
 4. commits with `caster lane commit` and returns the lane report.
 
-The engine records the fixed head only when those content checks pass. A fix with unreviewed extra content goes back to review; a fix that changed nothing fails and is eventually left to the owner. The recorded fixed head is covered by the original review, so its conflict resolution can merge without another review.
+A FIX item on a protected path fails the fix step, whatever the fixer did, but in a charter slice the owner opened: there a FIX item may name what its charter step may write (its specialist's canon but `notes.md`, its exam, and for the Head the instruments), and the merge's charter scope and the allowance bound to the fixed commit still decide. The engine records the fixed head only when those content checks pass. A fix with unreviewed extra content goes back to review; a fix that changed nothing fails and is eventually left to the owner. The recorded fixed head is covered by the original review, so its conflict resolution can merge without another review.
 
 ## Finish
 

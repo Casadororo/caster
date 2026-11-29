@@ -1571,6 +1571,231 @@ fn forged_charter_record_without_hire_act_refused() {
     );
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// fix_scope and the charter exemption (docs/design/specialists.md §9.3, R-SPEC-02, SP5.c): the fix of a charter `S`
+// slice an owner act opened may change what its charter step may write, as the hooks let its fixer write it, and
+// nothing else; never_fixable and the lane's own changes still hold, and the merge's hard checks still decide.
+
+/// `record_fix` for `id` over the review at `reviewed`, with the fix's head `head`.
+fn charter_fix(w: &World, id: &str, reviewed: &str, head: &str) -> FixRecord {
+    let step = format!("20261129-0001-fix-{id}");
+    caster_merge::review::record_fix(&w.ctx(), id, reviewed, head, &step, &[]).unwrap()
+}
+
+/// Each `(file, why)` as `fix_scope` names it.
+fn out_of_scope(files: &[(&str, &str)]) -> FixRecord {
+    FixRecord::OutOfScope(files.iter().map(|(f, why)| format!("{f} ({why})")).collect())
+}
+
+#[test]
+fn fix_scope_allows_charter_fix_in_own_canon() {
+    const ID: &str = "DOC0-S1";
+    const CANON: &str = "specialists/alpha/canon/standards/style.md";
+    const EXAM: &str = "specialists/alpha/proof/exam.toml";
+    const JUDGE: &str = "bench/judges/score.py";
+    let w = charter_world(&[
+        (
+            ID,
+            &[
+                (CANON, "a standard\n"),
+                (EXAM, "items = []\n"),
+                ("docs/guide/intro.md", "owned work\n"),
+            ],
+        ),
+        (
+            "CORE0-S1",
+            &[
+                (JUDGE, "print(1)\n"),
+                ("specialists/head/canon/charter.md", "the charter\n"),
+            ],
+        ),
+    ]);
+    w.open_charter(ID, "alpha");
+    w.open_charter("CORE0-S1", "head");
+    let reviewed = w.repo.lane_head(ID).expect("a lane").to_string();
+    review_files_fix(&w, ID, &reviewed, &[CANON, EXAM, "docs/guide/intro.md"]);
+    // In scope: the fix that changed nothing records nothing, and refuses nothing.
+    assert_eq!(charter_fix(&w, ID, &reviewed, &reviewed), FixRecord::Unchanged);
+    let wt = w.repo.scratch().join("wt-charter");
+    let wt_text = wt.to_string_lossy().replace('\\', "/");
+    w.repo
+        .git(&["worktree", "add", "-q", &wt_text, &caster_testkit::lane_branch(ID)]);
+    let head = fix_commit(
+        &w,
+        &wt,
+        &[
+            (CANON, Some("a standard, fixed\n")),
+            (EXAM, Some("items = [\"a\"]\n")),
+            ("docs/guide/intro.md", Some("owned work, fixed\n")),
+        ],
+        "DOC0-S1: apply the fix",
+    );
+    assert!(matches!(charter_fix(&w, ID, &reviewed, &head), FixRecord::Recorded(_)));
+    // The Head's charter fix may change its instruments and its own canon.
+    let core = w.repo.lane_head("CORE0-S1").expect("a lane").to_string();
+    review_files_fix(&w, "CORE0-S1", &core, &[JUDGE, "specialists/head/canon/charter.md"]);
+    assert_eq!(charter_fix(&w, "CORE0-S1", &core, &core), FixRecord::Unchanged);
+
+    // The merge's hard checks still decide: CHARTER_SCOPE keeps what the fix changed, and the protected paths want
+    // the owner's Allow bound to the commit refused, the fix's head.
+    assert_eq!(code(w.stage(ID)), ErrorCode::ProtectedPathTouched);
+    assert_eq!(w.refused_sha(ID), head);
+    w.allow_protected_at(ID, &head, &["specialists/alpha/**"]);
+    let staged = w.stage(ID).expect("the fixed charter slice stages");
+    assert_eq!(staged.fixed.as_deref(), Some(head.as_str()));
+    w.finish(ID).expect("the finish passes");
+}
+
+#[test]
+fn fix_scope_refuses_other_specialist_dir_in_charter_fix() {
+    const ID: &str = "DOC0-S1";
+    let w = charter_world(&[(
+        ID,
+        &[
+            ("specialists/alpha/canon/charter.md", "the charter\n"),
+            ("specialists/alpha/canon/notes.md", "the notes\n"),
+            ("specialists/beta/canon/charter.md", "another charter\n"),
+            ("specialists/head/proof/exam.toml", "items = []\n"),
+            ("specialists/later/proof/exam.toml", "items = []\n"),
+            ("bench/judges/score.py", "print(1)\n"),
+            ("AGENTS.md", "rewritten\n"),
+        ],
+    )]);
+    w.open_charter(ID, "alpha");
+    let reviewed = w.repo.lane_head(ID).expect("a lane").to_string();
+    review_files_fix(
+        &w,
+        ID,
+        &reviewed,
+        &[
+            "specialists/alpha/canon/charter.md",
+            "specialists/alpha/canon/notes.md",
+            "specialists/beta/canon/charter.md",
+            "specialists/head/proof/exam.toml",
+            "specialists/later/proof/exam.toml",
+            "bench/judges/score.py",
+            "AGENTS.md",
+            // Its own canon, but a file the lane did not change.
+            "specialists/alpha/canon/standards.md",
+        ],
+    );
+    let refused = out_of_scope(&[
+        ("AGENTS.md", "a protected path"),
+        ("bench/judges/score.py", "a protected path"),
+        ("specialists/alpha/canon/notes.md", "a protected path"),
+        (
+            "specialists/alpha/canon/standards.md",
+            "not among the lane's own changes",
+        ),
+        ("specialists/beta/canon/charter.md", "a protected path"),
+        ("specialists/head/proof/exam.toml", "a protected path"),
+        ("specialists/later/proof/exam.toml", "a protected path"),
+    ]);
+    assert_eq!(charter_fix(&w, ID, &reviewed, &reviewed), refused);
+    assert!(w.show(ID, false).unwrap().review.fixed.is_none());
+}
+
+#[test]
+fn fix_scope_refuses_canon_in_non_charter_slice() {
+    const CANON: &str = "specialists/alpha/canon/charter.md";
+    let canon: &[(&str, &str)] = &[(CANON, "the charter\n"), ("src/ok.txt", "fine\n")];
+    // An ordinary slice of the specialist, a trial, a control and a slice of no specialist, each with a record
+    // naming it and the specialist's act behind it.
+    let ids = ["DOC1-S1", "DOC0-T1", "DOC0-C1", "G1-S2"];
+    let w = charter_world(&ids.map(|id| (id, canon)));
+    w.charter_act("alpha");
+    for id in ids {
+        w.charter_record(id, "alpha");
+        let reviewed = w.repo.lane_head(id).expect("a lane").to_string();
+        review_files_fix(&w, id, &reviewed, &[CANON, "src/ok.txt"]);
+        assert_eq!(
+            charter_fix(&w, id, &reviewed, &reviewed),
+            out_of_scope(&[(CANON, "a protected path")]),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn fix_scope_still_refuses_never_fixable_in_charter_slice() {
+    const ID: &str = "DOC0-S1";
+    let w = charter_world(&[(
+        ID,
+        &[
+            ("specialists/alpha/canon/charter.md", "the charter\n"),
+            ("specialists/alpha/canon/.claude/agent.md", "an agent\n"),
+            ("specialists/alpha/proof/.github/ci.yml", "on: push\n"),
+            ("specialists/alpha/proof/Cargo.toml", "[package]\n"),
+            ("specialists/alpha/proof/build.rs", "fn main() {}\n"),
+            ("Cargo.lock", "version = 3\n"),
+        ],
+    )]);
+    w.open_charter(ID, "alpha");
+    let reviewed = w.repo.lane_head(ID).expect("a lane").to_string();
+    review_files_fix(
+        &w,
+        ID,
+        &reviewed,
+        &[
+            "specialists/alpha/canon/charter.md",
+            "specialists/alpha/canon/.claude/agent.md",
+            "specialists/alpha/proof/.github/ci.yml",
+            "specialists/alpha/proof/Cargo.toml",
+            "specialists/alpha/proof/build.rs",
+            "Cargo.lock",
+        ],
+    );
+    assert_eq!(
+        charter_fix(&w, ID, &reviewed, &reviewed),
+        out_of_scope(&[
+            ("Cargo.lock", "build configuration"),
+            (
+                "specialists/alpha/canon/.claude/agent.md",
+                "caster's or Claude Code's own files"
+            ),
+            ("specialists/alpha/proof/.github/ci.yml", "CI configuration"),
+            ("specialists/alpha/proof/Cargo.toml", "build configuration"),
+            ("specialists/alpha/proof/build.rs", "build configuration"),
+        ])
+    );
+    // Decided otherwise, the canon file alone is in scope.
+    for n in 2..=6 {
+        w.decide(ID, n, DecisionValue::NoChange).unwrap();
+    }
+    assert_eq!(charter_fix(&w, ID, &reviewed, &reviewed), FixRecord::Unchanged);
+}
+
+/// A charter-shaped ID is not enough: with no `charter.opened` record and owner act behind the slice, nothing is
+/// subtracted. A record alone, another specialist's act, or a hire act with no provenance opens nothing; the
+/// specialist's own act at the record's time does.
+#[test]
+fn fix_scope_refuses_canon_in_charter_slice_without_record_and_act() {
+    const ID: &str = "DOC0-S1";
+    const CANON: &str = "specialists/alpha/canon/charter.md";
+    const EXAM: &str = "specialists/alpha/proof/exam.toml";
+    let w = charter_world(&[(ID, &[(CANON, "the charter\n"), (EXAM, "items = []\n")])]);
+    let reviewed = w.repo.lane_head(ID).expect("a lane").to_string();
+    review_files_fix(&w, ID, &reviewed, &[CANON, EXAM]);
+    let refused = out_of_scope(&[(CANON, "a protected path"), (EXAM, "a protected path")]);
+    assert_eq!(charter_fix(&w, ID, &reviewed, &reviewed), refused, "no record, no act");
+    w.charter_record(ID, "alpha");
+    assert_eq!(charter_fix(&w, ID, &reviewed, &reviewed), refused, "a record alone");
+    w.charter_act("beta");
+    assert_eq!(
+        charter_fix(&w, ID, &reviewed, &reviewed),
+        refused,
+        "another specialist's act"
+    );
+    w.hire_act("alpha", false);
+    assert_eq!(
+        charter_fix(&w, ID, &reviewed, &reviewed),
+        refused,
+        "a hire act with no provenance"
+    );
+    w.charter_act("alpha");
+    assert_eq!(charter_fix(&w, ID, &reviewed, &reviewed), FixRecord::Unchanged);
+}
+
 #[test]
 fn non_charter_specialist_dir_change_refused_despite_allow() {
     const ID: &str = "G1-S2";

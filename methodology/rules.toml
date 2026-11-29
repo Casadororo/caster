@@ -486,6 +486,12 @@ tests = [
   "hire_opens_preparation_slices",
   "hire_opened_charter_slice_passes_charter_scope",
   "forged_charter_record_without_hire_act_refused",
+  "fix_scope_allows_charter_fix_in_own_canon",
+  "fix_scope_refuses_other_specialist_dir_in_charter_fix",
+  "fix_scope_refuses_canon_in_non_charter_slice",
+  "fix_scope_still_refuses_never_fixable_in_charter_slice",
+  "fix_scope_refuses_canon_in_charter_slice_without_record_and_act",
+  "merge_charter_granted_is_what_charter_refused_keeps",
 ]
 
 [[rule]]
@@ -511,6 +517,8 @@ tests = [
   "degraded_mode_gives_no_exemption",
   "step_slice_requires_step_token_registration",
   "charter_exempt_globs_exclude_notes_md",
+  "forged_charter_record_without_act_gets_no_exemption",
+  "hook_charter_opened_reads_the_record_and_its_act_across_files",
 ]
 
 [[rule]]
