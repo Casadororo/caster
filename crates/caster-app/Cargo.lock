@@ -556,6 +556,7 @@ version = "0.2.0"
 dependencies = [
  "caster-contracts",
  "caster-core",
+ "caster-formats",
  "caster-io",
  "caster-op",
  "caster-templates",

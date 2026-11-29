@@ -578,6 +578,9 @@ pub enum ActKind {
     Request,
     /// `cancel <R-id>`: the owner withdraws an open request (specialists §5.1). The request rides in `request`.
     Cancel,
+    /// `specialist hire <id>`: the owner hires a specialist from its draft (specialists §6.1). The specialist rides
+    /// in `specialist`, the commit that wrote its config block and directory in `sha`.
+    Hire,
 }
 
 /// Where an owner act came from (architecture §10.5).
@@ -650,7 +653,8 @@ pub struct OwnerAct {
     pub paths: Vec<String>,
     /// The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected
     /// `merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the
-    /// slice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it.
+    /// slice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it. For a
+    /// `hire`, the commit that wrote the specialist's config block and directory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
     /// The exam changes an `allow_protected` accepts as loosenings, each `<item>.<field>=<value>` (specialists
@@ -663,7 +667,7 @@ pub struct OwnerAct {
     /// The session a `claim_orchestrator` registers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// The specialist a `charter` act names, by ID.
+    /// The specialist a `charter` or `hire` act names, by ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specialist: Option<String>,
     /// The request a `request` act opens or a `cancel` act withdraws: `R<n>`.

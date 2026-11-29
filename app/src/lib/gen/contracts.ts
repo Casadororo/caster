@@ -5,7 +5,7 @@
 export type Accepted = 'yes' | 'partly' | 'no';
 
 /** The kind of an owner act. */
-export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private' | 'release' | 'charter' | 'request' | 'cancel';
+export type ActKind = 'hold' | 'go' | 'signoff' | 'answer' | 'claim_orchestrator' | 'allow_protected' | 'attest_private' | 'release' | 'charter' | 'request' | 'cancel' | 'hire';
 
 /**
  * What an act command did (§3.6): cancelled at the native confirm (nothing written), or recorded with the registry
@@ -684,7 +684,8 @@ export interface OwnerAct {
   /**
    * The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected
    * `merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the
-   * slice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it.
+   * slice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it. For a
+   * `hire`, the commit that wrote the specialist's config block and directory.
    */
   sha?: string | null;
   /**
@@ -696,7 +697,7 @@ export interface OwnerAct {
   remote_url?: string | null;
   /** The session a `claim_orchestrator` registers. */
   session_id?: string | null;
-  /** The specialist a `charter` act names, by ID. */
+  /** The specialist a `charter` or `hire` act names, by ID. */
   specialist?: string | null;
   /** The request a `request` act opens or a `cancel` act withdraws: `R<n>`. */
   request?: string | null;

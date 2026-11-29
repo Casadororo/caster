@@ -1,12 +1,17 @@
-//! The ops of this crate (architecture §8.2): init, setup, uninstall, rollback and adopt commit.
+//! The ops of this crate (architecture §8.2): init, setup, uninstall, rollback and adopt commit, and the owner's
+//! `specialist hire` (docs/design/specialists.md §6.1).
 //!
 //! Each op's consts, `Input` and `Output` are frozen by the bootstrap (build plan §1.2); the bodies live in the
 //! modules of this crate.
 
 use crate::ui;
 use caster_contracts::CasterError;
-use caster_contracts::adopt::{AdoptCommitOutput, InitOutput, RollbackOutput, SetupOutput, TxnAction, UninstallOutput};
-use caster_contracts::input::{AdoptCommitInput, InitInput, RollbackInput, SetupInput, UninstallInput};
+use caster_contracts::adopt::{
+    AdoptCommitOutput, InitOutput, RollbackOutput, SetupOutput, SpecialistHireOutput, TxnAction, UninstallOutput,
+};
+use caster_contracts::input::{
+    AdoptCommitInput, InitInput, RollbackInput, SetupInput, SpecialistHireInput, UninstallInput,
+};
 use caster_op::{Ctx, Effect, Family, Op, Registry, RenderOpts, RenderText};
 
 caster_op::declare_output!(
@@ -102,6 +107,27 @@ impl Op for AdoptCommitOp {
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
         crate::commit::run(ctx, input).map(Out)
+    }
+}
+
+/// `caster specialist hire <ID>` (an owner act, specialists §6.1): validate the draft in `build/hire/<ID>/`, show the
+/// diff, write the config block and the directory, commit them on the integration branch and record the act. No
+/// MCP tool.
+pub struct SpecialistHireOp;
+
+impl Op for SpecialistHireOp {
+    const NAME: &'static str = "specialist.hire";
+    const CLI: &'static [&'static str] = &["specialist", "hire"];
+    const FAMILY: Family = Family::Owner;
+    const EFFECT: Effect = Effect::Owner;
+    const ABOUT: &'static str =
+        "Hire a specialist from build/hire/<ID>: write its config block and directory, commit, record the act";
+    const DATA_CONTRACT: &'static str = "caster.specialist.hire/1";
+    type Input = SpecialistHireInput;
+    type Output = Out<SpecialistHireOutput>;
+
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        crate::hire_act::run(ctx, input).map(Out)
     }
 }
 
@@ -226,6 +252,31 @@ impl RenderText for Out<AdoptCommitOutput> {
     }
 }
 
+impl RenderText for Out<SpecialistHireOutput> {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let o = &self.0;
+        out.push_str(&format!("hire {} (template {}) from {}\n", o.id, o.template, o.draft));
+        if !o.from_template.is_empty() {
+            out.push_str(&format!("from the template: {}\n", o.from_template.join(", ")));
+        }
+        ui::plan_text(&o.plan, out, o.result.is_none() && ui::show_diffs(opts));
+        ui::result_text(
+            &o.plan,
+            o.result.as_ref(),
+            out,
+            "re-run with --yes to hire, or answer y on a terminal",
+        );
+        if o.sha.is_empty() {
+            out.push_str(&format!("would commit on {}: {}\n", o.branch, o.subject));
+        } else {
+            out.push_str(&format!("committed {} on {}: {}\n", short(&o.sha), o.branch, o.subject));
+        }
+        if o.recorded {
+            out.push_str(&format!("recorded: hire {}\n", o.id));
+        }
+    }
+}
+
 /// The first 7 characters of a SHA.
 fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
@@ -238,4 +289,5 @@ pub fn register(r: &mut Registry) {
     r.add::<UninstallOp>();
     r.add::<RollbackOp>();
     r.add::<AdoptCommitOp>();
+    r.add::<SpecialistHireOp>();
 }

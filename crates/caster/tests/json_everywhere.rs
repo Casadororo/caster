@@ -234,6 +234,7 @@ fn json_run_is_one_envelope_for_every_op() {
     assert_eq!(
         refused_before_body,
         [
+            "specialist.hire",
             "ask.answer",
             "ask.release",
             "hold",

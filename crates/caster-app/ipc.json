@@ -5192,7 +5192,7 @@
               }
             },
             "sha": {
-              "description": "The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected\n`merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the\nslice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it.",
+              "description": "The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected\n`merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the\nslice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it. For a\n`hire`, the commit that wrote the specialist's config block and directory.",
               "type": [
                 "string",
                 "null"
@@ -5220,7 +5220,7 @@
               ]
             },
             "specialist": {
-              "description": "The specialist a `charter` act names, by ID.",
+              "description": "The specialist a `charter` or `hire` act names, by ID.",
               "type": [
                 "string",
                 "null"
@@ -5298,6 +5298,11 @@
               "description": "`cancel <R-id>`: the owner withdraws an open request (specialists §5.1). The request rides in `request`.",
               "type": "string",
               "const": "cancel"
+            },
+            {
+              "description": "`specialist hire <id>`: the owner hires a specialist from its draft (specialists §6.1). The specialist rides\nin `specialist`, the commit that wrote its config block and directory in `sha`.",
+              "type": "string",
+              "const": "hire"
             }
           ]
         },
@@ -5505,7 +5510,7 @@
               }
             },
             "sha": {
-              "description": "The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected\n`merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the\nslice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it.",
+              "description": "The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected\n`merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the\nslice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it. For a\n`hire`, the commit that wrote the specialist's config block and directory.",
               "type": [
                 "string",
                 "null"
@@ -5533,7 +5538,7 @@
               ]
             },
             "specialist": {
-              "description": "The specialist a `charter` act names, by ID.",
+              "description": "The specialist a `charter` or `hire` act names, by ID.",
               "type": [
                 "string",
                 "null"
@@ -5611,6 +5616,11 @@
               "description": "`cancel <R-id>`: the owner withdraws an open request (specialists §5.1). The request rides in `request`.",
               "type": "string",
               "const": "cancel"
+            },
+            {
+              "description": "`specialist hire <id>`: the owner hires a specialist from its draft (specialists §6.1). The specialist rides\nin `specialist`, the commit that wrote its config block and directory in `sha`.",
+              "type": "string",
+              "const": "hire"
             }
           ]
         },
@@ -8338,7 +8348,7 @@
               }
             },
             "sha": {
-              "description": "The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected\n`merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the\nslice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it.",
+              "description": "The refused commit an `allow_protected` binds to, in full: the `sha` of the slice's latest protected\n`merge.refused`. Only an act naming it lifts a specialist's directory or an instrument path, and only while the\nslice's work is at that commit (docs/design/specialists.md §9.3); other protected paths ignore it. For a\n`hire`, the commit that wrote the specialist's config block and directory.",
               "type": [
                 "string",
                 "null"
@@ -8366,7 +8376,7 @@
               ]
             },
             "specialist": {
-              "description": "The specialist a `charter` act names, by ID.",
+              "description": "The specialist a `charter` or `hire` act names, by ID.",
               "type": [
                 "string",
                 "null"
@@ -8444,6 +8454,11 @@
               "description": "`cancel <R-id>`: the owner withdraws an open request (specialists §5.1). The request rides in `request`.",
               "type": "string",
               "const": "cancel"
+            },
+            {
+              "description": "`specialist hire <id>`: the owner hires a specialist from its draft (specialists §6.1). The specialist rides\nin `specialist`, the commit that wrote its config block and directory in `sha`.",
+              "type": "string",
+              "const": "hire"
             }
           ]
         },

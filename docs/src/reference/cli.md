@@ -17,6 +17,7 @@ Commands:
   uninstall        Remove exactly what init or setup added
   rollback         Restore a journaled transaction, or list them
   adopt            Commands: commit
+  specialist       Commands: hire, list, show
   doctor           Run the doctor checks, with evidence and fix commands
   config           Commands: show, get, validate, paths, explain, migrate
   schema           Commands: list, show, dump
@@ -29,7 +30,6 @@ Commands:
   budget           The budget verdict, the pace and the calibration
   quota            Quota windows per provider, with their history
   recover          Recovery actions after a cut, a dead run or a stale lane
-  specialist       Commands: list, show
   ask              Commands: add, list, answer, release, board
   decision         Commands: add, list
   owner            Commands: state
@@ -298,6 +298,110 @@ Options:
 Global options:
       --json             Print exactly one JSON envelope on stdout
       --plan             Print the plan and change nothing [alias: --dry-run]
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster specialist`
+
+```text
+Commands: hire, list, show
+
+Usage: caster specialist [OPTIONS] <COMMAND>
+
+Commands:
+  hire  Hire a specialist from build/hire/<ID>: write its config block and directory, commit, record
+        the act
+  list  List the project's specialists: name, charter, owned paths, classes, models
+  show  Show one specialist: its config, its directory and its charter track's slices
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster specialist hire`
+
+```text
+Hire a specialist from build/hire/<ID>: write its config block and directory, commit, record the act
+
+Usage: caster specialist hire [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The new specialist's ID, the key of `[specialists.<id>]`
+
+Options:
+      --from <DIR>  The draft directory: only `build/hire/<ID>` of the main checkout, which is also
+                    the default
+  -h, --help        Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+      --plan             Print the plan and change nothing [alias: --dry-run]
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster specialist list`
+
+```text
+List the project's specialists: name, charter, owned paths, classes, models
+
+Usage: caster specialist list [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster specialist show`
+
+```text
+Show one specialist: its config, its directory and its charter track's slices
+
+Usage: caster specialist show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Its ID (the key of `[specialists.<id>]`) or its display name
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
       --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
   -C, --project <DIR>    Run as if started in DIR
       --config <FILE>    Read the user config from FILE
@@ -982,80 +1086,6 @@ Global options:
 Recovery actions after a cut, a dead run or a stale lane
 
 Usage: caster recover [OPTIONS]
-
-Options:
-  -h, --help  Print help
-
-Global options:
-      --json             Print exactly one JSON envelope on stdout
-      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
-  -C, --project <DIR>    Run as if started in DIR
-      --config <FILE>    Read the user config from FILE
-      --yes              Answer yes to every confirmation
-      --quiet            Print the shortest useful text
-      --no-color         Never colour the text output
-      --timings          Print timings to stderr
-      --contract <N>     Serve major N of the data contract
-```
-
-## `caster specialist`
-
-```text
-Commands: list, show
-
-Usage: caster specialist [OPTIONS] <COMMAND>
-
-Commands:
-  list  List the project's specialists: name, charter, owned paths, classes, models
-  show  Show one specialist: its config, its directory and its charter track's slices
-  help  Print this message or the help of the given subcommand(s)
-
-Options:
-  -h, --help  Print help
-
-Global options:
-      --json             Print exactly one JSON envelope on stdout
-      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
-  -C, --project <DIR>    Run as if started in DIR
-      --config <FILE>    Read the user config from FILE
-      --yes              Answer yes to every confirmation
-      --quiet            Print the shortest useful text
-      --no-color         Never colour the text output
-      --timings          Print timings to stderr
-      --contract <N>     Serve major N of the data contract
-```
-
-## `caster specialist list`
-
-```text
-List the project's specialists: name, charter, owned paths, classes, models
-
-Usage: caster specialist list [OPTIONS]
-
-Options:
-  -h, --help  Print help
-
-Global options:
-      --json             Print exactly one JSON envelope on stdout
-      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
-  -C, --project <DIR>    Run as if started in DIR
-      --config <FILE>    Read the user config from FILE
-      --yes              Answer yes to every confirmation
-      --quiet            Print the shortest useful text
-      --no-color         Never colour the text output
-      --timings          Print timings to stderr
-      --contract <N>     Serve major N of the data contract
-```
-
-## `caster specialist show`
-
-```text
-Show one specialist: its config, its directory and its charter track's slices
-
-Usage: caster specialist show [OPTIONS] <ID>
-
-Arguments:
-  <ID>  Its ID (the key of `[specialists.<id>]`) or its display name
 
 Options:
   -h, --help  Print help

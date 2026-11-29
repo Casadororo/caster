@@ -47,6 +47,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         UninstallOutput,
         RollbackOutput,
         AdoptCommitOutput,
+        SpecialistHireOutput,
         // config
         ProjectConfig,
         ProjectSection,
@@ -175,6 +176,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         RecoverInput,
         SpecialistListInput,
         SpecialistShowInput,
+        SpecialistHireInput,
         BriefNewInput,
         BriefLintInput,
         BriefShowInput,
@@ -1139,6 +1141,8 @@ fn schemas_cover_every_data_contract() {
         "merge.abort",
         // The owner's charter act (docs/design/specialists.md §9.3).
         "charter.open",
+        // The owner's hire act (docs/design/specialists.md §6.1).
+        "specialist.hire",
         "review",
         // The session feed (app.md §7 D3): no op serves it until D4.
         "session.feed",

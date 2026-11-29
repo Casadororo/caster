@@ -12,8 +12,8 @@ use std::path::Path;
 /// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
 /// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded; plus `adopt commit`
 /// (E5a, engine.md §10); plus the owner's `request`, `cancel` and `charter open`, and the reads `specialist list`
-/// and `specialist show` (specialists §9.3).
-const OPS_IN_ARCHITECTURE: usize = 82;
+/// and `specialist show` (specialists §9.3); plus the owner's `specialist hire` (specialists §6.1).
+const OPS_IN_ARCHITECTURE: usize = 83;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[
@@ -284,6 +284,7 @@ fn owner_ops_are_refused_before_their_body_without_the_owner_capability() {
     assert_eq!(
         owner_ops,
         [
+            "specialist.hire",
             "ask.answer",
             "ask.release",
             "hold",
@@ -385,6 +386,53 @@ fn charter_open_refused_in_agent_env() {
         let err = reg.run_json(&ctx, "charter.open", input.clone()).unwrap_err();
         assert_eq!(err.code, code, "{vars:?}: {err:?}");
     }
+}
+
+/// Specialists §6.1, R-OWN-01: `specialist hire` is an owner act, refused before its body under every agent marker
+/// (an engine step's, the engine's own, an agent shell's, Claude Code's) even on a terminal, from the desktop app's
+/// surface without its owner check, and kept off MCP.
+#[test]
+fn hire_refuses_agent_env_and_non_owner_surface() {
+    let reg = registry();
+    let input = serde_json::json!({"id": "alpha", "from": "build/hire/alpha"});
+    let e = reg.iter().find(|e| e.name == "specialist.hire").expect("registered");
+    assert_eq!(
+        (e.effect, e.mcp.is_none(), e.cli),
+        (Effect::Owner, true, &["specialist", "hire"][..])
+    );
+    // A role hint alone leaves the owner capability (it is no agent marker), so the op's body refuses it.
+    for (vars, code) in [
+        (
+            &[
+                ("CASTER_ENGINE", "1"),
+                ("CASTER_ENGINE_STEP", "20261121-0004-plan"),
+                ("CASTER_ROLE", "planner"),
+                ("CLAUDECODE", "1"),
+            ][..],
+            ErrorCode::OwnerOnly,
+        ),
+        (&[("CASTER_ENGINE", "1")][..], ErrorCode::OwnerOnly),
+        (&[("CASTER_AGENT_SHELL", "1")][..], ErrorCode::OwnerOnly),
+        (&[("CLAUDECODE", "1")][..], ErrorCode::OwnerOnly),
+        (&[("CASTER_ROLE", "lane")][..], ErrorCode::PolicyDenied),
+    ] {
+        let mut ctx = fakes::ctx(Path::new("."));
+        ctx.env = EnvFacts::from_vars(
+            vars.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+            true,
+            true,
+        );
+        ctx.caps = Capabilities::compute(&ctx.env, &ctx.cwd, &ctx.user);
+        let err = reg.run_json(&ctx, "specialist.hire", input.clone()).unwrap_err();
+        assert_eq!(err.code, code, "{vars:?}: {err:?}");
+    }
+    // The desktop app's surface without its owner check (the ancestor walk not run) has no owner capability.
+    let mut ctx = fakes::ctx(Path::new("."));
+    ctx.surface = caster_op::Surface::App;
+    ctx.env = EnvFacts::from_vars(Default::default(), false, false);
+    ctx.caps = Capabilities::compute_desktop(&ctx.env, &ctx.cwd, &ctx.user);
+    let err = reg.run_json(&ctx, "specialist.hire", input).unwrap_err();
+    assert_eq!(err.code, ErrorCode::OwnerOnly, "{err:?}");
 }
 
 #[test]

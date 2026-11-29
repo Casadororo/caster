@@ -237,6 +237,38 @@ pub struct RollbackOutput {
     pub listed: bool,
 }
 
+/// `specialist hire` (`caster.specialist.hire/1`): the owner act that adopts a specialist from its draft
+/// (docs/design/specialists.md §6.1). The plan shows `caster.toml` and every new file of `specialists/<id>/` as
+/// unified diffs before anything is written; `result` is set once the plan is applied (`--yes`, or a `y` on a
+/// terminal), and then the commit and the act follow.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistHireOutput {
+    /// The specialist's ID.
+    pub id: String,
+    /// The template the draft names: `visual` or `basic`.
+    pub template: String,
+    /// The draft directory read, relative to the main checkout with `/`.
+    pub draft: String,
+    /// The files of `specialists/<id>/` the template supplied because the draft had none, relative to that directory.
+    pub from_template: Vec<String>,
+    /// The writes, with paths relative to the integration worktree.
+    pub plan: TxnPlan,
+    /// None until the plan is applied.
+    pub result: Option<TxnResult>,
+    /// The integration branch the hire commits on, and the commit's subject (also before it is made).
+    pub branch: String,
+    pub subject: String,
+    /// The hire commit's SHA; empty until it is made.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sha: String,
+    /// The `hire` owner act as recorded, with its provenance; none until it is.
+    pub act: Option<crate::ledger::OwnerAct>,
+    /// Whether the config block and the directory were written, committed and the act recorded.
+    pub recorded: bool,
+}
+
 /// `adopt commit` (`caster.adopt.commit/1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]

@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 caster-contracts.workspace = true
 caster-core.workspace = true
+caster-formats.workspace = true
 caster-io.workspace = true
 caster-op.workspace = true
 caster-templates.workspace = true

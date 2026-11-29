@@ -1190,6 +1190,7 @@ fn act_word(a: ActKind) -> &'static str {
         ActKind::Charter => "charter",
         ActKind::Request => "request",
         ActKind::Cancel => "cancel",
+        ActKind::Hire => "hire",
         _ => "act",
     }
 }

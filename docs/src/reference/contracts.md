@@ -43,6 +43,7 @@ Each contract's JSON Schema (draft 2020-12) is committed under `schemas/`.
 | `caster.recover/1` | `schemas/v1/caster.recover.json` |
 | `caster.specialist.list/1` | `schemas/v1/caster.specialist.list.json` |
 | `caster.specialist.show/1` | `schemas/v1/caster.specialist.show.json` |
+| `caster.specialist.hire/1` | `schemas/v1/caster.specialist.hire.json` |
 | `caster.brief.new/1` | `schemas/v1/caster.brief.new.json` |
 | `caster.brief.lint/1` | `schemas/v1/caster.brief.lint.json` |
 | `caster.brief.show/1` | `schemas/v1/caster.brief.show.json` |

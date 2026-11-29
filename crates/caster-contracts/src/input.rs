@@ -446,6 +446,20 @@ pub struct SpecialistShowInput {
     pub id: String,
 }
 
+/// `specialist hire <ID> [--from build/hire/<ID>]` (an owner act): write the draft's config block and directory,
+/// commit them and record the act (docs/design/specialists.md §6.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SpecialistHireInput {
+    /// The new specialist's ID, the key of `[specialists.<id>]`.
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// The draft directory: only `build/hire/<ID>` of the main checkout, which is also the default.
+    #[arg(long, value_name = "DIR")]
+    pub from: Option<String>,
+}
+
 // ----- brief -----
 
 /// `brief new <ID>`.

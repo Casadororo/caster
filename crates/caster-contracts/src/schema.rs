@@ -73,6 +73,7 @@ pub const CATALOG: &[(&str, SchemaFn)] = &[
     ("caster.recover/1", s::<state::RecoverOutput>),
     ("caster.specialist.list/1", s::<state::SpecialistList>),
     ("caster.specialist.show/1", s::<state::SpecialistDetail>),
+    ("caster.specialist.hire/1", s::<adopt::SpecialistHireOutput>),
     // brief, lane, gate, accept
     ("caster.brief.new/1", s::<flow::BriefNewOutput>),
     ("caster.brief.lint/1", s::<flow::BriefLint>),

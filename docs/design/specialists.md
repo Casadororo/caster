@@ -421,6 +421,17 @@ directory skeleton, commits, records `hire`, and opens the preparation slices wi
 any instruments or operators the template needs that the Head lacks. It flags evidence media the app cannot show
 (video, string tables) as caster work.
 
+As built (SP9.c, `crates/caster-adopt/src/hire_act.rs`; the slices are SP9.d's): `caster specialist hire <id>
+[--from build/hire/<id>]` reads the draft only from `build/hire/<id>/` of the main checkout (the ID checked by CFG032's
+grammar first; no link on the way). Every text it commits passes the secret lint. It writes in the integration
+worktree, on the integration branch, with nothing staged, `caster.toml` committed as it is and no `specialists/<id>`
+yet. The block must add no error or warning to `config validate`'s findings; it is appended as drafted (`schema`
+raised to 2 when lower), and the new file must parse to the old one plus exactly `specialists.<id>`. The plan shows
+every write as a diff and applies after `--yes` or a `y` (one journaled transaction); the commit, subject from
+`[commits] owner`, holds those paths only, and when the gate refuses it everything is put back and nothing is hired.
+The act is `owner.act {act: hire, specialist, sha}`, `sha` the hire commit. The project without a Head hires `head`
+first (CFG031).
+
 ### 6.2 Preparation
 
 The example graphics front's charter track, `GFX0`:

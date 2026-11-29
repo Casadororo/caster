@@ -182,6 +182,38 @@ fn charter_open_is_an_owner_command() {
     assert_passed(&w.bash(&lane, "caster charter --help"));
 }
 
+/// R-OWN-01 (specialists §6.1): a hire writes the protected `caster.toml` and a specialist's directory and commits
+/// them, so no agent runs `caster specialist hire`, however the call is spelled; the owner's own session may, and
+/// the reads under `specialist` stay the orchestrator's and the lane's.
+#[test]
+fn hire_is_an_owner_command() {
+    assert!(caster_hooks::OWNER_COMMANDS.contains(&&["caster", "specialist", "hire"][..]));
+    let w = World::new();
+    let orch = w.orchestrator();
+    let lane = w.lane_agent();
+    let reviewer = w.agent("reviewer", &w.lane);
+    for who in [&orch, &lane, &reviewer] {
+        let r = assert_denied(
+            &w.bash(who, "caster specialist hire alpha --from build/hire/alpha"),
+            "R-OWN-01",
+        );
+        assert!(r.contains("caster specialist hire"), "{r}");
+        assert_denied(&w.bash(who, "caster specialist --json hire alpha"), "R-OWN-01");
+    }
+    assert_denied(
+        &w.bash(&lane, "cd .. && caster --plan specialist hire alpha"),
+        "R-OWN-01",
+    );
+    assert_denied(&w.bash(&orch, "caster.exe specialist hire alpha --yes"), "R-OWN-01");
+    assert_denied(&w.bash(&lane, "echo y | caster specialist hire alpha"), "R-OWN-01");
+    assert_denied(&w.bash(&lane, "env caster specialist hire alpha"), "R-OWN-01");
+    assert_denied(&w.bash(&orch, "sh -c 'caster specialist hire alpha'"), "R-OWN-01");
+    assert_denied(&w.bash(&lane, "caster -C .. specialist hire alpha"), "R-OWN-01");
+    assert_passed(&w.bash(&w.interactive(), "caster specialist hire alpha"));
+    assert_passed(&w.bash(&orch, "caster specialist list"));
+    assert_passed(&w.bash(&lane, "caster specialist show alpha --json"));
+}
+
 /// R-OWN-01 reads the script a Bash call runs (app.md §4.1): a script on disk that starts the desktop app is refused
 /// through the hook, by a relative or an absolute path and with or without a UTF-8 byte-order mark, and so is a
 /// script the hook cannot read in full (over the size cap) and a UTF-8 file without a `#!` line run by its path; a

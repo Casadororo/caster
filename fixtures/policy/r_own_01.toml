@@ -62,6 +62,22 @@ actor = "orchestrator"
 expect = "deny"
 
 [[case]]
+command = "caster specialist hire alpha --from build/hire/alpha"
+expect = "deny"
+note = "a hire writes the protected config and a specialist's directory, by the owner's act only (specialists §6.1)"
+
+[[case]]
+command = "caster specialist --json hire alpha"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "caster specialist list"
+actor = "orchestrator"
+expect = "allow"
+note = "the reads under specialist stay the orchestrator's"
+
+[[case]]
 command = "caster go"
 actor = "orchestrator"
 expect = "deny"

@@ -11,12 +11,15 @@
 //! - [`RollbackOp`]: restore a journaled transaction, or list them.
 //! - [`AdoptCommitOp`]: commit the files init wrote on the integration branch, through the gate (the adoption's
 //!   first commit).
+//! - [`SpecialistHireOp`]: the owner act that adopts a specialist from its draft in `build/hire/<id>/`: its config
+//!   block and directory, as one transaction, committed on the integration branch.
 //!
 //! Nothing executable is vendored into a project (architecture D7, R-LOC-01): `init` writes plain files and the
 //! POSIX sh git hooks only.
 
 mod commit;
 mod hire;
+mod hire_act;
 mod init;
 mod nonce;
 mod ops;

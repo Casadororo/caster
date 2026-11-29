@@ -72,6 +72,8 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
     // Specialists §9.3: a charter slice, the one kind that may change a specialist's canon and exam, opens only by
     // the owner's act.
     &["caster", "charter", "open"],
+    // Specialists §6.1: a hire writes the protected config and a specialist's directory, by the owner's act only.
+    &["caster", "specialist", "hire"],
     &["caster", "decision", "add"],
     // Kept one release after the cockpit was removed, so an old `caster-cockpit` binary on PATH stays owner-only.
     &["caster-cockpit"],

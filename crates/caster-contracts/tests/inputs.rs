@@ -107,6 +107,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         RequestInput,
         CancelInput,
         CharterOpenInput,
+        SpecialistHireInput,
         QueueNoteInput,
         QueueShowInput,
         MeasureCostInput,
@@ -116,7 +117,7 @@ fn every_input_builds_a_clap_command_next_to_the_global_flags() {
         WorkflowRenderInput,
     );
     // One input per op of the command tree (architecture §8.2).
-    assert_eq!(n, 76);
+    assert_eq!(n, 77);
 }
 
 #[test]
@@ -203,6 +204,13 @@ fn inputs_parse_the_documented_command_lines() {
         parse::<CharterOpenInput>(&["alpha", "tighten", "the canon"]).is_err(),
         "an unquoted goal"
     );
+
+    // Specialists §6.1: the ID, and the draft directory optionally.
+    let h: SpecialistHireInput = parse(&["alpha", "--from", "build/hire/alpha"]).unwrap();
+    assert_eq!((h.id.as_str(), h.from.as_deref()), ("alpha", Some("build/hire/alpha")));
+    let h: SpecialistHireInput = parse(&["alpha"]).unwrap();
+    assert_eq!(h.from, None);
+    assert!(parse::<SpecialistHireInput>(&[]).is_err(), "no ID");
 
     let wf: WorkflowRenderInput = parse(&["review-fix", "--ids", "G1-S1", "G1-S2"]).unwrap();
     assert_eq!(wf.kind, caster_contracts::flow::WorkflowKind::ReviewFix);

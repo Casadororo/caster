@@ -116,11 +116,13 @@ const ACT_WORDS: &[&str] = &[
     "teach",
     "audit",
     "charter",
+    "hire",
     "aceito",
     "efetivar",
     "efetivado",
     "ensina",
     "escapou",
+    "abrir frente",
 ];
 
 /// Lower case, single spaces, without a final `.` or `!`: the form names and act words are compared in.
