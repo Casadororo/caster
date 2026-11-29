@@ -53,6 +53,8 @@ caster allow-protected T0-S1 --sha 3f2a91c0 --path "specialists/<id>/canon/**"
 
 Only an act naming the commit of the slice's latest protected refusal, and naming the paths, lifts a specialist's canon or exam or an instrument, and only while the lane is still at that commit: a lane that moves after the refusal (a fix included) is refused again at its new head, and an act without paths, without `--sha`, or naming another commit covers none of them. `allow-protected` refuses a `--sha` that does not begin the commit of the slice's open protected refusal, a blank one, and one without `--path`. When `merge.regen` or a conflict resolution writes one of these paths at finish, finish records the refusal at the staged commit so the owner can allow it. Every other protected path keeps the allowance above: an act without `--sha` covers it, and an act without paths covers all of them. `--loosen <item>.<field>=<value>` (repeatable, with `--sha`) records an exam change the owner accepts as a loosening; nothing reads it yet.
 
+In your own Claude Code session, type the same act with the sha8 right after the ID: `allow-protected T0-S1 3f2a91c0 --path specialists/<id>/canon/**` (each `--path` and `--loosen` value one word, no quotes). It is checked as the terminal checks it and records the full commit, or nothing, with the reason in the reply. Digits that begin two refused commits are refused on both surfaces; give more of them. The short `allow-protected T0-S1` still records and covers the other protected paths; its reply says when the refusal also names paths it cannot cover.
+
 ## Fix steps
 
 When FIX items remain or staging conflicts, the engine starts `caster:fixer` in the lane worktree instead of asking an agent to edit the integration checkout. The fixer:

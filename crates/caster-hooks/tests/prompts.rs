@@ -3,8 +3,11 @@
 
 mod common;
 
+use caster_contracts::config::ProjectConfig;
 use caster_contracts::hook::{BlockDecision, HookEvent};
-use caster_contracts::ledger::{ActKind, Event, OwnerAct, Provenance, Role, RoleVia, SessionRole};
+use caster_contracts::ledger::{
+    ActKind, Event, LedgerLine, MergeRefused, MergedEvent, OwnerAct, Provenance, Role, RoleVia, SessionRole, Source,
+};
 use caster_contracts::state::{ActionDo, ActionKind, NextAction, Stage};
 use caster_io::opsfs;
 use caster_op::fakes;
@@ -1145,4 +1148,262 @@ fn go_with_display_name_reason_is_refused_with_question() {
     let w = World::new();
     let c = prompt(&w, &w.interactive(), "go: alpha");
     assert!(c.contains("Owner act recorded: go (alpha)."), "{c}");
+}
+
+// ----- the commit-bound Allow typed in a prompt (specialists §9.3) -----
+
+/// The commits of a refused lane, as git names them.
+const OLD: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+const NEW: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
+
+const CANON: &str = "specialists/alpha/canon/charter.md";
+
+/// Appends `event` to the world's ledger.
+fn append_event(w: &World, event: Event) {
+    let line = LedgerLine::new(fakes::epoch(), Source::default(), event);
+    caster_io::ledger::Ledger::open(&w.ops)
+        .unwrap()
+        .append_line(&line)
+        .unwrap();
+}
+
+/// A protected refusal of `id` at commit `sha`, as `merge stage` records it.
+fn refused(w: &World, id: &str, paths: &[&str], sha: &str) {
+    let mut r = MergeRefused::default();
+    r.id = id.into();
+    r.code = "PROTECTED_PATH_TOUCHED".into();
+    r.paths = paths.iter().map(|p| (*p).to_string()).collect();
+    r.sha = sha.into();
+    append_event(w, Event::MergeRefused(r));
+}
+
+/// Whether the ledger's Allows cover `paths` of slice `id` at commit `judged`, as the merge reads them.
+fn merge_allows(w: &World, id: &str, paths: &[&str], judged: &str) -> bool {
+    let scope = caster_core::config::CharterScope::of(&ProjectConfig::default()).unwrap();
+    let paths: Vec<String> = paths.iter().map(|p| (*p).to_string()).collect();
+    caster_core::owner::allowed_protected(&w.ledger(), id, &paths, &scope, judged)
+}
+
+#[test]
+fn allow_protected_prompt_with_sha8_binds_full_sha() {
+    let w = World::new();
+    let owner = w.interactive();
+    refused(&w, ID, &["caster.toml", CANON], OLD);
+    refused(&w, ID, &["caster.toml", CANON], NEW);
+    let text = "allow-protected G1-S1 9F8E7D6C --path specialists/alpha/** --path caster.toml --loosen \
+                exam.item.threshold=0.08";
+    let c = prompt(&w, &owner, text);
+    assert_eq!(
+        c,
+        "Owner act recorded: G1-S1 may change specialists/alpha/**, caster.toml at 9f8e7d6c, loosening \
+         exam.item.threshold=0.08."
+    );
+    let acts = owner_acts(&w);
+    assert_eq!(acts.len(), 1);
+    let a = &acts[0];
+    assert_eq!(
+        (a.act, a.id.as_deref(), a.sha.as_deref()),
+        (ActKind::AllowProtected, Some(ID), Some(NEW)),
+        "the full commit, lower case"
+    );
+    assert_eq!(a.paths, ["specialists/alpha/**", "caster.toml"]);
+    assert_eq!(a.loosen, ["exam.item.threshold=0.08"]);
+    match &a.provenance {
+        Some(Provenance::UserPrompt(p)) => {
+            assert_eq!(p.session_id, INTERACTIVE);
+            assert_eq!(p.prompt_sha, caster_io::fsx::sha256_hex(text.as_bytes()));
+        }
+        other => panic!("not a user-prompt provenance: {other:?}"),
+    }
+    // The merge reads it as the terminal's `--sha` act: at the refused commit only.
+    assert!(merge_allows(&w, ID, &["caster.toml", CANON], NEW));
+    assert!(!merge_allows(&w, ID, &[CANON], OLD));
+    // The terminal's spelling of the commit, and more of its digits, record the same.
+    let c = prompt(
+        &w,
+        &owner,
+        &format!("allow-protected G1-S1 --path={CANON} --sha {}", &NEW[..12]),
+    );
+    assert_eq!(c, format!("Owner act recorded: G1-S1 may change {CANON} at 9f8e7d6c."));
+    assert_eq!(owner_acts(&w)[1].sha.as_deref(), Some(NEW));
+}
+
+#[test]
+fn allow_protected_prompt_unknown_sha8_not_recorded() {
+    let w = World::new();
+    let owner = w.interactive();
+    let path = format!("--path {CANON}");
+    let not = |text: &str| {
+        let c = prompt(&w, &owner, text);
+        assert!(c.starts_with("allow-protected not recorded: "), "{text}: {c}");
+        c
+    };
+    // No refusal yet: no commit to bind.
+    let c = not(&format!("allow-protected G1-S1 9f8e7d6c {path}"));
+    assert_eq!(
+        c,
+        "allow-protected not recorded: G1-S1 has no open protected refusal that names a commit."
+    );
+    refused(&w, ID, &[CANON], OLD);
+    refused(&w, ID, &[CANON], NEW);
+    refused(&w, "G1-S2", &["caster.toml"], &format!("f00dfeed{}", &OLD[8..]));
+    // An older refusal's commit, another slice's, too few or odd digits: refused with the reason.
+    for (sha, why) in [
+        (
+            &OLD[..8],
+            "is not the commit of G1-S1's latest protected refusal, which is 9f8e7d6c",
+        ),
+        ("f00dfeed", "which is 9f8e7d6c"),
+        (&NEW[..7], "is not a commit: give at least the first 8 hex digits"),
+        ("cafe", "is not a commit"),
+    ] {
+        let c = not(&format!("allow-protected G1-S1 {sha} {path}"));
+        assert!(c.contains(why), "{sha}: {c}");
+    }
+    // Digits that begin two refused commits bind neither; the reply names both in full.
+    let twin = format!("{}{}", &NEW[..8], &OLD[8..]);
+    refused(&w, "G1-S3", &["caster.toml"], &twin);
+    let c = not(&format!("allow-protected G1-S1 {} {path}", &NEW[..8]));
+    assert!(c.contains("begins more than one refused commit"), "{c}");
+    assert!(c.contains(NEW) && c.contains(&twin), "{c}");
+    // The terminal's checks, worded for the prompt.
+    let c = not("allow-protected G1-S1 9f8e7d6c5b");
+    assert!(
+        c.contains("allows only the paths it names; add each refused path with --path"),
+        "{c}"
+    );
+    let c = not("allow-protected G1-S1 --loosen exam.item.threshold=0.08");
+    assert!(c.contains("a loosening names the refused commit"), "{c}");
+    assert!(
+        c.contains("`allow-protected G1-S1 <sha8> --path <path> --loosen"),
+        "{c}"
+    );
+    let c = not("allow-protected G1-S1 9f8e7d6c5b --path specialists/** --loosen threshold=0.08");
+    assert!(c.contains("`threshold=0.08` is not a loosening"), "{c}");
+    // A secret in a loosening or a path is refused and not echoed; assembled at run time.
+    let secret = format!("{}{}", "gsk_", "abcdefghijklmnopqrstuvwxyz012345");
+    let c = not(&format!(
+        "allow-protected G1-S1 9f8e7d6c5b {path} --loosen exam.item.args={secret}"
+    ));
+    assert!(c.contains("a loosening matches the"), "{c}");
+    assert!(!c.contains(&secret), "{c}");
+    let c = not(&format!("allow-protected G1-S1 9f8e7d6c5b --path {secret}/**"));
+    assert!(c.contains("a path matches the"), "{c}");
+    assert!(!c.contains(&secret), "{c}");
+    assert!(owner_acts(&w).is_empty(), "nothing recorded");
+    // A merge of the slice closes its refusal.
+    let mut m = MergedEvent::default();
+    m.id = ID.into();
+    append_event(&w, Event::Merged(m));
+    let c = not(&format!("allow-protected G1-S1 9f8e7d6c5b {path}"));
+    assert!(c.contains("no open protected refusal"), "{c}");
+    assert!(owner_acts(&w).is_empty());
+}
+
+/// The typed form takes every gate 0.2's acts take: a subagent, an engine step, an agent's shell, print mode and a
+/// relayed message record nothing, at the refused commit too.
+#[test]
+fn allow_protected_prompt_from_agent_sessions_not_recorded() {
+    let w = World::new();
+    refused(&w, ID, &[CANON], NEW);
+    let text = format!("allow-protected G1-S1 9f8e7d6c --path {CANON}");
+    let cases = [
+        (w.lane_agent(), text.clone(), "the prompt comes from a subagent"),
+        (
+            w.lane_agent().with_env("CLAUDE_CODE_ENTRYPOINT", "cli"),
+            text.clone(),
+            "the prompt comes from a subagent",
+        ),
+        (
+            w.interactive().with_env("CASTER_AGENT_SHELL", "1"),
+            text.clone(),
+            "CASTER_AGENT_SHELL",
+        ),
+        (
+            w.interactive().with_env("CLAUDE_CODE_ENTRYPOINT", "sdk-cli"),
+            text.clone(),
+            "print or SDK mode",
+        ),
+        // An engine step's session, registered or not, stating no entrypoint: its role is never the owner's.
+        (
+            w.interactive().with_env("CASTER_ENGINE_STEP", "build"),
+            text.clone(),
+            "the prompt comes from a subagent",
+        ),
+        (
+            w.interactive(),
+            format!("{text} --path=<teammate-message>"),
+            "the prompt carries a relayed message",
+        ),
+    ];
+    for (who, text, why) in cases {
+        let c = prompt(&w, &who, &text);
+        assert!(c.starts_with("Not recorded as an owner act: "), "{text}: {c}");
+        assert!(c.contains(why), "{text}: {c}");
+    }
+    // A headless session states its entrypoint in the input too.
+    let out = w.run(
+        HookEvent::UserPrompt,
+        &w.interactive(),
+        json!({"prompt": text, "entrypoint": "sdk-cli"}),
+    );
+    assert!(context(&out).contains("print or SDK mode"), "{out:?}");
+    assert!(owner_acts(&w).is_empty());
+    assert!(!merge_allows(&w, ID, &[CANON], NEW));
+}
+
+/// 0.2's typed form records the act it recorded and replies as it did for ordinary protected paths, byte for byte;
+/// only when the slice's open refusal names a specialist's directory or an instrument path does the reply add that
+/// it covers none of them, with the sha8 form, never the lane's file names.
+#[test]
+fn allow_protected_prompt_short_form_keeps_0_2_reply() {
+    let w = World::new();
+    let owner = w.interactive();
+    refused(&w, ID, &["caster.toml", ".github/workflows/ci.yml"], NEW);
+    assert_eq!(
+        prompt(&w, &owner, "allow-protected G1-S1"),
+        "Owner act recorded: G1-S1 may change its protected paths."
+    );
+    assert_eq!(
+        prompt(&w, &owner, "allow-protected G1-S1 --path caster.toml --path=.github/**"),
+        "Owner act recorded: G1-S1 may change caster.toml, .github/**."
+    );
+    let acts = owner_acts(&w);
+    assert_eq!(acts.len(), 2);
+    for (a, paths) in acts.iter().zip([vec![], vec!["caster.toml", ".github/**"]]) {
+        let mut want = OwnerAct::default();
+        want.act = ActKind::AllowProtected;
+        want.id = Some(ID.into());
+        want.paths = paths.into_iter().map(str::to_string).collect();
+        want.session_id = Some(INTERACTIVE.into());
+        want.provenance = a.provenance.clone();
+        assert_eq!(*a, want, "0.2's act: no commit, no loosening");
+        assert!(matches!(a.provenance, Some(Provenance::UserPrompt(_))));
+    }
+    assert!(merge_allows(&w, ID, &["caster.toml", ".github/workflows/ci.yml"], NEW));
+    assert!(merge_allows(&w, ID, &["caster.toml"], ""));
+
+    // The open refusal names canon and exam files: the reply says what the act leaves out and how to allow them.
+    refused(
+        &w,
+        ID,
+        &["caster.toml", CANON, "specialists/alpha/proof/exam.toml"],
+        OLD,
+    );
+    let c = prompt(&w, &owner, "allow-protected G1-S1");
+    assert_eq!(
+        c,
+        "Owner act recorded: G1-S1 may change its protected paths. It covers none of the 2 paths in a specialist's \
+         directory or an instrument path the refusal of G1-S1 names, which only an Allow at the refused commit \
+         lifts: type `allow-protected G1-S1 0a1b2c3d --path <path>` with each of them (`caster owner state` lists \
+         them)."
+    );
+    assert!(!c.contains("charter.md"), "no lane file name: {c}");
+    assert!(merge_allows(&w, ID, &["caster.toml"], OLD));
+    assert!(!merge_allows(&w, ID, &[CANON], OLD));
+    // Another slice's reply is 0.2's.
+    assert_eq!(
+        prompt(&w, &owner, "allow-protected G1-S2 --path caster.toml"),
+        "Owner act recorded: G1-S2 may change caster.toml."
+    );
 }

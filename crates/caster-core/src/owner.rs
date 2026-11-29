@@ -133,14 +133,33 @@ fn latest_refusal<'a>(events: &'a [LedgerLine], id: &str) -> Option<(usize, &'a 
     })
 }
 
+/// The slice's open protected refusal, the one an Allow answers and `owner state` shows: its latest
+/// `PROTECTED_PATH_TOUCHED` `merge.refused`, while no `merged` line of the slice follows it.
+pub fn open_refusal<'a>(events: &'a [LedgerLine], id: &str) -> Option<&'a MergeRefused> {
+    let id = id.trim();
+    latest_refusal(events, id)
+        .filter(|(n, _)| {
+            !events[n + 1..]
+                .iter()
+                .any(|l| matches!(&l.event, Event::Merged(m) if m.id.trim() == id))
+        })
+        .map(|(_, r)| r)
+}
+
 /// The fewest hex digits of a commit an Allow may name: the sha8 a refusal prints.
 pub const SHA_PREFIX_MIN: usize = 8;
 
+/// Whether full commit name `full` begins with `given`, in any case.
+fn begins(full: &str, given: &str) -> bool {
+    full.get(..given.len()).is_some_and(|p| p.eq_ignore_ascii_case(given))
+}
+
 /// The refused commit an Allow for slice `id` binds to (docs/design/specialists.md §9.3), in full and lower case,
-/// from `given`, [`SHA_PREFIX_MIN`] to 64 hex digits in any case: the `sha` of the slice's latest protected
-/// `merge.refused`, when `given` begins it and no `merged` line for the slice follows that refusal. Only that
-/// refusal's commit can bind (an older refusal's commit is no longer the lane's work), so there is one candidate and
-/// no ambiguity. The reason, naming the commit that would bind, otherwise.
+/// from `given`, [`SHA_PREFIX_MIN`] to 64 hex digits in any case: the `sha` of the slice's [`open_refusal`], when
+/// `given` begins it. Only that refusal's commit can bind (an older refusal's commit is no longer the lane's work).
+/// `given` must also begin no other commit a `merge.refused` names, of any slice: a lane can make a commit whose
+/// first digits are those of a commit the owner saw refused, and the owner would then bind the newer one unseen. The
+/// reason, naming the commit that would bind, otherwise.
 pub fn refused_commit(events: &[LedgerLine], id: &str, given: &str) -> Result<String, String> {
     let (id, given) = (id.trim(), given.trim());
     if given.len() < SHA_PREFIX_MIN || given.len() > 64 || !given.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -149,23 +168,72 @@ pub fn refused_commit(events: &[LedgerLine], id: &str, given: &str) -> Result<St
             given.chars().filter(|c| !c.is_control()).take(40).collect::<String>()
         ));
     }
-    let open = latest_refusal(events, id).filter(|(n, r)| {
-        !r.sha.trim().is_empty()
-            && !events[n + 1..]
-                .iter()
-                .any(|l| matches!(&l.event, Event::Merged(m) if m.id.trim() == id))
-    });
-    let Some((_, r)) = open else {
+    let Some(r) = open_refusal(events, id).filter(|r| !r.sha.trim().is_empty()) else {
         return Err(format!("{id} has no open protected refusal that names a commit"));
     };
     let full = r.sha.trim();
-    if !full.get(..given.len()).is_some_and(|p| p.eq_ignore_ascii_case(given)) {
+    if !begins(full, given) {
         return Err(format!(
             "{given} is not the commit of {id}'s latest protected refusal, which is {}",
             full.get(..SHA_PREFIX_MIN).unwrap_or(full)
         ));
     }
+    let mut others: Vec<String> = events
+        .iter()
+        .filter_map(|l| match &l.event {
+            Event::MergeRefused(o) => Some(o.sha.trim()),
+            _ => None,
+        })
+        .filter(|s| begins(s, given) && !s.eq_ignore_ascii_case(full))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    others.sort();
+    others.dedup();
+    if !others.is_empty() {
+        return Err(format!(
+            "{given} begins more than one refused commit: {} ({id}'s latest protected refusal) and {}; check \
+             which one you looked at, and give that one in full",
+            full.to_ascii_lowercase(),
+            others.join(" and ")
+        ));
+    }
     Ok(full.to_ascii_lowercase())
+}
+
+/// Why the parts of an Allow make no act ([`allow_shape`]), for each surface to word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllowFault {
+    /// This loosening is not `<item>.<field>=<value>`.
+    Loosen(String),
+    /// The refused commit was given blank.
+    BlankSha,
+    /// A loosening without the refused commit.
+    LoosenWithoutSha,
+    /// A refused commit without paths.
+    ShaWithoutPaths,
+}
+
+/// The checks an Allow's parts pass before its commit is resolved ([`refused_commit`]), the same for the terminal's
+/// `allow-protected` and the typed prompt (docs/design/specialists.md §9.3), in this order: every loosening is well
+/// formed ([`loosen_well_formed`]); a commit given is not blank (an empty shell variable is no 0.2 act); a loosening
+/// comes with the commit (it names one commit's exam change); and a commit comes with paths (a bound act covers a
+/// specialist's directory and the instruments only through its paths). `paths` and `loosen` are trimmed, without
+/// blanks.
+pub fn allow_shape(sha: Option<&str>, paths: &[String], loosen: &[String]) -> Result<(), AllowFault> {
+    if let Some(bad) = loosen.iter().find(|l| !loosen_well_formed(l)) {
+        return Err(AllowFault::Loosen(bad.clone()));
+    }
+    let sha = sha.map(str::trim);
+    if sha == Some("") {
+        return Err(AllowFault::BlankSha);
+    }
+    if !loosen.is_empty() && sha.is_none() {
+        return Err(AllowFault::LoosenWithoutSha);
+    }
+    if sha.is_some() && paths.is_empty() {
+        return Err(AllowFault::ShaWithoutPaths);
+    }
+    Ok(())
 }
 
 /// Whether `s` has the shape of a loosening an Allow may record (docs/design/specialists.md §6.5):
@@ -515,7 +583,9 @@ fn vocative_target(cfg: &ProjectConfig, loc: &Locale, name: &str) -> RequestTarg
 /// - a go word or a hold word (the locale's and `[owner]`'s, ignoring case and a final `.` or `!`), with an
 ///   optional reason after `:`, ` - `, ` — `, `--reason` or in final parentheses: `hold: waiting for CI`;
 /// - a sign-off word and a gate: `signoff release-1`;
-/// - `allow-protected <ID>`, optionally with `--path <glob>` pairs;
+/// - `allow-protected <ID>`, optionally with `--path <glob>` pairs (0.2's form), or `allow-protected <ID> <sha8>`
+///   with `--path <glob>` and `--loosen <item>.<field>=<value>` pairs: the refused commit's hex digits, which the
+///   handler checks and resolves ([`allow_shape`], [`refused_commit`]) before it records the full commit;
 /// - `attest-private` (the handler fills the remote URL from the configured remote);
 /// - `/caster:hold [reason]`, `/caster:go [reason]` and `/caster:signoff <gate> [reason]`;
 /// - an answer, `Q<n>: <text>` (the text may span lines).
@@ -623,34 +693,57 @@ fn slash(rest: &str) -> Option<OwnerAct> {
     }
 }
 
-/// `allow-protected <ID> [--path <glob>]...`.
+/// `allow-protected <ID> [<sha8>] [--path <glob>]... [--loosen <item>.<field>=<value>]...`, each flag also as
+/// `--flag=value`. The sha8 is the token right after the ID when it is all hex digits, or `--sha <hex>` as the
+/// terminal spells it, given once; its length and the commit it names are the handler's to check, so `act.sha`
+/// holds the digits as typed. Each value is one whitespace-free token, and in the new form (a commit or a loosening)
+/// none starts with `--`, so a flag missing its value never becomes the next flag's; 0.2's form reads its `--path`
+/// values as it did. Anything else makes no act.
 fn allow_protected(args: &[&str]) -> Option<OwnerAct> {
     let (id, mut rest) = args.split_first()?;
     if !is_token(id) {
         return None;
     }
-    let mut paths = Vec::new();
+    let mut sha = None;
+    if let Some((first, tail)) = rest.split_first()
+        && first.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        sha = Some((*first).to_string());
+        rest = tail;
+    }
+    let (mut paths, mut loosen) = (Vec::new(), Vec::new());
     while let Some((flag, tail)) = rest.split_first() {
-        let glob = match flag.strip_prefix("--path=") {
-            Some(g) => {
+        let (name, value) = match flag.split_once('=') {
+            Some((name, value)) if matches!(name, "--path" | "--loosen" | "--sha") => {
                 rest = tail;
-                g
+                (name, value)
             }
-            None if *flag == "--path" => {
-                let (g, tail) = tail.split_first()?;
+            _ if matches!(*flag, "--path" | "--loosen" | "--sha") => {
+                let (value, tail) = tail.split_first()?;
                 rest = tail;
-                *g
+                (*flag, *value)
             }
-            None => return None,
+            _ => return None,
         };
-        if glob.is_empty() {
+        if value.is_empty() {
             return None;
         }
-        paths.push(glob.to_string());
+        match name {
+            "--path" => paths.push(value.to_string()),
+            "--loosen" => loosen.push(value.to_string()),
+            _ if sha.is_none() => sha = Some(value.to_string()),
+            _ => return None,
+        }
+    }
+    let new_form = sha.is_some() || !loosen.is_empty();
+    if new_form && sha.iter().chain(&paths).chain(&loosen).any(|v| v.starts_with("--")) {
+        return None;
     }
     let mut a = act(ActKind::AllowProtected, None);
     a.id = Some((*id).to_string());
+    a.sha = sha;
     a.paths = paths;
+    a.loosen = loosen;
     Some(a)
 }
 
@@ -967,6 +1060,143 @@ mod tests {
         merged.push(LedgerLine::new(t(3), Source::default(), Event::Merged(m)));
         assert!(refused_commit(&merged, "DOC0-S1", "a1b2c3d4").is_err());
         assert!(refused_commit(&[refusal(0, "DOC0-S1", "")], "DOC0-S1", "a1b2c3d4").is_err());
+    }
+
+    /// A lane can make a commit whose first digits are those of a commit the owner saw refused: digits that begin
+    /// two refused commits, of this slice or another, bind neither; more digits tell them apart.
+    #[test]
+    fn refused_commit_refuses_digits_of_two_refused_commits() {
+        let seen = format!("a1b2c3d4{}", "0".repeat(32));
+        let made = format!("A1B2C3D4{}", "f".repeat(32));
+        let ev = vec![refusal(0, "DOC0-S1", &seen), refusal(1, "DOC0-S1", &made)];
+        let e = refused_commit(&ev, "DOC0-S1", "a1b2c3d4").unwrap_err();
+        assert!(e.contains("begins more than one refused commit"), "{e}");
+        assert!(
+            e.contains(&made.to_ascii_lowercase()) && e.contains(&seen),
+            "both in full: {e}"
+        );
+        assert_eq!(
+            refused_commit(&ev, "DOC0-S1", "a1b2c3d4f"),
+            Ok(made.to_ascii_lowercase())
+        );
+        assert!(
+            refused_commit(&ev, "DOC0-S1", "a1b2c3d40").is_err(),
+            "the older one binds nothing"
+        );
+        // Another slice's refused commit counts too; the same commit refused twice is one commit.
+        let ev = vec![refusal(0, "DOC0-S2", &seen), refusal(1, "DOC0-S1", &made)];
+        assert!(refused_commit(&ev, "DOC0-S1", "A1B2C3D4").is_err());
+        let ev = vec![
+            refusal(0, "DOC0-S2", &made),
+            refusal(1, "DOC0-S1", &made.to_ascii_lowercase()),
+        ];
+        assert_eq!(
+            refused_commit(&ev, "DOC0-S1", "a1b2c3d4"),
+            Ok(made.to_ascii_lowercase())
+        );
+    }
+
+    #[test]
+    fn allow_shape_checks_the_parts_in_order() {
+        let (paths, loosen) = (p(&["specialists/alpha/**"]), p(&["exam.item.threshold=0.08"]));
+        assert_eq!(allow_shape(None, &[], &[]), Ok(()));
+        assert_eq!(allow_shape(None, &paths, &[]), Ok(()));
+        assert_eq!(allow_shape(Some("a1b2c3d4"), &paths, &loosen), Ok(()));
+        assert_eq!(
+            allow_shape(None, &paths, &p(&["threshold=1"])),
+            Err(AllowFault::Loosen("threshold=1".into()))
+        );
+        assert_eq!(allow_shape(Some(" "), &paths, &[]), Err(AllowFault::BlankSha));
+        assert_eq!(allow_shape(None, &paths, &loosen), Err(AllowFault::LoosenWithoutSha));
+        assert_eq!(
+            allow_shape(Some("a1b2c3d4"), &[], &[]),
+            Err(AllowFault::ShaWithoutPaths)
+        );
+    }
+
+    /// The typed form with the refused commit's digits, its paths and its loosenings, each flag in either spelling.
+    #[test]
+    fn allow_protected_prompt_loosen_form_parsed() {
+        let a = m(
+            "allow-protected DOC0-S1 A1b2C3d4 --path specialists/alpha/proof/** --loosen exam.item.threshold=0.08 \
+                   --loosen=exam.other.runs=3 --path=bench/judges/*",
+        )
+        .unwrap();
+        assert_eq!(
+            (a.act, a.id.as_deref(), a.sha.as_deref()),
+            (ActKind::AllowProtected, Some("DOC0-S1"), Some("A1b2C3d4")),
+            "the digits as typed; the handler resolves them"
+        );
+        assert_eq!(a.paths, p(&["specialists/alpha/proof/**", "bench/judges/*"]));
+        assert_eq!(a.loosen, p(&["exam.item.threshold=0.08", "exam.other.runs=3"]));
+        assert!(a.provenance.is_none());
+        // The terminal's spelling of the commit reads the same; short or odd digits are the handler's to refuse.
+        let b = m("allow-protected DOC0-S1 --path specialists/alpha/proof/** --sha A1b2C3d4").unwrap();
+        assert_eq!((b.sha.as_deref(), b.paths.len()), (Some("A1b2C3d4"), 1));
+        assert_eq!(
+            m("allow-protected DOC0-S1 --sha=a1b").unwrap().sha.as_deref(),
+            Some("a1b")
+        );
+        assert_eq!(m("allow-protected DOC0-S1 cafe").unwrap().sha.as_deref(), Some("cafe"));
+        // A loosening without the commit still reads; the handler refuses it with the reason.
+        let c = m("allow-protected DOC0-S1 --loosen a.b=c").unwrap();
+        assert_eq!((c.sha, c.loosen), (None, p(&["a.b=c"])));
+        for not in [
+            "allow-protected DOC0-S1 a1b2c3d4 --sha a1b2c3d4",
+            "allow-protected DOC0-S1 --sha a1b2c3d4 --sha=a1b2c3d4",
+            "allow-protected DOC0-S1 a1b2c3d4 because",
+            "allow-protected DOC0-S1 a1b2c3d4 a1b2c3d4",
+            "allow-protected DOC0-S1 --path specialists/** a1b2c3d4",
+            "allow-protected DOC0-S1 a1b2c3d4 --loosen",
+            "allow-protected DOC0-S1 a1b2c3d4 --loosen=",
+            "allow-protected DOC0-S1 --sha",
+            "allow-protected DOC0-S1 a1b2c3d4 --loosen a.b=some value",
+            "allow-protected DOC0-S1 a1b2c3d4\n--path specialists/**",
+            "allow-protected DOC0-S1 g1b2c3d4",
+            "allow-protected DOC0-S1 a1b2c3d4 --path --loosen",
+            "allow-protected DOC0-S1 a1b2c3d4 --path a --loosen --path",
+            "allow-protected DOC0-S1 --sha --path --path a",
+        ] {
+            assert_eq!(m(not), None, "{not:?}");
+        }
+        // 0.2's form reads a `--path` value as it did.
+        assert_eq!(m("allow-protected G1-S2 --path --x").unwrap().paths, p(&["--x"]));
+    }
+
+    /// 0.2's short form reads as it did, an act with neither commit nor loosening, and covers the ordinary protected
+    /// paths as it did, whatever the ledger's refusals name; no specialist or instrument path.
+    #[test]
+    fn allow_protected_short_form_still_covers_ordinary_paths() {
+        let mut want = act(ActKind::AllowProtected, None);
+        want.id = Some("G1-S2".into());
+        assert_eq!(m("allow-protected G1-S2"), Some(want.clone()));
+        want.paths = p(&["caster.toml", ".github/**"]);
+        assert_eq!(
+            m("allow-protected G1-S2 --path caster.toml --path=.github/**"),
+            Some(want.clone())
+        );
+        let head = "c".repeat(40);
+        let scope = no_specialists();
+        for typed in [
+            "allow-protected G1-S2",
+            "allow-protected G1-S2 --path caster.toml --path=.github/**",
+        ] {
+            let short = m(typed).unwrap();
+            let ev = vec![refusal(0, "G1-S2", &head), line(1, short, true)];
+            for judged in ["", head.as_str()] {
+                assert!(allowed_protected(
+                    &ev,
+                    "G1-S2",
+                    &p(&["caster.toml", ".github/workflows/ci.yml"]),
+                    &scope,
+                    judged
+                ));
+                assert!(
+                    !allowed_protected(&ev, "G1-S2", &p(&["specialists/alpha/canon/a.md"]), &scope, judged),
+                    "{typed}"
+                );
+            }
+        }
     }
 
     #[test]

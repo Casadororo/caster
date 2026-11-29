@@ -29,6 +29,7 @@ use caster_contracts::owner::{
 };
 use caster_contracts::state::{GateState, OwnerState, ProtectedRequest, Stage};
 use caster_contracts::{CasterError, ErrorCode};
+use caster_core::owner::AllowFault;
 use caster_io::ledger::{Filter, Ledger};
 use caster_op::{Capability, Ctx, ProjectHandle, Surface};
 use chrono::{DateTime, FixedOffset, Utc};
@@ -166,35 +167,29 @@ pub(crate) fn allow_protected(ctx: &Ctx, input: &AllowProtectedInput) -> Result<
         .map(|x| x.trim().to_string())
         .filter(|x| !x.is_empty())
         .collect();
-    if let Some(bad) = loosen.iter().find(|l| !caster_core::owner::loosen_well_formed(l)) {
-        return Err(usage(format!(
-            "caster allow-protected: --loosen `{}` is not <item>.<field>=<value>",
-            caster_io::text::one_line(bad, 80)
-        )));
-    }
     let paths: Vec<String> = input
         .paths
         .iter()
         .map(|x| x.trim().to_string())
         .filter(|x| !x.is_empty())
         .collect();
-    // A blank --sha (an empty shell variable) is refused, never read as the unbound 0.2 form.
     let sha = input.sha.as_deref().map(str::trim);
-    if sha == Some("") {
-        return Err(usage(
-            "caster allow-protected: --sha is empty; give the refused commit's sha8",
-        ));
-    }
-    if !loosen.is_empty() && sha.is_none() {
-        return Err(usage(
-            "caster allow-protected: --loosen needs --sha, the refused commit it loosens the exam of",
-        ));
-    }
-    // A bound act covers a specialist's directory and the instruments only through its paths.
-    if sha.is_some() && paths.is_empty() {
-        return Err(usage(
-            "caster allow-protected: --sha allows only the paths it names; give each refused path with --path",
-        ));
+    // The same checks as the typed prompt's (caster-hooks), worded for the terminal's flags.
+    if let Err(fault) = caster_core::owner::allow_shape(sha, &paths, &loosen) {
+        let why = match fault {
+            AllowFault::Loosen(bad) => format!(
+                "--loosen `{}` is not <item>.<field>=<value>",
+                caster_io::text::one_line(&bad, 80)
+            ),
+            AllowFault::BlankSha => "--sha is empty; give the refused commit's sha8".to_string(),
+            AllowFault::LoosenWithoutSha => {
+                "--loosen needs --sha, the refused commit it loosens the exam of".to_string()
+            }
+            AllowFault::ShaWithoutPaths => {
+                "--sha allows only the paths it names; give each refused path with --path".to_string()
+            }
+        };
+        return Err(usage(format!("caster allow-protected: {why}")));
     }
     let mut a = act(ActKind::AllowProtected, None);
     if let Some(given) = sha {

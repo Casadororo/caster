@@ -844,6 +844,13 @@ failing artifact (the DPS table, the trace), never a commit.
   resolution writes can still be allowed. `allow-protected --sha` resolves 8 to 64 hex digits against the slice's
   open protected refusal only (`owner::refused_commit`), needs `--path` and records the full sha; `--loosen` is shape-checked
   (`owner::loosen_well_formed`), needs `--sha` and is recorded only.
+  As built (SP6.b): the typed prompt `allow-protected <ID> <sha8> --path <glob>... [--loosen <item>.<field>=<value>]...`
+  (the terminal's `--sha <hex>` reads too) passes the terminal's checks (`owner::allow_shape`) and resolves its digits
+  with `owner::refused_commit` under the ops lock, recording the full sha or nothing with the reason; it takes 0.2's
+  prompt gates, not the vocative's entrypoint allowlist. Digits that begin two refused commits of any slice bind
+  neither, from either surface, since a lane can make a commit whose sha8 is that of one the owner saw refused. 0.2's
+  typed form records and replies as before; when the slice's open refusal names scoped paths its reply adds how many
+  it leaves out and the sha8 form, never the lane's file names.
 - **Prompts.** The UserPromptSubmit handler (`crates/caster-hooks/src/prompt.rs:73-92`) tries `match_request` after
   `match_owner_act`; `OWNER_COMMANDS` (`spec.rs:56-71`) gains every new act. A go or hold whose reason equals a
   display name (`go: Blable`) is refused with a question, since today it parses as a global go (`owner.rs:127-136`).

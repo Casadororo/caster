@@ -6,6 +6,13 @@
 //! carries a relay marker of `fixtures/hooks/relay_markers.toml` (V6), and never for a subagent. The trimmed
 //! prompt must also be exactly one of the short forms `caster_core::owner::match_owner_act` reads.
 //!
+//! `allow-protected <ID> <sha8> --path <glob>... [--loosen <item>.<field>=<value>]...` (specialists §9.3) passes the
+//! terminal's checks (`owner::allow_shape`), then, under the ops lock, its digits resolve against the slice's open
+//! protected refusal (`owner::refused_commit`), and the act records that commit in full, or nothing with the reason.
+//! It takes the same gates as 0.2's form: the binding to the refused commit, not the session, is what it adds. 0.2's
+//! `allow-protected <ID> [--path <glob>]...` records as it did, and its reply also says when the slice's open
+//! refusal names paths it cannot cover.
+//!
 //! A request to the specialists by name (the vocative `<Name>, <text>`) and its `cancela R12` (specialists §5.1)
 //! are read only when `[owner] vocative` is on in the trusted config of a project that declares specialists, and
 //! recorded only from an entrypoint on an allowlist ([`INTERACTIVE_ENTRYPOINTS`]), never from the print denylist.
@@ -16,13 +23,14 @@ use crate::Call;
 use crate::facts;
 use crate::files;
 use crate::util;
+use caster_contracts::config::ProjectConfig;
 use caster_contracts::hook::{HookEvent, HookOutput};
 use caster_contracts::ledger::{
     ActKind, Event, LedgerLine, OwnerAct, Provenance, Role, RoleVia, SessionRole, Source, UserPromptProvenance,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::ids::IdGrammar;
-use caster_core::owner::{HEAD, RequestMatch, RequestTarget};
+use caster_core::owner::{AllowFault, HEAD, RequestMatch, RequestTarget, SHA_PREFIX_MIN};
 use caster_io::ledger::{Filter, Ledger};
 use caster_io::opsfs::OpsLock;
 use serde::Deserialize;
@@ -206,6 +214,9 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
                     caster_io::text::one_line(&id, 40)
                 );
             }
+            if let Err(why) = allow_parts(&a) {
+                return format!("allow-protected not recorded: {why}.");
+            }
         }
         ActKind::AttestPrivate => {
             let remote = cfg.git.remote.trim();
@@ -242,14 +253,35 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
         }
         _ => {}
     }
+    // An Allow's typed digits become the refused commit in full, resolved and appended under one hold of the lock,
+    // or the act is refused; an Allow without them reads the slice's open refusal only to say what it leaves out.
+    let mut note = String::new();
     let r = files::lock(ops).and_then(|lock| {
         if kind == ActKind::Answer {
             write_answer(c, &a)?;
         }
-        append_act(c, ops, &lock, prompt, a.clone())
+        if kind == ActKind::AllowProtected {
+            let id = a.id.clone().unwrap_or_default();
+            match a.sha.clone() {
+                Some(given) => match caster_core::owner::refused_commit(&refusal_lines(ops)?, &id, &given) {
+                    Ok(full) => a.sha = Some(full),
+                    Err(why) => return Ok(Some(why)),
+                },
+                None => {
+                    if let Ok(events) = refusal_lines(ops) {
+                        note = unbound_note(cfg, &events, &id);
+                    }
+                }
+            }
+        }
+        append_act(c, ops, &lock, prompt, a.clone()).map(|()| None)
     });
     match r {
-        Ok(()) => act_fact(&a),
+        Ok(None) => format!("{}{note}", act_fact(&a)),
+        Ok(Some(why)) => format!(
+            "allow-protected not recorded: {}.",
+            util::one_line_redacted(&why, 400).trim_end_matches('.')
+        ),
         Err(e) => {
             files::log_error(ops, now, "user-prompt", c.role, &format!("{}: {}", e.code, e.message));
             let what = match kind {
@@ -263,6 +295,73 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
             )
         }
     }
+}
+
+/// The checks of an Allow's typed parts that the terminal's `allow-protected` makes too
+/// ([`caster_core::owner::allow_shape`]), worded for the prompt, then the secret lint of its loosenings and, when it
+/// names a commit, of its paths (0.2's form keeps its unlinted globs). The refused commit itself is resolved under
+/// the ops lock ([`caster_core::owner::refused_commit`]).
+fn allow_parts(a: &OwnerAct) -> Result<(), String> {
+    let id = a.id.as_deref().unwrap_or("");
+    caster_core::owner::allow_shape(a.sha.as_deref(), &a.paths, &a.loosen).map_err(|fault| match fault {
+        AllowFault::Loosen(bad) => format!(
+            "`{}` is not a loosening; write --loosen <item>.<field>=<value>",
+            util::one_line_redacted(&bad, 80)
+        ),
+        AllowFault::BlankSha => "the refused commit is blank; type its sha8 after the slice ID".to_string(),
+        AllowFault::LoosenWithoutSha => format!(
+            "a loosening names the refused commit whose exam it loosens; type `allow-protected {id} <sha8> --path \
+             <path> --loosen <item>.<field>=<value>`"
+        ),
+        AllowFault::ShaWithoutPaths => {
+            "an Allow at a refused commit allows only the paths it names; add each refused path with --path".to_string()
+        }
+    })?;
+    let bound_paths = a.sha.as_ref().map(|_| a.paths.as_slice()).unwrap_or_default();
+    for (what, text) in a
+        .loosen
+        .iter()
+        .map(|l| ("a loosening", l))
+        .chain(bound_paths.iter().map(|p| ("a path", p)))
+    {
+        if let Some(hit) = caster_formats::secrets::scan(text).first() {
+            return Err(format!("{what} matches the {} pattern", hit.class));
+        }
+    }
+    Ok(())
+}
+
+/// The `merge.refused` and `merged` lines an Allow's commit is resolved against, rotated files included (read under
+/// the held ops lock).
+fn refusal_lines(ops: &Path) -> Result<Vec<LedgerLine>, CasterError> {
+    let mut f = Filter::default();
+    f.kinds = vec!["merge.refused".to_string(), "merged".to_string()];
+    Ledger::open(ops)?.read(&f)
+}
+
+/// What an Allow without the refused commit leaves out (docs/design/specialists.md §9.3): when the slice's open
+/// refusal names a specialist's directory or an instrument path, the sentence that says so and the typed form that
+/// allows them at that commit. It counts those paths but does not name them: they are a lane's file names, which do
+/// not belong in the owner's session as text. Empty otherwise, so 0.2's reply stays as it was.
+fn unbound_note(cfg: &ProjectConfig, events: &[LedgerLine], id: &str) -> String {
+    let Some(r) = caster_core::owner::open_refusal(events, id) else {
+        return String::new();
+    };
+    let sha = r.sha.trim();
+    let Ok(scope) = caster_core::config::CharterScope::of(cfg) else {
+        return String::new();
+    };
+    let scoped = r.paths.iter().filter(|p| scope.holds(p)).count();
+    if scoped == 0 || sha.len() < SHA_PREFIX_MIN || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return String::new();
+    }
+    format!(
+        " It covers none of the {scoped} {} in a specialist's directory or an instrument path the refusal of {id} \
+         names, which only an Allow at the refused commit lifts: type `allow-protected {id} {} --path <path>` with \
+         each of them (`caster owner state` lists them).",
+        if scoped == 1 { "path" } else { "paths" },
+        sha[..SHA_PREFIX_MIN].to_ascii_lowercase()
+    )
 }
 
 /// The specialists a go or hold reason names in full (an ID, a display name or `head`), in a project that declares
@@ -443,15 +542,26 @@ fn act_fact(a: &OwnerAct) -> String {
         ),
         ActKind::Answer => format!("Owner act recorded: answer to Q{}.", a.question.unwrap_or(0)),
         ActKind::AllowProtected => {
+            let id = a.id.as_deref().unwrap_or("");
+            if let Some(sha) = a.sha.as_deref() {
+                // The bound form: its paths at the refused commit's sha8, and what it loosens.
+                let loosen = if a.loosen.is_empty() {
+                    String::new()
+                } else {
+                    format!(", loosening {}", caster_io::text::one_line(&a.loosen.join(", "), 300))
+                };
+                return format!(
+                    "Owner act recorded: {id} may change {} at {}{loosen}.",
+                    caster_io::text::one_line(&a.paths.join(", "), 300),
+                    sha.get(..SHA_PREFIX_MIN).unwrap_or(sha)
+                );
+            }
             let paths = if a.paths.is_empty() {
                 "its protected paths".to_string()
             } else {
                 a.paths.join(", ")
             };
-            format!(
-                "Owner act recorded: {} may change {paths}.",
-                a.id.as_deref().unwrap_or("")
-            )
+            format!("Owner act recorded: {id} may change {paths}.")
         }
         ActKind::AttestPrivate => format!(
             "Owner act recorded: the remote {} is attested private.",
