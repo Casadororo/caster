@@ -4,7 +4,7 @@ This plugin makes the caster methodology executable inside Claude Code: the engi
 
 It ships:
 
-- **Skills**: `caster` (the router), `brief`, `recover`, `adopt`, the owner acts `hold`, `go` and `signoff`, and the contracts preloaded into agents (`lane-contract` and `review-contract`).
+- **Skills**: `caster` (the router), `brief`, `recover`, `adopt`, the owner skill `hire` (drafts a specialist under `build/hire/<id>`), the owner acts `hold`, `go` and `signoff`, and the contracts preloaded into agents (`lane-contract` and `review-contract`).
 - **Agents**: `caster:lane`, `caster:reviewer`, `caster:fixer`, `caster:brief-writer`, `caster:planner`, `caster:decider`, `caster:scribe` and `caster:digest`. The engine runs the first six as short `claude -p` steps; the owner's own session can use the helpers.
 - **Hooks** (`hooks/hooks.json`): every entry runs `caster hook <event>`, which enforces the project's policy for the role of the session or agent. A PreToolUse entry blocks the tool call when the binary cannot run, so the plugin needs the `caster` binary.
 - **MCP** (`.mcp.json`): the `caster mcp serve` server, with read and ops tools only.

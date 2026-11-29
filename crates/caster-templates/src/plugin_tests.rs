@@ -280,6 +280,7 @@ fn plugin_skills_follow_the_skill_rules() {
         ("brief", false, true),
         ("caster", false, true),
         ("go", true, true),
+        ("hire", true, true),
         ("hold", true, true),
         ("lane-contract", false, false),
         ("recover", true, true),
@@ -295,7 +296,7 @@ fn plugin_skills_follow_the_skill_rules() {
     assert_eq!(
         dirs,
         expected.iter().map(|e| e.0.to_string()).collect::<BTreeSet<_>>(),
-        "the 9 skills of §10.2"
+        "the 10 skills of §10.2 and §9 (hire)"
     );
     let mut listing_bytes = 0;
     for (name, no_model, user) in expected {
@@ -363,6 +364,20 @@ fn plugin_skills_follow_the_skill_rules() {
     for r in &refs {
         assert!(router.contains(&format!("](references/{r})")), "{r} is not linked");
     }
+}
+
+#[test]
+fn hire_skill_prints_only_the_owner_command() {
+    let body = read("plugin/skills/hire/SKILL.md");
+    assert!(body.contains("caster specialist hire <id> --from build/hire/<id>"));
+    assert!(body.contains("`build/hire/<id>/`"));
+    assert!(body.contains("you never write `caster.toml` or `specialists/`"));
+    assert!(body.contains("you never run `caster specialist hire`"));
+    assert!(!body.contains("allowed-tools"), "the skill grants no tool");
+    assert!(
+        !body.lines().any(|l| l.trim_start().starts_with("!`")),
+        "no shell injection"
+    );
 }
 
 #[test]
