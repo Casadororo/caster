@@ -105,6 +105,18 @@ pub fn is_charter_slice(cfg: &ProjectConfig, slice: &str) -> bool {
     IdGrammar::from_cfg(&cfg.ids).is_ok_and(|g| g.is_charter_id(slice))
 }
 
+/// Whether some path matches both path globs, as `CFG030` compares them: intake's routing (specialists §4) refuses a
+/// slice that touches paths another specialist owns.
+pub fn paths_overlap(a: &str, b: &str) -> bool {
+    glob_overlap_paths(a, b)
+}
+
+/// Whether every path matching the glob `p` matches one of `globs` (the structural test of `CFG033`); a glob that
+/// cannot be expanded says no. Intake's routing (specialists §4) reads a slice's touched paths with it.
+pub fn path_inside(globs: &[String], p: &str) -> bool {
+    inside_any(globs, p, false)
+}
+
 /// The globs of one specialist that compile.
 #[derive(Default)]
 struct Usable {

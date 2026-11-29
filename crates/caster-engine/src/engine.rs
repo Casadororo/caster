@@ -1524,6 +1524,11 @@ impl Engine {
             action: action.clone(),
             note,
             specialist: specialist.clone(),
+            request: if kind == StepKind::Plan {
+                rec.request.clone()
+            } else {
+                None
+            },
         };
         match self.agents.start(ctx, &task) {
             Ok(mut agent) => {

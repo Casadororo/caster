@@ -2636,13 +2636,15 @@ fn a_plan_added_in_part_resumes_where_it_stopped() {
 #[test]
 fn slices_step_forwards_entry_fields_to_slice_new() {
     let project = Project::new();
+    // A class is a specialist's, and the slice must be on its tracks (specialists §4).
+    intake_team(&project, true);
     let mut plan = caster_contracts::engine::EnginePlan::default();
     plan.v = caster_contracts::engine::ENGINE_FILES_VERSION;
     plan.step = "20261120-0001-plan".into();
-    let mut e = caster_contracts::engine::PlanEntry::new(S1, "Add the greeting", vec![]);
-    e.touches = vec!["src/**".into()];
+    let mut e = caster_contracts::engine::PlanEntry::new("DOC1-S1", "Add the greeting", vec![]);
+    e.touches = vec!["docs/**".into()];
     e.lenses = vec!["safety".into()];
-    e.class = "ui".into();
+    e.class = "guide".into();
     e.request = "R2".into();
     let mut route = caster_contracts::flow::SliceRoute::default();
     route.rule = "named".into();
@@ -2658,9 +2660,9 @@ fn slices_step_forwards_entry_fields_to_slice_new() {
     let got = mech::planned(&project.ctx()).unwrap();
     assert_eq!(got.len(), 1);
     let s = &got[0];
-    assert_eq!(s.touches, ["src/**"]);
+    assert_eq!(s.touches, ["docs/**"]);
     assert_eq!(s.lenses, ["safety"]);
-    assert_eq!((s.class.as_str(), s.request.as_str()), ("ui", "R2"));
+    assert_eq!((s.class.as_str(), s.request.as_str()), ("guide", "R2"));
     assert_eq!(s.route, Some(route));
 }
 
@@ -3892,4 +3894,393 @@ fn check_plan_refuses_charter_track_ids() {
     assert!(err.message.contains("`DOC0-S1` is a charter slice"), "{}", err.message);
     assert!(planned(&project).is_empty(), "nothing of the plan is added");
     assert!(mech::check_plan(&reg, &project.ctx(), &[entry("DOC1-S1"), entry("DOC0-W1")]).is_ok());
+}
+
+/// A team for intake (specialists §4, §5.1): [`Project::team`]'s `head` (CORE tracks, owning `src/**`) and `alpha`
+/// (DOC tracks, owning `docs/**`, with the class `guide` and the lens `clarity`), each with a scope, and a third
+/// specialist `gamma` (ART tracks, owning `art/**`, display name `Gil`), retired when `gamma_paused`; committed as
+/// the owner.
+fn intake_team(project: &Project, gamma_paused: bool) {
+    project.team("");
+    set_gamma(project, gamma_paused, true);
+}
+
+/// Writes the intake team's extra settings ([`intake_team`]) the first time, or `gamma`'s `paused` again, and commits
+/// the config as the owner.
+fn set_gamma(project: &Project, paused: bool, first: bool) {
+    let path = project.root().join("caster.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    if first {
+        for (from, to) in [
+            (
+                "charter = \"CORE0\"\n",
+                "charter = \"CORE0\"\nscope = \"The core, the build and the hooks.\"\nowns = [\"src/**\"]\n",
+            ),
+            (
+                "charter = \"DOC0\"\n",
+                "charter = \"DOC0\"\nscope = \"The guide and the docs.\"\nowns = [\"docs/**\"]\nlenses = [\"clarity\"]\n",
+            ),
+        ] {
+            assert!(text.contains(from), "{text}");
+            text = text.replacen(from, to, 1);
+        }
+        text.push_str(&format!(
+            "\n[specialists.alpha.classes.guide]\npaths = [\"docs/guide/**\"]\n\n[specialists.gamma]\nname = \"Gil\"\n\
+             scope = \"The art.\"\nslices = [\"ART*\"]\ncharter = \"ART0\"\nowns = [\"art/**\"]\npaused = {paused}\n"
+        ));
+    } else {
+        let from = format!("paused = {}\n", !paused);
+        assert!(text.contains(&from), "{text}");
+        text = text.replacen(&from, &format!("paused = {paused}\n"), 1);
+    }
+    std::fs::write(&path, text).unwrap();
+    project.configure("");
+    project.push();
+}
+
+/// The engine's context for an intake run: the agent marker, and the fake pointed at `queue`.
+fn intake_ctx(project: &Project, queue: &Queue) -> caster_op::Ctx {
+    let q = fwd(&queue.dir);
+    caster::context_in(
+        project.root(),
+        project.env_with(&[("CASTER_ENGINE", "1"), ("FAKE_EXEC_QUEUE", q.as_str())]),
+    )
+    .unwrap()
+}
+
+/// Runs a plan step that takes in `request` through `ClaudeAgents` alone, as the engine runs one once its trigger
+/// reads the open requests (SP8.d): started (then `meanwhile`), and polled until it ends. Its record and its end.
+fn run_intake(
+    project: &Project,
+    queue: &Queue,
+    request: &str,
+    meanwhile: impl FnOnce(),
+) -> (StepRecord, caster_engine::AgentEnd) {
+    use caster_engine::{AgentPoll, AgentTask, Agents};
+    let ctx = intake_ctx(project, queue);
+    let mut agents = agents();
+    let step = "20260101-0001-plan".to_string();
+    let mut task = AgentTask::default();
+    task.step = step.clone();
+    task.kind = StepKind::Plan;
+    task.role = Role::Planner;
+    task.model = "sonnet".into();
+    task.cwd = project.ctx().project().unwrap().main_root.clone();
+    task.stream = files::stream_path(&project.ops(), &step);
+    task.attempt = 1;
+    task.request = Some(request.to_string());
+    let agent = agents.start(&ctx, &task).unwrap();
+    let mut rec = StepRecord::default();
+    rec.v = 1;
+    rec.step = step;
+    rec.kind = StepKind::Plan;
+    rec.request = Some(request.to_string());
+    rec.attempt = 1;
+    rec.state = StepState::Running;
+    rec.agent = Some(agent);
+    meanwhile();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        match agents.poll(&ctx, &mut rec) {
+            AgentPoll::Ended(end) => return (rec, end),
+            AgentPoll::Relaunched(a) => rec.agent = Some(a),
+            AgentPoll::Running => {}
+            other => panic!("the intake step: {other:?}"),
+        }
+        assert!(Instant::now() < deadline, "the intake step did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// An intake outcome's slice, as the planner returns it.
+fn work_slice(id: &str, title: &str, depends: &[&str], class: &str, touches: &[&str], why: &str) -> Value {
+    json!({"id": id, "title": title, "depends": depends, "class": class, "touches": touches, "lenses": [], "why": why})
+}
+
+/// A cancel of `request`, as the owner; its error message, or none when it was recorded.
+fn cancel_error(project: &Project, request: &str) -> Option<String> {
+    caster::registry()
+        .run_json(&project.owner_ctx(), "cancel", json!({"request": request}))
+        .err()
+        .map(|e| e.message)
+}
+
+/// Specialists §4, §5.1: a `work` outcome is routed and checked; one that misroutes goes back once with the
+/// problems (a class of another specialist, a named specialist left with no slice); the corrected one is recorded
+/// as `request.planned` (by the engine, naming the step and the slices) and written to the plan file with each
+/// entry's request and route, which the `slices` step adds to the plan as they are. The request is closed: a cancel
+/// is refused.
+#[test]
+fn intake_work_outcome_writes_routed_plan_entries() {
+    let project = Project::new();
+    intake_team(&project, true);
+    let asked = project.op(
+        "request",
+        json!({"to": ["Ana"], "text": "Write the guide, and the hook it needs"}),
+    );
+    assert_eq!(asked["act"]["request"], "R1");
+    let queue = Queue::new(&project);
+    let wrong = json!({"outcome": "work", "summary": "one slice", "slices": [
+        work_slice("CORE1-S1", "Add the hook", &[], "guide", &["src/hook.rs"], "")]});
+    let right = json!({"outcome": "work", "summary": "the hook, then the guide", "slices": [
+        work_slice("CORE1-S1", "Add the hook", &[], "", &["src/hook.rs"], ""),
+        work_slice("DOC1-S1", "Write the guide", &["CORE1-S1"], "guide", &["docs/guide/intro.md"], ""),
+        work_slice("CORE1-S2", "Add the hook's tests", &["CORE1-S1"], "", &["tests/hook.rs"], "the tests are the core's")]});
+    queue.push("01-intake", &[init(), result("Planned.", Some(wrong))], &[]);
+    queue.push("02-intake-again", &[init(), result("Planned again.", Some(right))], &[]);
+    let (rec, end) = run_intake(&project, &queue, "R1", || {});
+    assert!(end.ok, "{end:?}");
+    assert_eq!(
+        end.result,
+        "intake R1: work, 3 slice(s), CORE1-S1, DOC1-S1, CORE1-S2; the engine adds them to the plan"
+    );
+    let sent = prompts(&project, &rec.step);
+    assert_eq!(sent.len(), 2, "the start and the one refusal: {sent:#?}");
+    for problem in [
+        "`CORE1-S1` is of the class `guide`, which is `alpha`'s, not `head`'s: plan it on `alpha`'s tracks",
+        "R1 names `alpha`, and no slice is on its tracks (`DOC*`): give it its part",
+    ] {
+        assert!(sent[1].contains(problem), "{problem}\n{}", sent[1]);
+    }
+    let plan = files::read_plan(&project.ops()).expect("the plan waits for the slices step");
+    assert_eq!(plan.step, rec.step);
+    let routes: Vec<(&str, &str, &str, &str)> = plan
+        .slices
+        .iter()
+        .map(|e| {
+            let r = e.route.as_ref().expect("routed");
+            (e.id.as_str(), e.request.as_str(), r.rule.as_str(), r.why.as_str())
+        })
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            ("CORE1-S1", "R1", "owns", "`head` owns `src/hook.rs`"),
+            ("DOC1-S1", "R1", "named", "R1 names `alpha`"),
+            ("CORE1-S2", "R1", "judgment", "the tests are the core's"),
+        ]
+    );
+    let outcome = ledger(&project, "request.planned");
+    assert_eq!(outcome.len(), 1, "{outcome:#?}");
+    assert_eq!(outcome[0]["request"], "R1");
+    assert_eq!(outcome[0]["step"], rec.step.as_str());
+    assert_eq!(outcome[0]["slices"], json!(["CORE1-S1", "DOC1-S1", "CORE1-S2"]));
+    assert_eq!(outcome[0]["summary"], "the hook, then the guide");
+    assert_eq!(outcome[0]["src"]["engine"], true);
+    let refused = cancel_error(&project, "R1").expect("R1 is no longer open");
+    assert!(refused.contains("intake has taken it in"), "{refused}");
+    // The slices step checks the plan again (routes included) and adds it as it is.
+    let mut engine = project.engine(Box::new(caster_engine::NoAgents));
+    let _guard = engine.open().unwrap();
+    engine.tick().unwrap();
+    let slices = first(&project, StepKind::Slices).unwrap();
+    assert_eq!(slices.state, StepState::Done, "{slices:#?}");
+    let got = mech::planned(&project.ctx()).unwrap();
+    let doc = got.iter().find(|s| s.id == "DOC1-S1").expect("DOC1-S1 planned");
+    assert_eq!((doc.class.as_str(), doc.request.as_str()), ("guide", "R1"));
+    assert_eq!(doc.touches, ["docs/guide/intro.md"]);
+    assert_eq!(doc.route.as_ref().map(|r| r.rule.as_str()), Some("named"));
+    assert_eq!(got.len(), 3);
+}
+
+/// Specialists §5.1: an `answer` outcome builds nothing (no plan file, no slice) and is recorded as
+/// `request.answered` with its lines and summary, closing the request; an answer that also plans a slice goes back.
+#[test]
+fn intake_answer_outcome_builds_nothing_and_records_answered() {
+    let project = Project::new();
+    intake_team(&project, true);
+    project.op("request", json!({"to": ["head"], "text": "Where does the guide live?"}));
+    let queue = Queue::new(&project);
+    let lines = [
+        "The guide lives under docs/guide/ (caster.toml, [specialists.alpha]).",
+        "Nothing needs building.",
+    ];
+    let mixed = json!({"outcome": "answer", "summary": "In docs/guide.", "answer": lines,
+        "slices": [work_slice("CORE1-S1", "Add a page", &[], "", &[], "")]});
+    let answer = json!({"outcome": "answer", "summary": "In docs/guide.", "answer": lines});
+    queue.push("01-intake", &[init(), result("Answered.", Some(mixed))], &[]);
+    queue.push("02-intake-again", &[init(), result("Answered.", Some(answer))], &[]);
+    let (rec, end) = run_intake(&project, &queue, "R1", || {});
+    assert!(end.ok, "{end:?}");
+    assert_eq!(
+        end.result,
+        "intake R1: answered in 2 line(s), building nothing: In docs/guide."
+    );
+    let sent = prompts(&project, &rec.step);
+    assert!(sent[1].contains("an `answer` outcome plans no slice"), "{}", sent[1]);
+    assert!(files::read_plan(&project.ops()).is_none(), "an answer writes no plan");
+    assert!(planned(&project).is_empty());
+    assert!(ledger(&project, "request.planned").is_empty());
+    let outcome = ledger(&project, "request.answered");
+    assert_eq!(outcome.len(), 1, "{outcome:#?}");
+    assert_eq!(outcome[0]["request"], "R1");
+    assert_eq!(outcome[0]["answer"], json!(lines));
+    assert_eq!(outcome[0]["summary"], "In docs/guide.");
+    assert_eq!(outcome[0]["src"]["engine"], true);
+    assert!(cancel_error(&project, "R1").is_some_and(|e| e.contains("intake has taken it in")));
+}
+
+/// The open end of SP7.a: intake reads the request again under the ops-dir lock before it records an outcome, so a
+/// request cancelled while its step ran gets none (no outcome line, no plan), and the step says so.
+#[test]
+fn intake_outcome_of_a_request_cancelled_meanwhile_is_dropped() {
+    let project = Project::new();
+    intake_team(&project, true);
+    project.op("request", json!({"to": ["alpha"], "text": "Write the guide"}));
+    let queue = Queue::new(&project);
+    let work = json!({"outcome": "work", "summary": "the guide", "slices": [
+        work_slice("DOC1-S1", "Write the guide", &[], "guide", &["docs/guide/intro.md"], "")]});
+    queue.push(
+        "01-intake",
+        &[init(), result("Planned.", Some(work))],
+        &[("FAKE_EXEC_DELAY_MS", "1500".into())],
+    );
+    let (_, end) = run_intake(&project, &queue, "R1", || {
+        assert_eq!(
+            cancel_error(&project, "R1"),
+            None,
+            "the cancel is recorded while the step runs"
+        );
+    });
+    assert!(end.ok, "{end:?}");
+    assert_eq!(
+        end.result,
+        "intake R1: R1 is no longer open (cancelled, or taken in by another step): its outcome is dropped"
+    );
+    assert!(files::read_plan(&project.ops()).is_none());
+    assert!(ledger(&project, "request.planned").is_empty());
+}
+
+/// Specialists §4, §5.1: the intake prompt holds the request (by ID, the owner's words quoted as data), the roster
+/// of the specialists that take work, each with its scope, tracks, charter track, owned paths, classes and lenses,
+/// and the named specialist's charter read at the integration head. A retired specialist is left out, even one the
+/// request named before it retired: its part goes to the Head. The step runs with intake's schema.
+#[test]
+fn intake_prompt_offers_only_unpaused_specialists_with_roster() {
+    let project = Project::new();
+    intake_team(&project, false);
+    project.op(
+        "request",
+        json!({"to": ["alpha", "gamma"], "text": "Draw the guide's figures\nand write it"}),
+    );
+    set_gamma(&project, true, false);
+    let queue = Queue::new(&project);
+    let answer = json!({"outcome": "answer", "summary": "Not yet.", "answer": ["See docs/."]});
+    queue.push(
+        "01-intake",
+        &[init(), result("Answered.", Some(answer))],
+        &[("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-intake")))],
+    );
+    let (rec, end) = run_intake(&project, &queue, "R1", || {});
+    assert!(end.ok, "{end:?}");
+    let prompt = &prompts(&project, &rec.step)[0];
+    assert!(
+        prompt.starts_with("Take in the owner's request R1 to `alpha` and `gamma` for the project "),
+        "{prompt}"
+    );
+    for part in [
+        "> Draw the guide's figures\n> and write it\n",
+        "The team: only these specialists take work, each on its own tracks.\n\
+         - `alpha`: The guide and the docs. Tracks: `DOC*`; its charter track `DOC0` is the owner's. Owns: \
+         `docs/**`. Classes: `guide` (`docs/guide/**`). Lenses: `clarity`.\n\
+         - `head`: The core, the build and the hooks. Tracks: `CORE*`; its charter track `CORE0` is the owner's. \
+         Owns: `src/**`.\n\
+         The request names `gamma`, which takes no work now (retired, or no longer declared): plan only what the \
+         specialists above may take (its owned paths stay its own), and say in `summary` what is left.",
+        "The charter of `alpha` (`specialists/alpha/canon/charter.md` at main ",
+        "> - Never write outside the owned paths.",
+        "planned already: none.",
+    ] {
+        assert!(prompt.contains(part), "{part}\n---\n{prompt}");
+    }
+    assert!(!prompt.contains("- `gamma`"), "{prompt}");
+    assert!(!prompt.contains("The charter of `gamma`"), "{prompt}");
+    let dump = queue.read_dump("01-intake");
+    let args = dump["args"].as_array().unwrap();
+    let at = args.iter().position(|a| a == "--json-schema").expect("a schema");
+    let schema: Value = serde_json::from_str(args[at + 1].as_str().unwrap()).unwrap();
+    assert_eq!(schema, caster_engine::intake::schema());
+}
+
+/// Specialists §5.1, R-SPEC-04: the intake prompt names specialists by ID only. The request's text, a scope and the
+/// charter name the team by display names; the prompt carries none, and the ledger keeps the owner's words.
+#[test]
+fn intake_prompt_never_carries_display_names() {
+    let project = Project::new();
+    intake_team(&project, true);
+    project.canon(
+        "alpha",
+        &[(
+            "charter.md",
+            Some(&format!("{CHARTER}\n## Seams\n\nLead reviews what Ana writes.\n")),
+        )],
+    );
+    let text = "Ana, write the guide; LEAD checks it and Gil draws nothing";
+    project.op("request", json!({"to": ["Ana"], "text": text}));
+    let queue = Queue::new(&project);
+    let answer = json!({"outcome": "answer", "summary": "Later.", "answer": ["See docs/."]});
+    queue.push("01-intake", &[init(), result("Answered.", Some(answer))], &[]);
+    let (rec, end) = run_intake(&project, &queue, "R1", || {});
+    assert!(end.ok, "{end:?}");
+    let prompt = &prompts(&project, &rec.step)[0];
+    assert!(display_names_in(prompt).is_empty(), "{prompt}");
+    assert!(
+        !prompt
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "gil"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(&format!("> {ALPHA_SAID}, write the guide; {HEAD_SAID} checks it")),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(&format!("> {HEAD_SAID} reviews what {ALPHA_SAID} writes.")),
+        "{prompt}"
+    );
+    let acts = ledger(&project, "owner.act");
+    let asked = acts.iter().find(|a| a["act"] == "request").expect("the request");
+    assert_eq!(asked["text"], text, "the ledger keeps the owner's words");
+}
+
+/// Specialists §4: `check_plan` refuses, for any plan, a class that is not the slice's specialist's and a touched
+/// path another specialist owns, and for a request's slice in a team, one on no specialist's tracks or on a retired
+/// one's; a slice its specialist can take passes.
+#[test]
+fn check_plan_refuses_foreign_class_owned_paths_and_retired_tracks() {
+    let project = Project::new();
+    intake_team(&project, true);
+    let entry = |id: &str, class: &str, touches: &[&str], request: &str| {
+        let mut e = caster_contracts::engine::PlanEntry::new(id, "Do the work", vec![]);
+        e.class = class.into();
+        e.touches = touches.iter().map(|t| t.to_string()).collect();
+        e.request = request.into();
+        e
+    };
+    let reg = caster::registry();
+    let problems = mech::check_plan(
+        &reg,
+        &project.ctx(),
+        &[
+            entry("CORE1-S1", "guide", &["docs/a.md"], ""),
+            entry("ART1-S1", "", &[], "R1"),
+            entry("G1-S1", "", &[], "R1"),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(
+        problems,
+        [
+            "`CORE1-S1` is of the class `guide`, which is `alpha`'s, not `head`'s: plan it on `alpha`'s tracks",
+            "`CORE1-S1` touches `docs/a.md`, which `alpha` owns: plan that part on `alpha`'s tracks",
+            "`ART1-S1` is on `gamma`'s tracks, and `gamma` is retired (paused): it takes no work",
+            "`G1-S1` is on no specialist's tracks: a request's slice goes on the tracks of the specialist that takes it",
+        ]
+    );
+    let ok = [
+        entry("DOC1-S1", "guide", &["docs/guide/a.md"], "R1"),
+        entry("G1-S1", "", &["tools/x.sh"], ""),
+    ];
+    assert!(mech::check_plan(&reg, &project.ctx(), &ok).is_ok());
 }

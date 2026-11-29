@@ -264,6 +264,13 @@
           ],
           "default": null
         },
+        "request": {
+          "description": "For a plan step in intake mode, the owner request (`R<n>`) it takes in (specialists §5.1); absent for the plan\nof a milestone and for every other kind.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "attempt": {
           "description": "1 for the first step of this kind for this slice and action, 2 for its retry.",
           "type": "integer",

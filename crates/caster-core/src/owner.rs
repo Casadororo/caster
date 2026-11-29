@@ -272,12 +272,31 @@ pub fn request_act<'a>(events: &'a [LedgerLine], id: &str) -> Option<&'a OwnerAc
         .find(|a| a.act == ActKind::Request && a.request.as_deref().and_then(request_number) == Some(n))
 }
 
-/// The open requests, oldest first: `request` acts that no `cancel` act withdrew. A request leaves this list for
-/// good; its intake outcome will close it too (specialists §5.1 `requests_open`).
+/// The ledger kinds that decide which requests are open ([`open_requests`]): the owner acts and the engine's intake
+/// outcomes. A reader of the open requests filters the ledger on these.
+pub const REQUEST_KINDS: [&str; 3] = ["owner.act", "request.planned", "request.answered"];
+
+/// The number of the request an intake outcome line closes (`request.planned`, `request.answered`, specialists
+/// §5.1); `None` for any other line, and for such a line the engine did not write (`src.engine`).
+fn outcome_of(l: &LedgerLine) -> Option<u32> {
+    if l.src.engine != Some(true) {
+        return None;
+    }
+    match &l.event {
+        Event::RequestPlanned(p) => request_number(&p.request),
+        Event::RequestAnswered(a) => request_number(&a.request),
+        _ => None,
+    }
+}
+
+/// The open requests, oldest first: `request` acts that no `cancel` act withdrew and no intake outcome of the
+/// engine's closed (specialists §5.1 `requests_open`). A request leaves this list for good. `events` must hold the
+/// lines of every kind of [`REQUEST_KINDS`].
 pub fn open_requests(events: &[LedgerLine]) -> Vec<&OwnerAct> {
     let cancelled: Vec<u32> = acts(events)
         .filter(|(_, a)| a.act == ActKind::Cancel)
         .filter_map(|(_, a)| a.request.as_deref().and_then(request_number))
+        .chain(events.iter().filter_map(outcome_of))
         .collect();
     let mut seen: Vec<u32> = Vec::new();
     acts(events)
@@ -1165,6 +1184,43 @@ mod tests {
         assert!(request_act(&ev, "r1").is_some());
         assert!(request_act(&ev, "R3").is_none(), "no provenance, no request");
         assert!(request_act(&ev, "R9").is_none());
+    }
+
+    #[test]
+    fn intake_outcomes_of_the_engine_close_requests() {
+        let outcome = |n: i64, req: &str, planned: bool, engine: bool| {
+            let event = if planned {
+                let mut p = caster_contracts::ledger::RequestPlanned::default();
+                p.request = req.into();
+                Event::RequestPlanned(p)
+            } else {
+                let mut a = caster_contracts::ledger::RequestAnswered::default();
+                a.request = req.into();
+                Event::RequestAnswered(a)
+            };
+            let src = if engine { Source::engine() } else { Source::default() };
+            LedgerLine::new(t(n), src, event)
+        };
+        let ev = vec![
+            line(0, request("R1"), true),
+            line(1, request("R2"), true),
+            line(2, request("R3"), true),
+            line(3, request("R4"), true),
+            outcome(4, "R1", true, true),
+            outcome(5, "r002", false, true),
+            outcome(6, "R3", true, false),
+        ];
+        let open: Vec<&str> = open_requests(&ev).iter().filter_map(|a| a.request.as_deref()).collect();
+        assert_eq!(
+            open,
+            ["R3", "R4"],
+            "R1 planned, R2 answered; R3's outcome is not the engine's"
+        );
+        assert!(request_act(&ev, "R1").is_some(), "a closed request keeps its act");
+        assert!(REQUEST_KINDS.contains(&"owner.act"));
+        for e in &ev {
+            assert!(REQUEST_KINDS.contains(&e.event.kind()), "{}", e.event.kind());
+        }
     }
 
     #[test]

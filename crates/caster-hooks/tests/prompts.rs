@@ -1012,7 +1012,7 @@ fn cancela_prompt_records_cancel() {
     // A second cancel and an unknown request are refused, still kept from the model.
     assert_eq!(
         blocked(&w, &owner, "cancel R1"),
-        "Not recorded: request R1 is not open: it was already cancelled. The prompt was kept from the model too."
+        "Not recorded: request R1 is not open: it was cancelled already, or intake has taken it in. The prompt was kept from the model too."
     );
     assert_eq!(
         blocked(&w, &owner, "cancela R9"),

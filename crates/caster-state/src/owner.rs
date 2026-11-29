@@ -297,8 +297,12 @@ fn record_on_ledger(
     ctx.caps.require(Capability::OwnerAct)?;
     let lock = caster_io::opsfs::lock(&p.ops_dir)?;
     let ledger = Ledger::open(&p.ops_dir)?;
+    // The owner acts, and the intake outcomes that close requests (a cancel names an open request).
     let mut acts = Filter::default();
-    acts.kinds = vec![Event::OwnerAct(OwnerAct::default()).kind().to_string()];
+    acts.kinds = caster_core::owner::REQUEST_KINDS
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
     let act = build(&ledger.read(&acts)?)?;
     let line = owner_act_line(ctx, op, act)?;
     let bytes = serde_json::to_string(&line).map_or(usize::MAX, |s| s.len() + 1);
@@ -321,7 +325,8 @@ fn record_on_ledger(
 }
 
 /// `cancel <REQUEST>` (an owner act, specialists §5.1): withdraws an open request, written `R<n>` (any case,
-/// leading zeros aside), before its intake. A request that is unknown or no longer open is refused, checked and
+/// leading zeros aside), before its intake. A request that is unknown or no longer open (cancelled, or taken in by
+/// intake: `request.planned`, `request.answered`) is refused, checked and
 /// recorded under one hold of the ops-dir lock: a cancel never unplans what intake already planned (hold those
 /// slices instead), and a second cancel is refused.
 pub(crate) fn cancel(ctx: &Ctx, request: &str) -> Result<OwnerActOutput, CasterError> {
@@ -346,7 +351,7 @@ pub(crate) fn cancel(ctx: &Ctx, request: &str) -> Result<OwnerActOutput, CasterE
         if !open {
             return Err(CasterError::new(
                 ErrorCode::NotFound,
-                format!("request {id} is not open: it was already cancelled"),
+                format!("request {id} is not open: it was cancelled already, or intake has taken it in"),
             ));
         }
         let mut a = act(ActKind::Cancel, None);

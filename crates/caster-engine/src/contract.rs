@@ -182,6 +182,15 @@ fn specialist_text(ctx: &Ctx, p: &ProjectHandle, kind: StepKind, id: &str) -> Re
     })
 }
 
+/// A specialist's charter at the integration branch's head, for intake's prompt (specialists §5.1): where it was read
+/// (`main 0123abc`) and its text, `None` when the head has none; read as the block reads it, never from a working
+/// copy.
+pub fn charter_at_head(ctx: &Ctx, id: &str) -> Result<(String, Option<String>), CasterError> {
+    let p = ctx.project()?;
+    let canon = read_canon(ctx, p, id)?;
+    Ok((canon.at, canon.charter))
+}
+
 /// A specialist's canon files at one commit of the integration branch; `None` for a file that is not there.
 #[derive(Debug, Clone, Default)]
 struct Canon {

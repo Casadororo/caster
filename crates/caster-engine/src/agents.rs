@@ -34,6 +34,9 @@ pub struct AgentTask {
     /// The specialist whose slice the step serves, from the trusted config (specialists §9.2); none for a step of
     /// no specialist.
     pub specialist: Option<String>,
+    /// For a plan step in intake mode, the owner request (`R<n>`) it takes in, as its record names it (specialists
+    /// §5.1); none for the plan of a milestone and for every other kind.
+    pub request: Option<String>,
 }
 
 /// How a running agent step is doing.

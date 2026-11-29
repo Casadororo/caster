@@ -240,6 +240,10 @@ pub struct StepRecord {
     pub step: String,
     pub kind: StepKind,
     pub slice: Option<String>,
+    /// For a plan step in intake mode, the owner request (`R<n>`) it takes in (specialists §5.1); absent for the plan
+    /// of a milestone and for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
     /// 1 for the first step of this kind for this slice and action, 2 for its retry.
     pub attempt: u32,
     pub state: StepState,

@@ -247,6 +247,8 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         PushedEvent,
         AskAdded,
         CharterOpened,
+        RequestPlanned,
+        RequestAnswered,
         UserPromptProvenance,
         TtyProvenance,
         CockpitKeyProvenance,
@@ -1375,6 +1377,49 @@ fn charter_opened_event_round_trips() {
         }
         other => panic!("unexpected event {other:?}"),
     }
+}
+
+/// `request.planned` and `request.answered` (specialists §5.1, §9.1): an intake outcome names its request and the
+/// plan step that took it in, with the slices planned or the answer's lines, and a one-line summary.
+#[test]
+fn request_outcome_events_round_trip() {
+    let planned = json!({"v":1,"ts":"2026-11-15T10:00:00Z","src":{"engine":true},"kind":"request.planned",
+        "request":"R3","step":"20261115-0004-plan","slices":["DOC1-S1","DOC1-S2"],"summary":"two slices"});
+    let parsed: ledger::LedgerLine = serde_json::from_value(planned.clone()).unwrap();
+    assert_eq!(parsed.event.kind(), "request.planned");
+    match &parsed.event {
+        ledger::Event::RequestPlanned(p) => {
+            assert_eq!((p.request.as_str(), p.step.as_str()), ("R3", "20261115-0004-plan"));
+            assert_eq!(p.slices, ["DOC1-S1", "DOC1-S2"]);
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), planned);
+
+    let answered = json!({"v":1,"ts":"2026-11-15T10:00:00Z","src":{"engine":true},"kind":"request.answered",
+        "request":"R4","step":"20261115-0005-plan","summary":"answered","answer":["It is in docs/guide.md."]});
+    let parsed: ledger::LedgerLine = serde_json::from_value(answered.clone()).unwrap();
+    assert_eq!(parsed.event.kind(), "request.answered");
+    match &parsed.event {
+        ledger::Event::RequestAnswered(a) => {
+            assert_eq!((a.request.as_str(), a.answer.len()), ("R4", 1));
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), answered);
+}
+
+/// `StepRecord.request` (specialists §5.1): an intake plan step names the request it takes in; any other step, and
+/// a record written before the field, reads as none and writes no key.
+#[test]
+fn step_record_request_roundtrips_and_defaults_none() {
+    let rec: engine::StepRecord = serde_json::from_value(json!({"v":1,"step":"s","kind":"plan"})).unwrap();
+    assert_eq!(rec.request, None);
+    assert!(serde_json::to_value(&rec).unwrap().get("request").is_none());
+    let mut rec = engine::StepRecord::default();
+    rec.kind = engine::StepKind::Plan;
+    rec.request = Some("R7".into());
+    assert_eq!(round_trip(&rec).request.as_deref(), Some("R7"));
 }
 
 /// `StepAgent.specialist` (specialists §9.1): a step of a specialist carries its ID; a record written before the

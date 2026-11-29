@@ -349,6 +349,32 @@
       ]
     },
     {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "request.planned"
+        }
+      },
+      "$ref": "#/$defs/RequestPlanned",
+      "required": [
+        "kind"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "request.answered"
+        }
+      },
+      "$ref": "#/$defs/RequestAnswered",
+      "required": [
+        "kind"
+      ]
+    },
+    {
       "description": "A line without a kind, or of a kind this version does not know.",
       "type": "object",
       "properties": {
@@ -1890,6 +1916,76 @@
         "id",
         "specialist",
         "act"
+      ]
+    },
+    "RequestPlanned": {
+      "description": "`request.planned`: the engine's intake planned the work an owner request asks for (specialists §5.1). The request\nis no longer open; its slices go to the plan through `@ops/engine/plan.json`.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The request, `R<n>`.",
+          "type": "string",
+          "default": ""
+        },
+        "step": {
+          "description": "The plan step that took it in.",
+          "type": "string",
+          "default": ""
+        },
+        "slices": {
+          "description": "The slices planned for it, in dependency order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "summary": {
+          "description": "What intake says of it, in one line.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "request",
+        "step",
+        "slices",
+        "summary"
+      ]
+    },
+    "RequestAnswered": {
+      "description": "`request.answered`: the engine's intake answered an owner request from the canon and built nothing (specialists\n§5.1). The request is no longer open.",
+      "type": "object",
+      "properties": {
+        "request": {
+          "description": "The request, `R<n>`.",
+          "type": "string",
+          "default": ""
+        },
+        "step": {
+          "description": "The plan step that took it in.",
+          "type": "string",
+          "default": ""
+        },
+        "summary": {
+          "description": "What intake says of it, in one line.",
+          "type": "string",
+          "default": ""
+        },
+        "answer": {
+          "description": "The answer, at most 15 lines.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "request",
+        "step",
+        "summary",
+        "answer"
       ]
     }
   }

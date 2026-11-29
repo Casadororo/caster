@@ -29,6 +29,14 @@ pub use caster_core::config::DisplayNames;
 /// a plan step may not make (§9.3): [`caster_core::config::is_charter_slice`].
 pub use caster_core::config::{is_charter_slice, is_control_slice, is_specialist_id};
 
+/// Intake's routing (docs/design/specialists.md §4): whether a slice's touched paths overlap, or lie inside, a
+/// specialist's owned and class paths ([`caster_core::config::paths_overlap`], [`caster_core::config::path_inside`]).
+pub use caster_core::config::{path_inside, paths_overlap};
+
+/// The owner's requests intake takes in (§5.1), read from the ledger lines of [`REQUEST_KINDS`]:
+/// [`caster_core::owner::open_requests`], [`caster_core::owner::request_act`], and the Head's ID.
+pub use caster_core::owner::{HEAD, REQUEST_KINDS, open_requests, request_act, request_number};
+
 /// The engine's directory in the ops dir.
 pub const ENGINE_DIR: &str = "engine";
 /// The lock file in the engine's directory.

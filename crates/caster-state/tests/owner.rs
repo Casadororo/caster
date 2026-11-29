@@ -609,7 +609,7 @@ fn cancel_names_an_open_request() {
 
     // A second cancel, an unknown request and a malformed ID are refused, and record nothing.
     for (id, code, says) in [
-        ("R2", ErrorCode::NotFound, "already cancelled"),
+        ("R2", ErrorCode::NotFound, "cancelled already"),
         ("R3", ErrorCode::NotFound, "no request R3"),
         ("Q1", ErrorCode::Usage, "not a request ID"),
         ("R0", ErrorCode::Usage, "not a request ID"),

@@ -346,6 +346,14 @@ points (Zheng et al. 2024), while curated knowledge plus verifiers helps (Skills
   returns `work` (slices with class, touches, lenses, depends, route, optional `rebaseline`) or `answer` (≤ 15 lines
   from the canon, citing paths, building nothing). Cut B adds `correction` and `lesson` (§6.4). Each outcome has a
   one-line pt-BR `resumo`. The card shows the task count and an ETA; above `quote_hold_over` (15) it waits for go.
+  As built (SP8.b, first part; `crates/caster-engine/src/intake.rs`): a plan step whose record names a request
+  (`StepRecord.request`) is intake; its output is `{outcome, summary, slices | answer}` (`summary` in the request's
+  language), refused keys included. The roster is every declared specialist but a retired one (`paused`), the Head
+  always; a project with none has the Head alone on every track. The engine sets each route itself (`named`, `owns`,
+  `class`, else `judgment` with the planner's one-line `why`). The outcome is recorded under the ops-dir lock after
+  the request is read again there: `request.planned {request, step, slices, summary}` then `@ops/engine/plan.json`,
+  or `request.answered {request, step, summary, answer}`; a request cancelled meanwhile gets none. Grace, the quote
+  and its hold, and the trigger are not built yet.
 - **`requests_open`** counts Request acts with neither an intake outcome nor a cancel. The plan trigger
   (`crates/caster-engine/src/engine.rs:567-584`) becomes `(plan_empty || requests_open) && !plan_pending`, so
   planning stops once intake has answered.

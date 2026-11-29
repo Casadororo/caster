@@ -1246,6 +1246,11 @@ export interface StepRecord {
   step: string;
   kind: StepKind;
   slice: string | null;
+  /**
+   * For a plan step in intake mode, the owner request (`R<n>`) it takes in (specialists §5.1); absent for the plan
+   * of a milestone and for every other kind.
+   */
+  request?: string | null;
   /** 1 for the first step of this kind for this slice and action, 2 for its retry. */
   attempt: number;
   state: StepState;

@@ -288,6 +288,10 @@ pub enum Event {
     StepWaiting(StepWaiting),
     #[serde(rename = "charter.opened")]
     CharterOpened(CharterOpened),
+    #[serde(rename = "request.planned")]
+    RequestPlanned(RequestPlanned),
+    #[serde(rename = "request.answered")]
+    RequestAnswered(RequestAnswered),
     /// A line without a kind, or of a kind this version does not know.
     #[default]
     #[serde(rename = "other", other)]
@@ -323,6 +327,8 @@ impl Event {
             Self::StepEnded(_) => "step.ended",
             Self::StepWaiting(_) => "step.waiting",
             Self::CharterOpened(_) => "charter.opened",
+            Self::RequestPlanned(_) => "request.planned",
+            Self::RequestAnswered(_) => "request.answered",
             Self::Other => "other",
         }
     }
@@ -490,6 +496,38 @@ pub struct CharterOpened {
     pub specialist: String,
     /// The `ts` of the owner act that opened it.
     pub act: String,
+}
+
+/// `request.planned`: the engine's intake planned the work an owner request asks for (specialists §5.1). The request
+/// is no longer open; its slices go to the plan through `@ops/engine/plan.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RequestPlanned {
+    /// The request, `R<n>`.
+    pub request: String,
+    /// The plan step that took it in.
+    pub step: String,
+    /// The slices planned for it, in dependency order.
+    pub slices: Vec<String>,
+    /// What intake says of it, in one line.
+    pub summary: String,
+}
+
+/// `request.answered`: the engine's intake answered an owner request from the canon and built nothing (specialists
+/// §5.1). The request is no longer open.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RequestAnswered {
+    /// The request, `R<n>`.
+    pub request: String,
+    /// The plan step that took it in.
+    pub step: String,
+    /// What intake says of it, in one line.
+    pub summary: String,
+    /// The answer, at most 15 lines.
+    pub answer: Vec<String>,
 }
 
 /// `pushed`.

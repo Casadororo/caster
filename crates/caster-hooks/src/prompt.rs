@@ -337,7 +337,7 @@ fn record_request(c: &Call, ops: &Path, prompt: &str, m: RequestMatch) -> Result
                 if !open {
                     return Err(CasterError::new(
                         ErrorCode::NotFound,
-                        format!("request {id} is not open: it was already cancelled"),
+                        format!("request {id} is not open: it was cancelled already, or intake has taken it in"),
                     ));
                 }
                 append_sized(ops, &lock, &act_line(c, prompt, a), "cancel")?;
@@ -370,10 +370,14 @@ fn record_request(c: &Call, ops: &Path, prompt: &str, m: RequestMatch) -> Result
     })
 }
 
-/// The ledger's owner-act lines, rotated files included (read under the held ops lock).
+/// The ledger's owner-act lines and the intake outcomes that close requests, rotated files included (read under
+/// the held ops lock).
 fn owner_act_lines(ops: &Path) -> Result<Vec<LedgerLine>, CasterError> {
     let mut f = Filter::default();
-    f.kinds = vec![Event::OwnerAct(OwnerAct::default()).kind().to_string()];
+    f.kinds = caster_core::owner::REQUEST_KINDS
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
     Ledger::open(ops)?.read(&f)
 }
 

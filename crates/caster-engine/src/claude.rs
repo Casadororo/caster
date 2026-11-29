@@ -258,8 +258,9 @@ pub fn decide_schema() -> Value {
 
 /// The `--json-schema` of a kind: `caster.review/1` for a review, its `sha` required (the engine compares it with
 /// the commit it pinned at the step's start) and without `fixed`, which only the engine sets; `{brief}` for a brief;
-/// the plan's and the decisions' for a plan and a decide (E3); none for a build or a fix.
-fn schema_of(kind: StepKind) -> Option<String> {
+/// the plan's and the decisions' for a plan and a decide (E3), intake's for a plan step that takes in a request
+/// (specialists §5.1); none for a build or a fix.
+fn schema_of(kind: StepKind, intake: bool) -> Option<String> {
     match kind {
         StepKind::Review => caster_contracts::schema::schema(caster_contracts::review::REVIEW_CONTRACT).and_then(|s| {
             let mut s = serde_json::to_value(s).ok()?;
@@ -280,6 +281,7 @@ fn schema_of(kind: StepKind) -> Option<String> {
             serde_json::to_string(&s).ok()
         }),
         StepKind::Brief => Some(brief_schema().to_string()),
+        StepKind::Plan if intake => Some(crate::intake::schema().to_string()),
         StepKind::Plan => Some(plan_schema().to_string()),
         StepKind::Decide => Some(decide_schema().to_string()),
         _ => None,
@@ -426,7 +428,7 @@ pub fn waiting_on(text: &str) -> Option<Vec<u32>> {
 }
 
 /// Why an output was not applied.
-enum Problem {
+pub(crate) enum Problem {
     /// The op refused the output: it goes back once.
     Refused(String),
     /// A brief's lint findings: they go back once.
@@ -1077,7 +1079,10 @@ fn prompt_for(ctx: &Ctx, task: &AgentTask) -> Result<(String, Option<String>), C
     let id = task.slice.clone().unwrap_or_default();
     let id = id.as_str();
     match task.kind {
-        StepKind::Plan => Ok((plan_prompt(ctx)?, None)),
+        StepKind::Plan => match task.request.as_deref() {
+            Some(request) => Ok((crate::intake::prompt(ctx, request)?, None)),
+            None => Ok((plan_prompt(ctx)?, None)),
+        },
         StepKind::Decide => {
             let (review, sha) = review_of(ctx, id)?;
             if open_findings(&review).is_empty() {
@@ -1191,7 +1196,7 @@ impl ClaudeAgents {
         };
         spec.session_id = agent.session_id.clone();
         spec.cwd = PathBuf::from(&agent.cwd);
-        spec.json_schema = schema_of(rec.kind);
+        spec.json_schema = schema_of(rec.kind, rec.request.is_some());
         spec.contract = Some(match contract::recorded(&p.ops_dir, rec.kind, &agent) {
             Some(path) => path,
             None => contract::write_plain(&p.ops_dir, rec.kind)?.path,
@@ -1242,6 +1247,7 @@ impl ClaudeAgents {
             StepKind::Build => Self::apply_build(ctx, rec, &id, r),
             StepKind::Review => Self::apply_review(ctx, rec, &id, r),
             StepKind::Brief => Self::apply_brief(ctx, rec, &id, r),
+            StepKind::Plan if rec.request.is_some() => crate::intake::apply(ctx, rec, r.structured_output.as_ref()),
             StepKind::Plan => Self::apply_plan(ctx, rec, r),
             StepKind::Decide => Self::apply_decide(ctx, rec, &id, r),
             StepKind::Fix => Self::apply_fix(ctx, rec, &id, r),
@@ -1744,7 +1750,7 @@ impl Agents for ClaudeAgents {
         // The engine resolved the model with the specialist (`launch_agent`): the task's is the one that runs.
         spec.model = task.model.clone();
         spec.cwd = task.cwd.clone();
-        spec.json_schema = schema_of(task.kind);
+        spec.json_schema = schema_of(task.kind, task.request.is_some());
         // The contract first: a specialist's step whose block cannot be rendered fails before any op runs.
         let written = contract::write(ctx, task.kind, task.specialist.as_deref(), &slice)?;
         let (prompt, review_sha) = prompt_for(ctx, task)?;
@@ -2080,7 +2086,7 @@ mod tests {
                 .collect();
             let allowed = role_tools(role).unwrap();
             let mut needed = vec![ASK_TOOL];
-            if schema_of(kind).is_some() {
+            if schema_of(kind, false).is_some() {
                 needed.push(SCHEMA_TOOL);
             }
             for t in needed {
@@ -2271,22 +2277,29 @@ mod tests {
 
     #[test]
     fn claude_schemas_are_json_objects() {
-        let review: Value = serde_json::from_str(&schema_of(StepKind::Review).unwrap()).unwrap();
+        let review: Value = serde_json::from_str(&schema_of(StepKind::Review, false).unwrap()).unwrap();
         assert_eq!(review["title"], "Review");
         assert_eq!(review["required"], json!(["sha"]), "the review names its commit");
-        let brief: Value = serde_json::from_str(&schema_of(StepKind::Brief).unwrap()).unwrap();
+        let brief: Value = serde_json::from_str(&schema_of(StepKind::Brief, false).unwrap()).unwrap();
         assert_eq!(brief["required"], json!(["brief"]));
-        assert!(schema_of(StepKind::Build).is_none());
+        assert!(schema_of(StepKind::Build, false).is_none());
         // E3: a reviewer never gets the engine's `fixed`; the plan and the decisions have their own.
         assert!(review["properties"].get("fixed").is_none(), "{review:#}");
-        let plan: Value = serde_json::from_str(&schema_of(StepKind::Plan).unwrap()).unwrap();
+        let plan: Value = serde_json::from_str(&schema_of(StepKind::Plan, false).unwrap()).unwrap();
         assert_eq!(plan["required"], json!(["milestone", "slices"]));
-        let decide: Value = serde_json::from_str(&schema_of(StepKind::Decide).unwrap()).unwrap();
+        let decide: Value = serde_json::from_str(&schema_of(StepKind::Decide, false).unwrap()).unwrap();
         assert_eq!(
             decide["properties"]["decisions"]["items"]["properties"]["decision"]["enum"],
             json!(["fix", "no_change", "later"])
         );
-        assert!(schema_of(StepKind::Fix).is_none(), "a fix ends with its lane report");
+        assert!(
+            schema_of(StepKind::Fix, false).is_none(),
+            "a fix ends with its lane report"
+        );
+        // Specialists §5.1: a plan step that takes in a request returns intake's outcome; no other kind has a mode.
+        let intake: Value = serde_json::from_str(&schema_of(StepKind::Plan, true).unwrap()).unwrap();
+        assert_eq!(intake, crate::intake::schema());
+        assert_eq!(schema_of(StepKind::Decide, true), schema_of(StepKind::Decide, false));
     }
 
     #[test]
