@@ -257,6 +257,57 @@ fn tick_view_names_an_empty_plan_and_the_slices_to_fix() {
     assert!(caster_state::tick_view(&w.ctx()).unwrap().to_fix.is_empty(), "fixed");
 }
 
+/// A request act of the owner's: `R<n>` to the Head.
+fn request(n: u32) -> caster_contracts::ledger::OwnerAct {
+    let mut a = World::act(ActKind::Request);
+    a.request = Some(format!("R{n}"));
+    a.to = vec!["head".into()];
+    a.text = Some(format!("Do thing {n}"));
+    a
+}
+
+/// Specialists §5.1 (SP8.d): the tick's `requests_open` lists, oldest first, the requests past `[owner]
+/// request_grace_s` (60 s here) that no cancel withdrew and no intake outcome of the engine's closed; an outcome line
+/// another writer appended closes nothing. The card counts every open request, those inside the grace too.
+#[test]
+fn tick_view_requests_open_follows_ledger() {
+    let w = World::new(repo());
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert!(view.requests_open.is_empty(), "{view:?}");
+    assert_eq!(caster_state::card(&w.ctx()).unwrap().owner.open_requests, 0);
+    w.owner_act(-10, request(1));
+    w.owner_act(-9, request(2));
+    let mut cancel = World::act(ActKind::Cancel);
+    cancel.request = Some("R2".into());
+    w.owner_act(-8, cancel);
+    w.owner_act(-7, request(3));
+    let mut answered = caster_contracts::ledger::RequestAnswered::default();
+    answered.request = "R3".into();
+    answered.step = "20260101-0001-plan".into();
+    answered.summary = "Answered.".into();
+    answered.answer = vec!["See docs/.".into()];
+    caster_io::ledger::Ledger::open(&w.ops)
+        .unwrap()
+        .append_at(
+            w.now() - chrono::Duration::minutes(6),
+            Event::RequestAnswered(answered.clone()),
+            caster_contracts::ledger::Source::engine(),
+        )
+        .unwrap();
+    w.owner_act(-5, request(4));
+    answered.request = "R4".into();
+    w.event(-4, Event::RequestAnswered(answered));
+    w.owner_act(0, request(5));
+    w.owner_act(1, request(6));
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert_eq!(view.requests_open, ["R1", "R4"], "{view:?}");
+    let card = caster_state::card(&w.ctx()).unwrap();
+    assert_eq!(card.owner.open_requests, 4, "R1, R4, R5 and R6");
+    assert!(!card.owner.needs_owner, "the engine takes them in");
+    let text = caster_state::card_text(&card);
+    assert!(text.contains("Requests: 4 open, not yet taken in."), "{text}");
+}
+
 #[test]
 fn flag_gate_missing() {
     let w = World::new(building());

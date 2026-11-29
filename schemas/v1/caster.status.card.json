@@ -310,6 +310,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "open_requests": {
+          "description": "The owner's requests that no cancel withdrew and no intake outcome of the engine's closed (specialists\n§5.1), those still inside `[owner] request_grace_s` included: the engine takes them in. Omitted when none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
         }
       },
       "required": [

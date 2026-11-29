@@ -203,6 +203,11 @@ pub struct TickView {
     /// The quote of the request whose plan waits in `@ops/engine/plan.json` (specialists §5.1): while it is held,
     /// the engine adds none of its slices. `None` for a milestone's plan, or no plan.
     pub quote: Option<engine::Quote>,
+    /// The owner's requests intake may take in now (specialists §5.1 `requests_open`), oldest first, as `R<n>`:
+    /// requested, neither cancelled nor taken in by an intake outcome of the engine's, and past `[owner]
+    /// request_grace_s` ([`engine::requests_open`]). Empty (the design's `false`) when there is none, or when the
+    /// ledger could not be read: the engine plans for a request only from what it read.
+    pub requests_open: Vec<String>,
     /// The slices whose review has findings decided `fix` and no fix yet: their merge is a fix step first (E3).
     pub to_fix: Vec<String>,
     /// The reset of a usage limit, while it holds: no agent step starts before it (E3). The engine sets it; the
@@ -221,6 +226,7 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
         plan_empty: c.plan_empty,
         plan_pending: c.plan_pending,
         quote: c.quote,
+        requests_open: c.requests_open,
         to_fix: c.to_fix,
         limited_until: None,
         limit_stuck: false,

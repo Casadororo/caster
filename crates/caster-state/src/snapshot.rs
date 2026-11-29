@@ -46,6 +46,8 @@ pub(crate) struct Computed {
     pub plan_pending: bool,
     /// The quote of the request whose plan waits in `@ops/engine/plan.json` (specialists §5.1).
     pub quote: Option<caster_core::owner::Quote>,
+    /// The requests intake may take in now, oldest first, as `R<n>` (specialists §5.1 `requests_open`).
+    pub requests_open: Vec<String>,
 }
 
 /// The grammar and conventions of a project.
@@ -135,6 +137,11 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
             p.config.engine.max_agents,
         )
     });
+    let requests_open = caster_core::owner::requests_open(&e.ledger, p.config.owner.request_grace_s, now)
+        .into_iter()
+        .filter_map(|a| a.request.as_deref().and_then(caster_core::owner::request_number))
+        .map(caster_core::owner::request_id)
+        .collect();
     Ok(Computed {
         budget,
         actions,
@@ -144,6 +151,7 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         plan_empty,
         plan_pending: pending.is_some(),
         quote,
+        requests_open,
     })
 }
 
@@ -238,6 +246,8 @@ fn build_card(
         .map(|r| r.id)
         .collect();
     card.owner.protected_waiting.truncate(CARD_LIST_MAX);
+    // Each is the engine's to take in; one whose intake is left to the owner, the engine's reason names.
+    card.owner.open_requests = u32::try_from(caster_core::owner::open_requests(&e.ledger).len()).unwrap_or(u32::MAX);
     card.owner.needs_owner = open > 0
         || !card.owner.gates_waiting.is_empty()
         || !card.owner.protected_waiting.is_empty()
@@ -501,6 +511,9 @@ pub fn card_text(c: &StatusCard) -> String {
         }
         s.push('.');
         lines.push((1, s));
+    }
+    if o.open_requests > 0 {
+        lines.push((2, format!("Requests: {} open, not yet taken in.", o.open_requests)));
     }
     for (n, a) in c.next.iter().enumerate() {
         lines.push((3 + u8::try_from(n).unwrap_or(9), one_line(&action_fact(a), 220)));

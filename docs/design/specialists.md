@@ -353,7 +353,7 @@ points (Zheng et al. 2024), while curated knowledge plus verifiers helps (Skills
   `class`, else `judgment` with the planner's one-line `why`). The outcome is recorded under the ops-dir lock after
   the request is read again there: `request.planned {request, step, slices, summary}` then `@ops/engine/plan.json`,
   or `request.answered {request, step, summary, answer}`; a request cancelled meanwhile gets none. The trigger is
-  not built yet.
+  SP8.d's (below).
   As built (SP8.c, the quote; `caster_core::owner::plan_quote`): a request's tasks are its slices (the larger of the
   `request.planned` line's and the plan file's), and the estimate is the median time from a slice's first step to
   its merge over the newest 20 merged slices, times the rounds of `[engine] max_agents` slices at once (none below 5
@@ -368,6 +368,14 @@ points (Zheng et al. 2024), while curated knowledge plus verifiers helps (Skills
   (`crates/caster-engine/src/engine.rs:567-584`) becomes `(plan_empty || requests_open) && !plan_pending`, so
   planning stops once intake has answered. As built (SP8.c): `caster_core::owner::requests_open` is
   `open_requests` less those younger than `request_grace_s` (or dated after now); the trigger (SP8.d) reads it.
+  As built (SP8.d): `TickView.requests_open` is that list as `R<n>`, oldest first (empty is the design's false).
+  The plan step the trigger starts takes in the oldest open request before an empty plan's milestone (the owner's
+  ask first; an answer leaves the plan empty, and the milestone follows); its start and record name the request,
+  and its `why` is `intake_why` ("the owner's request R<n> is open: take it in"), so each request counts its own
+  attempts. A request whose intake failed `max_attempts` times in a row in this engine run, or whose intake step
+  ended done with the request still open (a loop guard: a done intake always closes it), is left to the owner and
+  the next one is taken in. A held quote holds intake too, and its reason names the requests that wait. The
+  StatusCard counts the open requests (`owner.open_requests`, grace included).
 
 ### 5.2 A chain and its hand-offs
 

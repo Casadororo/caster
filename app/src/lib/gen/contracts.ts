@@ -756,6 +756,11 @@ export interface OwnerSummary {
    * (`owner state`'s `protected`). Omitted when empty.
    */
   protected_waiting?: string[];
+  /**
+   * The owner's requests that no cancel withdrew and no intake outcome of the engine's closed (specialists
+   * §5.1), those still inside `[owner] request_grace_s` included: the engine takes them in. Omitted when none.
+   */
+  open_requests?: number;
 }
 
 /** Burn rate and projection of one window (from caster-core's `pace`). */

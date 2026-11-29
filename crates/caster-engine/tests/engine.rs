@@ -829,6 +829,277 @@ fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
     );
 }
 
+/// A plan step's record that took in `request` (its `why` and its request), ended in `state`.
+fn intake_step(step: &str, request: &str, state: StepState) -> StepRecord {
+    let mut s = ended_step(step, StepKind::Plan, None, state, &caster_engine::intake_why(request));
+    s.request = Some(request.into());
+    s
+}
+
+/// The request each step of a plan takes in, in order.
+fn requests_of(p: &caster_engine::Plan) -> Vec<(StepKind, Option<String>)> {
+    p.starts.iter().map(|s| (s.kind, s.request.clone())).collect()
+}
+
+/// Specialists §5.1 (SP8.d): an open request starts a plan step that takes it in, the oldest first, its start naming
+/// the request and its `why` saying so (the intake variant of `PLAN_WHY`); with the plan empty too, one plan step,
+/// the request's; the milestone's plan names none. One plan step at a time: a plan step under way, the milestone's
+/// or an intake, or a slices step, starts no other. No intake without agents or a free slot, under a usage limit, a
+/// budget hold or the owner's hold.
+#[test]
+fn open_request_triggers_plan_step() {
+    let cfg = caster_contracts::config::ProjectConfig::default();
+    let mut view = TickView::default();
+    view.requests_open = vec!["R2".into(), "R5".into()];
+    let p = plan(&view, &[], &cfg, true, 2, &[], None);
+    assert_eq!(
+        requests_of(&p),
+        [(StepKind::Plan, Some("R2".into()))],
+        "the oldest first"
+    );
+    assert_eq!(p.starts[0].slice, None);
+    assert_eq!(p.starts[0].attempt, 1);
+    assert_eq!(p.starts[0].action.why, "the owner's request R2 is open: take it in");
+    assert_eq!(p.starts[0].action.why, caster_engine::intake_why("R2"));
+    assert_eq!(p.state, EngineWord::Running);
+    view.plan_empty = true;
+    assert_eq!(
+        requests_of(&plan(&view, &[], &cfg, true, 2, &[], None)),
+        [(StepKind::Plan, Some("R2".into()))],
+        "an empty plan and an open request: one plan step, the request's"
+    );
+    let mut empty = TickView::default();
+    empty.plan_empty = true;
+    let p = plan(&empty, &[], &cfg, true, 2, &[], None);
+    assert_eq!(requests_of(&p), [(StepKind::Plan, None)]);
+    assert_eq!(p.starts[0].action.why, caster_engine::PLAN_WHY);
+
+    // One plan step at a time.
+    for under_way in [
+        intake_step("20261120-0001-plan", "R2", StepState::Running),
+        intake_step("20261120-0001-plan", "R1", StepState::WaitingOwner),
+        intake_step("20261120-0001-plan", "R1", StepState::Limited),
+        ended_step(
+            "20261120-0001-plan",
+            StepKind::Plan,
+            None,
+            StepState::Running,
+            caster_engine::PLAN_WHY,
+        ),
+        ended_step(
+            "20261120-0001-slices",
+            StepKind::Slices,
+            None,
+            StepState::Running,
+            caster_engine::SLICES_WHY,
+        ),
+    ] {
+        let p = plan(&view, std::slice::from_ref(&under_way), &cfg, true, 2, &[], None);
+        assert!(p.starts.is_empty(), "{under_way:?}: {:?}", requests_of(&p));
+    }
+
+    // No agent step, no intake.
+    assert!(plan(&view, &[], &cfg, false, 2, &[], None).starts.is_empty());
+    let mut limited = view.clone();
+    limited.limited_until = Some(Utc::now() + chrono::Duration::minutes(30));
+    assert!(plan(&limited, &[], &cfg, true, 2, &[], None).starts.is_empty());
+    let mut stuck = view.clone();
+    stuck.limit_stuck = true;
+    assert!(plan(&stuck, &[], &cfg, true, 2, &[], None).starts.is_empty());
+    let mut budget = view.clone();
+    budget.verdict = Verdict::Hold;
+    let p = plan(&budget, &[], &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty());
+    assert_eq!(p.state, EngineWord::Held);
+    let mut held = view.clone();
+    held.hold.active = true;
+    let p = plan(&held, &[], &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty());
+    assert_eq!(p.state, EngineWord::Held);
+    let mut one = cfg.clone();
+    one.engine.max_agents = 1;
+    let build = ended_step(
+        "20261120-0002-build-G1-S1",
+        StepKind::Build,
+        Some(S1),
+        StepState::Running,
+        "briefed",
+    );
+    assert!(
+        plan(&view, &[build], &one, true, 2, &[], None).starts.is_empty(),
+        "no free slot"
+    );
+}
+
+/// Specialists §5.1 (SP8.d): once intake has answered, or planned and its slices are added, no request is open and
+/// the plan has slices: no plan step starts, however many intake steps ended. A request opened later is taken in,
+/// the ended steps of other requests counting nothing against it.
+#[test]
+fn planning_stops_after_intake() {
+    let cfg = caster_contracts::config::ProjectConfig::default();
+    let steps = [
+        intake_step("20261120-0001-plan", "R1", StepState::Done),
+        ended_step(
+            "20261120-0002-slices",
+            StepKind::Slices,
+            None,
+            StepState::Done,
+            caster_engine::SLICES_WHY,
+        ),
+        intake_step("20261120-0003-plan", "R2", StepState::Done),
+    ];
+    let mut view = TickView::default();
+    let p = plan(&view, &steps, &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "{:?}", requests_of(&p));
+    assert!(p.reason.is_empty(), "{}", p.reason);
+    view.requests_open = vec!["R3".into()];
+    let p = plan(&view, &steps, &cfg, true, 2, &[], None);
+    assert_eq!(requests_of(&p), [(StepKind::Plan, Some("R3".into()))]);
+    assert_eq!(p.starts[0].attempt, 1);
+}
+
+/// Specialists §5.1 (SP8.d): while a plan step's slices wait in `@ops/engine/plan.json`, the `slices` step runs
+/// first and no intake starts (one plan file at a time), nor while that step runs or is left to the owner.
+#[test]
+fn open_request_with_plan_pending_runs_slices_first() {
+    let cfg = caster_contracts::config::ProjectConfig::default();
+    let mut view = TickView::default();
+    view.requests_open = vec!["R1".into()];
+    view.plan_pending = true;
+    view.plan_empty = true;
+    let p = plan(&view, &[], &cfg, true, 2, &[], None);
+    assert_eq!(requests_of(&p), [(StepKind::Slices, None)]);
+    assert_eq!(p.starts[0].action.why, caster_engine::SLICES_WHY);
+    let running = ended_step(
+        "20261120-0001-slices",
+        StepKind::Slices,
+        None,
+        StepState::Running,
+        caster_engine::SLICES_WHY,
+    );
+    assert!(plan(&view, &[running], &cfg, true, 2, &[], None).starts.is_empty());
+    let failed = |n: &str| {
+        let mut s = ended_step(n, StepKind::Slices, None, StepState::Failed, caster_engine::SLICES_WHY);
+        s.error = Some("TXN_CONFLICT: CORE1-S1 is planned already as another slice".into());
+        s
+    };
+    let p = plan(&view, &[failed("a"), failed("b")], &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "{:?}", requests_of(&p));
+    assert!(
+        p.reason.contains("left to the owner: slices: failed twice"),
+        "{}",
+        p.reason
+    );
+    // Its slices added, the request is taken in.
+    view.plan_pending = false;
+    view.plan_empty = false;
+    let p = plan(&view, &[failed("a"), failed("b")], &cfg, true, 2, &[], None);
+    assert_eq!(requests_of(&p), [(StepKind::Plan, Some("R1".into()))]);
+}
+
+/// Specialists §5.1 (SP8.d): an intake that failed twice in a row in this run is left to the owner, by the tries of
+/// its own `why`, and the next open request is taken in; with none left, no plan step starts (the milestone's plan
+/// does, when the plan is empty), so a request that cannot be taken in never loops. Starting the engine again
+/// retries it. A plan step that took a request in and ended done while it is still open (which a done intake never
+/// leaves) is left to the owner too: a done step does not reset a request's attempts into a loop.
+#[test]
+fn open_request_plan_step_failing_twice_is_left_to_owner() {
+    let cfg = caster_contracts::config::ProjectConfig::default();
+    let at = Utc::now();
+    let failed = |n: &str, id: &str| {
+        let mut s = intake_step(n, id, StepState::Failed);
+        s.error = Some("the outcome of R1 is not recorded, and R1 stays open".into());
+        s.started_at = Some(at);
+        s
+    };
+    let mut view = TickView::default();
+    view.requests_open = vec!["R1".into(), "R2".into()];
+    let p = plan(&view, &[failed("a", "R1")], &cfg, true, 2, &[], None);
+    assert_eq!(requests_of(&p), [(StepKind::Plan, Some("R1".into()))], "once: again");
+    assert_eq!(p.starts[0].attempt, 2);
+    let twice = [failed("a", "R1"), failed("b", "R1")];
+    let p = plan(&view, &twice, &cfg, true, 2, &[], None);
+    assert_eq!(
+        requests_of(&p),
+        [(StepKind::Plan, Some("R2".into()))],
+        "R1 yields to R2"
+    );
+    assert_eq!(p.starts[0].attempt, 1);
+    assert_eq!(
+        p.reason,
+        "left to the owner: intake R1: failed twice (the outcome of R1 is not recorded, and R1 stays open)"
+    );
+    view.requests_open = vec!["R1".into()];
+    let p = plan(&view, &twice, &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "{:?}", requests_of(&p));
+    assert!(
+        p.reason.starts_with("left to the owner: intake R1: failed twice"),
+        "{}",
+        p.reason
+    );
+    view.plan_empty = true;
+    let p = plan(&view, &twice, &cfg, true, 2, &[], None);
+    assert_eq!(requests_of(&p), [(StepKind::Plan, None)], "the milestone's plan");
+    assert_eq!(p.starts[0].action.why, caster_engine::PLAN_WHY);
+    view.plan_empty = false;
+    // An engine started after them retries it.
+    let later = Some(at + chrono::Duration::minutes(1));
+    let p = plan(&view, &twice, &cfg, true, 2, &[], later);
+    assert_eq!(requests_of(&p), [(StepKind::Plan, Some("R1".into()))]);
+    assert_eq!(p.starts[0].attempt, 3);
+
+    // A done intake that left its request open: left to the owner, never a loop.
+    let done = intake_step("c", "R1", StepState::Done);
+    let p = plan(&view, std::slice::from_ref(&done), &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "{:?}", requests_of(&p));
+    assert_eq!(
+        p.reason,
+        "left to the owner: intake R1: a plan step that took it in ended done, and it is still open"
+    );
+    let p = plan(&view, &[done, failed("d", "R1")], &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "a failure after it does not undo it");
+}
+
+/// Specialists §5.1 (SP8.d, SP8.c's hold): while the pending plan's quote waits for the owner's go, no intake
+/// starts, the plan empty or not: the reason names the quote and the intake that waits, and the state word is
+/// `waiting`. Once the go lets the quote on, its slices step runs first.
+#[test]
+fn held_quote_starts_no_intake() {
+    let cfg = caster_contracts::config::ProjectConfig::default();
+    let mut quote = caster_state::engine::Quote::default();
+    quote.request = "R1".into();
+    quote.step = "20261120-0001-plan".into();
+    quote.tasks = 20;
+    quote.hold_over = 15;
+    quote.held = true;
+    quote.recorded = true;
+    let mut view = TickView::default();
+    view.requests_open = vec!["R2".into(), "R3".into()];
+    view.plan_pending = true;
+    view.quote = Some(quote.clone());
+    for empty in [false, true] {
+        view.plan_empty = empty;
+        let p = plan(&view, &[], &cfg, true, 2, &[], None);
+        assert!(p.starts.is_empty(), "{:?}", requests_of(&p));
+        assert_eq!(p.state, EngineWord::Waiting);
+        assert_eq!(
+            p.reason,
+            format!("{}; the intake of R2, R3 waits until then", quote.waits())
+        );
+    }
+    view.requests_open = (2..=9).map(|n| format!("R{n}")).collect();
+    let p = plan(&view, &[], &cfg, true, 2, &[], None);
+    assert!(
+        p.reason
+            .ends_with("; the intake of R2, R3, R4, R5, R6, R7 and 2 more waits until then"),
+        "{}",
+        p.reason
+    );
+    view.quote.as_mut().unwrap().held = false;
+    let p = plan(&view, &[], &cfg, true, 2, &[], None);
+    assert_eq!(requests_of(&p), [(StepKind::Slices, None)]);
+}
+
 /// Engine §4.4 (E3): a usage limit lifts at the reset its own text names, when it lies ahead (8 days at most) and a
 /// full Claude quota window corroborates it; else, for a hit an error result reported, at the latest reset of a full
 /// Claude quota window; else, unbacked, at the reset the text names or after the wait (30 minutes by default), 6 hours

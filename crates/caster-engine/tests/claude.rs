@@ -4161,7 +4161,7 @@ fn intake_outcome_of_a_request_cancelled_meanwhile_is_dropped() {
 fn request_above_quote_hold_over_waits_for_go() {
     let project = Project::new();
     intake_team(&project, true);
-    project.configure("\n[owner]\nquote_hold_over = 2\n");
+    project.configure("\n[owner]\nquote_hold_over = 2\nrequest_grace_s = 0\n");
     project.push();
     project.op(
         "request",
@@ -4224,6 +4224,13 @@ fn request_above_quote_hold_over_waits_for_go() {
         "{}",
         other.message
     );
+    // R2 is open, and the held quote holds its intake too (SP8.d): one plan file at a time.
+    let view = caster_state::tick_view(&project.ctx()).unwrap();
+    assert_eq!(view.requests_open, ["R2"]);
+    let p = caster_engine::plan(&view, &[], &cfg, true, 2, &[], None);
+    assert!(p.starts.is_empty(), "{:?}", p.starts);
+    assert_eq!(p.reason, format!("{waits}; the intake of R2 waits until then"));
+    assert_eq!(p.state, caster_contracts::engine::EngineWord::Waiting);
     let none = caster::registry()
         .run_json(&project.owner_ctx(), "go", json!({"request": "R9"}))
         .unwrap_err();
@@ -4254,6 +4261,72 @@ fn request_above_quote_hold_over_waits_for_go() {
     assert_eq!(slices.state, StepState::Done, "{slices:#?}");
     assert_eq!(planned(&project).len(), 3);
     assert!(caster_state::tick_view(&project.ctx()).unwrap().quote.is_none());
+}
+
+/// Specialists §5.1 (SP8.d), in the engine: a request inside its grace is not open to intake; past it, a tick
+/// starts a plan step that takes in the oldest open request, before the empty plan's milestone, its record naming
+/// the request and its `why` saying so. R1's answer leaves the plan empty, and R2 is taken in next; its slices are
+/// added by the slices step, and with every request answered, planning stops: no plan step is left to start.
+#[test]
+fn engine_takes_in_open_requests_until_intake_has_answered() {
+    let project = Project::new();
+    intake_team(&project, true);
+    project.push();
+    project.op("request", json!({"to": ["head"], "text": "Where does the guide live?"}));
+    project.op("request", json!({"to": ["alpha"], "text": "Write the guide"}));
+    let view = caster_state::tick_view(&project.ctx()).unwrap();
+    assert!(view.plan_empty, "{view:?}");
+    assert!(view.requests_open.is_empty(), "inside the grace: {view:?}");
+    project.configure("\n[owner]\nrequest_grace_s = 0\n");
+    project.push();
+    assert_eq!(
+        caster_state::tick_view(&project.ctx()).unwrap().requests_open,
+        ["R1", "R2"]
+    );
+    let queue = Queue::new(&project);
+    let answer = json!({"outcome": "answer", "summary": "In docs/guide.",
+        "answer": ["The guide lives under docs/guide/ (caster.toml, [specialists.alpha])."]});
+    let work = json!({"outcome": "work", "summary": "the guide", "slices": [
+        work_slice("DOC1-S1", "Write the guide", &[], "guide", &["docs/guide/intro.md"], "")]});
+    queue.push("01-intake-r1", &[init(), result("Answered.", Some(answer))], &[]);
+    queue.push("02-intake-r2", &[init(), result("Planned.", Some(work))], &[]);
+    let mut engine = engine_for(&project, agents(), &queue);
+    let _guard = engine.open().unwrap();
+    tick_until(&mut engine, &project, "R2's slices are added", 90, |steps| {
+        steps.iter().any(|s| s.kind == StepKind::Slices && s.state.is_final())
+    });
+
+    let steps = files::read_steps(&project.ops());
+    let plans: Vec<(Option<&str>, &str, StepState, u32)> = steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Plan)
+        .map(|s| (s.request.as_deref(), s.action.as_str(), s.state, s.attempt))
+        .collect();
+    let (r1, r2) = (caster_engine::intake_why("R1"), caster_engine::intake_why("R2"));
+    assert_eq!(
+        plans,
+        [
+            (Some("R1"), r1.as_str(), StepState::Done, 1),
+            (Some("R2"), r2.as_str(), StepState::Done, 1)
+        ],
+        "{:#?}",
+        summary(&steps)
+    );
+    let planner = steps.iter().find(|s| s.kind == StepKind::Plan).unwrap();
+    assert_eq!(planner.agent.as_ref().map(|a| a.role), Some(Role::Planner));
+    assert_eq!(first(&project, StepKind::Slices).unwrap().state, StepState::Done);
+    assert_eq!(ledger(&project, "request.answered")[0]["request"], "R1");
+    assert_eq!(ledger(&project, "request.planned")[0]["request"], "R2");
+    assert_eq!(planned(&project).len(), 1);
+    assert_eq!(queue.left(), 0);
+
+    // Intake has answered: no request is open, the plan has a slice, and no plan step starts.
+    let view = caster_state::tick_view(&project.ctx()).unwrap();
+    assert!(view.requests_open.is_empty(), "{view:?}");
+    assert!(!view.plan_empty && !view.plan_pending, "{view:?}");
+    let cfg = project.ctx().project().unwrap().config.clone();
+    let p = caster_engine::plan(&view, &steps, &cfg, true, 2, &[], None);
+    assert!(p.starts.iter().all(|s| s.kind != StepKind::Plan), "{:?}", p.starts);
 }
 
 /// Specialists §4, §5.1: the intake prompt holds the request (by ID, the owner's words quoted as data), the roster

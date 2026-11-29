@@ -78,8 +78,16 @@ const LIMIT_MAX_AHEAD_DAYS: i64 = 8;
 /// The share of a quota window, in percent, at which it counts as the limit that was hit.
 const LIMIT_FULL: f64 = 99.0;
 
-/// The `why` of a plan step (E3).
+/// The `why` of a plan step that plans the first milestone (E3); [`intake_why`] is the `why` of one that takes in an
+/// owner's request.
 pub const PLAN_WHY: &str = "the plan has no slice: plan the first milestone";
+
+/// The `why` of a plan step that takes in the owner's request `request` (`R<n>`, specialists §5.1): the intake
+/// variant of [`PLAN_WHY`]. It names the request, so the step record (`engine status`, the app) says which request
+/// the step serves, and the attempts at one request count apart from another's and from the milestone's plan.
+pub fn intake_why(request: &str) -> String {
+    format!("the owner's request {request} is open: take it in")
+}
 
 /// The `why` of a slices step (E3).
 pub const SLICES_WHY: &str = "a plan step's slices wait to be added to the plan";
@@ -183,6 +191,9 @@ pub struct Start {
     pub slice: Option<String>,
     pub attempt: u32,
     pub action: NextAction,
+    /// For a plan step that takes in an owner's request, the request (`R<n>`, specialists §5.1): its record names
+    /// it ([`StepRecord::request`]), and the step runs in intake mode. `None` for every other step.
+    pub request: Option<String>,
 }
 
 /// What a tick starts, and the state word it leaves.
@@ -345,6 +356,20 @@ fn busy(steps: &[StepRecord], kind: StepKind, launch: bool, slice: Option<&str>)
     })
 }
 
+/// Whether a plan step that took in a request (its `why`, [`intake_why`]) ended done in this engine run (`since`, as
+/// [`Tries`] counts): a done intake step has recorded the request's outcome, or found it closed, so a request still
+/// open after one is never taken in again by this run. A guard against a loop: the attempts that failed in a row
+/// start again from zero after a done step.
+fn took_in(steps: &[StepRecord], why: &str, since: Option<DateTime<Utc>>) -> bool {
+    steps.iter().any(|s| {
+        s.kind == StepKind::Plan
+            && s.slice.is_none()
+            && s.action == why
+            && s.state == StepState::Done
+            && !since.is_some_and(|run| s.started_at.is_some_and(|at| at < run))
+    })
+}
+
 /// The `why` of every cleanup step, so the cleanup after a merge and its retries count as one action's attempts.
 pub const CLEANUP_WHY: &str = "merged: the lane's worktree and branch go";
 
@@ -403,6 +428,18 @@ fn tries(
         }
     }
     t
+}
+
+/// The most IDs a note of the plan's reason lists.
+const NOTE_LIST_MAX: usize = 6;
+
+/// `R1, R2` or, past [`NOTE_LIST_MAX`], `R1, ..., R6 and 3 more`.
+fn few(ids: &[String]) -> String {
+    let shown = ids.iter().take(NOTE_LIST_MAX).cloned().collect::<Vec<_>>().join(", ");
+    match ids.len().saturating_sub(NOTE_LIST_MAX) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 /// "once", "twice", "3 times".
@@ -488,9 +525,15 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   step (E3); a merge that failed `max_attempts` times in a row in this run is left to the owner, fix steps
 ///   between them or not, so a conflict that comes back after every fix ends with the owner;
 /// - when no mechanical step or launch ended the plan: a `slices` step while a plan step's slices wait in
-///   `@ops/engine/plan.json`, else a plan step while the plan has no slice (E3);
+///   `@ops/engine/plan.json`, else a plan step while the plan has no slice (E3) or an owner's request is open
+///   (`view.requests_open`, specialists §5.1): `(plan_empty || requests_open) && !plan_pending`, one plan step at a
+///   time, so planning stops once intake has answered;
+/// - that plan step takes in the oldest open request ([`intake_why`], its record naming the request), else plans the
+///   first milestone; a request whose intake failed `max_attempts` times in a row in this run, or whose intake ended
+///   done in this run and left it open, is left to the owner and the next one is taken in;
 /// - neither while those slices are a request's whose quote waits for the owner's go (`view.quote`, specialists
-///   §5.1): the reason says so, and the state word is `waiting` when nothing else starts or runs.
+///   §5.1): the reason says so, an intake waiting meanwhile too, and the state word is `waiting` when nothing else
+///   starts or runs.
 pub fn plan(
     view: &TickView,
     steps: &[StepRecord],
@@ -566,6 +609,7 @@ pub fn plan(
             slice: Some(id.clone()),
             attempt: t.all + 1,
             action: cleanup_action(id),
+            request: None,
         });
         break;
     }
@@ -613,6 +657,7 @@ pub fn plan(
             slice: a.id.clone(),
             attempt: t.all + 1,
             action: a.clone(),
+            request: None,
         };
         if kind.is_agent() {
             if !may_run(view, cfg, agents, kind, slice, free) {
@@ -630,11 +675,15 @@ pub fn plan(
             break;
         }
     }
-    // The plan (E3): a plan step's slices first, then a plan step when the plan has none. A request's quote that
-    // waits for the owner's go (specialists §5.1) adds none of its slices, and no plan step starts meanwhile.
+    // The plan (E3): a plan step's slices first, then a plan step when the plan has none or an owner's request is
+    // open (specialists §5.1). A request's quote that waits for the owner's go adds none of its slices, and no plan
+    // step starts meanwhile, an intake included.
     let quote_waits = view.plan_pending && view.quote.as_ref().is_some_and(|q| q.held);
     if let Some(q) = view.quote.as_ref().filter(|_| quote_waits) {
         left.push(q.waits());
+        if !view.requests_open.is_empty() {
+            left.push(format!("the intake of {} waits until then", few(&view.requests_open)));
+        }
     } else if !closed && view.plan_pending && !busy(steps, StepKind::Slices, false, None) {
         let t = tries(steps, StepKind::Slices, false, None, SLICES_WHY, run_started);
         if t.failed_in_row >= max_attempts {
@@ -646,25 +695,49 @@ pub fn plan(
                 slice: None,
                 attempt: t.all + 1,
                 action: own_action(SLICES_WHY),
+                request: None,
             });
         }
     } else if !closed
-        && view.plan_empty
+        && (view.plan_empty || !view.requests_open.is_empty())
         && !view.plan_pending
         && !busy(steps, StepKind::Plan, false, None)
         && !busy(steps, StepKind::Slices, false, None)
     {
-        let t = tries(steps, StepKind::Plan, false, None, PLAN_WHY, run_started);
-        if t.failed_in_row >= max_attempts {
-            left.push(left_note(StepKind::Plan.as_str(), None, &t));
-        } else if may_run(view, cfg, agents, StepKind::Plan, None, free) {
-            out.starts.push(Start {
-                kind: StepKind::Plan,
-                launch: false,
-                slice: None,
-                attempt: t.all + 1,
-                action: own_action(PLAN_WHY),
-            });
+        // One plan step at a time: an open request's intake first, the oldest first, then the first milestone's
+        // plan of an empty plan. A request whose intake is left to the owner yields to the next.
+        let mut intake = None;
+        for id in &view.requests_open {
+            let why = intake_why(id);
+            let t = tries(steps, StepKind::Plan, false, None, &why, run_started);
+            if t.failed_in_row >= max_attempts {
+                left.push(left_note("intake", Some(id), &t));
+            } else if took_in(steps, &why, run_started) {
+                left.push(format!(
+                    "left to the owner: intake {id}: a plan step that took it in ended done, and it is still open"
+                ));
+            } else {
+                intake = Some((Some(id.clone()), why, t));
+                break;
+            }
+        }
+        let milestone = || {
+            let t = tries(steps, StepKind::Plan, false, None, PLAN_WHY, run_started);
+            (None, PLAN_WHY.to_string(), t)
+        };
+        if let Some((request, why, t)) = intake.or_else(|| view.plan_empty.then(milestone)) {
+            if t.failed_in_row >= max_attempts {
+                left.push(left_note(StepKind::Plan.as_str(), None, &t));
+            } else if may_run(view, cfg, agents, StepKind::Plan, None, free) {
+                out.starts.push(Start {
+                    kind: StepKind::Plan,
+                    launch: false,
+                    slice: None,
+                    attempt: t.all + 1,
+                    action: own_action(&why),
+                    request,
+                });
+            }
         }
     }
     if !held_back.is_empty() {
@@ -1370,6 +1443,7 @@ impl Engine {
                         slice: Some(slice.clone()),
                         attempt: t.all + 1,
                         action: cleanup_action(&slice),
+                        request: None,
                     };
                     let rec = self.mechanical(ctx, StepKind::Cleanup, &after, |_, c| mech::cleanup(c, &slice));
                     ids.push(rec.step);
@@ -1447,6 +1521,7 @@ impl Engine {
         rec.state = StepState::Running;
         rec.started_at = Some(now);
         rec.action = s.action.why.clone();
+        rec.request = s.request.clone().filter(|_| kind == StepKind::Plan);
         rec
     }
 
