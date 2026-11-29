@@ -91,10 +91,10 @@ caster/
     caster-guard/         bin `caster-guard` (links caster-policy without its `primary` feature)
     caster-claude/        the ONLY crate that reads Claude Code data or spawns `claude`; measure.* ops
     caster-exec/          Executor trait, kimi/codex/generic adapters; executor.* ops, `run`, EXE doctor checks
-    caster-state/         stage derivation, status/StatusCard, next, budget, recover, owner ops
+    caster-state/         stage derivation, status/StatusCard, next, budget, recover, owner ops; implements CharterPath
     caster-flow/          brief, lane, gate, accept, workflow render ops; implements GateRunner
     caster-merge/         review, merge, push ops (gate and acceptance through the injected GateRunner)
-    caster-adopt/         init, setup, uninstall, rollback, up
+    caster-adopt/         init, setup, uninstall, rollback, up, specialist hire (slices through the injected CharterPath)
     caster-doctor/        doctor (every family except EXE), config, schema, report, version
     caster-hooks/         Claude Code hook handlers
     caster-cli/           lib: CLI adapter generated from the Registry (clap), envelope, exit codes
@@ -136,7 +136,7 @@ caster/
 
 **The desktop app** (`crates/caster-app`, docs/design/app.md) is tier 4 but not a member of the root workspace: the root `Cargo.toml` excludes it, and it has its own `[workspace]`, `Cargo.lock` (seeded from the root lock, with every shared pin kept: `app_lock_matches_root_pins`) and `deny.toml`. Tauri runs on tokio, which the root workspace forbids; keeping the app outside keeps the root lock tokio-free and keeps the commit gate and `cargo test --workspace` from compiling Tauri. The app's `deny.toml` allows tokio only below Tauri's crates. `xtask capabilities` checks the app as an extra member: the tier rules and CAP006 as for every crate, and CAP011 confines each sensitive API to one file (process spawns to `src/version.rs`, `WebviewWindowBuilder` to `src/window.rs`, data locations to `src/paths.rs`, the clipboard and `open_terminal` to `src/send.rs`, notifications to `src/notify.rs`, no `unsafe`). Its checks run in `cargo xtask app check` and in the `app-*` steps of `cargo xtask ci`.
 
-Tier-3 crates never depend on each other. Where one needs another's behaviour, the dependency is a trait in `caster-op` that the `caster` lib wires at startup (`GateRunner`, `PolicySource`, `DoctorCheck`, the card and cost functions of the hooks). This is what lets every tier-3 crate be built in parallel.
+Tier-3 crates never depend on each other. Where one needs another's behaviour, the dependency is a trait in `caster-op` that the `caster` lib wires at startup (`GateRunner`, `PolicySource`, `CharterPath`, `DoctorCheck`, the card and cost functions of the hooks). This is what lets every tier-3 crate be built in parallel.
 
 **Feature unification.** Cargo unifies a crate's features across every package built in the same invocation. The guard needs `caster-policy` without its `primary` feature, so the guard is always built in its own invocation (`cargo build -p caster-guard --release`, and a separate `cargo install … caster-guard`); `xtask dist`, `xtask guard-scan`, `xtask install` and the install scripts do so.
 
@@ -899,7 +899,7 @@ impl Capabilities { pub fn compute(env: &EnvFacts, cwd: &Path, user: &UserConfig
     pub fn require(&self, c: Capability) -> Result<(), CasterError>; }
 pub struct Providers { pub sessions: Arc<dyn SessionSource>, pub quotas: Vec<Arc<dyn QuotaSource>>,
     pub transcripts: Arc<dyn TranscriptSource>, pub plugins: Arc<dyn PluginSource>, pub launcher: Arc<dyn SessionLauncher>,
-    pub gate: Arc<dyn GateRunner>, pub policy: Arc<dyn PolicySource> }
+    pub gate: Arc<dyn GateRunner>, pub policy: Arc<dyn PolicySource>, pub charter: Arc<dyn CharterPath> }
 pub trait PolicySource: Send + Sync {                       // implemented by caster-hooks; used by `accept` in caster-flow
     fn spec(&self, ctx: &Ctx, actor: Actor, worktree: Option<&Path>) -> PolicySpec; }
 pub trait SessionSource: Send + Sync { fn sessions(&self, all: bool) -> Result<Vec<SessionInfo>, CasterError>;
@@ -920,10 +920,13 @@ pub trait SessionLauncher: Send + Sync {                    // `caster up`
 pub trait GateRunner: Send + Sync {                         // implemented by caster-flow, used by caster-merge
     fn run(&self, ctx: &Ctx, dir: &Path, mode: GateMode, verify: &str) -> Result<GateRecord, CasterError>;
     fn accept(&self, ctx: &Ctx, id: &SliceId, dir: &Path, brief_commit: &str) -> Result<AcceptanceResult, CasterError>; }
+pub trait CharterPath: Send + Sync {                        // implemented by caster-state, used by the hire in caster-adopt
+    fn open(&self, ctx: &Ctx, op: &str, act: OwnerAct, slices: &[CharterSlice], commit: bool)
+        -> Result<OpenedCharter, CasterError>; }  // the act, a charter.opened per slice, the plan (specialists §9.3)
 pub trait DoctorCheck: Send + Sync { fn id(&self) -> &'static str; fn family(&self) -> &'static str;
     fn run(&self, ctx: &Ctx) -> CheckResult; }
 pub trait Clock: Send + Sync { fn now(&self) -> DateTime<Utc>; }
-pub mod fakes;   // FixedClock, FakeSessions, FakeQuota, FakeTranscripts, FakePlugins, FakeLauncher, FakeGate, FakePolicy,
+pub mod fakes;   // FixedClock, FakeSessions, FakeQuota, FakeTranscripts, FakePlugins, FakeLauncher, FakeGate, FakePolicy, FakeCharter,
                  // git_test_env(dir) (the hermetic git environment of §17, for every test that spawns git)
 ```
 

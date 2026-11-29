@@ -893,6 +893,66 @@ fn charter_opening_refuses_without_the_owner_capability() {
     assert_eq!((owner_acts(&w), opened(&w).len()), (0, 1), "nothing recorded");
 }
 
+/// The charter path the hire uses (`StateCharter`): one act for the list, each slice the next step of its track, the
+/// `after` entries resolved to this opening's IDs; and an act that names a commit opens once, checked under the lock.
+#[test]
+fn charter_path_opens_a_list_once_per_act_commit() {
+    use caster_op::{CharterPath, CharterSlice};
+    use caster_state::charter::StateCharter;
+    let w = charter_world();
+    let ctx = owner_terminal(&w);
+    let hire = || {
+        let mut a = World::act(ActKind::Hire);
+        a.specialist = Some("alpha".into());
+        a.sha = Some("0123456789abcdef0123456789abcdef01234567".into());
+        a
+    };
+    let slice = |specialist: &str, title: &str, after: Vec<usize>| {
+        let mut s = CharterSlice::default();
+        s.specialist = specialist.into();
+        s.title = title.into();
+        s.after = after;
+        s
+    };
+    let list = [
+        slice("head", "an instrument", vec![]),
+        slice("alpha", "first", vec![]),
+        slice("alpha", "second", vec![1, 0]),
+    ];
+    let before = owner_acts(&w);
+    let done = StateCharter
+        .open(&ctx, "specialist.hire", hire(), &list, false)
+        .expect("opens");
+    assert!(done.recorded);
+    let got: Vec<(String, Vec<String>)> = done.slices.iter().map(|s| (s.id.clone(), s.depends.clone())).collect();
+    assert_eq!(
+        got,
+        [
+            ("CORE0-S1".to_string(), vec![]),
+            ("DOC0-S4".to_string(), vec![]),
+            (
+                "DOC0-S5".to_string(),
+                vec!["DOC0-S4".to_string(), "CORE0-S1".to_string()]
+            ),
+        ],
+        "DOC0-S3 has a record already"
+    );
+    assert_eq!(owner_acts(&w), before + 1);
+    let records = opened(&w);
+    let act_at = records.last().expect("a record").1.act.clone();
+    assert!(records.iter().rev().take(3).all(|(_, c)| c.act == act_at));
+    // The same act of the same commit again, even under --plan, is refused before anything is written.
+    let mut plan = owner_terminal(&w);
+    plan.opts.plan = true;
+    for c in [&ctx, &plan] {
+        let err = StateCharter
+            .open(c, "specialist.hire", hire(), &list[1..2], false)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::TxnConflict, "{}", err.message);
+    }
+    assert_eq!((owner_acts(&w), opened(&w).len()), (before + 1, records.len()));
+}
+
 /// A config the validation would refuse (CFG031) opens nothing: a charter that makes no charter ID, and a track two
 /// specialists charter, whose slices the merge and the hooks give to neither.
 #[test]

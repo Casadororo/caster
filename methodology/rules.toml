@@ -483,6 +483,9 @@ tests = [
   "allow_covers_ordinary_protected_paths_without_sha",
   "allow_protected_op_refuses_unknown_sha",
   "protected_request_carries_refusal_sha",
+  "hire_opens_preparation_slices",
+  "hire_opened_charter_slice_passes_charter_scope",
+  "forged_charter_record_without_hire_act_refused",
 ]
 
 [[rule]]

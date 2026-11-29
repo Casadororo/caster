@@ -1127,6 +1127,48 @@ fn specialist_template_slices_form_preparation_chain() {
     assert!(visual_t.preparation.media.iter().any(|m| !m.shown_by_app));
     assert!(visual_t.files[2].content.contains("lease"));
     assert!(visual_t.preparation.need.iter().any(|n| n.kind == "operator"));
+    // Each need names the slice of the chain that first runs it.
+    for t in [&basic_t, &visual_t] {
+        for n in &t.preparation.need {
+            assert!(
+                t.preparation.slice.iter().any(|s| s.id == n.needed_by),
+                "{} is needed by {:?}",
+                n.name,
+                n.needed_by
+            );
+        }
+    }
+}
+
+#[test]
+fn parse_preparation_refuses_a_need_outside_the_list_or_the_repository() {
+    let slice = "[[slice]]\nid = \"ALP0-S1\"\ntitle = \"a\"\n";
+    let need = |path: &str, needed_by: &str| {
+        format!(
+            "{slice}[[need]]\nkind = \"instrument\"\nname = \"probe\"\npath = {path:?}\nneeded_by = {needed_by:?}\n"
+        )
+    };
+    let ok = parse_preparation(&need("tools/proof/probe", "ALP0-S1"), "ALP0").expect("valid");
+    assert_eq!(ok.need[0].needed_by, "ALP0-S1");
+    assert!(
+        parse_preparation(&need("tools/proof/probe", ""), "ALP0").is_ok(),
+        "no slice waits"
+    );
+    for (path, needed_by, why) in [
+        ("tools/proof/probe", "ALP0-S2", "not a slice of the list"),
+        ("../outside", "", "a parent segment"),
+        ("/etc/probe", "", "absolute"),
+        ("C:/probe", "", "a drive"),
+        ("tools\\probe", "", "a backslash"),
+        ("tools//probe", "", "an empty segment"),
+        ("specialists/alpha/proof/probe", "", "inside a specialist's directory"),
+        ("Specialists/probe", "", "inside specialists/, in any case"),
+        ("", "", "no path"),
+    ] {
+        assert!(parse_preparation(&need(path, needed_by), "ALP0").is_err(), "{why}");
+    }
+    let two_lines = format!("{slice}[[need]]\nkind = \"operator\"\nname = \"a\\nb\"\npath = \"tools/x\"\n");
+    assert!(parse_preparation(&two_lines, "ALP0").is_err(), "a name on two lines");
 }
 
 #[test]

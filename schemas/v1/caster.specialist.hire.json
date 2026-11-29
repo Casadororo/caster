@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SpecialistHireOutput",
-  "description": "`specialist hire` (`caster.specialist.hire/1`): the owner act that adopts a specialist from its draft\n(docs/design/specialists.md §6.1). The plan shows `caster.toml` and every new file of `specialists/<id>/` as\nunified diffs before anything is written; `result` is set once the plan is applied (`--yes`, or a `y` on a\nterminal), and then the commit and the act follow.",
+  "description": "`specialist hire` (`caster.specialist.hire/1`): the owner act that adopts a specialist from its draft\n(docs/design/specialists.md §6.1). The plan shows `caster.toml` and every new file of `specialists/<id>/` as\nunified diffs before anything is written, with the charter slices it opens; `result` is set once the plan is\napplied (`--yes`, or a `y` on a terminal), and then the commit, the act with the slices, and the plan commit\nfollow.",
   "type": "object",
   "properties": {
     "id": {
@@ -74,7 +74,28 @@
       "default": null
     },
     "recorded": {
-      "description": "Whether the config block and the directory were written, committed and the act recorded.",
+      "description": "Whether the config block and the directory were committed, the act recorded and the slices opened.",
+      "type": "boolean",
+      "default": false
+    },
+    "slices": {
+      "description": "The charter slices the act opens (before it is recorded, the ones it would open), in order, with the IDs and\n`depends` the charter path gives them: the Head's slices for the instruments and operators the template needs\nand the project lacks, then the specialist's preparation slices.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PlannedSlice"
+      },
+      "default": []
+    },
+    "plan_subject": {
+      "description": "The commit of the plan file alone that adds them, after the act: its subject (also before it is made) and its\nSHA (empty until it is made).",
+      "type": "string",
+      "default": ""
+    },
+    "plan_sha": {
+      "type": "string"
+    },
+    "resumed": {
+      "description": "Whether this run resumed a hire whose commit was made but whose act and slices were not recorded.",
       "type": "boolean",
       "default": false
     }
@@ -89,7 +110,10 @@
     "branch",
     "subject",
     "act",
-    "recorded"
+    "recorded",
+    "slices",
+    "plan_subject",
+    "resumed"
   ],
   "$defs": {
     "TxnPlan": {
@@ -492,6 +516,95 @@
     "AppProvenance": {
       "description": "`{app: {}}`.",
       "type": "object"
+    },
+    "PlannedSlice": {
+      "description": "One planned slice (`[[slice]]` in `plan.toml`).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "depends": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "executor": {
+          "description": "`claude`; a 0.1 plan may name a removed executor.",
+          "type": "string",
+          "default": ""
+        },
+        "gate": {
+          "type": "string",
+          "default": ""
+        },
+        "touches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "lenses": {
+          "description": "The review lenses of this slice, replacing `[review] lenses` in its packet and in the check of its review\n(a release review names one lens per reviewer). Empty: the project's lenses.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "class": {
+          "description": "The specialist class this slice works in (docs/design/specialists.md §4); empty: none.",
+          "type": "string"
+        },
+        "request": {
+          "description": "The owner request (`R<n>`) this slice answers; empty: none.",
+          "type": "string"
+        },
+        "route": {
+          "description": "Why intake routed the slice where it did; absent when no routing decided it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SliceRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "depends",
+        "executor",
+        "gate",
+        "touches"
+      ]
+    },
+    "SliceRoute": {
+      "description": "The routing record of a planned slice: which rule placed it and why (docs/design/specialists.md §4).",
+      "type": "object",
+      "properties": {
+        "rule": {
+          "type": "string",
+          "default": ""
+        },
+        "why": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "rule",
+        "why"
+      ]
     }
   }
 }

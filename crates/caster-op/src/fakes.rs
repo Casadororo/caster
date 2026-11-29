@@ -6,13 +6,15 @@
 use crate::ctx::Ctx;
 use crate::env::EnvFacts;
 use crate::providers::{
-    Clock, GateRunner, PluginSource, PolicySource, Providers, QuotaSource, SessionSource, TranscriptSource,
+    CharterPath, CharterSlice, Clock, GateRunner, OpenedCharter, PluginSource, PolicySource, Providers, QuotaSource,
+    SessionSource, TranscriptSource,
 };
 use caster_contracts::adopt::{PluginInfo, Scope};
 use caster_contracts::config::UserConfig;
 use caster_contracts::economy::Usage;
-use caster_contracts::flow::{AcceptanceResult, GateMode, GateRecord, GateResult};
+use caster_contracts::flow::{AcceptanceResult, GateMode, GateRecord, GateResult, PlannedSlice};
 use caster_contracts::ids::SliceId;
+use caster_contracts::ledger::OwnerAct;
 use caster_contracts::measure::AgentCost;
 use caster_contracts::session::{SessionInfo, SubagentInfo};
 use caster_contracts::{CasterError, ErrorCode};
@@ -426,8 +428,87 @@ impl PolicySource for FakePolicy {
     }
 }
 
-/// Every provider as a default fake: no sessions, no quotas, no transcripts, no plugins, a passing gate and a
-/// default policy spec.
+/// One call of [`FakeCharter`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharterCall {
+    pub op: String,
+    pub act: OwnerAct,
+    pub slices: Vec<CharterSlice>,
+    pub commit: bool,
+    /// Whether the context was `--plan`.
+    pub plan: bool,
+}
+
+/// A charter path that writes nothing and records its calls. It answers with the act and the slices as asked, the
+/// `n`-th slice of a call (from 1) named `<specialist>#<n>` and its `after` entries resolved to those names, and with
+/// `commit` a plan subject `plan <IDs>`; when `error` is set, a call outside `--plan` fails with it.
+#[derive(Debug, Default)]
+pub struct FakeCharter {
+    calls: Mutex<Vec<CharterCall>>,
+    pub error: Option<CasterError>,
+}
+
+impl FakeCharter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A charter path whose calls outside `--plan` fail with `error`.
+    pub fn failing(error: CasterError) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            error: Some(error),
+        }
+    }
+
+    pub fn calls(&self) -> Vec<CharterCall> {
+        lock(&self.calls).clone()
+    }
+}
+
+impl CharterPath for FakeCharter {
+    fn open(
+        &self,
+        ctx: &Ctx,
+        op: &str,
+        act: OwnerAct,
+        slices: &[CharterSlice],
+        commit: bool,
+    ) -> Result<OpenedCharter, CasterError> {
+        lock(&self.calls).push(CharterCall {
+            op: op.to_string(),
+            act: act.clone(),
+            slices: slices.to_vec(),
+            commit,
+            plan: ctx.plan_only(),
+        });
+        if let Some(e) = self.error.as_ref().filter(|_| !ctx.plan_only()) {
+            return Err(e.clone());
+        }
+        let mut out = OpenedCharter {
+            act,
+            recorded: !ctx.plan_only(),
+            ..OpenedCharter::default()
+        };
+        let mut ids: Vec<String> = Vec::new();
+        for (n, c) in slices.iter().enumerate() {
+            let mut s = PlannedSlice::default();
+            s.id = format!("{}#{}", c.specialist, n + 1);
+            s.title = c.title.clone();
+            s.depends = c.depends.clone();
+            s.depends.extend(c.after.iter().filter_map(|i| ids.get(*i).cloned()));
+            ids.push(s.id.clone());
+            out.slices.push(s);
+        }
+        if commit {
+            out.subject = format!("plan {}", ids.join(", "));
+        }
+        Ok(out)
+    }
+}
+
+/// Every provider as a default fake: no sessions, no quotas, no transcripts, no plugins, a passing gate, a default
+/// policy spec and a charter path that writes nothing.
 pub fn providers() -> Providers {
     Providers {
         sessions: Arc::new(FakeSessions::default()),
@@ -436,6 +517,7 @@ pub fn providers() -> Providers {
         plugins: Arc::new(FakePlugins::default()),
         gate: Arc::new(FakeGate::default()),
         policy: Arc::new(FakePolicy::default()),
+        charter: Arc::new(FakeCharter::default()),
     }
 }
 

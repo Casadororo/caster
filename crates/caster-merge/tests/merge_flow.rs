@@ -1508,6 +1508,69 @@ fn instrument_path_change_needs_head_charter() {
     w.finish("CORE0-S1").expect("the finish passes");
 }
 
+/// The slices the owner's hire opened (specialists §6.1): the specialist's preparation slice and the Head's slice for
+/// an instrument its template needs, both recorded with the hire act's time, pass CHARTER_SCOPE; the Allow bound to
+/// the refused commit still decides.
+#[test]
+fn hire_opened_charter_slice_passes_charter_scope() {
+    let canon: &[(&str, &str)] = &[("specialists/alpha/canon/charter.md", "the charter\n")];
+    let judge: &[(&str, &str)] = &[("bench/judges/score.py", "print(1)\n")];
+    let w = charter_world(&[("DOC0-S1", canon), ("CORE0-S1", judge)]);
+    w.hire_act("alpha", true);
+    w.charter_record("DOC0-S1", "alpha");
+    w.charter_record("CORE0-S1", "head");
+    for (id, allowed) in [("DOC0-S1", "specialists/alpha/**"), ("CORE0-S1", "bench/judges/**")] {
+        reviewed(&w, id);
+        let e = w.stage(id).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ProtectedPathTouched, "{id}: {}", e.message);
+        w.allow_protected_at(id, &w.refused_sha(id), &[allowed]);
+        w.stage(id).expect("a slice the hire opened stages");
+        w.finish(id).expect("the finish passes");
+    }
+    assert!(
+        !refused_lines(&w).iter().any(|(code, _)| code == "CHARTER_SCOPE"),
+        "{:?}",
+        refused_lines(&w)
+    );
+}
+
+/// A `charter.opened` record with no hire act of its own behind it opens nothing: another specialist's hire, a hire
+/// act with no provenance, a record naming a time no act has. The specialist's own hire at the record's time does.
+#[test]
+fn forged_charter_record_without_hire_act_refused() {
+    const ID: &str = "DOC0-S1";
+    let w = charter_world(&[(ID, &[("specialists/alpha/canon/charter.md", "the charter\n")])]);
+    reviewed(&w, ID);
+    w.allow_protected(ID, &[]);
+    w.charter_record(ID, "alpha");
+    w.hire_act("beta", true);
+    assert_eq!(code(w.stage(ID)), ErrorCode::CharterScope, "another specialist's hire");
+    w.hire_act("alpha", false);
+    assert_eq!(
+        code(w.stage(ID)),
+        ErrorCode::CharterScope,
+        "a hire act with no provenance"
+    );
+    w.charter_record_naming(ID, "alpha", 1);
+    assert_eq!(
+        code(w.stage(ID)),
+        ErrorCode::CharterScope,
+        "a record naming no act's time"
+    );
+    assert!(
+        w.plan(&[ID]).unwrap().rows[0]
+            .blockers
+            .iter()
+            .any(|b| b.contains("CHARTER_SCOPE"))
+    );
+    w.hire_act("alpha", true);
+    assert_eq!(
+        code(w.stage(ID)),
+        ErrorCode::ProtectedPathTouched,
+        "the specialist's own hire, at the record's time"
+    );
+}
+
 #[test]
 fn non_charter_specialist_dir_change_refused_despite_allow() {
     const ID: &str = "G1-S2";

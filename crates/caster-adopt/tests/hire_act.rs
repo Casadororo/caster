@@ -1,6 +1,8 @@
-//! `caster specialist hire` (SP9.c, docs/design/specialists.md §6.1): the owner act that writes a draft's config
-//! block and directory into an adopted fixture project, commits them through the gate and records the act; and
-//! everything it refuses without writing.
+//! `caster specialist hire` (SP9.c, SP9.d, docs/design/specialists.md §6.1): the owner act that writes a draft's
+//! config block and directory into an adopted fixture project, commits them through the gate, and asks the charter
+//! path to record the act and open the preparation slices; and everything it refuses without writing. The charter
+//! path here is caster-op's fake, which records what it is asked: what the real one (caster-state's) writes is
+//! tested where both crates meet, in `crates/caster/tests/hire.rs`.
 
 mod common;
 
@@ -8,13 +10,14 @@ use caster_adopt::{AdoptCommitOp, SpecialistHireOp, load_hire_draft};
 use caster_contracts::adopt::SpecialistHireOutput;
 use caster_contracts::config::{ProducedPath, SpecialistClass, SpecialistSection};
 use caster_contracts::input::{AdoptCommitInput, PresetArg, SpecialistHireInput};
-use caster_contracts::ledger::{ActKind, Event, OwnerAct, Provenance};
+use caster_contracts::ledger::ActKind;
 use caster_contracts::{CasterError, ErrorCode};
-use caster_io::ledger::{Filter, Ledger};
+use caster_op::fakes::{CharterCall, FakeCharter};
 use caster_op::{Capabilities, Ctx, Op};
 use caster_templates::specialist_template;
 use common::{World, plan_lines, snapshot_files};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The Head, as an adopted project's `caster.toml` holds it.
 const HEAD: &str = "\n[specialists.head]\nname = \"Head\"\nscope = \"Everything no other specialist owns.\"\n\
@@ -78,21 +81,16 @@ fn hire(ctx: &Ctx, id: &str, from: Option<&str>) -> Result<SpecialistHireOutput,
     SpecialistHireOp::run(ctx, input).map(|o| o.0)
 }
 
-/// The `hire` owner acts of the project's ledger.
-fn hire_acts(w: &World) -> Vec<OwnerAct> {
-    let ctx = owner_ctx(w);
-    let ops = &ctx.project().expect("project").ops_dir;
-    let Ok(ledger) = Ledger::open(ops) else {
-        return Vec::new();
-    };
-    ledger
-        .read(&Filter::default())
-        .expect("read")
-        .into_iter()
-        .filter_map(|l| match l.event {
-            Event::OwnerAct(a) if a.act == ActKind::Hire => Some(a),
-            _ => None,
-        })
+/// The calls the world's charter path got outside `--plan`: the hires that recorded their act and opened slices.
+fn recorded_opens(w: &World) -> Vec<CharterCall> {
+    w.charter.calls().into_iter().filter(|c| !c.plan).collect()
+}
+
+/// The (specialist, title, after) of each slice a call asked for.
+fn asked(call: &CharterCall) -> Vec<(String, String, Vec<usize>)> {
+    call.slices
+        .iter()
+        .map(|s| (s.specialist.clone(), s.title.clone(), s.after.clone()))
         .collect()
 }
 
@@ -146,12 +144,16 @@ fn hire_writes_block_and_skeleton_commits_and_records_the_act() {
     assert_eq!(plan.branch, "main");
     assert!(plan.subject.ends_with(": hire alpha"), "{}", plan.subject);
     assert_eq!(state(&w), before);
+    // The slices it would open, from the charter path asked without writing.
+    assert_eq!(plan.slices.len(), 5, "{:?}", plan.slices);
+    assert!(!plan.plan_subject.is_empty());
     // Without --yes and without a terminal, the plan only.
     let mut no = owner_ctx(&w);
     no.opts.yes = false;
     assert!(hire(&no, "alpha", None).expect("plan").result.is_none());
     assert_eq!(state(&w), before);
-    assert!(hire_acts(&w).is_empty());
+    assert!(recorded_opens(&w).is_empty());
+    assert!(w.charter.calls().iter().all(|c| c.plan && c.act.sha.is_none()));
 
     let out = hire(&owner_ctx(&w), "alpha", None).expect("hires");
     assert!(out.recorded && out.result.is_some());
@@ -195,18 +197,168 @@ fn hire_writes_block_and_skeleton_commits_and_records_the_act() {
             .starts_with("# Standards: Alpha")
     );
 
-    // One act, with its provenance and the commit.
-    let acts = hire_acts(&w);
-    assert_eq!(acts.len(), 1);
-    assert_eq!(acts[0].specialist.as_deref(), Some("alpha"));
-    assert_eq!(acts[0].sha.as_deref(), Some(out.sha.as_str()));
-    assert!(matches!(acts[0].provenance, Some(Provenance::Tty(_))), "{acts:?}");
-    assert_eq!(out.act.as_ref(), Some(&acts[0]));
+    // After the commit, once: the charter path records the hire act of that commit and opens the slices it was
+    // asked for without writing before anything was written.
+    let real = recorded_opens(&w);
+    assert_eq!(real.len(), 1, "{real:?}");
+    let call = &real[0];
+    assert_eq!((call.op.as_str(), call.commit), ("specialist.hire", true));
+    assert_eq!(call.act.act, ActKind::Hire);
+    assert_eq!(call.act.specialist.as_deref(), Some("alpha"));
+    assert_eq!(call.act.sha.as_deref(), Some(out.sha.as_str()));
+    assert_eq!(out.act.as_ref(), Some(&call.act));
+    assert!(
+        w.charter
+            .calls()
+            .iter()
+            .filter(|c| c.plan)
+            .all(|c| c.slices == call.slices),
+        "the rehearsal asked for the same slices"
+    );
+    // The Head lacks the basic template's instrument: its slice first; then the preparation, each slice after the one
+    // before, the exam also after the instrument.
+    let prep = specialist_template("basic", "alpha", &alpha())
+        .expect("template")
+        .preparation;
+    let title = |i: usize| prep.slice[i].title.clone();
+    let alpha_slice = |i: usize, after: Vec<usize>| ("alpha".to_string(), title(i), after);
+    assert_eq!(
+        asked(call),
+        [
+            (
+                "head".to_string(),
+                "Instrument run-checks: tools/proof/run-checks".to_string(),
+                vec![]
+            ),
+            alpha_slice(0, vec![]),
+            alpha_slice(1, vec![1]),
+            alpha_slice(2, vec![2, 0]),
+            alpha_slice(3, vec![3]),
+        ]
+    );
+    assert!(call.slices.iter().all(|s| s.depends.is_empty()));
+    assert_eq!(
+        out.slices.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["head#1", "alpha#2", "alpha#3", "alpha#4", "alpha#5"]
+    );
+    assert_eq!(out.slices[3].depends, ["alpha#3", "head#1"]);
+}
 
-    // A second hire of that ID is refused: the specialist and its directory exist.
-    let again = hire(&owner_ctx(&w), "alpha", None).expect_err("hired already");
-    assert_eq!(again.code, ErrorCode::TxnConflict, "{again:?}");
-    assert_eq!(hire_acts(&w).len(), 1);
+#[test]
+fn hire_resumes_when_the_act_was_not_recorded() {
+    let w = team();
+    draft(&w, &alpha());
+    let head = w.git(&["rev-parse", "HEAD"]).expect("HEAD");
+    // The charter path fails after the commit (the ops-dir lock held, say): the block and the directory are
+    // committed with no act and no slice, and the error says to run the hire again.
+    let mut failing = owner_ctx(&w);
+    let broken = Arc::new(FakeCharter::failing(CasterError::new(
+        ErrorCode::LockTimeout,
+        "the ops dir is locked",
+    )));
+    failing.providers.charter = broken.clone();
+    let e = hire(&failing, "alpha", None).expect_err("the charter path fails");
+    assert_eq!(e.code, ErrorCode::LockTimeout, "{e:?}");
+    assert!(
+        e.message.contains("is hired in commit") && e.message.contains("run `caster specialist hire alpha` again"),
+        "{}",
+        e.message
+    );
+    let hired = w.git(&["rev-parse", "HEAD"]).expect("HEAD");
+    assert_eq!(w.git(&["rev-parse", "HEAD~1"]).expect("parent"), head);
+    assert_eq!(broken.calls().iter().filter(|c| c.plan).count(), 1, "rehearsed first");
+
+    // Run again: nothing new is written or committed; the act of that commit is recorded and the slices opened.
+    let before = state(&w);
+    let mut plan_ctx = owner_ctx(&w);
+    plan_ctx.opts.plan = true;
+    let plan = hire(&plan_ctx, "alpha", None).expect("plan of the resume");
+    assert!(plan.resumed && !plan.recorded && plan.slices.len() == 5);
+    assert!(recorded_opens(&w).is_empty());
+    let out = hire(&owner_ctx(&w), "alpha", None).expect("resumes");
+    assert!(out.resumed && out.recorded && out.result.is_none());
+    assert_eq!(out.sha, hired);
+    assert!(out.subject.ends_with(": hire alpha"), "{}", out.subject);
+    assert_eq!(state(&w), before, "nothing written or committed");
+    let real = recorded_opens(&w);
+    assert_eq!(real.len(), 1);
+    assert_eq!(real[0].act.sha.as_deref(), Some(hired.as_str()));
+    assert_eq!(real[0].slices, broken.calls()[0].slices);
+
+    // A draft whose files are not the commit's names no hire commit: a specialist the project has already.
+    w.write("build/hire/alpha/canon/charter.md", "# Charter: another\n");
+    let e = hire(&owner_ctx(&w), "alpha", None).expect_err("not the commit's files");
+    assert_eq!(e.code, ErrorCode::TxnConflict, "{e:?}");
+    assert!(e.message.contains("no commit"), "{}", e.message);
+    std::fs::remove_file(w.root().join("build/hire/alpha/canon/charter.md")).expect("rm");
+    // A later commit that added a file under the directory is not the hire's: the act still names the hire commit.
+    w.write("specialists/alpha/research/notes.md", "the owner's\n");
+    w.git(&["add", "--", "specialists/alpha/research/notes.md"])
+        .expect("add");
+    w.git(&["commit", "--no-verify", "-q", "-m", "notes"]).expect("commit");
+    let again = hire(&owner_ctx(&w), "alpha", None).expect("resumes again: the fake records nothing");
+    assert_eq!(again.sha, hired);
+
+    // A draft that is not the committed block is a specialist the project has already.
+    let mut other = alpha();
+    other.scope = "Another area.".into();
+    draft(&w, &other);
+    let e = hire(&owner_ctx(&w), "alpha", None).expect_err("not the draft");
+    assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+    assert!(e.message.contains("already a specialist"), "{}", e.message);
+    assert_eq!(recorded_opens(&w).len(), 2);
+}
+
+#[test]
+fn hire_opens_no_head_slice_for_an_instrument_planned_or_present() {
+    // The Head's slice for the instrument is planned already (by an earlier hire): the exam waits for it.
+    let w = team();
+    w.write(
+        "docs/process/plan.toml",
+        "[[slice]]\nid = \"HQ0-S1\"\ntitle = \"Instrument run-checks: tools/proof/run-checks\"\n",
+    );
+    w.git(&["add", "--", "docs/process/plan.toml"]).expect("add");
+    w.git(&["commit", "--no-verify", "-q", "-m", "plan"]).expect("commit");
+    draft(&w, &alpha());
+    hire(&owner_ctx(&w), "alpha", None).expect("hires");
+    let real = recorded_opens(&w);
+    assert_eq!(real.len(), 1);
+    assert!(real[0].slices.iter().all(|s| s.specialist == "alpha"), "{real:?}");
+    assert_eq!(real[0].slices[2].depends, ["HQ0-S1"]);
+    assert_eq!(real[0].slices[2].after, [1]);
+
+    // The instrument is in the integration worktree: nothing waits for it.
+    let w = team();
+    w.write("tools/proof/run-checks", "#!/bin/sh\nexit 0\n");
+    draft(&w, &alpha());
+    hire(&owner_ctx(&w), "alpha", None).expect("hires");
+    let real = recorded_opens(&w);
+    assert_eq!(real[0].slices.len(), 4);
+    assert!(
+        real[0]
+            .slices
+            .iter()
+            .all(|s| s.specialist == "alpha" && s.depends.is_empty())
+    );
+}
+
+#[test]
+fn hire_refuses_a_secret_in_a_slice_title() {
+    // A slice title goes into the plan: the secret lint reads it before anything is asked or written.
+    let w = team();
+    draft(&w, &alpha());
+    let token = format!("ghp_{}", "A1b2C3d4E5F6".repeat(3));
+    w.write(
+        "build/hire/alpha/slices.toml",
+        &format!("[[slice]]\nid = \"ALP0-S1\"\ntitle = \"see {token}\"\n"),
+    );
+    let before = state(&w);
+    let e = hire(&owner_ctx(&w), "alpha", None).expect_err("a secret in a title");
+    assert_eq!(e.code, ErrorCode::SecretDetected, "{e:?}");
+    assert!(e.message.contains("slices.toml"), "{}", e.message);
+    assert!(!e.message.contains(&token));
+    assert!(w.charter.calls().is_empty());
+    assert_eq!(state(&w), before);
 }
 
 #[test]
@@ -286,7 +438,7 @@ fn hire_refuses_invalid_draft_without_writing() {
     let e = hire(&owner_ctx(&w), "alpha", None).expect_err("keys with no header");
     assert_eq!(e.code, ErrorCode::ConfigInvalid, "{e:?}");
     assert_eq!(state(&w), before);
-    assert!(hire_acts(&w).is_empty());
+    assert!(recorded_opens(&w).is_empty());
 }
 
 #[test]
@@ -302,7 +454,7 @@ fn hire_rejects_display_name_equal_to_act_word() {
         assert!(e.message.contains("CFG034"), "{name}: {}", e.message);
     }
     assert_eq!(state(&w), before);
-    assert!(hire_acts(&w).is_empty());
+    assert!(recorded_opens(&w).is_empty());
 }
 
 #[test]
@@ -375,7 +527,7 @@ fn hire_draft_outside_build_hire_refused() {
     }
     assert_eq!(state(&w).0, before.0);
     assert!(!w.root().join("specialists").exists());
-    assert!(hire_acts(&w).is_empty());
+    assert!(recorded_opens(&w).is_empty());
 }
 
 #[test]
@@ -416,7 +568,7 @@ fn hire_refuses_a_dirty_integration_worktree() {
     let e = hire(&owner_ctx(&w), "alpha", None).expect_err("no gate hook");
     assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
     std::fs::write(&hook, kept).expect("put back");
-    assert!(hire_acts(&w).is_empty());
+    assert!(recorded_opens(&w).is_empty());
     assert_eq!(w.read("caster.toml").as_deref(), Some(config.as_str()));
 }
 
@@ -435,7 +587,7 @@ fn hire_refuses_a_secret_in_the_draft() {
     assert!(e.message.contains("research/dossier.md"), "{}", e.message);
     assert!(!e.message.contains(&token));
     assert_eq!(state(&w), before);
-    assert!(hire_acts(&w).is_empty());
+    assert!(recorded_opens(&w).is_empty());
 }
 
 #[test]
@@ -458,5 +610,5 @@ fn hire_commit_refused_by_the_gate_puts_everything_back() {
     );
     assert!(!w.root().join("specialists").exists());
     assert_eq!(w.git(&["diff", "--cached", "--name-only"]).expect("diff"), "");
-    assert!(hire_acts(&w).is_empty());
+    assert!(recorded_opens(&w).is_empty());
 }

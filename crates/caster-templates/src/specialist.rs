@@ -53,9 +53,12 @@ pub struct PreparationNeed {
     /// `instrument` or `operator`.
     pub kind: String,
     pub name: String,
-    /// Where it lives, a suggestion the Head's slice may move.
+    /// Where it lives, relative to the repository: a suggestion the Head's slice may move. The hire opens the Head's
+    /// slice for it when nothing is there.
     pub path: String,
     pub purpose: String,
+    /// The slice of the list that runs it first, which waits for the Head's slice; empty: none waits.
+    pub needed_by: String,
 }
 
 /// A kind of evidence the front produces (`slices.toml`, `[[media]]`).
@@ -190,7 +193,8 @@ pub fn specialist_template(
 
 /// Parses a `slices.toml` and checks it against the charter track `charter` (`<TRACK>0`): at least one slice,
 /// each ID `<charter>-S<n>` and unique, a title on each, and every `depends` naming an earlier slice, so the list
-/// is a chain the engine can open in order. `USAGE` otherwise.
+/// is a chain the engine can open in order; each need an instrument or an operator with a name, a plain path inside
+/// the repository, and a `needed_by` that is empty or a slice of the list. `USAGE` otherwise.
 pub fn parse_preparation(text: &str, charter: &str) -> Result<Preparation, CasterError> {
     let prep: Preparation = toml::from_str(text).map_err(|e| usage(format!("slices.toml does not parse: {e}")))?;
     if prep.slice.is_empty() {
@@ -220,12 +224,47 @@ pub fn parse_preparation(text: &str, charter: &str) -> Result<Preparation, Caste
         }
     }
     for n in &prep.need {
-        if !matches!(n.kind.as_str(), "instrument" | "operator") || n.name.trim().is_empty() {
+        if !matches!(n.kind.as_str(), "instrument" | "operator") || !one_line(&n.name) {
             return Err(usage(format!(
-                "a need is an instrument or an operator with a name, not {:?} {:?}",
+                "a need is an instrument or an operator with a name on one line, not {:?} {:?}",
                 n.kind, n.name
+            )));
+        }
+        if !plain_relative(&n.path) {
+            return Err(usage(format!(
+                "the path of need {:?} is not a plain path inside the repository: {:?}",
+                n.name, n.path
+            )));
+        }
+        if n.path
+            .split('/')
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("specialists"))
+        {
+            return Err(usage(format!(
+                "the path of need {:?} is under specialists/, where no instrument lives: {:?}",
+                n.name, n.path
+            )));
+        }
+        if !n.needed_by.is_empty() && !seen.contains(n.needed_by.as_str()) {
+            return Err(usage(format!(
+                "need {:?} is needed by {:?}, which is not a slice of the list",
+                n.name, n.needed_by
             )));
         }
     }
     Ok(prep)
+}
+
+/// A non-empty text on one line, with no control character.
+fn one_line(s: &str) -> bool {
+    !s.trim().is_empty() && !s.chars().any(char::is_control)
+}
+
+/// A `/`-separated path relative to the repository, with no empty, `.` or `..` segment, no `\` or `:`, and no control
+/// character.
+fn plain_relative(p: &str) -> bool {
+    one_line(p)
+        && p.split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.contains(['\\', ':']))
 }

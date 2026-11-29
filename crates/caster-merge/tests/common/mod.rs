@@ -159,13 +159,31 @@ impl World {
         self.owner_act(act);
     }
 
+    /// The owner act `specialist hire <specialist>`, with a TTY provenance when `provenance`, at the time every
+    /// fixture act has: the act whose records open the specialist's preparation slices and the Head's slices for
+    /// its instruments (docs/design/specialists.md §6.1).
+    pub fn hire_act(&self, specialist: &str, provenance: bool) {
+        let mut act = OwnerAct::default();
+        act.act = ActKind::Hire;
+        act.specialist = Some(specialist.to_string());
+        act.sha = Some("0123456789abcdef0123456789abcdef01234567".into());
+        act.provenance = provenance.then(|| Provenance::Tty(TtyProvenance::default()));
+        self.owner_act(act);
+    }
+
     /// A `charter.opened` record of `id` for `specialist` naming the act at the fixture acts' time, with no act
     /// written.
     pub fn charter_record(&self, id: &str, specialist: &str) {
+        self.charter_record_naming(id, specialist, 0);
+    }
+
+    /// A `charter.opened` record of `id` for `specialist` naming an act `minutes` after the fixture acts' time, with
+    /// no act written.
+    pub fn charter_record_naming(&self, id: &str, specialist: &str, minutes: i64) {
         let mut c = CharterOpened::default();
         c.id = id.to_string();
         c.specialist = specialist.to_string();
-        c.act = serde_json::to_value(fakes::epoch())
+        c.act = serde_json::to_value(fakes::epoch() + chrono::Duration::minutes(minutes))
             .unwrap()
             .as_str()
             .unwrap()

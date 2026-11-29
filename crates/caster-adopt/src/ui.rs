@@ -19,7 +19,18 @@ pub(crate) fn interactive(ctx: &Ctx) -> bool {
 /// Whether to apply a plan: `--yes`, or a `y` typed on the terminal after the plan was shown. Never under
 /// `--plan`, and never for an empty plan.
 pub(crate) fn confirmed(ctx: &Ctx, plan: &TxnPlan, question: &str) -> bool {
-    if ctx.opts.plan || plan.steps.iter().all(is_refused) {
+    if plan.steps.iter().all(is_refused) {
+        return false;
+    }
+    let mut text = String::new();
+    plan_text(plan, &mut text, true);
+    confirmed_text(ctx, &text, question)
+}
+
+/// Whether to go ahead with what `text` shows: `--yes`, or a `y` typed on the terminal after it. Never under
+/// `--plan`.
+pub(crate) fn confirmed_text(ctx: &Ctx, text: &str, question: &str) -> bool {
+    if ctx.opts.plan {
         return false;
     }
     if ctx.opts.yes {
@@ -28,8 +39,6 @@ pub(crate) fn confirmed(ctx: &Ctx, plan: &TxnPlan, question: &str) -> bool {
     if !interactive(ctx) {
         return false;
     }
-    let mut text = String::new();
-    plan_text(plan, &mut text, true);
     let mut err = std::io::stderr().lock();
     let _ = write!(err, "{text}{question} [y/N] ");
     let _ = err.flush();

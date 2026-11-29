@@ -268,8 +268,33 @@ impl RenderText for Out<SpecialistHireOutput> {
         );
         if o.sha.is_empty() {
             out.push_str(&format!("would commit on {}: {}\n", o.branch, o.subject));
+        } else if o.resumed {
+            out.push_str(&format!(
+                "committed earlier as {} on {}, with no hire act: {}\n",
+                short(&o.sha),
+                o.branch,
+                o.subject
+            ));
         } else {
             out.push_str(&format!("committed {} on {}: {}\n", short(&o.sha), o.branch, o.subject));
+        }
+        let verb = if o.recorded { "opened" } else { "would open" };
+        for s in &o.slices {
+            out.push_str(&format!("{verb} {} {}", s.id, s.title));
+            if !s.depends.is_empty() {
+                out.push_str(&format!(" (after {})", s.depends.join(", ")));
+            }
+            out.push('\n');
+        }
+        if !o.plan_sha.is_empty() {
+            out.push_str(&format!(
+                "committed {} on {}: {}\n",
+                short(&o.plan_sha),
+                o.branch,
+                o.plan_subject
+            ));
+        } else if !o.plan_subject.is_empty() && !o.recorded {
+            out.push_str(&format!("would commit on {}: {}\n", o.branch, o.plan_subject));
         }
         if o.recorded {
             out.push_str(&format!("recorded: hire {}\n", o.id));

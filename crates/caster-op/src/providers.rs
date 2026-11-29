@@ -5,8 +5,9 @@ use crate::ctx::Ctx;
 use caster_contracts::CasterError;
 use caster_contracts::adopt::{CheckResult, PluginInfo, Scope};
 use caster_contracts::economy::Usage;
-use caster_contracts::flow::{AcceptanceResult, GateMode, GateRecord};
+use caster_contracts::flow::{AcceptanceResult, GateMode, GateRecord, PlannedSlice};
 use caster_contracts::ids::SliceId;
+use caster_contracts::ledger::OwnerAct;
 use caster_contracts::measure::AgentCost;
 use caster_contracts::session::{SessionInfo, SubagentInfo};
 use caster_policy::{Actor, PolicySpec};
@@ -76,6 +77,52 @@ pub trait DoctorCheck: Send + Sync {
     fn run(&self, ctx: &Ctx) -> CheckResult;
 }
 
+/// One charter slice an owner act opens through the [`CharterPath`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CharterSlice {
+    /// The specialist (an ID of `[specialists]`) whose charter track the slice takes its next step `S<n>` on.
+    pub specialist: String,
+    /// The slice's title, on one line.
+    pub title: String,
+    /// Slices planned already that this one waits for.
+    pub depends: Vec<String>,
+    /// Earlier entries of the same list that this one waits for, by index: the IDs they are opened as.
+    pub after: Vec<usize>,
+}
+
+/// What [`CharterPath::open`] opened, or under `--plan` would open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OpenedCharter {
+    /// The owner act as recorded, with its provenance.
+    pub act: OwnerAct,
+    /// Whether the act, its records and the plan were written (false under `--plan`).
+    pub recorded: bool,
+    /// The slices, in the order of the list, with the IDs they were given and their depends.
+    pub slices: Vec<PlannedSlice>,
+    /// With `commit`: the plan commit's subject (also under `--plan`), and its SHA once made.
+    pub subject: String,
+    pub sha: String,
+}
+
+/// The charter path (docs/design/specialists.md §9.3): the one way a charter slice enters the plan. Implemented by
+/// caster-state (`StateCharter`, over its `CharterOpening`), used by the hire in caster-adopt.
+pub trait CharterPath: Send + Sync {
+    /// Records the owner act `act` under op `op`, then opens `slices` in order, each as the next step of its
+    /// specialist's charter track, with one `charter.opened` record per slice naming the act, under one hold of the
+    /// ops-dir lock; with `commit`, the plan file is then committed alone. Refused without the owner capability or in
+    /// an agent's environment. Under `--plan` nothing is written and the answer says what would be opened.
+    fn open(
+        &self,
+        ctx: &Ctx,
+        op: &str,
+        act: OwnerAct,
+        slices: &[CharterSlice],
+        commit: bool,
+    ) -> Result<OpenedCharter, CasterError>;
+}
+
 /// The providers of a context. The `caster` lib wires them lazily: constructing one runs nothing.
 #[derive(Clone)]
 pub struct Providers {
@@ -85,6 +132,7 @@ pub struct Providers {
     pub plugins: Arc<dyn PluginSource>,
     pub gate: Arc<dyn GateRunner>,
     pub policy: Arc<dyn PolicySource>,
+    pub charter: Arc<dyn CharterPath>,
 }
 
 impl Providers {

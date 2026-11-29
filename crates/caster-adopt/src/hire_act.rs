@@ -1,5 +1,5 @@
 //! `caster specialist hire <ID> [--from build/hire/<ID>]`: the owner act that adopts a specialist from its draft
-//! (docs/design/specialists.md §6.1). Opening the specialist's preparation slices is a later step (SP9.d).
+//! (docs/design/specialists.md §6.1) and opens its preparation slices.
 //!
 //! 1. Owner only: the owner capability (the `Effect::Owner` wrapper checks it first), no agent marker, and a surface
 //!    whose provenance is known (the CLI's terminal, the desktop app's owner check).
@@ -14,30 +14,44 @@
 //!    the checks `config validate` and `doctor` run). It is appended to `caster.toml` as the draft wrote it (its
 //!    comments kept; `schema` raised to what the block needs), and the new file must parse to the old one plus
 //!    exactly `specialists.<ID>`, so no line of the draft can land in another table.
-//! 5. The plan (unified diffs of `caster.toml` and of every new file) is shown; it applies after `--yes` or a `y` on
-//!    the terminal, as a journaled transaction, under the ops-dir lock.
-//! 6. The paths are committed alone on the integration branch through the gate hook, which must exist (the lock
+//! 5. The charter slices it opens are worked out ([`preparation_slices`]): the Head's slice for each instrument or
+//!    operator of the draft's preparation that the integration worktree lacks, then the preparation's own slices with
+//!    their `depends`. The charter path opens them once without writing (`--plan`), against the config with the
+//!    block in, so whatever it would refuse is refused before anything is written.
+//! 6. The plan (unified diffs of `caster.toml` and of every new file, and the slices) is shown; it applies after
+//!    `--yes` or a `y` on the terminal, as a journaled transaction, under the ops-dir lock.
+//! 7. The paths are committed alone on the integration branch through the gate hook, which must exist (the lock
 //!    released; the index is checked to hold nothing else first). When the commit fails, the index entries and the
 //!    files are put back: nothing is hired. A failure reported after HEAD moved is never put back.
-//! 7. The act `owner.act {act: hire, specialist: <ID>, sha: <the commit>}` is recorded.
+//! 8. Through the charter path (`ctx.providers.charter`, caster-state's `CharterOpening`, the only way a charter
+//!    slice enters the plan), under one hold of the ops-dir lock: the act `owner.act {act: hire, specialist: <ID>,
+//!    sha: <the commit>}`, one `charter.opened` record per slice naming the act's `ts`, then the plan; then the plan
+//!    file is committed alone through the gate.
+//!
+//! The act needs the commit's SHA, so it comes after the commit; a failure between the two leaves the block and the
+//! directory committed with no act and no slice, which changes nothing a lane may do (no record, no charter
+//! exemption, CHARTER_SCOPE at merge). Running the same command again resumes it ([`resume`]): when the committed
+//! block is the draft's, its directory is tracked and no hire act names its commit, it records the act and opens the
+//! slices.
 
 use crate::hire::{HireDraft, load_hire_draft, validate_hire_draft};
 use crate::paths::{self, fwd, git_env, join_rel, project_journal};
 use crate::ui;
 use caster_contracts::adopt::SpecialistHireOutput;
-use caster_contracts::config::FindingLevel;
+use caster_contracts::config::{FindingLevel, ProjectConfig};
+use caster_contracts::flow::Plan;
 use caster_contracts::input::SpecialistHireInput;
-use caster_contracts::ledger::{
-    ActKind, AppProvenance, Event, LedgerLine, OwnerAct, Provenance, Role, Source, TtyProvenance,
-};
+use caster_contracts::ledger::{ActKind, Event, OwnerAct};
 use caster_contracts::{CasterError, ErrorCode};
-use caster_core::config::{PROJECT_FILE, Project, is_specialist_id, lint_project};
+use caster_core::config::{PROJECT_FILE, Project, is_charter_slice, is_specialist_id, lint_project, specialist_of};
 use caster_core::conventions::{CommitKind, Conventions};
+use caster_core::owner::HEAD;
 use caster_io::fsx::{Txn, WriteMode};
 use caster_io::gitx::Git;
-use caster_io::ledger::Ledger;
+use caster_io::ledger::{Filter, Ledger};
 use caster_io::opsfs;
-use caster_op::{Capability, Ctx, EnvFacts, ProjectHandle, Surface};
+use caster_op::{Capability, CharterSlice, Ctx, OpenedCharter, ProjectHandle, Surface};
+use caster_templates::PreparationNeed;
 use std::path::{Path, PathBuf};
 
 /// The op name the act is recorded under.
@@ -51,27 +65,11 @@ fn usage(msg: impl Into<String>) -> CasterError {
     CasterError::new(ErrorCode::Usage, msg)
 }
 
-/// The name a terminal act records: the first of `USERNAME`, `USER` and `LOGNAME` that is set.
-fn user_name(env: &EnvFacts) -> String {
-    ["USERNAME", "USER", "LOGNAME"]
-        .iter()
-        .filter_map(|k| env.get(k))
-        .map(str::trim)
-        .find(|v| !v.is_empty())
-        .unwrap_or("owner")
-        .to_string()
-}
-
-/// The provenance and source of the act on this context's surface: `{tty: {user}}` and `{cli, role: owner}` from
-/// the CLI, `{app: {}}` and `{app: true}` from the desktop app; any other surface is refused.
-fn origin(ctx: &Ctx) -> Result<(Provenance, Source), CasterError> {
+/// Refuses a surface whose provenance the act could not record: the charter path records it as `{tty: {user}}` from
+/// the CLI and `{app: {}}` from the desktop app, and refuses any other, which the hire checks before it writes.
+fn check_surface(ctx: &Ctx) -> Result<(), CasterError> {
     match ctx.surface {
-        Surface::Cli => {
-            let mut tty = TtyProvenance::default();
-            tty.user = user_name(&ctx.env);
-            Ok((Provenance::Tty(tty), Source::cli(OP, Role::Owner)))
-        }
-        Surface::App => Ok((Provenance::App(AppProvenance::default()), Source::app())),
+        Surface::Cli | Surface::App => Ok(()),
         other => Err(CasterError::new(
             ErrorCode::CapabilityDenied,
             format!("a hire is not recorded from the {other:?} surface"),
@@ -197,6 +195,19 @@ fn lint_texts(draft: &HireDraft) -> Result<(), CasterError> {
             e
         })?;
     }
+    // What the preparation puts in the plan: the slices' titles, and the needs' names and paths.
+    let prep = &draft.preparation;
+    let planned = prep
+        .slice
+        .iter()
+        .map(|s| &s.title)
+        .chain(prep.need.iter().flat_map(|n| [&n.name, &n.path]));
+    for text in planned {
+        caster_formats::secrets::guard(text).map_err(|mut e| {
+            e.message = format!("slices.toml of the hire: {}; take it out of the draft", e.message);
+            e
+        })?;
+    }
     Ok(())
 }
 
@@ -292,7 +303,7 @@ fn check_only_the_block(old: &str, new: &str, block: &str, id: &str, raise_to: O
 pub(crate) fn run(ctx: &Ctx, input: SpecialistHireInput) -> Result<SpecialistHireOutput, CasterError> {
     ctx.caps.require(Capability::OwnerAct)?;
     caster_op::refuse_agent_writer(&ctx.env, "specialist hire")?;
-    let (provenance, source) = origin(ctx)?;
+    check_surface(ctx)?;
     let p = ctx.project()?;
     let id = input.id.as_str();
     if !is_specialist_id(id) {
@@ -361,7 +372,30 @@ pub(crate) fn run(ctx: &Ctx, input: SpecialistHireInput) -> Result<SpecialistHir
             ),
         ));
     }
+    // The commits run the gate through this hook; without it the hire would commit ungated (R-GATE-01).
+    let hooks = join_rel(&p.main_root, &base.git.hooks_path);
+    if !hooks.join("pre-commit").is_file() {
+        return Err(CasterError::new(
+            ErrorCode::NotFound,
+            format!(
+                "the gate hook {}/pre-commit is missing, and the hire commits only through the gate",
+                fwd(&hooks)
+            ),
+        )
+        .with_run("caster gate install"));
+    }
+
     let own = format!("{SPECIALISTS_DIR}/{id}");
+    if base.specialists.contains_key(id) {
+        let hired = Hired {
+            root: &root,
+            base: &base,
+            draft: &draft,
+            dir: &dir,
+            own: &own,
+        };
+        return resume(ctx, p, &hired);
+    }
     let own_dir = join_rel(&root, &own);
     match std::fs::symlink_metadata(&own_dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -379,19 +413,6 @@ pub(crate) fn run(ctx: &Ctx, input: SpecialistHireInput) -> Result<SpecialistHir
             format!("{own} is tracked on {branch}: a hire writes a new directory"),
         ));
     }
-    // The commit runs the gate through this hook; without it the hire would commit ungated (R-GATE-01).
-    let hooks = join_rel(&p.main_root, &base.git.hooks_path);
-    if !hooks.join("pre-commit").is_file() {
-        return Err(CasterError::new(
-            ErrorCode::NotFound,
-            format!(
-                "the gate hook {}/pre-commit is missing, and the hire commits only through the gate",
-                fwd(&hooks)
-            ),
-        )
-        .with_run("caster gate install"));
-    }
-
     // The block, validated as the loader and the project's lint check it.
     let added: Vec<_> = validate_hire_draft(&draft, &base)?
         .into_iter()
@@ -457,6 +478,14 @@ pub(crate) fn run(ctx: &Ctx, input: SpecialistHireInput) -> Result<SpecialistHir
     let mut plan = txn.try_plan()?;
     crate::init::relativise(&mut plan, &root);
 
+    // The charter slices, opened once without writing against the config with the block in: what the charter path
+    // refuses is refused now, before anything is written.
+    let ctx_after = with_config(ctx, &after);
+    let slices = preparation_slices(&draft, &after, &root, &planned(p, &after, &root)?);
+    let mut rehearsal = ctx_after.clone();
+    rehearsal.opts.plan = true;
+    let would = open_slices(&rehearsal, id, None, &slices)?;
+
     let conv = Conventions::from_project(&base)?;
     let kind = CommitKind::Owner;
     let mut out = SpecialistHireOutput::default();
@@ -467,10 +496,16 @@ pub(crate) fn run(ctx: &Ctx, input: SpecialistHireInput) -> Result<SpecialistHir
     out.plan = plan;
     out.subject = conv.subject_at(&kind, &format!("hire {id}"), None, ctx.now().date_naive());
     out.branch = branch.clone();
+    out.slices = would.slices;
+    out.plan_subject = would.subject;
     if !ui::confirmed(
         ctx,
         &out.plan,
-        &format!("Hire {id}: write these files and commit them on {}?", out.branch),
+        &format!(
+            "{}Hire {id}: write these files and commit them on {}, then record the act and open these slices?",
+            slices_text(&out.slices),
+            out.branch
+        ),
     ) {
         return Ok(out);
     }
@@ -517,11 +552,308 @@ pub(crate) fn run(ctx: &Ctx, input: SpecialistHireInput) -> Result<SpecialistHir
     };
     out.result = Some(result);
     out.sha = sha.clone();
-    record_act(ctx, &p.ops_dir, id, &sha, provenance, source).map(|act| {
-        out.act = Some(act);
-        out.recorded = true;
-        out
-    })
+    let opened = open_slices(&ctx_after, id, Some(&sha), &slices).map_err(|e| not_opened(p, id, &sha, e))?;
+    fill(&mut out, opened);
+    Ok(out)
+}
+
+/// What a hire whose commit is made has, for [`resume`].
+struct Hired<'a> {
+    root: &'a Path,
+    /// The integration worktree's config, which holds the specialist already.
+    base: &'a ProjectConfig,
+    draft: &'a HireDraft,
+    dir: &'a Path,
+    /// `specialists/<id>`.
+    own: &'a str,
+}
+
+/// A hire whose commit was made but whose act and slices were not recorded (the charter path failed after the
+/// commit), run again: the committed block must be the draft's, the integration branch must hold the commit this hire
+/// made ([`hire_commit`]), and the ledger no hire act of the specialist for that commit (the charter path writes the
+/// act before any record, so no act means nothing of the opening was written; it checks again under its lock). Then
+/// the act is recorded, naming that commit, and the slices are opened, as the hire would have done; nothing is
+/// written to the work tree. Anything else is a specialist the project has already.
+fn resume(ctx: &Ctx, p: &ProjectHandle, h: &Hired) -> Result<SpecialistHireOutput, CasterError> {
+    let id = h.draft.id.as_str();
+    let hired_already = |m: String| CasterError::new(ErrorCode::TxnConflict, m);
+    if h.base.specialists.get(id) != Some(&h.draft.section) {
+        return Err(usage(format!(
+            "{id} is already a specialist of the project, and its block in {PROJECT_FILE} is not the draft's"
+        )));
+    }
+    let Some(sha) = hire_commit(ctx, h.root, h.draft, h.own)? else {
+        return Err(hired_already(format!(
+            "{id} is already a specialist of the project, and no commit of the integration branch is this draft's \
+             hire ({PROJECT_FILE} and exactly the draft's files under {})",
+            h.own
+        )));
+    };
+    if hire_recorded(&p.ops_dir, id, Some(&sha))? {
+        return Err(hired_already(format!(
+            "{id} is hired already: the hire act of commit {} is recorded (caster charter open {id} \"<goal>\" opens \
+             another charter slice)",
+            sha.get(..7).unwrap_or(&sha)
+        )));
+    }
+    let ctx_after = with_config(ctx, h.base);
+    let slices = preparation_slices(h.draft, h.base, h.root, &planned(p, h.base, h.root)?);
+    let mut rehearsal = ctx_after.clone();
+    rehearsal.opts.plan = true;
+    let would = open_slices(&rehearsal, id, Some(&sha), &slices)?;
+    let mut out = SpecialistHireOutput::default();
+    out.id = id.to_string();
+    out.template = h.draft.template.clone();
+    out.draft = fwd(h.dir.strip_prefix(&p.main_root).unwrap_or(h.dir));
+    out.resumed = true;
+    out.branch = h.base.git.integration_branch.trim().to_string();
+    out.sha = sha.clone();
+    out.subject = git_text(ctx, h.root, &["log", "-1", "--format=%s", &sha], "log")?
+        .trim()
+        .to_string();
+    out.slices = would.slices;
+    out.plan_subject = would.subject;
+    if !ui::confirmed_text(
+        ctx,
+        &slices_text(&out.slices),
+        &format!(
+            "{id} was committed in {} with no hire act: record the act and open these slices?",
+            sha.get(..7).unwrap_or(&sha)
+        ),
+    ) {
+        return Ok(out);
+    }
+    let opened = open_slices(&ctx_after, id, Some(&sha), &slices).map_err(|e| not_opened(p, id, &sha, e))?;
+    fill(&mut out, opened);
+    Ok(out)
+}
+
+/// The commit this hire made, if the integration branch holds it: among the latest commits on HEAD that added files
+/// under `own` (`specialists/<id>`), the newest that changed nothing but `caster.toml` and exactly the draft's files
+/// there, each as the draft has it (line endings aside). A later commit that added a file there (an owner's, a
+/// charter slice's merge) is not the hire's.
+fn hire_commit(ctx: &Ctx, root: &Path, draft: &HireDraft, own: &str) -> Result<Option<String>, CasterError> {
+    let norm = |t: &str| t.replace("\r\n", "\n").trim_end_matches('\n').to_string();
+    let log = git_text(
+        ctx,
+        root,
+        &[
+            "--literal-pathspecs",
+            "log",
+            "-n",
+            "20",
+            "--format=%H",
+            "--diff-filter=A",
+            "HEAD",
+            "--",
+            own,
+        ],
+        "log",
+    )?;
+    let mut want: Vec<String> = draft.files.iter().map(|f| format!("{own}/{}", f.path)).collect();
+    want.push(PROJECT_FILE.to_string());
+    want.sort();
+    for sha in log.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let changed = git_text(
+            ctx,
+            root,
+            &["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", sha],
+            "diff-tree",
+        )?;
+        let mut got: Vec<String> = changed
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect();
+        got.sort();
+        if got != want {
+            continue;
+        }
+        let same = draft.files.iter().all(|f| {
+            git_text(ctx, root, &["show", &format!("{sha}:{own}/{}", f.path)], "show")
+                .is_ok_and(|t| norm(&t) == norm(&f.content))
+        });
+        if same {
+            return Ok(Some(sha.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// `ctx` with the project's config as the hire leaves it, which the charter path reads the new specialist from.
+fn with_config(ctx: &Ctx, cfg: &ProjectConfig) -> Ctx {
+    let mut c = ctx.clone();
+    if let Some(p) = c.project.as_mut() {
+        p.config = cfg.clone();
+    }
+    c
+}
+
+/// The plan as the integration worktree (or the ops dir, for an `@ops/` plan) holds it; none when there is no file.
+fn planned(p: &ProjectHandle, cfg: &ProjectConfig, root: &Path) -> Result<Plan, CasterError> {
+    let rel = cfg.paths.plan.trim();
+    let path = match rel.strip_prefix("@ops/") {
+        Some(rest) => join_rel(&p.ops_dir, rest),
+        None => join_rel(root, rel),
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => caster_formats::plan::parse(&text).map_err(|e| e.into_error(ErrorCode::ConfigInvalid)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Plan::default()),
+        Err(e) => Err(CasterError::new(
+            ErrorCode::Io,
+            format!("cannot read {}: {}", path.display(), e.kind()),
+        )),
+    }
+}
+
+/// The title of the Head's slice for a need: `Instrument <name>: <path>` or `Operator <name>: <path>`.
+fn need_title(n: &PreparationNeed) -> String {
+    let kind = if n.kind.trim() == "operator" {
+        "Operator"
+    } else {
+        "Instrument"
+    };
+    format!("{kind} {}: {}", n.name.trim(), n.path.trim())
+}
+
+/// The Head's slice a preparation slice waits for: one planned already, or one of the list by index.
+enum HeadSlice {
+    Planned(String),
+    Listed(usize),
+}
+
+/// The charter slices a hire opens (docs/design/specialists.md §6.1), in order: first the Head's slice for each
+/// instrument or operator of the preparation that nothing holds at its path in the integration worktree and that no
+/// planned slice of the Head's charter track builds already (one with the same title, which the slice waits for
+/// instead), then the preparation's own slices, each waiting for the earlier ones its `depends` name and for the
+/// Head's slices of the needs it is `needed_by`. The draft's slice IDs fix only the order and the depends: each slice
+/// takes the next step of its track (on a new track, the IDs the draft names).
+fn preparation_slices(draft: &HireDraft, cfg: &ProjectConfig, root: &Path, plan: &Plan) -> Vec<CharterSlice> {
+    let mut out: Vec<CharterSlice> = Vec::new();
+    let mut waits: Vec<(&str, HeadSlice)> = Vec::new();
+    for n in &draft.preparation.need {
+        if std::fs::symlink_metadata(join_rel(root, &n.path)).is_ok() {
+            continue;
+        }
+        let title = need_title(n);
+        let head_slice = plan
+            .slice
+            .iter()
+            .find(|s| {
+                s.title.trim() == title && is_charter_slice(cfg, &s.id) && specialist_of(cfg, &s.id) == Some(HEAD)
+            })
+            .map(|s| HeadSlice::Planned(s.id.trim().to_string()));
+        let wait = match head_slice {
+            Some(planned) => planned,
+            None => match out.iter().position(|c| c.title == title) {
+                Some(i) => HeadSlice::Listed(i),
+                None => {
+                    let mut c = CharterSlice::default();
+                    c.specialist = HEAD.to_string();
+                    c.title = title;
+                    out.push(c);
+                    HeadSlice::Listed(out.len() - 1)
+                }
+            },
+        };
+        waits.push((n.needed_by.trim(), wait));
+    }
+    let first = out.len();
+    let listed = &draft.preparation.slice;
+    for (k, s) in listed.iter().enumerate() {
+        let mut c = CharterSlice::default();
+        c.specialist = draft.id.clone();
+        c.title = s.title.trim().to_string();
+        for d in &s.depends {
+            if let Some(j) = listed[..k].iter().position(|e| e.id == *d) {
+                c.after.push(first + j);
+            }
+        }
+        for (by, wait) in &waits {
+            if *by != s.id {
+                continue;
+            }
+            match wait {
+                HeadSlice::Planned(id) if !c.depends.contains(id) => c.depends.push(id.clone()),
+                HeadSlice::Listed(i) if !c.after.contains(i) => c.after.push(*i),
+                _ => {}
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Opens `slices` through the charter path as the act `hire {id, sha}` (no SHA yet when the hire only shows what it
+/// would open), the plan file committed after unless it lives in the ops dir (`@ops/`), which no commit holds.
+fn open_slices(ctx: &Ctx, id: &str, sha: Option<&str>, slices: &[CharterSlice]) -> Result<OpenedCharter, CasterError> {
+    let mut act = OwnerAct::default();
+    act.act = ActKind::Hire;
+    act.specialist = Some(id.to_string());
+    act.sha = sha.map(str::to_string);
+    let commit = ctx
+        .project()
+        .is_ok_and(|p| !p.config.paths.plan.trim().starts_with("@ops/"));
+    ctx.providers.charter.open(ctx, OP, act, slices, commit)
+}
+
+/// The output's act, slices and plan commit from what the charter path opened.
+fn fill(out: &mut SpecialistHireOutput, opened: OpenedCharter) {
+    out.recorded = opened.recorded;
+    out.act = Some(opened.act);
+    out.slices = opened.slices;
+    out.plan_subject = opened.subject;
+    out.plan_sha = opened.sha;
+}
+
+/// Whether the ledger holds a hire act of `id`: for commit `sha` when given, else for any commit.
+fn hire_recorded(ops_dir: &Path, id: &str, sha: Option<&str>) -> Result<bool, CasterError> {
+    let mut f = Filter::default();
+    f.kinds = vec!["owner.act".into()];
+    Ok(Ledger::open(ops_dir)?.read(&f)?.into_iter().any(|l| {
+        matches!(&l.event, Event::OwnerAct(a) if a.act == ActKind::Hire
+            && a.specialist.as_deref() == Some(id)
+            && sha.is_none_or(|sha| a.sha.as_deref() == Some(sha)))
+    }))
+}
+
+/// The error of a charter path that failed after the hire commit. When the act is not recorded, nothing of the
+/// opening is (the act comes first): the error says to run the hire again, which resumes it. When it is, the charter
+/// path's own error says what is left (a plan commit the gate refused, say), and `charter open` opens a slice the
+/// failure left out.
+fn not_opened(p: &ProjectHandle, id: &str, sha: &str, mut e: CasterError) -> CasterError {
+    let short = sha.get(..7).unwrap_or(sha);
+    if hire_recorded(&p.ops_dir, id, Some(sha)).unwrap_or(false) {
+        e.message = format!(
+            "{id} is hired in commit {short} and its hire act is recorded, but opening its slices did not finish: {} \
+             (`caster specialist show {id}` lists its charter slices; `caster charter open {id} \"<goal>\"` opens one)",
+            e.message
+        );
+        return e;
+    }
+    e.message = format!(
+        "{id} is hired in commit {}, but its act and preparation slices were not recorded: {}; run `caster specialist \
+         hire {id}` again to record them",
+        sha.get(..7).unwrap_or(sha),
+        e.message
+    );
+    e
+}
+
+/// The slices a hire opens, one per line, with what each waits for; then a blank line.
+fn slices_text(slices: &[caster_contracts::flow::PlannedSlice]) -> String {
+    let mut text = String::new();
+    for s in slices {
+        text.push_str(&format!("  open {} {}", s.id, s.title));
+        if !s.depends.is_empty() {
+            text.push_str(&format!(" (after {})", s.depends.join(", ")));
+        }
+        text.push('\n');
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text
 }
 
 /// Stages `rels` and commits them through the gate hook in `hooks`, refused when anything else is staged by then.
@@ -581,34 +913,6 @@ fn put_back(
         ),
     };
     e
-}
-
-/// Appends `owner.act {act: hire, specialist, sha}` with its provenance; a failure names the commit made.
-fn record_act(
-    ctx: &Ctx,
-    ops_dir: &Path,
-    id: &str,
-    sha: &str,
-    provenance: Provenance,
-    source: Source,
-) -> Result<OwnerAct, CasterError> {
-    let mut act = OwnerAct::default();
-    act.act = ActKind::Hire;
-    act.specialist = Some(id.to_string());
-    act.sha = Some(sha.to_string());
-    act.provenance = Some(provenance);
-    let line = LedgerLine::new(ctx.now(), source, Event::OwnerAct(act.clone()));
-    Ledger::open(ops_dir)
-        .and_then(|l| l.append_line(&line))
-        .map_err(|mut e| {
-            e.message = format!(
-                "{id} is hired in commit {}, but the hire act was not recorded: {}",
-                sha.get(..7).unwrap_or(sha),
-                e.message
-            );
-            e
-        })?;
-    Ok(act)
 }
 
 #[cfg(test)]

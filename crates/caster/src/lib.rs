@@ -175,6 +175,7 @@ fn providers(user: &UserConfig, home: &ClaudeHome) -> Providers {
         plugins: Arc::new(ClaudePlugins::new(cli)),
         gate: Arc::new(caster_flow::FlowGate),
         policy: Arc::new(caster_hooks::HooksPolicy),
+        charter: Arc::new(caster_state::charter::StateCharter),
     }
 }
 

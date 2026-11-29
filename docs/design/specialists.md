@@ -421,7 +421,7 @@ directory skeleton, commits, records `hire`, and opens the preparation slices wi
 any instruments or operators the template needs that the Head lacks. It flags evidence media the app cannot show
 (video, string tables) as caster work.
 
-As built (SP9.c, `crates/caster-adopt/src/hire_act.rs`; the slices are SP9.d's): `caster specialist hire <id>
+As built (SP9.c and SP9.d, `crates/caster-adopt/src/hire_act.rs`): `caster specialist hire <id>
 [--from build/hire/<id>]` reads the draft only from `build/hire/<id>/` of the main checkout (the ID checked by CFG032's
 grammar first; no link on the way). Every text it commits passes the secret lint. It writes in the integration
 worktree, on the integration branch, with nothing staged, `caster.toml` committed as it is and no `specialists/<id>`
@@ -431,6 +431,21 @@ every write as a diff and applies after `--yes` or a `y` (one journaled transact
 `[commits] owner`, holds those paths only, and when the gate refuses it everything is put back and nothing is hired.
 The act is `owner.act {act: hire, specialist, sha}`, `sha` the hire commit. The project without a Head hires `head`
 first (CFG031).
+
+The slices (SP9.d) open through the charter path `charter open` uses (caster-state's `CharterOpening`, reached
+through the `CharterPath` provider since tier-3 crates never depend on each other), right after the hire commit, as the
+act itself: under one hold of the ops-dir lock, the act, one `charter.opened` record per slice naming the act's `ts`,
+then the plan, committed alone through the gate. First the Head's `HQ0` slice for each `[[need]]` of the preparation
+whose path holds nothing in the integration worktree (one already planned with the same title is waited for instead),
+then the preparation's slices, each the next `S<n>` of its track (on a new track, the draft's IDs), with the draft's
+`depends` and the Head's slice of each need whose `needed_by` names it. The opening is rehearsed without writing before
+anything is written, so its refusals come first. A failure after the commit leaves the block committed with no act and
+no record, which no lane can use (CHARTER_SCOPE, no exemption); the same command run again finds the block committed
+as the draft has it and the commit this hire made (`caster.toml` and exactly the draft's files), and with no hire act
+for that commit records the act and opens the slices. An act naming a commit opens once, checked under the lock.
+`owner::charter_opened` counts a record whose act is the `hire` (with its commit) of the same specialist, or, for the
+Head's slices, the `hire` of any specialist; the hooks' exemption reads the record only, as for `charter open`. The
+goals of `slices.toml` reach no brief yet.
 
 ### 6.2 Preparation
 

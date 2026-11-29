@@ -239,8 +239,9 @@ pub struct RollbackOutput {
 
 /// `specialist hire` (`caster.specialist.hire/1`): the owner act that adopts a specialist from its draft
 /// (docs/design/specialists.md §6.1). The plan shows `caster.toml` and every new file of `specialists/<id>/` as
-/// unified diffs before anything is written; `result` is set once the plan is applied (`--yes`, or a `y` on a
-/// terminal), and then the commit and the act follow.
+/// unified diffs before anything is written, with the charter slices it opens; `result` is set once the plan is
+/// applied (`--yes`, or a `y` on a terminal), and then the commit, the act with the slices, and the plan commit
+/// follow.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -265,8 +266,19 @@ pub struct SpecialistHireOutput {
     pub sha: String,
     /// The `hire` owner act as recorded, with its provenance; none until it is.
     pub act: Option<crate::ledger::OwnerAct>,
-    /// Whether the config block and the directory were written, committed and the act recorded.
+    /// Whether the config block and the directory were committed, the act recorded and the slices opened.
     pub recorded: bool,
+    /// The charter slices the act opens (before it is recorded, the ones it would open), in order, with the IDs and
+    /// `depends` the charter path gives them: the Head's slices for the instruments and operators the template needs
+    /// and the project lacks, then the specialist's preparation slices.
+    pub slices: Vec<crate::flow::PlannedSlice>,
+    /// The commit of the plan file alone that adds them, after the act: its subject (also before it is made) and its
+    /// SHA (empty until it is made).
+    pub plan_subject: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub plan_sha: String,
+    /// Whether this run resumed a hire whose commit was made but whose act and slices were not recorded.
+    pub resumed: bool,
 }
 
 /// `adopt commit` (`caster.adopt.commit/1`).

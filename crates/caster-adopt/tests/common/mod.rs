@@ -1,5 +1,5 @@
 //! Shared test support: a fixture repository, an ops root and a user config beside it, a context whose git calls
-//! run under the fixture's hermetic environment (build plan §1.6), and a recording plugin fake.
+//! run under the fixture's hermetic environment (build plan §1.6), and recording plugin and charter-path fakes.
 
 #![allow(dead_code)]
 
@@ -10,7 +10,7 @@ use caster_contracts::input::{
     InitInput, PluginMode, PresetArg, RollbackInput, SetupInput, UninstallInput, UninstallScope,
 };
 use caster_core::config::Project;
-use caster_op::fakes::{self, FakePlugins};
+use caster_op::fakes::{self, FakeCharter, FakePlugins};
 use caster_op::{Ctx, EnvFacts, Op};
 use caster_testkit::FixtureRepo;
 use std::collections::BTreeMap;
@@ -23,6 +23,8 @@ pub struct World {
     pub ops_root: PathBuf,
     pub user_file: PathBuf,
     pub plugins: Arc<FakePlugins>,
+    /// The charter path every context of this world gets: it writes nothing and records its calls.
+    pub charter: Arc<FakeCharter>,
 }
 
 impl World {
@@ -39,6 +41,7 @@ impl World {
             ops_root,
             user_file,
             plugins: Arc::new(plugins),
+            charter: Arc::new(FakeCharter::new()),
         }
     }
 
@@ -50,6 +53,7 @@ impl World {
             ops_root: self.ops_root.clone(),
             user_file: self.user_file.clone(),
             plugins: self.plugins.clone(),
+            charter: Arc::new(FakeCharter::new()),
         }
     }
 
@@ -78,6 +82,7 @@ impl World {
         ctx.opts.yes = true;
         ctx.opts.config = Some(self.user_file.clone());
         ctx.providers.plugins = self.plugins.clone();
+        ctx.providers.charter = self.charter.clone();
         if let Ok(p) = Project::load(&self.root().join("caster.toml")) {
             ctx.project = Some(p.handle(&ctx.user));
         }

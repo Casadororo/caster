@@ -259,6 +259,7 @@ mod tests {
     use caster_contracts::input::{HoldInput, SliceShowInput};
     use serde::Serialize;
     use std::path::Path;
+    use std::sync::Arc;
 
     crate::declare_output!(Out);
 
@@ -373,6 +374,20 @@ mod tests {
         );
         let id = caster_contracts::ids::SliceId::new("G1-S1", "G1", None);
         assert!(plan.providers.gate.accept(&ctx, &id, Path::new("."), "abc").is_err());
+
+        // The charter path is handed a `--plan` context, whatever context the op passes it.
+        let charter = Arc::new(fakes::FakeCharter::new());
+        let mut wired = ctx.clone();
+        wired.opts.plan = false;
+        wired.providers.charter = charter.clone();
+        let plan = plan_ctx(&wired);
+        let opened = plan
+            .providers
+            .charter
+            .open(&wired, "charter.open", Default::default(), &[], false)
+            .unwrap();
+        assert!(!opened.recorded);
+        assert!(charter.calls().iter().all(|c| c.plan), "{:?}", charter.calls());
     }
 
     fn registry() -> Registry {

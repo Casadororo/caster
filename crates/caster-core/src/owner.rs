@@ -187,11 +187,14 @@ pub fn loosen_well_formed(s: &str) -> bool {
 }
 
 /// Whether an owner act opened the charter slice `id` for `specialist` (docs/design/specialists.md §9.3, R-SPEC-01): a
-/// `charter.opened {id, specialist, act}` record for exactly that slice and specialist, and the owner act it names, a
-/// `charter` act with a provenance for the same specialist whose line's `ts` is the record's `act`. A record whose act
-/// is missing, lacks a provenance, is another kind of act or names another specialist opens nothing, so a ledger line
-/// shaped like a record is not enough on its own (`charter open` writes the act and its records together, under one
-/// hold of the ops-dir lock). One act may open several slices, each with its own record.
+/// `charter.opened {id, specialist, act}` record for exactly that slice and specialist, and the owner act it names,
+/// with a provenance, whose line's `ts` is the record's `act`: a `charter` act for the same specialist, or the `hire`
+/// act of the same specialist (its preparation slices, §6.1). A hire also opens the Head's charter slices for the
+/// instruments and operators its template needs and the Head lacks, so a record of the Head's slice counts with the
+/// `hire` act of any specialist too. A record whose act is missing, lacks a provenance, is another kind of act or
+/// names another specialist opens nothing, so a ledger line shaped like a record is not enough on its own (`charter
+/// open` and the hire write the act and its records together, under one hold of the ops-dir lock). One act may open
+/// several slices, each with its own record.
 pub fn charter_opened(events: &[LedgerLine], id: &str, specialist: &str) -> bool {
     let (id, specialist) = (id.trim(), specialist.trim());
     if id.is_empty() || specialist.is_empty() {
@@ -206,10 +209,23 @@ pub fn charter_opened(events: &[LedgerLine], id: &str, specialist: &str) -> bool
         };
         c.id.trim() == id
             && c.specialist.trim() == specialist
-            && acts(events).any(|(line, a)| {
-                a.act == ActKind::Charter && a.specialist.as_deref().map(str::trim) == Some(specialist) && line.ts == at
-            })
+            && acts(events).any(|(line, a)| line.ts == at && opens_charter_of(a, specialist))
     })
+}
+
+/// Whether the owner act `a` is one that opens charter slices of `specialist`: its `charter` act, its `hire` act, or,
+/// for the Head, the `hire` act of any specialist (see [`charter_opened`]). A `hire` act counts only with the commit
+/// it names, as every hire records one.
+fn opens_charter_of(a: &OwnerAct, specialist: &str) -> bool {
+    let named = a.specialist.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    match a.act {
+        ActKind::Charter => named == Some(specialist),
+        ActKind::Hire => {
+            a.sha.as_deref().is_some_and(|s| !s.trim().is_empty())
+                && (named == Some(specialist) || (named.is_some() && specialist == HEAD))
+        }
+        _ => false,
+    }
 }
 
 /// `a\b` and `./a/b` as `a/b`.
@@ -1032,6 +1048,48 @@ mod tests {
         for (n, ev) in refused.iter().enumerate() {
             assert!(!charter_opened(ev, "DOC0-S1", "alpha"), "case {n}");
         }
+        // The hire opens its specialist's preparation and the Head's instrument slices; not another's charter.
+        let hire = |specialist: &str| {
+            let mut a = act(ActKind::Hire, None);
+            a.specialist = Some(specialist.into());
+            a.sha = Some("0123456789abcdef0123456789abcdef01234567".into());
+            a
+        };
+        let hired = vec![
+            line(5, hire("alpha"), true),
+            record(5, "DOC0-S1", "alpha", 5),
+            record(5, "CORE0-S2", HEAD, 5),
+            record(5, "ART0-S1", "beta", 5),
+        ];
+        assert!(charter_opened(&hired, "DOC0-S1", "alpha"));
+        assert!(charter_opened(&hired, "CORE0-S2", HEAD));
+        assert!(!charter_opened(&hired, "ART0-S1", "beta"), "another specialist's hire");
+        let refused = [
+            vec![line(5, hire("alpha"), false), record(5, "DOC0-S1", "alpha", 5)],
+            vec![line(4, hire("alpha"), true), record(5, "DOC0-S1", "alpha", 5)],
+            vec![line(5, hire(""), true), record(5, "CORE0-S2", HEAD, 5)],
+            vec![line(5, hire("beta"), true), record(5, "DOC0-S1", "alpha", 5)],
+            vec![
+                line(
+                    5,
+                    {
+                        let mut a = hire("alpha");
+                        a.sha = None;
+                        a
+                    },
+                    true,
+                ),
+                record(5, "DOC0-S1", "alpha", 5),
+                record(5, "CORE0-S2", HEAD, 5),
+            ],
+        ];
+        for (n, ev) in refused.iter().enumerate() {
+            assert!(
+                !charter_opened(ev, "DOC0-S1", "alpha") && !charter_opened(ev, "CORE0-S2", HEAD),
+                "hire case {n}"
+            );
+        }
+
         let mut garbled = ev.clone();
         if let Event::CharterOpened(c) = &mut garbled[1].event {
             c.act = "yesterday".into();

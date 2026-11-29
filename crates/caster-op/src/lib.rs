@@ -5,8 +5,8 @@
 //! - [`Registry`]: every op, with the wrappers that check effects and capabilities before an op runs.
 //! - [`Ctx`]: what an op runs with: the project, the user config, the captured environment ([`EnvFacts`], the
 //!   only environment access outside the `caster` lib), the [`Capabilities`], the clock and the providers.
-//! - The provider traits through which every other crate reaches Claude Code, the gate, the policy and the
-//!   doctor checks, so tier-3 crates never depend on each other (architecture §2).
+//! - The provider traits through which every other crate reaches Claude Code, the gate, the policy, the charter
+//!   path and the doctor checks, so tier-3 crates never depend on each other (architecture §2).
 //! - [`fakes`]: test doubles for every provider, and [`fakes::git_test_env`], the hermetic git environment.
 
 mod ctx;
@@ -25,7 +25,8 @@ pub use env::{
 };
 pub use output::{RenderOpts, RenderText, Rendered, data_warnings, render, render_json};
 pub use providers::{
-    Clock, DoctorCheck, GateRunner, PluginSource, PolicySource, Providers, QuotaSource, SessionSource, TranscriptSource,
+    CharterPath, CharterSlice, Clock, DoctorCheck, GateRunner, OpenedCharter, PluginSource, PolicySource, Providers,
+    QuotaSource, SessionSource, TranscriptSource,
 };
 pub use registry::{OpEntry, Registry, check_effect, redact_error, set_error_redactor};
 

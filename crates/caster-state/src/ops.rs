@@ -1177,7 +1177,7 @@ fn flag_word(f: Flag) -> &'static str {
     }
 }
 
-fn act_word(a: ActKind) -> &'static str {
+pub(crate) fn act_word(a: ActKind) -> &'static str {
     match a {
         ActKind::Hold => "hold",
         ActKind::Go => "go",

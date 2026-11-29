@@ -2,8 +2,9 @@
 //! lanes may change its canon and exam, open only by an owner act.
 //!
 //! `slice new` and a plan step refuse every charter ID ([`caster_core::config::is_charter_slice`]); a
-//! [`CharterOpening`] is the one path that adds one: `charter open` now, and the hire's preparation slices later
-//! (§6.1). It is no registry op, so no input of an op an agent may run reaches it, and it refuses without the owner
+//! [`CharterOpening`] is the one path that adds one: `charter open`, and the hire's preparation slices (§6.1), which
+//! caster-adopt reaches through the `CharterPath` provider ([`StateCharter`]), as tier-3 crates never depend on
+//! each other. It is no registry op, so no input of an op an agent may run reaches it, and it refuses without the owner
 //! capability itself, so only the process of an owner act (the owner's terminal, or the desktop app's owner check)
 //! gets past [`CharterOpening::begin`]. The engine's own process lacks that capability too: the design's "the engine
 //! adds the slice in its own process" is the owner act's process here, which needs no engine step and works with the
@@ -28,7 +29,7 @@ use caster_contracts::{CasterError, ErrorCode};
 use caster_core::ids::IdGrammar;
 use caster_io::ledger::{Filter, Ledger};
 use caster_io::opsfs::OpsLock;
-use caster_op::{Capability, Ctx, ProjectHandle};
+use caster_op::{Capability, CharterPath, CharterSlice, Ctx, OpenedCharter, ProjectHandle};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -78,7 +79,9 @@ pub struct Opened {
 impl<'a> CharterOpening<'a> {
     /// Starts an opening for the owner act `act`, recorded under op `op`: refused without the owner capability or in
     /// an agent's environment, then the ops-dir lock is taken and the plan and the ledger's `charter.opened` records
-    /// are read.
+    /// are read. An act that names a commit (`sha`, a hire's) opens once: refused (`TXN_CONFLICT`) when the ledger
+    /// holds an act of the same kind for the same specialist and commit, checked under the lock, so two runs of one
+    /// act never both record it.
     pub fn begin(ctx: &'a Ctx, op: &'a str, act: OwnerAct) -> Result<Self, CasterError> {
         ctx.caps.require(Capability::OwnerAct)?;
         caster_op::refuse_agent_writer(&ctx.env, "opening a charter slice")?;
@@ -86,6 +89,26 @@ impl<'a> CharterOpening<'a> {
         let grammar = IdGrammar::from_cfg(&project.config.ids)?;
         let lock = caster_io::opsfs::lock(&project.ops_dir)?;
         let ledger = Ledger::open(&project.ops_dir)?;
+        if let Some(sha) = act.sha.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut acts = Filter::default();
+            acts.kinds = vec![Event::OwnerAct(OwnerAct::default()).kind().to_string()];
+            let again = ledger.read(&acts)?.into_iter().any(|l| {
+                matches!(&l.event, Event::OwnerAct(a) if a.act == act.act
+                    && a.specialist == act.specialist
+                    && a.sha.as_deref().map(str::trim) == Some(sha))
+            });
+            if again {
+                return Err(CasterError::new(
+                    ErrorCode::TxnConflict,
+                    format!(
+                        "the {} act of {} for commit {} is recorded already",
+                        crate::ops::act_word(act.act),
+                        act.specialist.as_deref().unwrap_or("the project"),
+                        sha.get(..7).unwrap_or(sha)
+                    ),
+                ));
+            }
+        }
         let (plan_path, plan) = owner::plan_text(project)?;
         let mut taken: BTreeMap<String, u64> = BTreeMap::new();
         for s in owner::parse_plan(&plan)?.slice {
@@ -161,6 +184,11 @@ impl<'a> CharterOpening<'a> {
         let title = title.trim();
         if title.is_empty() || title.contains(['\n', '\r']) {
             return Err(usage(format!("the title of {id} must be one non-empty line")));
+        }
+        if title.chars().count() > TITLE_MAX {
+            return Err(usage(format!(
+                "the title of {id} is over {TITLE_MAX} characters, a plan step's limit on titles"
+            )));
         }
         let planned = owner::parse_plan(&self.plan)?;
         let mut deps: Vec<String> = Vec::new();
@@ -275,6 +303,47 @@ impl<'a> CharterOpening<'a> {
             }
         }
         out.slices = slices;
+        Ok(out)
+    }
+}
+
+/// The charter path the `caster` lib wires (`caster_op::CharterPath`): one [`CharterOpening`] for the whole list,
+/// each slice's `after` entries resolved to the IDs this opening gave them, so the IDs and depends come from the
+/// real opening, never from a rehearsal of it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StateCharter;
+
+impl CharterPath for StateCharter {
+    fn open(
+        &self,
+        ctx: &Ctx,
+        op: &str,
+        act: OwnerAct,
+        slices: &[CharterSlice],
+        commit: bool,
+    ) -> Result<OpenedCharter, CasterError> {
+        let mut opening = CharterOpening::begin(ctx, op, act)?;
+        let mut ids: Vec<String> = Vec::new();
+        for (n, s) in slices.iter().enumerate() {
+            let mut depends = s.depends.clone();
+            for &i in &s.after {
+                let Some(id) = ids.get(i) else {
+                    return Err(CasterError::new(
+                        ErrorCode::Internal,
+                        format!("charter slice {n} waits for entry {i}, which is not an earlier one"),
+                    ));
+                };
+                depends.push(id.clone());
+            }
+            ids.push(opening.open(&s.specialist, &s.title, &depends)?);
+        }
+        let done = opening.finish(commit)?;
+        let mut out = OpenedCharter::default();
+        out.act = done.act;
+        out.recorded = done.recorded;
+        out.slices = done.slices;
+        out.subject = done.subject;
+        out.sha = done.sha;
         Ok(out)
     }
 }
