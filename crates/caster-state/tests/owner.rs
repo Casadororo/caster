@@ -716,6 +716,10 @@ fn charter_open_records_act_and_adds_next_slice() {
     assert_eq!(out.json["recorded"], true, "{}", out.json);
     assert_eq!(out.json["slice"]["id"], "DOC0-S4");
     assert_eq!(out.json["slice"]["title"], "tighten the canon");
+    assert_eq!(
+        out.json["slice"]["goal"], "tighten the canon",
+        "the goal, for the brief"
+    );
     assert_eq!(out.json["plan_path"], "docs/process/plan.toml");
     assert!(out.json.get("sha").is_none(), "no commit asked for: {}", out.json);
 
@@ -741,6 +745,7 @@ fn charter_open_records_act_and_adds_next_slice() {
     let planned = plan_of(&w);
     let s = planned.slice.iter().find(|s| s.id == "DOC0-S4").expect("planned");
     assert_eq!(s.title, "tighten the canon");
+    assert_eq!(s.goal, "tighten the canon", "the brief step quotes it");
     assert!(s.depends.is_empty());
     assert_eq!(s.executor, caster_core::conventions::PRIMARY_EXECUTOR);
 
@@ -907,19 +912,46 @@ fn charter_path_opens_a_list_once_per_act_commit() {
         a.sha = Some("0123456789abcdef0123456789abcdef01234567".into());
         a
     };
-    let slice = |specialist: &str, title: &str, after: Vec<usize>| {
+    let slice = |specialist: &str, title: &str, goal: &str, after: Vec<usize>| {
         let mut s = CharterSlice::default();
         s.specialist = specialist.into();
         s.title = title.into();
+        s.goal = goal.into();
         s.after = after;
         s
     };
-    let list = [
-        slice("head", "an instrument", vec![]),
-        slice("alpha", "first", vec![]),
-        slice("alpha", "second", vec![1, 0]),
-    ];
     let before = owner_acts(&w);
+    // A goal over the limit is refused, whichever slice holds it, before anything is written.
+    let long = "x".repeat(caster_state::charter::GOAL_MAX + 1);
+    let err = StateCharter
+        .open(
+            &ctx,
+            "specialist.hire",
+            hire(),
+            &[
+                slice("alpha", "first", "", vec![]),
+                slice("alpha", "second", &long, vec![0]),
+            ],
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Usage, "{}", err.message);
+    assert!(err.message.contains("goal"), "{}", err.message);
+    assert_eq!(
+        (owner_acts(&w), plan_of(&w).slice.len()),
+        (before, 2),
+        "nothing written"
+    );
+    let list = [
+        slice("head", "an instrument", "Measures one thing.", vec![]),
+        slice(
+            "alpha",
+            "first",
+            "\r\n  Read the dossier.\r\nWrite\u{200B} the \u{202E}canon.\u{1b}[0m\u{E0041}  \n\n",
+            vec![],
+        ),
+        slice("alpha", "second", "", vec![1, 0]),
+    ];
     let done = StateCharter
         .open(&ctx, "specialist.hire", hire(), &list, false)
         .expect("opens");
@@ -937,6 +969,18 @@ fn charter_path_opens_a_list_once_per_act_commit() {
         ],
         "DOC0-S3 has a record already"
     );
+    // Each slice keeps its own goal in its plan entry, as a plan holds one: `\n` breaks, no control, invisible or
+    // bidi character, no blank line first or last, no trailing blanks.
+    let goals: Vec<(String, String)> = plan_of(&w).slice.into_iter().skip(2).map(|s| (s.id, s.goal)).collect();
+    let want: Vec<(String, String)> = [
+        ("CORE0-S1", "Measures one thing."),
+        ("DOC0-S4", "  Read the dossier.\nWrite the canon.[0m"),
+        ("DOC0-S5", ""),
+    ]
+    .into_iter()
+    .map(|(id, g)| (id.to_string(), g.to_string()))
+    .collect();
+    assert_eq!(goals, want, "the goals, each with its own slice");
     assert_eq!(owner_acts(&w), before + 1);
     let records = opened(&w);
     let act_at = records.last().expect("a record").1.act.clone();

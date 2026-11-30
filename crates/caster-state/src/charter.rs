@@ -36,6 +36,9 @@ use std::path::PathBuf;
 /// The longest goal `charter open` takes: it is the slice's title, held to a plan step's limit on titles.
 const TITLE_MAX: usize = 200;
 
+/// The most characters of a charter slice's goal (its plan entry's `goal`, which the brief step quotes).
+pub const GOAL_MAX: usize = 4000;
+
 /// The op name `charter open` records its lines under.
 const OP: &str = "charter.open";
 
@@ -136,11 +139,18 @@ impl<'a> CharterOpening<'a> {
         })
     }
 
-    /// Opens the next charter slice of `specialist` (an ID of `[specialists]`) with `title` (on one line) and
-    /// `depends` (each a slice planned already, or opened earlier in this opening), and returns its ID. Refused when
-    /// the specialist's `charter` makes no charter ID of the project's grammar that is that specialist's alone
-    /// ([`caster_core::config::specialist_of`], as the merge and the hooks resolve it).
-    pub fn open(&mut self, specialist: &str, title: &str, depends: &[String]) -> Result<String, CasterError> {
+    /// Opens the next charter slice of `specialist` (an ID of `[specialists]`) with `title` (on one line), `goal`
+    /// (what it must produce, for its brief, kept as [`goal_text`] gives it, at most [`GOAL_MAX`] characters; empty:
+    /// none) and `depends` (each a slice planned already, or opened earlier in this opening), and returns its ID.
+    /// Refused when the specialist's `charter` makes no charter ID of the project's grammar that is that specialist's
+    /// alone ([`caster_core::config::specialist_of`], as the merge and the hooks resolve it).
+    pub fn open(
+        &mut self,
+        specialist: &str,
+        title: &str,
+        goal: &str,
+        depends: &[String],
+    ) -> Result<String, CasterError> {
         let cfg = &self.project.config;
         let Some(section) = cfg.specialists.get(specialist) else {
             return Err(CasterError::new(
@@ -190,6 +200,10 @@ impl<'a> CharterOpening<'a> {
                 "the title of {id} is over {TITLE_MAX} characters, a plan step's limit on titles"
             )));
         }
+        let goal = goal_text(goal);
+        if goal.chars().count() > GOAL_MAX {
+            return Err(usage(format!("the goal of {id} is over {GOAL_MAX} characters")));
+        }
         let planned = owner::parse_plan(&self.plan)?;
         let mut deps: Vec<String> = Vec::new();
         for d in depends.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
@@ -206,6 +220,7 @@ impl<'a> CharterOpening<'a> {
         let mut s = PlannedSlice::default();
         s.id = id.clone();
         s.title = title.to_string();
+        s.goal = goal;
         s.depends = deps;
         s.executor = caster_core::conventions::PRIMARY_EXECUTOR.to_string();
         self.plan = caster_formats::plan::add(&self.plan, &s).map_err(|e| match e {
@@ -335,7 +350,7 @@ impl CharterPath for StateCharter {
                 };
                 depends.push(id.clone());
             }
-            ids.push(opening.open(&s.specialist, &s.title, &depends)?);
+            ids.push(opening.open(&s.specialist, &s.title, &s.goal, &depends)?);
         }
         let done = opening.finish(commit)?;
         let mut out = OpenedCharter::default();
@@ -345,6 +360,30 @@ impl CharterPath for StateCharter {
         out.subject = done.subject;
         out.sha = done.sha;
         Ok(out)
+    }
+}
+
+/// A goal as a plan entry keeps it: each line break as `\n` (a `\r\n`, a `\r` and the Unicode line and paragraph
+/// separators too), no other control character but a tab and no invisible or bidi character
+/// ([`caster_formats::invisible`]: the owner confirms what the brief writer will read), no trailing blanks on a
+/// line, and no blank line first or last.
+pub fn goal_text(goal: &str) -> String {
+    let unified = goal.replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n");
+    let lines: Vec<String> = unified
+        .split('\n')
+        .map(|l| {
+            l.chars()
+                .filter(|c| !caster_formats::invisible(*c) || *c == '\t')
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect();
+    let first = lines.iter().position(|l| !l.trim().is_empty());
+    let last = lines.iter().rposition(|l| !l.trim().is_empty());
+    match (first, last) {
+        (Some(a), Some(b)) => lines[a..=b].join("\n"),
+        _ => String::new(),
     }
 }
 
@@ -367,9 +406,9 @@ fn note(grammar: &IdGrammar, taken: &mut BTreeMap<String, u64>, id: &str) {
 
 /// `charter open <SPECIALIST> <GOAL>` (an owner act, specialists §9.3): records the act (`charter`, the specialist's
 /// ID in `specialist`, the goal in `reason`) and opens the specialist's next charter slice with the goal as its
-/// title. The goal is kept on one line, without control characters, in both. The specialist is named by ID or
-/// display name, as `request` names one; a retired (paused) one may have its charter opened, as the slice starts
-/// nothing while it is paused.
+/// title and its plan entry's `goal`, which the slice's brief step quotes as data. The goal is kept on one line,
+/// without control characters, in all three. The specialist is named by ID or display name, as `request` names one;
+/// a retired (paused) one may have its charter opened, as the slice starts nothing while it is paused.
 pub(crate) fn charter_open(
     ctx: &Ctx,
     specialist: &str,
@@ -398,7 +437,7 @@ pub(crate) fn charter_open(
     let mut act = owner::act(ActKind::Charter, Some(&title));
     act.specialist = Some(id.to_string());
     let mut opening = CharterOpening::begin(ctx, OP, act)?;
-    opening.open(id, &title, &[])?;
+    opening.open(id, &title, &title, &[])?;
     let done = opening.finish(commit)?;
     let mut out = CharterOpenOutput::default();
     out.act = done.act;

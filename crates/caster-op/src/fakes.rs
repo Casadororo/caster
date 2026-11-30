@@ -495,6 +495,7 @@ impl CharterPath for FakeCharter {
             let mut s = PlannedSlice::default();
             s.id = format!("{}#{}", c.specialist, n + 1);
             s.title = c.title.clone();
+            s.goal = c.goal.clone();
             s.depends = c.depends.clone();
             s.depends.extend(c.after.iter().filter_map(|i| ids.get(*i).cloned()));
             ids.push(s.id.clone());

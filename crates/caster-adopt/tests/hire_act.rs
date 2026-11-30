@@ -237,6 +237,17 @@ fn hire_writes_block_and_skeleton_commits_and_records_the_act() {
         ]
     );
     assert!(call.slices.iter().all(|s| s.depends.is_empty()));
+    // Each slice's goal, for its brief: the Head's the need's purpose, each preparation slice its own.
+    let goals: Vec<&str> = call.slices.iter().map(|s| s.goal.as_str()).collect();
+    let mut want = vec![prep.need[0].purpose.trim()];
+    want.extend(prep.slice.iter().map(|s| s.goal.trim()));
+    assert_eq!(goals, want);
+    assert!(goals.iter().all(|g| !g.is_empty()));
+    assert_eq!(
+        out.slices[1].goal,
+        prep.slice[0].goal.trim(),
+        "the output's slices carry them"
+    );
     assert_eq!(
         out.slices.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
         ["head#1", "alpha#2", "alpha#3", "alpha#4", "alpha#5"]
@@ -359,6 +370,23 @@ fn hire_refuses_a_secret_in_a_slice_title() {
     assert!(!e.message.contains(&token));
     assert!(w.charter.calls().is_empty());
     assert_eq!(state(&w), before);
+    // A goal and a need's purpose go into the plan too, for the briefs.
+    for prep in [
+        format!(
+            "[[slice]]\nid = \"ALP0-S1\"\ntitle = \"Research\"\ngoal = \"\"\"\nWrite the dossier.\nsee {token}\"\"\"\n"
+        ),
+        format!(
+            "[[slice]]\nid = \"ALP0-S1\"\ntitle = \"Research\"\n\n[[need]]\nkind = \"instrument\"\nname = \"probe\"\n\
+             path = \"tools/proof/probe\"\npurpose = \"Reads {token}.\"\n"
+        ),
+    ] {
+        w.write("build/hire/alpha/slices.toml", &prep);
+        let e = hire(&owner_ctx(&w), "alpha", None).expect_err("a secret in a goal or a purpose");
+        assert_eq!(e.code, ErrorCode::SecretDetected, "{prep}: {e:?}");
+        assert!(e.message.contains("slices.toml"), "{}", e.message);
+        assert!(w.charter.calls().is_empty());
+        assert_eq!(state(&w), before);
+    }
 }
 
 #[test]

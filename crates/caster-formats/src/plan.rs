@@ -8,12 +8,18 @@ use crate::secrets;
 use caster_contracts::flow::{Plan, PlannedSlice};
 use std::collections::BTreeSet;
 
-/// Parses the plan. Every slice needs an `id`, and no ID appears twice.
+/// Parses the plan. Every slice needs an `id`, and no ID appears twice. A slice's `goal` reads with `\n` line
+/// breaks whatever the file's are (a file with `\r\n` holds them inside a multi-line string too).
 pub fn parse(text: &str) -> Result<Plan, FormatError> {
-    let plan: Plan = toml::from_str(text).map_err(|e| FormatError::Syntax {
+    let mut plan: Plan = toml::from_str(text).map_err(|e| FormatError::Syntax {
         line: e.span().map_or(1, |s| line_at(text, s.start)),
         message: e.message().trim().to_string(),
     })?;
+    for s in &mut plan.slice {
+        if s.goal.contains('\r') {
+            s.goal = s.goal.replace("\r\n", "\n");
+        }
+    }
     let mut seen = BTreeSet::new();
     for (i, s) in plan.slice.iter().enumerate() {
         if s.id.trim().is_empty() {

@@ -21,6 +21,28 @@ pub mod stream;
 
 use caster_contracts::{CasterError, ErrorCode};
 
+/// A character that hides text, or reorders what a reader sees against what a model reads, in words quoted into a
+/// prompt or shown for a confirmation: a control character (Unicode Cc), the soft hyphen (U+00AD), the Arabic letter
+/// mark (U+061C), the Mongolian vowel separator (U+180E), the zero-width and direction marks (U+200B-U+200F), the
+/// line and paragraph separators and the bidi embeddings and overrides (U+2028-U+202E), the word joiner, invisible
+/// operators and bidi isolates (U+2060-U+2069), the byte order mark (U+FEFF), the interlinear annotation marks
+/// (U+FFF9-U+FFFB) and the tag characters (U+E0000-U+E007F), which spell invisible ASCII.
+pub fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// A format that does not parse, or a write the format refuses.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]

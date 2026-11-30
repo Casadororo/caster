@@ -209,12 +209,17 @@ fn member_line(cfg: &ProjectConfig, id: &str) -> String {
     line
 }
 
-/// A text quoted for a prompt: every line after `> `, so the owner's words read as data.
-fn quoted(text: &str) -> String {
+/// A text quoted for a prompt: every line after `> `, so the owner's words read as data (also a slice's title and
+/// goal in its brief step's prompt). Control characters but a tab and invisible or bidi characters
+/// ([`caster_formats::invisible`]) are dropped, so nothing hidden rides along.
+pub(crate) fn quoted(text: &str) -> String {
     text.replace(['\u{2028}', '\u{2029}'], "\n")
         .lines()
         .map(|l| {
-            let l: String = l.chars().filter(|c| !c.is_control() || *c == '\t').collect();
+            let l: String = l
+                .chars()
+                .filter(|c| !caster_formats::invisible(*c) || *c == '\t')
+                .collect();
             let l = l.trim_end();
             if l.is_empty() {
                 ">".to_string()

@@ -85,6 +85,8 @@ pub struct CharterSlice {
     pub specialist: String,
     /// The slice's title, on one line.
     pub title: String,
+    /// What the slice must produce, for its brief (may span lines); empty: none.
+    pub goal: String,
     /// Slices planned already that this one waits for.
     pub depends: Vec<String>,
     /// Earlier entries of the same list that this one waits for, by index: the IDs they are opened as.

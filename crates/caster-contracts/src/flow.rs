@@ -168,6 +168,11 @@ pub struct PlannedSlice {
     /// The owner request (`R<n>`) this slice answers; empty: none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub request: String,
+    /// What the slice must produce, for its brief (docs/design/specialists.md §6.1, §9.3): a charter slice's, from
+    /// the preparation's `goal` on a hire (the need's `purpose` for a Head's slice) or the owner's goal on `charter
+    /// open`. The brief step quotes it line by line as data. Empty: none (a plan written before it had none).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub goal: String,
     /// Why intake routed the slice where it did; absent when no routing decided it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<SliceRoute>,

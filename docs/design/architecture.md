@@ -796,7 +796,7 @@ The rendered Markdown keeps the origin format:
 - **DECISIONS entry:** `## 2026-11-01 — Q3 Retry policy` followed by `Decision: b — <text>. Source: owner prompt (session 1a2b…). Affects: G2-S4.`
   - The file is append-only. `doctor DEC001` checks this in history.
 - **Queue note:** `queue/2026-11-01.md` contains lines of the form `- 14:05 <text>`.
-- **plan.toml:** `[[slice]] id, title, depends = [], executor = "claude", gate = "", touches = []`.
+- **plan.toml:** `[[slice]] id, title, depends = [], executor = "claude", gate = "", touches = []`; a charter slice adds `goal` (what it must produce, for its brief; specialists §6.1), and each optional key is left out when empty, so an older plan reads as it is.
 - **gate.log:** `pass|fail <tree> <full|fast> <seconds> <iso-ts> <verify-sha8>`.
   - A pass counts only for the same tree and the same verify command digest.
   - `verify-sha8` is a digest of the verify **command string**, not of the scripts or tools it runs; changing a script the command calls does not invalidate old passes.

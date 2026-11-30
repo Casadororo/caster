@@ -782,3 +782,42 @@ fn plan_toml_roundtrips_class_request_route() {
     assert!(!text.contains("class") && !text.contains("request") && !text.contains("route"));
     assert!(plan::parse(PLAN).unwrap().slice[0].route.is_none());
 }
+
+#[test]
+fn plan_toml_roundtrips_a_charter_slice_goal_and_reads_a_plan_without_one() {
+    // A plan as a hire wrote it before slices had goals: no `goal` key anywhere.
+    let before = "[[slice]]\nid = \"HQ0-S1\"\ntitle = \"Instrument run-checks: tools/proof/run-checks\"\ndepends = []\n\
+                  executor = \"claude\"\ngate = \"\"\ntouches = []\n\n[[slice]]\nid = \"ALP0-S1\"\n\
+                  title = \"Research\"\ndepends = [\"HQ0-S1\"]\nexecutor = \"claude\"\ngate = \"\"\ntouches = []\n\
+                  class = \"core\"\nroute = { rule = \"named\", why = \"the request names it\" }\n";
+    let old = plan::parse(before).unwrap();
+    assert_eq!(old.slice.len(), 2);
+    assert!(old.slice.iter().all(|s| s.goal.is_empty()), "{old:?}");
+    assert_eq!(old.slice[1].route.as_ref().unwrap().rule, "named");
+
+    // A goal over several lines, with what TOML must escape, lands inside its own `[[slice]]` and reads back as is.
+    let mut s = PlannedSlice::default();
+    s.id = "ALP0-S2".into();
+    s.title = "Canon".into();
+    s.depends = vec!["ALP0-S1".into()];
+    s.goal = "Write canon/charter.md from the dossier.\n\n\"Quoted\", a \\ backslash, ''' and \"\"\" too.\n\
+              [[slice]]\nid = \"X1-S1\""
+        .into();
+    let mut route = caster_contracts::flow::SliceRoute::default();
+    route.rule = "named".into();
+    route.why = "after the goal".into();
+    s.route = Some(route);
+    let text = plan::add(before, &s).unwrap();
+    assert!(text.starts_with(before), "the existing text is kept as is");
+    let again = plan::parse(&text).unwrap();
+    assert_eq!(again.slice.len(), 3, "{text}");
+    assert_eq!(again.slice[2], s, "{text}");
+    assert_eq!(plan::parse(&plan::render(&again).unwrap()).unwrap(), again);
+    // A plan file with `\r\n` line breaks keeps them inside the multi-line string; the goal reads the same.
+    let crlf = plan::add(&before.replace('\n', "\r\n"), &s).unwrap();
+    assert_eq!(plan::parse(&crlf).unwrap().slice[2], s, "{crlf}");
+    // A slice with no goal writes no `goal` key, as before.
+    let mut plain = PlannedSlice::default();
+    plain.id = "ALP0-S3".into();
+    assert!(!plan::add(before, &plain).unwrap().contains("goal"));
+}

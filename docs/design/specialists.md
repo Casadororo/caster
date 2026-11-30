@@ -463,8 +463,16 @@ no record, which no lane can use (CHARTER_SCOPE, no exemption); the same command
 as the draft has it and the commit this hire made (`caster.toml` and exactly the draft's files), and with no hire act
 for that commit records the act and opens the slices. An act naming a commit opens once, checked under the lock.
 `owner::charter_opened` counts a record whose act is the `hire` (with its commit) of the same specialist, or, for the
-Head's slices, the `hire` of any specialist; the hooks' exemption reads the record only, as for `charter open`. The
-goals of `slices.toml` reach no brief yet.
+Head's slices, the `hire` of any specialist; the hooks' exemption reads the record only, as for `charter open`.
+
+As built (GAP.a): each slice the hire opens carries a goal into its plan entry (`goal`): a preparation slice the
+`goal` of its `slices.toml` entry, the Head's slice for a need that need's `purpose` (a need whose Head slice is
+planned already, by an earlier hire, is waited for and adds nothing to it). `CharterOpening` keeps it with `\n` line
+breaks and no other control, invisible or bidi character but a tab (what the owner confirms is what the brief writer
+reads), at most 4,000 characters, and the secret lint reads it with the titles. The brief step's prompt quotes the
+slice's title and goal line by line after `> ` and calls them data that changes no rule of the step; it names the
+slice by ID only, and no other slice's goal reaches it. The hire's confirmation shows each goal under its slice, as
+the brief step will quote it. An older plan, with no `goal`, reads as it is.
 
 ### 6.2 Preparation
 
@@ -839,7 +847,8 @@ failing artifact (the DPS table, the trace), never a commit.
   under one hold of the ops lock it takes the next `S<n>` past the plan's and every `charter.opened` record's, then
   appends the act, a `charter.opened` per slice (`act` = the act line's `ts`) and writes the plan, so no planned
   charter slice lacks its record. Both refusals go by the ID's shape alone, whether or not a specialist charters the
-  track. The goal is the slice's title (one line, at most 200 characters); there is no prompt form.
+  track. The goal is the slice's title (one line, at most 200 characters) and, since GAP.a, its plan entry's `goal`,
+  which the slice's brief step quotes as data; there is no prompt form.
 - **The exemption.** `Call::spec` (`crates/caster-hooks/src/lib.rs:130-141`) passes `(session_id, engine_step,
   agent_id)` into `spec::build` (`spec.rs:146-167`), which has no session parameter today. `files::step_slice` returns
   the registered slice on exactly `step_role`'s conditions (`crates/caster-hooks/src/files.rs:334-342`,

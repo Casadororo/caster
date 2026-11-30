@@ -195,13 +195,13 @@ fn lint_texts(draft: &HireDraft) -> Result<(), CasterError> {
             e
         })?;
     }
-    // What the preparation puts in the plan: the slices' titles, and the needs' names and paths.
+    // What the preparation puts in the plan: the slices' titles and goals, and the needs' names, paths and purposes.
     let prep = &draft.preparation;
     let planned = prep
         .slice
         .iter()
-        .map(|s| &s.title)
-        .chain(prep.need.iter().flat_map(|n| [&n.name, &n.path]));
+        .flat_map(|s| [&s.title, &s.goal])
+        .chain(prep.need.iter().flat_map(|n| [&n.name, &n.path, &n.purpose]));
     for text in planned {
         caster_formats::secrets::guard(text).map_err(|mut e| {
             e.message = format!("slices.toml of the hire: {}; take it out of the draft", e.message);
@@ -727,7 +727,8 @@ enum HeadSlice {
 /// planned slice of the Head's charter track builds already (one with the same title, which the slice waits for
 /// instead), then the preparation's own slices, each waiting for the earlier ones its `depends` name and for the
 /// Head's slices of the needs it is `needed_by`. The draft's slice IDs fix only the order and the depends: each slice
-/// takes the next step of its track (on a new track, the IDs the draft names).
+/// takes the next step of its track (on a new track, the IDs the draft names). Each carries its goal for its brief:
+/// a preparation slice its own `goal`, a Head's slice the `purpose` of the need it opens for.
 fn preparation_slices(draft: &HireDraft, cfg: &ProjectConfig, root: &Path, plan: &Plan) -> Vec<CharterSlice> {
     let mut out: Vec<CharterSlice> = Vec::new();
     let mut waits: Vec<(&str, HeadSlice)> = Vec::new();
@@ -751,6 +752,7 @@ fn preparation_slices(draft: &HireDraft, cfg: &ProjectConfig, root: &Path, plan:
                     let mut c = CharterSlice::default();
                     c.specialist = HEAD.to_string();
                     c.title = title;
+                    c.goal = n.purpose.trim().to_string();
                     out.push(c);
                     HeadSlice::Listed(out.len() - 1)
                 }
@@ -764,6 +766,7 @@ fn preparation_slices(draft: &HireDraft, cfg: &ProjectConfig, root: &Path, plan:
         let mut c = CharterSlice::default();
         c.specialist = draft.id.clone();
         c.title = s.title.trim().to_string();
+        c.goal = s.goal.trim().to_string();
         for d in &s.depends {
             if let Some(j) = listed[..k].iter().position(|e| e.id == *d) {
                 c.after.push(first + j);
@@ -840,7 +843,8 @@ fn not_opened(p: &ProjectHandle, id: &str, sha: &str, mut e: CasterError) -> Cas
     e
 }
 
-/// The slices a hire opens, one per line, with what each waits for; then a blank line.
+/// The slices a hire opens, one per line, with what each waits for, and under it its goal, each line after `> `
+/// as the slice's brief step quotes it; then a blank line.
 fn slices_text(slices: &[caster_contracts::flow::PlannedSlice]) -> String {
     let mut text = String::new();
     for s in slices {
@@ -849,6 +853,10 @@ fn slices_text(slices: &[caster_contracts::flow::PlannedSlice]) -> String {
             text.push_str(&format!(" (after {})", s.depends.join(", ")));
         }
         text.push('\n');
+        for line in s.goal.lines() {
+            text.push_str(format!("    > {line}").trim_end());
+            text.push('\n');
+        }
     }
     if !text.is_empty() {
         text.push('\n');
