@@ -169,3 +169,19 @@ note = "a prompt expansion runs the $(cmd) its value holds"
 command = "PS4='$(rm -rf .caster)' bash -xc true"
 expect = "deny"
 note = "set -x expands PS4 as a prompt"
+
+[[case]]
+command = "alias e=env"
+expect = "deny"
+note = "SEC.c2: an alias makes a later command name run another command (`e -i ...`)"
+
+[[case]]
+command = "Set-Alias e Start-Process"
+shell = "powershell"
+actor = "fixer"
+expect = "deny"
+
+[[case]]
+command = "env -i $CMD"
+expect = "deny"
+note = "a computed command; for the orchestrator R-OWN-01, as it runs without the marker"

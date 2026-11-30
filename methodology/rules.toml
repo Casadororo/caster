@@ -207,6 +207,11 @@ tests = [
   "hire_is_an_owner_command",
   "allowlisted_roles_run_commands_by_name_only",
   "hook_allowlisted_roles_run_commands_by_name_only",
+  "marker_wrappers_and_aliases_are_refused",
+  "hook_marker_wrappers_and_aliases_are_denied",
+  "specs_name_the_marker_variables_of_caster_op",
+  "marker_vars_are_every_variable_that_marks_an_agent",
+  "builtin_assigns_names_the_variables_set",
 ]
 
 [[rule]]
@@ -412,6 +417,9 @@ tests = [
     "tree_global_options_are_the_table_the_policy_reads",
     "allowlisted_roles_run_commands_by_name_only",
     "hook_allowlisted_roles_run_commands_by_name_only",
+    "marker_wrappers_and_aliases_are_refused",
+    "read_only_roles_refuse_git_options_that_run_commands",
+    "hook_marker_wrappers_and_aliases_are_denied",
 ]
 
 [[rule]]

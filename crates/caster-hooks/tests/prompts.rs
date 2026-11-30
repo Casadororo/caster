@@ -484,8 +484,8 @@ fn engine_planner_and_decider_sessions_read_only_as_reviewers() {
 }
 
 /// E3 (R-LANE-02, R-REV-01): no engine step records a review or decides a finding from its shell. The roles that
-/// write (lane, fixer, brief writer) are denied by R-LANE-02, the read-only ones by their allowlist; the orchestrator
-/// still may.
+/// write (lane, fixer, brief writer) are denied by R-LANE-02, the read-only ones by their allowlist, or by R-OWN-01
+/// when they unset the step's marker to do it (SEC.c2); the orchestrator still may.
 #[test]
 fn engine_step_sessions_never_record_reviews_or_decisions() {
     let w = World::new();
@@ -523,10 +523,13 @@ fn engine_step_sessions_never_record_reviews_or_decisions() {
         for command in [
             format!("caster review record {ID} --file build/{ID}/review.json"),
             format!("caster review decide {ID} 1 fix --reason 'needed'"),
-            format!("env -u CASTER_ENGINE_STEP caster review decide {ID} 1 no-change --reason x"),
         ] {
             assert_denied(&w.bash(&who, &command), rule);
         }
+        // SEC.c2: the step's marker removed to run caster is R-OWN-01's, after R-LANE-02's writes.
+        let unset = if rule == "R-LANE-02" { rule } else { "R-OWN-01" };
+        let command = format!("env -u CASTER_ENGINE_STEP caster review decide {ID} 1 no-change --reason x");
+        assert_denied(&w.bash(&who, &command), unset);
     }
     let orch = w.orchestrator();
     assert_passed(&w.bash(&orch, &format!("caster review decide {ID} 1 fix --reason 'needed'")));

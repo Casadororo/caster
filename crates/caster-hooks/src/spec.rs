@@ -389,6 +389,8 @@ fn common(
         .iter()
         .map(|c| c.iter().map(|w| (*w).to_string()).collect())
         .collect();
+    // SEC.c2: the variables that mark an agent's environment to an owner act or a writer, which no agent removes.
+    s.marker_vars = caster_op::marker_vars().into_iter().map(String::from).collect();
     // An interactive session is a person's: a command the lexer cannot read is theirs to run. Every agent fails
     // closed.
     s.fail = if actor == Actor::Interactive {
@@ -558,6 +560,25 @@ mod tests {
         let without = builtin_secret_paths(None);
         assert!(without[0].ends_with("/.credentials.json") && without[0].starts_with("~/"));
         assert!(without.iter().any(|p| p == "**/.env"));
+    }
+
+    /// SEC.c2: every spec names caster-op's marker variables, and the policy tables' base spec names the same ones, so
+    /// the tables test what the hook builds.
+    #[test]
+    fn specs_name_the_marker_variables_of_caster_op() {
+        let tmp = tempfile::tempdir().unwrap();
+        let want: Vec<String> = caster_op::marker_vars().into_iter().map(String::from).collect();
+        for actor in [Actor::Lane, Actor::Reviewer, Actor::Orchestrator, Actor::Interactive] {
+            assert_eq!(universal(tmp.path(), actor, None, &Facts::default()).marker_vars, want);
+        }
+        let fixture: toml::Table = include_str!("../../../fixtures/policy/_spec.toml").parse().unwrap();
+        let listed: Vec<String> = fixture["marker_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(listed, want, "fixtures/policy/_spec.toml marker_vars");
     }
 
     #[test]

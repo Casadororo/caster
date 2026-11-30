@@ -7,7 +7,7 @@
 
 use crate::git::{self, GitArg, GitCall, GitGlobal};
 use crate::lex::Sep;
-use crate::lex::{self, Dialect, Seg, Word, command_name};
+use crate::lex::{self, Def, Dialect, Fresh, Seg, Word, command_name};
 use crate::paths::{self, ExemptSet, PatternSet, Reach, inside, key, key_str};
 use crate::{Access, Actor, BashRule, CommandMatch, FailMode, GlobalFlag, GuardMode, PolicySpec, Shell};
 use std::collections::HashMap;
@@ -159,6 +159,20 @@ pub(crate) enum What {
     Arith(String),
     /// A writing tool that runs a command only known when it runs, and why (SEC.c).
     ToolRuns(String, &'static str),
+    /// A command that sets or removes a variable marking the agent's environment, as written (R-OWN-01, SEC.c2).
+    MarkerEdit(String),
+    /// A wrapper that starts a program without the agent's marker, which a strict agent never runs whatever the
+    /// program (R-OWN-01, SEC.c2).
+    MarkerDrop(String),
+    /// A wrapper (another environment, a console of its own, or one whose input or applet this check does not read)
+    /// and the word of what it runs that names caster or an owner command, or is only known when it runs (R-OWN-01,
+    /// SEC.c2).
+    OwnerWrapped(String, String),
+    /// An alias or function named like an owner command's program, or whose value names one or is computed, and why
+    /// (R-OWN-01, SEC.c2).
+    OwnerDef(String, &'static str),
+    /// An alias, or a function given as text, which makes a later command name run another command (DYNAMIC, SEC.c2).
+    Defines(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,6 +306,7 @@ pub(crate) struct View<'a> {
     read_commands: &'a [Vec<String>],
     withheld_commands: &'a [Vec<String>],
     global_flags: &'a [GlobalFlag],
+    marker_vars: &'a [String],
 }
 
 fn opt_key(p: &Option<PathBuf>) -> Option<String> {
@@ -364,6 +379,7 @@ impl<'a> View<'a> {
             read_commands: &p.read_commands,
             withheld_commands: &p.withheld_commands,
             global_flags: &p.global_flags,
+            marker_vars: &p.marker_vars,
         }
     }
 
@@ -452,10 +468,24 @@ impl<'a> View<'a> {
             Ok(s) => s,
             Err(_) => return self.fail(),
         };
-        if let Some(name) = dotnet_env_assignment(command)
-            && git_env_denied(&name, "1")
+        let dotnet = dotnet_env_assignments(command);
+        if let Some(name) = dotnet.iter().flatten().find(|n| git_env_denied(n, "1")) {
+            return Out::Deny(hit(Rule::Git02, What::GitEnv(name.clone())));
+        }
+        // SEC.c2: setting or removing a marker variable of this process, or one whose name is computed.
+        if self.kind != Kind::Interactive
+            && let Some(name) = dotnet.into_iter().find(|n| n.as_deref().is_none_or(|n| self.marker(n)))
         {
-            return Out::Deny(hit(Rule::Git02, What::GitEnv(name)));
+            let name = name.unwrap_or_else(|| "...".into());
+            return Out::Deny(hit(
+                Rule::Own01,
+                What::MarkerEdit(format!("[Environment]::SetEnvironmentVariable('{name}')")),
+            ));
+        }
+        if self.kind != Kind::Interactive
+            && let Some(what) = pwsh_marker_code(command, &segs)
+        {
+            return Out::Deny(hit(Rule::Own01, what));
         }
         let mut ask = None;
         for i in 0..segs.len() {
@@ -516,6 +546,20 @@ impl<'a> View<'a> {
         {
             return Out::Deny(hit(Rule::Own01, what));
         }
+        // SEC.c2: an alias or a function from text makes a later command name run another command.
+        if let Some(h) = self.definition(seg) {
+            return Out::Deny(h);
+        }
+        // SEC.c2: the agent's marker is the environment's; an agent leaves it as it is. A segment with no words (an
+        // assignment) is refused here; one with words after the rules that name its command.
+        let edit = (self.kind != Kind::Interactive)
+            .then(|| self.marker_edit(seg))
+            .flatten();
+        if seg.words.is_empty()
+            && let Some(e) = &edit
+        {
+            return Out::Deny(hit(Rule::Own01, What::MarkerEdit(e.clone())));
+        }
 
         if seg.net_member && self.kind.reviewer() {
             return Out::Deny(hit(Rule::Rev01, What::NetMember));
@@ -526,6 +570,12 @@ impl<'a> View<'a> {
         if seg.dynamic {
             if self.kind.strict() {
                 return Out::Deny(hit(Rule::Dynamic, What::Dynamic));
+            }
+            // A computed command in another environment or console may be caster or an owner command (SEC.c2).
+            if self.kind != Kind::Interactive
+                && let Some(form) = self.fresh_form(seg)
+            {
+                return Out::Deny(hit(Rule::Own01, What::OwnerWrapped(form, seg.words[0].text.clone())));
             }
             return self.redirects(seg, &cwd, st, at);
         }
@@ -586,6 +636,19 @@ impl<'a> View<'a> {
         if self.denied.iter().any(|cm| matches_command(cm, &argv)) {
             return Out::Deny(hit(self.denied_rule(), What::DeniedCommand(name.clone())));
         }
+        if let Some(e) = edit {
+            return Out::Deny(hit(Rule::Own01, What::MarkerEdit(e)));
+        }
+        // SEC.c2: what a launcher starts has neither the agent's marker nor the agent as an ancestor, so caster's own
+        // check of an owner act sees no agent, and under another name (a copy) this check does not see caster.
+        if self.kind != Kind::Interactive && OTHER_ENVIRONMENTS.contains(&name.as_str()) {
+            return Out::Deny(hit(Rule::Own01, What::MarkerDrop(name.clone())));
+        }
+        if self.kind != Kind::Interactive
+            && let Some(h) = self.owner_wrapped(seg)
+        {
+            return Out::Deny(h);
+        }
         if !self.secret.is_empty() && (credential_command(&argv, &name) || seg.words.iter().any(secret_variable)) {
             return Out::Deny(hit(Rule::Path01, What::Secret(name.clone())));
         }
@@ -613,6 +676,13 @@ impl<'a> View<'a> {
             }
             if self.kind.reviewer() {
                 take!(self.reviewer_program(seg, &name, &cwd, st, at));
+            }
+            // SEC.c2: whatever a strict agent runs without its marker may be caster under another name (a copy, a
+            // link), so the wrapper is refused, not the program.
+            if self.kind.strict()
+                && let Some(form) = self.drops_marker(seg)
+            {
+                return Out::Deny(hit(Rule::Own01, What::MarkerDrop(form)));
             }
             take!(self.context_guard(seg, segs, i, &name));
             take!(self.project_rules(seg, &name));
@@ -753,6 +823,247 @@ impl<'a> View<'a> {
             .take_while(|w| w.text != "--" || w.quoted)
             .find(|w| splits(w, seg.dialect))
             .map(|w| w.text.clone())
+    }
+
+    // ---- the agent's marker, wrappers and aliases (SEC.c2) ----------------------------------------------------------
+
+    /// Whether setting `name` may change a variable that marks an agent's environment: one of `marker_vars` (compared
+    /// ignoring case), or a name only known when it runs (`$V`, `%V%`, `!V!`, a backtick, a glob, a brace).
+    fn marker(&self, name: &str) -> bool {
+        let name = name.trim();
+        // A glob or a brace the shell expands may name one too (`unset CLAUDE*` after `touch CLAUDECODE`).
+        name.contains(['$', '%', '!', '`', '*', '?', '[', '{', '('])
+            || self.marker_vars.iter().any(|m| m.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether removing `name` may remove the agent's marker: a marker variable, or any variable when the spec lists
+    /// none (fail closed).
+    fn removed_marker(&self, name: &str) -> bool {
+        self.marker_vars.is_empty() || self.marker(name)
+    }
+
+    /// The command that sets or removes a marker variable, in this shell or for the command it runs, as the deny
+    /// names it, or `None`: an assignment (`X=v cmd`, `export X=v`, `env X=v`, `$env:X = ..`, `Set-Item env:X`,
+    /// cmd's `set X=`), a builtin that removes, hides or stops exporting one (`unset`, `export -n`, `declare +x`,
+    /// `local`) or reads a value into one (`read`, `mapfile`, `getopts`, `printf -v`), and a PowerShell command other
+    /// than a read that names one, or every one, on the `env:` drive (`Remove-Item env:X`, `Clear-Item env:*`).
+    fn marker_edit(&self, seg: &Seg) -> Option<String> {
+        if let Some((k, _)) = seg.env.iter().find(|(k, _)| self.marker(k)) {
+            return Some(format!("{k}="));
+        }
+        if let Some(v) = seg.loop_var.as_ref().filter(|v| self.marker(v)) {
+            return Some(format!("for {v} in"));
+        }
+        let first = seg.words.first()?;
+        let name = command_name(&first.text);
+        match seg.dialect {
+            Dialect::Sh
+                if matches!(
+                    name.as_str(),
+                    "unset" | "export" | "declare" | "typeset" | "local" | "readonly"
+                ) =>
+            {
+                let removes = name == "unset";
+                let is_opt = |w: &&Word| !w.quoted && w.text.starts_with(['-', '+']);
+                // A name reference (`declare -n r=X`) makes `r=v` set `X`: its target is a name like any other.
+                let nameref = name != "unset"
+                    && name != "export"
+                    && seg
+                        .words
+                        .iter()
+                        .skip(1)
+                        .filter(is_opt)
+                        .any(|w| w.text[1..].contains('n'));
+                seg.words
+                    .iter()
+                    .skip(1)
+                    .filter(|w| !is_opt(w))
+                    .find(|w| {
+                        let (var, target) = match w.text.split_once('=') {
+                            Some((var, target)) => (var, Some(target)),
+                            None => (w.text.as_str(), None),
+                        };
+                        let named = if removes {
+                            self.removed_marker(var)
+                        } else {
+                            self.marker(var)
+                        };
+                        named || (nameref && target.is_none_or(|t| self.marker(t)))
+                    })
+                    .map(|w| format!("{name} {}", w.text))
+            }
+            Dialect::Sh
+                if matches!(
+                    name.as_str(),
+                    "read" | "readarray" | "mapfile" | "getopts" | "printf" | "let"
+                ) =>
+            {
+                builtin_assigns(&name, &seg.words[1..])
+                    .into_iter()
+                    .find(|v| self.marker(v))
+                    .map(|v| format!("{name} {v}"))
+            }
+            Dialect::Pwsh if !PWSH_ENV_READS.contains(&name.as_str()) => seg.words.iter().skip(1).find_map(|w| {
+                env_drive_name(&w.text)
+                    .filter(|n| n.is_empty() || paths::has_glob_meta(n) || self.removed_marker(n))
+                    .map(|_| format!("{} {}", first.text, w.text))
+            }),
+            _ => None,
+        }
+    }
+
+    /// The form that starts this segment's command without the agent's marker, outermost first: an environment
+    /// cleared or replaced (`env -i`, `exec -c`, `sudo`, `wsl`, `Start-Process -UseNewEnvironment`), or a marker
+    /// variable removed (`env -u X`).
+    fn drops_marker(&self, seg: &Seg) -> Option<String> {
+        seg.fresh
+            .iter()
+            .find_map(|f| match f {
+                Fresh::Cleared(form) => Some(form.clone()),
+                Fresh::Unset(n) if self.removed_marker(n) => Some(format!("env -u {n}")),
+                _ => None,
+            })
+            .or_else(|| hidden_drop(seg))
+    }
+
+    /// The form that starts this segment's command without the agent's marker ([`Self::drops_marker`]) or in a
+    /// console of its own (`start`, `Start-Process`), outermost first.
+    fn fresh_form(&self, seg: &Seg) -> Option<String> {
+        self.drops_marker(seg).or_else(|| {
+            seg.fresh.iter().find_map(|f| match f {
+                Fresh::Console(c) => Some(c.clone()),
+                _ => None,
+            })
+        })
+    }
+
+    /// R-OWN-01, every agent: a command started without the agent's marker, in a console of its own
+    /// ([`Self::fresh_form`]), or behind a wrapper whose input or applet this check does not see (`xargs`, `busybox`,
+    /// `wsl`), when a word of what it runs names caster or an owner command ([`Self::owner_named`]); where the marker
+    /// is dropped, also when a word is only known when it runs.
+    fn owner_wrapped(&self, seg: &Seg) -> Option<Hit> {
+        let dropped = self.drops_marker(seg);
+        let hiding = || {
+            seg.wrappers
+                .iter()
+                .find(|w| HIDING_WRAPPERS.contains(&command_name(w).as_str()))
+                .cloned()
+        };
+        let form = self.fresh_form(seg).or_else(hiding)?;
+        if let Some(named) = self.owner_run(seg) {
+            return Some(hit(Rule::Own01, What::OwnerWrapped(form, named)));
+        }
+        if dropped.is_some()
+            && let Some(w) = seg.words.iter().find(|w| splits(w, seg.dialect))
+        {
+            return Some(hit(Rule::Own01, What::OwnerWrapped(form, w.text.clone())));
+        }
+        None
+    }
+
+    /// The command names of the owner commands' programs (`caster` and the other owner programs) and the desktop app's.
+    fn owner_programs(&self) -> Vec<String> {
+        self.owner
+            .iter()
+            .filter_map(|p| p.first())
+            .map(|n| command_name(n))
+            .chain([APP_BINARY.to_string()])
+            .collect()
+    }
+
+    /// The first word of `texts`, each split at blanks and shell punctuation, that names an owner command's program or
+    /// the desktop app's (by any path or extension), else the first run of words that is an owner op (`go`, `engine
+    /// start`, compared ignoring case), else `None`.
+    fn owner_named<'t>(&self, texts: impl Iterator<Item = &'t str>) -> Option<String> {
+        let tokens = owner_tokens(texts);
+        self.owner_program_in(&tokens).or_else(|| self.owner_op_in(&tokens))
+    }
+
+    /// The token that names an owner command's program or the desktop app's.
+    fn owner_program_in(&self, tokens: &[&str]) -> Option<String> {
+        let programs = self.owner_programs();
+        tokens
+            .iter()
+            .find(|t| programs.contains(&command_name(t)))
+            .map(|t| (*t).to_string())
+    }
+
+    /// The first run of tokens that is an owner op, compared ignoring case.
+    fn owner_op_in(&self, tokens: &[&str]) -> Option<String> {
+        self.owner_ops().find_map(|op| {
+            tokens
+                .windows(op.len())
+                .any(|w| w.iter().zip(op).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+                .then(|| op.join(" "))
+        })
+    }
+
+    /// The owner commands' op words (`go`, `engine start`).
+    fn owner_ops(&self) -> impl Iterator<Item = &[String]> + Clone {
+        self.owner.iter().filter(|p| p.len() > 1).map(|p| &p[1..])
+    }
+
+    /// The owner command this segment's words may run (SEC.c2): a word naming an owner command's program anywhere
+    /// ([`Self::owner_named`]), else an owner op where its program would read one, past caster's global options
+    /// ([`read_cli`]: `./c -C dir go`); anywhere after the program only when that reading stops before the op is known
+    /// or a word holds blanks. So `xargs go vet` and `wsl docker compose up` run no owner op.
+    fn owner_run(&self, seg: &Seg) -> Option<String> {
+        let tokens = owner_tokens(seg.words.iter().map(|w| w.text.as_str()));
+        if let Some(p) = self.owner_program_in(&tokens) {
+            return Some(p);
+        }
+        let line = read_cli(seg, self.global_flags);
+        let begins = |long: &[String], short: &[String]| {
+            long.len() >= short.len() && long.iter().zip(short).all(|(a, b)| a.eq_ignore_ascii_case(b))
+        };
+        if let Some(op) = self.owner_ops().find(|op| begins(&line.words, op)) {
+            return Some(op.join(" "));
+        }
+        let unread = line.words.iter().any(|w| w.contains(char::is_whitespace))
+            || (line.stop.is_some() && self.owner_ops().any(|op| begins(op, &line.words)));
+        if unread {
+            self.owner_op_in(tokens.get(1..).unwrap_or_default())
+        } else {
+            None
+        }
+    }
+
+    /// An alias, or a function given as text, makes a later command name run another command, which this check reads
+    /// by its name. For every agent, a definition named like an owner command's program (or the app's), or whose
+    /// value names caster or an owner command or is only known when it runs, is R-OWN-01's. Any other alias, or
+    /// function from text, is R-REV-01's for the reviewer (none is on its allowlist) and DYNAMIC for every other
+    /// strict agent. A function whose body was read as commands passes: they are checked where they stand.
+    fn definition(&self, seg: &Seg) -> Option<Hit> {
+        if self.kind == Kind::Interactive {
+            return None;
+        }
+        let defs = definitions(seg);
+        let programs = self.owner_programs();
+        for d in &defs {
+            let bare = def_name(&d.name.text);
+            if programs.contains(&command_name(bare)) {
+                return Some(hit(Rule::Own01, What::OwnerDef(bare.to_string(), DEF_NAMED_LIKE_OWNER)));
+            }
+            if splits(&d.name, seg.dialect) {
+                return Some(hit(Rule::Own01, What::OwnerDef(d.name.text.clone(), DEF_COMPUTED)));
+            }
+            if let Some(v) = &d.value {
+                if let Some(named) = self.owner_named(std::iter::once(v.text.as_str())) {
+                    return Some(hit(Rule::Own01, What::OwnerDef(named, DEF_RUNS_OWNER)));
+                }
+                if splits(v, seg.dialect) {
+                    return Some(hit(Rule::Own01, What::OwnerDef(v.text.clone(), DEF_COMPUTED)));
+                }
+            }
+        }
+        let d = defs.iter().find(|d| d.alias || d.value.is_some())?;
+        if self.kind.reviewer() {
+            let what = if d.alias { "an alias" } else { "a function from text" };
+            return Some(hit(Rule::Rev01, What::NotAllowed(format!("{what} `{}`", d.name.text))));
+        }
+        self.kind
+            .strict()
+            .then(|| hit(Rule::Dynamic, What::Defines(d.name.text.clone())))
     }
 
     fn denied_rule(&self) -> Rule {
@@ -1868,6 +2179,15 @@ impl<'a> View<'a> {
         if let Some(w) = programs.iter().find(|w| !bare_name(w)) {
             return deny(w, NAMED_BY_PATH);
         }
+        // SEC.c2: `xargs` puts its input among the words (an option such as `rg --pre=<program>` too), `busybox` runs
+        // its own applet and `wsl` a Linux program, neither the one on PATH.
+        if let Some(w) = seg
+            .wrappers
+            .iter()
+            .find(|w| HIDING_WRAPPERS.contains(&command_name(w).as_str()))
+        {
+            return Out::Deny(hit(Rule::Rev01, What::NotAllowed(w.clone())));
+        }
         for (i, w) in seg.wrappers.iter().enumerate() {
             let child = programs[i + 1];
             match command_name(w).as_str() {
@@ -1882,16 +2202,6 @@ impl<'a> View<'a> {
                 n if PATH_WRAPPERS.contains(&n) => {}
                 _ => return deny(child, RUN_BY_RUNNER),
             }
-        }
-        // `xargs -I{} sh -c 'cat {}'`: xargs writes its input into the shell's script, which may then run anything.
-        if seg.stdin_args
-            && let Some(w) = seg
-                .wrappers
-                .iter()
-                .skip_while(|w| command_name(w) != "xargs")
-                .find(|w| SCRIPT_WRAPPERS.contains(&command_name(w).as_str()))
-        {
-            return deny(w, SCRIPT_FROM_INPUT);
         }
         let builtin = match seg.dialect {
             Dialect::Sh => SH_BUILTINS.contains(&name),
@@ -4733,16 +5043,174 @@ fn config_writes_hooks_path(call: &GitCall) -> bool {
     }
 }
 
-/// `[Environment]::SetEnvironmentVariable('NAME', ...)` in a PowerShell command: the name it sets.
-fn dotnet_env_assignment(command: &str) -> Option<String> {
-    let lower = command.to_lowercase();
-    let at = lower.find("setenvironmentvariable")?;
-    let rest = &command[at + "setenvironmentvariable".len()..];
-    let rest = rest.trim_start().strip_prefix('(')?.trim_start();
-    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-    let body = &rest[1..];
-    let end = body.find(quote)?;
-    Some(body[..end].to_string())
+/// A wrapper the lexer does not unwrap ([`UNREAD_WRAPPERS`]) that may run a command clearing the agent's marker
+/// (SEC.c2): the first later word (or blank-separated part of one, for a script such as `script -c 'env -i x'`) that
+/// is `env`, `sudo`, `doas`, `su`, `exec` or a shell, as the deny names it.
+fn hidden_drop(seg: &Seg) -> Option<String> {
+    let (first, rest) = seg.words.split_first()?;
+    if !UNREAD_WRAPPERS.contains(&command_name(&first.text).as_str()) {
+        return None;
+    }
+    rest.iter()
+        .flat_map(|w| w.text.split_whitespace())
+        .find(|t| {
+            matches!(
+                command_name(t).as_str(),
+                "env"
+                    | "sudo"
+                    | "doas"
+                    | "su"
+                    | "exec"
+                    | "sh"
+                    | "bash"
+                    | "dash"
+                    | "zsh"
+                    | "ksh"
+                    | "busybox"
+                    | "pwsh"
+                    | "powershell"
+                    | "cmd"
+            )
+        })
+        .map(|t| format!("{} {t}", first.text))
+}
+
+/// PowerShell code that drops the agent's marker with no command this check reads (SEC.c2): a process started through
+/// WMI's class or with a .NET `ProcessStartInfo` (whose environment is set apart), or the `env:` drive in a command
+/// line with a command that removes, sets, moves or copies items (`gci env: | ri`), as the deny names it.
+fn pwsh_marker_code(command: &str, segs: &[Seg]) -> Option<What> {
+    let lower = command.to_ascii_lowercase();
+    if let Some(form) = ["[wmiclass]", "[wmi]", "processstartinfo"]
+        .iter()
+        .find(|f| lower.contains(**f))
+    {
+        return Some(What::MarkerDrop((*form).to_string()));
+    }
+    if lower.contains("win32_process") && lower.contains(".create(") {
+        return Some(What::MarkerDrop("Win32_Process Create".into()));
+    }
+    // The drive as a path (`env:`, `Env:\X`), not a variable (`$env:X`, `${env:X}`).
+    let drive = lower
+        .match_indices("env:")
+        .any(|(at, _)| !lower[..at].ends_with(['$', '{', ':']));
+    if !drive {
+        return None;
+    }
+    segs.iter()
+        .filter(|s| s.dialect == Dialect::Pwsh)
+        .filter_map(|s| s.words.first())
+        .find(|w| PWSH_ITEM_WRITERS.contains(&command_name(&w.text).as_str()))
+        .map(|w| What::MarkerEdit(format!("env: | {}", w.text)))
+}
+
+/// The PowerShell commands that remove, set, create, move or copy provider items (SEC.c2).
+const PWSH_ITEM_WRITERS: &[&str] = &[
+    "remove-item",
+    "ri",
+    "rm",
+    "del",
+    "erase",
+    "rd",
+    "rmdir",
+    "clear-item",
+    "cli",
+    "set-item",
+    "si",
+    "new-item",
+    "ni",
+    "rename-item",
+    "rni",
+    "ren",
+    "move-item",
+    "mi",
+    "move",
+    "mv",
+    "copy-item",
+    "cpi",
+    "copy",
+    "cp",
+];
+
+/// The words of `texts`, each split at blanks and shell punctuation (SEC.c2).
+fn owner_tokens<'t>(texts: impl Iterator<Item = &'t str>) -> Vec<&'t str> {
+    texts
+        .flat_map(|t| t.split(|c: char| c.is_whitespace() || ";&|()<>{}'\"`=,".contains(c)))
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Every `[Environment]::SetEnvironmentVariable('NAME', ...)` call in a PowerShell command: the name it sets when
+/// written as a string, `None` when it is computed (SEC.c2: every call, not the first only; matched without
+/// lowercasing anything but ASCII, so no offset moves).
+fn dotnet_env_assignments(command: &str) -> Vec<Option<String>> {
+    const CALL: &str = "setenvironmentvariable";
+    let lower = command.to_ascii_lowercase();
+    lower
+        .match_indices(CALL)
+        .map(|(at, _)| {
+            // `('NAME',` and nothing else: a name joined (`'A'+'B'`), a variable, or the method called by a string
+            // (`::('SetEnvironmentVariable')(..)`) is computed.
+            let rest = command[at + CALL.len()..].trim_start().strip_prefix('(')?.trim_start();
+            let q = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+            let (name, after) = rest[1..].split_once(q)?;
+            (after.trim_start().starts_with([',', ')']) && !name.contains(['$', '`'])).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// The variable names a bash builtin assigns, from the words after its name (SEC.c2): `read`'s names and its `-a`
+/// array, `mapfile`'s (`readarray`'s) array, `getopts`'s second word, `printf`'s `-v`. An option's value, bundled or
+/// not, is skipped unless it is a name; a word that may be an option or a name counts as a name.
+fn builtin_assigns<'w>(builtin: &str, args: &'w [Word]) -> Vec<&'w str> {
+    // The options that take a value, and the one whose value is a name.
+    let (valued, named): (&str, Option<char>) = match builtin {
+        "read" => ("adinNptu", Some('a')),
+        "readarray" | "mapfile" => ("dnOsuCc", None),
+        "printf" => ("v", Some('v')),
+        _ => ("", None),
+    };
+    let mut names = Vec::new();
+    let mut positional: Vec<&str> = Vec::new();
+    let mut options = true;
+    let mut i = 0;
+    while let Some(w) = args.get(i) {
+        let t = w.text.as_str();
+        i += 1;
+        if options && t == "--" {
+            options = false;
+        } else if options && t.len() > 1 && t.starts_with('-') && !w.dynamic {
+            if let Some((k, c)) = t.char_indices().skip(1).find(|(_, c)| valued.contains(*c)) {
+                let rest = &t[k + c.len_utf8()..];
+                let value = if rest.is_empty() {
+                    i += 1;
+                    args.get(i - 1).map(|w| w.text.as_str())
+                } else {
+                    Some(rest)
+                };
+                if Some(c) == named {
+                    names.extend(value);
+                }
+            }
+        } else {
+            positional.push(t);
+            // printf's options end at its format.
+            options &= builtin != "printf";
+        }
+    }
+    match builtin {
+        // `let X=1 Y+=2`: the name each expression starts with.
+        "let" => names.extend(positional.iter().filter_map(|e| {
+            e.split(['=', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>'])
+                .next()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+        })),
+        "read" => names.extend(positional),
+        "readarray" | "mapfile" => names.extend(positional.first()),
+        "getopts" => names.extend(positional.get(1)),
+        _ => {}
+    }
+    names
 }
 
 /// The environment variables that skip or redirect the git hooks (R-GIT-02).
@@ -4772,6 +5240,307 @@ fn owner_exception(argv: &[String], pattern: &[String]) -> bool {
     argv[..end]
         .iter()
         .any(|t| t == "--from-question" || t.starts_with("--from-question="))
+}
+
+/// Programs that start a command in another environment than the agent's and not as the agent's descendant, which
+/// the lexer does not unwrap (SEC.c2): a terminal or desktop shell already running (a Windows Terminal tab, a tmux or
+/// screen session, Explorer, the desktop's opener, a terminal server), another user's, an elevated or a remote one
+/// (`runas`, `su`, `runuser`, `pkexec`, `psexec`, `winrs`, PowerShell remoting), a sandbox that sets its own
+/// (`bwrap`, `firejail`, `setpriv`), and the schedulers and process services (`schtasks`, `at`, `crontab`,
+/// `systemd-run`, `launchctl`, WMI's and CIM's `Win32_Process` Create). No agent runs one, whatever it starts.
+const OTHER_ENVIRONMENTS: &[&str] = &[
+    "wt",
+    "tmux",
+    "screen",
+    "explorer",
+    "open",
+    "xdg-open",
+    "osascript",
+    "gnome-terminal",
+    "psexec",
+    "psexec64",
+    "winrs",
+    "invoke-command",
+    "icm",
+    "new-pssession",
+    "nsn",
+    "enter-pssession",
+    "etsn",
+    "start-scheduledtask",
+    "register-scheduledjob",
+    "bwrap",
+    "firejail",
+    "setpriv",
+    "runas",
+    "su",
+    "runuser",
+    "pkexec",
+    "schtasks",
+    "at",
+    "crontab",
+    "systemd-run",
+    "launchctl",
+    "wmic",
+    "invoke-wmimethod",
+    "iwmi",
+    "invoke-cimmethod",
+    "register-scheduledtask",
+];
+
+/// Programs that run the command their words give, which the lexer does not unwrap (SEC.c2): what they run is not
+/// checked as a command, so [`hidden_drop`] reads their words for one that would clear the agent's marker.
+const UNREAD_WRAPPERS: &[&str] = &[
+    "ionice",
+    "taskset",
+    "flock",
+    "chrt",
+    "setarch",
+    "linux32",
+    "linux64",
+    "strace",
+    "ltrace",
+    "watch",
+    "chroot",
+    "unshare",
+    "nsenter",
+    "script",
+    "valgrind",
+    "numactl",
+    "cgexec",
+    "fakeroot",
+    "faketime",
+    "proot",
+    "unbuffer",
+    "runcon",
+    "sg",
+    "chpst",
+    "daemonize",
+    "start-stop-daemon",
+    "systemd-inhibit",
+    "caffeinate",
+    "xvfb-run",
+    "dbus-launch",
+    "dbus-run-session",
+];
+
+/// Wrappers the lexer unwraps whose effect on the command it runs this check does not see (SEC.c2): `xargs` adds
+/// words from its input, `busybox` runs its own applet of the name, `wsl` a Linux program. An allowlisted role runs
+/// none; any agent is refused one that runs a word naming caster or an owner command.
+const HIDING_WRAPPERS: &[&str] = &["xargs", "busybox", "wsl"];
+
+/// The PowerShell commands that only read an item on the `env:` drive.
+const PWSH_ENV_READS: &[&str] = &[
+    "get-item",
+    "gi",
+    "get-childitem",
+    "gci",
+    "dir",
+    "ls",
+    "test-path",
+    "get-content",
+    "gc",
+    "cat",
+    "type",
+    "get-itemproperty",
+    "gp",
+    "resolve-path",
+    "rvpa",
+    "write-output",
+    "echo",
+    "write",
+    "write-host",
+];
+
+/// The variable a PowerShell path names on the `env:` drive (`env:X`, `Env:\X`, `-Path:env:X`,
+/// `Microsoft.PowerShell.Core\Environment::X`), as written; empty for the drive itself.
+fn env_drive_name(text: &str) -> Option<String> {
+    let t = attached_value(text);
+    let rest = ["env:", "microsoft.powershell.core\\environment::", "environment::"]
+        .iter()
+        .find_map(|p| lex::strip_prefix_ci(t, p))?;
+    Some(rest.trim_start_matches(['\\', '/']).to_string())
+}
+
+/// A PowerShell parameter's value attached to it (`-Path:env:X` gives `env:X`), else the word.
+fn attached_value(text: &str) -> &str {
+    match text.strip_prefix('-').and_then(|rest| rest.split_once(':')) {
+        Some((_, v)) => v,
+        None => text,
+    }
+}
+
+/// Why [`View::definition`] refuses an alias or a function (R-OWN-01).
+const DEF_NAMED_LIKE_OWNER: &str =
+    "is the name of an owner command's program, which the alias or function would run in its place";
+const DEF_RUNS_OWNER: &str =
+    "names caster or an owner command, which the alias or function would run under another name";
+const DEF_COMPUTED: &str = "is only known when it runs, so the alias or function may run caster or an owner command";
+
+/// The switches of PowerShell's alias and item cmdlets, which take no value.
+const DEF_SWITCHES: &[&str] = &["force", "passthru", "whatif", "confirm", "recurse"];
+
+/// The PowerShell cmdlets that write an item, here an alias or a function on its drive; the second set gives it a new
+/// name (`Rename-Item alias:x y`, `Copy-Item function:f function:g`).
+const ITEM_WRITES: &[&str] = &[
+    "set-item",
+    "si",
+    "new-item",
+    "ni",
+    "set-content",
+    "sc",
+    "add-content",
+    "ac",
+];
+const ITEM_NAMES: &[&str] = &[
+    "rename-item",
+    "rni",
+    "ren",
+    "copy-item",
+    "cpi",
+    "copy",
+    "cp",
+    "move-item",
+    "mi",
+    "move",
+    "mv",
+];
+
+/// The aliases and functions a segment defines (SEC.c2): the lexer's ([`Seg::defs`]) and the command forms, sh's
+/// `alias n=v ...`, cmd's `doskey n=v`, PowerShell's `Set-Alias`, `New-Alias`, `Import-Alias` (from a file, so
+/// unknown) and the item cmdlets on the `alias:` and `function:` drives. A name or value the words do not give is
+/// marked as only known when it runs.
+fn definitions(seg: &Seg) -> Vec<Def> {
+    let mut out = seg.defs.clone();
+    let Some(first) = seg.words.first() else {
+        return out;
+    };
+    let name = command_name(&first.text);
+    let words = &seg.words;
+    let unknown = || Word {
+        text: first.text.clone(),
+        dynamic: true,
+        ..Word::default()
+    };
+    let pwsh = seg.dialect == Dialect::Pwsh;
+    match name.as_str() {
+        // `alias n=v ...`, each word one alias; the name is computed only where it shows an expansion.
+        "alias" if seg.dialect == Dialect::Sh => out.extend(words.iter().skip(1).filter_map(|w| {
+            let (n, v) = w.text.split_once('=')?;
+            Some(Def {
+                alias: true,
+                name: Word {
+                    dynamic: w.dynamic && n.contains(['$', '`']),
+                    ..Word::lit(n)
+                },
+                value: Some(Word {
+                    text: v.to_string(),
+                    ..w.clone()
+                }),
+            })
+        })),
+        // `doskey NAME=the rest of the line`; `/macrofile=` defines from a file.
+        "doskey" => {
+            if words.iter().any(|w| w.text.to_lowercase().starts_with("/macrofile")) {
+                out.push(Def {
+                    alias: true,
+                    name: unknown(),
+                    value: None,
+                });
+            }
+            if let Some(at) = words
+                .iter()
+                .skip(1)
+                .position(|w| !w.text.starts_with('/') && w.text.contains('='))
+                .map(|k| k + 1)
+            {
+                let (n, v) = words[at].text.split_once('=').unwrap_or_default();
+                let rest: Vec<&str> = std::iter::once(v)
+                    .chain(words[at + 1..].iter().map(|w| w.text.as_str()))
+                    .collect();
+                out.push(Def {
+                    alias: true,
+                    name: Word::lit(n),
+                    value: Some(Word {
+                        dynamic: words[at..].iter().any(|w| w.dynamic),
+                        ..Word::lit(rest.join(" "))
+                    }),
+                });
+            }
+        }
+        "set-alias" | "sal" | "new-alias" | "nal" if pwsh => out.push(Def {
+            alias: true,
+            name: lex::ps_param(words, &["name"], Some(0), DEF_SWITCHES).unwrap_or_else(unknown),
+            value: Some(lex::ps_param(words, &["value"], Some(1), DEF_SWITCHES).unwrap_or_else(unknown)),
+        }),
+        "import-alias" | "ipal" if pwsh => out.push(Def {
+            alias: true,
+            name: unknown(),
+            value: None,
+        }),
+        n if pwsh && (ITEM_WRITES.contains(&n) || ITEM_NAMES.contains(&n)) => {
+            let renames = ITEM_NAMES.contains(&n);
+            for w in words.iter().skip(1) {
+                let Some((alias, rest)) = definition_path(&w.text) else {
+                    continue;
+                };
+                let named = (!rest.is_empty()).then(|| Word {
+                    text: rest,
+                    ..w.clone()
+                });
+                let name = named
+                    .or_else(|| lex::ps_param(words, &["name"], None, DEF_SWITCHES))
+                    .unwrap_or_else(unknown);
+                let value = if renames {
+                    Some(unknown())
+                } else {
+                    lex::ps_param(words, &["value"], Some(1), DEF_SWITCHES)
+                        .filter(|v| alias || !v.block)
+                        .or_else(|| alias.then(unknown))
+                };
+                out.push(Def { alias, name, value });
+                if renames {
+                    let to = lex::ps_param(words, &["newname", "destination"], Some(1), DEF_SWITCHES)
+                        .unwrap_or_else(unknown);
+                    out.push(Def {
+                        alias,
+                        name: to,
+                        value: Some(unknown()),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Whether a PowerShell path is on the `alias:` drive (`true`) or the `function:` drive (`false`), and the name after
+/// the drive; `None` for any other path.
+fn definition_path(text: &str) -> Option<(bool, String)> {
+    let t = attached_value(text);
+    let t = lex::strip_prefix_ci(t, "microsoft.powershell.core\\").unwrap_or(t);
+    [
+        ("alias::", true),
+        ("alias:", true),
+        ("function::", false),
+        ("function:", false),
+    ]
+    .iter()
+    .find_map(|(drive, alias)| {
+        lex::strip_prefix_ci(t, drive).map(|rest| (*alias, rest.trim_start_matches(['\\', '/']).to_string()))
+    })
+}
+
+/// An alias's or function's name without a PowerShell scope or drive (`global:x`, `alias:x`).
+fn def_name(text: &str) -> &str {
+    let mut t = text;
+    while let Some(rest) = ["global:", "script:", "local:", "private:", "alias:", "function:"]
+        .iter()
+        .find_map(|p| lex::strip_prefix_ci(t, p))
+    {
+        t = rest;
+    }
+    t
 }
 
 /// Why [`read_cli`] stopped at a word.
@@ -5058,10 +5827,22 @@ fn reviewer_git(sub: &str, call: &GitCall) -> Option<Hit> {
         GitArg::Unknown { written, .. } => {
             written.starts_with("--output")
                 || written.starts_with("--open-files-in-pager")
-                || (sub == "grep" && written.starts_with("-O"))
+                || (sub == "grep" && grep_opens_pager(written))
         }
         _ => false,
     });
+    // SEC.c2: the options that name a program to run for a remote (`--upload-pack`, `--receive-pack`, `--exec`),
+    // whatever the subcommand. A remote's `ext::` URL is only read by the transport subcommands, none of them a read.
+    let runs_remote = call.args.iter().any(|a| match a {
+        GitArg::Unknown { written, .. } => ["upload-pack", "receive-pack", "exec"]
+            .iter()
+            .any(|o| long_prefix(written, o, 4)),
+        GitArg::Opt { name, .. } => matches!(name.as_str(), "upload-pack" | "receive-pack" | "exec"),
+        _ => false,
+    });
+    if runs_remote {
+        return deny(format!("git {sub} with a program run for a remote"));
+    }
     // `--ext-diff`, `--textconv` and `cat-file --filters` run programs named in the repository config.
     let runs_program = call.args.iter().any(|a| match a {
         GitArg::Unknown { written, .. } => {
@@ -5097,6 +5878,26 @@ fn reviewer_git(sub: &str, call: &GitCall) -> Option<Hit> {
             .then(|| hit(Rule::Rev01, What::NotAllowed("git worktree (only list)".into()))),
         _ => deny(format!("git {sub}")),
     }
+}
+
+/// `git grep`'s `-O[<pager>]` or `--open-files-in-pager[=<pager>]` (`--op` is already unique), which runs the pager
+/// on the files it found: alone, or in a bundle of short options before one that takes the rest as its value
+/// (`-nO`, `-iOvim`; not `-eO`, a pattern).
+fn grep_opens_pager(written: &str) -> bool {
+    if long_prefix(written, "open-files-in-pager", 2) {
+        return true;
+    }
+    let Some(letters) = written.strip_prefix('-').filter(|l| !l.starts_with('-')) else {
+        return false;
+    };
+    for c in letters.chars() {
+        match c {
+            'O' => return true,
+            'e' | 'f' | 'A' | 'B' | 'C' | 'm' => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `--<full>` or a unique prefix of it at least `min` letters long, with or without `=value`.
@@ -5164,26 +5965,8 @@ const PATH_WRAPPERS: &[&str] = &[
     "stdbuf",
     "sudo",
     "doas",
-    "xargs",
     "find",
 ];
-
-/// The wrappers that run a script given as text: input `xargs` puts in it becomes code.
-const SCRIPT_WRAPPERS: &[&str] = &[
-    "sh",
-    "bash",
-    "zsh",
-    "dash",
-    "ksh",
-    "ash",
-    "mksh",
-    "pwsh",
-    "powershell",
-    "cmd",
-    "eval",
-    "trap",
-];
-const SCRIPT_FROM_INPUT: &str = "runs a script that `xargs` fills from its input, which may hold any command";
 
 /// The wrappers that are a POSIX shell's own builtins or keywords, so no program is looked up for them.
 const SH_BUILTIN_WRAPPERS: &[&str] = &["eval", "trap", "command", "builtin", "exec", "time"];
@@ -5698,6 +6481,29 @@ mod tests {
         assert!(!matches_command(&cm, &v(&["tools"])));
     }
 
+    /// SEC.c2: the names `read`, `mapfile`, `getopts` and `printf -v` assign, and the option values they skip.
+    #[test]
+    fn builtin_assigns_names_the_variables_set() {
+        let names = |cmd: &str| -> Vec<String> {
+            let segs = lex::lex(cmd, Shell::Sh).expect("lexes");
+            let w = &segs.iter().find(|s| !s.words.is_empty()).expect("a command").words;
+            builtin_assigns(&command_name(&w[0].text), &w[1..])
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(names("read -r -p 'Go? ' a b"), ["a", "b"]);
+        assert_eq!(names("read -raX -t 5 y"), ["X", "y"]);
+        assert_eq!(names("read -a X"), ["X"]);
+        assert_eq!(names("mapfile -t -n 3 X"), ["X"]);
+        assert_eq!(names("readarray -tC cb -c 1 X"), ["X"]);
+        assert_eq!(names("getopts ab: X"), ["X"]);
+        assert_eq!(names("printf -v X '%s' -v Y"), ["X"]);
+        assert_eq!(names("printf -vX y"), ["X"]);
+        assert_eq!(names("printf '%s' X"), Vec::<String>::new());
+        assert_eq!(names(r#"read "$v""#), ["$v"]);
+    }
+
     #[test]
     fn git_env_names() {
         assert!(git_env_denied("git_dir", "x"));
@@ -5707,8 +6513,17 @@ mod tests {
         assert!(git_env_denied("SKIP", ""));
         assert!(!git_env_denied("GIT_AUTHOR_NAME", "x"));
         assert_eq!(
-            dotnet_env_assignment("[Environment]::SetEnvironmentVariable('GIT_DIR', 'x')").as_deref(),
-            Some("GIT_DIR")
+            dotnet_env_assignments("[Environment]::SetEnvironmentVariable('GIT_DIR', 'x')"),
+            [Some("GIT_DIR".to_string())]
+        );
+        // SEC.c2: every call, a computed name, a word that is not a call (fail closed), and no offset moved by a
+        // character that lowercases longer.
+        assert_eq!(
+            dotnet_env_assignments(
+                "echo 'İ'; [Environment]::SetEnvironmentVariable('A', '1'); \
+                 [System.Environment]::SetEnvironmentVariable($n, $null); echo SetEnvironmentVariable"
+            ),
+            [Some("A".to_string()), None, None]
         );
     }
 

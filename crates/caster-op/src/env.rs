@@ -24,6 +24,24 @@ pub const EXECUTOR_MARKERS: &[&str] = &["CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_
 /// and never takes them into its own environment.
 pub const STEP_MARKERS: &[&str] = &["CASTER_ENGINE_STEP", "CASTER_STEP_TOKEN"];
 
+/// The variable that names an agent's role, which the engine sets on each step it spawns: a role other than the
+/// orchestrator's marks the environment as an agent's to [`EnvFacts::agent_writer`] (and to `caster push`).
+pub const ROLE_VAR: &str = "CASTER_ROLE";
+
+/// Every variable whose presence or value marks an agent's environment to an owner act or a writer:
+/// [`AGENT_MARKERS`], [`EXECUTOR_MARKERS`], [`STEP_MARKERS`] and [`ROLE_VAR`]. The hooks' policy refuses an agent's
+/// command that removes or sets one, or that starts a program without them (SEC.c2), because these checks read the
+/// environment the program gets.
+pub fn marker_vars() -> Vec<&'static str> {
+    AGENT_MARKERS
+        .iter()
+        .chain(EXECUTOR_MARKERS)
+        .chain(STEP_MARKERS)
+        .copied()
+        .chain([ROLE_VAR])
+        .collect()
+}
+
 /// The process environment, captured once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -76,7 +94,7 @@ impl EnvFacts {
         facts.role_hint = if facts.sandbox {
             Some(Role::Digest)
         } else {
-            facts.get("CASTER_ROLE").and_then(|r| Role::from_name(r.trim()))
+            facts.get(ROLE_VAR).and_then(|r| Role::from_name(r.trim()))
         };
         facts
     }
@@ -113,7 +131,7 @@ impl EnvFacts {
             // A name that is no known role (`executor`, a typo) fails closed: only the three non-agent roles
             // and an absent or blank variable leave the writer unmarked.
             None => self
-                .get("CASTER_ROLE")
+                .get(ROLE_VAR)
                 .map(str::trim)
                 .filter(|r| !r.is_empty())
                 .map(|r| format!("CASTER_ROLE={r}")),
@@ -420,6 +438,26 @@ mod tests {
         // Any value counts, even an empty one.
         let f = EnvFacts::from_vars(vars(&[("CASTER_AGENT_SHELL", "")]), true, true);
         assert_eq!(f.agent_markers, vec!["CASTER_AGENT_SHELL"]);
+    }
+
+    /// SEC.c2: the marker variables the policy keeps an agent from removing are every variable an owner act or a
+    /// writer reads to know an agent's environment, each of which alone marks it.
+    #[test]
+    fn marker_vars_are_every_variable_that_marks_an_agent() {
+        let all = marker_vars();
+        for k in AGENT_MARKERS.iter().chain(EXECUTOR_MARKERS).chain(STEP_MARKERS) {
+            assert!(all.contains(k), "{k}");
+            let f = EnvFacts::from_vars(vars(&[(k, "1")]), true, true);
+            let marked = !f.agent_markers.is_empty() || f.agent_writer().is_some();
+            assert!(marked, "{k} alone marks an agent");
+        }
+        assert!(all.contains(&ROLE_VAR));
+        let f = EnvFacts::from_vars(vars(&[(ROLE_VAR, "lane")]), true, true);
+        assert!(f.agent_writer().is_some());
+        assert_eq!(
+            all.len(),
+            AGENT_MARKERS.len() + EXECUTOR_MARKERS.len() + STEP_MARKERS.len() + 1
+        );
     }
 
     /// Engine §5 (E3): an engine step's, a sandbox's or a subagent role's environment records no review, decision,

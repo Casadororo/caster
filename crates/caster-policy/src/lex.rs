@@ -177,6 +177,9 @@ pub(crate) struct Seg {
     /// sh: a function was defined here (no words): a later command may be its name and run its body, which can
     /// change the directory unseen.
     pub funcdef: bool,
+    /// sh: the variable a `for NAME in` or `select NAME in` loop sets in this shell (SEC.c2), on the segment that
+    /// opens the loop (no words).
+    pub loop_var: Option<String>,
     /// The PowerShell code a `pwsh -Command` or `-EncodedCommand` wrapper ran this segment from (decoded), or the
     /// whole PowerShell tool command for its .NET member calls and WMI or CIM process calls, for the rules that
     /// judge the whole line rather than one command (R-OWN-01's desktop-app check).
@@ -192,6 +195,40 @@ pub(crate) struct Seg {
     /// (`read 'a[i]'`, `test -v`), an array key (`a=([i]=1)`). Only literal numbers clear it. A prompt expansion
     /// (`${x@P}`, a builtin that sets `PS4` for `set -x`), where `$(cmd)` runs, is marked alike.
     pub arith: Option<String>,
+    /// The wrappers that start this segment's command in another environment or console than the agent's (SEC.c2),
+    /// outermost first: caster's owner acts and writers read the agent's marker variables in the environment the
+    /// program gets, and an owner act also its console and its ancestors.
+    pub fresh: Vec<Fresh>,
+    /// What this segment defines under a name a later command may run (SEC.c2), when no command word shows it: a
+    /// function (`f() {..}`, `function f`), a PowerShell alias or function variable (`$alias:x = ..`,
+    /// `${function:x} = ..`). The command forms (`alias`, `Set-Alias` ...) are read from the words.
+    pub defs: Vec<Def>,
+}
+
+/// How a wrapper starts the command it runs elsewhere than in the agent's environment (SEC.c2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Fresh {
+    /// The environment is cleared or replaced: `env -i`, `exec -c`, `sudo`, `wsl` (a Linux environment, which gets
+    /// Windows variables only through `WSLENV`), `Start-Process -UseNewEnvironment`, `-Environment`, `-Credential` or
+    /// `-Verb RunAs`. The form, as the deny names it.
+    Cleared(String),
+    /// A variable is removed from it: `env -u NAME`.
+    Unset(String),
+    /// A console of its own (`start`, `Start-Process` without `-NoNewWindow`): a terminal on its standard streams,
+    /// and no agent among its ancestors once the wrapper exits. The form.
+    Console(String),
+}
+
+/// A name defined so that a later command runs something else under it (SEC.c2): an alias, or a function.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Def {
+    /// An alias; else a function.
+    pub alias: bool,
+    /// The name defined, as written (a PowerShell scope or drive prefix included).
+    pub name: Word,
+    /// What an alias runs, or a function's body when it is text rather than a body the lexer read (`$function:f =
+    /// 'code'`); `None` for a function whose body was read as commands of its own.
+    pub value: Option<Word>,
 }
 
 impl Seg {
@@ -980,9 +1017,13 @@ impl Lx {
                 raw.call = true;
                 continue;
             }
+            // `name()`, also after a keyword that opens a body (`{ f() ..`, `then f() ..`, SEC.c2).
             if self.dialect == Dialect::Sh
                 && c == '('
-                && raw.words.len() == 1
+                && raw.words.split_last().is_some_and(|(_, lead)| {
+                    lead.iter()
+                        .all(|w| !w.quoted && SH_LEAD_KEYWORDS.contains(&w.text.as_str()))
+                })
                 && raw.assigns.is_empty()
                 && self.paren_pair_follows()
             {
@@ -2241,13 +2282,22 @@ impl Lx {
 
     fn finish(&mut self, raw: Raw, sep: Sep, depth: u8, env: &mut Env) -> R<()> {
         if raw.funcdef {
-            // `name()`: its body follows as segments of its own; this marks where the function came to exist.
+            // `name()`: its body follows as segments of its own; this marks where the function came to exist. The
+            // keywords before it open or close compound commands as they do before any command.
+            for w in raw.words.iter().rev().skip(1).rev() {
+                if SH_OPENERS.contains(&w.text.as_str()) {
+                    self.compound += 1;
+                } else if SH_CLOSERS.contains(&w.text.as_str()) {
+                    self.compound = self.compound.saturating_sub(1);
+                }
+            }
             let mark = Seg {
                 depth,
                 sep,
                 dialect: self.dialect,
                 funcdef: true,
                 scoped: self.compound > 0 || self.in_subshell,
+                defs: raw.words.last().map(function_def).into_iter().collect(),
                 ..Seg::default()
             };
             return self.emit(mark);
@@ -2257,6 +2307,8 @@ impl Lx {
         let mut call = raw.call;
         let mut net_member = self.dialect == Dialect::Pwsh && words.iter().any(|w| w.invokes);
         let (mut funcdef, mut detached) = (false, false);
+        let mut defs: Vec<Def> = Vec::new();
+        let mut loop_var: Option<String> = None;
         for (k, v, dynamic) in &raw.assigns {
             prefix.push((k.clone(), v.clone()));
             if words.is_empty() && !dynamic {
@@ -2277,6 +2329,7 @@ impl Lx {
                     } else if t == "function" {
                         // `function NAME [{] body...`: the body's first command may follow on this segment.
                         funcdef = true;
+                        defs.extend(words.get(1).map(function_def));
                         words.drain(..words.len().min(2));
                     } else if t == "coproc" {
                         // `coproc [NAME] command`: the command runs in the background (a NAME only before a
@@ -2303,6 +2356,11 @@ impl Lx {
                         if SH_OPENERS.contains(&w0.text.as_str()) {
                             self.compound += 1;
                         }
+                        if matches!(w0.text.as_str(), "for" | "select")
+                            && let Some(name) = words.get(1).filter(|w| !w.text.starts_with("(("))
+                        {
+                            loop_var = Some(name.text.clone());
+                        }
                         words.clear();
                     } else if matches!(
                         w0.text.as_str(),
@@ -2325,7 +2383,7 @@ impl Lx {
             }
             Dialect::Pwsh => {
                 net_member |= member_assignment(&words);
-                self.finish_pwsh(&mut words, &mut prefix, &mut call, env);
+                self.finish_pwsh(&mut words, &mut prefix, &mut call, env, &mut defs);
             }
             Dialect::Cmd => finish_cmd(&mut words, &mut prefix, env),
         }
@@ -2343,6 +2401,7 @@ impl Lx {
                 dialect: self.dialect,
                 funcdef: true,
                 scoped,
+                defs: std::mem::take(&mut defs),
                 ..Seg::default()
             };
             self.emit(mark)?;
@@ -2357,15 +2416,30 @@ impl Lx {
             net_member,
             detached,
             scoped,
+            defs,
+            loop_var,
             ..Seg::default()
         };
-        if seg.words.is_empty() && !has_prefix && seg.redirects.is_empty() && !seg.net_member {
+        if seg.words.is_empty()
+            && !has_prefix
+            && seg.redirects.is_empty()
+            && !seg.net_member
+            && seg.defs.is_empty()
+            && seg.loop_var.is_none()
+        {
             return Ok(());
         }
         self.emit(seg)
     }
 
-    fn finish_pwsh(&mut self, words: &mut Vec<Word>, prefix: &mut Env, call: &mut bool, env: &mut Env) {
+    fn finish_pwsh(
+        &mut self,
+        words: &mut Vec<Word>,
+        prefix: &mut Env,
+        call: &mut bool,
+        env: &mut Env,
+        defs: &mut Vec<Def>,
+    ) {
         if !*call && words.len() > 1 && words[0].text == "." && !words[0].quoted {
             words.remove(0);
             *call = true;
@@ -2388,8 +2462,31 @@ impl Lx {
                     Some(v) => v.clone(),
                     None => words.get(2).map(|w| w.text.clone()).unwrap_or_default(),
                 };
-                let lower = lhs.to_lowercase();
-                if let Some(name) = lower.strip_prefix("$env:").map(|_| &lhs[5..]) {
+                // `$alias:x = 'cmd'`, `${function:x} = ...`: a name a later command runs (SEC.c2).
+                let var = lhs
+                    .trim_start_matches('$')
+                    .trim_start_matches('{')
+                    .trim_end_matches('}');
+                for (drive, alias) in [("alias:", true), ("function:", false)] {
+                    if let Some(name) = strip_prefix_ci(var, drive) {
+                        let value = match &inline {
+                            Some(v) => Some(Word::lit(v.clone())),
+                            None => words.get(2).cloned(),
+                        };
+                        defs.push(Def {
+                            alias,
+                            name: Word::lit(name),
+                            // A script block's body was read as commands of its own.
+                            value: value.filter(|v| alias || !v.block),
+                        });
+                    }
+                }
+                // `$env:K`, `${env:K}`, and with a scope (`$global:env:K`, SEC.c2).
+                let unscoped = ["global:", "script:", "local:", "private:"]
+                    .iter()
+                    .find_map(|s| strip_prefix_ci(var, s))
+                    .unwrap_or(var);
+                if let Some(name) = strip_prefix_ci(unscoped, "env:") {
                     env.push((name.to_string(), value.clone()));
                     prefix.push((name.to_string(), value.clone()));
                     self.vars.insert(format!("env:{}", name.to_lowercase()), value);
@@ -2407,6 +2504,10 @@ impl Lx {
             // After a `|`, `foreach` is the `ForEach-Object` alias, not the loop keyword.
             let alias = self.after_pipe && lower == "foreach";
             if !w0.quoted && !alias && PWSH_KEYWORDS.contains(&lower.as_str()) {
+                // `function NAME { body }`: the body is read as commands of its own; the name stays (SEC.c2).
+                if matches!(lower.as_str(), "function" | "filter" | "workflow") {
+                    defs.extend(words.get(1).filter(|w| !w.block).map(function_def));
+                }
                 words.clear();
                 return;
             }
@@ -2546,7 +2647,8 @@ impl Lx {
                 let text = join(&seg.words[1..]);
                 self.wrap_string(seg, &text, Dialect::Sh, self.vars.clone())
             }
-            "env" if !pwsh => Ok(unwrap_env(seg)),
+            // A program in every shell (Git's `env.exe` from PowerShell or cmd too).
+            "env" => Ok(unwrap_env(seg)),
             "command" | "builtin" if !pwsh => {
                 let mut i = 1;
                 while let Some(w) = seg.words.get(i) {
@@ -2566,7 +2668,12 @@ impl Lx {
                 let mut i = 1;
                 while let Some(w) = seg.words.get(i) {
                     match w.text.as_str() {
-                        "-c" | "-l" | "-cl" | "-lc" => i += 1,
+                        // `exec -c` runs the command with an empty environment (SEC.c2).
+                        "-c" | "-cl" | "-lc" => {
+                            seg.fresh.push(Fresh::Cleared("exec -c".into()));
+                            i += 1;
+                        }
+                        "-l" => i += 1,
                         "-a" => i += 2,
                         "--" => {
                             i += 1;
@@ -2677,7 +2784,9 @@ impl Lx {
                 }
                 Ok(strip(seg, i))
             }
-            "sudo" | "doas" if !pwsh => {
+            "sudo" | "doas" => {
+                // Both start the command in an environment they reset (`env_reset`; doas keeps a few variables).
+                seg.fresh.push(Fresh::Cleared(name.clone()));
                 let mut i = 1;
                 while let Some(w) = seg.words.get(i) {
                     let t = w.text.as_str();
@@ -2693,7 +2802,8 @@ impl Lx {
                 }
                 Ok(strip(seg, i))
             }
-            "xargs" if !pwsh => {
+            // A program in every shell (Git's `xargs.exe` from PowerShell too).
+            "xargs" => {
                 let mut i = 1;
                 while let Some(w) = seg.words.get(i) {
                     let t = w.text.as_str();
@@ -2731,8 +2841,56 @@ impl Lx {
             "start-process" | "saps" => Ok(start_process(seg)),
             "start" if pwsh => Ok(start_process(seg)),
             "start" => Ok(start_cmd(seg)),
+            // `busybox APPLET args`: the applet runs as that command (SEC.c2).
+            "busybox" => Ok(strip(seg, 1)),
+            "wsl" => self.unwrap_wsl(seg),
             _ => Ok(Step::Done),
         }
+    }
+
+    /// `wsl [options] [--exec|-e] cmd args`, `wsl [options] -- cmd line`, `wsl [options] cmd line` (SEC.c2): the
+    /// command runs in a Linux environment, which gets the Windows variables only through `WSLENV`, so without the
+    /// agent's marker. `--exec` runs it as words; otherwise the rest is a command line for the default shell. A
+    /// management option (`--list`, `--shutdown` ...) runs no command; `wsl` with no command is an interactive shell
+    /// reading standard input.
+    fn unwrap_wsl(&mut self, seg: &mut Seg) -> R<Step> {
+        seg.fresh.push(Fresh::Cleared("wsl".into()));
+        let mut i = 1;
+        while let Some(w) = seg.words.get(i) {
+            match w.text.as_str() {
+                "-d" | "--distribution" | "-u" | "--user" | "--shell-type" | "--distribution-id" => i += 2,
+                "--cd" => {
+                    seg.chdir = seg.words.get(i + 1).cloned();
+                    i += 2;
+                }
+                "--system" => i += 1,
+                "-e" | "--exec" => {
+                    if i + 1 >= seg.words.len() {
+                        seg.dynamic = true;
+                        return Ok(Step::Done);
+                    }
+                    seg.dialect = Dialect::Sh;
+                    return Ok(strip(seg, i + 1));
+                }
+                t if t.starts_with('-') && t != "--" => return Ok(Step::Done),
+                t => {
+                    let from = if t == "--" { i + 1 } else { i };
+                    let words = &seg.words[from.min(seg.words.len())..];
+                    if words.is_empty() || words.iter().any(|w| w.dynamic) {
+                        seg.dynamic = true;
+                        return Ok(Step::Done);
+                    }
+                    let text = words
+                        .iter()
+                        .map(|w| crate::engine::quote_sh(&w.text))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    return self.wrap_string(seg, &text, Dialect::Sh, HashMap::new());
+                }
+            }
+        }
+        seg.dynamic = true;
+        Ok(Step::Done)
     }
 
     /// Replaces `seg` with the commands of `text`, lexed one level deeper; the wrapper's redirections and
@@ -2753,6 +2911,7 @@ impl Lx {
                 s.chdir.clone_from(&seg.chdir);
             }
             s.wrappers.splice(0..0, outer.iter().cloned());
+            s.fresh.splice(0..0, seg.fresh.iter().cloned());
         }
         match segs.iter_mut().rev().find(|s| s.depth == depth) {
             Some(last) => {
@@ -3032,11 +3191,28 @@ impl Lx {
                 dialect: Dialect::Sh,
                 sep: Sep::Seq,
                 wrappers: outer.clone(),
+                fresh: seg.fresh.clone(),
                 ..Seg::default()
             };
             self.emit(inner)?;
         }
         Ok(())
+    }
+}
+
+/// `t` without `prefix`, compared ignoring ASCII case, or `None` (never splits a character).
+pub(crate) fn strip_prefix_ci<'t>(t: &'t str, prefix: &str) -> Option<&'t str> {
+    t.get(..prefix.len())
+        .filter(|p| p.eq_ignore_ascii_case(prefix))
+        .map(|_| &t[prefix.len()..])
+}
+
+/// A function defined under `name`, whose body the lexer reads as commands of their own.
+fn function_def(name: &Word) -> Def {
+    Def {
+        alias: false,
+        name: name.clone(),
+        value: None,
     }
 }
 
@@ -3185,9 +3361,71 @@ fn unwrap_env(seg: &mut Seg) -> Step {
     let mut i = 1;
     while i < seg.words.len() {
         let t = seg.words[i].text.clone();
+        // GNU env reads a unique prefix of a long option (`--ignore-e`, `--uns`) and bundled short ones (`-iu X`).
+        let long = t.strip_prefix("--").map(|l| l.split_once('=').map_or(l, |(n, _)| n));
+        let long_is = |full: &str, min: usize| long.is_some_and(|l| l.len() >= min && full.starts_with(l));
+        if t == "-" || long_is("ignore-environment", 8) {
+            seg.fresh.push(Fresh::Cleared("env -i".into()));
+            i += 1;
+            continue;
+        }
+        if long_is("unset", 1) {
+            let name = match t.split_once('=') {
+                Some((_, v)) => {
+                    i += 1;
+                    v.to_string()
+                }
+                None => {
+                    i += 2;
+                    seg.words.get(i - 1).map(|w| w.text.clone()).unwrap_or_default()
+                }
+            };
+            seg.fresh.push(Fresh::Unset(name));
+            continue;
+        }
+        // `-a NAME`, `--argv0 NAME` and BSD's `-P PATH` take a value.
+        if matches!(t.as_str(), "-a" | "-P") || (long_is("argv0", 1) && !t.contains('=')) {
+            i += 2;
+            continue;
+        }
+        // A bundle of short options: `-i` clears, `-u NAME` (or `-uNAME`) removes; `-C`, `-S` and the rest are below.
+        if t.len() > 2 && t.starts_with('-') && !t.starts_with("--") && !t.starts_with("-S") && !t.starts_with("-C") {
+            let letters: Vec<char> = t[1..].chars().collect();
+            let mut k = 0;
+            let mut took_next = false;
+            while k < letters.len() {
+                match letters[k] {
+                    'i' => seg.fresh.push(Fresh::Cleared("env -i".into())),
+                    'u' => {
+                        let rest: String = letters[k + 1..].iter().collect();
+                        let name = if rest.is_empty() {
+                            took_next = true;
+                            seg.words.get(i + 1).map(|w| w.text.clone()).unwrap_or_default()
+                        } else {
+                            rest
+                        };
+                        seg.fresh.push(Fresh::Unset(name));
+                        break;
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            i += if took_next { 2 } else { 1 };
+            continue;
+        }
         match t.as_str() {
-            "-i" | "--ignore-environment" | "-" | "-0" | "--null" | "-v" | "--debug" => i += 1,
-            "-u" | "--unset" => i += 2,
+            "-i" => {
+                seg.fresh.push(Fresh::Cleared("env -i".into()));
+                i += 1;
+            }
+            "-0" | "--null" | "-v" | "--debug" => i += 1,
+            "-u" => {
+                seg.fresh.push(Fresh::Unset(
+                    seg.words.get(i + 1).map(|w| w.text.clone()).unwrap_or_default(),
+                ));
+                i += 2;
+            }
             "-C" | "--chdir" => {
                 seg.chdir = seg.words.get(i + 1).cloned();
                 i += 2;
@@ -3196,15 +3434,9 @@ fn unwrap_env(seg: &mut Seg) -> Step {
                 let Some(arg) = seg.words.get(i + 1).cloned() else {
                     return Step::Done;
                 };
-                let mut words: Vec<Word> = arg.text.split_whitespace().map(Word::lit).collect();
-                // GNU `env -S` expands `${VAR}` in the string itself (SEC.d).
-                for w in &mut words {
-                    w.dynamic |= arg.dynamic || w.text.contains('$');
-                }
-                let rest: Vec<Word> = seg.words[i + 2..].to_vec();
-                words.extend(rest);
-                seg.words = words;
-                return if seg.words.is_empty() { Step::Done } else { Step::Again };
+                // The string's words are env's own (`-S '-i x'` clears the environment, SEC.c2): they take the
+                // option's place and are read again.
+                seg.words.splice(i..i + 2, split_string(&arg.text, arg.dynamic));
             }
             "--" => {
                 i += 1;
@@ -3221,16 +3453,8 @@ fn unwrap_env(seg: &mut Seg) -> Step {
                 } else {
                     &t[2..]
                 };
-                let mut words: Vec<Word> = arg
-                    .split_whitespace()
-                    .map(|t| Word {
-                        dynamic: t.contains('$'),
-                        ..Word::lit(t)
-                    })
-                    .collect();
-                words.extend(seg.words[i + 1..].to_vec());
-                seg.words = words;
-                return if seg.words.is_empty() { Step::Done } else { Step::Again };
+                let words = split_string(arg, false);
+                seg.words.splice(i..i + 1, words);
             }
             _ if t.starts_with('-') && t.len() > 1 => i += 1,
             _ => {
@@ -3244,6 +3468,16 @@ fn unwrap_env(seg: &mut Seg) -> Step {
         }
     }
     strip(seg, i)
+}
+
+/// The words of `env -S STRING`, split at blanks; GNU `env -S` expands `${VAR}` in the string itself (SEC.d).
+fn split_string(text: &str, dynamic: bool) -> Vec<Word> {
+    text.split_whitespace()
+        .map(|t| Word {
+            dynamic: dynamic || t.contains('$'),
+            ..Word::lit(t)
+        })
+        .collect()
 }
 
 /// The value of a PowerShell parameter (prefix-matched, case-insensitive), or the positional at `pos`.
@@ -3320,6 +3554,21 @@ fn start_process(seg: &mut Seg) -> Step {
     if let Some(dir) = ps_param(&seg.words, &["workingdirectory"], None, SWITCHES) {
         seg.chdir = Some(dir);
     }
+    // SEC.c2: a new environment (the user's own, from the registry), one given whole, another user's, or an elevated
+    // one (UAC builds it afresh) has no agent marker; without `-NoNewWindow` the command gets a console of its own.
+    let verb = ps_param(&seg.words, &["verb"], None, SWITCHES);
+    let elevated = verb.is_some_and(|v| v.dynamic || v.text.to_lowercase().starts_with("runas"));
+    if has_switch(&seg.words, "usenewenvironment", 1)
+        || has_switch(&seg.words, "environment", 2)
+        || has_switch(&seg.words, "credential", 2)
+        || elevated
+    {
+        seg.fresh
+            .push(Fresh::Cleared("Start-Process -UseNewEnvironment".into()));
+    }
+    if !has_switch(&seg.words, "nonewwindow", 1) {
+        seg.fresh.push(Fresh::Console("Start-Process".into()));
+    }
     let Some(file) = file else {
         return Step::Done;
     };
@@ -3346,6 +3595,7 @@ fn start_process(seg: &mut Seg) -> Step {
 fn start_cmd(seg: &mut Seg) -> Step {
     let mut i = 1;
     let mut wait = false;
+    let mut console = true;
     if seg.words.get(1).is_some_and(|w| w.first_quoted) {
         i = 2;
     }
@@ -3355,6 +3605,9 @@ fn start_cmd(seg: &mut Seg) -> Step {
         if lower.starts_with('/') {
             if flag == "wait" {
                 wait = true;
+            }
+            if flag == "b" {
+                console = false;
             }
             i += if matches!(flag, "d" | "node" | "affinity" | "machine") {
                 2
@@ -3369,6 +3622,9 @@ fn start_cmd(seg: &mut Seg) -> Step {
         return Step::Done;
     }
     seg.detached |= !wait;
+    if console {
+        seg.fresh.push(Fresh::Console("start".into()));
+    }
     strip(seg, i)
 }
 
@@ -3426,12 +3682,31 @@ fn finish_cmd(words: &mut Vec<Word>, prefix: &mut Env, env: &mut Env) {
                 }
             },
             "set" => {
-                if let Some(w1) = words.get(1)
-                    && !w1.text.starts_with('/')
-                    && let Some((k, v)) = w1.text.split_once('=')
-                {
-                    env.push((k.to_string(), v.to_string()));
-                    prefix.push((k.to_string(), v.to_string()));
+                // `set /p X=` reads a value and `set /a X=1,Y+=2` computes one (SEC.c2): the names go into the
+                // assignments with an empty value, not into the prefix, so no later `%X%` reads as known.
+                let assigned = |t: &str| {
+                    t.split_once('=')
+                        .map(|(k, _)| k.trim_matches(|c: char| !(c.is_alphanumeric() || c == '_')).to_string())
+                        .filter(|k| !k.is_empty())
+                };
+                match words.get(1).map(|w| w.text.to_ascii_lowercase()) {
+                    Some(o) if o == "/p" => {
+                        env.extend(words.get(2).and_then(|w| assigned(&w.text)).map(|k| (k, String::new())))
+                    }
+                    Some(o) if o == "/a" => {
+                        let expr: Vec<&str> = words[2..].iter().map(|w| w.text.as_str()).collect();
+                        let expr = expr.join(" ");
+                        env.extend(expr.split(',').filter_map(assigned).map(|k| (k, String::new())));
+                    }
+                    _ => {
+                        if let Some(w1) = words.get(1)
+                            && !w1.text.starts_with('/')
+                            && let Some((k, v)) = w1.text.split_once('=')
+                        {
+                            env.push((k.to_string(), v.to_string()));
+                            prefix.push((k.to_string(), v.to_string()));
+                        }
+                    }
                 }
                 return;
             }
@@ -3564,6 +3839,95 @@ mod tests {
                 v(&["f"]),
                 v(&["g"])
             ]
+        );
+    }
+
+    /// SEC.c2: the wrappers that start a command elsewhere than in the agent's environment are recorded on what they
+    /// run, through nested shells too, and `busybox` and `wsl` are unwrapped; function and PowerShell alias or
+    /// function variable definitions keep their names.
+    #[test]
+    fn lexer_records_fresh_environments_and_definitions() {
+        let fresh = |cmd: &str, shell: Shell| -> Vec<(Vec<String>, Vec<Fresh>)> {
+            lex(cmd, shell)
+                .unwrap()
+                .into_iter()
+                .filter(|s| !s.words.is_empty())
+                .map(|s| (s.argv(), s.fresh))
+                .collect()
+        };
+        let cleared = |f: &str| Fresh::Cleared(f.to_string());
+        assert_eq!(
+            fresh("env -iu CASTER_ROLE git status", Shell::Sh),
+            vec![(
+                v(&["git", "status"]),
+                vec![cleared("env -i"), Fresh::Unset("CASTER_ROLE".into())]
+            )]
+        );
+        assert_eq!(
+            fresh("env --unset=X -a name --uns Y caster", Shell::Sh),
+            vec![(v(&["caster"]), vec![Fresh::Unset("X".into()), Fresh::Unset("Y".into())])]
+        );
+        assert_eq!(
+            fresh("sh -c 'exec -c caster status'", Shell::Sh),
+            vec![(v(&["caster", "status"]), vec![cleared("exec -c")])]
+        );
+        assert_eq!(
+            fresh("wsl -d Ubuntu -- sh -c 'caster go'", Shell::Sh),
+            vec![(v(&["caster", "go"]), vec![cleared("wsl")])]
+        );
+        assert_eq!(
+            fresh("wsl --list", Shell::Sh),
+            vec![(v(&["wsl", "--list"]), vec![cleared("wsl")])]
+        );
+        assert_eq!(
+            fresh("busybox env -i caster", Shell::Sh),
+            vec![(v(&["caster"]), vec![cleared("env -i")])]
+        );
+        assert_eq!(
+            fresh(
+                "Start-Process caster -ArgumentList go -UseNewEnvironment",
+                Shell::PowerShell
+            ),
+            vec![(
+                v(&["caster", "go"]),
+                vec![
+                    cleared("Start-Process -UseNewEnvironment"),
+                    Fresh::Console("Start-Process".into())
+                ]
+            )]
+        );
+        assert_eq!(
+            fresh("cmd /c start /wait caster go", Shell::PowerShell),
+            vec![(v(&["caster", "go"]), vec![Fresh::Console("start".into())])]
+        );
+        assert_eq!(fresh("cmd /c start /b caster go", Shell::PowerShell)[0].1, vec![]);
+        let defs = |cmd: &str, shell: Shell| -> Vec<(bool, String, Option<String>)> {
+            lex(cmd, shell)
+                .unwrap()
+                .into_iter()
+                .flat_map(|s| s.defs)
+                .map(|d| (d.alias, d.name.text, d.value.map(|w| w.text)))
+                .collect()
+        };
+        assert_eq!(
+            defs("caster() { git status; }", Shell::Sh),
+            vec![(false, "caster".into(), None)]
+        );
+        assert_eq!(defs("function f { true; }", Shell::Sh), vec![(false, "f".into(), None)]);
+        assert_eq!(
+            defs("function f { git status }", Shell::PowerShell),
+            vec![(false, "f".into(), None)]
+        );
+        assert_eq!(
+            defs("$alias:c = 'caster'; ${function:g} = 'git status'", Shell::PowerShell),
+            vec![
+                (true, "c".into(), Some("caster".into())),
+                (false, "g".into(), Some("git status".into()))
+            ]
+        );
+        assert_eq!(
+            defs("$function:g = { git status }", Shell::PowerShell),
+            vec![(false, "g".into(), None)]
         );
     }
 

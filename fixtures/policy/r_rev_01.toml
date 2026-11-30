@@ -570,5 +570,84 @@ note = "the script is the first word of the input"
 
 [[case]]
 command = "sh -c 'ls src | xargs cat'"
+expect = "deny"
+note = "SEC.c2: xargs puts its input among the words, where an option such as rg's --pre names a program; no allowlisted role runs it"
+
+# SEC.c2: the wrappers whose effect on the command this check does not see, and aliases, are not on the allowlist.
+
+[[case]]
+command = "ls src | xargs rg TODO"
+expect = "deny"
+note = "a line of input such as --pre=build/G1-S2/x runs a program"
+
+[[case]]
+command = "busybox cat src/lib.rs"
+actor = "digest"
+expect = "deny"
+note = "busybox runs its own applet, not the cat on PATH"
+
+[[case]]
+command = "wsl cat src/lib.rs"
+expect = "deny"
+note = "wsl runs a Linux program, and without the agent's marker"
+
+[[case]]
+command = "wsl --list"
+expect = "deny"
+
+[[case]]
+command = "alias ll='ls -l'"
+expect = "deny"
+
+[[case]]
+command = "Set-Alias gs git"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "$alias:cat = 'build/G1-S2/x.cmd'; cat src/lib.rs"
+shell = "powershell"
+expect = "deny"
+note = "an alias by assignment shadows an allowlisted name"
+
+[[case]]
+command = "$function:cat = 'build/G1-S2/x.cmd'"
+shell = "powershell"
+actor = "digest"
+expect = "deny"
+note = "a function given as text, whose body this check does not read"
+
+[[case]]
+command = "alias c=caster"
+expect = "deny"
+rule = "R-OWN-01"
+note = "an alias of caster is R-OWN-01's, for every agent"
+
+[[case]]
+command = "env -i cat src/lib.rs"
+expect = "deny"
+rule = "R-OWN-01"
+note = "a strict agent never runs a program without its marker, whatever the program"
+
+[[case]]
+command = "git grep -nO foo"
+expect = "deny"
+note = "-O in a bundle runs the pager on the files it found"
+
+[[case]]
+command = "git grep --op=vim foo"
+expect = "deny"
+note = "an abbreviation of --open-files-in-pager"
+
+[[case]]
+command = "git grep -eOops src"
 expect = "allow"
-note = "xargs runs cat with its input as arguments, not as code"
+note = "-e takes the rest as its pattern"
+
+[[case]]
+command = "GIT_PAGER=build/G1-S2/x git log"
+expect = "deny"
+
+[[case]]
+command = "git -c core.sshCommand=build/G1-S2/x log"
+expect = "deny"

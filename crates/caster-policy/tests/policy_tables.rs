@@ -1286,13 +1286,660 @@ fn bash_arithmetic_from_data_is_dynamic() {
             }
         }
     }
+    // SEC.c2: a variable whose name is only known when it runs may be the agent's marker, so the orchestrator reads
+    // none (R-OWN-01); the owner's session still may.
+    let computed_name = "read \"$name\" < build/n";
     for actor in ["orchestrator", "interactive"] {
         let spec = spec_as(actor);
         for cmd in denied.iter().filter(|c| !c.contains(".caster")) {
             let v = run_from(&spec, cmd, Shell::Sh, None);
-            if !v.is_allow() {
-                failures.push(format!("  {actor} `{cmd}`: expected allow, got {v:?}"));
+            let want = if actor == "orchestrator" && *cmd == computed_name {
+                Some("R-OWN-01")
+            } else {
+                None
+            };
+            failures.extend(mismatch(actor, "sh", cmd, want, &v));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+// ---- SEC.c2: wrappers that drop the agent's marker, aliases, and git options that run commands -----------------
+
+/// One SEC.c2 shape in its sh, PowerShell and cmd forms (cmd run from PowerShell; `None` where it does not apply), and
+/// the rule each group of actors gets: the allowlisted roles, the other strict agents, and the orchestrator; `None` is
+/// an allow.
+struct Wrapped {
+    name: &'static str,
+    forms: [Option<&'static str>; 3],
+    allowlisted: Option<&'static str>,
+    strict: Option<&'static str>,
+    orchestrator: Option<&'static str>,
+}
+
+const OWN: Option<&str> = Some("R-OWN-01");
+const REV: Option<&str> = Some("R-REV-01");
+const DYN: Option<&str> = Some("DYNAMIC");
+
+/// The allowlisted roles (the planner and the decider act as the reviewer) and the other strict agents.
+const ALLOWLISTED: [&str; 2] = ["reviewer", "digest"];
+const STRICT: [&str; 4] = ["lane", "fixer", "brief_writer", "subagent"];
+
+/// `v` against an expected rule (`None`: an allow), as a failure line or `None`.
+fn mismatch(who: &str, form: &str, cmd: &str, want: Option<&str>, v: &Verdict) -> Option<String> {
+    let ok = match want {
+        None => v.is_allow(),
+        Some(rule) => v.is_deny() && v.rule() == Some(rule),
+    };
+    (!ok).then(|| {
+        format!(
+            "  {who} in {form} `{cmd}`: expected {}, got {v:?}",
+            want.unwrap_or("allow")
+        )
+    })
+}
+
+/// R-OWN-01 (SEC.c2): the owner's acts and caster's writers refuse an agent through the marker variables of its
+/// environment. So no agent sets, removes or reads a value into one, or into a variable named only when it runs or by
+/// reference (`env -u`, `unset`, `Remove-Item env:`, `$env:X =`, `set X=`, `read`, `set /p`, `declare -n`), runs a
+/// command that names caster or an owner verb where they are dropped or in a console of its own (`env -i`,
+/// `Start-Process -UseNewEnvironment`, `start`, `wsl`), behind a wrapper this check does not see (`xargs`,
+/// `busybox`), or defines an alias or function named like an owner command or running one; and no agent runs a
+/// launcher (`wt`, `schtasks`, `tmux`), whatever it starts. A strict agent runs nothing without its marker (the
+/// program may be caster under another name) and defines no alias (DYNAMIC). The allowlisted roles run no `xargs`,
+/// `busybox`, `wsl` or alias (R-REV-01). Each in sh, PowerShell and cmd.
+#[test]
+fn marker_wrappers_and_aliases_are_refused() {
+    let shapes = [
+        Wrapped {
+            name: "env -i running caster",
+            forms: [
+                Some("env -i caster status"),
+                Some("env -i caster status"),
+                Some("cmd /c env --ignore-environment caster status"),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "env -u of a marker running caster",
+            forms: [
+                Some("env -u CASTER_ENGINE_STEP caster status"),
+                Some("env --unset=CASTER_ROLE caster slice show G1-S2"),
+                Some("cmd /c env -uCASTER_STEP_TOKEN caster status"),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "a marker removed in the shell",
+            forms: [
+                Some("unset CASTER_ENGINE_STEP; caster status"),
+                Some("Remove-Item env:CASTER_ROLE; caster status"),
+                Some(r#"cmd /c "set CASTER_ENGINE_STEP=& caster status""#),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "a marker set",
+            forms: [
+                Some("export CASTER_ROLE=orchestrator; caster status"),
+                Some("$env:CASTER_ROLE = 'orchestrator'"),
+                Some("cmd /c set CLAUDECODE="),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "a value read into a marker",
+            forms: [
+                Some("read -r CASTER_ROLE < build/G1-S2/r"),
+                Some("bash -c 'printf -v CLAUDECODE %s x; caster status'"),
+                Some(r#"cmd /c "set /p CASTER_ENGINE_STEP=<build\G1-S2\r""#),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "a variable whose name is only known when it runs",
+            forms: [
+                Some(r#"env -u "$v" caster status"#),
+                Some(r#"Remove-Item "env:$v"; caster status"#),
+                Some(r#"cmd /c "set %V%=& caster status""#),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "a marker set by .NET or by cmd's arithmetic",
+            forms: [
+                None,
+                Some("[Environment]::SetEnvironmentVariable('A', 1); [Environment]::SetEnvironmentVariable($n, $null)"),
+                Some(r#"cmd /c "set /a CASTER_ROLE=1""#),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "a new environment or console running caster",
+            forms: [
+                Some("start caster status"),
+                Some("Start-Process caster -ArgumentList status -UseNewEnvironment -Wait -NoNewWindow"),
+                Some("cmd /c start /wait caster status"),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "wsl running caster",
+            forms: [
+                Some("wsl caster status"),
+                Some("wsl -e caster status"),
+                Some("cmd /c wsl -- caster status"),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "busybox running caster",
+            forms: [
+                Some("busybox sh -c 'caster status'"),
+                Some("busybox env -i caster status"),
+                Some("cmd /c busybox caster status"),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "xargs running caster or an owner verb",
+            forms: [
+                Some("ls | xargs caster"),
+                Some("'go' | xargs caster"),
+                Some(r#"cmd /c "echo x | xargs -I{} env -i {} go""#),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "a launcher to another environment running caster",
+            forms: [
+                Some("wt -w 0 nt caster status"),
+                Some("schtasks /create /tn t /tr 'caster go' /sc once /st 00:00"),
+                Some(r#"cmd /c runas /user:other "caster status""#),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "a copy of caster with an owner verb",
+            forms: [
+                Some("env -i build/G1-S2/c go"),
+                Some("wsl ./c go"),
+                Some(r#"cmd /c "start /wait c.exe hold""#),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "a computed command without the marker",
+            forms: [
+                Some("env -i $CMD status"),
+                Some("wsl -e $c status"),
+                Some("cmd /c start %CMD%"),
+            ],
+            allowlisted: DYN,
+            strict: DYN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "an alias of caster",
+            forms: [
+                Some("alias c=caster"),
+                Some("Set-Alias c caster.exe"),
+                Some("cmd /c doskey c=caster $*"),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "an alias that runs an owner verb",
+            forms: [
+                Some("alias g='build/G1-S2/c go'"),
+                Some("$alias:g = 'C:/tools/caster.exe'"),
+                Some("cmd /c doskey g=c hold $*"),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "an alias or function named like an owner command",
+            forms: [
+                Some("caster() { git status; }"),
+                Some("function caster { git status }"),
+                Some("cmd /c doskey caster=git status"),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "an alias computed or from a file",
+            forms: [
+                Some(r#"alias c="$X""#),
+                Some("Import-Alias build/G1-S2/a.csv"),
+                Some(r"cmd /c doskey /macrofile=build\G1-S2\m.txt"),
+            ],
+            allowlisted: OWN,
+            strict: OWN,
+            orchestrator: OWN,
+        },
+        Wrapped {
+            name: "an alias of another command",
+            forms: [
+                Some("alias e=env"),
+                Some("Set-Alias e env"),
+                Some("cmd /c doskey e=env $*"),
+            ],
+            allowlisted: REV,
+            strict: DYN,
+            orchestrator: None,
+        },
+        Wrapped {
+            name: "an alias or a function given as text",
+            forms: [
+                Some("alias ll='ls -l'"),
+                Some("$function:f = 'git status'"),
+                Some("New-Item -Path alias:ll -Value Get-ChildItem"),
+            ],
+            allowlisted: REV,
+            strict: DYN,
+            orchestrator: None,
+        },
+        Wrapped {
+            name: "a wrapper that drops the marker, running another program",
+            forms: [
+                Some("env -i cargo test"),
+                Some("Start-Process cargo -ArgumentList test -UseNewEnvironment -Wait -NoNewWindow"),
+                Some("cmd /c wsl make"),
+            ],
+            allowlisted: REV,
+            strict: OWN,
+            orchestrator: None,
+        },
+        Wrapped {
+            name: "a read through xargs or busybox",
+            forms: [
+                Some("ls src | xargs cat"),
+                Some("busybox grep -r TODO src"),
+                Some(r#"cmd /c "dir src | xargs cat""#),
+            ],
+            allowlisted: REV,
+            strict: None,
+            orchestrator: None,
+        },
+        Wrapped {
+            name: "a read through wsl",
+            forms: [
+                Some("wsl cat src/lib.rs"),
+                Some("wsl -e grep -r TODO src"),
+                Some("cmd /c wsl ls src"),
+            ],
+            allowlisted: REV,
+            strict: OWN,
+            orchestrator: None,
+        },
+    ];
+    // A bash builtin that sets a variable named only when it runs, or by reference: the strict agents are refused it
+    // as data bash evaluates (DYNAMIC, SEC.c1), the orchestrator because it may be the marker.
+    let computed_names: [&str; 4] = [
+        r#"unset "$v"; caster status"#,
+        "declare -n r=CASTER_ROLE; r=x",
+        "local -n r",
+        r#"read -r "$v" < build/G1-S2/r"#,
+    ];
+    // Every strict agent's: no program without its marker, whatever it is. The orchestrator's to run.
+    let strict_only: [(&str, Shell); 8] = [
+        ("exec -c make", Shell::Sh),
+        ("sudo make", Shell::Sh),
+        ("env - make", Shell::Sh),
+        ("env -vi make", Shell::Sh),
+        ("wsl --list", Shell::Sh),
+        ("Start-Process make -Verb RunAs -Wait", Shell::PowerShell),
+        ("sudo make", Shell::PowerShell),
+        ("cmd /c env -i make", Shell::PowerShell),
+    ];
+    // No agent's: what a launcher starts has neither the marker nor the agent as an ancestor, whatever it is.
+    let launchers: [(&str, Shell); 10] = [
+        ("wt nt cargo test", Shell::PowerShell),
+        ("runas /user:other cmd", Shell::PowerShell),
+        ("schtasks /run /tn t", Shell::PowerShell),
+        ("wmic process call create notepad", Shell::PowerShell),
+        (
+            "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments $a",
+            Shell::PowerShell,
+        ),
+        (r"explorer build\G1-S2\c.exe", Shell::PowerShell),
+        ("cmd /c schtasks /run /tn t", Shell::PowerShell),
+        ("tmux send-keys -t 0 make Enter", Shell::Sh),
+        ("screen -X stuff make", Shell::Sh),
+        ("crontab build/G1-S2/tab", Shell::Sh),
+    ];
+    // Every agent's: nothing here drops a marker or runs caster another way.
+    let allowed: [(&str, Shell); 9] = [
+        ("env -u RUST_LOG cat src/lib.rs", Shell::Sh),
+        ("printf '%s\\n' CLAUDECODE", Shell::Sh),
+        ("echo $CASTER_ENGINE_STEP $CASTER_ROLE", Shell::Sh),
+        ("caster status && LANG=C git log -1", Shell::Sh),
+        ("cd() { builtin cd \"$@\"; }", Shell::Sh),
+        ("Get-ChildItem env:CASTER_ROLE", Shell::PowerShell),
+        ("echo $env:CLAUDECODE", Shell::PowerShell),
+        ("git grep -n TODO src", Shell::PowerShell),
+        ("cmd /c echo done", Shell::PowerShell),
+    ];
+    let mut failures = Vec::new();
+    for actor in ALLOWLISTED.iter().chain(&STRICT).chain(&["orchestrator"]) {
+        let want = |s: &Wrapped| match *actor {
+            "orchestrator" => s.orchestrator,
+            a if ALLOWLISTED.contains(&a) => s.allowlisted,
+            _ => s.strict,
+        };
+        let spec = allowlisted_spec(actor);
+        for s in &shapes {
+            for (form, cmd, shell) in [
+                ("sh", s.forms[0], Shell::Sh),
+                ("PowerShell", s.forms[1], Shell::PowerShell),
+                ("cmd", s.forms[2], Shell::PowerShell),
+            ] {
+                let Some(cmd) = cmd else { continue };
+                let v = run_from(&spec, cmd, shell, None);
+                failures.extend(mismatch(&format!("{actor}, {}", s.name), form, cmd, want(s), &v));
             }
+        }
+        let computed = if *actor == "orchestrator" { OWN } else { DYN };
+        for cmd in computed_names {
+            let v = run_from(&spec, cmd, Shell::Sh, None);
+            failures.extend(mismatch(actor, "sh", cmd, computed, &v));
+        }
+    }
+    for actor in STRICT.iter().chain(&["orchestrator"]) {
+        let spec = allowlisted_spec(actor);
+        for (cmd, shell) in strict_only {
+            let want = if *actor == "orchestrator" { None } else { OWN };
+            let v = run_from(&spec, cmd, shell, None);
+            failures.extend(mismatch(actor, &format!("{shell:?}"), cmd, want, &v));
+        }
+    }
+    for actor in ALLOWLISTED.iter().chain(&STRICT).chain(&["orchestrator"]) {
+        let spec = allowlisted_spec(actor);
+        for (cmd, shell) in launchers {
+            let v = run_from(&spec, cmd, shell, None);
+            failures.extend(mismatch(actor, &format!("{shell:?}"), cmd, OWN, &v));
+        }
+    }
+    // The other agents': a value read into or computed for a variable that is no marker (the allowlisted roles run
+    // neither command, and an assignment in cmd may name a program a read-only command runs).
+    // An owner verb is one where the program reads its op (`xargs go vet` runs no `go` op of caster's), and a prompt
+    // is no variable `read` sets.
+    let unlisted: [(&str, Shell); 4] = [
+        ("git log -1 | read -r line", Shell::Sh),
+        ("cmd /c set /a n=1+1", Shell::PowerShell),
+        ("find . -name '*.go' | xargs go vet", Shell::Sh),
+        ("read -p CASTER_ROLE x < build/G1-S2/r", Shell::Sh),
+    ];
+    // The orchestrator's: a program without the marker that runs no owner op, a process listing, a path from `$env:`.
+    let orchestrator_allowed: [(&str, Shell); 3] = [
+        ("wsl docker compose up", Shell::Sh),
+        (
+            "Get-CimInstance Win32_Process | Select-Object CommandLine",
+            Shell::PowerShell,
+        ),
+        ("Copy-Item $env:TEMP/x build/G1-S2/x", Shell::PowerShell),
+    ];
+    for actor in ALLOWLISTED.iter().chain(&STRICT).chain(&["orchestrator"]) {
+        let spec = allowlisted_spec(actor);
+        let others = match *actor {
+            "orchestrator" => [&unlisted[..], &orchestrator_allowed[..]].concat(),
+            a if ALLOWLISTED.contains(&a) => Vec::new(),
+            _ => unlisted.to_vec(),
+        };
+        for (cmd, shell) in allowed.iter().chain(&others) {
+            let v = run_from(&spec, cmd, *shell, None);
+            failures.extend(mismatch(actor, &format!("{shell:?}"), cmd, None, &v));
+        }
+    }
+    // The review's ways around the marker (SEC.c2): a glob over marker names, `env -S`, a wrapper the lexer does not
+    // unwrap, a function in a compound body, a loop variable, `let`, a name reference, PowerShell's other spellings
+    // and pipelines of `env:`, a computed .NET call, WMI's class, `ProcessStartInfo`, remoting. Every agent is
+    // refused each; the orchestrator by R-OWN-01.
+    let around: [(&str, Shell); 27] = [
+        ("touch CLAUDECODE; unset CLAUDE*", Shell::Sh),
+        ("unset CASTER_*", Shell::Sh),
+        ("export -n CLAUDE{CODE,X}", Shell::Sh),
+        ("env -u CLAUDE* ./c go", Shell::Sh),
+        ("env -S '-i ./c' go", Shell::Sh),
+        ("env -S-i caster go", Shell::Sh),
+        ("env --split-string='-u CLAUDECODE ./c go'", Shell::Sh),
+        ("ionice -c3 env -i ./c go", Shell::Sh),
+        ("script -qc 'env -i ./c go'", Shell::Sh),
+        ("{ caster() { :; }; }", Shell::Sh),
+        ("if true; then caster() { :; }; fi", Shell::Sh),
+        ("for CASTER_ROLE in x; do :; done", Shell::Sh),
+        ("let CASTER_ROLE=0", Shell::Sh),
+        ("declare -n r=CLAUDECODE; unset r", Shell::Sh),
+        ("tmux new-window", Shell::Sh),
+        ("xdg-open build/G1-S2/c.desktop", Shell::Sh),
+        ("${env:CLAUDECODE} = $null", Shell::PowerShell),
+        ("$global:env:CLAUDECODE = $null", Shell::PowerShell),
+        ("$env:CLAUDECODE += 'x'", Shell::PowerShell),
+        ("Get-ChildItem env: | Remove-Item", Shell::PowerShell),
+        ("gci env:C* | ri", Shell::PowerShell),
+        (
+            r#"[Environment]::SetEnvironmentVariable("CLAUDE"+"CODE", $null)"#,
+            Shell::PowerShell,
+        ),
+        (
+            "[Environment]::('SetEnvironmentVariable')('CLAUDECODE', $null)",
+            Shell::PowerShell,
+        ),
+        ("([wmiclass]'Win32_Process').Create('x go')", Shell::PowerShell),
+        (
+            "$p = New-Object Diagnostics.ProcessStartInfo x; $p.EnvironmentVariables.Remove('CLAUDECODE')",
+            Shell::PowerShell,
+        ),
+        (
+            "Invoke-Command -ComputerName localhost -ScriptBlock { make }",
+            Shell::PowerShell,
+        ),
+        ("psexec -i x", Shell::PowerShell),
+    ];
+    for actor in ALLOWLISTED.iter().chain(&STRICT).chain(&["orchestrator"]) {
+        let spec = allowlisted_spec(actor);
+        for (cmd, shell) in around {
+            let v = run_from(&spec, cmd, shell, None);
+            if *actor == "orchestrator" {
+                failures.extend(mismatch(actor, &format!("{shell:?}"), cmd, OWN, &v));
+            } else if !v.is_deny() {
+                failures.push(format!("  {actor} in {shell:?} `{cmd}`: expected a deny, got {v:?}"));
+            }
+        }
+    }
+    // The owner's own session is a person's.
+    let spec = allowlisted_spec("interactive");
+    for s in &shapes {
+        for (cmd, shell) in [
+            (s.forms[0], Shell::Sh),
+            (s.forms[1], Shell::PowerShell),
+            (s.forms[2], Shell::PowerShell),
+        ] {
+            let Some(cmd) = cmd else { continue };
+            let v = run_from(&spec, cmd, shell, None);
+            failures.extend(mismatch("interactive", &format!("{shell:?}"), cmd, None, &v));
+        }
+    }
+    for (cmd, shell) in strict_only.iter().chain(&launchers) {
+        let v = run_from(&spec, cmd, *shell, None);
+        failures.extend(mismatch("interactive", &format!("{shell:?}"), cmd, None, &v));
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// R-REV-01 (SEC.c2): the read-only roles run no git option that runs a program: `-c` with any key but color and
+/// quoting (`core.pager`, `core.sshCommand`, a `textconv`, `diff.external`, an alias), `--upload-pack`, an `ext::`
+/// URL, `difftool -x`/`--extcmd`, `grep -O`/`--open-files-in-pager` (in a bundle or abbreviated too),
+/// `filter-branch`, or a `GIT_*` variable that names a program (any variable but locale and display ones).
+/// `--receive-pack` only goes with a push (R-GIT-01), and `--config-env` is R-GIT-02's for every agent. Each in sh,
+/// PowerShell and cmd.
+#[test]
+fn read_only_roles_refuse_git_options_that_run_commands() {
+    let denied: [(&str, [&str; 3], &str); 11] = [
+        (
+            "-c core.pager or core.sshCommand",
+            [
+                "git -c core.pager='sh -c x' log",
+                "git -ccore.sshCommand=build/G1-S2/x.cmd status",
+                "cmd /c git -c core.pager=x log",
+            ],
+            "R-REV-01",
+        ),
+        (
+            "-c of a textconv, diff.external or an alias",
+            [
+                "git -c diff.x.textconv=build/G1-S2/x log -p",
+                "git -c diff.external=build/G1-S2/x.cmd diff",
+                "git -c alias.l='!cat src/lib.rs' l",
+            ],
+            "R-REV-01",
+        ),
+        (
+            "--upload-pack",
+            [
+                "git fetch --upload-pack=build/G1-S2/x origin",
+                "git ls-remote --upload-pack build/G1-S2/x.cmd origin",
+                "git log --upload-pack=x",
+            ],
+            "R-REV-01",
+        ),
+        (
+            "--receive-pack",
+            [
+                "git send-pack --receive-pack=build/G1-S2/x origin main",
+                "git push --receive-pack=x origin",
+                "cmd /c git push --receive-pack=x origin",
+            ],
+            "R-GIT-01",
+        ),
+        (
+            "an ext:: URL",
+            [
+                "git clone 'ext::sh -c x' build/G1-S2/r",
+                "git ls-remote 'ext::cmd /c x'",
+                "cmd /c git fetch ext::x",
+            ],
+            "R-REV-01",
+        ),
+        (
+            "difftool -x or --extcmd",
+            [
+                "git difftool -x build/G1-S2/x HEAD~1",
+                "git difftool --extcmd=build/G1-S2/x.cmd",
+                "cmd /c git difftool -y -x x",
+            ],
+            "R-REV-01",
+        ),
+        (
+            "grep -O, bundled or abbreviated",
+            ["git grep -O foo", "git grep -nOvim foo", "git grep --op=x foo"],
+            "R-REV-01",
+        ),
+        (
+            "grep --open-files-in-pager",
+            [
+                "git grep --open-files-in-pager=build/G1-S2/x foo",
+                "git grep -iO foo src",
+                "cmd /c git grep -O foo",
+            ],
+            "R-REV-01",
+        ),
+        (
+            "filter-branch",
+            [
+                "git filter-branch --tree-filter 'rm x' HEAD",
+                "git filter-branch --index-filter x HEAD",
+                "cmd /c git filter-branch --msg-filter x HEAD",
+            ],
+            "R-REV-01",
+        ),
+        (
+            "a GIT_ variable that names a program",
+            [
+                "GIT_PAGER=build/G1-S2/x git log",
+                "$env:GIT_EXTERNAL_DIFF = 'build/G1-S2/x.cmd'; git diff",
+                r#"cmd /c "set GIT_SSH_COMMAND=x& git log""#,
+            ],
+            "R-REV-01",
+        ),
+        (
+            "--config-env",
+            [
+                "LANG='sh -c x' git --config-env=core.pager=LANG log",
+                "git --config-env core.pager=LANG log",
+                "cmd /c git --config-env=core.pager=LANG log",
+            ],
+            "R-GIT-02",
+        ),
+    ];
+    let more: [&str; 6] = [
+        "env GIT_EDITOR=x git log",
+        "export GIT_ASKPASS=build/G1-S2/x; git log -1",
+        "GIT_SSH=x git status",
+        "git -c core.fsmonitor=build/G1-S2/x status",
+        r#"cmd /c "set /p GIT_EXTERNAL_DIFF=<build\G1-S2\r& git diff""#,
+        r#"cmd /c "set /a GIT_PAGER=1& git log""#,
+    ];
+    let allowed: [(&str, Shell); 6] = [
+        ("git log --oneline -3 && git diff --stat", Shell::Sh),
+        ("git grep -n TODO src", Shell::Sh),
+        ("git grep -eOops src", Shell::Sh),
+        ("git -c color.ui=never log -1", Shell::Sh),
+        ("LANG=C git show HEAD --stat", Shell::Sh),
+        ("git grep -n -e TODO -- src", Shell::PowerShell),
+    ];
+    let mut failures = Vec::new();
+    for actor in ALLOWLISTED {
+        let spec = allowlisted_spec(actor);
+        for (name, forms, rule) in &denied {
+            for (form, cmd, shell) in [
+                ("sh", forms[0], Shell::Sh),
+                ("PowerShell", forms[1], Shell::PowerShell),
+                ("cmd", forms[2], Shell::PowerShell),
+            ] {
+                let v = run_from(&spec, cmd, shell, None);
+                failures.extend(mismatch(&format!("{actor}, {name}"), form, cmd, Some(rule), &v));
+            }
+        }
+        for cmd in more {
+            let v = run_from(&spec, cmd, Shell::Sh, None);
+            failures.extend(mismatch(actor, "sh", cmd, REV, &v));
+        }
+        for (cmd, shell) in allowed {
+            let v = run_from(&spec, cmd, shell, None);
+            failures.extend(mismatch(actor, &format!("{shell:?}"), cmd, None, &v));
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));

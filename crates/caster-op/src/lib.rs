@@ -20,8 +20,8 @@ mod registry;
 pub use caster_contracts::ledger::Role;
 pub use ctx::{ConfigSource, Ctx, Format, GLOBAL_FLAGS, GlobalOpts, ProjectHandle, Surface, SystemClock};
 pub use env::{
-    AGENT_MARKERS, Capabilities, Capability, EXECUTOR_MARKERS, EnvFacts, STEP_MARKERS, desktop_refusal, expand_home,
-    is_within, refuse_agent_writer, refuse_engine_step, same_path,
+    AGENT_MARKERS, Capabilities, Capability, EXECUTOR_MARKERS, EnvFacts, ROLE_VAR, STEP_MARKERS, desktop_refusal,
+    expand_home, is_within, marker_vars, refuse_agent_writer, refuse_engine_step, same_path,
 };
 pub use output::{RenderOpts, RenderText, Rendered, data_warnings, render, render_json};
 pub use providers::{

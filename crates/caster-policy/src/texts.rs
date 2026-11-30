@@ -200,6 +200,39 @@ pub(crate) fn texts(h: &Hit) -> (String, Option<String>) {
             format!("`{tool}` runs a command that is only known when it runs ({why}), so no rule can check it"),
             s("write the command it should run literally, or run it as a command of its own"),
         ),
+        What::MarkerEdit(what) => (
+            format!(
+                "`{what}` sets or removes a variable that marks an agent's environment, which caster's owner acts and \
+                 writers read to refuse an agent; agents leave it as it is"
+            ),
+            s("run the command without changing the environment's markers"),
+        ),
+        What::MarkerDrop(form) => (
+            format!(
+                "`{form}` starts the command without the agent's marker in its environment, where caster cannot tell \
+                 an agent runs it, and the program may be caster under another name; agents do not run commands this way"
+            ),
+            s("run the command directly, in the agent's own environment"),
+        ),
+        What::OwnerWrapped(form, word) => (
+            format!(
+                "`{form}` runs a command whose word `{word}` names caster or an owner command, or is only known when it \
+                 runs, without the agent's marker, in a console of its own, or with words this check does not see; \
+                 agents run caster only directly"
+            ),
+            s("run caster directly, by its name; owner commands are the owner's"),
+        ),
+        What::OwnerDef(word, why) => (
+            format!("`{word}` {why}; agents do not define such an alias or function"),
+            s("run the command it stands for directly; owner commands are the owner's"),
+        ),
+        What::Defines(name) => (
+            format!(
+                "`{name}` is an alias (or a function given as text), which makes a later command name run another \
+                 command, while this check reads each command by its name"
+            ),
+            s("write the command it stands for in full"),
+        ),
         What::CwdUnknown(path, why) => (
             format!("the command's directory is not known at this write (`{path}` as far as it shows): {why}"),
             s("write with an absolute path, or run the `cd` to an existing directory as its own command first"),

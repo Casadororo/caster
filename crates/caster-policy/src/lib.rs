@@ -205,6 +205,13 @@ pub struct PolicySpec {
     /// does not take), `--`, or a word that may become several when the command runs keeps the command off the
     /// reviewer's allowlist: the op it runs is not known (fail closed). Empty: no option may come before the op.
     pub global_flags: Vec<GlobalFlag>,
+    /// The environment variables that mark an agent's environment (`caster_op::marker_vars`), which caster's owner acts
+    /// and writers read to refuse an agent (R-OWN-01, SEC.c2). An agent never sets or removes one (`X=v cmd`,
+    /// `export`, `unset`, `env -u`, `$env:X`, `Remove-Item env:X`, `set X=`), and no strict agent starts a program in
+    /// an environment without them (`env -i`, `exec -c`, `sudo`, `wsl`, `Start-Process -UseNewEnvironment` ...),
+    /// whatever the program, since it may be caster under another name. Compared case-insensitively. Empty: every
+    /// variable a wrapper removes counts as one.
+    pub marker_vars: Vec<String>,
     /// `gate.verify`, `gate.fast` and `review.test_commands`: the reviewer allowlist's commands.
     pub test_commands: Vec<String>,
     /// `[policy] deny_bash` (R-PROJ-*).

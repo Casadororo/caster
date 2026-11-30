@@ -129,6 +129,26 @@ const HTTP_CONFIG_EXEMPT: &[(&str, &str)] = &[];
 /// Crates exempt from the outbound check: dev-only crates (the canary server listens on loopback).
 const OUTBOUND_EXEMPT: &[&str] = &["caster-testkit", "xtask"];
 
+/// Shipped files, by crate and crate-relative path, where CAP008's notification and keystroke program names appear as
+/// programs the policy denies an agent (its list of launchers that start a command outside the agent's processes),
+/// never as a call. In these files only, a line that is a bare string-list entry (`"name",`) is not a notification
+/// finding; every other line, and every raw socket, input API or process start, is still checked. An entry that no
+/// longer exempts any line fails `notify_names_denied_entries_are_used`.
+const NOTIFY_NAMES_DENIED: &[(&str, &str)] = &[("caster-policy", "src/engine.rs")];
+
+/// CAP008's desktop notification and keystroke injection names.
+fn notify_pattern() -> Regex {
+    Regex::new(
+        r#"(?i)"(notify-send|osascript|terminal-notifier|msg\.exe|xdotool|ydotool|wtype)"|send-keys|sendkeys|burnttoast|wscript\.shell|toastnotification|display notification"#,
+    )
+    .expect("notify pattern")
+}
+
+/// A line that is only one string-list entry, as in a list of program names.
+fn bare_entry_pattern() -> Regex {
+    Regex::new(r#"^\s*"[A-Za-z0-9._+-]+",?\s*$"#).expect("bare entry pattern")
+}
+
 /// The shipped files that may start a process (`Command::new`), by crate and crate-relative path. Any other file
 /// that starts one is a CAP008 finding: a new spawn is where a notification, a session write or a network call
 /// would hide, so each one is reviewed and listed here.
@@ -567,9 +587,8 @@ pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
     let sockets =
         re(r"\b(TcpStream::connect(_timeout)?|UdpSocket::bind|TcpListener::bind|UnixStream::connect|UnixDatagram)\b");
     let ureq = re(r"\bureq::");
-    let notify = re(
-        r#"(?i)"(notify-send|osascript|terminal-notifier|msg\.exe|xdotool|ydotool|wtype)"|send-keys|sendkeys|burnttoast|wscript\.shell|toastnotification|display notification"#,
-    );
+    let notify = notify_pattern();
+    let bare_entry = bare_entry_pattern();
     // Input and window-message APIs: the ways one process types into, or posts to, another's window.
     let input = re(
         r"\b(SendInput|WriteConsoleInput[AW]?|PostMessage[AW]?|SendMessage[AW]|PostThreadMessage[AW]?|keybd_event|SetForegroundWindow|AttachThreadInput)\b",
@@ -591,13 +610,14 @@ pub fn outbound_findings(root: &Path, ms: &[Member]) -> Result<Vec<Finding>> {
                 .to_string();
             let listed = |list: &[(&str, &str)]| list.iter().any(|(c, f)| *c == m.name && *f == in_crate);
             let may_spawn = listed(SPAWN_ALLOWED);
+            let names_denied = listed(NOTIFY_NAMES_DENIED);
             let clap = listed(CLAP_BUILDERS);
             for (n, line) in src.lines.iter().enumerate() {
                 let hit = if sockets.is_match(line) {
                     Some("a raw socket: tools never open connections of their own (R-SEND-01)")
                 } else if !network && ureq.is_match(line) {
                     Some("network use outside caster-claude (R-SEND-01)")
-                } else if notify.is_match(line) {
+                } else if notify.is_match(line) && !(names_denied && bare_entry.is_match(line)) {
                     Some("a notification or keystroke injection: tools never initiate contact (R-SEND-01)")
                 } else if input.is_match(line) {
                     Some("an input or window-message API: tools never type into another window (R-SEND-01)")
@@ -682,6 +702,25 @@ mod tests {
 
     fn rules(f: &[Finding]) -> Vec<&str> {
         f.iter().map(|x| x.rule.as_str()).collect()
+    }
+
+    #[test]
+    fn notify_names_denied_entries_are_used() {
+        // Each exempt file exists and still has a denied program name as a bare list entry; otherwise the entry is
+        // stale and comes out of NOTIFY_NAMES_DENIED.
+        let root = workspace_root();
+        let (notify, bare) = (notify_pattern(), bare_entry_pattern());
+        for (krate, file) in NOTIFY_NAMES_DENIED {
+            let path = root.join("crates").join(krate).join(file);
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(
+                text.lines().any(|l| notify.is_match(l) && bare.is_match(l)),
+                "{krate}/{file} no longer lists a denied notification program: remove it from NOTIFY_NAMES_DENIED"
+            );
+        }
+        // The exemption covers only a bare entry, not a call on the same file's other lines.
+        assert!(bare.is_match("    \"osascript\","));
+        assert!(!bare.is_match("    let c = Command::new(\"osascript\");"));
     }
 
     #[test]

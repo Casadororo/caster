@@ -41,6 +41,18 @@ owner_commands = [
   ["caster-cockpit"],
 ]
 test_commands = ["cargo test --workspace", "cargo fmt --check"]
+# The variables that mark an agent's environment, as caster-hooks fills them (caster_op::marker_vars).
+marker_vars = [
+  "CLAUDECODE",
+  "CASTER_AGENT_SHELL",
+  "CASTER_SANDBOX",
+  "CASTER_ENGINE",
+  "CODEX_SANDBOX",
+  "CODEX_SANDBOX_NETWORK_DISABLED",
+  "CASTER_ENGINE_STEP",
+  "CASTER_STEP_TOKEN",
+  "CASTER_ROLE",
+]
 orchestrator_guard = "deny"
 max_read_lines = 200
 fail = "closed"

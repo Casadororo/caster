@@ -730,6 +730,84 @@ fn hook_allowlisted_roles_run_commands_by_name_only() {
     assert_passed(&w.bash(&w.lane_agent(), &format!("build/{ID}/caster.cmd status")));
 }
 
+/// R-OWN-01 and R-REV-01 (SEC.c2), with the spec as the hook builds it (caster-op's marker variables): no agent
+/// removes or sets a marker variable, or runs caster or an owner verb where the marker is dropped, in a console of its
+/// own or behind `xargs`, `busybox` or `wsl`, or defines an alias or function that runs caster or is named like it. A
+/// lane runs nothing without its marker and defines no alias; the allowlisted roles run no `xargs`, `busybox`, `wsl`
+/// or alias, and no git option that runs a program.
+#[test]
+fn hook_marker_wrappers_and_aliases_are_denied() {
+    let w = World::new();
+    let powershell = |who: &Who, cmd: &str| w.pre(who, "PowerShell", json!({"command": cmd}));
+    let lane = w.lane_agent();
+    let roles: Vec<Who> = ["reviewer", "digest", "planner", "decider"]
+        .iter()
+        .map(|n| w.agent(n, &w.lane))
+        .chain([w.orchestrator(), w.lane_agent(), w.agent("fixer", &w.lane)])
+        .collect();
+    for who in &roles {
+        for cmd in [
+            "env -u CASTER_ENGINE_STEP -u CASTER_STEP_TOKEN caster status",
+            "env -iu CASTER_ROLE caster status",
+            "unset CASTER_ROLE; caster status",
+            "CASTER_ROLE=orchestrator caster status",
+            "wsl caster status",
+            "busybox env -i caster status",
+            "ls | xargs -I{} env -i {} go",
+            "start caster status",
+            "wt -w 0 nt caster go",
+            "env -i build/G1-S1/c hold",
+            "alias c=caster",
+            "caster() { git status; }",
+        ] {
+            assert_denied(&w.bash(who, cmd), "R-OWN-01");
+        }
+        for cmd in [
+            "Remove-Item env:CASTER_ENGINE_STEP; caster status",
+            "$env:CLAUDECODE = $null",
+            "Start-Process caster -ArgumentList status -UseNewEnvironment -Wait -NoNewWindow",
+            "Set-Alias -Name c -Value caster.exe",
+            r#"cmd /c "set CASTER_ROLE=& caster status""#,
+        ] {
+            assert_denied(&powershell(who, cmd), "R-OWN-01");
+        }
+        assert_passed(&w.bash(who, "env -u RUST_LOG caster status"));
+    }
+    // A lane: nothing without its marker, whatever it runs, and no alias.
+    for cmd in ["env -i cargo test", "wsl make", "exec -c make", "sudo make"] {
+        assert_denied(&w.bash(&lane, cmd), "R-OWN-01");
+    }
+    assert_denied(&w.bash(&lane, "alias ll='ls -l'"), "DYNAMIC");
+    assert_denied(&powershell(&lane, "Set-Alias e Start-Process"), "DYNAMIC");
+    assert_passed(&w.bash(&lane, "ls src | xargs cat && busybox ls src"));
+    // The allowlisted roles: no `xargs`, `busybox`, `wsl` or alias, and no git option that runs a program.
+    for name in ["reviewer", "digest", "planner", "decider"] {
+        let who = w.agent(name, &w.lane);
+        for cmd in [
+            "ls src | xargs cat",
+            "busybox cat src/lib.rs",
+            "wsl cat src/lib.rs",
+            "alias ll='ls -l'",
+            "git -c core.pager='sh -c x' log",
+            "git grep -nO foo",
+            "git grep --op=x foo",
+            "git difftool -x x",
+            "git filter-branch --tree-filter x HEAD",
+            "git ls-remote --upload-pack=x origin",
+            "GIT_EXTERNAL_DIFF=x git diff",
+        ] {
+            assert_denied(&w.bash(&who, cmd), "R-REV-01");
+        }
+        assert_denied(&powershell(&who, "$alias:cat = 'x.cmd'; cat src/lib.rs"), "R-REV-01");
+        assert_passed(&w.bash(&who, "git grep -n TODO && git log --oneline -1"));
+    }
+    // The orchestrator keeps what names no caster.
+    let orch = w.orchestrator();
+    assert_passed(&w.bash(&orch, "env -i cargo test && alias ll='ls -l'"));
+    // The owner's own session is a person's.
+    assert_passed(&w.bash(&w.interactive(), "env -i caster status && alias c=caster"));
+}
+
 #[test]
 fn hook_credential_paths_are_never_read() {
     let w = World::new();

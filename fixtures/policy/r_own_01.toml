@@ -545,3 +545,138 @@ note = "!X! is a variable under delayed expansion"
 command = "X=go env -S 'caster ${X}'"
 expect = "deny"
 note = "GNU env -S expands ${X} in its string"
+
+# SEC.c2: the owner's acts and caster's writers refuse an agent through the marker variables of its environment. An
+# agent does not change them, run caster or an owner verb where they are dropped (another environment, a console of
+# its own, a wrapper this check does not see), or define an alias or function that does.
+
+[[case]]
+command = "env -u CASTER_ENGINE_STEP -u CASTER_ROLE caster lane report G1-S2"
+expect = "deny"
+note = "a writer run without the step's marker"
+
+[[case]]
+command = "env -iu CASTER_ROLE caster status"
+actor = "orchestrator"
+expect = "deny"
+note = "a bundle of env's short options"
+
+[[case]]
+command = "unset CASTER_ENGINE_STEP; caster status"
+expect = "deny"
+
+[[case]]
+command = "CASTER_ROLE=orchestrator caster status"
+actor = "fixer"
+expect = "deny"
+
+[[case]]
+command = "$env:CASTER_STEP_TOKEN = $null"
+shell = "powershell"
+expect = "deny"
+note = "an assignment alone, which later commands of the session inherit"
+
+[[case]]
+command = 'Remove-Item Env:\CLAUDECODE; caster status'
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = '''cmd /c "set CASTER_ROLE=& caster status"'''
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "env -i build/G1-S2/c go"
+actor = "orchestrator"
+expect = "deny"
+note = "a copy of caster under another name, with an owner verb"
+
+[[case]]
+command = "Start-Process caster -ArgumentList status -UseNewEnvironment -Wait -NoNewWindow"
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "cmd /c start /wait caster status"
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+note = "a console of its own"
+
+[[case]]
+command = "wsl caster status"
+actor = "orchestrator"
+expect = "deny"
+note = "a Linux environment gets no Windows variable but those WSLENV names"
+
+[[case]]
+command = "wt -w 0 nt caster go"
+actor = "orchestrator"
+expect = "deny"
+note = "a tab of a running terminal takes that terminal's environment"
+
+[[case]]
+command = "ls | xargs -I{} env -i {} go"
+actor = "orchestrator"
+expect = "deny"
+note = "the program comes from the input; the owner verb shows"
+
+[[case]]
+command = "busybox env -i caster status"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "alias c=caster"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = 'Set-Alias -Name s -Value C:\tools\caster.exe'
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "caster() { git status; }"
+actor = "orchestrator"
+expect = "deny"
+note = "a function named like an owner command's program"
+
+[[case]]
+command = "Import-Alias build/G1-S2/aliases.csv"
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+note = "aliases from a file this check does not read"
+
+[[case]]
+command = "env -i cargo test"
+expect = "deny"
+note = "a lane never runs a program without its marker: it may be caster under another name"
+
+[[case]]
+command = "env -i cargo test"
+actor = "orchestrator"
+expect = "allow"
+note = "the orchestrator is refused only where caster, an owner verb or a computed word shows"
+
+[[case]]
+command = "env -u RUST_LOG cargo test && LANG=C caster status"
+expect = "allow"
+note = "a variable that marks nothing"
+
+[[case]]
+command = "alias ll='ls -l'"
+actor = "orchestrator"
+expect = "allow"
+
+[[case]]
+command = "Start-Process cargo -ArgumentList test -Wait"
+shell = "powershell"
+actor = "orchestrator"
+expect = "allow"
+note = "a console of its own, running no caster"
