@@ -256,6 +256,28 @@ The exam lint (SP10) checks at proof and at merge:
 - **Quiet items never appear in a class's `required`**; bench, frame-time share, soak and long mix captures run in
   `[nightly]` (§8).
 
+As built (SP10.a): the types are `caster_contracts::proof` (`caster.exam/1`, every struct `deny_unknown_fields`);
+`caster_formats::exam::parse` refuses an unknown key at any level with its line, then the argument grammar: `args` is
+words split on whitespace (no quoting, no shell) with the placeholders `{scene}`, `{out}`, `{from}`, `{input:N}` (within
+`inputs`) and `{seed}`, `{from}` needs `from`, `label` is one visible line of at most 200 characters, and a scene or a
+`[regression] args` value passes `arg_value_ok` (`[a-z0-9][a-z0-9._=-]*`); only `scene` is settable from outside.
+`caster_core::proof::lint(exam, cfg, specialist)` returns every finding, EX001 to EX014 (its module's table), against
+the integration head's config. Beyond the rules above: an item is named `<specialist>.<name>` (no further dot, so
+`--loosen <item>.<field>` stays unambiguous) and needs a `kind` and a program `tier` (static, metric, baseline,
+simulation); a path or glob spelled so that Windows could read it as another file (`\`, `:`, `.` or `..`, a trailing dot
+or space, `~`, a device name) is refused (an `affected_by` glob may end in `/`, as an `owns` glob it copies may), a file
+is matched with the merge's own matcher (case ignored), and a `uses` glob, which holds no `?` or class, is contained by
+the `CFG033` algebra over the instrument globs it decides exactly; the instrument starts by its exact extension (`.py`
+as `python -I`, `.ps1`, `.sh`, `.exe`; `caster_core::proof::runner_of`); an input or a `threshold_from` path is never
+inside the measured specialist's `owns` (an overlap is enough) and is protected or inside a `produces` path another
+specialist hands to it; a threshold has one metric (`result.json` has one value), finite numbers, a band with both ends;
+`threshold_from` gives the value of that one metric, which keeps its `direction` and holds no value of its own; a noise
+floor is `<slice>@<sha8>` (eight lower-case hex digits, a slice of the ID grammar); `from` names another item and closes
+no cycle; a `fail_to_pass` item is in its class's `required`; an item with `lease = "quiet"` is in `[nightly]`, and no
+quiet item is in a class or in `[regression]`. An exam class that `caster.toml` no longer has is not refused. An item
+with no threshold, no scenes or no arguments is legal and not armed. The templates' instruments are
+`tools/proof/<name>.py`, in the exam skeleton and in the preparation's needs.
+
 ### 3.4 Who writes what
 
 | Path | Who may write it | Mechanism |

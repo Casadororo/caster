@@ -22,6 +22,7 @@ pub mod locale;
 pub mod measure;
 pub mod meta;
 pub mod owner;
+pub mod proof;
 pub mod report;
 pub mod review;
 pub mod rules;

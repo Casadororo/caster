@@ -237,3 +237,59 @@ fn hire_draft_loader_refuses_a_malformed_draft() {
         "a directory in a file's place"
     );
 }
+
+/// The exam skeleton each template commits (docs/design/specialists.md §3.3, §6.1), rendered as a hire renders it,
+/// parses as `caster.exam/1` and lints clean against the project the hire makes, with the instruments where the
+/// owner keeps them: incomplete (no scenes, no threshold), never invalid. Every instrument it runs, and every file
+/// of its tool chain, is a path the template's preparation asks the Head to build.
+#[test]
+fn template_exams_parse_and_lint_clean() {
+    let mut section = alpha();
+    let mut taste = SpecialistClass::default();
+    taste.taste = true;
+    taste.paths = vec!["src/alpha/look/**".into()];
+    section.classes.insert("taste".into(), taste);
+    // An owns glob may end in `/` (read as `/**`): the skeleton copies it into `affected_by`.
+    section.owns.push("docs/alpha/".into());
+    for kind in SPECIALIST_KINDS {
+        let draft = load_hire_draft(draft_of(kind, &section).path(), "alpha").expect("loads");
+        let file = draft
+            .files
+            .iter()
+            .find(|f| f.path == "proof/exam.toml")
+            .expect("the exam skeleton");
+        assert!(draft.from_template.contains(&file.path), "{kind}");
+        let exam = caster_formats::exam::parse(&file.content).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(!exam.items.is_empty(), "{kind}");
+        assert_eq!(
+            exam.classes.keys().collect::<Vec<_>>(),
+            ["core", "taste"],
+            "{kind}: one exam class per class"
+        );
+
+        let mut cfg = base();
+        cfg.specialists.insert("alpha".into(), draft.section.clone());
+        cfg.proof.instrument_paths = vec!["tools/proof/**".into()];
+        let findings = caster_core::proof::lint(&exam, &cfg, "alpha");
+        assert!(findings.is_empty(), "{kind}: {findings:?}");
+
+        let needs: Vec<&str> = draft.preparation.need.iter().map(|n| n.path.as_str()).collect();
+        for (name, item) in &exam.items {
+            assert!(needs.contains(&item.instrument.as_str()), "{kind} {name}: {needs:?}");
+            for u in &item.uses {
+                assert!(needs.contains(&u.as_str()), "{kind} {name}: {u}");
+            }
+        }
+        for n in &draft.preparation.need {
+            assert!(caster_core::proof::runner_of(&n.path).is_some(), "{kind}: {}", n.path);
+        }
+
+        // Without the instrument paths in caster.toml, the same skeleton names files no exam may run.
+        cfg.proof.instrument_paths.clear();
+        let findings = caster_core::proof::lint(&exam, &cfg, "alpha");
+        assert!(
+            !findings.is_empty() && findings.iter().all(|f| f.id == "EX006"),
+            "{kind}: {findings:?}"
+        );
+    }
+}

@@ -240,14 +240,16 @@ fn caster_executor_and_caster_run_are_unknown_commands() {
 #[test]
 fn every_catalog_contract_is_served_by_an_op() {
     let served: BTreeSet<&str> = entries().iter().map(|e| e.data_contract).collect();
-    // Contracts that are not an op's own: the envelope, the error, the ledger line, the review record, the card
-    // form of `status` (its default and `--card` output, which the envelope names), and the two adapter-level
-    // outputs (`--help` and `completions` under `--json`), and the session feed, which no op serves until D4.
+    // Contracts that are not an op's own: the envelope, the error, the ledger line, the review record, a
+    // specialist's exam (a file caster reads, docs/design/specialists.md §3.3), the card form of `status` (its default
+    // and `--card` output, which the envelope names), and the two adapter-level outputs (`--help` and `completions`
+    // under `--json`), and the session feed, which no op serves until D4.
     let not_ops = [
         "caster/1",
         "caster.error/1",
         "caster.ledger/1",
         "caster.review/1",
+        "caster.exam/1",
         "caster.status.card/1",
         "caster.help/1",
         "caster.completions/1",

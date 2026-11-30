@@ -29,7 +29,8 @@ macro_rules! all_from_empty {
 fn every_contract_struct_round_trips_and_reads_from_empty_object() {
     use caster_contracts::{
         adopt::*, config::*, economy::*, engine::*, envelope::*, error::*, exec::*, flow::*, hook::*, ids::*, input::*,
-        ledger::*, locale::*, measure::*, meta::*, owner::*, report::*, review::*, rules::*, session::*, state::*,
+        ledger::*, locale::*, measure::*, meta::*, owner::*, proof::*, report::*, review::*, rules::*, session::*,
+        state::*,
     };
     let tested: BTreeSet<&str> = all_from_empty![
         // adopt
@@ -298,6 +299,14 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         DecisionList,
         OwnerActOutput,
         CharterOpenOutput,
+        // proof
+        Exam,
+        ExamItem,
+        ExamThreshold,
+        ThresholdFrom,
+        ExamClass,
+        ExamRegression,
+        ExamNightly,
         QueueNote,
         QueueShow,
         LaneReport,
@@ -841,6 +850,150 @@ fn project_config_defaults_match_the_architecture() {
     assert_eq!(toml::from_str::<config::ProjectConfig>(&toml_text).unwrap(), expected);
 }
 
+/// The exam (`caster.exam/1`, docs/design/specialists.md §3.3): every key may be omitted, the design's example reads
+/// as written, a key no struct knows is refused at every level (a typo never drops a constraint), a `severity` is
+/// read whatever its value (for the lint to refuse by name) and its schema refuses it, and the exam round-trips
+/// through JSON and TOML.
+#[test]
+fn exam_round_trips_with_defaults() {
+    use caster_contracts::proof::*;
+    let text = r#"
+[items."alpha.capture"]
+kind        = "producer"
+tier        = "baseline"
+label       = "the capture equals the reference"
+instrument  = "tools/proof/capture.py"
+uses        = ["tools/proof/capture.py", "tools/proof/lib/**"]
+args        = "--scene {scene} --out {out}"
+scenes      = ["one", "two"]
+lease       = "display"
+affected_by = ["src/alpha/**"]
+threshold   = { mean_max = { value = 0.06, direction = "lower_is_tighter", noise_floor = "ALP0-S3@3f2a91c0" } }
+
+[items."alpha.measure"]
+kind           = "judge"
+tier           = "metric"
+from           = "alpha.capture"
+inputs         = ["specialists/alpha/proof/data/levels.toml"]
+threshold      = { delta = { min = 0.5, max = 2.0 } }
+threshold_from = { path = "shared/limits.toml", key = "alpha.delta" }
+
+[classes.core]
+required     = ["alpha.capture", "alpha.measure"]
+fail_to_pass = ["alpha.measure"]
+
+[regression]
+items      = ["alpha.capture"]
+args       = { scene = ["one"] }
+budget_min = 10
+
+[nightly]
+items = ["alpha.soak"]
+"#;
+    let exam: Exam = toml::from_str(text).unwrap();
+    let capture = &exam.items["alpha.capture"];
+    assert_eq!(capture.kind, Some(ExamItemKind::Producer));
+    assert_eq!(capture.tier, Some(ExamTier::Baseline));
+    assert_eq!(capture.lease, Some(ExamLease::Display));
+    let t = &capture.threshold["mean_max"];
+    assert_eq!(
+        (t.value, t.direction, t.noise_floor.as_deref()),
+        (
+            Some(0.06),
+            Some(ThresholdDirection::LowerIsTighter),
+            Some("ALP0-S3@3f2a91c0")
+        )
+    );
+    let measure = &exam.items["alpha.measure"];
+    assert_eq!(
+        (measure.kind, measure.from.as_str()),
+        (Some(ExamItemKind::Judge), "alpha.capture")
+    );
+    assert_eq!(
+        (measure.threshold["delta"].min, measure.threshold["delta"].max),
+        (Some(0.5), Some(2.0))
+    );
+    assert_eq!(
+        measure.threshold_from.as_ref().map(|f| f.key.as_str()),
+        Some("alpha.delta")
+    );
+    assert_eq!(exam.classes["core"].fail_to_pass, ["alpha.measure"]);
+    assert_eq!(
+        (exam.regression.args["scene"].clone(), exam.regression.budget_min),
+        (vec!["one".to_string()], 10)
+    );
+    assert_eq!(exam.nightly.items, ["alpha.soak"]);
+    assert_eq!(round_trip(&exam), exam);
+    let back: Exam = toml::from_str(&toml::to_string(&exam).unwrap()).unwrap();
+    assert_eq!(back, exam);
+
+    // Defaults: an empty item and an empty exam.
+    let empty: Exam = toml::from_str(
+        "[items.\"alpha.x\"]
+",
+    )
+    .unwrap();
+    assert_eq!(empty.items["alpha.x"], ExamItem::default());
+    assert_eq!(toml::from_str::<Exam>("").unwrap(), Exam::default());
+    assert!(ExamItem::default().kind.is_none() && ExamItem::default().threshold.is_empty());
+
+    // An unknown key is refused at every level, and an unknown value of an enum.
+    for bad in [
+        "schema = 1
+",
+        "[items.\"alpha.x\"]
+treshold = {}
+",
+        "[items.\"alpha.x\"]
+threshold = { m = { value = 1.0, direktion = \"lower_is_tighter\" } }
+",
+        "[items.\"alpha.x\"]
+threshold_from = { path = \"a\", key = \"b\", at = \"c\" }
+",
+        "[classes.core]
+required = []
+optional = []
+",
+        "[regression]
+budget = 1
+",
+        "[nightly]
+item = []
+",
+        "[items.\"alpha.x\"]
+tier = \"owner\"
+",
+        "[items.\"alpha.x\"]
+lease = \"night\"
+",
+    ] {
+        assert!(toml::from_str::<Exam>(bad).is_err(), "{bad}");
+    }
+
+    // A severity is read whatever its value, never written back when absent, and absent from the schema.
+    for v in ["\"should\"", "2", "{ level = \"nice\" }"] {
+        let e: Exam = toml::from_str(&format!(
+            "[items.\"alpha.x\"]
+severity = {v}
+"
+        ))
+        .unwrap();
+        assert!(e.items["alpha.x"].severity.is_some(), "{v}");
+    }
+    assert!(
+        !serde_json::to_string(&ExamItem::default())
+            .unwrap()
+            .contains("severity")
+    );
+    let schema = schema::schema("caster.exam/1").expect("the exam's schema");
+    let item = &schema.as_value()["$defs"]["ExamItem"];
+    assert!(item["properties"].get("severity").is_none(), "{item}");
+    assert_eq!(item["additionalProperties"], json!(false));
+    let v = jsonschema::validator_for(schema.as_value()).unwrap();
+    assert!(v.is_valid(&serde_json::to_value(&exam).unwrap()));
+    assert!(!v.is_valid(&json!({"items": {"alpha.x": {"severity": "should"}}})));
+}
+
 /// `[specialists.<id>]` and `[proof]` (docs/design/specialists.md §2, §3.1, §9.1): every key may be omitted, the
 /// defaults are §2's, and the config round-trips through JSON and TOML. A default config needs only schema 1.
 #[test]
@@ -1148,6 +1301,8 @@ fn schemas_cover_every_data_contract() {
         // The owner's hire act (docs/design/specialists.md §6.1).
         "specialist.hire",
         "review",
+        // A specialist's exam, read from `specialists/<id>/proof/exam.toml` (docs/design/specialists.md §3.3).
+        "exam",
         // The session feed (app.md §7 D3): no op serves it until D4.
         "session.feed",
         // The engine's ops (docs/design/engine.md §2).

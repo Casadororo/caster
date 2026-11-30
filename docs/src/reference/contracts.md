@@ -10,6 +10,7 @@ Each contract's JSON Schema (draft 2020-12) is committed under `schemas/`.
 | `caster.error/1` | `schemas/v1/caster.error.json` |
 | `caster.ledger/1` | `schemas/v1/caster.ledger.json` |
 | `caster.review/1` | `schemas/v1/caster.review.json` |
+| `caster.exam/1` | `schemas/v1/caster.exam.json` |
 | `caster.init/1` | `schemas/v1/caster.init.json` |
 | `caster.setup/1` | `schemas/v1/caster.setup.json` |
 | `caster.uninstall/1` | `schemas/v1/caster.uninstall.json` |

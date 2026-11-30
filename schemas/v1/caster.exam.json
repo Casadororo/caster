@@ -1,0 +1,353 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Exam",
+  "description": "An exam: its items, the class memberships, the regression run and the nightly items.",
+  "type": "object",
+  "properties": {
+    "items": {
+      "description": "The checks, by item name (`<specialist>.<name>`).",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ExamItem"
+      },
+      "default": {}
+    },
+    "classes": {
+      "description": "The items each class of deliverable requires, by the class's name in `caster.toml`.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ExamClass"
+      },
+      "default": {}
+    },
+    "regression": {
+      "description": "The items run, with these arguments, when a diff touches their `affected_by` but none of their classes.",
+      "$ref": "#/$defs/ExamRegression",
+      "default": {
+        "items": [],
+        "args": {},
+        "budget_min": 0
+      }
+    },
+    "nightly": {
+      "description": "The quiet items: run on the integration head at night, never per slice.",
+      "$ref": "#/$defs/ExamNightly",
+      "default": {
+        "items": []
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ExamItem": {
+      "description": "One check of the exam.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "A producer runs the project and records artifacts; a judge analyzes files. Required.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExamItemKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tier": {
+          "description": "What kind of evidence the item gives (§7.2). Required.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExamTier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "label": {
+          "description": "One line the owner reads.",
+          "type": "string",
+          "default": ""
+        },
+        "instrument": {
+          "description": "The program the item runs, under `[proof] instrument_paths`; its extension says how it starts.",
+          "type": "string",
+          "default": ""
+        },
+        "uses": {
+          "description": "Every file of the instrument's tool chain, as path globs under `[proof] instrument_paths`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "inputs": {
+          "description": "The data files the item reads (`{input:N}`): protected and outside the measured specialist's `owns`, or a\nfile another specialist hands to it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "args": {
+          "description": "The instrument's arguments: whitespace-separated words, each literal or holding placeholders (`{scene}`,\n`{out}`, `{from}`, `{input:N}`, `{seed}`). No quoting and no shell.",
+          "type": "string",
+          "default": ""
+        },
+        "scenes": {
+          "description": "The values `{scene}` accepts; none yet leaves the item unarmed.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "from": {
+          "description": "The item whose artifacts this one analyzes (`{from}`).",
+          "type": "string",
+          "default": ""
+        },
+        "lease": {
+          "description": "The machine lease the item runs under; none for a headless run.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExamLease"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "affected_by": {
+          "description": "The path globs whose change can move the item's result, whoever owns them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "threshold": {
+          "description": "The item's pass condition: one metric by name; none yet leaves the item unarmed.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ExamThreshold"
+          },
+          "default": {}
+        },
+        "threshold_from": {
+          "description": "A file at the integration head that gives the threshold's value.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThresholdFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExamItemKind": {
+      "description": "What an item does.",
+      "oneOf": [
+        {
+          "description": "Runs the project and records artifacts.",
+          "type": "string",
+          "const": "producer"
+        },
+        {
+          "description": "Analyzes files: another item's artifacts or its inputs.",
+          "type": "string",
+          "const": "judge"
+        }
+      ]
+    },
+    "ExamTier": {
+      "description": "The tier of an exam item (§7.2): the program tiers. Rubric questions and the owner's look are not exam items.",
+      "type": "string",
+      "enum": [
+        "static",
+        "metric",
+        "baseline",
+        "simulation"
+      ]
+    },
+    "ExamLease": {
+      "description": "A machine lease (§8).",
+      "oneOf": [
+        {
+          "description": "A visible, unminimized window, by day.",
+          "type": "string",
+          "const": "display"
+        },
+        {
+          "description": "An idle machine: the item runs only in `[nightly]`.",
+          "type": "string",
+          "const": "quiet"
+        }
+      ]
+    },
+    "ExamThreshold": {
+      "description": "One metric's pass condition: a `value` with a `direction`, or a band `{min, max}`.",
+      "type": "object",
+      "properties": {
+        "value": {
+          "description": "The bound; with `threshold_from`, the file gives it instead.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "direction": {
+          "description": "Which side of `value` passes.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThresholdDirection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "min": {
+          "description": "A band's lower end, inclusive.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "max": {
+          "description": "A band's upper end, inclusive.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "default": null
+        },
+        "noise_floor": {
+          "description": "The receipt that measured the noise floor the value rests on, `<slice>@<sha8>`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "ThresholdDirection": {
+      "description": "Which side of a threshold's value passes.",
+      "oneOf": [
+        {
+          "description": "A result at or below the value passes; lowering the value tightens the exam.",
+          "type": "string",
+          "const": "lower_is_tighter"
+        },
+        {
+          "description": "A result at or above the value passes; raising the value tightens the exam.",
+          "type": "string",
+          "const": "higher_is_tighter"
+        }
+      ]
+    },
+    "ThresholdFrom": {
+      "description": "A threshold value read from a hand-off file at the integration head, never from the lane's tree.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The file, a repository path.",
+          "type": "string",
+          "default": ""
+        },
+        "key": {
+          "description": "A dotted key into it (TOML or JSON) whose value is a number.",
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExamClass": {
+      "description": "`[classes.<name>]`: the items a class of deliverable requires.",
+      "type": "object",
+      "properties": {
+        "required": {
+          "description": "Every one must pass for a deliverable of the class.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "fail_to_pass": {
+          "description": "Required items that must also fail on the integration head before the change.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExamRegression": {
+      "description": "`[regression]`: what runs when a diff touches an item's `affected_by` but none of its classes.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "args": {
+          "description": "The values of each settable placeholder (`scene`) the run takes.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {}
+        },
+        "budget_min": {
+          "description": "The minutes the regression run may take; 0 when the exam gives none.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExamNightly": {
+      "description": "`[nightly]`: the quiet items.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

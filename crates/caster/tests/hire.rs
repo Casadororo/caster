@@ -140,7 +140,7 @@ fn hire_opens_preparation_slices() {
     let out = t.hire(&t.ctx()).expect("hires");
     assert!(out.recorded && !out.resumed);
     assert_eq!(ids(&out.slices), expected);
-    assert_eq!(out.slices[0].title, "Instrument run-checks: tools/proof/run-checks");
+    assert_eq!(out.slices[0].title, "Instrument run-checks: tools/proof/run-checks.py");
 
     // Two commits: the hire's block and directory, then the plan file alone.
     assert_eq!(t.repo.git(&["rev-parse", "HEAD~2"]).trim(), start);

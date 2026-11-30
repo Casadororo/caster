@@ -43,7 +43,7 @@ Preparation {
         PreparationNeed {
             kind: "instrument",
             name: "run-checks",
-            path: "tools/proof/run-checks",
+            path: "tools/proof/run-checks.py",
             purpose: "Runs the project test and lint commands over a set of paths and reports pass or fail per check.",
             needed_by: "ALP0-S3",
         },

@@ -227,7 +227,7 @@ fn hire_writes_block_and_skeleton_commits_and_records_the_act() {
         [
             (
                 "head".to_string(),
-                "Instrument run-checks: tools/proof/run-checks".to_string(),
+                "Instrument run-checks: tools/proof/run-checks.py".to_string(),
                 vec![]
             ),
             alpha_slice(0, vec![]),
@@ -326,7 +326,7 @@ fn hire_opens_no_head_slice_for_an_instrument_planned_or_present() {
     let w = team();
     w.write(
         "docs/process/plan.toml",
-        "[[slice]]\nid = \"HQ0-S1\"\ntitle = \"Instrument run-checks: tools/proof/run-checks\"\n",
+        "[[slice]]\nid = \"HQ0-S1\"\ntitle = \"Instrument run-checks: tools/proof/run-checks.py\"\n",
     );
     w.git(&["add", "--", "docs/process/plan.toml"]).expect("add");
     w.git(&["commit", "--no-verify", "-q", "-m", "plan"]).expect("commit");
@@ -340,7 +340,7 @@ fn hire_opens_no_head_slice_for_an_instrument_planned_or_present() {
 
     // The instrument is in the integration worktree: nothing waits for it.
     let w = team();
-    w.write("tools/proof/run-checks", "#!/bin/sh\nexit 0\n");
+    w.write("tools/proof/run-checks.py", "raise SystemExit(0)\n");
     draft(&w, &alpha());
     hire(&owner_ctx(&w), "alpha", None).expect("hires");
     let real = recorded_opens(&w);

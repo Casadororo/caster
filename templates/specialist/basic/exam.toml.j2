@@ -6,8 +6,8 @@
 kind        = "producer"
 tier        = "baseline"
 label       = "the project tests over the owned paths pass"
-instrument  = "tools/proof/run-checks"
-uses        = ["tools/proof/run-checks"]
+instrument  = "tools/proof/run-checks.py"
+uses        = ["tools/proof/run-checks.py"]
 args        = "--check tests"
 affected_by = {{ owns | toml }}
 
@@ -15,8 +15,8 @@ affected_by = {{ owns | toml }}
 kind        = "producer"
 tier        = "baseline"
 label       = "the project lints over the owned paths pass"
-instrument  = "tools/proof/run-checks"
-uses        = ["tools/proof/run-checks"]
+instrument  = "tools/proof/run-checks.py"
+uses        = ["tools/proof/run-checks.py"]
 args        = "--check lints"
 affected_by = {{ owns | toml }}
 {% for c in classes %}

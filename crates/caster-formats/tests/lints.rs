@@ -8,6 +8,7 @@ use caster_contracts::flow::{PlannedSlice, ReviewPacket};
 use caster_contracts::locale::Locale;
 use caster_contracts::owner::{DecisionEntry, NewQuestion, StatusEntry};
 use caster_contracts::review::{Decision, DecisionValue, Finding, Review};
+use caster_formats::exam::{self, Placeholder};
 use caster_formats::secrets::{self, SecretHit};
 use caster_formats::{FormatError, decisions, plan, questions, queue, review, status};
 
@@ -256,4 +257,107 @@ fn secret_lint_one_hit_per_class_and_line() {
             SecretHit::new(secrets::GITHUB_TOKEN, 3)
         ]
     );
+}
+
+/// The exam's parse is strict (docs/design/specialists.md §3.3): a key no struct knows is refused with its line at
+/// every level, as is an item's argument grammar, every problem named at once; a skeleton with no scenes and no
+/// threshold parses.
+#[test]
+fn exam_parse_refuses_unknown_key() {
+    let ok = r#"[items."alpha.capture"]
+kind = "producer"
+tier = "baseline"
+instrument = "tools/proof/capture.py"
+args = "--scene {scene} --out {out}"
+scenes = []
+"#;
+    let exam = exam::parse(ok).expect("a skeleton parses");
+    assert_eq!(exam::settable(&exam.items["alpha.capture"]), ["scene"]);
+
+    for (text, line) in [
+        (format!("{ok}treshold = {{ m = {{ value = 1.0 }} }}\n"), 7),
+        (format!("{ok}\n[classes.core]\nrequired = []\noptional = []\n"), 10),
+        (format!("{ok}\n[regression]\nbudget = 3\n"), 9),
+        ("[items.\"a.b\"]\nthreshold = { m = { valeu = 1.0 } }\n".to_string(), 2),
+    ] {
+        match exam::parse(&text) {
+            Err(FormatError::Syntax { line: l, message }) => {
+                assert_eq!(l, line, "{text}: {message}");
+                assert!(message.contains("unknown field"), "{message}");
+            }
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+
+    let bad = r#"[items."alpha.x"]
+args = "--in {input:1} --of {from} --at {where} {scene"
+inputs = ["a.toml"]
+label = "two\nlines"
+scenes = ["-x", "Wide", "ok-1"]
+
+[regression]
+args = { seed = ["1"], scene = ["--all"] }
+"#;
+    let Err(FormatError::Invalid(msg)) = exam::parse(bad) else {
+        panic!("{bad} parsed");
+    };
+    for want in [
+        r#"items."alpha.x".args: {where} is no placeholder"#,
+        r#"items."alpha.x".label"#,
+        r#"items."alpha.x".scenes: "-x""#,
+        r#"items."alpha.x".scenes: "Wide""#,
+        "regression.args.seed: not a placeholder",
+        r#"regression.args.scene: "--all""#,
+    ] {
+        assert!(msg.contains(want), "{want} in {msg}");
+    }
+    assert!(!msg.contains("ok-1"), "{msg}");
+    let missing = "[items.\"alpha.x\"]\nargs = \"--in {input:1} --of {from}\"\ninputs = [\"a.toml\"]\n";
+    let Err(FormatError::Invalid(msg)) = exam::parse(missing) else {
+        panic!("{missing} parsed");
+    };
+    assert!(msg.contains("{input:1} names no input (the item has 1)"), "{msg}");
+    assert!(msg.contains("{from} needs the item's `from`"), "{msg}");
+}
+
+/// The argument grammar (§7.3 step 5, BR011): a value is `[a-z0-9][a-z0-9._=-]*`, so none reads as an option, a
+/// path or a quoted word; the placeholders are exactly `{scene}`, `{out}`, `{from}`, `{input:N}` and `{seed}`, and
+/// only `{scene}` is settable.
+#[test]
+fn exam_arg_value_refuses_leading_dash() {
+    for v in [
+        "-x", "--all", "-", "", "A", "a b", "a/b", r"..\x", "\"a\"", "a;b", "é", "_a", ".a", "=a",
+    ] {
+        assert!(!exam::arg_value_ok(v), "{v:?}");
+    }
+    for v in ["a", "0", "part1", "wide-1", "a.b_c=d-e", "9x"] {
+        assert!(exam::arg_value_ok(v), "{v:?}");
+    }
+    assert_eq!(
+        exam::placeholders("--a {scene} x{out}/y {from}/s.png {input:0} {input:12} --seed={seed}"),
+        Ok(vec![
+            Placeholder::Scene,
+            Placeholder::Out,
+            Placeholder::From,
+            Placeholder::Input(0),
+            Placeholder::Input(12),
+            Placeholder::Seed
+        ])
+    );
+    for bad in [
+        "{scene",
+        "scene}",
+        "}{",
+        "{{scene}}",
+        "{input:}",
+        "{input:-1}",
+        "{input:x}",
+        "{Scene}",
+        "{ out }",
+    ] {
+        assert!(exam::placeholders(bad).is_err(), "{bad}");
+    }
+    assert_eq!(exam::placeholders("--check tests"), Ok(vec![]));
+    assert_eq!(Placeholder::Scene.key(), Some("scene"));
+    assert_eq!(Placeholder::Seed.key(), None);
 }
