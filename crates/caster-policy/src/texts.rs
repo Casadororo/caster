@@ -68,6 +68,13 @@ pub(crate) fn texts(h: &Hit) -> (String, Option<String>) {
             format!("`{cmd}` is an owner command; agents cannot run it"),
             s("ask the owner"),
         ),
+        What::OwnerUnread(word) => (
+            format!(
+                "`{word}` may become other or several words when the command runs, so the command may still be an \
+                 owner command; agents cannot run those"
+            ),
+            s("write the command's words literally"),
+        ),
         What::ReviewWrite(cmd) => (
             format!("`{cmd}` records reviews and decisions, which only the orchestrator and the engine do"),
             s("end with your report: the engine records your step's output"),
@@ -143,6 +150,20 @@ pub(crate) fn texts(h: &Hit) -> (String, Option<String>) {
                  allowlist"
             ),
             s("name the op first, written literally, and put its options after it: `caster slice show <ID> --json`"),
+        ),
+        What::ByName(word, why) => (
+            format!("`{word}` {why}, so it may run a program that is not on the reviewer's read-only allowlist"),
+            s(
+                "run the command by its bare name from the lane worktree, and name a scratch file by its path: \
+               `cat build/<ID>/notes.txt`",
+            ),
+        ),
+        What::ReviewerCwd(word, why) => (
+            format!(
+                "`{word}` runs from a directory this command does not show ({why}), which may be a scratch dir, so it \
+                 may run a program that is not on the reviewer's read-only allowlist"
+            ),
+            s("run the `cd` to an existing directory as its own command first, or stay in the lane worktree"),
         ),
         What::NetMember => (
             "a PowerShell .NET method call or member assignment can change files, so it is not on the reviewer's \

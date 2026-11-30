@@ -460,3 +460,88 @@ command = "Get-Content crates/caster-app/Cargo.toml"
 shell = "powershell"
 expect = "allow"
 note = "app: a PowerShell command that only reads its files"
+
+# SEC.d: a glob or a variable where an owner command's words may still come is refused (fail closed): the shell may
+# make an owner command of it (`caster g?` with a file named `go`, `caster $X`). The op itself still refuses without
+# the owner capability; the policy does not rely on that. Words after an op that no owner command begins with pass.
+[[case]]
+command = "caster g?"
+expect = "deny"
+note = "a file named go in the cwd makes it caster go"
+
+[[case]]
+command = "caster $X"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "caster ask $X 3 yes"
+actor = "reviewer"
+expect = "deny"
+
+[[case]]
+command = "caster -C . engine st*"
+actor = "digest"
+expect = "deny"
+note = "after an option the spec does not know, any later word the shell may change counts"
+
+[[case]]
+command = "caster {$A,go}"
+expect = "deny"
+
+[[case]]
+command = "caster $x"
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "caster go,status"
+shell = "powershell"
+expect = "deny"
+note = "a PowerShell array reaches caster as several arguments"
+
+[[case]]
+command = "cmd /c caster %X%"
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+
+[[case]]
+command = "caster status $X"
+expect = "allow"
+note = "no owner command begins with status"
+
+[[case]]
+command = '''caster lane commit G1-S2 -m "$(cat build/G1-S2/msg.txt)"'''
+expect = "allow"
+
+[[case]]
+command = "caster decision add --from-question $N"
+actor = "orchestrator"
+expect = "allow"
+note = "the words already name the op, and its one non-owner form"
+
+[[case]]
+command = "caster slice show $ID"
+shell = "powershell"
+actor = "orchestrator"
+expect = "allow"
+
+[[case]]
+command = '''cmd /c call caster go'''
+shell = "powershell"
+expect = "deny"
+note = "cmd's call runs the command that follows it"
+
+[[case]]
+command = '''cmd /v:on /c "set X=go& caster !X!"'''
+shell = "powershell"
+actor = "orchestrator"
+expect = "deny"
+note = "!X! is a variable under delayed expansion"
+
+[[case]]
+command = "X=go env -S 'caster ${X}'"
+expect = "deny"
+note = "GNU env -S expands ${X} in its string"

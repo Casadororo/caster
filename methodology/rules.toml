@@ -205,6 +205,8 @@ tests = [
   "request_is_an_owner_command",
   "charter_open_is_an_owner_command",
   "hire_is_an_owner_command",
+  "allowlisted_roles_run_commands_by_name_only",
+  "hook_allowlisted_roles_run_commands_by_name_only",
 ]
 
 [[rule]]
@@ -404,6 +406,8 @@ tests = [
     "reviewer_unreadable_global_options_are_denied",
     "hook_allowlisted_roles_run_only_the_op_past_global_options",
     "tree_global_options_are_the_table_the_policy_reads",
+    "allowlisted_roles_run_commands_by_name_only",
+    "hook_allowlisted_roles_run_commands_by_name_only",
 ]
 
 [[rule]]

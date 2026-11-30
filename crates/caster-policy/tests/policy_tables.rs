@@ -743,3 +743,245 @@ fn empty_exempt_changes_no_existing_verdict() {
         "R-LANE-04",
     );
 }
+
+// ---- SEC.d: allowlisted commands run by name only (R-REV-01); owner words the shell may change (R-OWN-01) ---------
+
+/// The R-REV-01 table's spec (the base spec, the listed caster reads and caster's global options) for `actor`.
+fn allowlisted_spec(actor: &str) -> PolicySpec {
+    let mut t = fixture("_spec.toml");
+    if let Some(toml::Value::Table(over)) = fixture("r_rev_01.toml").get("spec") {
+        merge(&mut t, over);
+    }
+    t.insert("actor".into(), actor.into());
+    toml::Value::Table(t).try_into().expect("allowlisted spec")
+}
+
+/// `command` in `shell`, run from `cwd` below the lane worktree (the worktree itself when `None`); `{root}` stands
+/// for the fixtures' root.
+fn run_from(spec: &PolicySpec, command: &str, shell: Shell, cwd: Option<&str>) -> Verdict {
+    let dir = PathBuf::from(match cwd {
+        Some(c) => format!("{}/wt/lane/{c}", root()),
+        None => format!("{}/wt/lane", root()),
+    });
+    let mut ctx = BashContext::default();
+    ctx.cwd = Some(&dir);
+    check_bash_with(spec, &command.replace("{root}", root()), shell, false, &ctx)
+}
+
+/// One shape of running a program that is not the allowlisted command it names: its sh form, its PowerShell form,
+/// its cmd form (run from PowerShell), the directory below the lane worktree it runs from, and the rule that fires.
+struct Shape {
+    name: &'static str,
+    sh: &'static str,
+    pwsh: &'static str,
+    cmd: &'static str,
+    cwd: Option<&'static str>,
+    rule: &'static str,
+}
+
+const SCRATCH: Option<&str> = Some("build/G1-S2");
+
+/// R-REV-01 (SEC.d): an allowlisted role (the reviewer and the digest; the planner and the decider act as the
+/// reviewer) runs an allowlisted command only as the command it names. A script written into the scratch dir and run
+/// by a path or a file name, a program cmd, `start` or `Start-Process` would look up in the current directory, a
+/// package or build runner, a program run from a scratch dir or from a directory the command no longer shows, git or
+/// caster pointed at a scratch dir, and a test command not exactly as configured are each denied, in sh, PowerShell
+/// and cmd, naming R-REV-01; a glob or a variable that may still make an owner command is R-OWN-01's. The same
+/// commands written plainly still pass.
+#[test]
+fn allowlisted_roles_run_commands_by_name_only() {
+    let shapes = [
+        Shape {
+            name: "a scratch script by its path",
+            sh: "build/G1-S2/caster.cmd status",
+            pwsh: "& build/G1-S2/cat.cmd x",
+            cmd: r"cmd /c build\G1-S2\cat.cmd x",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a path from the current directory",
+            sh: "./build/G1-S2/cat x",
+            pwsh: r".\build\G1-S2\rg.ps1 foo",
+            cmd: r"cmd /c .\build\G1-S2\grep.bat foo src",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "an absolute or drive path",
+            sh: "{root}/wt/lane/build/G1-S2/ls.exe src",
+            pwsh: "{root}/wt/lane/build/G1-S2/git.exe log",
+            cmd: "cmd /c C:cat.cmd x",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a file named like the command",
+            sh: "cat.sh x",
+            pwsh: "cat.ps1 x",
+            cmd: "cmd /c cat.cmd x",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "git by a path",
+            sh: "build/G1-S2/git.cmd log",
+            pwsh: "& build/G1-S2/git.cmd diff HEAD~1",
+            cmd: r"cmd /c build\G1-S2\git.cmd status",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a wrapper by a path",
+            sh: "build/G1-S2/env.cmd cat x",
+            pwsh: "& build/G1-S2/sh.cmd -c 'cat x'",
+            cmd: r"cmd /c build\G1-S2\cmd.cmd /c echo x",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a lookup in the current directory",
+            sh: "start /wait cat x",
+            pwsh: "Start-Process git -ArgumentList log -Wait -NoNewWindow",
+            cmd: "cmd /c git log",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a package or build runner",
+            sh: "npx cat x",
+            pwsh: "cargo run --manifest-path build/G1-S2/Cargo.toml --bin cat -- x",
+            cmd: "cmd /c npx grep foo src",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a program run from the scratch dir",
+            sh: "cat notes.txt",
+            pwsh: "git status",
+            cmd: "cmd /c caster status",
+            cwd: SCRATCH,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a program run after the cwd is lost",
+            sh: "cd - && git log",
+            pwsh: "Set-Location $d; caster status",
+            cmd: "cmd /c 'cd %D% & rg foo'",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a cwd a glob, the directory stack or a wrapper moves",
+            sh: "cd build/G1-S2; cd ../..; cd -; git status",
+            pwsh: "pwsh -wd build/G1-S2 -c 'git log'",
+            cmd: "cmd /c 'cd bui* & rg foo'",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "input that xargs writes into a script",
+            sh: "cat build/G1-S2/l | xargs -I{} sh -c 'cat {}'",
+            pwsh: "Get-Content build/G1-S2/l | xargs -I{} sh -c 'cat {}'",
+            cmd: "cmd /c 'type l | xargs -I{} sh -c \"cat {}\"'",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "git or caster pointed at the scratch dir",
+            sh: "git -C build/G1-S2 status",
+            pwsh: "caster -C build/G1-S2 status",
+            cmd: r"cmd /c git --git-dir=build\G1-S2\.git log",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a configured test command with other arguments",
+            sh: "cargo test --workspace --manifest-path build/G1-S2/Cargo.toml",
+            pwsh: "cargo test --workspace -- --logfile src/lib.rs",
+            cmd: "cmd /c cargo test --workspace",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a configured test command spelled otherwise",
+            sh: "build/G1-S2/cargo.cmd test --workspace",
+            pwsh: "cargo.exe test --workspace",
+            cmd: "cmd /c cargo.exe fmt --check",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a configured test command with a prefix",
+            sh: "RUSTC_WRAPPER=build/G1-S2/w.sh cargo test --workspace",
+            pwsh: "$env:PATH = 'build/G1-S2;' + $env:PATH; cargo fmt --check",
+            cmd: "cmd /c 'set NODE_OPTIONS=x & cargo test --workspace'",
+            cwd: None,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a configured test command run from the scratch dir",
+            sh: "cargo test --workspace",
+            pwsh: "cargo fmt --check",
+            cmd: "cmd /c cargo test --workspace",
+            cwd: SCRATCH,
+            rule: "R-REV-01",
+        },
+        Shape {
+            name: "a glob or a variable in an owner command's words",
+            sh: "caster g?",
+            pwsh: "caster ask $x",
+            cmd: "cmd /c caster %X%",
+            cwd: None,
+            rule: "R-OWN-01",
+        },
+    ];
+    let allowed: [(&str, Shell, Option<&str>); 16] = [
+        ("cat src/lib.rs | head -5", Shell::Sh, None),
+        ("git log --oneline -3 && git.exe diff HEAD~1 --stat", Shell::Sh, None),
+        ("caster status && caster.exe slice show G1-S2", Shell::Sh, None),
+        ("sh -c 'grep -rn TODO src' && env LC_ALL=C sort a.txt", Shell::Sh, None),
+        (
+            "cat build/G1-S2/notes.txt && echo done > build/G1-S2/notes.txt",
+            Shell::Sh,
+            None,
+        ),
+        ("cargo test --workspace && LANG=C cargo fmt --check", Shell::Sh, None),
+        ("caster status $X", Shell::Sh, None),
+        ("pwd && echo x > notes.txt && cd ../..", Shell::Sh, SCRATCH),
+        ("cd ./src && pwd", Shell::Sh, None),
+        ("Get-Content src/lib.rs | Select-String fn", Shell::PowerShell, None),
+        ("git log -1; caster --json status", Shell::PowerShell, None),
+        ("cargo test --workspace", Shell::PowerShell, None),
+        ("Get-ChildItem; Write-Output x > notes.txt", Shell::PowerShell, SCRATCH),
+        ("cmd /c echo done", Shell::PowerShell, None),
+        ("cmd /c 'echo x & echo y'", Shell::Sh, None),
+        ("git -C src log -1 && caster -C . status", Shell::Sh, None),
+    ];
+    let mut failures = Vec::new();
+    for actor in ["reviewer", "digest"] {
+        let spec = allowlisted_spec(actor);
+        for s in &shapes {
+            for (form, cmd, shell) in [
+                ("sh", s.sh, Shell::Sh),
+                ("PowerShell", s.pwsh, Shell::PowerShell),
+                ("cmd", s.cmd, Shell::PowerShell),
+            ] {
+                let v = run_from(&spec, cmd, shell, s.cwd);
+                if !v.is_deny() || v.rule() != Some(s.rule) {
+                    failures.push(format!(
+                        "  {actor}, {} in {form} `{cmd}`: expected deny {}, got {v:?}",
+                        s.name, s.rule
+                    ));
+                }
+            }
+        }
+        for (cmd, shell, cwd) in allowed {
+            let v = run_from(&spec, cmd, shell, cwd);
+            if !v.is_allow() {
+                failures.push(format!("  {actor} `{cmd}`: expected allow, got {v:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}

@@ -641,7 +641,6 @@ fn hook_allowlisted_roles_run_only_the_op_past_global_options() {
             "caster --bogus status",
             "caster --config",
             "caster --config --json status",
-            "caster --config $DIR status",
             // `queue` is a Read op, but `queue note` begins with its word.
             "caster queue",
             "caster queue note looked",
@@ -659,9 +658,76 @@ fn hook_allowlisted_roles_run_only_the_op_past_global_options() {
             assert_passed(&w.bash(&who, cmd));
         }
         assert_denied(&w.bash(&who, "caster --config status hold"), "R-OWN-01");
+        // SEC.d: `$DIR` may be `a hold`, an owner command, which R-OWN-01 now refuses first.
+        assert_denied(&w.bash(&who, "caster --config $DIR status"), "R-OWN-01");
     }
     // Roles with no allowlist read no op from the options.
     assert_passed(&w.bash(&w.orchestrator(), "caster --config status queue note looked"));
+}
+
+/// R-REV-01 (SEC.d), with the spec as the hook builds it and a real lane worktree: a reviewer, a digest, a planner
+/// or a decider runs an allowlisted command only by its bare name, looked up on PATH, from outside its scratch dir:
+/// not a script it wrote into `build/<ID>/` and runs by its path (`build/G1-S1/caster.cmd status`), a file named like
+/// the command, a wrapper by its path, cmd's or `Start-Process`'s lookup in the current directory, a package runner,
+/// git or caster pointed at the scratch dir, or any program run from it. A glob or a variable where an owner
+/// command's words may come is R-OWN-01's, for every agent.
+#[test]
+fn hook_allowlisted_roles_run_commands_by_name_only() {
+    let w = World::new();
+    let scratch = w.lane.join("build").join(ID);
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("caster.cmd"), "@echo off\r\n").unwrap();
+    let powershell = |who: &Who, cmd: &str| w.pre(who, "PowerShell", json!({"command": cmd}));
+    for name in ["reviewer", "digest", "planner", "decider"] {
+        let who = w.agent(name, &w.lane);
+        for cmd in [
+            format!("build/{ID}/caster.cmd status"),
+            format!("build/{ID}/cat.cmd x"),
+            format!("./build/{ID}/git log"),
+            format!("{}/caster.cmd status", slash(&scratch)),
+            "cat.sh x".to_string(),
+            format!("build/{ID}/sh.cmd -c 'cat x'"),
+            "npx cat x".to_string(),
+            format!("git -C build/{ID} status"),
+            format!("caster -C build/{ID} status"),
+            format!("cd ./build/{ID} && git status"),
+            "cmd //c caster status".to_string(),
+        ] {
+            assert_denied(&w.bash(&who, &cmd), "R-REV-01");
+        }
+        for cmd in [
+            format!("& build/{ID}/caster.cmd status"),
+            format!(r".\build\{ID}\cat.ps1 x"),
+            "cmd /c git log".to_string(),
+            "Start-Process git -ArgumentList log -Wait -NoNewWindow".to_string(),
+        ] {
+            assert_denied(&powershell(&who, &cmd), "R-REV-01");
+        }
+        for cmd in [
+            "git log --oneline -1",
+            "git.exe status",
+            "caster status",
+            "cat build/G1-S1/notes.txt",
+            "sh -c 'grep -rn TODO .'",
+        ] {
+            assert_passed(&w.bash(&who, cmd));
+        }
+        assert_passed(&powershell(&who, "cmd /c echo done"));
+        let inside = w.agent(name, &scratch);
+        for cmd in ["git status", "caster status", "cat notes.txt"] {
+            assert_denied(&w.bash(&inside, cmd), "R-REV-01");
+        }
+        assert_denied(&powershell(&inside, "git log"), "R-REV-01");
+        assert_passed(&w.bash(&inside, "pwd && echo x > notes.txt"));
+    }
+    for who in [w.orchestrator(), w.lane_agent(), w.agent("reviewer", &w.lane)] {
+        assert_denied(&w.bash(&who, "caster g?"), "R-OWN-01");
+        assert_denied(&w.bash(&who, "caster ask $X 3 yes"), "R-OWN-01");
+        assert_denied(&powershell(&who, "caster $x"), "R-OWN-01");
+        assert_denied(&powershell(&who, "cmd /c caster %X%"), "R-OWN-01");
+    }
+    // Every other role keeps its own rules: the lane runs a path or a scratch script as before.
+    assert_passed(&w.bash(&w.lane_agent(), &format!("build/{ID}/caster.cmd status")));
 }
 
 #[test]

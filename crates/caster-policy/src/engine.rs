@@ -147,6 +147,14 @@ pub(crate) enum What {
     /// A reviewer's command of an allowlisted CLI whose op is not known: the word the reading stopped at before the
     /// op's words were all read, and why (R-REV-01).
     CliUnread(String, &'static str),
+    /// An allowlisted command that may not run the program it names, and why: a program named by a path, looked up
+    /// in the current directory, run by a runner or from a scratch dir, or pointed at one (R-REV-01).
+    ByName(String, &'static str),
+    /// An allowlisted command run after the cwd stopped being known, and why it did (R-REV-01).
+    ReviewerCwd(String, &'static str),
+    /// A word of a command that may still be an owner command, which the shell may turn into other or several words
+    /// (R-OWN-01).
+    OwnerUnread(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,7 +282,7 @@ pub(crate) struct View<'a> {
     denied: &'a [CommandMatch],
     fail: FailMode,
     owner: &'a [Vec<String>],
-    tests: Vec<Vec<String>>,
+    tests: Vec<TestSeg>,
     deny_bash: &'a [BashRule],
     ctx_guard: GuardMode,
     read_commands: &'a [Vec<String>],
@@ -346,7 +354,7 @@ impl<'a> View<'a> {
             denied: &p.denied_commands,
             fail: p.fail,
             owner: &p.owner_commands,
-            tests: test_prefixes(&p.test_commands),
+            tests: test_segments(&p.test_commands),
             deny_bash: &p.deny_bash,
             ctx_guard: p.orchestrator_guard,
             read_commands: &p.read_commands,
@@ -526,6 +534,11 @@ impl<'a> View<'a> {
         {
             return Out::Deny(hit(Rule::Own01, What::Owner(cmd.join(" "))));
         }
+        if self.kind != Kind::Interactive
+            && let Some(word) = self.owner_unread(seg)
+        {
+            return Out::Deny(hit(Rule::Own01, What::OwnerUnread(word)));
+        }
         // R-LANE-02 (E3): only the orchestrator and the engine record reviews and decide findings; a lane, a fixer,
         // a brief writer (every engine step role that is not read-only, whose allowlist R-REV-01 keeps) and every
         // other subagent never does.
@@ -575,10 +588,13 @@ impl<'a> View<'a> {
         {
             take!(self.background(seg, segs, i, &name));
             if self.kind.reviewer() {
-                take!(self.reviewer_env(seg, &argv));
+                take!(self.reviewer_env(seg));
             }
             if self.kind.reviewer() && name != "git" {
-                take!(self.reviewer_command(seg, &argv, &name, &cwd, st));
+                take!(self.reviewer_command(seg, &argv, &name));
+            }
+            if self.kind.reviewer() {
+                take!(self.reviewer_program(seg, &name, &cwd, st, at));
             }
             take!(self.context_guard(seg, segs, i, &name));
             take!(self.project_rules(seg, &name));
@@ -676,6 +692,39 @@ impl<'a> View<'a> {
         }
     }
 
+    /// R-OWN-01 (SEC.d): the word of a command that may still turn out to be an owner command when the shell
+    /// expands it, or `None`. The command is read as its CLI reads it ([`read_cli`], with `global_flags`): when the
+    /// reading stops before the op is known, while the op words read so far still begin an owner command's, and the
+    /// word it stopped at or one after it is a glob or a variable (`caster g?`, `caster $X`, `caster ask $X`), the
+    /// shell may make that owner command of it (fail closed). An owner command written out is
+    /// the literal deny list's.
+    fn owner_unread(&self, seg: &Seg) -> Option<String> {
+        let name = command_name(&seg.words.first()?.text);
+        let ops: Vec<&[String]> = self
+            .owner
+            .iter()
+            .filter(|p| p.len() > 1 && command_name(&p[0]) == name)
+            .map(|p| &p[1..])
+            .collect();
+        if ops.is_empty() {
+            return None;
+        }
+        let line = read_cli(seg, self.global_flags);
+        line.stop.as_ref()?;
+        if !ops
+            .iter()
+            .any(|op| op.len() > line.words.len() && op.starts_with(&line.words))
+        {
+            return None;
+        }
+        seg.words
+            .iter()
+            .skip(line.at)
+            .take_while(|w| w.text != "--" || w.quoted)
+            .find(|w| splits(w, seg.dialect))
+            .map(|w| w.text.clone())
+    }
+
     fn denied_rule(&self) -> Rule {
         Rule::Claude01
     }
@@ -707,6 +756,15 @@ impl<'a> View<'a> {
             return;
         }
         let scoped = seg.depth > 0 || seg.scoped;
+        // `pushd +N`, `-N` or `-n` rotates or keeps the directory stack, which this command does not show.
+        if matches!(name, "pushd" | "push-location")
+            && seg.words.iter().skip(1).any(|w| {
+                let t = w.text.as_str();
+                t == "-n" || (t.len() > 1 && t.starts_with(['+', '-']) && t[1..].bytes().all(|b| b.is_ascii_digit()))
+            })
+        {
+            return st.lose_cwd(CWD_POPD);
+        }
         let target = seg
             .words
             .iter()
@@ -723,6 +781,9 @@ impl<'a> View<'a> {
                 None => return st.lose_cwd(CWD_COMPUTED),
             },
         };
+        // A glob or a brace the shell expands names a directory only it knows (SEC.d: `cd bui*/x`); its text stays
+        // the likeliest guess.
+        let expanded = target.is_some_and(|w| w.glob || w.extglob || w.brace || paths::has_glob_meta(&w.text));
         let (dir, unsure) = self.abs_checked(&text, &st.cwd, at);
         let logical = paths::normalize_logical(&text, &st.cwd, self.home(), at.canon);
         let cdpath = seg.dialect == Dialect::Sh
@@ -734,6 +795,8 @@ impl<'a> View<'a> {
         st.cwd = dir;
         if scoped {
             st.lose_cwd(CWD_SCOPED);
+        } else if expanded {
+            st.lose_cwd(CWD_COMPUTED);
         } else if cdpath {
             st.lose_cwd(CWD_CDPATH);
         } else if !exists {
@@ -1566,7 +1629,7 @@ impl<'a> View<'a> {
         Out::Allow
     }
 
-    fn reviewer_command(&self, seg: &Seg, argv: &[String], name: &str, cwd: &Path, st: &St) -> Out {
+    fn reviewer_command(&self, seg: &Seg, argv: &[String], name: &str) -> Out {
         let deny = |what: &str| Out::Deny(hit(Rule::Rev01, What::NotAllowed(what.to_string())));
         // The Read ops withheld from reviewers, first, on any reading of the options before the op's words: the
         // permissive match lets an option take the next word as its value or not, so `caster --config status
@@ -1574,13 +1637,8 @@ impl<'a> View<'a> {
         if let Some(p) = self.withheld_commands.iter().find(|p| matches_prefix(argv, p)) {
             return deny(&p.join(" "));
         }
-        // The configured test commands, run inside the lane worktree.
-        if self.tests.iter().any(|t| starts_with_command(argv, t)) {
-            if let Some(w) = &self.worktree
-                && (!st.cwd_known || !inside(&key(cwd), w))
-            {
-                return deny(&format!("{} outside the lane worktree", argv.join(" ")));
-            }
+        // A configured test command, exactly as configured; where it runs is `reviewer_program`'s.
+        if self.test_command(seg).is_some() {
             return Out::Allow;
         }
         if let Some(out) = self.reviewer_op(seg, name) {
@@ -1619,6 +1677,8 @@ impl<'a> View<'a> {
             }),
             "file" => flags().any(|a| long_prefix(a, "compile", 2) || (!a.starts_with("--") && a.contains('C'))),
             "uniq" => argv.iter().skip(1).filter(|a| !a.starts_with('-')).count() > 1,
+            // `printf -v 'a[$(cmd)]'`: bash evaluates an array subscript of the variable it assigns, running `cmd`.
+            "printf" if seg.dialect == Dialect::Sh => flags().any(|a| a.starts_with("-v")),
             // Without a script block, `ForEach-Object Delete` calls the method on every input object.
             "foreach-object" | "foreach" | "%" if seg.dialect == Dialect::Pwsh => seg.words.iter().skip(1).any(|w| {
                 let flag = w.text.to_lowercase();
@@ -1663,16 +1723,144 @@ impl<'a> View<'a> {
     }
 
     /// An environment prefix can make a read-only command run another program (`GIT_EXTERNAL_DIFF`, `PAGER`,
-    /// `RIPGREP_CONFIG_PATH`, `PATH`), so a reviewer sets only locale and display variables. The configured
-    /// test commands run the project's code anyway and take any prefix.
-    fn reviewer_env(&self, seg: &Seg, argv: &[String]) -> Out {
-        if self.tests.iter().any(|t| starts_with_command(argv, t)) {
-            return Out::Allow;
-        }
-        match seg.env.iter().find(|(k, _)| !reviewer_env_ok(k)) {
+    /// `RIPGREP_CONFIG_PATH`, `PATH`), so a reviewer sets only locale and display variables. A configured test
+    /// command also takes the variables its configured text sets, with the same values, and no other: a prefix such
+    /// as `RUSTC_WRAPPER`, `NODE_OPTIONS` or `PATH` would run a program the reviewer wrote.
+    fn reviewer_env(&self, seg: &Seg) -> Out {
+        let test = self.test_command(seg);
+        let set_by_test =
+            |k: &String, v: &String| test.is_some_and(|t| t.env.iter().any(|(tk, tv)| tk == k && tv == v));
+        match seg.env.iter().find(|(k, v)| !reviewer_env_ok(k) && !set_by_test(k, v)) {
             Some((k, _)) => Out::Deny(hit(Rule::Rev01, What::ReviewerEnv(k.clone()))),
             None => Out::Allow,
         }
+    }
+
+    /// The configured test command a segment is, exactly as configured: the same words in the same order, none of
+    /// them computed, under the same wrappers. Another argument (`--manifest-path`, `--config`, `-- --logfile`) or
+    /// another spelling of the program (`cargo.exe`, a path) is not the configured command.
+    fn test_command(&self, seg: &Seg) -> Option<&TestSeg> {
+        self.tests.iter().find(|t| {
+            seg.words.len() == t.words.len()
+                && seg.words.iter().zip(&t.words).all(|(w, t)| !w.dynamic && w.text == *t)
+                && seg.wrappers == t.wrappers
+        })
+    }
+
+    /// Whether a key is inside a scratch dir (`build/` under a root), where a reviewer can write.
+    fn in_scratch(&self, k: &str) -> bool {
+        self.roots.iter().any(|r| inside(k, &format!("{r}/build")))
+    }
+
+    /// R-REV-01 (SEC.d): an allowlisted command runs only as the command it names. Every program of the segment, its
+    /// wrappers' and its own, is named by its bare name (`cat`, `git.exe`; not `build/x/cat.cmd`, `./cat`, `cat.sh`
+    /// or `C:cat`), and each is looked up on PATH: not by cmd, `start` or `Start-Process`, which search the current
+    /// directory first (only cmd's internal commands run under cmd), and not by a package or build runner (`npx`,
+    /// `npm exec`, `cargo run`), which runs a package's or the project's binary. A program, the wrappers' included,
+    /// does not run from a scratch dir or from a directory the command no longer shows (a relative PATH entry, or a
+    /// config the program reads from its directory, such as a repository's, could be the reviewer's own there), and
+    /// git and the allowlisted CLI are not pointed at a scratch dir. A configured test command is exempt from the
+    /// name rules (its text is the owner's) and runs from a known directory inside the lane worktree, outside the
+    /// scratch dirs. Runs after the allowlist allowed the segment.
+    fn reviewer_program(&self, seg: &Seg, name: &str, cwd: &Path, st: &St, at: &At) -> Out {
+        let Some(first) = seg.words.first() else {
+            return Out::Allow;
+        };
+        let deny = |word: &str, why: &'static str| Out::Deny(hit(Rule::Rev01, What::ByName(word.to_string(), why)));
+        let here = key(cwd);
+        if self.test_command(seg).is_some() {
+            if self.in_scratch(&here) {
+                return deny(&first.text, RUNS_IN_SCRATCH);
+            }
+            if let Some(w) = &self.worktree
+                && (!st.cwd_known || !inside(&here, w))
+            {
+                return Out::Deny(hit(
+                    Rule::Rev01,
+                    What::NotAllowed(format!("{} outside the lane worktree", seg.argv().join(" "))),
+                ));
+            }
+            return Out::Allow;
+        }
+        let programs: Vec<&str> = seg
+            .wrappers
+            .iter()
+            .map(String::as_str)
+            .chain([first.text.as_str()])
+            .collect();
+        if let Some(w) = programs.iter().find(|w| !bare_name(w)) {
+            return deny(w, NAMED_BY_PATH);
+        }
+        for (i, w) in seg.wrappers.iter().enumerate() {
+            let child = programs[i + 1];
+            match command_name(w).as_str() {
+                "cmd" => {
+                    let internal =
+                        i + 1 == seg.wrappers.len() && seg.dialect == Dialect::Cmd && CMD_INTERNAL.contains(&name);
+                    if !internal {
+                        return deny(child, LOOKED_UP_HERE);
+                    }
+                }
+                "start" | "start-process" | "saps" => return deny(child, LOOKED_UP_HERE),
+                n if PATH_WRAPPERS.contains(&n) => {}
+                _ => return deny(child, RUN_BY_RUNNER),
+            }
+        }
+        // `xargs -I{} sh -c 'cat {}'`: xargs writes its input into the shell's script, which may then run anything.
+        if seg.stdin_args
+            && let Some(w) = seg
+                .wrappers
+                .iter()
+                .skip_while(|w| command_name(w) != "xargs")
+                .find(|w| SCRIPT_WRAPPERS.contains(&command_name(w).as_str()))
+        {
+            return deny(w, SCRIPT_FROM_INPUT);
+        }
+        let builtin = match seg.dialect {
+            Dialect::Sh => SH_BUILTINS.contains(&name),
+            Dialect::Pwsh => PWSH_READ.contains(&name) && !PWSH_NATIVE_ON_UNIX.contains(&name),
+            Dialect::Cmd => CMD_INTERNAL.contains(&name),
+        };
+        let external = !builtin
+            || seg
+                .wrappers
+                .iter()
+                .any(|w| !SH_BUILTIN_WRAPPERS.contains(&command_name(w).as_str()));
+        if !external {
+            return Out::Allow;
+        }
+        if self.in_scratch(&here) {
+            return deny(&first.text, RUNS_IN_SCRATCH);
+        }
+        if !st.cwd_known && st.cwd_lost_other {
+            return Out::Deny(hit(Rule::Rev01, What::ReviewerCwd(first.text.clone(), st.cwd_why)));
+        }
+        // Git and the allowlisted CLI read their repository, project or config from where they are pointed.
+        let bases = if name == "git" {
+            git_bases(seg)
+        } else if self
+            .read_commands
+            .iter()
+            .any(|p| p.first().is_some_and(|n| command_name(n) == name))
+        {
+            cli_bases(seg, self.global_flags)
+        } else {
+            Vec::new()
+        };
+        let mut dir = cwd.to_path_buf();
+        for (moves, w) in bases {
+            let Some(text) = self.literal(&w).filter(|_| !splits(&w, seg.dialect)) else {
+                return deny(&w.text, BASE_COMPUTED);
+            };
+            let path = self.abs(&text, &dir, at);
+            if self.in_scratch(&key(&path)) {
+                return deny(&w.text, BASE_IN_SCRATCH);
+            }
+            if moves {
+                dir = path;
+            }
+        }
+        Out::Allow
     }
 
     fn context_guard(&self, seg: &Seg, segs: &[Seg], i: usize, name: &str) -> Out {
@@ -1818,6 +2006,9 @@ struct St {
     cwd_known: bool,
     /// Why the cwd is not known, for the deny.
     cwd_why: &'static str,
+    /// The cwd was lost for a reason other than CDPATH (whose guess, the literal target, an allowlisted role may still
+    /// run from): a later loss counts even when an earlier CDPATH one set `cwd_why`.
+    cwd_lost_other: bool,
     nest: u8,
     /// A key of this command may name other paths than the shell reaches: the command (or one it runs) holds an
     /// extended glob (`+(.)`, `!(x)`, which the lexer ends at its parenthesis), a .NET change of the current
@@ -1836,6 +2027,7 @@ impl St {
             cwd,
             cwd_known: true,
             cwd_why: "",
+            cwd_lost_other: false,
             nest: 0,
             inexact: false,
             segments: 0,
@@ -1844,6 +2036,12 @@ impl St {
 
     /// From here on the cwd is only a guess.
     fn lose_cwd(&mut self, why: &'static str) {
+        if why != CWD_CDPATH && !self.cwd_lost_other {
+            self.cwd_lost_other = true;
+            if !self.cwd_known && self.cwd_why == CWD_CDPATH {
+                self.cwd_why = why;
+            }
+        }
         if self.cwd_known {
             self.cwd_known = false;
             self.cwd_why = why;
@@ -2955,6 +3153,8 @@ struct CliLine {
     /// The word the reading stopped at, and why; `None` when every word was read. Past the op's words it is the
     /// op's own option or argument; before them, the op is not known.
     stop: Option<(String, &'static str)>,
+    /// The index in the segment's words of the word the reading stopped at; the number of words when it read them all.
+    at: usize,
 }
 
 /// Reads a command line as a CLI whose global options are `flags` does (clap's way): each global option is
@@ -2968,6 +3168,7 @@ fn read_cli(seg: &Seg, flags: &[GlobalFlag]) -> CliLine {
     let mut line = CliLine {
         words: Vec::new(),
         stop: None,
+        at: seg.words.len(),
     };
     let mut i = 0;
     while let Some(w) = words.get(i) {
@@ -2999,6 +3200,7 @@ fn read_cli(seg: &Seg, flags: &[GlobalFlag]) -> CliLine {
                     Some(v) if !v.text.starts_with('-') || v.text == "-" => {
                         if splits(v, seg.dialect) {
                             line.stop = Some((v.text.clone(), CLI_SPLIT));
+                            line.at = i + 2;
                             break;
                         }
                         i += 2;
@@ -3009,6 +3211,7 @@ fn read_cli(seg: &Seg, flags: &[GlobalFlag]) -> CliLine {
             }
         };
         line.stop = Some((t.to_string(), why));
+        line.at = i + 1;
         break;
     }
     line
@@ -3121,26 +3324,32 @@ pub(crate) fn matches_command(cm: &CommandMatch, argv: &[String]) -> bool {
     }
 }
 
-/// The test commands as argv prefixes, each segment of each command on its own.
-fn test_prefixes(commands: &[String]) -> Vec<Vec<String>> {
+/// A segment of a configured test command, as a reviewer may run it (R-REV-01): its words, the wrappers it runs
+/// under and the variables it sets, each exactly as configured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TestSeg {
+    words: Vec<String>,
+    wrappers: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+/// The test commands, each segment of each command on its own.
+fn test_segments(commands: &[String]) -> Vec<TestSeg> {
     let mut out = Vec::new();
     for c in commands {
         if let Ok(segs) = lex::lex(c, Shell::Sh) {
             for s in segs {
                 if !s.words.is_empty() && !s.dynamic {
-                    out.push(s.argv());
+                    out.push(TestSeg {
+                        words: s.argv(),
+                        wrappers: s.wrappers.clone(),
+                        env: s.env.clone(),
+                    });
                 }
             }
         }
     }
     out
-}
-
-fn starts_with_command(argv: &[String], prefix: &[String]) -> bool {
-    argv.len() >= prefix.len()
-        && !prefix.is_empty()
-        && command_name(&argv[0]) == command_name(&prefix[0])
-        && argv[1..prefix.len()] == prefix[1..]
 }
 
 /// The segment's standard output goes to a file or into a filter that bounds it (`head`, `tail`, `grep` ...).
@@ -3269,6 +3478,148 @@ fn reviewer_env_ok(name: &str) -> bool {
             upper.as_str(),
             "LANG" | "LANGUAGE" | "TZ" | "NO_COLOR" | "CLICOLOR" | "CLICOLOR_FORCE" | "TERM" | "COLUMNS" | "LINES"
         )
+}
+
+/// Why [`View::reviewer_program`] refuses a segment (R-REV-01).
+const NAMED_BY_PATH: &str = "names its program by a path or a file name, not by the command's bare name";
+const LOOKED_UP_HERE: &str =
+    "is looked up by cmd, `start` or `Start-Process`, which search the current directory before PATH";
+const RUN_BY_RUNNER: &str =
+    "runs through a package or build runner, which runs a package's or the project's binary, not one on PATH";
+const RUNS_IN_SCRATCH: &str =
+    "runs from a scratch dir, where a program it looks up or a config it reads may be one written there";
+const BASE_IN_SCRATCH: &str = "points the command at a scratch dir, where a config it reads may be one written there";
+const BASE_COMPUTED: &str = "points the command at a directory or file that is only known when it runs";
+
+/// Whether a command word names its program by its bare name, which the shell looks up on PATH: no directory, drive
+/// or `.` first, and no extension but `.exe` (`git.exe` is git; `cat.cmd` or `cat.sh` is a file named like it).
+fn bare_name(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    let name = command_name(word);
+    !word.is_empty()
+        && !word.contains(['/', '\\', ':'])
+        && !word.starts_with(['.', '~'])
+        && (lower == name || lower == format!("{name}.exe"))
+}
+
+/// The wrappers that start the command they wrap through a PATH lookup of its name (`execvp`, a shell's own), or run
+/// it in the same shell: the ones an allowlisted command may run under.
+const PATH_WRAPPERS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "ash",
+    "mksh",
+    "pwsh",
+    "powershell",
+    "eval",
+    "trap",
+    "env",
+    "command",
+    "builtin",
+    "exec",
+    "nohup",
+    "setsid",
+    "time",
+    "nice",
+    "timeout",
+    "stdbuf",
+    "sudo",
+    "doas",
+    "xargs",
+    "find",
+];
+
+/// The wrappers that run a script given as text: input `xargs` puts in it becomes code.
+const SCRIPT_WRAPPERS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "ash",
+    "mksh",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "eval",
+    "trap",
+];
+const SCRIPT_FROM_INPUT: &str = "runs a script that `xargs` fills from its input, which may hold any command";
+
+/// The wrappers that are a POSIX shell's own builtins or keywords, so no program is looked up for them.
+const SH_BUILTIN_WRAPPERS: &[&str] = &["eval", "trap", "command", "builtin", "exec", "time"];
+
+/// The allowlisted sh commands that are bash builtins: no program is looked up.
+const SH_BUILTINS: &[&str] = &["cd", "pushd", "popd", "echo", "printf", "pwd", "true", "false"];
+
+/// cmd's internal commands of the reviewer's allowlist: cmd runs them itself and looks up no program.
+const CMD_INTERNAL: &[&str] = &["echo", "cd", "chdir", "pushd", "popd"];
+
+/// The PowerShell aliases of [`PWSH_READ`] that PowerShell on Linux and macOS leaves to the native program of the
+/// same name, which it then looks up on PATH.
+const PWSH_NATIVE_ON_UNIX: &[&str] = &["cat", "ls", "sort", "diff", "compare", "write"];
+
+/// The directories and files a `git` segment is pointed at by its global options, in order, each with whether it
+/// moves where the next ones resolve from (`-C`): `-C`, `--git-dir` and `--work-tree`.
+fn git_bases(seg: &Seg) -> Vec<(bool, Word)> {
+    let call = git::parse(&seg.argv());
+    call.globals
+        .iter()
+        .filter_map(|g| {
+            let (moves, v) = match g {
+                GitGlobal::Dir(d) => (true, d),
+                GitGlobal::GitDir(d) | GitGlobal::WorkTree(d) => (false, d),
+                _ => return None,
+            };
+            let from = seg
+                .words
+                .iter()
+                .find(|w| w.text == *v || w.text.ends_with(&format!("={v}")))
+                .cloned()
+                .unwrap_or_default();
+            Some((
+                moves,
+                Word {
+                    text: v.clone(),
+                    ..from
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The values of the value-taking global options of a CLI command (`-C DIR`, `--project=DIR`, `--config FILE`
+/// ...), anywhere before `--`, taken as paths: a project, a directory or a config the CLI reads. `-C` moves where
+/// the next ones resolve from. A value an option lacks is left to the CLI, which refuses the command.
+fn cli_bases(seg: &Seg, flags: &[GlobalFlag]) -> Vec<(bool, Word)> {
+    let mut out = Vec::new();
+    let words = seg.words.get(1..).unwrap_or_default();
+    let mut i = 0;
+    while let Some(w) = words.get(i) {
+        i += 1;
+        if w.text == "--" {
+            break;
+        }
+        let Some((f, joined)) = global_flag(&w.text, flags) else {
+            continue;
+        };
+        if !f.value {
+            continue;
+        }
+        let moves = f.flag == "-C";
+        if joined {
+            let rest = &w.text[f.flag.len()..];
+            let text = rest.strip_prefix('=').unwrap_or(rest).to_string();
+            out.push((moves, Word { text, ..w.clone() }));
+        } else if let Some(v) = words.get(i) {
+            out.push((moves, v.clone()));
+            i += 1;
+        }
+    }
+    out
 }
 
 const SH_READ: &[&str] = &[
@@ -4042,6 +4393,7 @@ mod tests {
             CliLine {
                 words: words(&["lane", "commit", "G1"]),
                 stop: Some(("--plan".into(), CLI_UNKNOWN)),
+                at: 11,
             }
         );
         assert_eq!(
@@ -4049,6 +4401,7 @@ mod tests {
             CliLine {
                 words: words(&["status", "-", "x"]),
                 stop: None,
+                at: 6,
             }
         );
         assert_eq!(read("caster --project").stop, Some(("--project".into(), CLI_NO_VALUE)));
@@ -4059,6 +4412,8 @@ mod tests {
         assert_eq!(read("caster -Vh").stop, Some(("-Vh".into(), CLI_JOINED)));
         assert_eq!(read("caster -- x").stop, Some(("--".into(), CLI_ESCAPE)));
         assert_eq!(read("caster --config ? x").stop, Some(("?".into(), CLI_SPLIT)));
+        assert_eq!(read("caster --config ? x").at, 2);
+        assert_eq!(read("caster ask $X").at, 2);
     }
 
     /// `decision add --from-question` is no owner act; the free-text form is (R-OWN-01).

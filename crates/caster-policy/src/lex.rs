@@ -181,6 +181,10 @@ pub(crate) struct Seg {
     /// whole PowerShell tool command for its .NET member calls and WMI or CIM process calls, for the rules that
     /// judge the whole line rather than one command (R-OWN-01's desktop-app check).
     pub pwsh_text: Option<String>,
+    /// The command words of the wrappers this segment was unwrapped from, outermost first, as written: `sh` of
+    /// `sh -c 'cat x'`, `cmd` of `cmd /c type x`, `env`, `xargs`, `npx`, `Start-Process` ... Each one is a
+    /// program (or a builtin) that runs as well, and it is what looks up the next one.
+    pub wrappers: Vec<String>,
 }
 
 impl Seg {
@@ -1692,6 +1696,24 @@ impl Lx {
                     wb.cur.glob = true;
                     wb.push_char(c);
                 }
+                // `!X!`: a variable cmd expands when delayed expansion is on (`/v:on`, or the registry), so it is
+                // taken as one (SEC.d).
+                '!' => {
+                    let start = self.pos;
+                    self.bump();
+                    let mut j = 0;
+                    while matches!(self.peek_at(j), Some(x) if x != '!' && !x.is_whitespace()) {
+                        j += 1;
+                    }
+                    if j > 0 && self.peek_at(j) == Some('!') {
+                        self.pos += j + 1;
+                        wb.cur.dynamic = true;
+                        let text = self.slice(start, self.pos);
+                        wb.push_str(&text);
+                    } else {
+                        wb.push_char('!');
+                    }
+                }
                 _ => {
                     self.bump();
                     wb.push_char(c);
@@ -2019,9 +2041,18 @@ impl Lx {
     /// Unwraps wrappers and pushes the segment (or what it wraps).
     fn emit(&mut self, mut seg: Seg) -> R<()> {
         for _ in 0..16 {
+            let w0 = seg.words.first().map(|w| w.text.clone());
             match self.unwrap(&mut seg)? {
-                Step::Done => break,
-                Step::Again => {}
+                Step::Done => {
+                    // `xargs` alone runs `echo`: the wrapper still runs, in front of a word it did not write.
+                    if let Some(w) = w0
+                        && seg.words.first().is_some_and(|f| f.text != w)
+                    {
+                        seg.wrappers.push(w);
+                    }
+                    break;
+                }
+                Step::Again => seg.wrappers.extend(w0),
                 Step::Consumed => return Ok(()),
             }
         }
@@ -2076,6 +2107,11 @@ impl Lx {
             "cmd" => self.unwrap_cmd(seg),
             "eval" if !pwsh => {
                 if seg.words.len() < 2 {
+                    // `xargs eval`: the input is the code (SEC.d).
+                    if seg.stdin_args {
+                        seg.dynamic = true;
+                        return Ok(Step::Done);
+                    }
                     seg.words.clear();
                     return Ok(Step::Done);
                 }
@@ -2280,12 +2316,15 @@ impl Lx {
         }
         let mut segs = lex_str(text, dialect, depth, seg.env.clone(), vars, self.nest + 1)
             .map_err(|e| LexError::new(self.offs[self.pos.min(self.chars.len())], e.message))?;
+        let mut outer = seg.wrappers.clone();
+        outer.extend(seg.words.first().map(|w| w.text.clone()));
         for s in &mut segs {
             s.detached |= seg.detached;
             s.stdin_args |= seg.stdin_args;
             if s.chdir.is_none() {
                 s.chdir.clone_from(&seg.chdir);
             }
+            s.wrappers.splice(0..0, outer.iter().cloned());
         }
         match segs.iter_mut().rev().find(|s| s.depth == depth) {
             Some(last) => {
@@ -2322,7 +2361,13 @@ impl Lx {
                 break;
             }
             if let Some(long) = t.strip_prefix("--") {
-                i += if matches!(long, "rcfile" | "init-file") { 2 } else { 1 };
+                // An interactive shell sources its rc file first: a file this check does not read (SEC.d).
+                let rc = ["rcfile", "init-file"];
+                if rc.iter().any(|r| long == *r || long.starts_with(&format!("{r}="))) {
+                    seg.dynamic = true;
+                    return Ok(Step::Done);
+                }
+                i += 1;
                 continue;
             }
             if (t.starts_with('-') || t.starts_with('+')) && t.len() > 1 {
@@ -2343,6 +2388,11 @@ impl Lx {
             return Ok(Step::Done);
         }
         let Some(cmd) = seg.words.get(i).cloned() else {
+            // `xargs sh -c`: the script is the first word of the input (SEC.d).
+            if seg.stdin_args {
+                seg.dynamic = true;
+                return Ok(Step::Done);
+            }
             seg.words.clear();
             return Ok(Step::Done);
         };
@@ -2391,6 +2441,24 @@ impl Lx {
             }
             if name == "f" || (name.len() >= 2 && "file".starts_with(name)) {
                 return Ok(Step::Done);
+            }
+            // `-WorkingDirectory`: the commands run there (SEC.d).
+            if name.len() >= 2 && ("workingdirectory".starts_with(name) || name == "wd") {
+                let w = &seg.words[i];
+                match w.text.split_once(':') {
+                    Some((_, v)) => {
+                        seg.chdir = Some(Word {
+                            text: v.to_string(),
+                            ..w.clone()
+                        });
+                        i += 1;
+                    }
+                    None => {
+                        seg.chdir = seg.words.get(i + 1).cloned();
+                        i += 2;
+                    }
+                }
+                continue;
             }
             let takes_value = [
                 ("executionpolicy", 2),
@@ -2489,6 +2557,11 @@ impl Lx {
             }
         }
         if text.trim().is_empty() {
+            // `xargs cmd /c`: the input is the command line (SEC.d).
+            if seg.stdin_args {
+                seg.dynamic = true;
+                return Ok(Step::Done);
+            }
             seg.words.clear();
             return Ok(Step::Done);
         }
@@ -2521,6 +2594,8 @@ impl Lx {
         if depth > MAX_DEPTH {
             return Err(self.err("the command nests deeper than 3 levels"));
         }
+        let mut outer = seg.wrappers.clone();
+        outer.extend(seg.words.first().map(|w| w.text.clone()));
         for words in nested {
             let inner = Seg {
                 words,
@@ -2528,6 +2603,7 @@ impl Lx {
                 depth,
                 dialect: Dialect::Sh,
                 sep: Sep::Seq,
+                wrappers: outer.clone(),
                 ..Seg::default()
             };
             self.emit(inner)?;
@@ -2693,10 +2769,9 @@ fn unwrap_env(seg: &mut Seg) -> Step {
                     return Step::Done;
                 };
                 let mut words: Vec<Word> = arg.text.split_whitespace().map(Word::lit).collect();
-                if arg.dynamic {
-                    for w in &mut words {
-                        w.dynamic = true;
-                    }
+                // GNU `env -S` expands `${VAR}` in the string itself (SEC.d).
+                for w in &mut words {
+                    w.dynamic |= arg.dynamic || w.text.contains('$');
                 }
                 let rest: Vec<Word> = seg.words[i + 2..].to_vec();
                 words.extend(rest);
@@ -2718,7 +2793,13 @@ fn unwrap_env(seg: &mut Seg) -> Step {
                 } else {
                     &t[2..]
                 };
-                let mut words: Vec<Word> = arg.split_whitespace().map(Word::lit).collect();
+                let mut words: Vec<Word> = arg
+                    .split_whitespace()
+                    .map(|t| Word {
+                        dynamic: t.contains('$'),
+                        ..Word::lit(t)
+                    })
+                    .collect();
                 words.extend(seg.words[i + 1..].to_vec());
                 seg.words = words;
                 return if seg.words.is_empty() { Step::Done } else { Step::Again };
@@ -2879,7 +2960,8 @@ fn finish_cmd(words: &mut Vec<Word>, prefix: &mut Env, env: &mut Env) {
                 words.clear();
                 return;
             }
-            "else" => {
+            // `call` runs the command that follows it (SEC.d).
+            "else" | "call" => {
                 words.remove(0);
             }
             "if" => {

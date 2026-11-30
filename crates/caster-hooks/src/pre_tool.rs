@@ -166,8 +166,10 @@ pub(crate) fn command_name(word: &str) -> String {
     base
 }
 
-/// The words of a `caster` command after its global options (`-C <dir>`, `--project <dir>`, `--json` ...), and
-/// the `-C` directory when one is given.
+/// The words of a `caster` command after the global options before them ([`caster_op::GLOBAL_FLAGS`], each with its
+/// value: `-C <dir>`, `--project=<dir>`, `-C<dir>`, `--json` ...), and the project directory when `-C` or
+/// `--project` gives one (the last one given). An option before the first word that caster does not have is skipped
+/// alone.
 pub(crate) fn caster_words(seg: &Segment) -> Option<(Vec<&str>, Option<&str>)> {
     let first = seg.argv.first()?;
     if command_name(first) != "caster" {
@@ -178,24 +180,41 @@ pub(crate) fn caster_words(seg: &Segment) -> Option<(Vec<&str>, Option<&str>)> {
     let mut i = 1;
     while i < seg.argv.len() {
         let w = seg.argv[i].as_str();
-        if words.is_empty()
-            && (w == "-C" || w == "--project" || w == "--config" || w == "--format" || w == "--contract")
-        {
-            if w == "-C" || w == "--project" {
-                dir = seg.argv.get(i + 1).map(String::as_str);
-            }
-            i += 2;
-            continue;
-        }
-        if words.is_empty() && w.starts_with('-') {
-            if let Some(d) = w.strip_prefix("--project=") {
-                dir = Some(d);
-            }
-            i += 1;
-            continue;
-        }
-        words.push(w);
         i += 1;
+        if !words.is_empty() || !w.starts_with('-') || w == "-" {
+            words.push(w);
+            continue;
+        }
+        // The global option a word names, and the value joined to it (`--project=d`, `-Cd`, `-C=d`).
+        let option = caster_op::GLOBAL_FLAGS.iter().find_map(|(flag, takes)| {
+            if w == *flag {
+                return Some((*flag, *takes, None));
+            }
+            let rest = w.strip_prefix(flag)?;
+            let short = flag.len() == 2;
+            let joined = if short {
+                rest.strip_prefix('=').unwrap_or(rest)
+            } else {
+                rest.strip_prefix('=')?
+            };
+            Some((*flag, *takes, Some(joined)))
+        });
+        let Some((flag, takes, joined)) = option else {
+            continue;
+        };
+        if !takes {
+            continue;
+        }
+        let value = match joined {
+            Some(v) => Some(v),
+            None => {
+                i += 1;
+                seg.argv.get(i - 1).map(String::as_str)
+            }
+        };
+        if flag == "-C" || flag == "--project" {
+            dir = value;
+        }
     }
     Some((words, dir))
 }
@@ -631,6 +650,43 @@ mod tests {
         assert_eq!(
             seg("echo caster lane setup --id G1").iter().find_map(lane_setup_id),
             None
+        );
+    }
+
+    /// `caster_words` reads caster's global options from `caster_op::GLOBAL_FLAGS` (SEC.d): every value-taking one
+    /// takes its value, separate or joined, and `-C` and `--project` give the directory.
+    #[test]
+    fn caster_words_skip_global_options_by_the_table() {
+        let read = |cmd: &str| {
+            let segs = seg(cmd);
+            caster_words(&segs[0]).map(|(w, d)| {
+                (
+                    w.iter().map(|x| (*x).to_string()).collect::<Vec<_>>(),
+                    d.map(str::to_string),
+                )
+            })
+        };
+        let words = |ws: &[&str]| ws.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            read("caster --timings --contract 2 -Cwt --format json lane commit G1"),
+            Some((words(&["lane", "commit", "G1"]), Some("wt".into())))
+        );
+        assert_eq!(
+            read("caster -C=a --project=b --config c --yes lane setup --id D1"),
+            Some((words(&["lane", "setup", "--id", "D1"]), Some("b".into())))
+        );
+        assert_eq!(
+            read("caster --contract lane commit G1"),
+            Some((words(&["commit", "G1"]), None)),
+            "a value-taking option takes the next word"
+        );
+        assert_eq!(read("git commit"), None);
+        assert_eq!(
+            seg("caster --config cfg -C wt lane setup --id G1-S9")
+                .iter()
+                .find_map(lane_setup_id)
+                .as_deref(),
+            Some("G1-S9")
         );
     }
 

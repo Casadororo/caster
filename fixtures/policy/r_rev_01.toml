@@ -185,7 +185,8 @@ expect = "allow"
 
 [[case]]
 command = "cargo test --workspace -- --nocapture"
-expect = "allow"
+expect = "deny"
+note = "SEC.d: a test command runs exactly as configured; words after `--` reach the test harness (`--logfile`)"
 
 [[case]]
 command = "cargo fmt --check"
@@ -225,8 +226,8 @@ expect = "allow"
 
 [[case]]
 command = "RUST_BACKTRACE=1 cargo test --workspace"
-expect = "allow"
-note = "the configured test commands run the project's code and take any prefix"
+expect = "deny"
+note = "SEC.d: a test command takes only what its configured text sets; a prefix such as RUSTC_WRAPPER runs another program"
 
 [[case]]
 command = "caster review record G1-S1 --file r.json"
@@ -302,16 +303,29 @@ rule = "R-REV-01"
 [[case]]
 command = "caster --config $DIR status"
 expect = "deny"
-rule = "R-REV-01"
-note = "an unquoted variable may split into several words"
+rule = "R-OWN-01"
+note = "an unquoted variable may split into several words (`a hold`); SEC.d: R-OWN-01 refuses it first"
 
 [[case]]
 command = "caster --config a,hold status"
 shell = "powershell"
 actor = "digest"
 expect = "deny"
+rule = "R-OWN-01"
+note = "a PowerShell array reaches a native command as several arguments; SEC.d: R-OWN-01 refuses it first"
+
+[[case]]
+command = "caster slice --config $DIR show G1-S2"
+expect = "deny"
 rule = "R-REV-01"
-note = "a PowerShell array reaches a native command as several arguments"
+note = "after a word no owner command begins with, the unread op is R-REV-01's"
+
+[[case]]
+command = "caster slice --config a,b show G1-S2"
+shell = "powershell"
+actor = "digest"
+expect = "deny"
+rule = "R-REV-01"
 
 [[case]]
 command = "caster --config status specialist show x"
@@ -345,3 +359,210 @@ expect = "allow"
 command = "caster status --card --bogus"
 expect = "allow"
 note = "after the op's words, every word is the op's own"
+
+# SEC.d: an allowlisted command runs only as the command it names: by its bare name, looked up on PATH, from outside
+# the scratch dirs, and not pointed at one. A configured test command runs exactly as configured.
+[[case]]
+command = "build/G1-S2/caster.cmd status"
+expect = "deny"
+note = "a script the reviewer wrote into its scratch dir, run by its path"
+
+[[case]]
+command = "build/G1-S2/cat.cmd x"
+actor = "digest"
+expect = "deny"
+
+[[case]]
+command = "build/G1-S2/git.cmd log"
+expect = "deny"
+note = "git's read verbs too"
+
+[[case]]
+command = "./build/G1-S2/grep foo src"
+expect = "deny"
+
+[[case]]
+command = "cat.sh x"
+expect = "deny"
+note = "a file named like the command is not the command"
+
+[[case]]
+command = '& .\build\G1-S2\cat.ps1 x'
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "build/G1-S2/sh.cmd -c 'cat x'"
+expect = "deny"
+note = "a wrapper is a program too"
+
+[[case]]
+command = '''cmd //c 'build\G1-S2\cat.cmd x' '''
+expect = "deny"
+
+[[case]]
+command = "cmd /c git log"
+shell = "powershell"
+expect = "deny"
+note = "cmd looks a bare name up in the current directory before PATH"
+
+[[case]]
+command = "Start-Process cat -ArgumentList x -Wait -NoNewWindow"
+shell = "powershell"
+actor = "digest"
+expect = "deny"
+
+[[case]]
+command = "npx cat x"
+expect = "deny"
+note = "a package runner runs a package's binary, not the command on PATH"
+
+[[case]]
+command = "cargo run --manifest-path build/G1-S2/Cargo.toml --bin grep -- foo"
+expect = "deny"
+
+[[case]]
+command = "git status"
+cwd = "{root}/wt/lane/build/G1-S2"
+expect = "deny"
+note = "from the scratch dir, git may read a repository written there (core.fsmonitor, core.pager)"
+
+[[case]]
+command = "cat notes.txt"
+cwd = "{root}/wt/lane/build/G1-S2"
+actor = "digest"
+expect = "deny"
+note = "from the scratch dir, a relative PATH entry may name a program written there"
+
+[[case]]
+command = "cd - && git log"
+expect = "deny"
+note = "the cwd is no longer known"
+
+[[case]]
+command = "git -C build/G1-S2 status"
+expect = "deny"
+
+[[case]]
+command = "git --git-dir=build/G1-S2/.git log"
+expect = "deny"
+
+[[case]]
+command = "caster status --config $C"
+expect = "deny"
+
+[[case]]
+command = "caster -C build/G1-S2 status"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "caster status --config build/G1-S2/c.toml"
+expect = "deny"
+
+[[case]]
+command = "cargo.exe test --workspace"
+expect = "deny"
+note = "a test command runs exactly as configured"
+
+[[case]]
+command = "cargo test --workspace --manifest-path build/G1-S2/Cargo.toml"
+expect = "deny"
+
+[[case]]
+command = "PATH=build/G1-S2:$PATH cargo test --workspace"
+expect = "deny"
+
+[[case]]
+command = "cargo test --workspace"
+cwd = "{root}/wt/lane/build/G1-S2"
+expect = "deny"
+note = "cargo would build a Cargo.toml written into the scratch dir"
+
+[[case]]
+command = "cmd /c cargo fmt --check"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "git.exe log --oneline -3 && caster.exe status"
+expect = "allow"
+
+[[case]]
+command = "cat build/G1-S2/notes.txt && sh -c 'grep -rn TODO src'"
+actor = "digest"
+expect = "allow"
+
+[[case]]
+command = "pwd && echo x > notes.txt"
+cwd = "{root}/wt/lane/build/G1-S2"
+expect = "allow"
+note = "shell builtins look up no program"
+
+[[case]]
+command = "cmd /c echo done"
+shell = "powershell"
+expect = "allow"
+note = "cmd's internal commands look up no program"
+
+[[case]]
+command = "LANG=C cargo fmt --check"
+expect = "allow"
+
+[[case]]
+command = "git -C src log -1"
+expect = "allow"
+
+# SEC.d, from the independent review: shapes that move the cwd unseen, write input into a script, or make bash
+# evaluate a value as code.
+[[case]]
+command = "cd bui*/G1-S2 && git status"
+expect = "deny"
+note = "a glob in a cd names a directory only the shell knows"
+
+[[case]]
+command = "cd build/G1-S2; cd ../..; cd -; git status"
+actor = "digest"
+expect = "deny"
+note = "a CDPATH loss first does not hide a later `cd -`"
+
+[[case]]
+command = "pushd src; pushd build/G1-S2; popd +1; git log"
+expect = "deny"
+
+[[case]]
+command = "pushd ./src && pushd +1 && caster status"
+expect = "deny"
+
+[[case]]
+command = "cat build/G1-S2/list | xargs -I{} sh -c 'cat {}'"
+expect = "deny"
+note = "xargs writes each input line into the script"
+
+[[case]]
+command = "printf -v 'a[$(build/G1-S2/x)]' x"
+expect = "deny"
+note = "bash evaluates the subscript of the variable printf -v assigns"
+
+[[case]]
+command = "pwsh -wd build/G1-S2 -c 'git log'"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "bash -i --rcfile build/G1-S2/x -c 'cat a'"
+expect = "deny"
+rule = "DYNAMIC"
+note = "an interactive shell sources its rc file, which this check does not read"
+
+[[case]]
+command = "ls src | xargs sh -c"
+actor = "digest"
+expect = "deny"
+rule = "DYNAMIC"
+note = "the script is the first word of the input"
+
+[[case]]
+command = "sh -c 'ls src | xargs cat'"
+expect = "allow"
+note = "xargs runs cat with its input as arguments, not as code"
