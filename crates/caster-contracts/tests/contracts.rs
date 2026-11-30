@@ -366,6 +366,7 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         PausedSpecialist,
         ConfirmedContract,
         StepAgent,
+        StepJob,
         StepCost,
         StepRecord,
         EngineStepItem,
@@ -1690,4 +1691,36 @@ fn step_agent_echo_and_engine_pauses_roundtrip_and_default_none() {
     confirmed.contract_rev = "0123abcd".into();
     state.confirmed_contracts.push(confirmed);
     assert_eq!(round_trip(&state), state);
+}
+
+/// `StepRecord.job` (specialists §7.3, SP11.a): a job step names its worker, directory, `job.json` digest and item
+/// counts; a record written before the field, and every step that runs no job, reads as none and writes no key.
+#[test]
+fn job_record_round_trips_with_defaults() {
+    let old = json!({"v":1,"step":"20260101-0001-worktree-G1-S1","kind":"worktree","state":"running"});
+    let rec: engine::StepRecord = serde_json::from_value(old).unwrap();
+    assert_eq!(rec.job, None);
+    assert!(serde_json::to_value(&rec).unwrap().get("job").is_none());
+
+    let job: engine::StepJob = serde_json::from_value(json!({"dir": "/ops/engine/jobs/s"})).unwrap();
+    assert_eq!((job.pid, job.pid_started, job.items, job.done), (None, None, 0, 0));
+    assert!(job.digest.is_empty());
+
+    let mut job = engine::StepJob::default();
+    job.pid = Some(4321);
+    job.pid_started = Some(1_700_000_000);
+    job.dir = "/ops/engine/jobs/20260101-0001-worktree-G1-S1".into();
+    job.digest = "ab".repeat(32);
+    job.items = 3;
+    job.done = 1;
+    let mut rec = engine::StepRecord::default();
+    rec.step = "20260101-0001-worktree-G1-S1".into();
+    rec.kind = engine::StepKind::Worktree;
+    rec.job = Some(job.clone());
+    let back = round_trip(&rec);
+    assert_eq!(back.job.as_ref(), Some(&job));
+    let v = serde_json::to_value(&rec).unwrap();
+    assert_eq!(v["job"]["items"], 3);
+    assert_eq!(v["job"]["done"], 1);
+    assert!(v.get("agent").is_none(), "a job step has no agent: {v}");
 }

@@ -1,14 +1,18 @@
 //! The engine's behaviours (brief E1b): the lock, the tick's scheduling, the mechanical steps, the lane worktree,
-//! stop and recovery, with the scripted fake `Agents` and real ops in a real repository.
+//! stop and recovery, with the scripted fake `Agents` and real ops in a real repository; and its jobs (SP11.a): the
+//! `caster-engine job` worker, its token, results and kills.
 
 mod common;
 
 use caster_contracts::ErrorCode;
 use caster_contracts::economy::Verdict;
-use caster_contracts::engine::{EchoCheck, EngineLock, EngineWord, StepAgent, StepKind, StepRecord, StepState};
+use caster_contracts::engine::{
+    EchoCheck, EngineLock, EngineWord, StepAgent, StepJob, StepKind, StepRecord, StepState,
+};
 use caster_contracts::state::ActionKind;
+use caster_engine::jobs::{self, JobEnv};
 use caster_engine::scripted::{Call, Outcome, Script, ScriptStep, ScriptedAgents};
-use caster_engine::{Engine, mech, plan, store};
+use caster_engine::{Engine, ItemResult, JobItem, JobPoll, JobTask, Jobs, ProcessJobs, mech, plan, store};
 use caster_op::EnvFacts;
 use caster_state::TickView;
 use caster_state::engine as files;
@@ -1701,4 +1705,494 @@ fn nonce_not_demanded_when_claude_version_unchanged() {
         "a step of no specialist is never asked"
     );
     engine.shutdown("test over").unwrap();
+}
+
+// Jobs (SP11.a, specialists §7.3, engine §3.4): the worker `caster-engine job`, its token, its results and its
+// kills, run as the built binary; items are `fake-exec` runs.
+
+const JOB_STEP: &str = "20260101-0001-worktree-G1-S1";
+
+/// The engine binary, copied into `dir`: a leftover worker never locks the build's output.
+fn worker_bin(dir: &Path) -> std::path::PathBuf {
+    let bin = dir.join(caster::engine::engine_file());
+    std::fs::copy(env!("CARGO_BIN_EXE_caster-engine"), &bin).unwrap();
+    bin
+}
+
+/// The system's environment (never the test runner's whole one), plus `extra`.
+fn job_env(extra: &[(&str, &str)]) -> EnvFacts {
+    let mut vars: std::collections::BTreeMap<String, String> = caster_testkit::system_env()
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
+        .collect();
+    for (k, v) in extra {
+        vars.insert((*k).to_string(), (*v).to_string());
+    }
+    EnvFacts::from_vars(vars, false, false)
+}
+
+/// Runs `<bin> job --dir <dir>` to its end in `env`, its output on a file beside the job (no pipe a grandchild
+/// could hold); returns its exit code and output.
+fn run_worker(bin: &Path, dir: &Path, env: &EnvFacts) -> (Option<i32>, String) {
+    let out = dir.with_extension("out");
+    let status = std::process::Command::new(bin)
+        .args(["job", "--dir", &fwd(dir)])
+        .env_clear()
+        .envs(env.vars.iter())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(&out).unwrap())
+        .stderr(std::fs::File::create(dir.with_extension("err")).unwrap())
+        .status()
+        .expect("the worker runs");
+    let text = std::fs::read_to_string(&out).unwrap_or_default()
+        + &std::fs::read_to_string(dir.with_extension("err")).unwrap_or_default();
+    (status.code(), text)
+}
+
+/// An item that runs `fake-exec` in `cwd` with `args` (a short stream, then exit 0 unless `--exit` says otherwise),
+/// with `SystemRoot` its only inherited variable.
+fn fake_item(name: &str, cwd: &Path, args: &[String], timeout_secs: u64) -> JobItem {
+    let mut item = JobItem::new(
+        name,
+        fwd(&caster_testkit::built_bin("fake-exec")),
+        fwd(cwd),
+        timeout_secs,
+    );
+    item.argv = args.to_vec();
+    item.argv.push("--no-stdin".into());
+    item.env = JobEnv::Clear {
+        keep: vec!["SystemRoot".into()],
+        set: Default::default(),
+    };
+    item
+}
+
+/// An item that writes its pid to `marker` and exits 0: the marker says it ran.
+fn marker_item(name: &str, cwd: &Path, marker: &Path) -> JobItem {
+    fake_item(name, cwd, &["--pid-file".into(), fwd(marker)], 60)
+}
+
+fn job_task(step: &str, items: Vec<JobItem>) -> JobTask {
+    JobTask {
+        step: step.into(),
+        kind: StepKind::Worktree,
+        slice: Some(S1.into()),
+        items,
+        keep_going: false,
+    }
+}
+
+/// A result as a worker writes it, for item `n` named `name`, with exit `code`.
+fn hand_result(dir: &Path, n: u32, name: &str, code: i32) -> String {
+    let text = format!(
+        "{{\"n\":{n},\"name\":\"{name}\",\"code\":{code},\"timed_out\":false,\"started_at\":null,\"ended_at\":null}}\n"
+    );
+    let path = files::job_result_path(dir, n);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &text).unwrap();
+    text
+}
+
+/// Whether `pid` (read from a file) has ended, within 10 s.
+fn ends_soon(pid_file: &Path) -> bool {
+    let pid: u32 = std::fs::read_to_string(pid_file).unwrap().trim().parse().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if caster_engine::process_started(pid).is_none() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// Waits up to `secs` for `path` to exist.
+fn appears(path: &Path, secs: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if path.exists() && std::fs::metadata(path).is_ok_and(|m| m.len() > 0) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn job_worker_refuses_without_its_token() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ops, work) = (tmp.path().join("ops"), tmp.path().join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    let bin = worker_bin(tmp.path());
+    let ran = work.join("ran");
+    let task = job_task(JOB_STEP, vec![marker_item("mark", &work, &ran)]);
+    let (job, nonce) = jobs::create(&ops, &task, Utc::now()).unwrap();
+    let dir = files::job_dir(&ops, JOB_STEP);
+    assert_eq!(fwd(&dir), job.dir);
+    assert_eq!(job.items, 1);
+    let refused = |env: &EnvFacts| {
+        let (code, text) = run_worker(&bin, &dir, env);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("POLICY_DENIED"), "{text}");
+        assert!(!ran.exists(), "nothing ran");
+        assert!(!dir.join(files::JOB_RESULTS_DIR).exists(), "no result");
+    };
+
+    // No nonce: refused, and the token is spent whatever the verdict.
+    refused(&job_env(&[]));
+    assert!(!dir.join(files::JOB_TOKEN_FILE).exists());
+    // The engine's nonce comes too late now: a token is used once.
+    refused(&job_env(&[(jobs::JOB_TOKEN_VAR, &nonce)]));
+    // A wrong nonce.
+    let now = Utc::now();
+    let good = "b2".repeat(16);
+    files::write_job_token(&dir, &files::JobToken::new(good.clone(), job.digest.clone(), now)).unwrap();
+    refused(&job_env(&[(jobs::JOB_TOKEN_VAR, &"c3".repeat(16))]));
+    // The right nonce, but for another job.json than the one the engine wrote.
+    files::write_job_token(&dir, &files::JobToken::new(good.clone(), "0".repeat(64), now)).unwrap();
+    refused(&job_env(&[(jobs::JOB_TOKEN_VAR, &good)]));
+    // An expired token.
+    let old = now - chrono::Duration::seconds(files::JOB_TOKEN_TTL_SECS + 5);
+    files::write_job_token(&dir, &files::JobToken::new(good.clone(), job.digest.clone(), old)).unwrap();
+    refused(&job_env(&[(jobs::JOB_TOKEN_VAR, &good)]));
+
+    // The engine's token for this job: the worker runs its item.
+    files::write_job_token(&dir, &files::JobToken::new(good.clone(), job.digest.clone(), now)).unwrap();
+    let (code, text) = run_worker(&bin, &dir, &job_env(&[(jobs::JOB_TOKEN_VAR, &good)]));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(ran.exists(), "{text}");
+    assert!(files::job_result_path(&dir, 1).is_file());
+    assert!(!dir.join(files::JOB_TOKEN_FILE).exists());
+}
+
+#[test]
+fn job_worker_runs_only_items_without_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ops, work) = (tmp.path().join("ops"), tmp.path().join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    let bin = worker_bin(tmp.path());
+    let marks: Vec<_> = (1..=3).map(|n| work.join(format!("ran-{n}"))).collect();
+    let items = ["one", "two", "three"]
+        .iter()
+        .zip(&marks)
+        .map(|(name, m)| marker_item(name, &work, m))
+        .collect();
+    let (mut job, nonce) = jobs::create(&ops, &job_task(JOB_STEP, items), Utc::now()).unwrap();
+    let dir = files::job_dir(&ops, JOB_STEP);
+    // An earlier worker finished items 1 and 3.
+    let first = hand_result(&dir, 1, "one", 0);
+    let third = hand_result(&dir, 3, "three", 0);
+    assert_eq!(
+        jobs::observe(&ops, JOB_STEP, &mut job, &|_| false),
+        JobPoll::Lost,
+        "a gone worker with an item left is lost, not done"
+    );
+    assert_eq!(job.done, 2);
+
+    let (code, text) = run_worker(&bin, &dir, &job_env(&[(jobs::JOB_TOKEN_VAR, &nonce)]));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("ran [2], had a result [1, 3]"), "{text}");
+    assert_eq!(
+        marks.iter().map(|m| m.exists()).collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    let read = |n: u32| std::fs::read_to_string(files::job_result_path(&dir, n)).unwrap();
+    assert_eq!((read(1), read(3)), (first, third), "a result is never rewritten");
+    let second: ItemResult = serde_json::from_str(&read(2)).unwrap();
+    assert_eq!((second.n, second.name.as_str(), second.code), (2, "two", Some(0)));
+    assert!(second.ok() && second.started_at.is_some() && second.ended_at.is_some());
+    match jobs::observe(&ops, JOB_STEP, &mut job, &|_| false) {
+        JobPoll::Ended(end) => {
+            assert!(end.ok, "{:?}", end.error);
+            assert_eq!(end.results.len(), 3);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(job.done, 3);
+
+    // A job that stops at its first failure: a worker started again after item 1 failed runs nothing more.
+    let step = "20260101-0002-worktree-G1-S1";
+    let marks: Vec<_> = (1..=2).map(|n| work.join(format!("again-{n}"))).collect();
+    let items = vec![
+        marker_item("first", &work, &marks[0]),
+        marker_item("second", &work, &marks[1]),
+    ];
+    let (mut job, nonce) = jobs::create(&ops, &job_task(step, items), Utc::now()).unwrap();
+    let dir = files::job_dir(&ops, step);
+    hand_result(&dir, 1, "first", 1);
+    let (code, text) = run_worker(&bin, &dir, &job_env(&[(jobs::JOB_TOKEN_VAR, &nonce)]));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("stopped at item 1"), "{text}");
+    assert!(!marks[0].exists() && !marks[1].exists());
+    match jobs::observe(&ops, step, &mut job, &|_| true) {
+        JobPoll::Ended(end) => {
+            assert!(!end.ok);
+            let error = end.error.unwrap();
+            assert!(error.starts_with("job item 1 of 2 (first) failed (exit 1)"), "{error}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn job_item_timeout_kills_its_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ops, work) = (tmp.path().join("ops"), tmp.path().join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    let bin = worker_bin(tmp.path());
+    let (pid, child, after) = (work.join("pid"), work.join("child"), work.join("after"));
+    // The item spawns a sleeping child, then streams a line every 20 s; its timeout is 2 s.
+    let slow = fake_item(
+        "slow",
+        &work,
+        &[
+            "--pid-file".into(),
+            fwd(&pid),
+            "--child-pid-file".into(),
+            fwd(&child),
+            "--delay-ms".into(),
+            "20000".into(),
+        ],
+        2,
+    );
+    let items = vec![slow, marker_item("after", &work, &after)];
+    let (mut job, nonce) = jobs::create(&ops, &job_task(JOB_STEP, items), Utc::now()).unwrap();
+    let dir = files::job_dir(&ops, JOB_STEP);
+    let t0 = Instant::now();
+    let (code, text) = run_worker(&bin, &dir, &job_env(&[(jobs::JOB_TOKEN_VAR, &nonce)]));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(t0.elapsed() < Duration::from_secs(15), "the timeout cut the item");
+    assert!(ends_soon(&pid), "the item was killed");
+    assert!(ends_soon(&child), "and the child it started");
+    assert!(!after.exists(), "the job stopped at the item that timed out");
+    assert!(!dir.join(files::JOB_RUNNING_FILE).exists());
+    match jobs::observe(&ops, JOB_STEP, &mut job, &|_| false) {
+        JobPoll::Ended(end) => {
+            assert!(!end.ok);
+            assert!(end.results[0].timed_out && end.results[0].code.is_none());
+            assert!(end.error.unwrap().contains("(slow) failed (timed out)"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn job_results_are_written_create_new() {
+    let project = Project::new();
+    let ctx = project.ctx();
+    let ops = project.ops();
+    let work = project.repo.scratch().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut runner = ProcessJobs::new(worker_bin(project.repo.scratch()));
+    let dir = files::job_dir(&ops, JOB_STEP);
+    // Item 1 writes its pid where its own result goes; the worker publishes create-new, so that file stays, and
+    // the engine reads it as a malformed result: a failure, never a pass. Item 2 still runs (it did not fail).
+    let squatter = fake_item(
+        "squat",
+        &work,
+        &["--pid-file".into(), fwd(&files::job_result_path(&dir, 1))],
+        60,
+    );
+    let after = work.join("after");
+    let task = job_task(JOB_STEP, vec![squatter, marker_item("after", &work, &after)]);
+    let job = runner.start(&ctx, &task).unwrap();
+    assert!(job.pid.is_some() && job.pid_started.is_some(), "{job:?}");
+    assert_eq!((job.items, job.done), (2, 0));
+    let mut rec = StepRecord::default();
+    rec.step = JOB_STEP.into();
+    rec.kind = StepKind::Worktree;
+    rec.job = Some(job);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let end = loop {
+        match runner.poll(&ctx, &mut rec) {
+            JobPoll::Ended(end) => break end,
+            JobPoll::Running => {}
+            JobPoll::Lost => panic!(
+                "lost: {}",
+                std::fs::read_to_string(dir.join(jobs::WORKER_LOG)).unwrap_or_default()
+            ),
+        }
+        assert!(Instant::now() < deadline, "the job did not end");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(!end.ok);
+    assert_eq!(end.error.as_deref(), Some("results/1.json is malformed"));
+    let squatted = std::fs::read_to_string(files::job_result_path(&dir, 1)).unwrap();
+    assert!(squatted.trim().parse::<u32>().is_ok(), "never rewritten: {squatted}");
+    assert!(after.exists());
+    let second: ItemResult =
+        serde_json::from_str(&std::fs::read_to_string(files::job_result_path(&dir, 2)).unwrap()).unwrap();
+    assert!(second.ok());
+    assert!(!runner.alive(rec.job.as_ref().unwrap()), "the worker ended");
+    assert!(
+        std::fs::read_dir(dir.join("tmp")).unwrap().next().is_none(),
+        "no unpublished result is left"
+    );
+    // A second start for the same step is refused: the engine starts a job only in a directory it makes.
+    let err = runner.start(&ctx, &task).unwrap_err();
+    assert_eq!(err.code, ErrorCode::TxnConflict, "{}", err.message);
+}
+
+#[test]
+fn job_results_are_read_only_from_the_engines_own_job_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ops, work) = (tmp.path().join("ops"), tmp.path().join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    let task = job_task(JOB_STEP, vec![marker_item("one", &work, &work.join("m"))]);
+    let (job, _) = jobs::create(&ops, &task, Utc::now()).unwrap();
+    let dir = files::job_dir(&ops, JOB_STEP);
+    hand_result(&dir, 1, "one", 0);
+    let ended_ok =
+        |job: &mut StepJob| matches!(jobs::observe(&ops, JOB_STEP, job, &|_| false), JobPoll::Ended(e) if e.ok);
+    let failed_with = |job: &mut StepJob, want: &str| match jobs::observe(&ops, JOB_STEP, job, &|_| false) {
+        JobPoll::Ended(end) => {
+            let error = end.error.unwrap_or_default();
+            assert!(!end.ok && error.contains(want), "{error}");
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(ended_ok(&mut job.clone()));
+
+    // A record that points elsewhere.
+    let mut moved = job.clone();
+    moved.dir = fwd(&work);
+    failed_with(&mut moved, "not one the engine made");
+    // A result of another item's name, an extra file, or a result for an item the job does not have.
+    hand_result(&dir, 1, "two", 0);
+    failed_with(&mut job.clone(), "is not item 1's result");
+    hand_result(&dir, 1, "one", 0);
+    for extra in ["01.json", "2.json", "notes.txt"] {
+        let path = dir.join(files::JOB_RESULTS_DIR).join(extra);
+        std::fs::write(&path, "{}").unwrap();
+        failed_with(&mut job.clone(), "is not a result of this job");
+        std::fs::remove_file(&path).unwrap();
+    }
+    // A result that says it passed is not a result.
+    let path = files::job_result_path(&dir, 1);
+    std::fs::write(&path, r#"{"n":1,"name":"one","code":1,"timed_out":false,"ok":true}"#).unwrap();
+    failed_with(&mut job.clone(), "results/1.json is malformed");
+    hand_result(&dir, 1, "one", 0);
+    assert!(ended_ok(&mut job.clone()));
+    // job.json changed after the engine wrote it.
+    let spec = dir.join(files::JOB_FILE);
+    let text = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(&spec, text.replace("\"one\"", "\"uno\"")).unwrap();
+    failed_with(&mut job.clone(), "changed since the engine wrote it");
+}
+
+#[test]
+fn job_cancel_kills_the_worker_and_its_item() {
+    let project = Project::new();
+    let ctx = project.ctx();
+    let work = project.repo.scratch().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let bin = worker_bin(project.repo.scratch());
+    let mut runner = ProcessJobs::new(&bin);
+    let (pid, child) = (work.join("pid"), work.join("child"));
+    let slow = fake_item(
+        "slow",
+        &work,
+        &[
+            "--pid-file".into(),
+            fwd(&pid),
+            "--child-pid-file".into(),
+            fwd(&child),
+            "--delay-ms".into(),
+            "20000".into(),
+        ],
+        120,
+    );
+    let mut rec = StepRecord::default();
+    rec.step = JOB_STEP.into();
+    rec.kind = StepKind::Worktree;
+    rec.job = Some(runner.start(&ctx, &job_task(JOB_STEP, vec![slow])).unwrap());
+    let running = files::job_dir(&project.ops(), JOB_STEP).join(files::JOB_RUNNING_FILE);
+    assert!(appears(&child, 30) && appears(&running, 30), "the item runs");
+    assert_eq!(runner.poll(&ctx, &mut rec), JobPoll::Running);
+    assert!(runner.alive(rec.job.as_ref().unwrap()));
+
+    runner.cancel(&mut rec);
+    assert!(ends_soon(&pid), "the item was killed");
+    assert!(ends_soon(&child), "and the child it started");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while runner.alive(rec.job.as_ref().unwrap()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!runner.alive(rec.job.as_ref().unwrap()), "the worker was killed");
+    assert_eq!(runner.poll(&ctx, &mut rec), JobPoll::Lost, "no result: nothing passed");
+
+    // A worker started again does not run the item the killed one had started: it fails it.
+    let first_pid = std::fs::read_to_string(&pid).unwrap();
+    let dir = files::job_dir(&project.ops(), JOB_STEP);
+    let digest = rec.job.as_ref().unwrap().digest.clone();
+    let nonce = "e5".repeat(16);
+    files::write_job_token(&dir, &files::JobToken::new(nonce.clone(), digest, Utc::now())).unwrap();
+    let (code, text) = run_worker(&bin, &dir, &job_env(&[(jobs::JOB_TOKEN_VAR, &nonce)]));
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("ran [], had a result [], interrupted before [1], stopped at item 1"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&pid).unwrap(),
+        first_pid,
+        "the item did not start again"
+    );
+    match runner.poll(&ctx, &mut rec) {
+        JobPoll::Ended(end) => {
+            assert!(!end.ok);
+            assert_eq!(end.results[0].error.as_deref(), Some(jobs::INTERRUPTED));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn job_items_never_see_a_token() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (ops, work) = (tmp.path().join("ops"), tmp.path().join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    let bin = worker_bin(tmp.path());
+    let (overlaid, cleared) = (work.join("overlay.json"), work.join("clear.json"));
+    let mut overlay = fake_item("overlay", &work, &["--env-file".into(), fwd(&overlaid)], 60);
+    overlay.env = JobEnv::Overlay {
+        set: [("SET_HERE".to_string(), "1".to_string())].into(),
+        remove: vec!["REMOVED".into()],
+    };
+    let clear = fake_item("clear", &work, &["--env-file".into(), fwd(&cleared)], 60);
+    let (_, nonce) = jobs::create(&ops, &job_task(JOB_STEP, vec![overlay, clear]), Utc::now()).unwrap();
+    let dir = files::job_dir(&ops, JOB_STEP);
+    let value = format!("v-{}", std::process::id());
+    let env = job_env(&[
+        (jobs::JOB_TOKEN_VAR, &nonce),
+        ("CASTER_ENGINE_TOKEN", &value),
+        ("CASTER_STEP_TOKEN", &value),
+        ("CASTER_UP_TOKEN", &value),
+        ("CASTER_LATER_TOKEN", &value),
+        ("VISIBLE", "yes"),
+        ("REMOVED", "no"),
+    ]);
+    let (code, text) = run_worker(&bin, &dir, &env);
+    assert_eq!(code, Some(0), "{text}");
+    let seen = |file: &Path| -> std::collections::BTreeMap<String, String> {
+        let dump: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        serde_json::from_value(dump["env"].clone()).unwrap()
+    };
+    let (o, c) = (seen(&overlaid), seen(&cleared));
+    for vars in [&o, &c] {
+        assert!(
+            !vars
+                .iter()
+                .any(|(k, v)| k.to_ascii_uppercase().contains("TOKEN") || *v == nonce || *v == value),
+            "{vars:?}"
+        );
+    }
+    assert_eq!(
+        o.get("VISIBLE").map(String::as_str),
+        Some("yes"),
+        "overlay passes the rest"
+    );
+    assert_eq!(o.get("SET_HERE").map(String::as_str), Some("1"));
+    assert!(!o.contains_key("REMOVED"));
+    assert!(!c.contains_key("VISIBLE"), "clear keeps only what it names: {c:?}");
 }

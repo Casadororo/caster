@@ -1,7 +1,9 @@
 //! `caster-engine`: the engine's binary (docs/design/engine.md §2). `caster engine start` launches
 //! `caster-engine run --project <id>` detached, in the project's main checkout, with `CASTER_ENGINE=1` and the
 //! nonce of its one-time start token; without that token `run` refuses, so the engine starts only through the
-//! owner act.
+//! owner act. `caster-engine job --dir <dir>` is the worker of one engine job (docs/design/engine.md §3.4): the
+//! engine starts it with the one-time token it wrote for that job, and without it the worker refuses. Neither is
+//! an op of the registry.
 
 use caster_contracts::CasterError;
 use caster_engine::{Agents, ClaudeAgents, Engine, EngineOptions};
@@ -15,6 +17,9 @@ usage:
   caster-engine run --project <id> [-C <dir>]
                        run the engine of the project in <dir> (default: here) until `caster engine stop`;
                        started by `caster engine start`, an owner act, and refused otherwise
+  caster-engine job --dir <dir>
+                       run the items of the engine job in <dir> that have no result yet; started by the
+                       engine only, with the one-time token it wrote for that job, and refused otherwise
   caster-engine --help
   caster-engine --version
 
@@ -27,6 +32,13 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("caster-engine: {}: {}", e.code.as_str(), e.message);
+                ExitCode::from(1)
+            }
+        },
+        Some("job") => match job(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("caster-engine job: {}: {}", e.code.as_str(), e.message);
                 ExitCode::from(1)
             }
         },
@@ -102,6 +114,37 @@ fn run(args: &[String]) -> Result<(), CasterError> {
         std::process::id()
     );
     engine.run()
+}
+
+/// `job --dir <dir>`: the worker of one engine job. Its output goes to the job's `worker.log`.
+fn job(args: &[String]) -> Result<(), CasterError> {
+    let usage = |m: &str| CasterError::new(caster_contracts::ErrorCode::Usage, m.to_string());
+    let mut dir = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--dir" => dir = it.next().map(PathBuf::from),
+            other => return Err(usage(&format!("unknown argument `{other}`"))),
+        }
+    }
+    let dir = dir
+        .filter(|d| !d.as_os_str().is_empty())
+        .ok_or_else(|| usage("give the job's directory: --dir <dir>"))?;
+    let env = EnvFacts::detect();
+    let report = caster_engine::jobs::work(&dir, &env, chrono::Utc::now())?;
+    let list = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+    println!(
+        "caster-engine job (pid {}): ran [{}], had a result [{}], interrupted before [{}]{}",
+        std::process::id(),
+        list(&report.ran),
+        list(&report.skipped),
+        list(&report.interrupted),
+        report
+            .stopped_at
+            .map(|n| format!(", stopped at item {n}, which failed"))
+            .unwrap_or_default()
+    );
+    Ok(())
 }
 
 /// The agents of this build: `claude -p` sessions through the user config's `[claude] cli`, or the scripted fake

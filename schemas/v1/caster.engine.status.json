@@ -314,6 +314,17 @@
             }
           ]
         },
+        "job": {
+          "description": "A job step's worker (specialists §7.3, engine §3.4): absent for every step that runs no job.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepJob"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "questions": {
           "description": "The owner questions (`Q<n>`) a waiting step waits on: the ones its final message named, all of them asked by\nthis step (engine §7).",
           "type": "array",
@@ -600,6 +611,64 @@
           "type": "string",
           "const": "missing"
         }
+      ]
+    },
+    "StepJob": {
+      "description": "The worker of a job step (specialists §7.3, engine §3.4): the `caster-engine job` process the engine started\noutside its tick, which runs the job's items in turn and writes one result file per item.",
+      "type": "object",
+      "properties": {
+        "pid": {
+          "description": "The worker's process, while it runs.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        },
+        "pid_started": {
+          "description": "When that process started, in Unix seconds: with the pid, it tells the same process from a reused pid.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "default": null
+        },
+        "dir": {
+          "description": "The job's directory, `@ops/engine/jobs/<step>`, with forward slashes: the only one the engine reads the\nstep's results from.",
+          "type": "string",
+          "default": ""
+        },
+        "digest": {
+          "description": "The SHA-256 of the job's `job.json` as the engine wrote it: a worker runs no other, and the engine reads no\nresult against another.",
+          "type": "string",
+          "default": ""
+        },
+        "items": {
+          "description": "The job's items.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "done": {
+          "description": "The items with a result so far.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "pid",
+        "pid_started",
+        "dir",
+        "digest",
+        "items",
+        "done"
       ]
     },
     "StepCost": {

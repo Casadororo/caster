@@ -171,6 +171,46 @@ The engine runs no shell command that a model wrote. Everything a model decides 
   - **A slice with a step under way gets no second one, of any kind** (§6). E1b's check looked only at the same kind, so a build whose report went back to its session, after it had committed, could get a review of its half-done lane meanwhile.
   - **Tests** run `fake-exec` as `claude`. Its new queue mode (`FAKE_EXEC_QUEUE`) plays a different scripted run on each spawn, with per-run settings, `{head}` and a commit message.
 
+### 3.4 Jobs: programs outside the tick
+
+*As built in SP11.a (docs/design/specialists.md §7.3).* The tick runs a mechanical step to its end, so a program that runs for minutes (a lane's first import or build, a proof run) runs as a **job** instead: a worker process the engine starts and polls. SP11.a builds the mechanism only. The tick starts no job yet: SP11.b moves `[lane] setup` onto it, and SP13.b adds the proof step.
+
+- **The trait.** `caster_engine::jobs::Jobs` sits beside `Agents`, with `start`, `poll`, `cancel` and `alive`. `ProcessJobs` runs the engine's own binary as the worker. `ScriptedJobs`, behind the `fake-agents` feature like the scripted agents, plays per kind and slice how many polls a job runs and how it ends: done, failed, lost or never.
+- **The job's directory.** `@ops/engine/jobs/<step>/` holds:
+  - `job.json` (`{v, step, items, keep_going}`): each item has a name, a program (an absolute path, or a bare name, which the platform resolves against the item's own `PATH` and its default places; a relative path with a separator is refused, since Windows and Unix resolve it differently), argv, an absolute cwd with no `..`, an environment policy and a timeout of 1 s to 7 days. `job.json` is written create-new, and `create` refuses a directory that already exists, so the engine reads results only from a directory it made.
+  - `token.json`: the one-time token.
+  - `results/<n>.json`: one result per finished item, `n` from 1.
+  - `running.json`: the item the worker runs now (`{n, pid, pid_started}`).
+  - `started/<n>`: written create-new before item `n` starts.
+  - `logs/<n>.log`: each item's output.
+  - `tmp/`.
+  - `worker.log`: the worker's own output.
+- **The step record.** `StepRecord.job` (`StepJob`) holds the worker's `pid` and `pid_started`, the `dir` (forward slashes), the `digest` (the SHA-256 of `job.json` as written), the item count `items` and the count `done` with a result.
+- **Starting.** The engine writes `job.json` and a token `{nonce, digest, created, expires}` that is valid for 2 minutes. It then starts `caster-engine job --dir <dir>` detached (`caster_io::proc::spawn_detached`), in the job's directory, with output to `worker.log`. The worker's environment is the engine's (as `EnvFacts` read it), less every session, step and job token, plus `CASTER_JOB_TOKEN` (the nonce). "Every token" is the four of caster (`CASTER_JOB_TOKEN`, `CASTER_ENGINE_TOKEN`, `CASTER_UP_TOKEN`, `CASTER_STEP_TOKEN`) and any other name that starts with `CASTER_` and holds `TOKEN`.
+- **The worker.** `caster-engine job` is the binary's own command, not an op of the registry.
+  - **The token.** It first consumes the token: the file is deleted whatever the verdict, and only the process whose delete removed it may use it. The nonce must match in constant time, within the token's lifetime. Without the token, or with a stale one, the worker refuses with `POLICY_DENIED`, as `caster-engine run` refuses without its start token.
+  - **The job.** It then refuses a `job.json` whose SHA-256 is not the token's digest, whose step is not its directory's name, or that does not parse strictly (unknown keys are refused).
+  - **A dead worker's item.** It kills the item a dead worker left running, which `running.json` names. The kill happens only when the pid still started at its recorded time; on Unix such an item outlives its worker in its own process group.
+  - **The items.** It runs, in order, each item that has no `results/<n>.json`. An item that has a result never runs again.
+  - **An interrupted item.** An item an earlier worker started (`started/<n>`) and never finished does not run again either: it gets a failed result whose error says it was interrupted. A setup command may not be idempotent, and the cut's rule is to never run one twice.
+  - **Stopping.** Without `keep_going`, a failed or unreadable result, found or written, stops the job there, also when a worker starts again.
+- **An item.** It starts in a cleared environment.
+  - **Environment.** `clear` (the default) keeps only the named variables of the worker's environment, plus `set`. `overlay` takes the worker's environment less `remove`, plus `set`, as `lane setup` runs its commands today. That means the owner's other variables, `CASTER_ENGINE=1` among them, as a setup command gets them inside the engine today. No policy can pass a token.
+  - **Running.** stdin is the null device. stdout and stderr go to `logs/<n>.log`, with no window. On Unix the item leads its own process group.
+  - **Timeout.** At its timeout the worker kills the item's tree (`taskkill /T /F` on Windows, the process group on Unix, through `caster_claude::headless::kill_tree` as for agent steps) while the child is not yet reaped, so the pid is still the item's.
+  - **The result.** `{n, name, code, timed_out, error?, started_at, ended_at, tail}`. `tail` holds the output's last 20 lines, with control characters dropped, at most 4,000 characters. Secrets are redacted over the whole 16 KiB read and again over the lines kept, so a key whose header is above those lines is still redacted. The result is written whole to `tmp/`, then hard-linked to `results/<n>.json`. A hard link fails when that name exists, so no reader sees half a result and no result is replaced. Where hard links fail for another reason, the worker falls back to a plain create-new write. On that path a reader may see a half-written result: unreadable, which counts as not yet while the worker lives and as a failure once it is gone.
+- **Polling** (`jobs::observe`).
+  - **The directory and job.json.** The record's directory must be `@ops/engine/jobs/<step>` and a real directory (not a link or a reparse point). Its `job.json` must still have the record's digest.
+  - **results/.** Every entry must be a regular file `<n>.json`: `n` written without leading zeros, from 1 to the item count, at most 64 KiB. A result must name its own item's number and name. Anything else ends the job failed.
+  - **The engine judges.** A result passes only with code 0, no timeout and no error. Nothing in the file says pass, and a file with a `pass` or `ok` key does not parse.
+  - **Order.** The results decide first: a failed item without `keep_going`, or every item done. Otherwise a live worker (pid and start time) is `Running`. Once the worker is gone, the results are read again, because the worker may have published its last result meanwhile. An unreadable result is then a failure, and items left with no result are `Lost`, never a pass.
+- **Cancel** kills the worker's tree first, so it starts no other item, and then the item `running.json` names. Each kill happens only when the pid still started at its recorded time. On Unix the item's group is not the worker's.
+- **What stays soft** (specialists §7.9).
+  - The token, the digest and the start-time checks keep a stray `caster-engine job` from running the engine's job, and make edits to its files evident. They are no boundary against lane code, which runs with the owner's rights and can rewrite any of these files.
+  - A process that left its tree (Windows) or its group (Unix) survives a kill. A Windows Job Object would catch it, but it needs `unsafe`, which the workspace forbids, or a new crate (the cut's "Para o dono").
+  - An item started in the instant between its spawn and `running.json` is missed by a cancel on Unix.
+  - A worker the engine started but did not record yet survives a crash of the engine (SP11.b records the step before `start`, as it does for agents). A start that failed leaves its directory, so the same step ID cannot start a job again: a retry is a new step.
+
 ## 4. Starting Claude
 
 ### 4.1 The command
@@ -403,7 +443,7 @@ These are the hexbore findings of 2026-11-20.
 - **New:**
   - The engine is a long-running process on the owner's account, started only by an owner act.
   - It records every step.
-  - It spawns only `claude`, through `caster-claude`.
+  - It spawns only `claude`, through `caster-claude`, and (from SP11.a) its own job workers, which run only the programs the engine wrote into `job.json` (§3.4).
   - Agents outside worktrees write nothing (§3.2).
   - Headless sessions are registered and confined (§5).
 

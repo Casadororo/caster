@@ -5,10 +5,14 @@
 //! logged for the tests to read. A step the engine asks to echo its contract nonce (specialists §9.2) echoes it,
 //! as a model its contract reached does, unless its script step says `no_echo`; the Claude Code version the fake
 //! reports is the script's, which a test may change while the engine runs ([`ScriptedAgents::claude_version_handle`]).
+//!
+//! [`ScriptedJobs`] is the fake [`Jobs`] (SP11.a): per kind and slice, how many polls a job runs and how it ends
+//! (every item done, the first failed, lost, or never), with its calls logged the same way.
 
 use crate::agents::{AgentEnd, AgentPoll, AgentTask, Agents};
+use crate::jobs::{ItemResult, JobEnd, JobPoll, JobTask, Jobs};
 use crate::mech;
-use caster_contracts::engine::{EchoCheck, StepAgent, StepKind, StepRecord};
+use caster_contracts::engine::{EchoCheck, StepAgent, StepJob, StepKind, StepRecord};
 use caster_contracts::flow::LaneCommitOutput;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_op::Ctx;
@@ -324,5 +328,209 @@ impl Agents for ScriptedAgents {
 
     fn alive(&self, agent: &StepAgent) -> bool {
         agent.pid.is_some_and(|p| self.script.live_pids.contains(&p))
+    }
+}
+
+/// One scripted job.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobScriptStep {
+    pub kind: StepKind,
+    /// The slice it is for; any slice when absent.
+    pub slice: Option<String>,
+    /// Polls answered `Running` before the job ends.
+    pub polls: u32,
+    /// `Done`: every item's result is ok; `Failed`: the first item failed; `Hang`: it never ends.
+    pub outcome: Outcome,
+    /// Once its polls are spent, its worker is gone with every item left: [`JobPoll::Lost`].
+    pub lost: bool,
+}
+
+/// A whole job script.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobScript {
+    pub jobs: Vec<JobScriptStep>,
+    /// The worker pids [`Jobs::alive`] calls alive.
+    pub live_pids: Vec<u32>,
+}
+
+/// One call the engine made to the fake jobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobCall {
+    Start {
+        step: String,
+        kind: StepKind,
+        slice: Option<String>,
+        /// The items' names.
+        items: Vec<String>,
+    },
+    Poll {
+        step: String,
+    },
+    Cancel {
+        step: String,
+    },
+}
+
+/// A job the fake runs now, the polls it has left and its items' names.
+#[derive(Debug, Clone)]
+struct RunningJob {
+    script: JobScriptStep,
+    polls_left: u32,
+    items: Vec<String>,
+}
+
+/// The scripted fake jobs.
+#[derive(Debug, Default)]
+pub struct ScriptedJobs {
+    script: JobScript,
+    used: Vec<bool>,
+    running: BTreeMap<String, RunningJob>,
+    calls: Arc<Mutex<Vec<JobCall>>>,
+    next_pid: u32,
+}
+
+impl ScriptedJobs {
+    pub fn new(script: JobScript) -> Self {
+        Self {
+            used: vec![false; script.jobs.len()],
+            script,
+            next_pid: 50_000,
+            ..Self::default()
+        }
+    }
+
+    /// The calls so far, shared: the handle stays valid after the fake moves into an engine.
+    pub fn calls(&self) -> Arc<Mutex<Vec<JobCall>>> {
+        Arc::clone(&self.calls)
+    }
+
+    fn log(&self, c: JobCall) {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).push(c);
+    }
+
+    fn matches(s: &JobScriptStep, kind: StepKind, slice: Option<&str>) -> bool {
+        s.kind == kind && (s.slice.is_none() || s.slice.as_deref() == slice)
+    }
+}
+
+impl Jobs for ScriptedJobs {
+    fn start(&mut self, _ctx: &Ctx, task: &JobTask) -> Result<StepJob, CasterError> {
+        let items: Vec<String> = task.items.iter().map(|i| i.name.clone()).collect();
+        self.log(JobCall::Start {
+            step: task.step.clone(),
+            kind: task.kind,
+            slice: task.slice.clone(),
+            items: items.clone(),
+        });
+        let Some(i) = self
+            .script
+            .jobs
+            .iter()
+            .enumerate()
+            .position(|(i, s)| !self.used[i] && Self::matches(s, task.kind, task.slice.as_deref()))
+        else {
+            return Err(CasterError::new(
+                ErrorCode::ProviderUnavailable,
+                format!(
+                    "the job script has no {} job for {}",
+                    task.kind.as_str(),
+                    task.slice.as_deref().unwrap_or("the project")
+                ),
+            ));
+        };
+        self.used[i] = true;
+        let script = self.script.jobs[i].clone();
+        let polls_left = script.polls;
+        self.running.insert(
+            task.step.clone(),
+            RunningJob {
+                script,
+                polls_left,
+                items: items.clone(),
+            },
+        );
+        self.next_pid += 1;
+        let mut job = StepJob::default();
+        job.pid = Some(self.next_pid);
+        job.dir = format!("fake-jobs/{}", task.step);
+        job.items = u32::try_from(items.len()).unwrap_or(u32::MAX);
+        Ok(job)
+    }
+
+    fn poll(&mut self, _ctx: &Ctx, step: &mut StepRecord) -> JobPoll {
+        self.log(JobCall::Poll {
+            step: step.step.clone(),
+        });
+        if !self.running.contains_key(&step.step) {
+            let Some(script) = self
+                .script
+                .jobs
+                .iter()
+                .find(|s| Self::matches(s, step.kind, step.slice.as_deref()))
+                .cloned()
+            else {
+                return JobPoll::Ended(JobEnd::failed("the job script does not know this step"));
+            };
+            let count = step.job.as_ref().map_or(0, |j| j.items);
+            let items = (1..=count).map(|n| format!("item {n}")).collect();
+            let polls_left = script.polls;
+            self.running.insert(
+                step.step.clone(),
+                RunningJob {
+                    script,
+                    polls_left,
+                    items,
+                },
+            );
+        }
+        let Some(r) = self.running.get_mut(&step.step) else {
+            return JobPoll::Running;
+        };
+        if r.script.outcome == Outcome::Hang {
+            return JobPoll::Running;
+        }
+        if r.polls_left > 0 {
+            r.polls_left -= 1;
+            return JobPoll::Running;
+        }
+        let r = r.clone();
+        self.running.remove(&step.step);
+        if r.script.lost {
+            return JobPoll::Lost;
+        }
+        let failed = r.script.outcome == Outcome::Failed;
+        let results: Vec<ItemResult> = r
+            .items
+            .iter()
+            .enumerate()
+            .take(if failed { 1 } else { r.items.len() })
+            .map(|(i, name)| ItemResult {
+                n: u32::try_from(i + 1).unwrap_or(u32::MAX),
+                name: name.clone(),
+                code: Some(i32::from(failed)),
+                ..ItemResult::default()
+            })
+            .collect();
+        if let Some(job) = step.job.as_mut() {
+            job.done = u32::try_from(results.len()).unwrap_or(u32::MAX);
+        }
+        JobPoll::Ended(JobEnd {
+            ok: !failed,
+            error: failed.then(|| "the scripted job's first item failed (exit 1)".to_string()),
+            results,
+        })
+    }
+
+    fn cancel(&mut self, step: &mut StepRecord) {
+        self.log(JobCall::Cancel {
+            step: step.step.clone(),
+        });
+        self.running.remove(&step.step);
+    }
+
+    fn alive(&self, job: &StepJob) -> bool {
+        job.pid.is_some_and(|p| self.script.live_pids.contains(&p))
     }
 }

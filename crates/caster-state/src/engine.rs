@@ -1,7 +1,8 @@
 //! The engine's files under `@ops/engine/` (docs/design/engine.md §2, §3), as the CLI, the status card and the
-//! engine itself read them: the lock and its live-pid rule, `state.json`, the step records, the stop request and
-//! the one-time start token. The engine process (crate `caster-engine`) writes the lock, the state and the steps;
-//! `engine start` writes the token and `engine stop` the request.
+//! engine itself read them: the lock and its live-pid rule, `state.json`, the step records, the stop request, the
+//! one-time start token, and the job directories with their one-time tokens (§3.4). The engine process (crate
+//! `caster-engine`) writes the lock, the state, the steps and the jobs; `engine start` writes the start token and
+//! `engine stop` the request.
 
 use caster_contracts::engine::{
     EngineLock, EnginePlan, EngineState, EngineStatus, EngineStepItem, EngineSummary, EngineWord, StepRecord,
@@ -63,6 +64,18 @@ pub const LOG_FILE: &str = "engine.log";
 pub const PLAN_FILE: &str = "plan.json";
 /// How long a start token stays valid: `engine start` waits for the engine far less.
 pub const START_TOKEN_TTL_SECS: i64 = 120;
+/// The job directories (engine §3.4): `jobs/<step>/`, one per job step.
+pub const JOBS_DIR: &str = "jobs";
+/// A job's items, as the engine wrote them.
+pub const JOB_FILE: &str = "job.json";
+/// A job's one-time token, which its worker consumes before it runs anything.
+pub const JOB_TOKEN_FILE: &str = "token.json";
+/// A job's results: `results/<n>.json`, one per finished item, `n` counting from 1.
+pub const JOB_RESULTS_DIR: &str = "results";
+/// The item a job's worker runs now: `{n, pid, pid_started}`.
+pub const JOB_RUNNING_FILE: &str = "running.json";
+/// How long a job token stays valid: the engine starts the worker right after it writes the token.
+pub const JOB_TOKEN_TTL_SECS: i64 = 120;
 
 /// `@ops/engine/`.
 pub fn dir(ops: &Path) -> PathBuf {
@@ -101,6 +114,21 @@ pub fn start_token_path(ops: &Path) -> PathBuf {
 
 pub fn log_path(ops: &Path) -> PathBuf {
     dir(ops).join(LOG_FILE)
+}
+
+/// `@ops/engine/jobs/`.
+pub fn jobs_dir(ops: &Path) -> PathBuf {
+    dir(ops).join(JOBS_DIR)
+}
+
+/// `@ops/engine/jobs/<step>/`: the only directory the engine reads a job step's results from.
+pub fn job_dir(ops: &Path, step: &str) -> PathBuf {
+    jobs_dir(ops).join(step)
+}
+
+/// `<job dir>/results/<n>.json`: item `n`'s result (from 1).
+pub fn job_result_path(job_dir: &Path, n: u32) -> PathBuf {
+    job_dir.join(JOB_RESULTS_DIR).join(format!("{n}.json"))
 }
 
 /// `@ops/engine/plan.json`: a plan step's slices waiting to be added to the plan (E3).
@@ -368,6 +396,59 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// `<job dir>/token.json`: the one-time token of a job's worker (engine §3.4). The engine writes it right before it
+/// starts the worker, which presents the nonce in `CASTER_JOB_TOKEN` and consumes the file before it runs anything;
+/// without it `caster-engine job` refuses, so a worker runs only for a job the engine started. `digest` is the
+/// SHA-256 of the `job.json` the engine wrote, which the worker checks before it runs an item.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct JobToken {
+    pub nonce: String,
+    pub digest: String,
+    pub created: Option<DateTime<Utc>>,
+    pub expires: Option<DateTime<Utc>>,
+}
+
+impl JobToken {
+    pub fn new(nonce: String, digest: String, now: DateTime<Utc>) -> Self {
+        Self {
+            nonce,
+            digest,
+            created: Some(now),
+            expires: Some(now + Duration::seconds(JOB_TOKEN_TTL_SECS)),
+        }
+    }
+}
+
+/// Writes a job's token (replacing one a worker never consumed).
+pub fn write_job_token(job_dir: &Path, token: &JobToken) -> Result<(), CasterError> {
+    opsfs::write_json(&job_dir.join(JOB_TOKEN_FILE), token)
+}
+
+/// Consumes a job's token for its worker: the file is deleted whatever the verdict, and only the caller whose delete
+/// removed it may use it (single use, also against a second worker racing the first); the nonce must match
+/// (compared in constant time) a token that is not expired and not from the future (60 s of skew). Returns the
+/// token, whose `digest` names the `job.json` the worker may run.
+pub fn consume_job_token(job_dir: &Path, nonce: &str, now: DateTime<Utc>) -> Result<JobToken, CasterError> {
+    let refused = || {
+        CasterError::new(
+            ErrorCode::PolicyDenied,
+            "a job worker starts only from the engine, with the one-time token it wrote for that job",
+        )
+    };
+    let path = job_dir.join(JOB_TOKEN_FILE);
+    let token: Option<JobToken> = opsfs::read_json(&path);
+    let removed = std::fs::remove_file(&path).is_ok();
+    let token = token.filter(|_| removed).ok_or_else(refused)?;
+    let skew = Duration::seconds(60);
+    let fresh = token.created.is_some_and(|c| c <= now + skew) && token.expires.is_some_and(|e| now <= e);
+    if !fresh || nonce.is_empty() || !same_secret(token.nonce.as_bytes(), nonce.as_bytes()) {
+        return Err(refused());
+    }
+    Ok(token)
+}
+
 /// `stop.json`: when `engine stop` asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -462,6 +543,31 @@ mod tests {
         write_start_token(ops, &StartToken::new("b2".repeat(16), now)).unwrap();
         let late = now + Duration::seconds(START_TOKEN_TTL_SECS + 1);
         assert!(consume_start_token(ops, &"b2".repeat(16), late).is_err(), "expired");
+    }
+
+    #[test]
+    fn engine_job_token_is_single_use_and_bound_to_its_digest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let now = Utc::now();
+        let token = JobToken::new("f6".repeat(16), "ab".repeat(32), now);
+        write_job_token(dir, &token).unwrap();
+        assert_eq!(
+            consume_job_token(dir, "wrong", now).unwrap_err().code,
+            ErrorCode::PolicyDenied
+        );
+        assert!(!dir.join(JOB_TOKEN_FILE).exists(), "a wrong nonce spends the token");
+        write_job_token(dir, &token).unwrap();
+        let got = consume_job_token(dir, &"f6".repeat(16), now).unwrap();
+        assert_eq!(got.digest, "ab".repeat(32), "the worker learns the job.json it may run");
+        assert!(consume_job_token(dir, &"f6".repeat(16), now).is_err(), "single use");
+        write_job_token(dir, &token).unwrap();
+        let late = now + Duration::seconds(JOB_TOKEN_TTL_SECS + 1);
+        assert!(consume_job_token(dir, &"f6".repeat(16), late).is_err(), "expired");
+        assert_eq!(
+            job_result_path(&job_dir(Path::new("/ops"), "s"), 3),
+            Path::new("/ops/engine/jobs/s/results/3.json")
+        );
     }
 
     #[test]

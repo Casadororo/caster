@@ -12,6 +12,8 @@
 //! - [`Agents`]: the agent side; [`ClaudeAgents`] runs its steps as `claude -p` sessions (`caster_claude::headless`);
 //! - [`contract`]: the contract a step's system prompt appends, a specialist's rendered from the integration head;
 //! - [`intake`]: a plan step that takes in an owner request: its roster, prompt, schema, routing and outcome;
+//! - [`jobs`]: programs the engine runs outside its tick, through a [`Jobs`] implementation: [`ProcessJobs`] starts
+//!   `caster-engine job` workers (the tick starts none yet);
 //! - [`mech`]: the mechanical steps;
 //! - [`sessions`]: the Claude sessions the engine reads, at most once a minute;
 //! - [`store`]: what the engine writes.
@@ -21,6 +23,7 @@ pub mod claude;
 pub mod contract;
 mod engine;
 pub mod intake;
+pub mod jobs;
 pub mod mech;
 #[cfg(any(test, feature = "fake-agents"))]
 pub mod scripted;
@@ -36,3 +39,4 @@ pub use engine::{
     MAX_WAIT_ROUNDS, PLAN_WHY, Plan, Reply, SLICES_WHY, Start, VERSION, intake_why, limit_reset, limit_until, plan,
     reply_to, wrong_project,
 };
+pub use jobs::{ItemResult, JobEnd, JobItem, JobPoll, JobTask, Jobs, ProcessJobs};

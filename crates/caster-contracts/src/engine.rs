@@ -235,6 +235,28 @@ pub struct StepAgent {
     pub echo: Option<EchoCheck>,
 }
 
+/// The worker of a job step (specialists §7.3, engine §3.4): the `caster-engine job` process the engine started
+/// outside its tick, which runs the job's items in turn and writes one result file per item.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct StepJob {
+    /// The worker's process, while it runs.
+    pub pid: Option<u32>,
+    /// When that process started, in Unix seconds: with the pid, it tells the same process from a reused pid.
+    pub pid_started: Option<u64>,
+    /// The job's directory, `@ops/engine/jobs/<step>`, with forward slashes: the only one the engine reads the
+    /// step's results from.
+    pub dir: String,
+    /// The SHA-256 of the job's `job.json` as the engine wrote it: a worker runs no other, and the engine reads no
+    /// result against another.
+    pub digest: String,
+    /// The job's items.
+    pub items: u32,
+    /// The items with a result so far.
+    pub done: u32,
+}
+
 /// The contract nonce check of a specialist's step (specialists §9.2). The engine asks a specialist's first step
 /// after the Claude Code version changed (or whenever the version is unknown) to make its contract's nonce the
 /// first line of its final message; that line shows the contract reached the model.
@@ -324,6 +346,9 @@ pub struct StepRecord {
     /// Absent for a mechanical step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<StepAgent>,
+    /// A job step's worker (specialists §7.3, engine §3.4): absent for every step that runs no job.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job: Option<StepJob>,
     /// The owner questions (`Q<n>`) a waiting step waits on: the ones its final message named, all of them asked by
     /// this step (engine §7).
     pub questions: Vec<String>,

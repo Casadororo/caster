@@ -561,7 +561,7 @@ const BETA_SLICES: &str = "[[slice]]\nid = \"BET0-S1\"\ntitle = \"Research the s
                            goal = \"\"\"\nBeta goal one: read the second area.\nThen list its checks.\"\"\"\n\n\
                            [[slice]]\nid = \"BET0-S2\"\ntitle = \"Exam of the second area\"\n\
                            depends = [\"BET0-S1\"]\ngoal = \"Beta goal two: write the exam.\"\n\n\
-                           [[need]]\nkind = \"instrument\"\nname = \"run-checks\"\npath = \"tools/proof/run-checks\"\n\
+                           [[need]]\nkind = \"instrument\"\nname = \"run-checks\"\npath = \"tools/proof/run-checks.py\"\n\
                            purpose = \"Beta purpose: the same instrument, said another way.\"\nneeded_by = \"BET0-S2\"\n";
 
 /// A hire from a draft in a fixture project reaches the brief steps of the slices it opens: each preparation slice's

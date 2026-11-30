@@ -1319,6 +1319,31 @@ export interface StepCost {
   cache_read: number;
 }
 
+/**
+ * The worker of a job step (specialists §7.3, engine §3.4): the `caster-engine job` process the engine started
+ * outside its tick, which runs the job's items in turn and writes one result file per item.
+ */
+export interface StepJob {
+  /** The worker's process, while it runs. */
+  pid: number | null;
+  /** When that process started, in Unix seconds: with the pid, it tells the same process from a reused pid. */
+  pid_started: number | null;
+  /**
+   * The job's directory, `@ops/engine/jobs/<step>`, with forward slashes: the only one the engine reads the
+   * step's results from.
+   */
+  dir: string;
+  /**
+   * The SHA-256 of the job's `job.json` as the engine wrote it: a worker runs no other, and the engine reads no
+   * result against another.
+   */
+  digest: string;
+  /** The job's items. */
+  items: number;
+  /** The items with a result so far. */
+  done: number;
+}
+
 /** What a step does (engine §3). */
 export type StepKind = 'push' | 'merge' | 'worktree' | 'cleanup' | 'brief' | 'build' | 'review' | 'plan' | 'decide' | 'fix' | 'slices';
 
@@ -1343,6 +1368,8 @@ export interface StepRecord {
   action: string;
   /** Absent for a mechanical step. */
   agent?: StepAgent | null;
+  /** A job step's worker (specialists §7.3, engine §3.4): absent for every step that runs no job. */
+  job?: StepJob | null;
   /**
    * The owner questions (`Q<n>`) a waiting step waits on: the ones its final message named, all of them asked by
    * this step (engine §7).
