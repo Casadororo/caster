@@ -9,7 +9,7 @@ use crate::git::{self, GitArg, GitCall, GitGlobal};
 use crate::lex::Sep;
 use crate::lex::{self, Dialect, Seg, Word, command_name};
 use crate::paths::{self, ExemptSet, PatternSet, Reach, inside, key, key_str};
-use crate::{Access, Actor, BashRule, CommandMatch, FailMode, GuardMode, PolicySpec, Shell};
+use crate::{Access, Actor, BashRule, CommandMatch, FailMode, GlobalFlag, GuardMode, PolicySpec, Shell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -144,6 +144,9 @@ pub(crate) enum What {
     Unprovable(String, &'static str),
     /// A write after the command's cwd stopped being known, and why it did.
     CwdUnknown(String, &'static str),
+    /// A reviewer's command of an allowlisted CLI whose op is not known: the word the reading stopped at before the
+    /// op's words were all read, and why (R-REV-01).
+    CliUnread(String, &'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,6 +279,7 @@ pub(crate) struct View<'a> {
     ctx_guard: GuardMode,
     read_commands: &'a [Vec<String>],
     withheld_commands: &'a [Vec<String>],
+    global_flags: &'a [GlobalFlag],
 }
 
 fn opt_key(p: &Option<PathBuf>) -> Option<String> {
@@ -347,6 +351,7 @@ impl<'a> View<'a> {
             ctx_guard: p.orchestrator_guard,
             read_commands: &p.read_commands,
             withheld_commands: &p.withheld_commands,
+            global_flags: &p.global_flags,
         }
     }
 
@@ -1563,8 +1568,9 @@ impl<'a> View<'a> {
 
     fn reviewer_command(&self, seg: &Seg, argv: &[String], name: &str, cwd: &Path, st: &St) -> Out {
         let deny = |what: &str| Out::Deny(hit(Rule::Rev01, What::NotAllowed(what.to_string())));
-        // The Read ops withheld from reviewers, first: an option may or may not take the next word as its value, so
-        // `caster --config status specialist show` matches both `caster status` and `caster specialist show`.
+        // The Read ops withheld from reviewers, first, on any reading of the options before the op's words: the
+        // permissive match lets an option take the next word as its value or not, so `caster --config status
+        // specialist show` is denied here whatever the global options are. The allowlist below reads the real op.
         if let Some(p) = self.withheld_commands.iter().find(|p| matches_prefix(argv, p)) {
             return deny(&p.join(" "));
         }
@@ -1577,8 +1583,8 @@ impl<'a> View<'a> {
             }
             return Out::Allow;
         }
-        if self.read_commands.iter().any(|p| matches_prefix(argv, p)) {
-            return Out::Allow;
+        if let Some(out) = self.reviewer_op(seg, name) {
+            return out;
         }
         let flags = || argv.iter().skip(1).filter(|a| a.starts_with('-'));
         let ok = match seg.dialect {
@@ -1626,6 +1632,34 @@ impl<'a> View<'a> {
             return deny(&argv.join(" "));
         }
         Out::Allow
+    }
+
+    /// The reviewer's verdict on a command of the CLI whose ops `read_commands` lists, or `None` for any other
+    /// command. The op is the one that CLI runs: the line is read past the global options (`global_flags`), each with
+    /// its value, so `caster --config status lane commit` runs `lane commit`, not `status`. Allowed when a listed
+    /// op's words come first; denied when the reading stops before they could (an option not listed, a value
+    /// missing, `--`, a word that may split), because the op is then not known.
+    fn reviewer_op(&self, seg: &Seg, name: &str) -> Option<Out> {
+        let mut listed = self
+            .read_commands
+            .iter()
+            .filter(|p| p.first().is_some_and(|n| command_name(n) == name))
+            .map(|p| &p[1..])
+            .peekable();
+        listed.peek()?;
+        let line = read_cli(seg, self.global_flags);
+        let mut unread = None;
+        for op in listed {
+            if line.words.len() >= op.len() && line.words[..op.len()] == *op {
+                return Some(Out::Allow);
+            }
+            if let Some((word, why)) = &line.stop
+                && op.starts_with(&line.words)
+            {
+                unread = Some(hit(Rule::Rev01, What::CliUnread(word.clone(), why)));
+            }
+        }
+        unread.map(Out::Deny)
     }
 
     /// An environment prefix can make a read-only command run another program (`GIT_EXTERNAL_DIFF`, `PAGER`,
@@ -2906,6 +2940,105 @@ fn owner_exception(argv: &[String], pattern: &[String]) -> bool {
         .any(|t| t == "--from-question" || t.starts_with("--from-question="))
 }
 
+/// Why [`read_cli`] stopped at a word.
+const CLI_UNKNOWN: &str = "is not one of the command's global options";
+const CLI_NO_VALUE: &str = "is a global option that takes a value, and no value follows it";
+const CLI_JOINED: &str = "joins other text to a global option that takes no value";
+const CLI_ESCAPE: &str = "ends the options";
+const CLI_SPLIT: &str = "may become other or several words when the command runs";
+
+/// A command line as its CLI reads it up to the op ([`read_cli`]).
+#[derive(Debug, PartialEq, Eq)]
+struct CliLine {
+    /// The positional words, in order: the op's words, then any positional arguments of the op.
+    words: Vec<String>,
+    /// The word the reading stopped at, and why; `None` when every word was read. Past the op's words it is the
+    /// op's own option or argument; before them, the op is not known.
+    stop: Option<(String, &'static str)>,
+}
+
+/// Reads a command line as a CLI whose global options are `flags` does (clap's way): each global option is
+/// skipped wherever it sits, with its value (`--config FILE`, `--config=FILE`, `-C DIR`, `-CDIR`, `-C=DIR`), and
+/// every other word that does not start with `-` (or is `-`) is a positional word. It stops at the first word it
+/// cannot place: another option (an op's own, or one no CLI level takes), a global option that lacks its value or
+/// is given one it does not take, `--`, or a word the shell may turn into other or several words ([`splits`]). A
+/// separate value that starts with `-` counts as lacking: clap reads it as the next option.
+fn read_cli(seg: &Seg, flags: &[GlobalFlag]) -> CliLine {
+    let words = seg.words.get(1..).unwrap_or_default();
+    let mut line = CliLine {
+        words: Vec::new(),
+        stop: None,
+    };
+    let mut i = 0;
+    while let Some(w) = words.get(i) {
+        let t = w.text.as_str();
+        let why = if splits(w, seg.dialect) {
+            CLI_SPLIT
+        } else if t == "--" {
+            CLI_ESCAPE
+        } else if !t.starts_with('-') || t == "-" {
+            line.words.push(t.to_string());
+            i += 1;
+            continue;
+        } else {
+            match global_flag(t, flags) {
+                None => CLI_UNKNOWN,
+                Some((f, joined)) if !f.value => {
+                    if joined {
+                        CLI_JOINED
+                    } else {
+                        i += 1;
+                        continue;
+                    }
+                }
+                Some((_, true)) => {
+                    i += 1;
+                    continue;
+                }
+                Some((_, false)) => match words.get(i + 1) {
+                    Some(v) if !v.text.starts_with('-') || v.text == "-" => {
+                        if splits(v, seg.dialect) {
+                            line.stop = Some((v.text.clone(), CLI_SPLIT));
+                            break;
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    _ => CLI_NO_VALUE,
+                },
+            }
+        };
+        line.stop = Some((t.to_string(), why));
+        break;
+    }
+    line
+}
+
+/// The global option of `flags` a word starting with `-` names, and whether the word joins more text to it: a
+/// value after `=` (`--config=FILE`, `--json=x`), or after a short option's letter (`-CDIR`, `-C=DIR`, `-hV`).
+fn global_flag<'f>(word: &str, flags: &'f [GlobalFlag]) -> Option<(&'f GlobalFlag, bool)> {
+    flags.iter().find_map(|f| {
+        let flag = f.flag.as_str();
+        if flag.len() < 2 || !flag.starts_with('-') {
+            return None;
+        }
+        if word == flag {
+            return Some((f, false));
+        }
+        let rest = word.strip_prefix(flag)?;
+        let short = flag.len() == 2 && flag != "--";
+        (short || rest.starts_with('=')).then_some((f, true))
+    })
+}
+
+/// A word the shell may turn into other or several words as it runs the command: one with a part known only then
+/// (a variable, a substitution), an unquoted glob, or in PowerShell a comma (an array, which a native command gets
+/// as several arguments), a script block, or a `%` (after `--%`, PowerShell expands cmd-style `%VAR%`, which the
+/// lexer keeps as text).
+fn splits(w: &Word, dialect: Dialect) -> bool {
+    w.dynamic || w.glob || w.extglob || (dialect == Dialect::Pwsh && (w.block || w.text.contains([',', '%'])))
+}
+
 /// Whether `argv` matches `pattern`: the command name, then the pattern's words as the first positional
 /// arguments (options may sit between them, with or without a value), and its options anywhere before `--`.
 pub(crate) fn matches_prefix(argv: &[String], pattern: &[String]) -> bool {
@@ -3671,6 +3804,261 @@ mod tests {
         // The digest reads as a reviewer does; no other actor meets the reviewer's allowlist.
         assert!(matches!(check(Actor::Digest, "caster specialist show x"), Out::Deny(_)));
         assert_eq!(check(Actor::Orchestrator, "caster specialist show x"), Out::Allow);
+    }
+
+    /// caster's global options as `caster_op::GLOBAL_FLAGS` lists them (a caster-cli test keeps that table equal to
+    /// the clap tree).
+    fn caster_flags() -> Vec<GlobalFlag> {
+        let value = ["--format", "-C", "--project", "--config", "--contract"];
+        let switch = [
+            "--json",
+            "--yes",
+            "--quiet",
+            "--no-color",
+            "--timings",
+            "-h",
+            "--help",
+            "-V",
+            "--version",
+        ];
+        let value = value.iter().map(|f| GlobalFlag::new(*f, true));
+        value.chain(switch.iter().map(|f| GlobalFlag::new(*f, false))).collect()
+    }
+
+    /// A reviewer's spec with a few listed reads, as caster-hooks fills it.
+    fn reviewer_spec() -> PolicySpec {
+        PolicySpec {
+            actor: crate::Actor::Reviewer,
+            roots: crate::Roots {
+                repo: PathBuf::from(if cfg!(windows) { "C:/w/repo" } else { "/w/repo" }),
+                ..Default::default()
+            },
+            read_commands: vec![
+                v(&["caster", "status"]),
+                v(&["caster", "slice", "show"]),
+                v(&["caster", "ask", "list"]),
+            ],
+            withheld_commands: vec![v(&["caster", "specialist", "show"])],
+            global_flags: caster_flags(),
+            ..Default::default()
+        }
+    }
+
+    fn check_as(spec: &PolicySpec, actor: Actor, cmd: &str, shell: Shell) -> Out {
+        let mut spec = spec.clone();
+        spec.actor = actor;
+        let view = View::from_policy(&spec);
+        let canon = |_: &Path| None;
+        let at = At {
+            cwd: view.default_cwd(),
+            branch: None,
+            canon: &canon,
+            read: None,
+        };
+        view.command(cmd, shell, false, &at)
+    }
+
+    /// R-REV-01 (SEC.b): every global option that takes a value takes it, in each spelling and wherever it sits, so
+    /// the value never passes for an allowlisted op's word: `caster --config status lane commit` runs `lane commit`
+    /// and is denied, for the reviewer and the digest (the planner and the decider act as the reviewer), while the
+    /// same option before a listed op still passes.
+    #[test]
+    fn reviewer_global_option_values_cannot_hide_the_op() {
+        let spec = reviewer_spec();
+        let roles = [Actor::Reviewer, Actor::Digest];
+        for (flag, good) in [
+            ("--config", "status"),
+            ("--project", "status"),
+            ("-C", "status"),
+            ("--format", "json"),
+            ("--contract", "1"),
+        ] {
+            let mut spellings = vec![format!("{flag} status"), format!("{flag}=status")];
+            let mut allowed = vec![format!("{flag} {good}"), format!("{flag}={good}")];
+            if flag == "-C" {
+                spellings.push("-Cstatus".into());
+                allowed.push("-Cstatus".into());
+            }
+            for actor in roles {
+                for opt in &spellings {
+                    for refused in [
+                        "lane commit G1-S1 -m x",
+                        "queue note looked",
+                        "ask add --title t",
+                        "slice list",
+                    ] {
+                        for cmd in [
+                            format!("caster {opt} {refused}"),
+                            format!("caster.exe --json {opt} {refused}"),
+                        ] {
+                            match check_as(&spec, actor, &cmd, Shell::Sh) {
+                                Out::Deny(h) => assert_eq!(h.rule, Rule::Rev01, "{actor:?}: {cmd}"),
+                                other => panic!("{actor:?}: {cmd}: {other:?}"),
+                            }
+                        }
+                    }
+                    // Between a group's words too: `ask --config list add` runs `ask add`.
+                    let cmd = format!("caster ask {} add --title t", opt.replace("status", "list"));
+                    assert!(matches!(check_as(&spec, actor, &cmd, Shell::Sh), Out::Deny(_)), "{cmd}");
+                    // The same spelling in PowerShell.
+                    let cmd = format!("caster {opt} lane commit G1-S1");
+                    assert!(
+                        matches!(check_as(&spec, actor, &cmd, Shell::PowerShell), Out::Deny(_)),
+                        "{cmd}"
+                    );
+                }
+                for opt in &allowed {
+                    for read in ["status", "slice show G1-S1 --json", "ask list"] {
+                        for cmd in [
+                            format!("caster {opt} {read}"),
+                            format!("caster --json {opt} {read} --quiet"),
+                        ] {
+                            assert_eq!(check_as(&spec, actor, &cmd, Shell::Sh), Out::Allow, "{actor:?}: {cmd}");
+                            let pwsh = check_as(&spec, actor, &cmd, Shell::PowerShell);
+                            assert_eq!(pwsh, Out::Allow, "{actor:?}: {cmd}");
+                        }
+                    }
+                    let cmd = format!("caster slice {opt} show G1-S1");
+                    assert_eq!(check_as(&spec, actor, &cmd, Shell::Sh), Out::Allow, "{actor:?}: {cmd}");
+                    let cmd = format!("caster status {opt}");
+                    assert_eq!(check_as(&spec, actor, &cmd, Shell::Sh), Out::Allow, "{actor:?}: {cmd}");
+                }
+            }
+        }
+        // Brace expansion makes the words first (SEC.a): `{status,lane}` is `status lane`.
+        for cmd in [
+            "caster --config {status,lane} commit G1-S1",
+            "caster {--config,status} lane commit G1-S1",
+        ] {
+            assert!(
+                matches!(check_as(&spec, Actor::Reviewer, cmd, Shell::Sh), Out::Deny(_)),
+                "{cmd}"
+            );
+        }
+        // Other actors meet no allowlist, and the owner's ops stay R-OWN-01's whatever comes before them.
+        let mut owner = spec.clone();
+        owner.owner_commands = vec![v(&["caster", "hold"])];
+        for actor in roles {
+            let out = check_as(&owner, actor, "caster --config status hold", Shell::Sh);
+            assert!(matches!(out, Out::Deny(Hit { rule: Rule::Own01, .. })), "{out:?}");
+        }
+        let cmd = "caster --config status lane commit G1-S1 -m x";
+        assert_eq!(check_as(&spec, Actor::Orchestrator, cmd, Shell::Sh), Out::Allow);
+        assert_eq!(check_as(&spec, Actor::Lane, cmd, Shell::Sh), Out::Allow);
+    }
+
+    /// R-REV-01 (SEC.b): before an allowlisted op's words are all read, a word the global options do not explain
+    /// keeps the command off the allowlist, because the op it runs is not known (fail closed): an unknown option, an
+    /// option missing its value (or whose value is the next option), a value given to a switch, `--`, and a word
+    /// the shell may turn into several. After the op's words, they are the op's own and change nothing.
+    #[test]
+    fn reviewer_unreadable_global_options_are_denied() {
+        let spec = reviewer_spec();
+        let unread = |cmd: &str, shell: Shell, word: &str| {
+            for actor in [Actor::Reviewer, Actor::Digest] {
+                match check_as(&spec, actor, cmd, shell) {
+                    Out::Deny(Hit {
+                        rule: Rule::Rev01,
+                        what: What::CliUnread(w, _),
+                    }) => assert_eq!(w, word, "{cmd}"),
+                    other => panic!("{actor:?}: {cmd}: {other:?}"),
+                }
+            }
+        };
+        unread("caster --bogus status", Shell::Sh, "--bogus");
+        unread("caster --conf status", Shell::Sh, "--conf");
+        unread("caster --plan status", Shell::Sh, "--plan");
+        unread("caster --config", Shell::Sh, "--config");
+        unread("caster -C", Shell::Sh, "-C");
+        unread("caster --config --json status", Shell::Sh, "--config");
+        unread("caster -C -V status", Shell::Sh, "-C");
+        unread("caster --json=status ask add", Shell::Sh, "--json=status");
+        unread("caster -hC status lane commit", Shell::Sh, "-hC");
+        unread("caster -- status", Shell::Sh, "--");
+        unread("caster slice --bogus show G1-S1", Shell::Sh, "--bogus");
+        unread("caster slice -- show G1-S1", Shell::Sh, "--");
+        unread("caster $OPT status", Shell::Sh, "$OPT");
+        unread("caster --config $DIR status", Shell::Sh, "$DIR");
+        unread("caster --config=$DIR status", Shell::Sh, "--config=$DIR");
+        unread("caster --config s* status", Shell::Sh, "s*");
+        unread("caster \"$OPT\" status", Shell::Sh, "$OPT");
+        unread("caster --config $(echo x) status", Shell::Sh, "$(echo x)");
+        unread("caster --config a,hold status", Shell::PowerShell, "a,hold");
+        unread("caster --config=a,hold status", Shell::PowerShell, "--config=a,hold");
+        unread("caster $opt status", Shell::PowerShell, "$opt");
+        // After `--%`, PowerShell passes the rest as it is, but for cmd-style `%VAR%`, which may hold spaces.
+        unread("caster --% --config %X% status", Shell::PowerShell, "%X%");
+        // A word that is no option and no listed op's word is simply not on the allowlist.
+        for (cmd, shell) in [
+            ("caster lane commit G1-S1 --bogus", Shell::Sh),
+            ("caster", Shell::Sh),
+            ("caster slice", Shell::Sh),
+            ("caster help status", Shell::Sh),
+            ("caster --% --config status lane commit", Shell::PowerShell),
+        ] {
+            match check_as(&spec, Actor::Reviewer, cmd, shell) {
+                Out::Deny(Hit {
+                    rule: Rule::Rev01,
+                    what: What::NotAllowed(_),
+                }) => {}
+                other => panic!("{cmd}: {other:?}"),
+            }
+        }
+        // Past the op's words, every word is the op's.
+        for cmd in [
+            "caster status --card",
+            "caster status --bogus=1 -- x",
+            "caster slice show $ID --json",
+            "caster slice show G1-S1 --config",
+            "caster --config - status",
+            "caster --help status",
+            "caster -C=status status",
+        ] {
+            assert_eq!(check_as(&spec, Actor::Reviewer, cmd, Shell::Sh), Out::Allow, "{cmd}");
+        }
+        // With no global options in the spec, none may come before the op.
+        let mut bare = spec.clone();
+        bare.global_flags.clear();
+        assert!(matches!(
+            check_as(&bare, Actor::Reviewer, "caster --json status", Shell::Sh),
+            Out::Deny(Hit { rule: Rule::Rev01, .. })
+        ));
+        assert_eq!(
+            check_as(&bare, Actor::Reviewer, "caster status --json", Shell::Sh),
+            Out::Allow
+        );
+    }
+
+    #[test]
+    fn cli_reading_skips_global_options_with_their_values() {
+        let flags = caster_flags();
+        let read = |cmd: &str| {
+            let segs = lex::lex(cmd, Shell::Sh).unwrap();
+            read_cli(&segs[0], &flags)
+        };
+        let words = |ws: &[&str]| ws.iter().map(|w| (*w).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            read("caster --json -C d --config=f lane -Cx --format json commit G1 --plan x"),
+            CliLine {
+                words: words(&["lane", "commit", "G1"]),
+                stop: Some(("--plan".into(), CLI_UNKNOWN)),
+            }
+        );
+        assert_eq!(
+            read("caster --contract 2 status - x"),
+            CliLine {
+                words: words(&["status", "-", "x"]),
+                stop: None,
+            }
+        );
+        assert_eq!(read("caster --project").stop, Some(("--project".into(), CLI_NO_VALUE)));
+        assert_eq!(
+            read("caster --version=1").stop,
+            Some(("--version=1".into(), CLI_JOINED))
+        );
+        assert_eq!(read("caster -Vh").stop, Some(("-Vh".into(), CLI_JOINED)));
+        assert_eq!(read("caster -- x").stop, Some(("--".into(), CLI_ESCAPE)));
+        assert_eq!(read("caster --config ? x").stop, Some(("?".into(), CLI_SPLIT)));
     }
 
     /// `decision add --from-question` is no owner act; the free-text form is (R-OWN-01).

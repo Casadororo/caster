@@ -618,6 +618,52 @@ fn reviewer_allowlist_still_takes_other_read_ops() {
     assert_denied(&w.bash(&reviewer, "caster hold"), "R-OWN-01");
 }
 
+/// R-REV-01 (SEC.b): the hook's spec carries caster's global options, so a reviewer, a digest, a planner or a
+/// decider runs a `caster` op only when it is the op the CLI runs: a value-taking option takes its value in every
+/// spelling (`caster --config status queue note` is `queue note`), an option the CLI does not take or one lacking
+/// its value before the op is denied, and a Read op whose path begins another op's stays off the allowlist.
+#[test]
+fn hook_allowlisted_roles_run_only_the_op_past_global_options() {
+    let w = World::new();
+    for name in ["reviewer", "digest", "planner", "decider"] {
+        let who = w.agent(name, &w.lane);
+        for cmd in [
+            "caster --config status queue note looked",
+            "caster --config=next ask add --title t --question q",
+            "caster -C status queue note looked",
+            "caster -Cnext queue note looked",
+            "caster -C=status queue note looked",
+            "caster --project status queue note looked",
+            "caster --project=next queue note looked",
+            "caster --format json --contract 1 queue note looked",
+            "caster --format=json --contract=1 queue note looked",
+            "caster queue --config status note looked",
+            "caster --bogus status",
+            "caster --config",
+            "caster --config --json status",
+            "caster --config $DIR status",
+            // `queue` is a Read op, but `queue note` begins with its word.
+            "caster queue",
+            "caster queue note looked",
+        ] {
+            assert_denied(&w.bash(&who, cmd), "R-REV-01");
+        }
+        for cmd in [
+            "caster --config status status",
+            "caster --config=next next",
+            "caster -C . slice show G1-S1 --json",
+            "caster -C.. status",
+            "caster --project=. --format json --contract 1 next",
+            "caster slice --config status show G1-S1",
+        ] {
+            assert_passed(&w.bash(&who, cmd));
+        }
+        assert_denied(&w.bash(&who, "caster --config status hold"), "R-OWN-01");
+    }
+    // Roles with no allowlist read no op from the options.
+    assert_passed(&w.bash(&w.orchestrator(), "caster --config status queue note looked"));
+}
+
 #[test]
 fn hook_credential_paths_are_never_read() {
     let w = World::new();

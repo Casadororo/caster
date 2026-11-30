@@ -398,7 +398,13 @@ strength = "soft"
 applies_to = ["reviewer", "digest", "planner", "decider"]
 audience = "claude"
 enforced_by = ["hook:pre-tool-use"]
-tests = ["policy_table_r_rev_01"]
+tests = [
+    "policy_table_r_rev_01",
+    "reviewer_global_option_values_cannot_hide_the_op",
+    "reviewer_unreadable_global_options_are_denied",
+    "hook_allowlisted_roles_run_only_the_op_past_global_options",
+    "tree_global_options_are_the_table_the_policy_reads",
+]
 
 [[rule]]
 id = "R-REV-02"

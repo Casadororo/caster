@@ -150,6 +150,24 @@ fn reviewer_withheld_reads_are_registered_read_ops() {
     }
 }
 
+/// R-REV-01 (SEC.b): no op's CLI path begins another's. The reviewer's allowlist takes the words after a listed op's
+/// for that op's arguments, so caster-hooks leaves off a Read op whose path begins another op's; one such op would
+/// quietly take a read away from reviewers.
+#[test]
+fn no_op_cli_path_begins_another() {
+    let ops = entries();
+    for e in &ops {
+        for o in &ops {
+            assert!(
+                !(o.cli.len() > e.cli.len() && o.cli.starts_with(e.cli)),
+                "`{}` begins `{}`",
+                e.command_line(),
+                o.command_line()
+            );
+        }
+    }
+}
+
 #[test]
 fn op_names_are_their_cli_paths_joined_with_dots() {
     for e in entries() {

@@ -33,9 +33,6 @@ const ID_SHELL: &str = "shell";
 
 const GLOBAL_HEADING: &str = "Global options";
 
-/// The global options that take a value (as typed), for the pre-scan of a command line clap refused.
-pub(crate) const VALUE_FLAGS: &[&str] = &["--format", "-C", "--project", "--config", "--contract"];
-
 /// One node of the command tree: a CLI word, the op at that path (if any) and the longer paths under it.
 struct Node {
     word: &'static str,
@@ -276,4 +273,43 @@ pub(crate) fn global_opts(m: &ArgMatches) -> GlobalOpts {
     o.project = m.try_get_one::<PathBuf>(ID_PROJECT).ok().flatten().cloned();
     o.config = m.try_get_one::<PathBuf>(ID_CONFIG).ok().flatten().cloned();
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The policy finds the op a command line runs past the global options of `caster_op::GLOBAL_FLAGS`: the tree
+    /// must define exactly those, with and without a value as listed, or a value could pass for an op's word.
+    #[test]
+    fn tree_global_options_are_the_table_the_policy_reads() {
+        let mut root = build(&Registry::new());
+        root.build();
+        let mut typed: Vec<(String, bool)> = Vec::new();
+        for a in root.get_arguments() {
+            let value = a.get_action().takes_values();
+            let longs = a.get_long().into_iter().chain(a.get_all_aliases().unwrap_or_default());
+            typed.extend(longs.map(|l| (format!("--{l}"), value)));
+            let shorts = a
+                .get_short()
+                .into_iter()
+                .chain(a.get_all_short_aliases().unwrap_or_default());
+            typed.extend(shorts.map(|s| (format!("-{s}"), value)));
+        }
+        typed.sort();
+        let mut table: Vec<(String, bool)> = caster_op::GLOBAL_FLAGS
+            .iter()
+            .map(|(f, v)| ((*f).to_string(), *v))
+            .collect();
+        table.sort();
+        assert_eq!(typed, table);
+        // Every one is global: a subcommand takes it before or after its own words.
+        for a in root.get_arguments() {
+            let id = a.get_id().as_str();
+            assert!(
+                a.is_global_set() || matches!(id, "help" | "version"),
+                "{id} is not global"
+            );
+        }
+    }
 }

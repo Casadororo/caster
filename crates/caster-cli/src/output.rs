@@ -190,7 +190,7 @@ pub(crate) fn prescan(reg: &Registry, argv: &[OsString]) -> Prescan {
             format = Some(v.to_string());
         } else if tok == "--format" {
             format = it.next();
-        } else if tree::VALUE_FLAGS.contains(&tok.as_str()) {
+        } else if caster_op::GLOBAL_FLAGS.contains(&(tok.as_str(), true)) {
             let _ = it.next();
         } else if tok.starts_with('-') {
             // Another flag, or an attached value (`--project=DIR`, `-CDIR`): nothing to learn from it.

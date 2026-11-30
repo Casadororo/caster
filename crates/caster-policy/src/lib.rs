@@ -113,6 +113,27 @@ impl BashRule {
     }
 }
 
+/// A global option of the CLI whose ops [`PolicySpec::read_commands`] lists, as that CLI reads it before an op's
+/// words (caster's `--json`, `--config <FILE>`, `-C <DIR>` ...).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct GlobalFlag {
+    /// The option as typed: a long one with its dashes (`--config`), or a dash and one letter (`-C`).
+    pub flag: String,
+    /// It takes one value: `--config FILE` or `--config=FILE`, and for a short one `-C DIR`, `-CDIR` or `-C=DIR`.
+    pub value: bool,
+}
+
+impl GlobalFlag {
+    pub fn new(flag: impl Into<String>, value: bool) -> Self {
+        Self {
+            flag: flag.into(),
+            value,
+        }
+    }
+}
+
 /// The orchestrator context guard (R-CTX-01).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -171,12 +192,19 @@ pub struct PolicySpec {
     /// Owner commands as argv prefixes, for example `["caster", "go"]` (R-OWN-01).
     pub owner_commands: Vec<Vec<String>>,
     /// Argv prefixes of the registry's Read-effect ops, for the reviewer's allowlist (R-REV-01), for example
-    /// `["caster", "status"]`. Empty: no `caster` op is on the allowlist.
+    /// `["caster", "status"]`. Empty: no `caster` op is on the allowlist. A command is on it only when the op its
+    /// CLI runs is one of them, read with [`Self::global_flags`]: each listed word in order, before any word those
+    /// options do not explain (a value-taking option and its value, wherever they sit, are skipped as one).
     pub read_commands: Vec<Vec<String>>,
     /// Argv prefixes of Read-effect ops withheld from the reviewer (specialists §9.3), for example
-    /// `["caster", "specialist", "show"]`: denied to it before the allowlist, so a global option whose value spells
-    /// a listed op (`caster --config status specialist show x`) cannot pass one of them off as that op.
+    /// `["caster", "specialist", "show"]`: denied to it before the allowlist, on any reading of the options before
+    /// the op's words (`caster --config status specialist show x` too).
     pub withheld_commands: Vec<Vec<String>>,
+    /// The global options of the CLI that `read_commands` names (caster's, from `caster_op::GLOBAL_FLAGS`). Before
+    /// a listed op's words are all read, an option not listed here, a listed one without its value (or with one it
+    /// does not take), `--`, or a word that may become several when the command runs keeps the command off the
+    /// reviewer's allowlist: the op it runs is not known (fail closed). Empty: no option may come before the op.
+    pub global_flags: Vec<GlobalFlag>,
     /// `gate.verify`, `gate.fast` and `review.test_commands`: the reviewer allowlist's commands.
     pub test_commands: Vec<String>,
     /// `[policy] deny_bash` (R-PROJ-*).

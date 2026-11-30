@@ -5,6 +5,25 @@ rule = "R-REV-01"
 
 [spec]
 actor = "reviewer"
+# As caster-hooks fills them: some Read ops, a withheld one, and caster's global options (caster_op::GLOBAL_FLAGS).
+read_commands = [["caster", "status"], ["caster", "slice", "show"], ["caster", "ask", "list"]]
+withheld_commands = [["caster", "specialist", "show"]]
+global_flags = [
+  { flag = "--json", value = false },
+  { flag = "--format", value = true },
+  { flag = "-C", value = true },
+  { flag = "--project", value = true },
+  { flag = "--config", value = true },
+  { flag = "--yes", value = false },
+  { flag = "--quiet", value = false },
+  { flag = "--no-color", value = false },
+  { flag = "--timings", value = false },
+  { flag = "--contract", value = true },
+  { flag = "-h", value = false },
+  { flag = "--help", value = false },
+  { flag = "-V", value = false },
+  { flag = "--version", value = false },
+]
 
 [[case]]
 command = "sed -i 's/a/b/' src/lib.rs"
@@ -220,3 +239,109 @@ command = "caster review decide G1-S1 1 fix --reason x"
 actor = "digest"
 expect = "deny"
 rule = "R-REV-01"
+
+# SEC.b: a caster op is on the allowlist only when it is the op the CLI runs. A global option that takes a value
+# takes the next word whatever it spells, so the value never passes for a listed op's word; before the op's words,
+# a word the global options do not explain leaves the op unknown, and the command is denied (fail closed).
+[[case]]
+command = "caster --config status lane commit G1-S2 -m x"
+expect = "deny"
+rule = "R-REV-01"
+note = "the CLI runs lane commit, with the user config read from a file named status"
+
+[[case]]
+command = "caster --config=status queue note looked"
+actor = "digest"
+expect = "deny"
+rule = "R-REV-01"
+
+[[case]]
+command = "caster -C status ask add --title t --question q"
+expect = "deny"
+rule = "R-REV-01"
+
+[[case]]
+command = "caster -Cstatus lane commit G1-S2 -m x"
+expect = "deny"
+rule = "R-REV-01"
+
+[[case]]
+command = "caster --project=status --format json --contract 1 queue note x"
+expect = "deny"
+rule = "R-REV-01"
+
+[[case]]
+command = "caster ask --config list add --title t --question q"
+expect = "deny"
+rule = "R-REV-01"
+note = "a global option between a group's words takes its value there too"
+
+[[case]]
+command = "caster --config {status,lane} commit G1-S2 -m x"
+expect = "deny"
+rule = "R-REV-01"
+note = "brace expansion makes the words first"
+
+[[case]]
+command = "caster --bogus status"
+expect = "deny"
+rule = "R-REV-01"
+note = "an option no level of the CLI takes: the op is not known"
+
+[[case]]
+command = "caster --config --json status"
+expect = "deny"
+rule = "R-REV-01"
+note = "--config lacks its value: clap reads --json as the next option"
+
+[[case]]
+command = "caster --json=status queue note x"
+expect = "deny"
+rule = "R-REV-01"
+
+[[case]]
+command = "caster --config $DIR status"
+expect = "deny"
+rule = "R-REV-01"
+note = "an unquoted variable may split into several words"
+
+[[case]]
+command = "caster --config a,hold status"
+shell = "powershell"
+actor = "digest"
+expect = "deny"
+rule = "R-REV-01"
+note = "a PowerShell array reaches a native command as several arguments"
+
+[[case]]
+command = "caster --config status specialist show x"
+expect = "deny"
+rule = "R-REV-01"
+note = "a withheld read stays denied before the allowlist"
+
+[[case]]
+command = "caster --config status status"
+expect = "allow"
+
+[[case]]
+command = "caster -C ../x slice show G1-S2 --json"
+expect = "allow"
+
+[[case]]
+command = "caster --format=json --contract 1 -C. status --quiet"
+actor = "digest"
+expect = "allow"
+
+[[case]]
+command = "caster slice --project . show G1-S2"
+expect = "allow"
+
+[[case]]
+command = "caster --json -C .. ask list"
+shell = "powershell"
+expect = "allow"
+
+[[case]]
+command = "caster status --card --bogus"
+expect = "allow"
+note = "after the op's words, every word is the op's own"

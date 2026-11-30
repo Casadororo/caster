@@ -18,7 +18,7 @@ mod providers;
 mod registry;
 
 pub use caster_contracts::ledger::Role;
-pub use ctx::{ConfigSource, Ctx, Format, GlobalOpts, ProjectHandle, Surface, SystemClock};
+pub use ctx::{ConfigSource, Ctx, Format, GLOBAL_FLAGS, GlobalOpts, ProjectHandle, Surface, SystemClock};
 pub use env::{
     AGENT_MARKERS, Capabilities, Capability, EXECUTOR_MARKERS, EnvFacts, STEP_MARKERS, desktop_refusal, expand_home,
     is_within, refuse_agent_writer, refuse_engine_step, same_path,

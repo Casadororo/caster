@@ -614,6 +614,74 @@ fn cli_global_flags_reach_the_context_from_any_position() {
     assert_eq!(run(&["status", "--quiet"]).out, "acme-api\n");
 }
 
+/// The tree reads global options before an op's words as the policy does (`caster_op::GLOBAL_FLAGS`, R-REV-01): a
+/// value-taking option takes the next word whatever it spells (`--config status queue note` runs `queue note`),
+/// `--opt=value` and a short option's attached value take none, and before the op a value that starts with `-`, a
+/// value given to a switch, `--`, or an option no level takes is an error, never another op.
+#[test]
+fn cli_global_options_take_their_value_before_the_op() {
+    let leaf = |args: &[&str]| -> Result<Vec<String>, clap::error::ErrorKind> {
+        let argv = std::iter::once("caster").chain(args.iter().copied());
+        let m = command(&registry()).try_get_matches_from(argv).map_err(|e| e.kind())?;
+        let mut path = Vec::new();
+        let mut cur = &m;
+        while let Some((name, sub)) = cur.subcommand() {
+            path.push(name.to_string());
+            cur = sub;
+        }
+        Ok(path)
+    };
+    let queue_note = Ok(vec!["queue".to_string(), "note".to_string()]);
+    for args in [
+        &["--config", "status", "queue", "note", "x"][..],
+        &["--config=status", "queue", "note", "x"],
+        &["--project", "status", "queue", "note", "x"],
+        &["--project=status", "queue", "note", "x"],
+        &["-C", "status", "queue", "note", "x"],
+        &["-Cstatus", "queue", "note", "x"],
+        &["-C=status", "queue", "note", "x"],
+        &["--format", "json", "queue", "note", "x"],
+        &["--format=json", "queue", "note", "x"],
+        &["--contract", "1", "queue", "note", "x"],
+        &["--contract=1", "queue", "note", "x"],
+        &[
+            "--json",
+            "--yes",
+            "--quiet",
+            "--no-color",
+            "--timings",
+            "queue",
+            "note",
+            "x",
+        ],
+        &["queue", "--config", "status", "note", "x"],
+        &["queue", "-C", "status", "note", "x"],
+        &["--config", "-", "queue", "note", "x"],
+    ] {
+        assert_eq!(leaf(args), queue_note, "{args:?}");
+    }
+    assert_eq!(leaf(&["--config", "queue", "status"]), Ok(vec!["status".to_string()]));
+    use clap::error::ErrorKind;
+    for (args, kind) in [
+        (&["--config", "--json", "status"][..], ErrorKind::InvalidValue),
+        (&["--config"], ErrorKind::InvalidValue),
+        (&["-C", "-V", "status"], ErrorKind::InvalidValue),
+        (&["--format", "status", "queue", "note", "x"], ErrorKind::InvalidValue),
+        (
+            &["--contract", "status", "queue", "note", "x"],
+            ErrorKind::ValueValidation,
+        ),
+        (&["--json=status", "queue", "note", "x"], ErrorKind::TooManyValues),
+        (&["--", "status"], ErrorKind::UnknownArgument),
+        (&["--conf", "status", "queue", "note", "x"], ErrorKind::UnknownArgument),
+        (&["--plan", "queue", "note", "x"], ErrorKind::UnknownArgument),
+        (&["queue", "--plan", "note", "x"], ErrorKind::UnknownArgument),
+        (&["-hC", "status", "queue", "note", "x"], ErrorKind::DisplayHelp),
+    ] {
+        assert_eq!(leaf(args), Err(kind), "{args:?}");
+    }
+}
+
 #[test]
 fn cli_context_errors_are_envelopes() {
     let invalid = |_: &GlobalOpts| {

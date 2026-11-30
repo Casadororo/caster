@@ -534,6 +534,9 @@ fake_op!(
     QueueNoteInput
 );
 fake_op!(HoldOp, "hold", ["hold"], Effect::Owner, None, HoldInput);
+// A Read op at a path that begins another op's (`queue` beside `queue note`), which the real registry does not have:
+// the reviewer's allowlist leaves it off, since the policy would take `note` for its argument.
+fake_op!(QueueOp, "queue", ["queue"], Effect::Read, None, NextInput);
 // The specialists' reads (specialists §9.3): Read ops with no MCP tool, withheld from reviewers by name.
 fake_op!(
     SpecialistListOp,
@@ -574,14 +577,15 @@ fake_op!(
     AskAddInput
 );
 
-/// The fake registry: `status`, `slice show`, `next`, `queue note`, `ask add`, `hold`, `specialist list` and
-/// `specialist show`.
+/// The fake registry: `status`, `slice show`, `next`, `queue note`, `queue`, `ask add`, `hold`, `specialist list`
+/// and `specialist show`.
 pub fn registry() -> Registry {
     let mut r = Registry::new();
     r.add::<StatusOp>();
     r.add::<SliceShowOp>();
     r.add::<NextOp>();
     r.add::<QueueNoteOp>();
+    r.add::<QueueOp>();
     r.add::<AskAddOp>();
     r.add::<HoldOp>();
     r.add::<SpecialistListOp>();

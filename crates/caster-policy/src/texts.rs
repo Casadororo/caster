@@ -137,6 +137,13 @@ pub(crate) fn texts(h: &Hit) -> (String, Option<String>) {
             format!("`{cmd}` is not on the reviewer's read-only allowlist"),
             s("use read-only commands and the configured test commands"),
         ),
+        What::CliUnread(word, why) => (
+            format!(
+                "`{word}` {why}, so the op this command runs is not known; only read-only ops are on the reviewer's \
+                 allowlist"
+            ),
+            s("name the op first, written literally, and put its options after it: `caster slice show <ID> --json`"),
+        ),
         What::NetMember => (
             "a PowerShell .NET method call or member assignment can change files, so it is not on the reviewer's \
              read-only allowlist"

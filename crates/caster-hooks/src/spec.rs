@@ -15,7 +15,7 @@ use caster_contracts::ledger::Role;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{Project, Trusted};
 use caster_op::{ConfigSource, Ctx, Effect, ProjectHandle, Registry};
-use caster_policy::{Actor, BashRule, CommandMatch, FailMode, GuardMode, PolicySpec, Roots};
+use caster_policy::{Actor, BashRule, CommandMatch, FailMode, GlobalFlag, GuardMode, PolicySpec, Roots};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
@@ -201,7 +201,17 @@ pub(crate) fn build(
         spec.read_commands = read_commands(r);
         spec.withheld_commands = withheld_commands(r);
     }
+    spec.global_flags = global_flags();
     spec
+}
+
+/// caster's global options ([`caster_op::GLOBAL_FLAGS`]), with which the policy reads the op a `caster` command runs
+/// for the reviewer's allowlist (R-REV-01).
+fn global_flags() -> Vec<GlobalFlag> {
+    caster_op::GLOBAL_FLAGS
+        .iter()
+        .map(|(flag, value)| GlobalFlag::new(*flag, *value))
+        .collect()
 }
 
 /// The protected paths a charter step's lane or fixer may change after all (`PolicySpec.protected_exempt`,
@@ -464,10 +474,13 @@ fn session_commands(actor: Actor) -> Vec<CommandMatch> {
 }
 
 /// The argv prefixes of the registry's Read ops (`caster status`, `caster slice show` ...), for the reviewer
-/// allowlist (R-REV-01), without those of [`REVIEWER_WITHHELD`].
+/// allowlist (R-REV-01), without those of [`REVIEWER_WITHHELD`], and without a Read op whose words begin another
+/// op's (`x` beside `x y`): the policy takes the words after an allowlisted op's for its arguments, while the CLI
+/// may read them as the longer op.
 fn read_commands(r: &Registry) -> Vec<Vec<String>> {
     r.iter()
         .filter(|e| e.effect == Effect::Read && !REVIEWER_WITHHELD.contains(&e.name))
+        .filter(|e| !r.iter().any(|o| o.cli.len() > e.cli.len() && o.cli.starts_with(e.cli)))
         .map(argv_prefix)
         .collect()
 }

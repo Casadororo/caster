@@ -45,6 +45,28 @@ pub struct GlobalOpts {
     pub timings: bool,
 }
 
+/// The `caster` CLI's global options as typed, and whether each takes a value: those of [`GlobalOpts`] (but
+/// `--plan`, which only an op that writes takes, after its words) and clap's `-h`/`--help` and `-V`/`--version`.
+/// caster-cli defines them in its clap tree, and a test there fails when the tree and this table differ. The
+/// policy reads them as data (`caster_policy::PolicySpec::global_flags`) to find the op a command line runs past
+/// them, so a value cannot pass for an op's word (`caster --config status lane commit` runs `lane commit`).
+pub const GLOBAL_FLAGS: &[(&str, bool)] = &[
+    ("--json", false),
+    ("--format", true),
+    ("-C", true),
+    ("--project", true),
+    ("--config", true),
+    ("--yes", false),
+    ("--quiet", false),
+    ("--no-color", false),
+    ("--timings", false),
+    ("--contract", true),
+    ("-h", false),
+    ("--help", false),
+    ("-V", false),
+    ("--version", false),
+];
+
 /// The surface an invocation comes from. It decides the provenance and source of the owner acts it records
 /// (`tty` and `{cli, role}` from the CLI, `app` and `{app: true}` from the desktop app, app.md §3.10) and which
 /// owner check computes `owner_act` ([`Ctx::set_surface`]).
