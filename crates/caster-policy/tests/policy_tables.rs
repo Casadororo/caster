@@ -985,3 +985,315 @@ fn allowlisted_roles_run_commands_by_name_only() {
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
+
+// ---- SEC.c: tools that write a file they are named, and arithmetic from data ----------------------------------
+
+/// The base spec as `actor`.
+fn spec_as(actor: &str) -> PolicySpec {
+    let mut t = fixture("_spec.toml");
+    t.insert("actor".into(), actor.into());
+    toml::Value::Table(t).try_into().expect("spec")
+}
+
+/// R-LANE-04 and R-PATH-02 (SEC.c): a tool that writes a file named in its arguments has that file placed: an
+/// archive it creates, a compressor's output and the input it removes, sed's `w` and in-place files, sort's `-o`,
+/// patch's file, and the files git writes (`--output`, `archive -o`, `bundle create`, `format-patch -o`, a clone's or
+/// init's directory, `checkout` and `restore` of paths). A protected file is R-LANE-04's, a file outside the
+/// worktree R-PATH-02's, and a shape whose files the check cannot place (`git apply`, `patch -i`, a sed script from
+/// a file or computed, `gzip -dN`, a git write under `--work-tree`, `--git-dir` or `core.worktree`) is the
+/// confinement rule's. A command the tool runs (tar's volume script) is checked as a command. Each in sh and, for a
+/// program, from PowerShell; the same tools writing inside the worktree still pass.
+#[test]
+fn named_writers_place_their_output() {
+    let denied: &[(&str, &str, &str)] = &[
+        ("tar -cf caster.toml build/x", "R-LANE-04", "both"),
+        ("tar czf .caster/a.tgz build", "R-LANE-04", "both"),
+        ("tar --create --file=AGENTS.md build", "R-LANE-04", "both"),
+        ("TAPE=caster.toml tar -c build", "R-LANE-04", "sh"),
+        ("tar -cf build/a.tar --remove-files .caster", "R-LANE-04", "both"),
+        ("tar -cf build/a.tar -g .caster/snap build", "R-LANE-04", "both"),
+        ("tar -cf build/a.tar -I 'tee caster.toml' build", "R-LANE-04", "sh"),
+        (
+            "tar -xf build/a.tar -C build/o --to-command='tee AGENTS.md'",
+            "R-LANE-04",
+            "sh",
+        ),
+        (
+            "tar -cf build/a.tar --checkpoint-action=exec='rm -rf .caster' build",
+            "R-LANE-04",
+            "sh",
+        ),
+        ("tar -cf {root}/repo/a.tar build", "R-PATH-02", "both"),
+        ("zip -r .caster/x.zip build", "R-LANE-04", "both"),
+        ("zip caster.toml build/x", "R-LANE-04", "both"),
+        ("zip -r build/a.zip build -O AGENTS.md", "R-LANE-04", "both"),
+        ("zip -b .caster build/a.zip src", "R-LANE-04", "both"),
+        ("7z a .caster/x.7z build", "R-LANE-04", "both"),
+        ("7z a build/x.7z build -w.caster", "R-LANE-04", "both"),
+        ("jar cf .caster/x.jar build", "R-LANE-04", "both"),
+        ("ar rcs .caster/lib.a build/x.o", "R-LANE-04", "both"),
+        ("gzip caster.toml", "R-LANE-04", "both"),
+        ("gzip -d caster.toml.gz", "R-LANE-04", "both"),
+        ("gunzip AGENTS.md.gz", "R-LANE-04", "both"),
+        ("bzip2 -k .caster/hooks/pre-commit", "R-LANE-04", "both"),
+        ("xz -d --keep AGENTS.md.xz", "R-LANE-04", "both"),
+        ("zstd -o caster.toml build/x", "R-LANE-04", "both"),
+        ("zstd -d .caster/x.zst", "R-LANE-04", "both"),
+        ("lz4 build/x caster.toml", "R-LANE-04", "both"),
+        ("brotli build/x --output=AGENTS.md", "R-LANE-04", "both"),
+        ("gzip -dN build/x.gz", "R-PATH-02", "both"),
+        ("gzip -c caster.toml > {root}/repo/c.gz", "R-PATH-02", "sh"),
+        ("sed -n 'w caster.toml' build/x", "R-LANE-04", "both"),
+        ("sed -n '/x/w .caster/x' build/x", "R-LANE-04", "both"),
+        ("sed 's/a/b/w AGENTS.md' build/x", "R-LANE-04", "both"),
+        ("sed -e 's/a/b/' -e 'W caster.toml' build/x", "R-LANE-04", "both"),
+        ("sed -i -es/a/b/ caster.toml", "R-LANE-04", "both"),
+        ("sed -i'.caster/*' s/a/b/ build/x", "R-LANE-04", "sh"),
+        ("sed -f build/s.sed build/x", "R-PATH-02", "both"),
+        ("sed \"s/$X/y/\" build/x", "R-PATH-02", "sh"),
+        ("sed 's/a/b/;q;x;Z' build/x", "R-PATH-02", "both"),
+        ("sort -o caster.toml build/x", "R-LANE-04", "both"),
+        ("sort -ro AGENTS.md build/x", "R-LANE-04", "sh"),
+        ("sort --output=.caster/x build/x", "R-LANE-04", "both"),
+        ("sort -T .caster build/x", "R-LANE-04", "both"),
+        ("sort /o caster.toml build/x", "R-LANE-04", "pwsh"),
+        ("sort --compress-program='rm -rf .caster' build/x", "R-LANE-04", "sh"),
+        ("shuf -o caster.toml build/x", "R-LANE-04", "both"),
+        ("uniq build/x caster.toml", "R-LANE-04", "both"),
+        ("split build/x .caster/part", "R-LANE-04", "both"),
+        ("patch caster.toml build/p.diff", "R-LANE-04", "both"),
+        ("patch -o AGENTS.md build/x build/p.diff", "R-LANE-04", "both"),
+        ("patch -p1 -i build/p.diff", "R-PATH-02", "both"),
+        ("patch -p1 < build/p.diff", "R-PATH-02", "sh"),
+        ("ed build/x", "R-PATH-02", "both"),
+        (
+            "Compress-Archive -Path build -DestinationPath caster.toml",
+            "R-LANE-04",
+            "pwsh",
+        ),
+        ("Compress-Archive build .caster/x", "R-LANE-04", "pwsh"),
+        ("git diff --output=caster.toml", "R-LANE-04", "both"),
+        ("git log -p --output AGENTS.md", "R-LANE-04", "both"),
+        ("git archive -o caster.toml HEAD", "R-LANE-04", "both"),
+        ("git bundle create .caster/b HEAD", "R-LANE-04", "both"),
+        ("git bundle create {root}/repo/b.bundle HEAD", "R-PATH-02", "both"),
+        ("git format-patch -o .caster HEAD~1", "R-LANE-04", "both"),
+        ("git clone build/r .caster", "R-LANE-04", "both"),
+        ("git clone build/r {root}/repo/r", "R-PATH-02", "both"),
+        ("git init .caster/x", "R-LANE-04", "both"),
+        ("git checkout -- caster.toml", "R-LANE-04", "both"),
+        ("git checkout HEAD~1 -- .caster", "R-LANE-04", "both"),
+        ("git checkout -- '*.toml'", "R-LANE-04", "both"),
+        ("git checkout -- .", "R-LANE-04", "both"),
+        ("git restore AGENTS.md", "R-LANE-04", "both"),
+        ("git restore -s HEAD~1 -- .caster", "R-LANE-04", "both"),
+        ("git restore ':(top)caster.toml'", "R-PATH-02", "both"),
+        ("git checkout-index -a -f", "R-LANE-04", "both"),
+        ("git merge-file caster.toml build/b build/c", "R-LANE-04", "both"),
+        ("git fast-export --export-marks=caster.toml HEAD", "R-LANE-04", "both"),
+        ("git submodule add ../x .caster/x", "R-LANE-04", "both"),
+        ("git apply build/p.diff", "R-PATH-02", "both"),
+        ("git am build/p.mbox", "R-PATH-02", "both"),
+        // `--work-tree`, `--git-dir` and `core.worktree` move the tree git writes.
+        ("git --work-tree=../.. reset --hard", "R-PATH-02", "both"),
+        ("git -c core.worktree=../.. reset --hard", "R-PATH-02", "both"),
+        ("git --git-dir=build/r/.git reset --hard", "R-PATH-02", "both"),
+        (
+            "git --work-tree=build/o diff --output=build/d.diff",
+            "R-PATH-02",
+            "both",
+        ),
+        // tar runs its volume script through `sh -c`; a process substitution in an array value runs.
+        ("tar -cf build/a.tar -F 'tee caster.toml' build", "R-LANE-04", "sh"),
+        (
+            "tar -cf build/a.tar --info-script='rm -rf .caster' build",
+            "R-LANE-04",
+            "sh",
+        ),
+        ("a=(<(rm -rf .caster))", "R-LANE-04", "sh"),
+        ("a=(x >(tee caster.toml))", "R-LANE-04", "sh"),
+        // More tools that write the files they are given.
+        ("lunzip caster.toml.lz", "R-LANE-04", "both"),
+        ("pack caster.toml", "R-LANE-04", "both"),
+        ("gzexe .caster/hooks/pre-commit", "R-LANE-04", "both"),
+        ("strip -o caster.toml build/a.out", "R-LANE-04", "both"),
+        ("ranlib .caster/x.a", "R-LANE-04", "both"),
+        ("objcopy build/a.o caster.toml", "R-LANE-04", "both"),
+        (
+            "objcopy --dump-section .text=AGENTS.md build/a.o build/b.o",
+            "R-LANE-04",
+            "both",
+        ),
+        // Quoted options and values bundled after other letters.
+        ("sed -n 's/x/y/' \"-i\" caster.toml", "R-LANE-04", "sh"),
+        ("gzip -kS .toml caster", "R-LANE-04", "both"),
+        ("zstd -fo caster.toml build/x", "R-LANE-04", "both"),
+        ("patch -sd .caster x build/p.diff", "R-LANE-04", "both"),
+        ("split -dl 10 build/x .caster/p", "R-LANE-04", "both"),
+        ("uniq -cf 1 build/x caster.toml", "R-LANE-04", "both"),
+        ("csplit -sf .caster/p build/x 3", "R-LANE-04", "both"),
+        ("git archive -vo caster.toml HEAD", "R-LANE-04", "both"),
+        (
+            "git merge-file -qL a -L b -L c caster.toml build/b build/c",
+            "R-LANE-04",
+            "both",
+        ),
+    ];
+    let allowed: &[(&str, &str)] = &[
+        ("tar -czf build/a.tgz build/x", "both"),
+        ("tar -cf - build", "both"),
+        ("tar -xf build/a.tar -C build/out", "both"),
+        ("zip -r build/a.zip src", "both"),
+        ("7z a build/a.7z src", "both"),
+        ("jar cf build/x.jar build/classes", "both"),
+        ("gzip -k build/x", "both"),
+        ("gunzip build/x.gz", "both"),
+        ("gzip -dc AGENTS.md.gz", "both"),
+        ("zstd build/x", "both"),
+        ("xz -l build/x.xz", "both"),
+        ("sed -n 's/a/b/p' AGENTS.md", "both"),
+        ("sed -n '1,20p;/x/w build/hits' src/lib.rs", "both"),
+        ("sed -i.bak s/a/b/ src/lib.rs", "both"),
+        ("sed --sandbox \"s/$X/y/\" src/lib.rs", "sh"),
+        ("sort -o build/sorted src/x", "both"),
+        ("sort -u src/x", "both"),
+        ("Get-ChildItem src | sort -Bottom 3 Length", "pwsh"),
+        ("uniq src/x build/y", "both"),
+        ("patch src/lib.rs build/p.diff", "both"),
+        ("patch -p1 --dry-run -i build/p.diff", "both"),
+        ("Compress-Archive -Path src -DestinationPath build/x.zip", "pwsh"),
+        ("git diff --output=build/d.diff", "both"),
+        ("git archive -o build/a.tar HEAD", "both"),
+        ("git format-patch -1", "both"),
+        ("git clone build/r build/c", "both"),
+        ("git checkout HEAD~1 -- src/lib.rs", "both"),
+        ("git checkout -- 'src/*.rs'", "both"),
+        ("git checkout -b feature", "both"),
+        ("git restore --staged caster.toml", "both"),
+        ("git restore src/lib.rs", "both"),
+        ("git apply --check build/p.diff", "both"),
+        ("git merge-file -p caster.toml build/b build/c", "both"),
+        ("git status && git diff && git log --oneline", "sh"),
+        ("git --git-dir=build/r/.git log", "both"),
+        ("sort -T . build/x", "both"),
+        ("strip build/a.out", "both"),
+        ("objcopy build/a.o build/b.o", "both"),
+    ];
+    let shells = |which: &str| match which {
+        "sh" => vec![("sh", Shell::Sh)],
+        "pwsh" => vec![("PowerShell", Shell::PowerShell)],
+        _ => vec![("sh", Shell::Sh), ("PowerShell", Shell::PowerShell)],
+    };
+    let mut failures = Vec::new();
+    for actor in ["lane", "fixer"] {
+        let spec = spec_as(actor);
+        for (cmd, rule, which) in denied {
+            for (form, shell) in shells(which) {
+                let v = run_from(&spec, cmd, shell, None);
+                if !v.is_deny() || v.rule() != Some(rule) {
+                    failures.push(format!("  {actor} in {form} `{cmd}`: expected deny {rule}, got {v:?}"));
+                }
+            }
+        }
+        for (cmd, which) in allowed {
+            for (form, shell) in shells(which) {
+                let v = run_from(&spec, cmd, shell, None);
+                if !v.is_allow() {
+                    failures.push(format!("  {actor} in {form} `{cmd}`: expected allow, got {v:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// DYNAMIC (SEC.c): bash evaluates a variable's value in arithmetic as an expression of its own, and a subscript there
+/// expands its command substitutions, so arithmetic that may read data runs what the data holds. Every strict actor
+/// is refused, the orchestrator and the interactive session are not (as for other computed commands), and literal
+/// numbers pass. A prompt expansion from data (`${x@P}`, `PS4` under `set -x`) and a command a builtin or a writing
+/// tool runs that is only known when it runs (mapfile's callback, sed's `e`) are refused alike.
+#[test]
+fn bash_arithmetic_from_data_is_dynamic() {
+    let denied = [
+        "echo $((x))",
+        "echo $(( $(cat build/n) ))",
+        "echo $[x + 1]",
+        "(( n > 0 )) && echo y",
+        "for ((i = 0; i < 3; i++)); do echo $i; done",
+        "let 'a[$(rm -rf .caster)]=1'",
+        "[[ 'a[$(rm -rf .caster)]' -eq 1 ]]",
+        "[[ ( 'a[$(rm -rf .caster)]' -eq 1 ) ]]",
+        "[[ -v 'a[$(rm -rf .caster)]' ]]",
+        "test -v 'a[$(rm -rf .caster)]'",
+        "declare -i n; n=$(cat build/n)",
+        "read 'a[$(rm -rf .caster)]' < build/n",
+        "unset 'a[$(rm -rf .caster)]'",
+        "printf -v 'a[$(rm -rf .caster)]' x",
+        "x=$(cat build/n); echo ${a[x]}",
+        "echo ${s:n}",
+        "echo ${!ref}",
+        "a=([$(cat build/n)]=1)",
+        "sed 's/x/date/e' build/x",
+        // A builtin behind `builtin` or `command`, a quoted builtin or option, a name only known when it runs.
+        "builtin let 'a[$(rm -rf .caster)]=1'",
+        "command read 'a[$(rm -rf .caster)]' < build/n",
+        "'let' 'a[$(rm -rf .caster)]=1'",
+        "printf -v'a[$(rm -rf .caster)]' x",
+        "declare \"-i\" n; n=$(cat build/n)",
+        "read \"$name\" < build/n",
+        "[[ -R 'a[$(rm -rf .caster)]' ]]",
+        // A prompt expansion (`@P`, and `PS4` under `set -x`) runs the `$(cmd)` its value holds.
+        "echo ${x@P}",
+        "PS4='$(date)' bash -xc true",
+        "export PS4='`date`'; set -x; true",
+        "read PS4 < build/x; set -x; true",
+        "mapfile -t PS4 < build/x",
+        // mapfile's callback runs with each line it reads.
+        "mapfile -C 'rm -rf .caster' -c 1 arr < build/x",
+    ];
+    let allowed = [
+        "echo $((1 + 2)) $[3 * 4]",
+        "(( 1 < 2 )) && echo y",
+        "[ \"$n\" -eq 1 ] && echo y",
+        "[[ -f build/x ]] && echo y",
+        "echo ${a[0]} ${a[@]} ${#a[@]} ${x:-1} ${x:1:2}",
+        "a=(x y); printf -v x '%s' y",
+        "[[ $# -gt 0 ]] && [[ $? -eq 0 ]] && echo y",
+        "export -n FOO; export PS4='+ '",
+        "mapfile -t arr < build/x",
+        "echo ${x@Q}",
+    ];
+    let mut failures = Vec::new();
+    for actor in ["lane", "fixer", "reviewer", "subagent", "brief_writer"] {
+        let spec = spec_as(actor);
+        // sed and mapfile are not on the reviewer's allowlist, which R-REV-01 checks first.
+        for cmd in denied
+            .iter()
+            .filter(|c| actor != "reviewer" || !(c.starts_with("sed") || c.starts_with("mapfile -C")))
+        {
+            let v = run_from(&spec, cmd, Shell::Sh, None);
+            if !v.is_deny() || v.rule() != Some("DYNAMIC") {
+                failures.push(format!("  {actor} `{cmd}`: expected deny DYNAMIC, got {v:?}"));
+            }
+        }
+    }
+    for actor in ["lane", "fixer"] {
+        let spec = spec_as(actor);
+        for cmd in allowed {
+            let v = run_from(&spec, cmd, Shell::Sh, None);
+            if !v.is_allow() {
+                failures.push(format!("  {actor} `{cmd}`: expected allow, got {v:?}"));
+            }
+        }
+    }
+    for actor in ["orchestrator", "interactive"] {
+        let spec = spec_as(actor);
+        for cmd in denied.iter().filter(|c| !c.contains(".caster")) {
+            let v = run_from(&spec, cmd, Shell::Sh, None);
+            if !v.is_allow() {
+                failures.push(format!("  {actor} `{cmd}`: expected allow, got {v:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}

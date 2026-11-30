@@ -542,7 +542,13 @@ note = "xargs writes each input line into the script"
 [[case]]
 command = "printf -v 'a[$(build/G1-S2/x)]' x"
 expect = "deny"
-note = "bash evaluates the subscript of the variable printf -v assigns"
+rule = "DYNAMIC"
+note = "bash evaluates the subscript of the variable printf -v assigns; SEC.c's arithmetic check, for every strict actor, comes first"
+
+[[case]]
+command = "printf -v x '%s' y"
+expect = "deny"
+note = "printf -v without a subscript is still not the reviewer's"
 
 [[case]]
 command = "pwsh -wd build/G1-S2 -c 'git log'"

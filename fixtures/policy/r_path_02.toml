@@ -233,3 +233,50 @@ note = "a short name of a directory this check cannot see"
 [[case]]
 command = "unzip -o build/a.zip -d build/out"
 expect = "allow"
+
+# SEC.c: a tool's named output outside the worktree, and the shapes whose files the check cannot place.
+
+[[case]]
+command = "git bundle create {root}/repo/b.bundle HEAD"
+expect = "deny"
+
+[[case]]
+command = "tar -cf ../out.tar build"
+expect = "deny"
+
+[[case]]
+command = "git apply build/p.diff"
+expect = "deny"
+note = "the patch names the paths it changes"
+
+[[case]]
+command = "patch -p1 -i build/p.diff"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "sed -f build/s.sed build/x"
+expect = "deny"
+note = "a script file may hold a w command"
+
+[[case]]
+command = "gzip -dN build/x.gz"
+expect = "deny"
+note = "the name stored in the file"
+
+[[case]]
+command = "git bundle create build/b.bundle HEAD"
+expect = "allow"
+
+[[case]]
+command = "sed -n '1,20p;/x/w build/hits' src/lib.rs"
+expect = "allow"
+
+[[case]]
+command = "git --work-tree=../.. reset --hard"
+expect = "deny"
+note = "--work-tree moves the tree git writes"
+
+[[case]]
+command = "git -c core.worktree=../.. checkout -- ."
+expect = "deny"

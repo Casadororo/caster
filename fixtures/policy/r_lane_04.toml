@@ -320,3 +320,70 @@ note = "-o bundled after other letters"
 [[case]]
 command = "curl -sLo build/x https://example.invalid/x"
 expect = "allow"
+
+# SEC.c: tools that write a file their arguments name. Each output is placed like a redirection's target: an archive
+# a tool creates, a compressor's output and the input it removes, sed's `w` and `-i` files, sort's `-o`, patch's
+# file, and the paths git writes.
+
+[[case]]
+command = "tar -czf .caster/a.tgz build"
+expect = "deny"
+
+[[case]]
+command = "tar -czf build/a.tgz build/x"
+expect = "allow"
+note = "a positional word with an x is no extraction"
+
+[[case]]
+command = "zip caster.toml build/x"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "gzip -d AGENTS.md.gz"
+expect = "deny"
+note = "the output drops the suffix"
+
+[[case]]
+command = "gzip caster.toml"
+expect = "deny"
+note = "gzip removes its input"
+
+[[case]]
+command = "sed -n '/x/w caster.toml' build/x"
+expect = "deny"
+
+[[case]]
+command = "sort -o caster.toml build/x"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "patch caster.toml build/p.diff"
+expect = "deny"
+
+[[case]]
+command = "git diff --output=caster.toml"
+expect = "deny"
+
+[[case]]
+command = "git checkout HEAD~1 -- .caster"
+expect = "deny"
+
+[[case]]
+command = "git restore AGENTS.md"
+shell = "powershell"
+expect = "deny"
+
+[[case]]
+command = "git clone build/r .caster"
+expect = "deny"
+
+[[case]]
+command = "git restore --staged AGENTS.md"
+expect = "allow"
+note = "the index only"
+
+[[case]]
+command = "git checkout -- 'src/*.rs'"
+expect = "allow"

@@ -352,6 +352,8 @@ tests = [
     "protected_path_write_denied",
     "merge_stage_refuses_protected",
     "shell_shapes_the_model_cannot_place_denied",
+    "named_writers_place_their_output",
+    "bash_arithmetic_from_data_is_dynamic",
 ]
 
 [[rule]]
@@ -378,6 +380,8 @@ tests = [
     "policy_table_r_path_02",
     "shell_model_places_writes_through_existing_dirs_and_links",
     "shell_shapes_the_model_cannot_place_denied",
+    "named_writers_place_their_output",
+    "bash_arithmetic_from_data_is_dynamic",
 ]
 
 [[rule]]

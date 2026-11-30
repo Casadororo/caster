@@ -189,6 +189,17 @@ pub(crate) fn texts(h: &Hit) -> (String, Option<String>) {
             format!("`{word}` may write other paths than it names ({why}), so it cannot be checked"),
             s("name each path literally, relative to the command's directory or absolute"),
         ),
+        What::Arith(text) => (
+            format!(
+                "bash evaluates `{text}` from data, as arithmetic (where a value that holds `a[$(cmd)]` runs `cmd`) or \
+                 as a prompt (where `$(cmd)` runs), so what runs is only known when it runs"
+            ),
+            s("use literal numbers and text, or compute the value in its own command (`expr`, `awk`)"),
+        ),
+        What::ToolRuns(tool, why) => (
+            format!("`{tool}` runs a command that is only known when it runs ({why}), so no rule can check it"),
+            s("write the command it should run literally, or run it as a command of its own"),
+        ),
         What::CwdUnknown(path, why) => (
             format!("the command's directory is not known at this write (`{path}` as far as it shows): {why}"),
             s("write with an absolute path, or run the `cd` to an existing directory as its own command first"),

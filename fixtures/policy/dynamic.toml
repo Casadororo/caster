@@ -129,3 +129,43 @@ expect = "allow"
 command = "[ -d build ] && echo ok > build/log"
 expect = "allow"
 note = "`[` is the test command, not a glob"
+
+# SEC.c: bash evaluates a variable's value in arithmetic as an expression of its own, and a subscript there runs
+# its command substitutions (`a[$(cmd)]`), so arithmetic that may read data runs what the data holds.
+
+[[case]]
+command = "echo $((x))"
+expect = "deny"
+
+[[case]]
+command = "[[ 'a[$(rm -rf .caster)]' -eq 1 ]]"
+expect = "deny"
+
+[[case]]
+command = "let x=y"
+expect = "deny"
+
+[[case]]
+command = "sed 's/x/date/e' build/x"
+expect = "deny"
+note = "sed's e runs the pattern space"
+
+[[case]]
+command = "echo $((x))"
+actor = "orchestrator"
+expect = "allow"
+
+[[case]]
+command = "echo $((1 + 2)) && (( 3 > 2 ))"
+expect = "allow"
+note = "literal numbers"
+
+[[case]]
+command = "echo ${x@P}"
+expect = "deny"
+note = "a prompt expansion runs the $(cmd) its value holds"
+
+[[case]]
+command = "PS4='$(rm -rf .caster)' bash -xc true"
+expect = "deny"
+note = "set -x expands PS4 as a prompt"

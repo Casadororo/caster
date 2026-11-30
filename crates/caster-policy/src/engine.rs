@@ -155,6 +155,10 @@ pub(crate) enum What {
     /// A word of a command that may still be an owner command, which the shell may turn into other or several words
     /// (R-OWN-01).
     OwnerUnread(String),
+    /// sh arithmetic that may evaluate data, which runs any command substitution the data holds (SEC.c).
+    Arith(String),
+    /// A writing tool that runs a command only known when it runs, and why (SEC.c).
+    ToolRuns(String, &'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -469,6 +473,20 @@ impl<'a> View<'a> {
     fn segment(&self, segs: &[Seg], i: usize, st: &mut St, at: &At) -> Out {
         st.segments += 1;
         let seg = &segs[i];
+        // Arithmetic that may evaluate data runs what the data holds (SEC.c): a computed command, as `eval "$x"` is.
+        if let Some(text) = &seg.arith {
+            if self.kind.strict() {
+                return Out::Deny(hit(Rule::Dynamic, What::Arith(text.clone())));
+            }
+            return Out::Allow;
+        }
+        // `set -x` (here or in a bash that inherits it) expands `PS4` as a prompt before each command it traces, and
+        // a `$(cmd)` there runs `cmd`.
+        if self.kind.strict()
+            && let Some((k, v)) = seg.env.iter().find(|(k, v)| k == "PS4" && v.contains(['$', '`']))
+        {
+            return Out::Deny(hit(Rule::Dynamic, What::Arith(format!("{k}={v}"))));
+        }
         if seg.funcdef {
             st.lose_cwd(CWD_FUNCTION);
         }
@@ -605,6 +623,18 @@ impl<'a> View<'a> {
             return Out::Deny(hit(Rule::Dynamic, What::Dynamic));
         }
         take!(self.written_paths(seg, &name, &cwd, st, at));
+        // SEC.c: a command a writing tool runs for itself is checked as a command of its own.
+        if seg.dialect == Dialect::Sh || PROGRAM_WRITERS.contains(&name.as_str()) {
+            for run in tool_runs(&seg.words, &name) {
+                match run {
+                    ToolRun::Text(cmd) => take!(self.nested_here(&cmd, at, st)),
+                    ToolRun::Computed(why) if self.kind.strict() => {
+                        return Out::Deny(hit(Rule::Dynamic, What::ToolRuns(name.clone(), why)));
+                    }
+                    ToolRun::Computed(_) => {}
+                }
+            }
+        }
         take!(self.read_paths(seg, &name, &cwd, at));
         if matches!(
             name.as_str(),
@@ -986,6 +1016,52 @@ impl<'a> View<'a> {
                 {
                     return Out::Deny(self.not_placed(p, why));
                 }
+            }
+        }
+        // SEC.c: the paths other git commands write: an output file, an archive or bundle, a clone's directory, the
+        // paths a checkout or restore writes. A pathspec is git's: its globs reach below, and magic places it elsewhere
+        // than its text.
+        let (writes, unplaced) = git_written(sub, &seg.words[sub_index.min(seg.words.len())..]);
+        if let Some(why) = unplaced
+            && self.writes_guarded()
+        {
+            return Out::Deny(self.not_placed(&format!("git {sub}"), why));
+        }
+        // `--work-tree`, `--git-dir` (whose config can name any work tree) and `-c core.worktree` move the tree git
+        // writes and the directory it resolves paths from: a git command that writes under one cannot be placed.
+        let moved = call.globals.iter().find_map(|g| match g {
+            GitGlobal::WorkTree(_) => Some("--work-tree"),
+            GitGlobal::GitDir(_) => Some("--git-dir"),
+            GitGlobal::Config { key, .. } if key.eq_ignore_ascii_case("core.worktree") => Some("core.worktree"),
+            _ => None,
+        });
+        if let Some(how) = moved
+            && (!git_reads_only(sub, &call) || !writes.is_empty())
+            && self.writes_guarded()
+        {
+            return Out::Deny(self.not_placed(
+                &format!("git {how} {sub}"),
+                "moves the work tree git writes and resolves paths from",
+            ));
+        }
+        let relocated = call
+            .globals
+            .iter()
+            .any(|g| matches!(g, GitGlobal::Dir(_) | GitGlobal::WorkTree(_) | GitGlobal::GitDir(_)));
+        for gw in writes {
+            let w = if gw.pathspec {
+                if gw.word.text.starts_with(':') && self.writes_guarded() {
+                    return Out::Deny(self.not_placed(
+                        &gw.word.text,
+                        "a pathspec with magic names paths from elsewhere than its text",
+                    ));
+                }
+                pathspec_target(&gw.word)
+            } else {
+                gw.word
+            };
+            if let Some(h) = self.target(&w, gw.reach, true, seg.depth == 0 && !relocated, &dir, st, at) {
+                return Out::Deny(h);
             }
         }
         // Commands git runs for us.
@@ -1505,8 +1581,9 @@ impl<'a> View<'a> {
         }
         let unpacks = EXTRACTORS.contains(&name) || name == "expand-archive";
         let targets = write_targets(seg, name);
-        // The archive tools are programs, read alike from any shell; the other options are sh's.
-        if (seg.dialect == Dialect::Sh || EXTRACTORS.contains(&name) || OTHER_UNPACKERS.contains(&name))
+        // The archive tools and the other writing programs are read alike from any shell; the other options are
+        // sh's.
+        if (seg.dialect == Dialect::Sh || PROGRAM_WRITERS.contains(&name) || OTHER_UNPACKERS.contains(&name))
             && self.writes_guarded()
         {
             let why = if other_unpack(&seg.words, name) || (!targets.is_empty() && archive_anywhere(&seg.words, name)) {
@@ -1514,7 +1591,7 @@ impl<'a> View<'a> {
             } else if !targets.is_empty() && option_unplaced(&seg.words, name) {
                 Some("an option whose path this check cannot place")
             } else {
-                None
+                writer_unplaced(&seg.words, name)
             };
             if let Some(why) = why {
                 return Out::Deny(self.not_placed(name, why));
@@ -2317,11 +2394,24 @@ fn message_value_indexes(seg: &Seg, name: &str) -> Vec<usize> {
 /// The files a command writes, as the lexer identifies them (redirections are handled separately).
 fn write_targets(seg: &Seg, name: &str) -> Vec<(Word, Reach)> {
     let words = &seg.words;
-    match seg.dialect {
+    let mut out = match seg.dialect {
         Dialect::Pwsh => pwsh_write_targets(words, name),
         Dialect::Cmd => cmd_write_targets(words, name),
         Dialect::Sh => sh_write_targets(words, name),
+    };
+    // SEC.c: tar's archive defaults to `$TAPE`, which an environment prefix may name.
+    if matches!(name, "tar" | "bsdtar" | "gtar")
+        && let Some((_, tape)) = seg.env.iter().rev().find(|(k, _)| k == "TAPE")
+    {
+        out.push((
+            Word {
+                dynamic: tape.contains(['$', '`']),
+                ..Word::lit(tape.clone())
+            },
+            Reach::File,
+        ));
     }
+    out
 }
 
 /// Positional arguments, skipping options and the values of the options in `with_value`.
@@ -2404,6 +2494,18 @@ fn cluster_values(words: &[Word], letter: char) -> Vec<Word> {
                 });
             }
         }
+    }
+    out
+}
+
+/// [`opt_values`], and the values of the short option bundled after other letters ([`cluster_values`]: `-fo file`,
+/// `-sd dir`), for the tools whose targets only add checks (SEC.c).
+fn opt_all(words: &[Word], short: &str, long: &str) -> Vec<Word> {
+    let mut out = opt_values(words, short, long);
+    if short.len() == 2
+        && let Some(letter) = short.chars().nth(1)
+    {
+        out.extend(cluster_values(words, letter));
     }
     out
 }
@@ -2498,25 +2600,7 @@ fn sh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
             }
             out
         }
-        "sed" => {
-            let in_place = words.iter().skip(1).any(|w| {
-                let t = w.text.as_str();
-                t.starts_with("--in-place")
-                    || long_opt(t, "--in-place").is_some()
-                    || (t.starts_with('-') && !t.starts_with("--") && t.contains('i'))
-            });
-            if !in_place {
-                return Vec::new();
-            }
-            let scripted = words.iter().any(|w| {
-                matches!(w.text.as_str(), "-e" | "-f" | "--expression" | "--file")
-                    || w.text.starts_with("--expression=")
-                    || w.text.starts_with("--file=")
-            });
-            let pos = positionals(words, &["-e", "-f", "--expression", "--file", "-l", "--line-length"]);
-            let skip = usize::from(!scripted);
-            all(pos.into_iter().skip(skip).collect(), Reach::File)
-        }
+        "sed" => sed_targets(words),
         "dd" => words
             .iter()
             .skip(1)
@@ -2567,20 +2651,44 @@ fn sh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
             out
         }
         "tar" | "bsdtar" | "gtar" => {
-            let extract = words.iter().skip(1).any(|w| {
-                long_opt(&w.text, "--extract").is_some()
-                    || long_opt(&w.text, "--get").is_some()
-                    || (!w.text.starts_with("--")
-                        && w.text
-                            .trim_start_matches('-')
-                            .starts_with(|c: char| c.is_ascii_alphabetic())
-                        && w.text.contains('x'))
-            });
-            if !extract {
-                return Vec::new();
+            let letters = tar_letters(words);
+            let long = |l: &str| words.iter().skip(1).any(|w| long_opt(&w.text, l).is_some());
+            let mut out = Vec::new();
+            if letters.contains('x') || long("--extract") || long("--get") {
+                // The members land below the directory, the cwd without `-C` (anywhere with -P: archive_anywhere).
+                out.extend(archive_dest(opt_values(words, "-C", "--directory")));
             }
-            // The members land below the directory, the cwd without `-C` (anywhere with -P: archive_anywhere).
-            archive_dest(opt_values(words, "-C", "--directory"))
+            // SEC.c: creating, appending to, updating or deleting from an archive writes the archive file.
+            if letters.contains(['c', 'r', 'u', 'A'])
+                || [
+                    "--create",
+                    "--append",
+                    "--update",
+                    "--catenate",
+                    "--concatenate",
+                    "--delete",
+                ]
+                .iter()
+                .any(|l| long(l))
+            {
+                out.extend(tar_archives(words).into_iter().map(|w| (w, Reach::File)));
+            }
+            // The snapshot file of an incremental archive and the index file are written in any mode.
+            for (s, l) in [("-g", "--listed-incremental"), ("", "--index-file")] {
+                out.extend(opt_values(words, s, l).into_iter().map(|w| (w, Reach::File)));
+            }
+            out.extend(cluster_values(words, 'g').into_iter().map(|w| (w, Reach::File)));
+            // `--remove-files` removes what it archived: every word that names no option is a tree it may remove.
+            if long("--remove-files") {
+                out.extend(
+                    words
+                        .iter()
+                        .skip(1)
+                        .filter(|w| !w.text.starts_with('-') || w.first_quoted)
+                        .map(|w| (w.clone(), Reach::Tree)),
+                );
+            }
+            out
         }
         // Listing, testing, printing members or the comment writes no file: an option word of those letters alone
         // (not `-dl`, whose `l` is the directory `-d` names).
@@ -2598,37 +2706,235 @@ fn sh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
         "unzip" => archive_dest(opt_values(words, "-d", "--directory")),
         "7z" | "7za" | "7zr" | "7zz" | "7zzs" => {
             // The command is the first word that is not a switch; commands and switches take any case.
-            let command = words.iter().skip(1).find(|w| !w.text.starts_with('-'));
-            if !command.is_some_and(|w| matches!(w.text.to_ascii_lowercase().as_str(), "x" | "e")) {
-                return Vec::new();
+            let pos: Vec<&Word> = words.iter().skip(1).filter(|w| !w.text.starts_with('-')).collect();
+            let command = pos.first().map(|w| w.text.to_ascii_lowercase()).unwrap_or_default();
+            let switch = |p: &str| -> Vec<Word> {
+                words
+                    .iter()
+                    .skip(1)
+                    .filter(|w| w.text.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))
+                    .map(|w| Word {
+                        text: w.text.get(p.len()..).unwrap_or_default().to_string(),
+                        ..w.clone()
+                    })
+                    .collect()
+            };
+            match command.as_str() {
+                "x" | "e" => archive_dest(switch("-o")),
+                // SEC.c: adding to, updating, deleting from or renaming in an archive writes it (with `.7z` when
+                // its name has no extension), and its working copy goes to `-w`'s directory; `-sdel` removes what
+                // it added.
+                "a" | "u" | "d" | "rn" => {
+                    let mut out = Vec::new();
+                    if let Some(archive) = pos.get(1) {
+                        out.push(((*archive).clone(), Reach::File));
+                        out.extend(with_extension(archive, ".7z").map(|w| (w, Reach::File)));
+                    }
+                    out.extend(
+                        switch("-w")
+                            .into_iter()
+                            .filter(|w| !w.text.is_empty())
+                            .map(|w| (w, Reach::Tree)),
+                    );
+                    if words.iter().any(|w| w.text.eq_ignore_ascii_case("-sdel")) {
+                        out.extend(pos.iter().skip(2).map(|w| ((*w).clone(), Reach::Tree)));
+                    }
+                    out
+                }
+                _ => Vec::new(),
             }
-            let dirs = words
-                .iter()
-                .skip(1)
-                .filter_map(|w| {
-                    w.text
-                        .strip_prefix("-o")
-                        .or_else(|| w.text.strip_prefix("-O"))
-                        .map(|d| Word {
-                            text: d.to_string(),
-                            ..w.clone()
-                        })
-                })
-                .collect();
-            archive_dest(dirs)
         }
         "jar" => {
-            let extract = words.iter().skip(1).any(|w| {
-                long_opt(&w.text, "--extract").is_some()
-                    || (!w.text.starts_with("--")
-                        && w.text.trim_start_matches('-').starts_with(char::is_alphabetic)
-                        && w.text.contains('x'))
-            });
-            if !extract {
+            let letters = jar_letters(words);
+            let long = |l: &str| words.iter().skip(1).any(|w| long_opt(&w.text, l).is_some());
+            let mut out = Vec::new();
+            if letters.contains('x') || long("--extract") {
+                out.extend(archive_dest(opt_values(words, "-C", "--dir")));
+            }
+            // SEC.c: creating or updating writes the jar file; an index goes into the jar `-i` names.
+            if letters.contains(['c', 'u']) || long("--create") || long("--update") {
+                out.extend(jar_archives(words).into_iter().map(|w| (w, Reach::File)));
+            }
+            out.extend(
+                opt_values(words, "", "--generate-index")
+                    .into_iter()
+                    .map(|w| (w, Reach::File)),
+            );
+            // `jar i x.jar`: the first word after an old-style bundle.
+            let bundle = usize::from(words.get(1).is_some_and(|w| !w.text.starts_with('-')));
+            if letters.contains('i')
+                && let Some(w) = positionals(words, &["-C", "-f", "-m", "-e"]).get(bundle)
+            {
+                out.push(((*w).clone(), Reach::File));
+            }
+            out
+        }
+        // SEC.c: archive creators. `zip` writes its archive (the first word that names no option, with `.zip`
+        // when its name has no extension), the copy `-O` names, the log `-lf` names and its temporary file in `-b`'s
+        // directory; `-m` removes what it added.
+        "zip" => {
+            let pos = positionals(words, ZIP_VALUES);
+            let mut out = Vec::new();
+            if let Some(archive) = pos.first().filter(|w| w.text != "-") {
+                out.push(((*archive).clone(), Reach::File));
+                out.extend(with_extension(archive, ".zip").map(|w| (w, Reach::File)));
+            }
+            for (s, l) in [("-O", "--output-file"), ("-lf", "--logfile-path")] {
+                out.extend(opt_all(words, s, l).into_iter().map(|w| (w, Reach::File)));
+            }
+            out.extend(
+                opt_all(words, "-b", "--temp-path")
+                    .into_iter()
+                    .map(|w| (temp_files(w, "zi"), Reach::File)),
+            );
+            if has_short(words, "m", &["--move"]) {
+                out.extend(pos.iter().skip(1).map(|w| ((*w).clone(), Reach::Tree)));
+            }
+            out
+        }
+        // `ar r|q|d|m|s archive`: the archive, after the member (`a`, `b`, `i`) and count (`N`) the letters take.
+        "ar" => {
+            let Some(op) = words.get(1) else {
+                return Vec::new();
+            };
+            let letters = op.text.trim_start_matches('-');
+            if op.text.starts_with("--") || !letters.contains(['r', 'q', 'd', 'm', 's']) {
                 return Vec::new();
             }
-            archive_dest(opt_values(words, "-C", "--dir"))
+            let skip = letters.chars().filter(|c| matches!(c, 'a' | 'b' | 'i' | 'N')).count();
+            words
+                .get(2 + skip)
+                .map(|w| vec![(w.clone(), Reach::File)])
+                .unwrap_or_default()
         }
+        // `cpio -o -F archive` writes the archive; `cpio -p dir` copies into the directory.
+        "cpio" | "bsdcpio" => {
+            let mut out = Vec::new();
+            if has_short(words, "o", &["--create"]) {
+                for w in opt_all(words, "-F", "--file")
+                    .into_iter()
+                    .chain(opt_all(words, "-O", ""))
+                {
+                    out.push((w, Reach::File));
+                }
+            }
+            if has_short(words, "p", &["--pass-through"])
+                && let Some(dir) = positionals(words, &["-F", "-O", "-I", "-H", "-R", "-E", "-M", "-C"]).first()
+            {
+                out.push(((*dir).clone(), Reach::Tree));
+            }
+            out
+        }
+        "pax" if has_short(words, "w", &[]) => opt_all(words, "-f", "").into_iter().map(|w| (w, Reach::File)).collect(),
+        // `rar a|u|f|m|d|c|k|rn|s archive`: the archive (with `.rar` when its name has no extension); `cw` writes
+        // the comment to a file; `m` and `-df` remove what was added.
+        "rar" => {
+            let pos: Vec<&Word> = words.iter().skip(1).filter(|w| !w.text.starts_with('-')).collect();
+            let command = pos.first().map(|w| w.text.to_ascii_lowercase()).unwrap_or_default();
+            let mut out = Vec::new();
+            if matches!(
+                command.as_str(),
+                "a" | "c" | "ch" | "cw" | "d" | "f" | "k" | "m" | "rn" | "rr" | "rv" | "s" | "u"
+            ) && let Some(archive) = pos.get(1)
+            {
+                out.push(((*archive).clone(), Reach::File));
+                out.extend(with_extension(archive, ".rar").map(|w| (w, Reach::File)));
+            }
+            if command == "cw"
+                && let Some(file) = pos.get(2)
+            {
+                out.push(((*file).clone(), Reach::File));
+            }
+            if command == "m" || words.iter().any(|w| w.text.eq_ignore_ascii_case("-df")) {
+                out.extend(pos.iter().skip(2).map(|w| ((*w).clone(), Reach::Tree)));
+            }
+            out
+        }
+        _ if squeezer(name).is_some() => squeeze_targets(words, name),
+        // SEC.c: the text tools that write a file they are given.
+        "sort" | "shuf" | "iconv" => {
+            let mut out: Vec<(Word, Reach)> = opt_values(words, "-o", "--output")
+                .into_iter()
+                .chain(cluster_values(words, 'o'))
+                .map(|w| (w, Reach::File))
+                .collect();
+            // sort's temporary files go to `-T`'s directory, named `sortXXXXXX`; Windows' sort.exe takes `/o file`
+            // and `/t dir`.
+            if name == "sort" {
+                out.extend(
+                    opt_all(words, "-T", "--temporary-directory")
+                        .into_iter()
+                        .map(|w| (temp_files(w, "sort"), Reach::File)),
+                );
+                out.extend(sort_spelled_out(words));
+            }
+            out
+        }
+        // `uniq [input [output]]`: every word after the first may be the output (a value bundled after other
+        // letters, `-cf 1`, reads as a word here).
+        "uniq" => all(
+            positionals(
+                words,
+                &["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"],
+            )
+            .into_iter()
+            .skip(1)
+            .collect(),
+            Reach::File,
+        ),
+        "sponge" => all(positionals(words, &[]).into_iter().take(1).collect(), Reach::File),
+        // SEC.c: the binary tools that rewrite the files they are given in place: `gzexe` (keeping `file~`),
+        // `strip` and `ranlib`; `objcopy in [out]`, whose input is its output without `out`, and the files
+        // `--dump-section name=file` writes. An option value read as a file here only adds a check.
+        "gzexe" => positionals(words, &[])
+            .into_iter()
+            .flat_map(|w| {
+                let backup = Word {
+                    text: format!("{}~", w.text),
+                    ..w.clone()
+                };
+                [(w.clone(), Reach::File), (backup, Reach::File)]
+            })
+            .collect(),
+        "strip" | "ranlib" | "objcopy" => {
+            let mut out = all(positionals(words, &["-o"]), Reach::File);
+            out.extend(opt_all(words, "-o", "").into_iter().map(|w| (w, Reach::File)));
+            for dump in opt_values(words, "", "--dump-section") {
+                let file = dump.text.split_once('=').map_or(dump.text.as_str(), |(_, f)| f);
+                out.push((
+                    Word {
+                        text: file.to_string(),
+                        ..dump.clone()
+                    },
+                    Reach::File,
+                ));
+            }
+            out
+        }
+        // `split [file [prefix]]` and `csplit -f prefix`: files named by the prefix (`x` and `xx` by default), each
+        // word after split's first a possible prefix.
+        "split" | "csplit" => {
+            let mut prefixes: Vec<Word> = if name == "split" {
+                positionals(words, SPLIT_VALUES).into_iter().skip(1).cloned().collect()
+            } else {
+                opt_all(words, "-f", "--prefix")
+            };
+            prefixes.push(Word::lit(if name == "split" { "x" } else { "xx" }));
+            prefixes
+                .into_iter()
+                .map(|p| {
+                    (
+                        Word {
+                            text: format!("{}*", p.text),
+                            glob: true,
+                            ..p
+                        },
+                        Reach::File,
+                    )
+                })
+                .collect()
+        }
+        "patch" => patch_targets(words),
         _ => Vec::new(),
     }
 }
@@ -2711,7 +3017,7 @@ fn opt_values(words: &[Word], short: &str, long: &str) -> Vec<Word> {
                 out.push(v.clone());
             }
         };
-        if t == short {
+        if !short.is_empty() && t == short {
             next(&mut out);
             i += 2;
             continue;
@@ -2740,13 +3046,1327 @@ fn option_unplaced(words: &[Word], name: &str) -> bool {
         "cp" | "mv" | "install" | "ln" | "link" => tangled(words, 't'),
         "tar" | "bsdtar" | "gtar" => {
             let bundle = words.get(1).filter(|w| !w.text.starts_with('-'));
+            // `--file` is an option of its own, not an abbreviation of `--files-from` (SEC.c).
+            let file_list = words.iter().skip(1).take_while(|w| w.text != "--").any(|w| {
+                let t = w.text.as_str();
+                (t.starts_with("-T") && !t.starts_with("--"))
+                    || (long_opt(t, "--files-from").is_some() && t.split('=').next() != Some("--file"))
+            });
             tangled(words, 'C')
                 || tangled(words, 'T')
                 || bundle.is_some_and(|b| b.text.contains(['C', 'T']))
-                || !opt_values(words, "-T", "--files-from").is_empty()
+                || file_list
         }
         "unzip" => tangled(words, 'd'),
         _ => false,
+    }
+}
+
+/// tar's short options that take a value, GNU's and bsdtar's.
+const TAR_VALUE_LETTERS: &str = "bCfFgHIKLNsTVX";
+
+/// The mode and option letters of a tar command line: the old-style bundle (a first word without `-`) and each
+/// cluster of short options up to its first letter that takes a value (the rest of the cluster is that value). A
+/// positional word is not read (SEC.c: `tar -czf a.tgz build/x` is no extraction).
+fn tar_letters(words: &[Word]) -> String {
+    let mut out = String::new();
+    for (i, w) in words.iter().enumerate().skip(1) {
+        let t = w.text.as_str();
+        if t == "--" {
+            break;
+        }
+        if i == 1 && !t.starts_with('-') {
+            out.push_str(t);
+            continue;
+        }
+        if t.len() > 1 && t.starts_with('-') && !t.starts_with("--") {
+            for c in t[1..].chars() {
+                out.push(c);
+                if TAR_VALUE_LETTERS.contains(c) {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The archive files a tar command line names (`-f`, `--file`, `-cvf a.tar`, `cvf a.tar`), not standard output
+/// (`-`). An old-style bundle's letters that take a value take the next words in their order (`cbf 20 a.tar`).
+fn tar_archives(words: &[Word]) -> Vec<Word> {
+    let mut out = opt_values(words, "-f", "--file");
+    out.extend(cluster_values(words, 'f'));
+    if let Some(bundle) = words.get(1).filter(|w| !w.text.starts_with('-')) {
+        let mut next = 2;
+        for c in bundle.text.chars() {
+            if TAR_VALUE_LETTERS.contains(c) {
+                if c == 'f'
+                    && let Some(w) = words.get(next)
+                {
+                    out.push(w.clone());
+                }
+                next += 1;
+            }
+        }
+    }
+    out.retain(|w| w.text != "-");
+    out
+}
+
+/// A name with `ext` added when its last component has no extension: the archive a tool writes for that name
+/// (`zip x` writes `x.zip`).
+fn with_extension(w: &Word, ext: &str) -> Option<Word> {
+    let base = w.text.rsplit(['/', '\\']).next().unwrap_or("");
+    (!base.is_empty() && !base.contains('.')).then(|| Word {
+        text: format!("{}{ext}", w.text),
+        ..w.clone()
+    })
+}
+
+/// jar's mode and option letters, read as [`tar_letters`] reads tar's (`f`, `m`, `e` and `C` take a value).
+fn jar_letters(words: &[Word]) -> String {
+    let mut out = String::new();
+    for (i, w) in words.iter().enumerate().skip(1) {
+        let t = w.text.as_str();
+        if t.starts_with("--") {
+            continue;
+        }
+        let cluster = match t.strip_prefix('-') {
+            Some(c) => c,
+            None if i == 1 => t,
+            None => continue,
+        };
+        for c in cluster.chars() {
+            out.push(c);
+            if "fmeC".contains(c) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The jar file a jar command line writes: `-f`, `--file`, a cluster's `f`, or an old-style bundle's `f`, which
+/// takes the next word in the order of the bundle's `f`, `m` and `e`.
+fn jar_archives(words: &[Word]) -> Vec<Word> {
+    let mut out = opt_values(words, "-f", "--file");
+    out.extend(cluster_values(words, 'f'));
+    if let Some(bundle) = words.get(1).filter(|w| !w.text.starts_with('-')) {
+        let mut next = 2;
+        for c in bundle.text.chars() {
+            if "fme".contains(c) {
+                if c == 'f'
+                    && let Some(w) = words.get(next)
+                {
+                    out.push(w.clone());
+                }
+                next += 1;
+            }
+        }
+    }
+    out.retain(|w| w.text != "-");
+    out
+}
+
+/// zip's options that take the next word as their value.
+const ZIP_VALUES: &[&str] = &[
+    "-b",
+    "--temp-path",
+    "-n",
+    "--suffixes",
+    "-t",
+    "--from-date",
+    "-tt",
+    "--before-date",
+    "-P",
+    "--password",
+    "-Z",
+    "--compression-method",
+    "-s",
+    "--split-size",
+    "-TT",
+    "--unzip-command",
+    "-O",
+    "--output-file",
+    "-lf",
+    "--logfile-path",
+    "-ds",
+    "--dot-size",
+];
+
+/// split's options that take the next word as their value.
+const SPLIT_VALUES: &[&str] = &[
+    "-a",
+    "--suffix-length",
+    "-b",
+    "--bytes",
+    "-C",
+    "--line-bytes",
+    "-l",
+    "--lines",
+    "-n",
+    "--number",
+    "-t",
+    "--separator",
+    "--additional-suffix",
+    "--filter",
+];
+
+/// A compressor or decompressor that writes a file named after each input (SEC.c): its default suffix, whether
+/// the name decompresses, and whether it removes its input by default.
+fn squeezer(name: &str) -> Option<(&'static str, bool, bool)> {
+    Some(match name {
+        "gzip" | "pigz" => (".gz", false, true),
+        "gunzip" | "unpigz" => (".gz", true, true),
+        "bzip2" | "pbzip2" | "lbzip2" => (".bz2", false, true),
+        "bunzip2" => (".bz2", true, true),
+        "xz" | "pxz" => (".xz", false, true),
+        "unxz" => (".xz", true, true),
+        "lzma" => (".lzma", false, true),
+        "unlzma" => (".lzma", true, true),
+        "lzip" | "plzip" => (".lz", false, true),
+        "lunzip" => (".lz", true, true),
+        "compress" => (".Z", false, true),
+        "uncompress" => (".Z", true, true),
+        "zstd" | "zstdmt" | "pzstd" => (".zst", false, false),
+        "unzstd" => (".zst", true, false),
+        "lz4" => (".lz4", false, false),
+        "unlz4" => (".lz4", true, false),
+        "brotli" => (".br", false, false),
+        "lzop" => (".lzo", false, false),
+        "pack" => (".z", false, true),
+        "unpack" => (".z", true, true),
+        _ => return None,
+    })
+}
+
+/// A compressor's options that take the next word as their value (only those that surely do: an option missing here
+/// makes its value read as a file, which only adds a check).
+fn squeeze_values(name: &str) -> &'static [&'static str] {
+    match name {
+        "gzip" | "gunzip" => &["-S", "--suffix"],
+        "pigz" | "unpigz" => &[
+            "-S",
+            "--suffix",
+            "-b",
+            "--blocksize",
+            "-p",
+            "--processes",
+            "-I",
+            "--iterations",
+            "-J",
+            "--maxsplits",
+        ],
+        "lbzip2" => &["-n"],
+        "xz" | "pxz" | "unxz" | "lzma" | "unlzma" => &[
+            "-S",
+            "--suffix",
+            "-F",
+            "--format",
+            "-C",
+            "--check",
+            "-T",
+            "--threads",
+            "-M",
+            "--memlimit",
+            "--memory",
+        ],
+        "lzip" | "plzip" => &[
+            "-o",
+            "--output",
+            "-b",
+            "--member-size",
+            "-S",
+            "--volume-size",
+            "-m",
+            "--match-length",
+            "-s",
+            "--dictionary-size",
+            "-n",
+            "--threads",
+        ],
+        "compress" | "uncompress" => &["-b"],
+        "zstd" | "zstdmt" | "pzstd" | "unzstd" => &["-o", "-D", "--output-dir-flat", "--output-dir-mirror"],
+        "brotli" => &[
+            "-o",
+            "--output",
+            "-q",
+            "--quality",
+            "-w",
+            "--lgwin",
+            "-S",
+            "--suffix",
+            "-D",
+            "--dictionary",
+        ],
+        "lzop" => &["-o", "--output", "-S", "--suffix"],
+        _ => &[],
+    }
+}
+
+/// What a compressor or decompressor writes (SEC.c): for each input, the output named after it (the suffix added,
+/// or removed with `.tar` for `.tgz`-style names), unless `-c` sends it to standard output or `-t` and `-l` only test
+/// and list; the input itself when the tool removes it (gzip's family unless `-k`, the others with `--rm`); a whole
+/// tree with `-r`; and the file or directory an output option names (`-o`, `--output-dir-flat`, lzop's `-p`, lz4's
+/// second word).
+fn squeeze_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
+    let Some((default_suffix, un, removes)) = squeezer(name) else {
+        return Vec::new();
+    };
+    let short = |letters: &str, longs: &[&str]| has_short(words, letters, longs);
+    let decompress =
+        un || short("d", &["--decompress", "--uncompress"]) || (name == "lzop" && short("x", &["--extract"]));
+    let test_or_list = if matches!(name, "lz4" | "unlz4") {
+        short("t", &["--test", "--list"])
+    } else {
+        short("tl", &["--test", "--list"])
+    };
+    let outputs: Vec<Word> = if matches!(
+        name,
+        "zstd" | "zstdmt" | "pzstd" | "unzstd" | "brotli" | "lzop" | "lzip" | "plzip"
+    ) {
+        opt_all(words, "-o", "--output")
+    } else {
+        Vec::new()
+    };
+    let mut dirs: Vec<Word> = ["--output-dir-flat", "--output-dir-mirror"]
+        .iter()
+        .flat_map(|l| opt_values(words, "", l))
+        .collect();
+    if name == "lzop" {
+        dirs.extend(opt_values(words, "-p", "--path"));
+    }
+    let stdout = short("c", &["--stdout", "--to-stdout"]);
+    if test_or_list || (stdout && outputs.is_empty() && dirs.is_empty()) {
+        return Vec::new();
+    }
+    let removes = (removes && !short("k", &["--keep"]))
+        || short("", &["--rm"])
+        || (name == "brotli" && short("j", &[]))
+        || (name == "lzop" && short("U", &["--unlink", "--delete"]));
+    let recursive = short("r", &["--recursive"]);
+    // Every suffix `-S` may name (a value bundled after other letters included) and the default one.
+    let mut suffixes: Vec<String> = opt_all(words, "-S", "--suffix")
+        .into_iter()
+        .map(|w| w.text)
+        .filter(|s| !s.is_empty())
+        .collect();
+    suffixes.push(default_suffix.to_string());
+    let mut inputs = positionals(words, squeeze_values(name));
+    let mut out: Vec<(Word, Reach)> = Vec::new();
+    let mut explicit = !outputs.is_empty() || !dirs.is_empty();
+    if matches!(name, "lz4" | "unlz4") && !short("m", &["--multiple"]) && inputs.len() == 2 {
+        out.push((inputs[1].clone(), Reach::File));
+        inputs.truncate(1);
+        explicit = true;
+    }
+    let named = |w: &Word, text: String| Word { text, ..w.clone() };
+    for p in inputs.into_iter().filter(|w| w.text != "-") {
+        if recursive {
+            out.push((p.clone(), Reach::Tree));
+            continue;
+        }
+        if removes {
+            out.push((p.clone(), Reach::File));
+        }
+        if explicit {
+            continue;
+        }
+        if decompress {
+            // The name without its last extension, or without a suffix it ends with; `.tgz`-style names give `.tar`.
+            let base_at = p.text.rfind(['/', '\\']).map_or(0, |i| i + 1);
+            let mut stems: Vec<&str> = p
+                .text
+                .rfind('.')
+                .filter(|i| *i > base_at)
+                .map(|i| &p.text[..i])
+                .into_iter()
+                .collect();
+            stems.extend(
+                suffixes
+                    .iter()
+                    .filter(|s| p.text.len() > s.len() && p.text.ends_with(s.as_str()))
+                    .map(|s| &p.text[..p.text.len() - s.len()]),
+            );
+            for stem in stems {
+                out.push((named(p, stem.to_string()), Reach::File));
+                out.push((named(p, format!("{stem}.tar")), Reach::File));
+            }
+        } else {
+            for s in &suffixes {
+                out.push((named(p, format!("{}{s}", p.text)), Reach::File));
+            }
+        }
+    }
+    out.extend(outputs.into_iter().filter(|w| w.text != "-").map(|w| (w, Reach::File)));
+    out.extend(dirs.into_iter().map(|w| (w, Reach::Tree)));
+    out
+}
+
+/// A sed command line, read as GNU sed's getopt reads it: the scripts (`-e`, `--expression`, else the first word
+/// that names no option), whether one comes from a file (`-f`), in-place editing and its backup suffix (`-i[SUF]`,
+/// `--in-place[=SUF]`, the rest of a cluster after `i`), `--sandbox` (which refuses `w`, `r` and `e`), and the files.
+struct SedLine {
+    scripts: Vec<Word>,
+    script_file: bool,
+    in_place: bool,
+    suffix: Option<Word>,
+    sandbox: bool,
+    files: Vec<Word>,
+}
+
+fn sed_line(words: &[Word]) -> SedLine {
+    let mut line = SedLine {
+        scripts: Vec::new(),
+        script_file: false,
+        in_place: false,
+        suffix: None,
+        sandbox: false,
+        files: Vec::new(),
+    };
+    let attached = |w: &Word, v: &str| Word {
+        text: v.to_string(),
+        ..w.clone()
+    };
+    let mut positional = Vec::new();
+    let mut end = false;
+    let mut i = 1;
+    while i < words.len() {
+        let w = &words[i];
+        let t = w.text.as_str();
+        i += 1;
+        // A quoted `"-i"` is an option too: the shell removes the quotes, and getopt reads options anywhere.
+        if end || !t.starts_with('-') || t == "-" {
+            positional.push(w.clone());
+            continue;
+        }
+        if t == "--" {
+            end = true;
+            continue;
+        }
+        if t.starts_with("--") {
+            let mut value = |line: &mut SedLine, script: bool, v: Option<&str>| {
+                let got = match v {
+                    Some(v) => Some(attached(w, v)),
+                    None => {
+                        i += 1;
+                        words.get(i - 1).cloned()
+                    }
+                };
+                if script {
+                    line.scripts.extend(got);
+                }
+            };
+            if let Some(v) = long_opt(t, "--expression") {
+                value(&mut line, true, v);
+            } else if let Some(v) = long_opt(t, "--file") {
+                line.script_file = true;
+                value(&mut line, false, v);
+            } else if let Some(v) = long_opt(t, "--line-length") {
+                value(&mut line, false, v);
+            } else if let Some(v) = long_opt(t, "--in-place") {
+                line.in_place = true;
+                line.suffix = v.map(|v| attached(w, v));
+            } else if long_opt(t, "--sandbox").is_some() {
+                line.sandbox = true;
+            }
+            continue;
+        }
+        let chars: Vec<char> = t[1..].chars().collect();
+        for (k, c) in chars.iter().enumerate() {
+            let rest: String = chars[k + 1..].iter().collect();
+            match c {
+                'e' | 'f' | 'l' => {
+                    let v = if rest.is_empty() {
+                        i += 1;
+                        words.get(i - 1).cloned()
+                    } else {
+                        Some(attached(w, &rest))
+                    };
+                    match c {
+                        'e' => line.scripts.extend(v),
+                        'f' => line.script_file = true,
+                        _ => {}
+                    }
+                    break;
+                }
+                'i' => {
+                    line.in_place = true;
+                    if !rest.is_empty() {
+                        line.suffix = Some(attached(w, &rest));
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    if line.scripts.is_empty() && !line.script_file && !positional.is_empty() {
+        line.scripts.push(positional.remove(0));
+    }
+    line.files = positional;
+    line
+}
+
+/// Why a sed script cannot be read for the files it writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SedUnread {
+    /// `e` or `s///e` runs text the script builds as a command.
+    Exec,
+    /// A command this reading does not know.
+    Unknown,
+}
+
+/// The files a sed script writes: `w file`, `W file` and the `w file` flag of `s`, each to the end of its line
+/// (SEC.c). A script it cannot read, or one that runs a command, is an error.
+fn sed_script(script: &str) -> Result<Vec<String>, SedUnread> {
+    let c: Vec<char> = script.chars().collect();
+    let n = c.len();
+    let mut i = 0;
+    let mut out = Vec::new();
+    let blanks = |i: &mut usize| {
+        while *i < n && (c[*i] == ' ' || c[*i] == '\t') {
+            *i += 1;
+        }
+    };
+    let line_rest = |i: &mut usize| -> String {
+        let from = *i;
+        while *i < n && c[*i] != '\n' {
+            *i += 1;
+        }
+        c[from..*i].iter().collect::<String>().trim_start().to_string()
+    };
+    // Through the closing delimiter of a regex or a replacement, escapes included.
+    let delimited = |i: &mut usize, d: char| -> Result<(), SedUnread> {
+        while *i < n {
+            let x = c[*i];
+            *i += 1;
+            if x == '\\' {
+                *i += 1;
+            } else if x == d {
+                return Ok(());
+            }
+        }
+        Err(SedUnread::Unknown)
+    };
+    let address = |i: &mut usize| -> Result<(), SedUnread> {
+        match c.get(*i) {
+            Some(d) if d.is_ascii_digit() => {
+                while *i < n && (c[*i].is_ascii_digit() || c[*i] == '~') {
+                    *i += 1;
+                }
+            }
+            Some('$') => *i += 1,
+            Some('/') => {
+                *i += 1;
+                delimited(i, '/')?;
+                while *i < n && matches!(c[*i], 'I' | 'M') {
+                    *i += 1;
+                }
+            }
+            Some('\\') => {
+                let d = *c.get(*i + 1).ok_or(SedUnread::Unknown)?;
+                *i += 2;
+                delimited(i, d)?;
+                while *i < n && matches!(c[*i], 'I' | 'M') {
+                    *i += 1;
+                }
+            }
+            Some('+' | '~') => {
+                *i += 1;
+                while *i < n && c[*i].is_ascii_digit() {
+                    *i += 1;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    loop {
+        while i < n && (c[i].is_whitespace() || c[i] == ';' || c[i] == '}') {
+            i += 1;
+        }
+        if i >= n {
+            return Ok(out);
+        }
+        address(&mut i)?;
+        blanks(&mut i);
+        if c.get(i) == Some(&',') {
+            i += 1;
+            blanks(&mut i);
+            address(&mut i)?;
+        }
+        blanks(&mut i);
+        while c.get(i) == Some(&'!') {
+            i += 1;
+            blanks(&mut i);
+        }
+        let Some(&cmd) = c.get(i) else {
+            return Err(SedUnread::Unknown);
+        };
+        i += 1;
+        match cmd {
+            '{' => {}
+            '#' | ':' | 'r' | 'R' | 'v' => {
+                line_rest(&mut i);
+            }
+            'b' | 't' | 'T' => {
+                while i < n && c[i] != ';' && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            // Text to the end of the line, and the next lines after a trailing backslash.
+            'a' | 'i' | 'c' => loop {
+                let text = line_rest(&mut i);
+                if !text.ends_with('\\') || i >= n {
+                    break;
+                }
+                i += 1;
+            },
+            'w' | 'W' => out.push(line_rest(&mut i)),
+            'e' => return Err(SedUnread::Exec),
+            's' | 'y' => {
+                let d = *c.get(i).ok_or(SedUnread::Unknown)?;
+                if d == '\n' || d == '\\' {
+                    return Err(SedUnread::Unknown);
+                }
+                i += 1;
+                delimited(&mut i, d)?;
+                delimited(&mut i, d)?;
+                if cmd == 's' {
+                    while i < n {
+                        match c[i] {
+                            'g' | 'p' | 'i' | 'I' | 'm' | 'M' | '0'..='9' => i += 1,
+                            'e' => return Err(SedUnread::Exec),
+                            'w' => {
+                                i += 1;
+                                out.push(line_rest(&mut i));
+                                break;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+            }
+            'q' | 'Q' | 'l' | 'L' => {
+                blanks(&mut i);
+                while i < n && c[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            '=' | 'd' | 'D' | 'g' | 'G' | 'h' | 'H' | 'n' | 'N' | 'p' | 'P' | 'x' | 'z' | 'F' => {}
+            _ => return Err(SedUnread::Unknown),
+        }
+    }
+}
+
+/// What sed writes: each file it edits in place, with its backup (the suffix added, or `*` in it replaced by the
+/// file's name, read from the cwd and from the file's directory), and the files its scripts' `w` commands name.
+fn sed_targets(words: &[Word]) -> Vec<(Word, Reach)> {
+    let line = sed_line(words);
+    let mut out = Vec::new();
+    if line.in_place {
+        for f in &line.files {
+            out.push((f.clone(), Reach::File));
+            let Some(s) = line.suffix.as_ref().filter(|s| !s.text.is_empty()) else {
+                continue;
+            };
+            let named = |text: String| Word {
+                text,
+                dynamic: f.dynamic || s.dynamic,
+                glob: f.glob || s.glob,
+                ..f.clone()
+            };
+            if s.text.contains('*') {
+                let (dir, base) = match f.text.rfind(['/', '\\']) {
+                    Some(i) => (&f.text[..=i], &f.text[i + 1..]),
+                    None => ("", f.text.as_str()),
+                };
+                let backup = s.text.replace('*', base);
+                out.push((named(format!("{dir}{backup}")), Reach::File));
+                out.push((named(backup), Reach::File));
+            } else {
+                out.push((named(format!("{}{}", f.text, s.text)), Reach::File));
+            }
+        }
+    }
+    if !line.sandbox {
+        for s in &line.scripts {
+            for name in sed_script(&s.text).unwrap_or_default() {
+                out.push((
+                    Word {
+                        text: name,
+                        ..s.clone()
+                    },
+                    Reach::File,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// sort's output and temporary directory spelled out as words: `-o file`, `--output[=]file`, `-T dir`, and
+/// Windows' sort.exe `/o file` and `/t dir` (case-insensitive). From PowerShell and cmd only these are read, since a
+/// PowerShell parameter (`Sort-Object -Bottom`) is no cluster of letters.
+fn sort_spelled_out(words: &[Word]) -> Vec<(Word, Reach)> {
+    let mut out = Vec::new();
+    for (k, w) in words.iter().enumerate().skip(1) {
+        let lower = w.text.to_ascii_lowercase();
+        let reach = match lower.as_str() {
+            "-o" | "/o" | "/output" => Reach::File,
+            "-t" if w.text == "-T" => {
+                out.extend(words.get(k + 1).map(|v| (temp_files(v.clone(), "sort"), Reach::File)));
+                continue;
+            }
+            "/t" | "/temporary" => Reach::Tree,
+            _ => {
+                if let Some(Some(v)) = long_opt(&w.text, "--output") {
+                    out.push((
+                        Word {
+                            text: v.to_string(),
+                            ..w.clone()
+                        },
+                        Reach::File,
+                    ));
+                } else if long_opt(&w.text, "--output").is_some() {
+                    out.extend(words.get(k + 1).map(|v| (v.clone(), Reach::File)));
+                }
+                continue;
+            }
+        };
+        out.extend(words.get(k + 1).map(|v| (v.clone(), reach)));
+    }
+    out
+}
+
+/// The temporary files a tool makes in the directory it is given, named `<prefix>XXXXXX` (GNU sort's `-T`, zip's
+/// `-b`): so `sort -T .` reaches no protected path whose name does not start with `sort`.
+fn temp_files(dir: Word, prefix: &str) -> Word {
+    let sep = if dir.text.ends_with(['/', '\\']) { "" } else { "/" };
+    Word {
+        text: format!("{}{sep}{prefix}*", dir.text),
+        glob: true,
+        ..dir
+    }
+}
+
+/// patch's options that take the next word as their value.
+const PATCH_VALUES: &[&str] = &[
+    "-i",
+    "--input",
+    "-o",
+    "--output",
+    "-d",
+    "--directory",
+    "-p",
+    "--strip",
+    "-F",
+    "--fuzz",
+    "-r",
+    "--reject-file",
+    "-z",
+    "--suffix",
+    "-B",
+    "--prefix",
+    "-Y",
+    "--basename-prefix",
+    "-V",
+    "--version-control",
+    "-D",
+    "--ifdef",
+    "-g",
+    "--get",
+    "--quoting-style",
+    "--reject-format",
+    "--read-only",
+];
+
+/// What `patch FILE` writes (SEC.c): the file, its `.orig` backup and `.rej` rejects (or the names `-z`, `-B` and
+/// `-Y` make), the files `-o` and `-r` name, each read from the cwd and from below every directory `-d` may name. Every
+/// word that names no option may be the file (a value bundled after other letters, `-sd dir`, reads as a word here).
+/// Without a file, the patch names the files ([`writer_unplaced`]).
+fn patch_targets(words: &[Word]) -> Vec<(Word, Reach)> {
+    if words.iter().any(|w| long_opt(&w.text, "--dry-run").is_some()) {
+        return Vec::new();
+    }
+    let mut dirs: Vec<Option<Word>> = vec![None];
+    dirs.extend(opt_all(words, "-d", "--directory").into_iter().map(Some));
+    let at = |dir: &Option<Word>, w: &Word, text: &str| match dir {
+        Some(d) if !text.starts_with(['/', '\\']) => Word {
+            text: format!("{}/{text}", d.text),
+            dynamic: w.dynamic || d.dynamic,
+            glob: w.glob || d.glob,
+            ..w.clone()
+        },
+        _ => Word {
+            text: text.to_string(),
+            ..w.clone()
+        },
+    };
+    let suffixes = opt_all(words, "-z", "--suffix");
+    let prefixes = opt_all(words, "-B", "--prefix");
+    let base_prefixes = opt_all(words, "-Y", "--basename-prefix");
+    let mut files: Vec<(Word, String)> = Vec::new();
+    for file in positionals(words, PATCH_VALUES) {
+        let t = &file.text;
+        let (fdir, base) = match t.rfind(['/', '\\']) {
+            Some(i) => (&t[..=i], &t[i + 1..]),
+            None => ("", t.as_str()),
+        };
+        let mut names = vec![t.clone(), format!("{t}.orig"), format!("{t}.rej")];
+        names.extend(suffixes.iter().map(|s| format!("{t}{}", s.text)));
+        names.extend(prefixes.iter().map(|p| format!("{}{t}", p.text)));
+        names.extend(base_prefixes.iter().map(|p| format!("{fdir}{}{base}", p.text)));
+        files.extend(names.into_iter().map(|n| (file.clone(), n)));
+    }
+    for w in opt_all(words, "-o", "--output")
+        .into_iter()
+        .chain(opt_all(words, "-r", "--reject-file"))
+        .filter(|w| w.text != "-")
+    {
+        let text = w.text.clone();
+        files.push((w, text));
+    }
+    let mut out = Vec::new();
+    for dir in &dirs {
+        out.extend(files.iter().map(|(w, n)| (at(dir, w, n), Reach::File)));
+    }
+    out
+}
+
+/// Editors, which write whatever file their commands name.
+const EDITORS: &[&str] = &[
+    "ed", "red", "ex", "vi", "vim", "nvim", "view", "vimdiff", "nano", "emacs",
+];
+
+/// sh, and the programs of [`PROGRAM_WRITERS`] from any shell: a writing tool's shape whose files this check cannot
+/// place (SEC.c), and why.
+fn writer_unplaced(words: &[Word], name: &str) -> Option<&'static str> {
+    let short = |letters: &str, longs: &[&str]| has_short(words, letters, longs);
+    match name {
+        _ if EDITORS.contains(&name) => Some("an editor writes the files its commands name"),
+        "sed" => {
+            let line = sed_line(words);
+            if line.sandbox {
+                return None;
+            }
+            if line.script_file {
+                return Some("a sed script read from a file may write any file");
+            }
+            if line.scripts.iter().any(|s| s.dynamic) {
+                return Some("a computed sed script may write any file");
+            }
+            line.scripts
+                .iter()
+                .any(|s| sed_script(&s.text) == Err(SedUnread::Unknown))
+                .then_some("a sed script this check cannot read may write any file")
+        }
+        "patch" => (positionals(words, PATCH_VALUES).is_empty()
+            && !words.iter().any(|w| long_opt(&w.text, "--dry-run").is_some()))
+        .then_some("a patch names the files it changes"),
+        "gzip" | "gunzip" | "pigz" | "unpigz" => {
+            ((name.starts_with("un") || short("d", &["--decompress", "--uncompress"])) && short("N", &["--name"]))
+                .then_some("`-N` restores the name stored in the compressed file")
+        }
+        "xz" | "pxz" | "unxz" | "lzma" | "unlzma" => words
+            .iter()
+            .any(|w| long_opt(&w.text, "--files").is_some() || long_opt(&w.text, "--files0").is_some())
+            .then_some("a list of files read from a file"),
+        "zip" => {
+            // `-x` and `-i` take a list of words: before the archive, which word is the archive is not known.
+            let archive = positionals(words, ZIP_VALUES).first().copied();
+            let first = archive.and_then(|a| words.iter().position(|w| std::ptr::eq(w, a)));
+            let list = words
+                .iter()
+                .position(|w| matches!(w.text.as_str(), "-x" | "-i" | "--exclude" | "--include"));
+            matches!((list, first), (Some(l), Some(f)) if l < f)
+                .then_some("an option whose path this check cannot place")
+        }
+        "tar" | "bsdtar" | "gtar" => (words.iter().any(|w| long_opt(&w.text, "--remove-files").is_some())
+            && (!opt_values(words, "-C", "--directory").is_empty()
+                || tangled(words, 'C')
+                || tar_letters(words).contains('C')))
+        .then_some("`--remove-files` with `-C` removes files below a directory this check does not follow"),
+        "ar" => words
+            .get(1)
+            .is_some_and(|w| w.text.starts_with("--"))
+            .then_some("an option whose path this check cannot place"),
+        _ => None,
+    }
+}
+
+/// A command a writing tool runs for itself (SEC.c): its text, checked as a command of its own, or `None` when it is
+/// only known when it runs.
+enum ToolRun {
+    Text(String),
+    Computed(&'static str),
+}
+
+/// The commands a tool runs: tar's compressor, member command, checkpoint action and remote shell, and the volume
+/// script it runs (each through `sh -c`); sort's compressor; zip's test command; split's filter; sed's `e`.
+fn tool_runs(words: &[Word], name: &str) -> Vec<ToolRun> {
+    let values = |short: &str, long: &str| -> Vec<ToolRun> {
+        opt_all(words, short, long)
+            .into_iter()
+            .map(|w| {
+                if w.dynamic {
+                    ToolRun::Computed("its command is computed when it runs")
+                } else {
+                    ToolRun::Text(w.text)
+                }
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    match name {
+        "tar" | "bsdtar" | "gtar" => {
+            out.extend(values("-I", "--use-compress-program"));
+            out.extend(values("", "--to-command"));
+            out.extend(values("", "--rsh-command"));
+            for script in
+                opt_all(words, "-F", "--info-script")
+                    .into_iter()
+                    .chain(opt_values(words, "", "--new-volume-script"))
+            {
+                out.push(if script.dynamic {
+                    ToolRun::Computed("its script is computed when it runs")
+                } else {
+                    ToolRun::Text(script.text)
+                });
+            }
+            for action in opt_values(words, "", "--checkpoint-action") {
+                if let Some(cmd) = action.text.strip_prefix("exec=") {
+                    out.push(if action.dynamic {
+                        ToolRun::Computed("its command is computed when it runs")
+                    } else {
+                        ToolRun::Text(cmd.to_string())
+                    });
+                }
+            }
+        }
+        "sort" => out.extend(values("", "--compress-program")),
+        "zip" => out.extend(values("-TT", "--unzip-command")),
+        "split" => out.extend(values("", "--filter")),
+        // bash evaluates the callback with the index and the line it read appended: a command built from data.
+        "mapfile" | "readarray" if !opt_all(words, "-C", "").is_empty() => {
+            out.push(ToolRun::Computed("its callback runs with each line it reads appended"));
+        }
+        "sed" => {
+            let line = sed_line(words);
+            if !line.sandbox && line.scripts.iter().any(|s| sed_script(&s.text) == Err(SedUnread::Exec)) {
+                out.push(ToolRun::Computed("sed's `e` runs the text it builds as a command"));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The programs whose write tables read their arguments alike from sh, PowerShell and cmd (SEC.c widened SEC.a's
+/// extractors): archive tools, compressors and the text tools that write a file.
+const PROGRAM_WRITERS: &[&str] = &[
+    "tar",
+    "bsdtar",
+    "gtar",
+    "unzip",
+    "7z",
+    "7za",
+    "7zr",
+    "7zz",
+    "7zzs",
+    "jar",
+    "zip",
+    "ar",
+    "cpio",
+    "bsdcpio",
+    "pax",
+    "rar",
+    "gzip",
+    "pigz",
+    "gunzip",
+    "unpigz",
+    "bzip2",
+    "pbzip2",
+    "lbzip2",
+    "bunzip2",
+    "xz",
+    "pxz",
+    "unxz",
+    "lzma",
+    "unlzma",
+    "lzip",
+    "plzip",
+    "compress",
+    "uncompress",
+    "zstd",
+    "zstdmt",
+    "pzstd",
+    "unzstd",
+    "lz4",
+    "unlz4",
+    "brotli",
+    "lzop",
+    "lunzip",
+    "pack",
+    "unpack",
+    "gzexe",
+    "strip",
+    "ranlib",
+    "objcopy",
+    "sed",
+    "sort",
+    "shuf",
+    "iconv",
+    "uniq",
+    "sponge",
+    "split",
+    "csplit",
+    "patch",
+    "ed",
+    "red",
+    "ex",
+    "vi",
+    "vim",
+    "nvim",
+    "view",
+    "vimdiff",
+    "nano",
+    "emacs",
+];
+
+/// A path a git command writes (SEC.c): the word, its reach, and whether git reads it as a pathspec (its own globs
+/// and magic, relative to the work tree) rather than a plain file name.
+struct GitWrite {
+    word: Word,
+    reach: Reach,
+    pathspec: bool,
+}
+
+/// Whether a git command line has a long option, abbreviated as git's parse-options takes it.
+fn git_long(words: &[Word], long: &str) -> bool {
+    words
+        .iter()
+        .skip(1)
+        .take_while(|w| w.text != "--")
+        .any(|w| long_opt(&w.text, long).is_some())
+}
+
+/// The words after an unquoted `--`, and whether there is one.
+fn after_dashdash(words: &[Word]) -> Option<&[Word]> {
+    words
+        .iter()
+        .position(|w| w.text == "--" && !w.quoted)
+        .map(|i| &words[i + 1..])
+}
+
+/// The directory a clone or a submodule lands in when none is named: the repository's last component, without
+/// `.git` or `.bundle` (`../x.git` is `x`, `host:a/b` is `b`).
+fn git_humanish(repo: &Word) -> Option<Word> {
+    let t = repo.text.trim_end_matches(['/', '\\']);
+    let t = t.strip_suffix("/.git").unwrap_or(t);
+    let base = t.rsplit(['/', '\\', ':']).next().unwrap_or(t);
+    let base = base
+        .strip_suffix(".git")
+        .or_else(|| base.strip_suffix(".bundle"))
+        .unwrap_or(base);
+    (!base.is_empty()).then(|| Word {
+        text: base.to_string(),
+        ..repo.clone()
+    })
+}
+
+/// git clone's options that take the next word as their value.
+const GIT_CLONE_VALUES: &[&str] = &[
+    "-o",
+    "--origin",
+    "-b",
+    "--branch",
+    "-u",
+    "--upload-pack",
+    "--reference",
+    "--reference-if-able",
+    "--depth",
+    "--shallow-since",
+    "--shallow-exclude",
+    "-c",
+    "--config",
+    "--separate-git-dir",
+    "--template",
+    "-j",
+    "--jobs",
+    "--filter",
+    "--server-option",
+    "--bundle-uri",
+    "--revision",
+    "--ref-format",
+];
+
+/// git init's options that take the next word as their value.
+const GIT_INIT_VALUES: &[&str] = &[
+    "--template",
+    "--separate-git-dir",
+    "--object-format",
+    "--ref-format",
+    "-b",
+    "--initial-branch",
+];
+
+/// The paths a git command writes in the work tree or beside it, given its words from the subcommand on, and why
+/// it cannot be placed when it cannot (SEC.c): `--output` of the diff family, `archive -o`, `bundle create`,
+/// `format-patch` (its directory, or the patch files it names in the cwd), the `clone`, `init` and `submodule add`
+/// directories, `checkout` and `restore` of paths, `checkout-index`, `merge-file`, `read-tree -u`, the marks of
+/// `fast-export` and `fast-import`, and the files of `bugreport`, `diagnose`, `mailsplit`, `mailinfo`,
+/// `pack-objects` and `index-pack`. `apply` and `am` write the paths their patches name.
+fn git_written(sub: &str, words: &[Word]) -> (Vec<GitWrite>, Option<&'static str>) {
+    let file = |w: Word| GitWrite {
+        word: w,
+        reach: Reach::File,
+        pathspec: false,
+    };
+    let tree = |w: Word| GitWrite {
+        word: w,
+        reach: Reach::Tree,
+        pathspec: false,
+    };
+    let spec = |w: Word| GitWrite {
+        word: w,
+        reach: Reach::Tree,
+        pathspec: true,
+    };
+    let glob = |text: String| Word {
+        glob: true,
+        ..Word::lit(text)
+    };
+    let has = |long: &str| git_long(words, long);
+    let mut out: Vec<GitWrite> = opt_values(words, "", "--output")
+        .into_iter()
+        .filter(|w| w.text != "-")
+        .map(file)
+        .collect();
+    let mut unplaced = None;
+    let pathspec_file = "`--pathspec-from-file` names the paths in a file";
+    match sub {
+        "archive" => out.extend(opt_all(words, "-o", "").into_iter().map(file)),
+        "format-patch" => {
+            let dirs = opt_all(words, "-o", "--output-directory");
+            if dirs.is_empty() && !has("--stdout") {
+                let suffix = opt_values(words, "", "--suffix")
+                    .into_iter()
+                    .last()
+                    .map_or(".patch".to_string(), |w| w.text);
+                let name = if has("--numbered-files") {
+                    "*".to_string()
+                } else {
+                    format!("*-*{suffix}")
+                };
+                out.push(file(glob(name)));
+            }
+            out.extend(dirs.into_iter().map(tree));
+        }
+        "bundle" => {
+            let pos = positionals(words, &[]);
+            if pos.first().is_some_and(|w| w.text == "create")
+                && let Some(f) = pos.get(1).filter(|w| w.text != "-")
+            {
+                out.push(file((*f).clone()));
+            }
+        }
+        "clone" => {
+            let pos = positionals(words, GIT_CLONE_VALUES);
+            let bare = has("--bare") || has("--mirror");
+            match pos.as_slice() {
+                [repo] => match git_humanish(repo) {
+                    Some(dir) => {
+                        let dotgit = bare.then(|| Word {
+                            text: format!("{}.git", dir.text),
+                            ..dir.clone()
+                        });
+                        out.push(tree(dir));
+                        out.extend(dotgit.map(tree));
+                    }
+                    None => unplaced = Some("the directory a clone makes is not named"),
+                },
+                [_, dir] => out.push(tree((*dir).clone())),
+                [] => {}
+                _ => unplaced = Some("an option this check does not know may take a word"),
+            }
+            out.extend(opt_values(words, "", "--separate-git-dir").into_iter().map(tree));
+        }
+        "init" => {
+            let pos = positionals(words, GIT_INIT_VALUES);
+            if pos.len() > 1 {
+                unplaced = Some("an option this check does not know may take a word");
+            }
+            let dir = pos.first().map_or_else(|| Word::lit("."), |w| (*w).clone());
+            if has("--bare") {
+                out.push(tree(dir));
+            } else {
+                out.push(tree(Word {
+                    text: format!("{}/.git", dir.text.trim_end_matches(['/', '\\'])),
+                    ..dir
+                }));
+            }
+            out.extend(opt_values(words, "", "--separate-git-dir").into_iter().map(tree));
+        }
+        "submodule" => {
+            let pos = positionals(words, &["-b", "--branch", "--name", "--reference", "--depth"]);
+            if pos.first().is_some_and(|w| w.text == "add") {
+                match pos.as_slice() {
+                    [_, repo] => match git_humanish(repo) {
+                        Some(dir) => out.push(spec(dir)),
+                        None => unplaced = Some("the directory a submodule makes is not named"),
+                    },
+                    [_, _, dir] => out.push(spec((*dir).clone())),
+                    [_] => {}
+                    _ => unplaced = Some("an option this check does not know may take a word"),
+                }
+            }
+        }
+        "apply" => {
+            let reads = ["--check", "--stat", "--numstat", "--summary"].iter().any(|l| has(l)) && !has("--apply");
+            if !reads && !has("--cached") {
+                unplaced = Some("a patch names the paths it changes");
+            }
+            out.extend(opt_values(words, "", "--build-fake-ancestor").into_iter().map(file));
+        }
+        "am" => {
+            if !["--show-current-patch", "--quit", "--abort"].iter().any(|l| has(l)) {
+                unplaced = Some("a patch names the paths it changes");
+            }
+        }
+        "checkout" => {
+            let branch = ["--orphan", "--detach"].iter().any(|l| has(l))
+                || words.iter().skip(1).take_while(|w| w.text != "--").any(|w| {
+                    let t = w.text.as_str();
+                    t.len() > 1 && t.starts_with('-') && !t.starts_with("--") && t[1..].contains(['b', 'B'])
+                });
+            if has("--pathspec-from-file") {
+                unplaced = Some(pathspec_file);
+            } else if !branch {
+                // Without `--`, the first word may be a commit or a path: every word may be a path.
+                let paths: Vec<Word> = match after_dashdash(words) {
+                    Some(after) => after.to_vec(),
+                    None => positionals(words, &["--conflict"]).into_iter().cloned().collect(),
+                };
+                out.extend(paths.into_iter().map(spec));
+            }
+        }
+        "restore" => {
+            let staged_only = has_short(words, "S", &["--staged"]) && !has_short(words, "W", &["--worktree"]);
+            if has("--pathspec-from-file") {
+                unplaced = Some(pathspec_file);
+            } else if !staged_only {
+                out.extend(
+                    positionals(words, &["-s", "--source", "--conflict"])
+                        .into_iter()
+                        .cloned()
+                        .map(spec),
+                );
+            }
+        }
+        "checkout-index" => {
+            let prefix = opt_values(words, "", "--prefix").into_iter().last();
+            let pre = prefix.as_ref().map_or("", |p| p.text.as_str());
+            if has("--stdin") {
+                unplaced = Some("`--stdin` reads the paths from the input");
+            } else if has("--temp") {
+                out.push(file(glob(".merge_file_*".to_string())));
+            } else if has_short(words, "a", &["--all"]) {
+                let dir = match pre.rfind(['/', '\\']) {
+                    Some(i) => pre[..i].to_string(),
+                    None => ".".to_string(),
+                };
+                out.push(tree(Word {
+                    text: dir,
+                    ..prefix.clone().unwrap_or_default()
+                }));
+            } else {
+                let paths: Vec<Word> = positionals(words, &[]).into_iter().cloned().collect();
+                for p in paths {
+                    let w = Word {
+                        text: format!("{pre}{}", p.text),
+                        dynamic: p.dynamic || prefix.as_ref().is_some_and(|x| x.dynamic),
+                        ..p
+                    };
+                    out.push(if pre.is_empty() { spec(w) } else { tree(w) });
+                }
+            }
+        }
+        // `<current> <base> <other>`: every word before the last two may be the current file it writes.
+        "merge-file" => {
+            if !has_short(words, "p", &["--stdout"]) {
+                let pos = positionals(words, &["-L", "--marker-size", "--diff-algorithm"]);
+                let keep = pos.len().saturating_sub(2).max(1);
+                out.extend(pos.into_iter().take(keep).cloned().map(file));
+            }
+        }
+        "read-tree" => {
+            if has_short(words, "u", &[]) {
+                let prefix = opt_values(words, "", "--prefix")
+                    .into_iter()
+                    .last()
+                    .unwrap_or_else(|| Word::lit("."));
+                out.push(tree(prefix));
+            }
+        }
+        "fast-export" | "fast-import" => {
+            for l in ["--export-marks", "--export-pack-edges"] {
+                out.extend(opt_values(words, "", l).into_iter().map(file));
+            }
+        }
+        "bugreport" | "diagnose" => {
+            let dirs = opt_all(words, "-o", "--output-directory");
+            if dirs.is_empty() {
+                out.push(file(glob(format!(
+                    "git-{}-*",
+                    if sub == "bugreport" { "bugreport" } else { "diagnostics" }
+                ))));
+            }
+            out.extend(dirs.into_iter().map(tree));
+        }
+        "mailsplit" => out.extend(opt_values(words, "-o", "").into_iter().map(tree)),
+        "mailinfo" => out.extend(positionals(words, &[]).into_iter().take(2).cloned().map(file)),
+        "pack-objects" => {
+            if !has("--stdout")
+                && let Some(base) = positionals(words, &[]).first()
+            {
+                out.push(file(Word {
+                    text: format!("{}-*", base.text),
+                    glob: true,
+                    ..(*base).clone()
+                }));
+            }
+        }
+        "index-pack" => out.extend(opt_all(words, "-o", "").into_iter().map(file)),
+        _ => {}
+    }
+    (out, unplaced)
+}
+
+/// A pathspec as a write target: git matches its globs across `/` (`*.toml` is any `.toml` below the cwd), so one
+/// with a glob is the tree of its literal directory part.
+fn pathspec_target(w: &Word) -> Word {
+    let text = w.text.as_str();
+    if !paths::has_glob_meta(text) {
+        return Word {
+            glob: false,
+            ..w.clone()
+        };
+    }
+    let meta = text.find(['*', '?', '[']).unwrap_or(text.len());
+    let dir = match text[..meta].rfind(['/', '\\']) {
+        Some(i) => &text[..i],
+        None => ".",
+    };
+    Word {
+        text: if dir.is_empty() {
+            "/".to_string()
+        } else {
+            dir.to_string()
+        },
+        glob: false,
+        ..w.clone()
     }
 }
 
@@ -2956,8 +4576,23 @@ fn pwsh_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
                 .into_iter()
                 .collect(),
         ),
-        // The archive programs read their arguments alike from any shell.
-        _ if EXTRACTORS.contains(&name) => sh_write_targets(words, name),
+        // SEC.c: the archive `Compress-Archive` writes, with `.zip` when its name has no extension.
+        "compress-archive" => {
+            let switches = [PS_SWITCHES, &["update"]].concat();
+            lex::ps_param(words, &["destinationpath"], Some(1), &switches)
+                .into_iter()
+                .flat_map(|d| {
+                    let zip = with_extension(&d, ".zip");
+                    std::iter::once(d).chain(zip)
+                })
+                .map(|w| (w, Reach::File))
+                .collect()
+        }
+        // PowerShell reads `-Bottom` as one parameter, not a cluster of letters: sort.exe and a native sort take their
+        // output only spelled out here (`sort` itself may be `Sort-Object`).
+        "sort" => sort_spelled_out(words),
+        // The archive programs and other writing programs read their arguments alike from any shell.
+        _ if PROGRAM_WRITERS.contains(&name) => sh_write_targets(words, name),
         _ => Vec::new(),
     }
 }
@@ -2982,7 +4617,8 @@ fn cmd_write_targets(words: &[Word], name: &str) -> Vec<(Word, Reach)> {
             .into_iter()
             .map(|(link, _, _)| (link, Reach::Tree))
             .collect(),
-        _ if EXTRACTORS.contains(&name) => sh_write_targets(words, name),
+        "sort" => sort_spelled_out(words),
+        _ if PROGRAM_WRITERS.contains(&name) => sh_write_targets(words, name),
         _ => Vec::new(),
     }
 }
@@ -3808,7 +5444,7 @@ fn secret_variable(w: &Word) -> bool {
     while let Some(i) = rest.find('$') {
         rest = &rest[i + 1..];
         let r = rest.strip_prefix('{').unwrap_or(rest);
-        let r = if r.len() > 4 && r[..4].eq_ignore_ascii_case("env:") {
+        let r = if r.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("env:")) {
             &r[4..]
         } else {
             r

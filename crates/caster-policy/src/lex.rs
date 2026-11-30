@@ -185,6 +185,13 @@ pub(crate) struct Seg {
     /// `sh -c 'cat x'`, `cmd` of `cmd /c type x`, `env`, `xargs`, `npx`, `Start-Process` ... Each one is a
     /// program (or a builtin) that runs as well, and it is what looks up the next one.
     pub wrappers: Vec<String>,
+    /// sh: a marker (no words) for an arithmetic evaluation that may read data, and its text (SEC.c). bash
+    /// evaluates a variable's value in arithmetic as an expression of its own, and an array subscript there expands
+    /// its command substitutions, so a value that holds `a[$(cmd)]` runs `cmd`: `$((x))`, `$[x]`, `((x))`, `let`,
+    /// `[[ x -eq 1 ]]`, `${a[i]}`, `${s:i}`, `${!r}`, `declare -i`, a subscript a builtin assigns or tests
+    /// (`read 'a[i]'`, `test -v`), an array key (`a=([i]=1)`). Only literal numbers clear it. A prompt expansion
+    /// (`${x@P}`, a builtin that sets `PS4` for `set -x`), where `$(cmd)` runs, is marked alike.
+    pub arith: Option<String>,
 }
 
 impl Seg {
@@ -199,7 +206,7 @@ impl Seg {
                 .map(|r| r.target.text)
                 .collect(),
             depth: self.depth,
-            dynamic: self.dynamic,
+            dynamic: self.dynamic || self.arith.is_some(),
         }
     }
 
@@ -481,6 +488,222 @@ pub(crate) fn split_assignment(text: &str) -> Option<(String, String)> {
     is_name(name).then(|| (name.to_string(), value.to_string()))
 }
 
+/// Whether bash's arithmetic evaluation of `expr` may read data (SEC.c): a variable (its value is evaluated as an
+/// expression in turn, and `a[$(cmd)]` there runs `cmd`), an expansion or a command substitution (its output is).
+/// Literal numbers (`10`, `0x1F`, `16#ff`), operators and a plain `name=` assignment, which does not read the name,
+/// stay clear.
+pub(crate) fn arith_data(expr: &str) -> bool {
+    let c: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        // `$#`, `$?`, `$$`, `$!` and a length `${#name}` are always numbers.
+        if ch == '$' && matches!(c.get(i + 1), Some('#' | '?' | '$' | '!')) {
+            i += 2;
+            continue;
+        }
+        if ch == '$' && c.get(i + 1) == Some(&'{') && c.get(i + 2) == Some(&'#') {
+            let mut j = i + 3;
+            while c.get(j).is_some_and(|x| x.is_ascii_alphanumeric() || *x == '_') {
+                j += 1;
+            }
+            if j > i + 3 && c.get(j) == Some(&'}') {
+                i = j + 1;
+                continue;
+            }
+        }
+        if ch == '$' || ch == '`' {
+            return true;
+        }
+        if ch.is_ascii_digit() {
+            while i < c.len() && (c[i].is_ascii_alphanumeric() || matches!(c[i], '#' | '@' | '_')) {
+                i += 1;
+            }
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            while i < c.len() && (c[i].is_ascii_alphanumeric() || c[i] == '_') {
+                i += 1;
+            }
+            let mut j = i;
+            while c.get(j).is_some_and(|x| *x == ' ' || *x == '\t') {
+                j += 1;
+            }
+            if c.get(j) == Some(&'=') && c.get(j + 1) != Some(&'=') {
+                continue;
+            }
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether a variable name with a subscript (`a[i]`, as a builtin assigns or tests it) has one that may read data
+/// ([`arith_data`]); `a[@]`, `a[*]` and a name without one have none.
+fn subscript_data(text: &str) -> bool {
+    let Some(open) = text.find('[') else {
+        return false;
+    };
+    let close = text.rfind(']').filter(|c| *c > open).unwrap_or(text.len());
+    let sub = &text[open + 1..close];
+    !matches!(sub, "@" | "*") && arith_data(sub)
+}
+
+/// Whether the inside of a `${...}` expansion is evaluated as arithmetic that may read data: a subscript (`${a[i]}`,
+/// `${#a[i]}`), an offset or length (`${s:i}`, `${s:1:n}`), or an indirection (`${!r}`, whose value may name `a[i]`).
+/// A `@P` transformation expands the value as a prompt, where `$(cmd)` runs. Listing names or keys (`${!p*}`,
+/// `${!a[@]}`) and the `:-`, `:=`, `:?`, `:+` forms are not arithmetic.
+fn param_data(inner: &str) -> bool {
+    let (indirect, s) = match inner.strip_prefix('!') {
+        Some(r) if !r.is_empty() => (true, r),
+        _ => (false, inner),
+    };
+    let s = match s.strip_prefix('#') {
+        Some(r) if !indirect && !r.is_empty() && !r.starts_with(['-', '=', '?', '+', '#', '%', ':', '/']) => r,
+        _ => s,
+    };
+    let name_len = if s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(s.len())
+    } else if s.starts_with(|c: char| c.is_ascii_digit()) {
+        s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())
+    } else {
+        s.chars().next().map_or(0, char::len_utf8)
+    };
+    let mut rest = &s[name_len..];
+    let mut sub = None;
+    if rest.starts_with('[') {
+        let mut level = 0u32;
+        let mut end = rest.len();
+        for (i, ch) in rest.char_indices() {
+            match ch {
+                '[' => level += 1,
+                ']' => {
+                    level -= 1;
+                    if level == 0 {
+                        end = i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        sub = Some(&rest[1..end]);
+        rest = rest.get(end + 1..).unwrap_or("");
+    }
+    if indirect {
+        let lists = (sub.is_none() && matches!(rest, "*" | "@")) || (matches!(sub, Some("@" | "*")) && rest.is_empty());
+        if !lists {
+            return true;
+        }
+    }
+    // `@P` expands the value as a prompt, where `$(cmd)` runs `cmd`.
+    if rest == "@P" {
+        return true;
+    }
+    if sub.is_some_and(|x| !matches!(x, "@" | "*") && arith_data(x)) {
+        return true;
+    }
+    match rest.strip_prefix(':') {
+        Some(r) if !r.starts_with(['-', '=', '?', '+']) => arith_data(r),
+        _ => false,
+    }
+}
+
+/// The comparisons whose sides `[[ ]]` evaluates as arithmetic (`[` and `test` compare integers without evaluating).
+const ARITH_OPS: &[&str] = &["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
+
+/// The builtins that assign or unset a variable named by an argument, whose subscript bash evaluates (`mapfile` and
+/// `readarray` name the array they fill).
+const NAME_BUILTINS: &[&str] = &[
+    "read",
+    "unset",
+    "declare",
+    "typeset",
+    "local",
+    "export",
+    "readonly",
+    "getopts",
+    "mapfile",
+    "readarray",
+];
+
+/// sh: the text of the arithmetic a simple command makes bash evaluate from data ([`Seg::arith`]), or `None`:
+/// `[[ a -eq b ]]` (also when `(`, `&&` or `||` inside `[[ ]]` made the lexer split it), `let`, `declare -i` and
+/// `-n` (an integer attribute makes every later assignment arithmetic, a reference may name `a[i]`), a subscript
+/// that `read`, `unset`, `declare`, `mapfile`, `printf -v`, `wait -p`, `-v` or `-R` take, read as
+/// [`subscript_data`]. A builtin that sets `PS4` from data counts too: `set -x` expands it as a prompt, where
+/// `$(cmd)` runs. Quoting does not matter: `'let'` is still `let`, and `-v"a[i]"` still names `a[i]`.
+fn segment_arith(words: &[Word]) -> Option<String> {
+    // `builtin let`, `command -p read`, `time let`: the builtin after them runs the same.
+    let skip = words
+        .iter()
+        .take_while(|w| matches!(w.text.as_str(), "builtin" | "command" | "time" | "-p" | "--"))
+        .count();
+    let words = &words[skip..];
+    let w0 = words.first()?;
+    let name = w0.text.as_str();
+    // A word's text shows every expansion it holds (a variable the lexer knew is its value, which is read as well).
+    let data = |w: &Word| arith_data(&w.text);
+    let found = |w: &Word| Some(w.text.clone());
+    if !matches!(name, "[" | "test") {
+        for (k, w) in words.iter().enumerate() {
+            if w.quoted || !ARITH_OPS.contains(&w.text.as_str()) {
+                continue;
+            }
+            for side in [k.checked_sub(1), Some(k + 1)].into_iter().flatten() {
+                if let Some(o) = words.get(side)
+                    && !(!o.quoted && matches!(o.text.as_str(), "[[" | "]]" | "!" | "(" | ")"))
+                    && data(o)
+                {
+                    return found(o);
+                }
+            }
+        }
+    }
+    let tests = matches!(name, "[[" | "[" | "test" | "-v" | "-R") || words.last().is_some_and(|w| w.text == "]]");
+    // The word after an option that names a variable (`-v`, `-R`, printf's `-v`, wait's `-p`), joined or separate.
+    let named_by = |flag: &str| {
+        words.iter().enumerate().find_map(|(k, w)| {
+            if w.text == flag {
+                return words.get(k + 1).cloned();
+            }
+            w.text.strip_prefix(flag).filter(|r| !r.is_empty()).map(|r| Word {
+                text: r.to_string(),
+                ..w.clone()
+            })
+        })
+    };
+    // A variable name the builtin takes: a subscript that may read data, or a name only known when it runs (it may
+    // become `a[$(cmd)]`).
+    let named = |text: &str| text.contains(['$', '`']) || (text.contains('[') && subscript_data(text));
+    let sub = |w: &Word| named(&w.text) || w.text == "PS4";
+    let flagged = match name {
+        _ if tests => named_by("-v").filter(sub).or_else(|| named_by("-R").filter(sub)),
+        "printf" => named_by("-v").filter(sub),
+        "wait" => named_by("-p").filter(sub),
+        "let" => words[1..].iter().find(|w| data(w)).cloned(),
+        _ if NAME_BUILTINS.contains(&name) => words[1..].iter().find_map(|w| {
+            let option = w.text.len() > 1 && w.text.starts_with(['-', '+']);
+            if option {
+                // `export -n` takes the export away; the others' `-i` and `-n` are the integer and reference
+                // attributes.
+                let declares = matches!(name, "declare" | "typeset" | "local" | "readonly");
+                return (declares && w.text[1..].contains(['i', 'n'])).then(|| w.clone());
+            }
+            let (target, value) = w
+                .text
+                .split_once('=')
+                .map_or((w.text.as_str(), None), |(n, v)| (n, Some(v)));
+            let prompt = target == "PS4" && name != "unset" && value.is_none_or(|v| v.contains(['$', '`']));
+            (named(target) || prompt).then(|| w.clone())
+        }),
+        _ => None,
+    };
+    flagged.map(|w| w.text)
+}
+
 const SH_LEAD_KEYWORDS: &[&str] = &[
     "!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac",
 ];
@@ -696,6 +919,14 @@ impl Lx {
                     continue;
                 }
                 '(' if self.dialect != Dialect::Pwsh => {
+                    // `(( expr ))` and `for (( ... ))`: arithmetic (SEC.c). The parentheses are still read as groups
+                    // below, so a command inside them is checked as well.
+                    if self.dialect == Dialect::Sh
+                        && self.peek_at(1) == Some('(')
+                        && let Some(body) = self.dparen_body()
+                    {
+                        self.arith_mark(&body, false, depth);
+                    }
                     self.bump();
                     parens += 1;
                     continue;
@@ -1014,20 +1245,7 @@ impl Lx {
                     if let Some(name) = text.strip_suffix('=')
                         && is_name(name.strip_suffix('+').unwrap_or(name))
                     {
-                        let mut level = 0u32;
-                        while let Some(x) = self.next_char() {
-                            wb.push_char(x);
-                            match x {
-                                '(' => level += 1,
-                                ')' => {
-                                    level -= 1;
-                                    if level == 0 {
-                                        break;
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
+                        self.read_array_value(&mut wb, depth, env)?;
                         continue;
                     }
                     // An extended glob (`@(..)`, `x/+(.)`, `!(keep)` as an argument), which bash reads as one word
@@ -1175,8 +1393,19 @@ impl Lx {
         match self.peek() {
             Some('(') => {
                 if self.peek_at(1) == Some('(') {
+                    let open = self.pos;
+                    let emitted = self.out.len();
                     self.pos += 2;
-                    self.read_arith(depth, env)?;
+                    if self.read_arith(depth, env)? {
+                        let body = self.slice(open + 2, self.pos - 2);
+                        self.arith_mark(&body, false, depth);
+                    } else {
+                        // `$((cmd) )`: not closed by `))`, so bash reads a command substitution that starts with a
+                        // subshell (SEC.c), whose commands run.
+                        self.out.truncate(emitted);
+                        self.pos = open + 1;
+                        self.nested_list(')', depth + 1, env)?;
+                    }
                 } else {
                     self.bump();
                     self.nested_list(')', depth + 1, env)?;
@@ -1185,12 +1414,52 @@ impl Lx {
                 let text = self.slice(start, self.pos);
                 wb.push_str(&text);
             }
+            // `$[ expr ]`: bash's older arithmetic expansion (SEC.c). Unclosed, it is the text `$[`.
+            Some('[') if self.dialect == Dialect::Sh => {
+                let emitted = self.out.len();
+                self.bump();
+                let body = self.pos;
+                let mut level = 1u32;
+                let mut scratch = WordBuf::default();
+                let closed = loop {
+                    match self.peek() {
+                        None => break false,
+                        Some('[') => {
+                            self.bump();
+                            level += 1;
+                        }
+                        Some(']') => {
+                            self.bump();
+                            level -= 1;
+                            if level == 0 {
+                                break true;
+                            }
+                        }
+                        Some('$') => self.read_dollar_sh(&mut scratch, true, depth, env)?,
+                        Some('`') => self.read_backtick(&mut scratch, depth, env)?,
+                        Some(_) => self.bump(),
+                    }
+                };
+                if closed {
+                    let inner = self.slice(body, self.pos - 1);
+                    self.arith_mark(&inner, false, depth);
+                    wb.cur.dynamic = true;
+                    wb.push_str(&self.slice(start, self.pos));
+                } else {
+                    self.out.truncate(emitted);
+                    self.pos = start + 1;
+                    wb.push_char('$');
+                }
+            }
             Some('{') => {
                 self.bump();
                 let inner_start = self.pos;
                 self.read_braced(depth, env)?;
                 let inner = self.slice(inner_start, self.pos.saturating_sub(1));
                 let written = self.slice(start, self.pos);
+                if param_data(&inner) {
+                    self.arith_mark(&written, true, depth);
+                }
                 if is_name(&inner) || (inner.len() == 1 && inner.chars().all(|c| c.is_ascii_digit())) {
                     self.substitute(wb, &inner, quoted, &written);
                 } else {
@@ -1276,10 +1545,114 @@ impl Lx {
         }
     }
 
-    /// The body of `$(( ))`, after the opening `$((`; substitutions inside it run.
-    fn read_arith(&mut self, depth: u8, env: &Env) -> R<()> {
+    /// The value of an array assignment `a=( ... )`, from its `(` through the matching `)`, kept as written in the
+    /// word. Its expansions and command substitutions run (SEC.c: they were not read before), and a key `[k]=` of an
+    /// indexed array is arithmetic ([`Seg::arith`]).
+    fn read_array_value(&mut self, wb: &mut WordBuf, depth: u8, env: &Env) -> R<()> {
+        let mut level = 0u32;
+        let mut scratch = WordBuf::default();
+        let mut element_start = true;
+        loop {
+            let Some(x) = self.peek() else {
+                return Err(self.err("an array assignment is not closed"));
+            };
+            let from = self.pos;
+            let mut next_starts = false;
+            match x {
+                '(' => {
+                    self.bump();
+                    level += 1;
+                    next_starts = true;
+                }
+                ')' => {
+                    self.bump();
+                    level = level.saturating_sub(1);
+                    if level == 0 {
+                        wb.push_char(')');
+                        return Ok(());
+                    }
+                }
+                ' ' | '\t' | '\r' | '\n' => {
+                    self.bump();
+                    next_starts = true;
+                }
+                '[' if element_start => {
+                    self.bump();
+                    let key_from = self.pos;
+                    let mut inner = 1u32;
+                    while let Some(k) = self.peek() {
+                        match k {
+                            '[' => inner += 1,
+                            ']' => {
+                                inner -= 1;
+                                if inner == 0 {
+                                    break;
+                                }
+                            }
+                            '$' => {
+                                self.read_dollar_sh(&mut scratch, true, depth, env)?;
+                                continue;
+                            }
+                            '`' => {
+                                self.read_backtick(&mut scratch, depth, env)?;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                        self.bump();
+                    }
+                    let key = self.slice(key_from, self.pos);
+                    self.bump();
+                    if self.peek() == Some('=') || self.rest_starts_with("+=") {
+                        self.arith_mark(&key, false, depth);
+                    }
+                }
+                '\'' => {
+                    self.bump();
+                    loop {
+                        match self.next_char() {
+                            None => return Err(self.err("a single quote is not closed")),
+                            Some('\'') => break,
+                            Some(_) => {}
+                        }
+                    }
+                }
+                '"' => {
+                    self.bump();
+                    self.read_dquote_sh(&mut scratch, depth, env)?;
+                }
+                '$' => {
+                    self.read_dollar_sh(&mut scratch, false, depth, env)?;
+                    wb.cur.dynamic = true;
+                }
+                '`' => {
+                    self.read_backtick(&mut scratch, depth, env)?;
+                    wb.cur.dynamic = true;
+                }
+                // `<(cmd)` and `>(cmd)`: a process substitution, whose commands run.
+                '<' | '>' if self.peek_at(1) == Some('(') => {
+                    self.pos += 2;
+                    self.nested_list(')', depth + 1, env)?;
+                    wb.cur.dynamic = true;
+                }
+                '\\' => {
+                    self.bump();
+                    self.bump();
+                }
+                _ => self.bump(),
+            }
+            element_start = next_starts;
+            let text = self.slice(from, self.pos);
+            wb.push_str(&text);
+        }
+    }
+
+    /// The body of `$(( ))`, after the opening `$((`; substitutions inside it run. True when it closes with `))`,
+    /// false when its last two parentheses are apart (`$((cmd) )`, which bash reads as a command substitution).
+    fn read_arith(&mut self, depth: u8, env: &Env) -> R<bool> {
         let mut level = 2u32;
         let mut scratch = WordBuf::default();
+        let mut inner_close = usize::MAX;
         loop {
             match self.peek() {
                 None => return Err(self.err("an arithmetic expansion is not closed")),
@@ -1290,8 +1663,11 @@ impl Lx {
                 Some(')') => {
                     self.bump();
                     level -= 1;
+                    if level == 1 {
+                        inner_close = self.pos;
+                    }
                     if level == 0 {
-                        return Ok(());
+                        return Ok(inner_close == self.pos - 1);
                     }
                 }
                 Some('$') => self.read_dollar_sh(&mut scratch, true, depth, env)?,
@@ -1725,6 +2101,55 @@ impl Lx {
 
     // ---- nesting ----------------------------------------------------------------------------------------------
 
+    /// A marker segment ([`Seg::arith`]) before the command being read, when bash evaluates `text` as arithmetic
+    /// that may read data ([`arith_data`] or `data`).
+    fn arith_mark(&mut self, text: &str, data: bool, depth: u8) {
+        if data || arith_data(text) {
+            self.out.push(Seg {
+                depth,
+                dialect: Dialect::Sh,
+                arith: Some(text.to_string()),
+                scoped: self.compound > 0 || self.in_subshell,
+                ..Seg::default()
+            });
+        }
+    }
+
+    /// The body of a `((` at the current position (an arithmetic command, or `for ((`), through its balanced
+    /// closing parentheses, without moving: `None` when it is not closed. bash reads `((x); y)` as subshells; it
+    /// is read as arithmetic here too, which only adds a check.
+    fn dparen_body(&self) -> Option<String> {
+        let mut level = 0u32;
+        let mut i = self.pos;
+        let mut quote: Option<char> = None;
+        while let Some(&c) = self.chars.get(i) {
+            i += 1;
+            if let Some(q) = quote {
+                if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match c {
+                '\'' | '"' => quote = Some(c),
+                '\\' => i += 1,
+                '(' => level += 1,
+                ')' => {
+                    level -= 1;
+                    if level == 0 {
+                        return Some(
+                            self.chars[self.pos + 2..i.saturating_sub(2).max(self.pos + 2)]
+                                .iter()
+                                .collect(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// A same-stream substitution (`$( )`, `<( )`, `@( )`): its commands are one level deeper.
     fn nested_list(&mut self, term: char, depth: u8, env: &Env) -> R<()> {
         if depth > MAX_DEPTH {
@@ -1867,6 +2292,9 @@ impl Lx {
                     } else {
                         break;
                     }
+                }
+                if let Some(text) = segment_arith(&words) {
+                    self.arith_mark(&text, true, depth);
                 }
                 if let Some(w0) = words.first()
                     && !w0.quoted
@@ -3382,5 +3810,101 @@ mod tests {
         assert_eq!(command_name("tool.cmd"), "tool");
         assert_eq!(command_name("python3.12"), "python3.12");
         assert_eq!(command_name(".hidden"), ".hidden");
+    }
+
+    /// SEC.c: bash evaluates a variable's value in arithmetic, so `a[$(cmd)]` in data runs `cmd`. Each arithmetic
+    /// context that may read data leaves a marker segment, as does a prompt expansion; literal numbers leave none.
+    #[test]
+    fn lexer_marks_arithmetic_that_reads_data() {
+        let marked = |cmd: &str| lex(cmd, Shell::Sh).unwrap().iter().find_map(|s| s.arith.clone());
+        for cmd in [
+            "echo $((x))",
+            "echo \"$((x + 1))\"",
+            "echo $(( $(cat f) ))",
+            "echo $[x]",
+            "(( x ))",
+            "for ((i = 0; i < 3; i++)); do echo; done",
+            "let x=y",
+            "let 'a[$(cat f)]=1'",
+            "[[ 'a[$(cat f)]' -eq 1 ]]",
+            "[[ $n -gt 0 ]]",
+            "[[ ( 'a[$(cat f)]' -eq 1 ) ]]",
+            "[[ -f x && $n -lt 3 ]]",
+            "[[ -v 'a[i]' ]]",
+            "test -v 'a[$(cat f)]'",
+            "declare -i n",
+            "local -n r=x",
+            "read 'a[$(cat f)]'",
+            "unset 'a[i]'",
+            "printf -v 'a[$(cat f)]' x",
+            "wait -p 'a[i]'",
+            "echo ${a[i]}",
+            "echo ${#a[i]}",
+            "echo ${s:i}",
+            "echo ${s:1:n}",
+            "echo ${!r}",
+            "a=([i]=1)",
+            "a=([$(cat f)]=1)",
+            "'let' x=y",
+            "builtin let x=y",
+            "printf -v'a[i]' x",
+            "[[ -R 'a[i]' ]]",
+            "echo ${x@P}",
+            "read PS4",
+            "mapfile -t PS4",
+            "declare PS4='$(cat f)'",
+        ] {
+            assert!(marked(cmd).is_some(), "`{cmd}` evaluates data as arithmetic");
+        }
+        for cmd in [
+            "echo $((1 + 2)) $((0x1F)) $((16#ff)) $[3 * 4]",
+            "(( 1 < 2 ))",
+            "let x=5",
+            "[[ 3 -eq 3 ]]",
+            "[ \"$n\" -eq 1 ]",
+            "test \"$n\" -gt 0",
+            "[[ -v x ]]",
+            "declare x=1",
+            "read -r line",
+            "unset x",
+            "printf -v x '%s' y",
+            "echo ${a[1]} ${a[@]} ${#a[*]} ${x:-1} ${x:=1} ${x: -1} ${x:1:2} ${!p*} ${!a[@]} ${#x}",
+            "a=(x y 'z w' \"q\")",
+            "a=([1]=x [2]=y)",
+            "echo $[",
+            "export -n x",
+            "export PS4='+ '",
+            "echo ${x@Q}",
+            "mapfile -t arr",
+        ] {
+            assert_eq!(marked(cmd), None, "`{cmd}` evaluates no data");
+        }
+    }
+
+    /// SEC.c: an array assignment's command substitutions run, and `$((cmd) )`, which does not close with `))`, is
+    /// a command substitution that starts with a subshell.
+    #[test]
+    fn lexer_reads_array_values_and_subshell_substitutions() {
+        let words = |cmd: &str| -> Vec<Vec<String>> {
+            lex(cmd, Shell::Sh)
+                .unwrap()
+                .iter()
+                .filter(|s| !s.words.is_empty())
+                .map(|s| s.words.iter().map(|w| w.text.clone()).collect())
+                .collect()
+        };
+        assert_eq!(words("a=($(rm -rf x))"), vec![vec!["rm", "-rf", "x"]]);
+        assert_eq!(words("a=(`rm x` \"$(rm y)\")"), vec![vec!["rm", "x"], vec!["rm", "y"]]);
+        assert_eq!(words("echo $((rm -rf x) )")[0], vec!["rm", "-rf", "x"]);
+        assert_eq!(words("echo $((1 + (2)))"), vec![vec!["echo", "$((1 + (2)))"]]);
+        assert_eq!(
+            words("a=(<(rm -rf x) >(rm y))"),
+            vec![vec!["rm", "-rf", "x"], vec!["rm", "y"]]
+        );
+        let segs = lex("a=(x $(true)); echo", Shell::Sh).unwrap();
+        assert!(
+            segs.iter()
+                .any(|s| s.env.iter().any(|(k, v)| k == "a" && v == "(x $(true))"))
+        );
     }
 }
