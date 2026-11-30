@@ -743,7 +743,9 @@ fn step_argv_env_and_token_follow_the_role() {
         &[hook_line(), init(), result("Done.", Some(review_at_head()))],
         &[
             ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-review"))),
-            ("FAKE_EXEC_DELAY_MS", "1500".into()),
+            // The token is read between the fake's start and its first stream line, which removes it: a
+            // wide delay keeps that window open on a loaded machine (1.5 s was not always enough).
+            ("FAKE_EXEC_DELAY_MS", "5000".into()),
         ],
     );
     let mut engine = engine_for(&project, agents(), &queue);
