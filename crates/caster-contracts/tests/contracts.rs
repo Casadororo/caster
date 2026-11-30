@@ -344,6 +344,8 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         StatusSnapshot,
         GateState,
         ProtectedRequest,
+        OwnerRequest,
+        RequestQuote,
         OwnerState,
         RecoverOutput,
         SpecialistRow,
@@ -1417,6 +1419,42 @@ fn request_outcome_events_round_trip() {
 
 /// `StepRecord.request` (specialists §5.1): an intake plan step names the request it takes in; any other step, and
 /// a record written before the field, reads as none and writes no key.
+/// `owner state`'s requests (specialists §5.1): omitted when none; an open one carries no quote, a held one its
+/// tasks, threshold, estimate and whether a go lets it on; both validate against the schema.
+#[test]
+fn owner_state_requests_round_trip_and_omit_empty_quote() {
+    let empty = serde_json::to_value(state::OwnerState::default()).unwrap();
+    assert!(empty.get("requests").is_none(), "{empty}");
+    let mut open = state::OwnerRequest::default();
+    open.id = "R2".into();
+    open.to = vec!["head".into()];
+    open.text = "add a retry test".into();
+    open.at = "2026-11-15T10:00:00Z".parse().unwrap();
+    let mut held = open.clone();
+    held.id = "R1".into();
+    let mut q = state::RequestQuote::default();
+    q.tasks = 22;
+    q.hold_over = 15;
+    q.eta_min = Some(540);
+    q.eta_sample = 20;
+    q.go = true;
+    held.quote = Some(q);
+    let mut owner = state::OwnerState::default();
+    owner.requests = vec![held, open];
+    let v = serde_json::to_value(&owner).unwrap();
+    assert_eq!(
+        v["requests"],
+        json!([
+            {"id":"R1","to":["head"],"text":"add a retry test","at":"2026-11-15T10:00:00Z",
+             "quote":{"tasks":22,"hold_over":15,"eta_min":540,"eta_sample":20,"go":true}},
+            {"id":"R2","to":["head"],"text":"add a retry test","at":"2026-11-15T10:00:00Z"}
+        ])
+    );
+    assert_eq!(round_trip(&owner), owner);
+    let ov = jsonschema::validator_for(schema::schema("caster.owner.state/1").unwrap().as_value()).unwrap();
+    assert!(ov.is_valid(&v));
+}
+
 #[test]
 fn step_record_request_roundtrips_and_defaults_none() {
     let rec: engine::StepRecord = serde_json::from_value(json!({"v":1,"step":"s","kind":"plan"})).unwrap();

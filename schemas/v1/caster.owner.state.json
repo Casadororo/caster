@@ -42,6 +42,13 @@
       "items": {
         "$ref": "#/$defs/ProtectedRequest"
       }
+    },
+    "requests": {
+      "description": "The owner's requests the owner can still act on (docs/design/specialists.md §5.1), oldest first: each open\none (no intake outcome yet, those inside `[owner] request_grace_s` included), and the one whose quote waits\nfor the owner's go. Omitted when empty.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OwnerRequest"
+      }
     }
   },
   "required": [
@@ -415,6 +422,102 @@
         "paths",
         "at",
         "code"
+      ]
+    },
+    "OwnerRequest": {
+      "description": "An owner's request of `owner state` (docs/design/specialists.md §5.1): open, so `caster cancel` withdraws it, or\ntaken in with its quote held, so `caster go --request` lets its slices into the plan and `caster cancel` drops\nthem.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Its ID, `R<n>`.",
+          "type": "string",
+          "default": ""
+        },
+        "to": {
+          "description": "The specialists it names, by ID (`head` for the Head).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "text": {
+          "description": "The owner's words, as recorded.",
+          "type": "string",
+          "default": ""
+        },
+        "at": {
+          "description": "When the owner made it.",
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "quote": {
+          "description": "Its quote, while it waits for the owner's go. Omitted for a request intake has not taken in.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestQuote"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "to",
+        "text",
+        "at"
+      ]
+    },
+    "RequestQuote": {
+      "description": "A held quote of `owner state` (docs/design/specialists.md §5.1): the slices intake planned for a request, which\nwait in `@ops/engine/plan.json` because they are more than `[owner] quote_hold_over`.",
+      "type": "object",
+      "properties": {
+        "tasks": {
+          "description": "Its tasks: the slices intake planned.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "hold_over": {
+          "description": "`[owner] quote_hold_over` when it was read.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "eta_min": {
+          "description": "About how many minutes the tasks take at this project's pace; none while fewer than 5 slices have merged.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "default": null
+        },
+        "eta_sample": {
+          "description": "How many merged slices the estimate rests on.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "go": {
+          "description": "Whether the owner's go lets it on: false when intake's line of it is missing from the ledger, and only a\ncancel ends it.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "tasks",
+        "hold_over",
+        "eta_min",
+        "eta_sample",
+        "go"
       ]
     }
   }

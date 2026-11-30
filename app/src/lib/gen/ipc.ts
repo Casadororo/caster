@@ -269,9 +269,14 @@ export function actRequest(project: string, to: string, text: string): Promise<A
   return ipc().invoke<ActOutcomeOwnerAct>('act_request', { project, to, text });
 }
 
-/** Cancels an open request after the native confirm (registry op `cancel`, provenance app). */
+/** Cancels a request, open or with its quote held, after the native confirm (registry op `cancel`, provenance app). */
 export function actCancel(project: string, request: string): Promise<ActOutcomeOwnerAct> {
   return ipc().invoke<ActOutcomeOwnerAct>('act_cancel', { project, request });
+}
+
+/** Lets a request's held quote into the plan after the native confirm (registry op `go` with the request, provenance app). */
+export function actGoRequest(project: string, request: string): Promise<ActOutcomeOwnerAct> {
+  return ipc().invoke<ActOutcomeOwnerAct>('act_go_request', { project, request });
 }
 
 /** A screen's crash, caught by its error boundary: capped, redacted and written to app.log. */

@@ -27,7 +27,7 @@ use caster_contracts::owner::{
     AskAdd, AskAnswer, AskBoard, AskList, AskRelease, DecisionAdd, DecisionEntry, DecisionList, NewQuestion,
     OwnerActOutput, Question, QuestionOption, QueueNote, QueueShow,
 };
-use caster_contracts::state::{GateState, OwnerState, ProtectedRequest, Stage};
+use caster_contracts::state::{GateState, OwnerRequest, OwnerState, ProtectedRequest, RequestQuote, Stage};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::owner::AllowFault;
 use caster_io::ledger::{Filter, Ledger};
@@ -288,6 +288,17 @@ fn record_on_ledger(
     op: &str,
     build: impl FnOnce(&[LedgerLine]) -> Result<OwnerAct, CasterError>,
 ) -> Result<OwnerActOutput, CasterError> {
+    record_and_drop(ctx, op, |acts| build(acts).map(|a| (a, None)))
+}
+
+/// [`record_on_ledger`], and then the file `build` names removed under the same hold of the ops-dir lock (a cancel
+/// drops the plan of a held quote). The act first: a failure in between leaves the act recorded and the file to its
+/// readers, which drop the plan of a cancelled request themselves. Under `--plan` nothing is written or removed.
+fn record_and_drop(
+    ctx: &Ctx,
+    op: &str,
+    build: impl FnOnce(&[LedgerLine]) -> Result<(OwnerAct, Option<PathBuf>), CasterError>,
+) -> Result<OwnerActOutput, CasterError> {
     let p = ctx.project()?;
     ctx.caps.require(Capability::OwnerAct)?;
     let lock = caster_io::opsfs::lock(&p.ops_dir)?;
@@ -298,7 +309,7 @@ fn record_on_ledger(
         .iter()
         .map(|k| k.to_string())
         .collect();
-    let act = build(&ledger.read(&acts)?)?;
+    let (act, dropped) = build(&ledger.read(&acts)?)?;
     let line = owner_act_line(ctx, op, act)?;
     let bytes = serde_json::to_string(&line).map_or(usize::MAX, |s| s.len() + 1);
     if bytes > caster_io::ledger::MAX_LINE_BYTES {
@@ -312,20 +323,58 @@ fn record_on_ledger(
     if !ctx.plan_only() {
         ledger.append_line_held(&lock, &line)?;
         out.recorded = true;
+        if let Some(path) = dropped
+            && let Err(kind) = remove_soon(&path)
+        {
+            return Err(CasterError::new(
+                ErrorCode::Io,
+                format!(
+                    "the {op} is recorded, but {} could not be removed ({kind}): nothing of it is added, and the \
+                     engine's slices step removes the file once no hold is on (or remove it by hand)",
+                    display(&path)
+                ),
+            ));
+        }
     }
+    drop(lock);
     if let Event::OwnerAct(a) = line.event {
         out.act = a;
     }
     Ok(out)
 }
 
-/// `cancel <REQUEST>` (an owner act, specialists §5.1): withdraws an open request, written `R<n>` (any case,
-/// leading zeros aside), before its intake. A request that is unknown or no longer open (cancelled, or taken in by
-/// intake: `request.planned`, `request.answered`) is refused, checked and
-/// recorded under one hold of the ops-dir lock: a cancel never unplans what intake already planned (hold those
-/// slices instead), and a second cancel is refused.
+/// Removes `path`, gone already counting as removed, trying again briefly while another process holds it open (a
+/// reader of the plan file, on Windows); the error's kind when it stays.
+fn remove_soon(path: &Path) -> Result<(), std::io::ErrorKind> {
+    let mut tries = 0;
+    loop {
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if tries >= 10 => return Err(e.kind()),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+/// `cancel <REQUEST>` (an owner act, specialists §5.1), written `R<n>` (any case, leading zeros aside): withdraws
+/// an open request before its intake, or drops the held quote of one intake took in. Checked and recorded under one
+/// hold of the ops-dir lock, every read made again there:
+///
+/// - an open request (no cancel, no intake outcome) is withdrawn; a plan that waits for it in
+///   `@ops/engine/plan.json` (one whose intake line is missing) is removed with it;
+/// - a request intake planned is cancelled only while its quote is held (more tasks than `[owner] quote_hold_over`
+///   and no go of the owner's for it) and none of its slices has started: none of the plan's entries, and no slice of
+///   the request, is in the plan, and no step or lane started for an entry. The cancel is recorded, then the plan
+///   file removed: nothing of the request runs, the hold its quote put on intake lifts, and no slice of it is added
+///   from then on ([`caster_core::owner::request_cancelled`], read by `slice new` and the engine);
+/// - anything else is refused and nothing is written: an unknown request, a second cancel, an answered request, and
+///   one whose slices go, or went, into the plan (a cancel never unplans those: hold them instead).
 pub(crate) fn cancel(ctx: &Ctx, request: &str) -> Result<OwnerActOutput, CasterError> {
-    ctx.project()?;
+    let p = ctx.project()?;
     ctx.caps.require(Capability::OwnerAct)?;
     let given = request.trim();
     let Some(n) = caster_core::owner::request_number(given) else {
@@ -334,25 +383,98 @@ pub(crate) fn cancel(ctx: &Ctx, request: &str) -> Result<OwnerActOutput, CasterE
         )));
     };
     let id = caster_core::owner::request_id(n);
-    record_on_ledger(ctx, "cancel", |acts| {
+    let ops = p.ops_dir.clone();
+    let (hold_over, parallel) = (p.config.owner.quote_hold_over, p.config.engine.max_agents);
+    record_and_drop(ctx, "cancel", |acts| {
         if caster_core::owner::request_act(acts, &id).is_none() {
             return Err(
                 CasterError::new(ErrorCode::NotFound, format!("no request {id}")).with_run("caster owner state")
             );
         }
-        let open = caster_core::owner::open_requests(acts)
-            .iter()
-            .any(|a| a.request.as_deref().and_then(caster_core::owner::request_number) == Some(n));
-        if !open {
+        if caster_core::owner::request_cancelled(acts, n) {
             return Err(CasterError::new(
                 ErrorCode::NotFound,
-                format!("request {id} is not open: it was cancelled already, or intake has taken it in"),
+                format!("request {id} is not open: it was cancelled already"),
             ));
         }
         let mut a = act(ActKind::Cancel, None);
         a.request = Some(id.clone());
-        Ok(a)
+        let plan = crate::engine::read_plan(&ops);
+        let quote = plan
+            .as_ref()
+            .and_then(|plan| caster_core::owner::plan_quote(acts, plan, hold_over, parallel))
+            .filter(|q| q.request == id);
+        let plan_file = crate::engine::plan_path(&ops);
+        let open = caster_core::owner::open_requests(acts)
+            .iter()
+            .any(|r| r.request.as_deref().and_then(caster_core::owner::request_number) == Some(n));
+        if open {
+            return Ok((a, quote.map(|_| plan_file)));
+        }
+        match (quote, plan) {
+            (Some(q), Some(plan)) if q.held => {
+                if let Some(slice) = started_slice(ctx, &plan, n)? {
+                    return Err(CasterError::new(
+                        ErrorCode::NotFound,
+                        format!(
+                            "request {id}'s quote is held, but its slice {slice} is in the plan or has started: a \
+                             cancel never unplans a slice (hold it to stop it)"
+                        ),
+                    )
+                    .with_run("caster status"));
+                }
+                Ok((a, Some(plan_file)))
+            }
+            (Some(q), _) => Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "request {id} is not open: intake has taken it in, and its quote waits for no go ({}): its slices \
+                     go into the plan, and a cancel never unplans them (hold them to stop them)",
+                    q.line()
+                ),
+            )),
+            _ => Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "request {id} is not open: intake has taken it in, and no quote of it waits for your go (it was \
+                     answered, or its slices are in the plan: hold them to stop them)"
+                ),
+            )),
+        }
     })
+}
+
+/// The first slice of request `n`'s waiting `plan` that has started, read under the ops-dir lock: one of the plan's
+/// entries, or a slice that names the request, in the project's plan, or an entry a step or lane started for.
+fn started_slice(
+    ctx: &Ctx,
+    plan: &caster_contracts::engine::EnginePlan,
+    n: u32,
+) -> Result<Option<String>, CasterError> {
+    let p = ctx.project()?;
+    let entries: Vec<&str> = plan.slices.iter().map(|e| e.id.trim()).collect();
+    let (_, text) = plan_text(p)?;
+    let flow = parse_plan(&text)?;
+    if let Some(s) = flow
+        .slice
+        .iter()
+        .find(|s| entries.contains(&s.id.trim()) || caster_core::owner::request_number(&s.request) == Some(n))
+    {
+        return Ok(Some(s.id.trim().to_string()));
+    }
+    let mut starts = Filter::default();
+    starts.kinds = vec!["step.started".into(), "lane.started".into()];
+    for l in Ledger::open(&p.ops_dir)?.read(&starts)? {
+        let slice = match &l.event {
+            Event::StepStarted(s) => s.slice.as_deref(),
+            Event::LaneStarted(s) => s.id.as_deref(),
+            _ => None,
+        };
+        if let Some(slice) = slice.map(str::trim).filter(|s| entries.contains(s)) {
+            return Ok(Some(slice.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 /// `go --request <REQUEST>` (an owner act, specialists §5.1): lets the held quote of a request into the plan. The
@@ -374,6 +496,12 @@ pub(crate) fn go_request(ctx: &Ctx, request: &str, reason: Option<&str>) -> Resu
     let ops = p.ops_dir.clone();
     let (hold_over, parallel) = (p.config.owner.quote_hold_over, p.config.engine.max_agents);
     record_on_ledger(ctx, "go", |acts| {
+        if caster_core::owner::request_act(acts, &id).is_some() && caster_core::owner::request_cancelled(acts, n) {
+            return Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!("{id} was cancelled: no go lets any of it on"),
+            ));
+        }
         let quote = crate::engine::read_plan(&ops)
             .and_then(|plan| caster_core::owner::plan_quote(acts, &plan, hold_over, parallel))
             .filter(|q| q.request == id);
@@ -792,7 +920,8 @@ pub(crate) fn decision_list(ctx: &Ctx) -> Result<DecisionList, CasterError> {
     Ok(out)
 }
 
-/// `owner state`: the hold, the open questions, the gates and the recent acts.
+/// `owner state`: the hold, the open questions, the gates, the recent acts, the protected requests and the owner's
+/// requests that wait (open, or with a held quote).
 pub(crate) fn owner_state(ctx: &Ctx) -> Result<OwnerState, CasterError> {
     let p = ctx.project()?;
     let ledger = Ledger::open(&p.ops_dir)?.read(&Filter::default())?;
@@ -826,7 +955,58 @@ pub(crate) fn owner_state(ctx: &Ctx) -> Result<OwnerState, CasterError> {
         .collect();
     out.recent = acts[acts.len().saturating_sub(RECENT_ACTS)..].to_vec();
     out.protected = protected_requests(&p.config, &ledger);
+    out.requests = owner_requests(p, &ledger);
     Ok(out)
+}
+
+/// The requests of `owner state` (specialists §5.1), by ID: each open one, and the one whose quote waits in
+/// `@ops/engine/plan.json` for the owner's go, with that quote. A quote that waits for no go (under the threshold, let
+/// on, cancelled) is not shown: its slices go into the plan, or are dropped.
+fn owner_requests(p: &ProjectHandle, ledger: &[LedgerLine]) -> Vec<OwnerRequest> {
+    let row = |line: &LedgerLine, a: &OwnerAct| {
+        let mut r = OwnerRequest::default();
+        r.id = a
+            .request
+            .as_deref()
+            .and_then(caster_core::owner::request_number)
+            .map(caster_core::owner::request_id)
+            .unwrap_or_default();
+        r.to = a.to.clone();
+        r.text = a.text.clone().unwrap_or_default();
+        r.at = line.ts;
+        r
+    };
+    let mut rows: Vec<OwnerRequest> = caster_core::owner::open_request_lines(ledger)
+        .into_iter()
+        .map(|(l, a)| row(l, a))
+        .collect();
+    let held = crate::engine::read_plan(&p.ops_dir)
+        .and_then(|plan| {
+            caster_core::owner::plan_quote(
+                ledger,
+                &plan,
+                p.config.owner.quote_hold_over,
+                p.config.engine.max_agents,
+            )
+        })
+        .filter(|q| q.held);
+    if let Some(q) = held {
+        let mut quote = RequestQuote::default();
+        quote.tasks = q.tasks;
+        quote.hold_over = q.hold_over;
+        quote.eta_min = q.eta_min;
+        quote.eta_sample = q.eta_sample;
+        quote.go = q.recorded;
+        if let Some(r) = rows.iter_mut().find(|r| r.id == q.request) {
+            r.quote = Some(quote);
+        } else if let Some((l, a)) = caster_core::owner::request_line(ledger, &q.request) {
+            let mut r = row(l, a);
+            r.quote = Some(quote);
+            rows.push(r);
+        }
+    }
+    rows.sort_by_key(|r| caster_core::owner::request_number(&r.id));
+    rows
 }
 
 /// The protected requests of a ledger (app.md §3.10): per slice, its latest `merge.refused` for protected paths,

@@ -164,25 +164,73 @@ describe('the queue note', () => {
 });
 
 describe('the request box', () => {
-  it('asks and cancels through the owner dialog acts, and only with owner acts on', async () => {
+  it('asks through the owner dialog act, and only with owner acts on', async () => {
     const made = { cancelled: false, recorded: { act: { act: 'request', request: 'R3', to: ['head'] }, recorded: true } };
-    await open('project', { act_request: () => made, act_cancel: () => ({ cancelled: false, recorded: { act: { act: 'cancel', request: 'R3' }, recorded: true } }) });
+    await open('project', { act_request: () => made });
     const ask = dom.getByTestId('act-request') as HTMLButtonElement;
     expect(ask.disabled).toBe(true);
     await fireEvent.input(dom.getByTestId('request-text'), { target: { value: 'a retry test' } });
     await fireEvent.click(ask);
     await settle();
     expect(sent('act_request')).toEqual([{ project: 'demo', to: 'head', text: 'a retry test' }]);
-    expect(dom.getByTestId('request-last').textContent).toBe('Last request: R3');
     expect((dom.getByTestId('request-text') as HTMLInputElement).value).toBe('');
-    await fireEvent.click(dom.getByTestId('act-cancel-request'));
-    await settle();
-    expect(sent('act_cancel')).toEqual([{ project: 'demo', request: 'R3' }]);
+    expect(dom.getByTestId('requests-none')).toBeTruthy();
     cleanup(); reset(); resetReads();
     const info = snapshot<{ owner: { acts: boolean } }>('app_info');
     info.owner.acts = false;
     await open('project', { app_info: info });
     expect(dom.queryByTestId('act-request')).toBeNull();
     expect(dom.getByTestId('request-off')).toBeTruthy();
+  });
+  it('lists the requests owner state reads, with Go on a held quote and Cancel on each', async () => {
+    const owner = snapshot<Record<string, unknown>>('owner_state', 'acts');
+    owner.requests = [
+      { id: 'R1', to: ['head'], text: 'the hook, then the guide', at: '2026-11-10T14:05:00Z',
+        quote: { tasks: 22, hold_over: 15, eta_min: 540, eta_sample: 20, go: true } },
+      { id: 'R2', to: ['head'], text: 'a retry test', at: '2026-11-10T14:06:00Z' },
+    ];
+    const done = (act: string, request: string) => () => ({ cancelled: false, recorded: { act: { act, request }, recorded: true } });
+    const seeded = snapshot<StatusSnapshot>('project_status_seeded');
+    const waiting = structuredClone(seeded);
+    waiting.card.owner.open_requests = 1;
+    waiting.card.owner.quote_waiting = 'R1';
+    await open('project', { owner_state: owner });
+    expect(dom.getByTestId('requests-none')).toBeTruthy();
+    expect(ipc.calls.filter((c) => c.cmd === 'owner_state')).toHaveLength(0);
+    cleanup(); reset(); resetReads();
+    await open('project', { project_status: waiting, owner_state: owner, act_go_request: done('go', 'R1'), act_cancel: done('cancel', 'R2') });
+    const rows = dom.getAllByTestId('request-row');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain('R1');
+    expect(dom.getByTestId('request-quote').textContent).toBe('22 tasks, ~9h (from 20 merged slices) · waits for your go');
+    expect(dom.getByTestId('request-open').textContent).toBe('open');
+    const go = dom.getAllByTestId('act-go-request');
+    expect(go).toHaveLength(1);
+    await fireEvent.click(go[0] as HTMLElement);
+    await settle();
+    expect(sent('act_go_request')).toEqual([{ project: 'demo', request: 'R1' }]);
+    const cancel = dom.getAllByTestId('act-cancel-request');
+    expect(cancel).toHaveLength(2);
+    await fireEvent.click(cancel[1] as HTMLElement);
+    await settle();
+    expect(sent('act_cancel')).toEqual([{ project: 'demo', request: 'R2' }]);
+    // A quote no go lets on (its intake line is missing) offers Cancel only; with owner acts off, no button.
+    cleanup(); reset(); resetReads();
+    owner.requests = [{ id: 'R1', to: ['head'], text: 'x', at: '2026-11-10T14:05:00Z',
+      quote: { tasks: 22, hold_over: 15, eta_min: null, eta_sample: 0, go: false } }];
+    await open('project', { project_status: waiting, owner_state: owner });
+    expect(dom.getByTestId('request-quote').textContent).toBe('22 tasks, no estimate yet · waits for your go');
+    expect(dom.queryByTestId('act-go-request')).toBeNull();
+    expect(dom.getAllByTestId('act-cancel-request')).toHaveLength(1);
+    cleanup(); reset(); resetReads();
+    const info = snapshot<{ owner: { acts: boolean } }>('app_info');
+    info.owner.acts = false;
+    await open('project', { app_info: info, project_status: waiting, owner_state: owner });
+    expect(dom.getAllByTestId('request-row')).toHaveLength(1);
+    expect(dom.queryByTestId('act-cancel-request')).toBeNull();
+    // Owner state not read (yet): the box says what the card counts.
+    cleanup(); reset(); resetReads();
+    await open('project', { project_status: waiting, owner_state: snapshot('owner_state', 'acts') });
+    expect(dom.getByTestId('requests-none').textContent).toBe("1 open request. R1's quote waits for your go.");
   });
 });

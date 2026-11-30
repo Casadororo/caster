@@ -4424,7 +4424,7 @@ fn request_above_quote_hold_over_waits_for_go() {
     let (_, end) = run_intake(&project, &queue, "R1", || {});
     assert!(end.ok, "{end:?}");
     let waits = "R1's quote waits for the owner's go: R1: 3 tasks, no estimate yet, over quote_hold_over (2); \
-                 `caster go --request R1` lets its slices into the plan, removing @ops/engine/plan.json drops them";
+                 `caster go --request R1` lets its slices into the plan, `caster cancel R1` drops them";
     assert_eq!(
         end.result,
         format!("intake R1: work, 3 slice(s), CORE1-S1, DOC1-S1, CORE1-S2; {waits}")
@@ -4500,6 +4500,102 @@ fn request_above_quote_hold_over_waits_for_go() {
     assert_eq!(slices.state, StepState::Done, "{slices:#?}");
     assert_eq!(planned(&project).len(), 3);
     assert!(caster_state::tick_view(&project.ctx()).unwrap().quote.is_none());
+}
+
+/// Specialists §5.1 (GAP.b): the owner's cancel of a request whose quote waits for the go. An agent's is refused;
+/// the owner's drops the plan file, so the tick starts the next request's intake; intake's output applied again
+/// (after a crash) does not write the plan back; and a plan of the cancelled request found again (its removal
+/// failed) is dropped by the `slices` step, which adds none of it.
+#[test]
+fn cancel_of_a_held_quote_drops_its_plan_and_lets_the_next_intake_run() {
+    let project = Project::new();
+    intake_team(&project, true);
+    project.configure("\n[owner]\nquote_hold_over = 2\nrequest_grace_s = 0\n");
+    project.push();
+    project.op(
+        "request",
+        json!({"to": ["alpha"], "text": "Write the guide, and the hook it needs"}),
+    );
+    let queue = Queue::new(&project);
+    let work = json!({"outcome": "work", "summary": "the hook, then the guide", "slices": [
+        work_slice("CORE1-S1", "Add the hook", &[], "", &["src/hook.rs"], ""),
+        work_slice("DOC1-S1", "Write the guide", &["CORE1-S1"], "guide", &["docs/guide/intro.md"], ""),
+        work_slice("CORE1-S2", "Add the hook's tests", &["CORE1-S1"], "", &["src/hook_tests.rs"], "")]});
+    queue.push("01-intake", &[init(), result("Planned.", Some(work))], &[]);
+    let (rec, end) = run_intake(&project, &queue, "R1", || {});
+    assert!(end.ok, "{end:?}");
+    let held = files::read_plan(&project.ops()).expect("R1's plan waits for the go");
+    project.op("request", json!({"to": ["head"], "text": "Where does the guide live?"}));
+    let cfg = project.ctx().project().unwrap().config.clone();
+    let view = caster_state::tick_view(&project.ctx()).unwrap();
+    assert!(view.quote.as_ref().is_some_and(|q| q.held), "{:?}", view.quote);
+    assert!(
+        caster_engine::plan(&view, &[], &cfg, true, 2, &[], None)
+            .starts
+            .is_empty()
+    );
+
+    // An agent cancels nothing.
+    let agent = caster::registry().run_json(&intake_ctx(&project, &queue), "cancel", json!({"request": "R1"}));
+    assert!(agent.is_err(), "an agent records no cancel");
+    assert!(files::read_plan(&project.ops()).is_some());
+
+    // The owner's cancel drops the plan; the hold on intake lifts and R2 is taken in next.
+    assert_eq!(cancel_error(&project, "R1"), None);
+    assert!(files::read_plan(&project.ops()).is_none(), "the plan is dropped");
+    let view = caster_state::tick_view(&project.ctx()).unwrap();
+    assert!(!view.plan_pending && view.quote.is_none(), "{view:?}");
+    assert_eq!(view.requests_open, ["R2"]);
+    let p = caster_engine::plan(&view, &[], &cfg, true, 2, &[], None);
+    let starts: Vec<(StepKind, Option<&str>)> = p.starts.iter().map(|s| (s.kind, s.request.as_deref())).collect();
+    assert_eq!(starts, [(StepKind::Plan, Some("R2"))], "{}", p.reason);
+    assert!(
+        cancel_error(&project, "R1").is_some_and(|e| e.contains("cancelled already")),
+        "a second cancel is refused"
+    );
+
+    // Intake's output applied again, as an engine restarted after a crash finds the step's ended run: no plan back.
+    let end = {
+        use caster_engine::{AgentPoll, Agents};
+        let ctx = intake_ctx(&project, &queue);
+        let mut fresh = agents();
+        let mut again = rec.clone();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            match fresh.poll(&ctx, &mut again) {
+                AgentPoll::Ended(end) => break end,
+                AgentPoll::Relaunched(a) => again.agent = Some(a),
+                AgentPoll::Running => {}
+                other => panic!("the intake step applied again: {other:?}"),
+            }
+            assert!(Instant::now() < deadline, "the intake step did not end again");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert!(end.ok, "{end:?}");
+    assert_eq!(
+        end.result,
+        "intake R1: the owner cancelled R1 after its intake: its plan is not written again"
+    );
+    assert!(files::read_plan(&project.ops()).is_none());
+
+    // A plan of the cancelled request found again is dropped by the slices step, nothing added.
+    caster_io::opsfs::write_json(&files::plan_path(&project.ops()), &held).unwrap();
+    let view = caster_state::tick_view(&project.ctx()).unwrap();
+    let quote = view.quote.clone().expect("the plan is R1's");
+    assert!(quote.cancelled && !quote.held, "{quote:?}");
+    let p = caster_engine::plan(&view, &[], &cfg, true, 2, &[], None);
+    assert_eq!(p.starts.first().map(|s| s.kind), Some(StepKind::Slices), "{}", p.reason);
+    let done = mech::slices(&caster::registry(), &project.ctx()).unwrap();
+    assert_eq!(
+        done,
+        format!(
+            "planned nothing: the owner cancelled R1, so the plan of {} is dropped",
+            rec.step
+        )
+    );
+    assert!(files::read_plan(&project.ops()).is_none());
+    assert!(planned(&project).is_empty());
 }
 
 /// Specialists §5.1 (SP8.d), in the engine: a request inside its grace is not open to intake; past it, a tick

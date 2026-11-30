@@ -451,7 +451,9 @@ fn quote_id(id: &str) -> String {
 /// step wrote it), so a file that does not check adds nothing. A slice already planned as this very entry is
 /// skipped, so a plan added in part resumes where it stopped; one planned as another slice fails the step. The file
 /// goes once every slice is in; on a failure it stays, and the next tick runs this step again. A request's plan
-/// whose quote waits for the owner's go (specialists §5.1) adds nothing: `HOLD_ACTIVE`, whatever the tick read.
+/// whose quote waits for the owner's go (specialists §5.1) adds nothing: `HOLD_ACTIVE`, whatever the tick read. The
+/// plan of a request the owner cancelled is dropped, nothing added ([`drop_cancelled`]); `slice new` refuses each
+/// of its slices too, under the ops-dir lock, should the cancel land while this step adds them.
 pub fn slices(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
     let p = ctx.project()?;
     let path = caster_state::engine::plan_path(&p.ops_dir);
@@ -464,14 +466,11 @@ pub fn slices(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
         .map(|k| k.to_string())
         .collect();
     let events = caster_io::ledger::Ledger::open(&p.ops_dir)?.read(&kinds)?;
-    if let Some(q) = caster_state::engine::plan_quote(
-        &events,
-        &plan,
-        p.config.owner.quote_hold_over,
-        p.config.engine.max_agents,
-    )
-    .filter(|q| q.held)
-    {
+    let quote = quote_of(p, &events, &plan);
+    if let Some(q) = quote.as_ref().filter(|q| q.cancelled) {
+        return drop_cancelled(ctx, &plan.step, &q.request);
+    }
+    if let Some(q) = quote.filter(|q| q.held) {
         return Err(CasterError::new(
             ErrorCode::HoldActive,
             format!("no slice is added: {}", q.waits()),
@@ -507,7 +506,16 @@ pub fn slices(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
             ));
         }
         let input = slice_new_input(e, true);
-        reg.run_json(ctx, "slice.new", input).map_err(|err| {
+        let added_one = reg.run_json(ctx, "slice.new", input);
+        // A cancel that landed after this step read the quote: `slice new` refused its slice under the ops-dir
+        // lock, and the step ends as the drop of a cancelled plan, not as a failure.
+        if added_one.is_err()
+            && added.is_empty()
+            && let Some(q) = quote_now(ctx, &plan).filter(|q| q.cancelled)
+        {
+            return drop_cancelled(ctx, &plan.step, &q.request);
+        }
+        added_one.map_err(|err| {
             let mut err = err;
             err.message = format!(
                 "slice new {}: {}{}",
@@ -545,6 +553,53 @@ pub fn slices(reg: &Registry, ctx: &Ctx) -> Result<String, CasterError> {
         line.push_str(&format!("; already in the plan: {}", skipped.join(", ")));
     }
     Ok(line)
+}
+
+/// The quote of `plan` from `events` ([`caster_state::engine::plan_quote`]), with the project's threshold.
+fn quote_of(
+    p: &ProjectHandle,
+    events: &[caster_contracts::ledger::LedgerLine],
+    plan: &caster_contracts::engine::EnginePlan,
+) -> Option<caster_state::engine::Quote> {
+    caster_state::engine::plan_quote(events, plan, p.config.owner.quote_hold_over, p.config.engine.max_agents)
+}
+
+/// The quote of `plan` read from the ledger now; `None` when it cannot be read.
+fn quote_now(ctx: &Ctx, plan: &caster_contracts::engine::EnginePlan) -> Option<caster_state::engine::Quote> {
+    let p = ctx.project().ok()?;
+    let mut kinds = caster_io::ledger::Filter::default();
+    kinds.kinds = caster_state::engine::QUOTE_KINDS
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
+    let events = caster_io::ledger::Ledger::open(&p.ops_dir)
+        .and_then(|l| l.read(&kinds))
+        .ok()?;
+    quote_of(p, &events, plan)
+}
+
+/// The `slices` step's end for the plan of `step`, a request the owner cancelled (specialists §5.1): the plan file
+/// removed under the ops-dir lock, when it is still that step's, and no slice added. `caster cancel` removes it
+/// itself; this is the repair when its removal failed, or the file was written back.
+fn drop_cancelled(ctx: &Ctx, step: &str, request: &str) -> Result<String, CasterError> {
+    let p = ctx.project()?;
+    let path = caster_state::engine::plan_path(&p.ops_dir);
+    let _lock = caster_io::opsfs::lock(&p.ops_dir)?;
+    if caster_state::engine::read_plan(&p.ops_dir).is_some_and(|plan| plan.step == step) {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(CasterError::new(
+                    ErrorCode::Io,
+                    format!("cannot remove {}: {}", fwd(&path), e.kind()),
+                ));
+            }
+        }
+    }
+    Ok(format!(
+        "planned nothing: the owner cancelled {request}, so the plan of {step} is dropped"
+    ))
 }
 
 /// A lane's worktree on launch: `git worktree add <worktrees>/<ID> -b lane/<ID> <integration>` (or the branch's

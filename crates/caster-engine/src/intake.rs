@@ -20,7 +20,8 @@
 //!   there and found still open: `request.planned` then `@ops/engine/plan.json` (the engine's `slices` step adds the
 //!   slices), or `request.answered`. A request cancelled meanwhile, or taken in by another step, gets no outcome.
 //! - **The quote** of a `work` outcome (its tasks, an estimate) ends the step's result line; with more tasks than
-//!   `[owner] quote_hold_over`, the slices wait in the plan file for the owner's go (`caster go --request R<n>`).
+//!   `[owner] quote_hold_over`, the slices wait in the plan file for the owner's go (`caster go --request R<n>`), or
+//!   the owner's cancel drops them (`caster cancel R<n>`), and an output applied again never writes them back.
 
 use crate::claude::Problem;
 use crate::mech;
@@ -33,7 +34,7 @@ use caster_io::ledger::{Filter, Ledger};
 use caster_op::Ctx;
 use caster_state::engine::{
     HEAD, QUOTE_KINDS, Quote, REQUEST_KINDS, open_requests, path_inside, paths_overlap, plan_quote, request_act,
-    request_number, specialist_of,
+    request_cancelled, request_number, specialist_of,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -779,7 +780,13 @@ fn record(
     let plan_path = caster_state::engine::plan_path(&p.ops_dir);
     if !is_open(&events, n) {
         // This very step's outcome is recorded already: its output is applied again after a crash between the line
-        // and the plan file. The plan is written again when it is gone (the `slices` step skips what it added).
+        // and the plan file. The plan is written again when it is gone (the `slices` step skips what it added),
+        // unless the owner has cancelled the request since: its plan stays dropped.
+        if own_outcome(&events, n, step) && request_cancelled(&events, n) {
+            return Ok(Some(format!(
+                "intake R{n}: the owner cancelled R{n} after its intake: its plan is not written again"
+            )));
+        }
         if own_outcome(&events, n, step) {
             if let Some(plan) = plan.filter(|_| !plan_path.exists()) {
                 caster_io::opsfs::write_json(&plan_path, plan).map_err(fail)?;

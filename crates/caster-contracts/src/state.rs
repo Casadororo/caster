@@ -232,6 +232,11 @@ pub struct OwnerSummary {
     /// §5.1), those still inside `[owner] request_grace_s` included: the engine takes them in. Omitted when none.
     #[serde(skip_serializing_if = "is_zero")]
     pub open_requests: u32,
+    /// The request, `R<n>`, whose quote waits for the owner's go (specialists §5.1): its slices wait in
+    /// `@ops/engine/plan.json` until `caster go --request` lets them on or `caster cancel` drops them, and no other
+    /// request is taken in meanwhile. `owner state` lists it with its quote. Omitted when none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub quote_waiting: String,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -440,6 +445,50 @@ pub struct OwnerState {
     /// The protected requests waiting for the owner, oldest first. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub protected: Vec<ProtectedRequest>,
+    /// The owner's requests the owner can still act on (docs/design/specialists.md §5.1), oldest first: each open
+    /// one (no intake outcome yet, those inside `[owner] request_grace_s` included), and the one whose quote waits
+    /// for the owner's go. Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<OwnerRequest>,
+}
+
+/// An owner's request of `owner state` (docs/design/specialists.md §5.1): open, so `caster cancel` withdraws it, or
+/// taken in with its quote held, so `caster go --request` lets its slices into the plan and `caster cancel` drops
+/// them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct OwnerRequest {
+    /// Its ID, `R<n>`.
+    pub id: String,
+    /// The specialists it names, by ID (`head` for the Head).
+    pub to: Vec<String>,
+    /// The owner's words, as recorded.
+    pub text: String,
+    /// When the owner made it.
+    pub at: DateTime<Utc>,
+    /// Its quote, while it waits for the owner's go. Omitted for a request intake has not taken in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<RequestQuote>,
+}
+
+/// A held quote of `owner state` (docs/design/specialists.md §5.1): the slices intake planned for a request, which
+/// wait in `@ops/engine/plan.json` because they are more than `[owner] quote_hold_over`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RequestQuote {
+    /// Its tasks: the slices intake planned.
+    pub tasks: u32,
+    /// `[owner] quote_hold_over` when it was read.
+    pub hold_over: u32,
+    /// About how many minutes the tasks take at this project's pace; none while fewer than 5 slices have merged.
+    pub eta_min: Option<u32>,
+    /// How many merged slices the estimate rests on.
+    pub eta_sample: u32,
+    /// Whether the owner's go lets it on: false when intake's line of it is missing from the ledger, and only a
+    /// cancel ends it.
+    pub go: bool,
 }
 
 /// One specialist of `specialist list` (docs/design/specialists.md §3.1, §9.3): its `[specialists.<id>]` block

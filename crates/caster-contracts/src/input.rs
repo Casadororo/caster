@@ -905,7 +905,8 @@ pub struct RequestInput {
     pub text: String,
 }
 
-/// `cancel <REQUEST>` (an owner act): withdraw an open request (docs/design/specialists.md §5.1).
+/// `cancel <REQUEST>` (an owner act): withdraw an open request, or drop the quote of one that waits for the owner's go
+/// (docs/design/specialists.md §5.1).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]

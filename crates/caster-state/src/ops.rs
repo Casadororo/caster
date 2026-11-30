@@ -727,7 +727,7 @@ impl Op for RequestOp {
     }
 }
 
-/// `caster cancel` (an owner act): withdraw an open request (owner act).
+/// `caster cancel` (an owner act): withdraw an open request, or drop a held quote (owner act).
 pub struct CancelOp;
 
 impl Op for CancelOp {
@@ -735,7 +735,7 @@ impl Op for CancelOp {
     const CLI: &'static [&'static str] = &["cancel"];
     const FAMILY: Family = Family::Owner;
     const EFFECT: Effect = Effect::Owner;
-    const ABOUT: &'static str = "Withdraw an open request (owner act)";
+    const ABOUT: &'static str = "Withdraw an open request, or drop a held quote (owner act)";
     const DATA_CONTRACT: &'static str = "caster.owner.act/1";
     type Input = CancelInput;
     type Output = Out<OwnerActOutput>;
@@ -994,6 +994,24 @@ fn slice_new(ctx: &Ctx, input: SliceNewInput) -> Result<SliceNewOutput, CasterEr
     } else {
         Some(caster_io::opsfs::lock(&p.ops_dir)?)
     };
+    // A slice of a request the owner cancelled is never added (specialists §5.1): read under the lock the cancel is
+    // recorded under, so the engine's `slices` step, which read its plan file before a cancel dropped it, adds no
+    // slice of it after. Only when the slice is written: a plan step's dry run (`--plan`) checks shapes, and intake
+    // drops the outcome of a request cancelled meanwhile itself.
+    if let Some(n) = caster_core::owner::request_number(&s.request).filter(|_| !ctx.plan_only()) {
+        let mut acts = caster_io::ledger::Filter::default();
+        acts.kinds = vec!["owner.act".into()];
+        let events = caster_io::ledger::Ledger::open(&p.ops_dir)?.read(&acts)?;
+        if caster_core::owner::request_cancelled(&events, n) {
+            return Err(CasterError::new(
+                ErrorCode::TxnConflict,
+                format!(
+                    "{id} is not added: the owner cancelled {}, the request it serves",
+                    caster_core::owner::request_id(n)
+                ),
+            ));
+        }
+    }
     let (path, text) = owner::plan_text(p)?;
     owner::parse_plan(&text)?;
     let new_text = caster_formats::plan::add(&text, &s).map_err(|e| match e {
@@ -1847,6 +1865,20 @@ impl RenderText for Out<OwnerState> {
                 r.at.format("%Y-%m-%d %H:%M UTC")
             );
         }
+        for r in &s.requests {
+            let state = match &r.quote {
+                Some(q) if q.go => format!("its quote of {} waits for your go", plural_tasks(q.tasks)),
+                Some(q) => format!("its plan of {} waits with no intake line", plural_tasks(q.tasks)),
+                None => "open".to_string(),
+            };
+            let _ = writeln!(
+                out,
+                "request {} to {}, {state}: {}",
+                r.id,
+                r.to.join(", "),
+                shortened(&r.text, ACT_TEXT_SHOWN)
+            );
+        }
         for a in &s.recent {
             out.push_str(&act_line(a));
             out.push('\n');
@@ -1884,6 +1916,11 @@ fn act_line(a: &OwnerAct) -> String {
 
 /// How much of a request's text an act line shows.
 const ACT_TEXT_SHOWN: usize = 80;
+
+/// `1 task`, `22 tasks`.
+fn plural_tasks(n: u32) -> String {
+    format!("{n} task{}", if n == 1 { "" } else { "s" })
+}
 
 /// `t` on one line, cut at `max` characters with an ellipsis.
 fn shortened(t: &str, max: usize) -> String {

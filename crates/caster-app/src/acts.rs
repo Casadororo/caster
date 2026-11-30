@@ -1,7 +1,7 @@
 //! The owner act impls behind the commands of docs/design/app.md §3.4 (D5a's rows): hold, go, sign off, answer,
 //! allow protected paths, and the queue note; the engine's acts of docs/design/engine.md §9 (E4): Start and
-//! Resume engine, Stop, and Send answers; and the request box's two (docs/design/specialists.md §5.1, §9.5): ask a
-//! specialist by name, and cancel an open request.
+//! Resume engine, Stop, and Send answers; and the request box's three (docs/design/specialists.md §5.1, §9.5): ask a
+//! specialist by name, cancel a request (open, or with its quote held), and the go of a held quote.
 //!
 //! Every act runs the same steps, in this order:
 //!
@@ -26,7 +26,7 @@ use crate::state::AppCore;
 use crate::worker::Job;
 use caster_contracts::engine::{EngineStartOutput, EngineStatus, EngineStopOutput, StepKind, StepState};
 use caster_contracts::owner::{AskAnswer, AskRelease, OwnerActOutput, QueueNote};
-use caster_contracts::state::OwnerState;
+use caster_contracts::state::{OwnerRequest, OwnerState, RequestQuote};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_op::{Ctx, Effect};
 use serde::de::DeserializeOwned;
@@ -168,6 +168,60 @@ fn engine_status(core: &AppCore, ctx: &Ctx) -> Result<EngineStatus, CasterError>
 fn step_name(step: &str, kind: StepKind, slice: Option<&str>) -> String {
     let slice = slice.map(|s| format!(" {s}")).unwrap_or_default();
     format!("{step} ({}{slice})", kind.as_str())
+}
+
+/// A specialist as a dialog names it: `Name (id)` when it has a display name, else its ID.
+fn named(ctx: &Ctx, id: &str) -> String {
+    let name = ctx
+        .project()
+        .ok()
+        .and_then(|p| p.config.specialists.get(id))
+        .map(|s| one_line(&s.name))
+        .filter(|n| !n.is_empty());
+    match name {
+        Some(n) => format!("{n} ({id})"),
+        None => id.to_string(),
+    }
+}
+
+/// The request `id` of `owner state`: one the owner can still act on (open, or with its quote held).
+fn listed<'a>(state: &'a OwnerState, id: &str) -> Option<&'a OwnerRequest> {
+    state.requests.iter().find(|r| r.id == id)
+}
+
+/// A request and its quote, for a dialog: `R3, asked of Name (id):` and the owner's words, then the quote when
+/// there is one: `Its quote: 22 tasks, ~9 h (from 20 merged slices), over quote_hold_over (15).`
+fn request_lines(ctx: &Ctx, r: &OwnerRequest) -> String {
+    let who: Vec<String> = r.to.iter().map(|id| named(ctx, id)).collect();
+    let mut text = format!("{}, asked of {}:\n{}", r.id, who.join(" and "), shown(&r.text));
+    if let Some(q) = &r.quote {
+        text.push_str(&format!(
+            "\nIts quote: {}, over quote_hold_over ({}).",
+            quote_words(&r.id, q),
+            q.hold_over
+        ));
+    }
+    text
+}
+
+/// A quote in words, as the engine words it ([`caster_core::owner::Quote::line`]) without the request's ID:
+/// `22 tasks, ~9 h (from 20 merged slices)`.
+fn quote_words(id: &str, q: &RequestQuote) -> String {
+    let mut quote = caster_core::owner::Quote::default();
+    quote.request = id.to_string();
+    quote.tasks = q.tasks;
+    quote.eta_min = q.eta_min;
+    quote.eta_sample = q.eta_sample;
+    let line = quote.line();
+    line.strip_prefix(&format!("{id}: ")).unwrap_or(&line).to_string()
+}
+
+/// A request ID argument, capped and canonical (`r012` is `R12`); `USAGE` for anything else.
+fn request_arg(request: &str) -> Result<String, CasterError> {
+    let request = capped(request, REQUEST_ID_MAX, "request ID")?;
+    caster_core::owner::request_number(&request)
+        .map(caster_core::owner::request_id)
+        .ok_or_else(|| CasterError::new(ErrorCode::Usage, "a request ID looks like R12"))
 }
 
 /// The display path of a configured project file.
@@ -672,17 +726,14 @@ pub fn act_request(
                 ));
             }
         };
-        let who = match p.config.specialists.get(&id) {
-            Some(s) if !s.name.trim().is_empty() => format!("{} ({id})", one_line(&s.name)),
-            _ => id.clone(),
-        };
+        let who = named(ctx, &id);
         Ok(Plan {
             op: "request",
             input: json!({ "to": [id], "text": text }),
             title: format!("Ask {who}"),
             what: format!("Ask {who}:
 {}", shown(&text)),
-            writes: "Records the request in the ledger as your act (provenance: app), with the next request ID; the engine reads it later, and you can cancel it until it is planned."
+            writes: "Records the request in the ledger as your act (provenance: app), with the next request ID; the engine reads it later, and you can cancel it until it is planned, or while its quote waits for your go."
                 .into(),
             verb: "Ask",
             note: false,
@@ -691,24 +742,82 @@ pub fn act_request(
     })
 }
 
-/// `act_cancel`: Cancel on a request of the request box (specialists §5.1). The op names open requests only; the
-/// dialog says that slices intake already planned stay in the plan.
+/// `act_cancel`: Cancel… on a request of the request box (specialists §5.1): an open request, withdrawn before its
+/// intake, or one whose quote waits for the owner's go, whose planned slices are dropped. The request must be one
+/// `owner state` lists (`requests`), refused before the dialog otherwise; the dialog shows its words and its quote.
+/// The op `cancel` checks it again under the ops-dir lock (a quote let on, or a slice of it started, meanwhile:
+/// refused, nothing written).
 pub fn act_cancel(core: &AppCore, project: &str, request: &str) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
     core.require_slot(project)?;
-    let request = capped(request, REQUEST_ID_MAX, "request ID")?;
-    let Some(n) = caster_core::owner::request_number(&request) else {
-        return Err(CasterError::new(ErrorCode::Usage, "a request ID looks like R12"));
-    };
-    let id = caster_core::owner::request_id(n);
-    run(core, project, |_, _| {
+    let id = request_arg(request)?;
+    run(core, project, |_, ctx| {
+        let state = owner_state(core, ctx)?;
+        let Some(r) = listed(&state, &id) else {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("{id} is not a request you can cancel: it is not open, and no quote of it waits for your go"),
+            )
+            .with_run("caster owner state"));
+        };
+        let (what, writes) = match &r.quote {
+            Some(_) => (
+                format!(
+                    "Cancel request {}\nIts slices are dropped from the waiting plan: none of them runs.",
+                    request_lines(ctx, r)
+                ),
+                "Records the cancel in the ledger as your act (provenance: app) and removes the quote's plan from \
+                 @ops/engine/plan.json; the next request's intake may run.",
+            ),
+            None => (
+                format!(
+                    "Cancel request {}\nIt is withdrawn and nothing reads it again.",
+                    request_lines(ctx, r)
+                ),
+                "Records the cancel in the ledger as your act (provenance: app); intake never takes it in.",
+            ),
+        };
         Ok(Plan {
             op: "cancel",
             input: json!({ "request": id }),
             title: format!("Cancel request {id}"),
-            what: format!("Cancel request {id}: it is withdrawn and nothing reads it again."),
-            writes: "Records the cancel in the ledger as your act (provenance: app). Slices already planned from the request stay in the plan: hold them to stop them."
-                .into(),
+            what,
+            writes: writes.into(),
             verb: "Withdraw",
+            note: false,
+            texts: vec![id.clone()],
+        })
+    })
+}
+
+/// `act_go_request`: Go… on a request whose quote waits for the owner's go (specialists §5.1). The quote must be one
+/// `owner state` lists with a go that lets it on, refused before the dialog otherwise; the dialog shows the request
+/// and the quote read now. The registry op `go` with the request (`caster go --request`) checks the quote again under
+/// the ops-dir lock and records a go that names the request: the engine adds its slices to the plan, and the hold on
+/// all work stays as it is.
+pub fn act_go_request(core: &AppCore, project: &str, request: &str) -> Result<ActOutcome<OwnerActOutput>, CasterError> {
+    core.require_slot(project)?;
+    let id = request_arg(request)?;
+    run(core, project, |_, ctx| {
+        let state = owner_state(core, ctx)?;
+        let Some(r) = listed(&state, &id).filter(|r| r.quote.as_ref().is_some_and(|q| q.go)) else {
+            return Err(
+                CasterError::new(ErrorCode::Usage, format!("no quote of {id} waits for your go"))
+                    .with_run("caster owner state"),
+            );
+        };
+        Ok(Plan {
+            op: "go",
+            input: json!({ "request": id }),
+            title: format!("Go for request {id}"),
+            what: format!(
+                "Go for request {}\nIts slices go into the plan at the engine's next tick; they start unless a hold is \
+                 on.",
+                request_lines(ctx, r)
+            ),
+            writes: "Records a go for the request in the ledger as your act (provenance: app); the engine adds its \
+                     slices to the plan at its next tick. The hold on all work stays as it is."
+                .into(),
+            verb: "Go",
             note: false,
             texts: vec![id.clone()],
         })

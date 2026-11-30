@@ -635,6 +635,158 @@ fn cancel_names_an_open_request() {
     );
 }
 
+/// The team of [`team_world`] holding a quote over 2 tasks for the owner's go.
+fn quote_world() -> World {
+    let cfg = format!("{}\n[owner]\nquote_hold_over = 2\n", team_config());
+    World::new(caster_testkit::FixtureRepo::new("main").config(&cfg))
+}
+
+/// Intake's outcome for `request`, as the engine records it: the `request.planned` line of `step` naming `slices`, and
+/// the plan waiting in `@ops/engine/plan.json`.
+fn intake_planned(w: &World, request: &str, step: &str, slices: &[&str]) {
+    let mut p = caster_contracts::ledger::RequestPlanned::default();
+    p.request = request.into();
+    p.step = step.into();
+    p.slices = slices.iter().map(|s| s.to_string()).collect();
+    caster_io::ledger::Ledger::open(&w.ops)
+        .unwrap()
+        .append_at(w.now(), Event::RequestPlanned(p), Source::engine())
+        .unwrap();
+    let mut plan = caster_contracts::engine::EnginePlan::default();
+    plan.v = 1;
+    plan.step = step.into();
+    plan.slices = slices
+        .iter()
+        .map(|id| {
+            let mut e = caster_contracts::engine::PlanEntry::new(*id, "a slice", Vec::new());
+            e.request = request.into();
+            e
+        })
+        .collect();
+    caster_io::opsfs::write_json(&caster_state::engine::plan_path(&w.ops), &plan).unwrap();
+}
+
+fn plan_waits(w: &World) -> bool {
+    caster_state::engine::plan_path(&w.ops).exists()
+}
+
+/// Specialists §5.1 (GAP.b): the owner cancels a request whose quote waits for the go. Owner state lists it with its
+/// quote beside the open requests. The cancel is refused while one of its slices is in the plan, and under `--plan`
+/// it writes nothing; recorded, it removes the plan file, the request leaves the list, and neither a second cancel,
+/// a go nor a `slice new` of it goes through. A quote whose slice has started, or that a go let on, is not cancelled.
+#[test]
+fn cancel_drops_a_held_quote_until_its_slices_start() {
+    let w = quote_world();
+    let ctx = owner_terminal(&w);
+    let r = registry();
+    for text in ["the guide and the hook", "a page", "a test"] {
+        r.run_json(&ctx, "request", json!({"to": ["head"], "text": text}))
+            .expect("request");
+    }
+    intake_planned(&w, "R1", "20260101-0001-plan", &["CORE1-S1", "CORE1-S2", "CORE1-S3"]);
+    let state = owner_state(&w);
+    let rows: Vec<(&str, Option<u32>)> = state
+        .requests
+        .iter()
+        .map(|q| (q.id.as_str(), q.quote.as_ref().map(|q| q.tasks)))
+        .collect();
+    assert_eq!(rows, [("R1", Some(3)), ("R2", None), ("R3", None)]);
+    let q = state.requests[0].quote.as_ref().unwrap();
+    assert!(q.go && q.hold_over == 2 && q.eta_min.is_none(), "{q:?}");
+    let mut text = String::new();
+    let out = OwnerStateOp::run(&w.ctx(), OwnerStateInput::default()).unwrap();
+    caster_op::RenderText::render_text(&out, &mut text, &caster_op::RenderOpts::default());
+    for says in [
+        "request R1 to head, its quote of 3 tasks waits for your go: the guide and the hook\n",
+        "request R2 to head, open: a page\n",
+    ] {
+        assert!(text.contains(says), "{says}{text}");
+    }
+    // The card names the quote that waits, for the app to read owner state by.
+    let card = caster_state::card(&w.ctx()).unwrap();
+    assert_eq!((card.owner.quote_waiting.as_str(), card.owner.open_requests), ("R1", 2));
+    assert!(
+        caster_state::card_text(&card).contains("Quote: R1's slices wait for the owner's go."),
+        "{}",
+        caster_state::card_text(&card)
+    );
+    assert_eq!(
+        (state.requests[0].text.as_str(), state.requests[0].to.as_slice()),
+        ("the guide and the hook", ["head".to_string()].as_slice())
+    );
+
+    // One of its slices in the plan: refused, nothing written, the plan file kept.
+    w.plan_file("[[slice]]\nid = \"CORE1-S2\"\ntitle = \"a slice\"\n");
+    let err = r.run_json(&ctx, "cancel", json!({"request": "R1"})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound, "{}", err.message);
+    assert!(
+        err.message.contains("its slice CORE1-S2 is in the plan or has started"),
+        "{}",
+        err.message
+    );
+    assert!(plan_waits(&w));
+    w.plan_file("");
+    let mut plan = owner_terminal(&w);
+    plan.opts.plan = true;
+    let out = r
+        .run_json(&plan, "cancel", json!({"request": "R1"}))
+        .expect("planned cancel");
+    assert_eq!(out.json["recorded"], false);
+    assert!(plan_waits(&w), "--plan removes nothing");
+    assert_eq!(act_lines(&w).len(), 3, "the three requests only");
+
+    let out = r.run_json(&ctx, "cancel", json!({"request": "r1"})).expect("cancel");
+    assert_eq!(out.json["recorded"], true);
+    let (_, a) = act_lines(&w).pop().unwrap();
+    assert_eq!((a.act, a.request.as_deref()), (ActKind::Cancel, Some("R1")));
+    assert!(!plan_waits(&w), "the held plan is dropped");
+    let ids: Vec<String> = owner_state(&w).requests.into_iter().map(|q| q.id).collect();
+    assert_eq!(ids, ["R2", "R3"]);
+    assert_eq!(caster_state::card(&w.ctx()).unwrap().owner.quote_waiting, "");
+    for (op, input, says) in [
+        ("cancel", json!({"request": "R1"}), "cancelled already"),
+        ("go", json!({"request": "R1"}), "R1 was cancelled"),
+    ] {
+        let err = r.run_json(&ctx, op, input).unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound, "{op}: {}", err.message);
+        assert!(err.message.contains(says), "{op}: {}", err.message);
+    }
+    let err = r
+        .run_json(
+            &ctx,
+            "slice.new",
+            json!({"id": "CORE1-S1", "title": "a slice", "request": "R1"}),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::TxnConflict, "{}", err.message);
+    assert!(err.message.contains("the owner cancelled R1"), "{}", err.message);
+
+    // R2's quote with a step started for one of its slices: refused.
+    intake_planned(&w, "R2", "20260101-0002-plan", &["CORE2-S1", "CORE2-S2", "CORE2-S3"]);
+    let mut started = caster_contracts::ledger::StepStarted::default();
+    started.slice = Some("CORE2-S3".into());
+    w.event(1, Event::StepStarted(started));
+    let err = r.run_json(&ctx, "cancel", json!({"request": "R2"})).unwrap_err();
+    assert!(
+        err.message.contains("its slice CORE2-S3 is in the plan or has started"),
+        "{}",
+        err.message
+    );
+    assert!(plan_waits(&w));
+    // Once a go lets it on, it waits for no go: refused, and no longer listed.
+    r.run_json(&ctx, "go", json!({"request": "R2"})).expect("go");
+    let err = r.run_json(&ctx, "cancel", json!({"request": "R2"})).unwrap_err();
+    assert!(
+        err.message
+            .contains("intake has taken it in, and its quote waits for no go"),
+        "{}",
+        err.message
+    );
+    let ids: Vec<String> = owner_state(&w).requests.into_iter().map(|q| q.id).collect();
+    assert_eq!(ids, ["R3"]);
+    assert!(plan_waits(&w));
+}
+
 // Charter slices (specialists §9.3): opened only by the owner's `charter open`, never by `slice new` or a plan.
 
 /// The team of [`team_world`] with `DOC0-S1` and `DOC0-S2` planned and committed, and a `charter.opened` record of

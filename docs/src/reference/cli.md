@@ -39,7 +39,7 @@ Commands:
   allow-protected  Let a slice change protected paths at merge (owner act)
   attest-private   Attest that the origin remote is private (owner act)
   request          Ask specialists by name, or the Head (owner act)
-  cancel           Withdraw an open request (owner act)
+  cancel           Withdraw an open request, or drop a held quote (owner act)
   charter          Commands: open
   queue            Commands: note, show
   brief            Commands: new, lint, show, commit
@@ -1551,7 +1551,7 @@ Global options:
 ## `caster cancel`
 
 ```text
-Withdraw an open request (owner act)
+Withdraw an open request, or drop a held quote (owner act)
 
 Usage: caster cancel [OPTIONS] <REQUEST>
 

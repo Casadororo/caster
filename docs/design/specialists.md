@@ -364,6 +364,17 @@ points (Zheng et al. 2024), while curated knowledge plus verifiers helps (Skills
   request}` under the ops-dir lock only while that quote waits; it counts only after that request's
   `request.planned` line, and it moves no hold (`owner::moves_the_hold`; the hook's ledger tail reads it so too). A
   typed `go: R<n>` or `hold: R<n>` is refused with the way to do it. Removing the plan file drops a held quote.
+  As built (GAP.b): `caster cancel R<n>` also drops a held quote, under the ops-dir lock with every read made again
+  there, only while that quote is held and none of its slices has started (no entry of the plan file, and no slice
+  of the request, in the plan; no step or lane started for an entry). The cancel is recorded, then the plan file
+  removed, so the hold on intake lifts and the next request is taken in; a quote that waits for no go, or a
+  request intake answered, is still refused. A cancel naming the request, wherever it lies
+  (`owner::request_cancelled`), makes its quote `cancelled` (never held): the `slices` step drops such a plan
+  instead of adding it, `slice new` refuses a slice of the request under its lock (the step read its file before the
+  cancel), and intake's output applied again after a crash writes no plan back. `owner state` lists the requests
+  the owner can act on (`requests`: the open ones, and the held quote with its tasks and estimate); the app's
+  request box lists them with Go… (`act_go_request`, op `go --request`) and Cancel… (`act_cancel`) through the
+  owner dialog. The typed `cancela R<n>` still withdraws only an open request.
 - **`requests_open`** counts Request acts with neither an intake outcome nor a cancel. The plan trigger
   (`crates/caster-engine/src/engine.rs:567-584`) becomes `(plan_empty || requests_open) && !plan_pending`, so
   planning stops once intake has answered. As built (SP8.c): `caster_core::owner::requests_open` is

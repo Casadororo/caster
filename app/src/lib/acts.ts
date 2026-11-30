@@ -90,6 +90,8 @@ export async function request(project: string, to: string, text: string): Promis
   return ok ? made.id : null;
 }
 export const cancelRequest = (project: string, id: string) => act(`Cancel of ${id}`, () => api.actCancel(project, id));
+/** The go of a request's held quote (`go --request`): its slices go into the plan; the hold on all work stays. */
+export const goRequest = (project: string, id: string) => act(`Go for ${id}`, () => api.actGoRequest(project, id));
 export const queueNote = (project: string, text: string) => act('Queue note', () => api.queueNote(project, text));
 
 export function resetActs(): void {

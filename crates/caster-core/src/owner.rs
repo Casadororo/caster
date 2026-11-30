@@ -363,10 +363,20 @@ pub fn next_request_id(events: &[LedgerLine]) -> Option<String> {
 
 /// The owner's request `id` (any written form of it): its act, when one with a provenance opened it.
 pub fn request_act<'a>(events: &'a [LedgerLine], id: &str) -> Option<&'a OwnerAct> {
+    request_line(events, id).map(|(_, a)| a)
+}
+
+/// [`request_act`] with its line.
+pub fn request_line<'a>(events: &'a [LedgerLine], id: &str) -> Option<(&'a LedgerLine, &'a OwnerAct)> {
     let n = request_number(id)?;
-    acts(events)
-        .map(|(_, a)| a)
-        .find(|a| a.act == ActKind::Request && a.request.as_deref().and_then(request_number) == Some(n))
+    acts(events).find(|(_, a)| a.act == ActKind::Request && a.request.as_deref().and_then(request_number) == Some(n))
+}
+
+/// Whether a `cancel` act of the owner's (with a provenance) names request `n`, wherever it lies: before intake it
+/// withdraws the request, after intake it drops the request's held quote (specialists §5.1). Either way no slice of
+/// the request is added to the plan from then on, and a plan that waits for it is dropped.
+pub fn request_cancelled(events: &[LedgerLine], n: u32) -> bool {
+    acts(events).any(|(_, a)| a.act == ActKind::Cancel && a.request.as_deref().and_then(request_number) == Some(n))
 }
 
 /// The ledger kinds that decide which requests are open ([`open_requests`]): the owner acts and the engine's intake
@@ -394,7 +404,7 @@ pub fn open_requests(events: &[LedgerLine]) -> Vec<&OwnerAct> {
 }
 
 /// [`open_requests`] with the line of each act.
-fn open_request_lines(events: &[LedgerLine]) -> Vec<(&LedgerLine, &OwnerAct)> {
+pub fn open_request_lines(events: &[LedgerLine]) -> Vec<(&LedgerLine, &OwnerAct)> {
     let cancelled: Vec<u32> = acts(events)
         .filter(|(_, a)| a.act == ActKind::Cancel)
         .filter_map(|(_, a)| a.request.as_deref().and_then(request_number))
@@ -455,8 +465,12 @@ pub struct Quote {
     pub tasks: u32,
     /// `[owner] quote_hold_over` when the quote was read.
     pub hold_over: u32,
-    /// More tasks than `hold_over`, and no go of the owner's names the request after intake planned it.
+    /// More tasks than `hold_over`, no go of the owner's names the request after intake planned it, and no cancel
+    /// names it.
     pub held: bool,
+    /// A cancel of the owner's names the request ([`request_cancelled`]): its plan is dropped, never added, and
+    /// waits for no go.
+    pub cancelled: bool,
     /// Intake's `request.planned` line of its step is in the ledger. A plan without one waits for no go: no go can
     /// follow a line that is not there, so only dropping the plan ends a held one.
     pub recorded: bool,
@@ -481,24 +495,22 @@ impl Quote {
         )
     }
 
-    /// Why a held quote waits, and the owner's ways on: the go that lets it on, or dropping the plan.
+    /// Why a held quote waits, and the owner's ways on: the go that lets it on, or the cancel that drops it.
     pub fn waits(&self) -> String {
+        let id = &self.request;
         if !self.recorded {
             return format!(
-                "{}'s plan waits with no intake line found in the ledger: {}, over quote_hold_over ({}); no go lets \
-                 it on, removing @ops/engine/plan.json drops it",
-                self.request,
+                "{id}'s plan waits with no intake line found in the ledger: {}, over quote_hold_over ({}); no go lets \
+                 it on, `caster cancel {id}` drops it",
                 self.line(),
                 self.hold_over
             );
         }
         format!(
-            "{}'s quote waits for the owner's go: {}, over quote_hold_over ({}); `caster go --request {}` lets its \
-             slices into the plan, removing @ops/engine/plan.json drops them",
-            self.request,
+            "{id}'s quote waits for the owner's go: {}, over quote_hold_over ({}); `caster go --request {id}` lets its \
+             slices into the plan, `caster cancel {id}` drops them",
             self.line(),
-            self.hold_over,
-            self.request
+            self.hold_over
         )
     }
 }
@@ -517,7 +529,8 @@ fn duration_words(min: u32) -> String {
 /// names one does (so a plan that lost its line is a request's still, and no go can let it on). `None` for a
 /// milestone's plan. Its tasks are the larger of the line's slices and the plan's entries; it is held when they are
 /// more than `hold_over` and no `go` act naming the request follows that line in ledger order (a go before intake,
-/// or one of an earlier plan, lets nothing on). The estimate assumes `parallel` slices at once (`[engine]
+/// or one of an earlier plan, lets nothing on) and no `cancel` act names the request (one does: the quote is
+/// `cancelled`, its plan is dropped, never added). The estimate assumes `parallel` slices at once (`[engine]
 /// max_agents`). `events` must hold the lines of every kind of [`QUOTE_KINDS`]; the estimate needs only some.
 pub fn plan_quote(events: &[LedgerLine], plan: &EnginePlan, hold_over: u32, parallel: u32) -> Option<Quote> {
     let planned = events.iter().enumerate().find_map(|(i, l)| match &l.event {
@@ -541,13 +554,15 @@ pub fn plan_quote(events: &[LedgerLine], plan: &EnginePlan, hold_over: u32, para
             _ => false,
         })
     });
+    let cancelled = request_cancelled(events, n);
     let (eta_min, eta_sample) = eta_minutes(events, tasks, parallel);
     Some(Quote {
         request: request_id(n),
         step: plan.step.clone(),
         tasks,
         hold_over,
-        held: tasks > hold_over && !gone,
+        held: tasks > hold_over && !gone && !cancelled,
+        cancelled,
         recorded: at.is_some(),
         eta_min,
         eta_sample,
@@ -1846,6 +1861,40 @@ mod tests {
         let mut p7 = milestone.clone();
         p7.step = "20260101-0012-plan".into();
         assert_eq!(plan_quote(&[forged], &p7, 0, 1), None);
+    }
+
+    #[test]
+    fn a_cancel_after_intake_drops_the_held_quote() {
+        let step = "20260101-0001-plan";
+        let mut plan = EnginePlan::default();
+        plan.step = step.into();
+        plan.slices = (1..=3)
+            .map(|i| {
+                let mut e = caster_contracts::engine::PlanEntry::new(format!("G1-S{i}"), "t", Vec::new());
+                e.request = "R3".into();
+                e
+            })
+            .collect();
+        let mut ev = vec![line(0, request("R3"), true), planned_line(1, "R3", step, 3)];
+        let q = plan_quote(&ev, &plan, 2, 1).unwrap();
+        assert!(q.held && !q.cancelled, "{q:?}");
+        assert!(q.waits().ends_with("`caster cancel R3` drops them"), "{}", q.waits());
+        // A cancel without a provenance, or of another request, drops nothing.
+        let mut unproven = cancel("R3");
+        unproven.provenance = None;
+        ev.push(LedgerLine::new(t(2), Source::default(), Event::OwnerAct(unproven)));
+        ev.push(line(3, cancel("R4"), true));
+        assert!(plan_quote(&ev, &plan, 2, 1).unwrap().held);
+        assert!(!request_cancelled(&ev, 3));
+        ev.push(line(4, cancel("r003"), true));
+        assert!(request_cancelled(&ev, 3));
+        let q = plan_quote(&ev, &plan, 2, 1).unwrap();
+        assert!(q.cancelled && !q.held, "a cancelled quote waits for no go: {q:?}");
+        // A quote under the threshold is cancelled too, and the request's line is found by any written form.
+        assert!(plan_quote(&ev, &plan, 5, 1).unwrap().cancelled);
+        let (l, a) = request_line(&ev, "R003").expect("the request's line");
+        assert_eq!((l.ts, a.request.as_deref()), (t(0), Some("R3")));
+        assert!(request_line(&ev, "R4").is_none(), "no act opened R4");
     }
 
     #[test]

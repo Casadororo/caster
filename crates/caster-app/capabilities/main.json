@@ -61,6 +61,7 @@
     "allow-act-release",
     "allow-act-request",
     "allow-act-cancel",
+    "allow-act-go-request",
     "allow-frontend-error"
   ]
 }

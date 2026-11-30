@@ -503,6 +503,109 @@ fn act_cancel_records_cancel() {
     assert_eq!(t.acts().len(), 2);
 }
 
+/// `owner state` as the app reads it, typed.
+fn owner_state_of(t: &Acts) -> caster_contracts::state::OwnerState {
+    serde_json::from_value(caster_app::reads::owner_state(&t.core, "demo").unwrap()).unwrap()
+}
+
+/// A quote of `request` held for the owner's go in the world's ops dir, as intake leaves it: its `request.planned`
+/// line of `step` for 16 slices (one over the default `quote_hold_over`, 15) and the plan waiting for them.
+fn hold_quote(world: &StatusDemo, request: &str, step: &str) {
+    let ops = ops_dir(world);
+    let ids: Vec<String> = (1..=16).map(|i| format!("G9-S{i}")).collect();
+    let mut planned = caster_contracts::ledger::RequestPlanned::default();
+    planned.request = request.into();
+    planned.step = step.into();
+    planned.slices = ids.clone();
+    caster_io::ledger::Ledger::open(&ops)
+        .unwrap()
+        .append(Event::RequestPlanned(planned), Source::engine())
+        .unwrap();
+    let mut plan = caster_contracts::engine::EnginePlan::default();
+    plan.v = 1;
+    plan.step = step.into();
+    plan.slices = ids
+        .into_iter()
+        .map(|id| {
+            let mut e = caster_contracts::engine::PlanEntry::new(id, "a slice", Vec::new());
+            e.request = request.into();
+            e
+        })
+        .collect();
+    caster_io::opsfs::write_json(&caster_state::engine::plan_path(&ops), &plan).unwrap();
+}
+
+/// Specialists §5.1 (GAP.b): Go… and Cancel… on a request whose quote waits for the owner's go. Each is refused
+/// before the dialog unless `owner state` lists the quote; the dialog shows the request's words and its quote, and
+/// Cancel of the dialog writes nothing. Go records a go that names the request (provenance app), after which the
+/// quote is no longer listed; Cancel of another held quote records the cancel and drops its plan.
+#[test]
+fn act_go_request_and_cancel_act_on_a_held_quote() {
+    let t = Acts::new(Choice::Act);
+    acts::act_request(&t.core, "demo", "head", "the hook, then the guide").unwrap();
+    acts::act_request(&t.core, "demo", "head", "a retry test").unwrap();
+    let confirm = Arc::new(FakeConfirm::new(Choice::Cancel));
+    t.core.set_confirm(confirm.clone());
+    assert_eq!(code(acts::act_go_request(&t.core, "demo", "R1")), ErrorCode::Usage);
+    assert_eq!(code(acts::act_go_request(&t.core, "demo", "go")), ErrorCode::Usage);
+    assert!(confirm.shown().is_empty(), "no quote waits yet: no dialog");
+
+    hold_quote(&t.world, "R1", "20260101-0001-plan");
+    let state = owner_state_of(&t);
+    let rows: Vec<(&str, Option<u32>)> = state
+        .requests
+        .iter()
+        .map(|r| (r.id.as_str(), r.quote.as_ref().map(|q| q.tasks)))
+        .collect();
+    assert_eq!(rows, [("R1", Some(16)), ("R2", None)]);
+    assert!(acts::act_go_request(&t.core, "demo", "r001").unwrap().cancelled);
+    let shown = confirm.shown();
+    assert_eq!(shown[0].title, "Go for request R1 · demo");
+    for says in [
+        "R1, asked of head:\nthe hook, then the guide",
+        "Its quote: 16 tasks, no estimate yet, over quote_hold_over (15).",
+        "The hold on all work stays as it is.",
+        "(provenance: app)",
+    ] {
+        assert!(shown[0].message.contains(says), "{says}: {}", shown[0].message);
+    }
+    assert_eq!(shown[0].buttons.ok, ("Go".into(), Choice::Act));
+    // An open request has no quote to let on.
+    assert_eq!(code(acts::act_go_request(&t.core, "demo", "R2")), ErrorCode::Usage);
+    assert!(acts::act_cancel(&t.core, "demo", "R1").unwrap().cancelled);
+    let shown = confirm.shown();
+    assert_eq!(shown.len(), 2);
+    for says in ["Its slices are dropped from the waiting plan", "@ops/engine/plan.json"] {
+        assert!(shown[1].message.contains(says), "{says}: {}", shown[1].message);
+    }
+    assert_eq!(t.acts().len(), 2, "the two requests only");
+
+    t.core.set_confirm(Arc::new(FakeConfirm::new(Choice::Act)));
+    let out = acts::act_go_request(&t.core, "demo", "R1").unwrap();
+    assert_eq!(out.recorded.expect("recorded").act.request.as_deref(), Some("R1"));
+    let lines = t.acts();
+    let a = app_act(lines.last().unwrap());
+    assert_eq!((a.act, a.request.as_deref()), (ActKind::Go, Some("R1")));
+    let state = owner_state_of(&t);
+    assert!(!state.hold.active, "a request's go is no go of all work, and no hold");
+    assert_eq!(state.requests.len(), 1, "R1's quote is let on: {:?}", state.requests);
+    assert_eq!(code(acts::act_go_request(&t.core, "demo", "R1")), ErrorCode::Usage);
+    assert_eq!(code(acts::act_cancel(&t.core, "demo", "R1")), ErrorCode::Usage);
+
+    // R2 taken in with a held quote (R1's slices added meanwhile), then cancelled: its plan goes.
+    let plan = caster_state::engine::plan_path(&ops_dir(&t.world));
+    std::fs::remove_file(&plan).unwrap();
+    hold_quote(&t.world, "R2", "20260101-0002-plan");
+    let out = acts::act_cancel(&t.core, "demo", "R2").unwrap();
+    assert_eq!(out.recorded.expect("recorded").act.request.as_deref(), Some("R2"));
+    let lines = t.acts();
+    let a = app_act(lines.last().unwrap());
+    assert_eq!((a.act, a.request.as_deref()), (ActKind::Cancel, Some("R2")));
+    assert!(!plan.exists(), "the held plan is dropped");
+    assert!(owner_state_of(&t).requests.is_empty());
+    assert!(t.deliver.copies().is_empty(), "nothing copied");
+}
+
 #[test]
 fn act_ops_list_matches_owner_ops() {
     let t = Acts::new(Choice::Act);
@@ -570,6 +673,9 @@ fn all_refused(t: &Acts) {
         acts::act_engine_start(&t.core, "demo").map(drop),
         acts::act_engine_stop(&t.core, "demo").map(drop),
         acts::act_release(&t.core, "demo").map(drop),
+        acts::act_request(&t.core, "demo", "head", "x").map(drop),
+        acts::act_cancel(&t.core, "demo", "R1").map(drop),
+        acts::act_go_request(&t.core, "demo", "R1").map(drop),
     ];
     for r in refused {
         let e = r.expect_err("refused");

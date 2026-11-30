@@ -102,7 +102,18 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         })
         .map(|l| l.ts)
         .max();
-    let card = build_card(ctx, p, &e, &g, &slices, &questions, &budget, &actions);
+    let quote = pending.as_ref().and_then(|plan| {
+        caster_core::owner::plan_quote(
+            &e.ledger,
+            plan,
+            p.config.owner.quote_hold_over,
+            p.config.engine.max_agents,
+        )
+    });
+    let mut card = build_card(ctx, p, &e, &g, &slices, &questions, &budget, &actions);
+    if let Some(q) = quote.as_ref().filter(|q| q.held) {
+        card.owner.quote_waiting = q.request.clone();
+    }
     let mut snap = StatusSnapshot::default();
     snap.card = card;
     snap.slices = slices.iter().map(|s| s.row.clone()).collect();
@@ -129,14 +140,6 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         .map(|s| s.id.raw.clone())
         .collect();
     let plan_empty = slices.is_empty() && e.plan.as_ref().is_none_or(|p| p.slice.is_empty());
-    let quote = pending.as_ref().and_then(|plan| {
-        caster_core::owner::plan_quote(
-            &e.ledger,
-            plan,
-            p.config.owner.quote_hold_over,
-            p.config.engine.max_agents,
-        )
-    });
     let requests_open = caster_core::owner::requests_open(&e.ledger, p.config.owner.request_grace_s, now)
         .into_iter()
         .filter_map(|a| a.request.as_deref().and_then(caster_core::owner::request_number))
@@ -514,6 +517,12 @@ pub fn card_text(c: &StatusCard) -> String {
     }
     if o.open_requests > 0 {
         lines.push((2, format!("Requests: {} open, not yet taken in.", o.open_requests)));
+    }
+    if !o.quote_waiting.is_empty() {
+        lines.push((
+            2,
+            format!("Quote: {}'s slices wait for the owner's go.", o.quote_waiting),
+        ));
     }
     for (n, a) in c.next.iter().enumerate() {
         lines.push((3 + u8::try_from(n).unwrap_or(9), one_line(&action_fact(a), 220)));

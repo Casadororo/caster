@@ -742,6 +742,24 @@ export interface OwnerFact {
 /** The fixed owner-language choices accepted by `caster init --lang`. */
 export type OwnerLanguage = 'en' | 'pt-BR';
 
+/**
+ * An owner's request of `owner state` (docs/design/specialists.md §5.1): open, so `caster cancel` withdraws it, or
+ * taken in with its quote held, so `caster go --request` lets its slices into the plan and `caster cancel` drops
+ * them.
+ */
+export interface OwnerRequest {
+  /** Its ID, `R<n>`. */
+  id: string;
+  /** The specialists it names, by ID (`head` for the Head). */
+  to: string[];
+  /** The owner's words, as recorded. */
+  text: string;
+  /** When the owner made it. */
+  at: string;
+  /** Its quote, while it waits for the owner's go. Omitted for a request intake has not taken in. */
+  quote?: RequestQuote | null;
+}
+
 /** `owner state` (`caster.owner.state/1`). */
 export interface OwnerState {
   hold: HoldState;
@@ -751,6 +769,12 @@ export interface OwnerState {
   recent: OwnerAct[];
   /** The protected requests waiting for the owner, oldest first. Omitted when empty. */
   protected?: ProtectedRequest[];
+  /**
+   * The owner's requests the owner can still act on (docs/design/specialists.md §5.1), oldest first: each open
+   * one (no intake outcome yet, those inside `[owner] request_grace_s` included), and the one whose quote waits
+   * for the owner's go. Omitted when empty.
+   */
+  requests?: OwnerRequest[];
 }
 
 /** What the owner is needed for (StatusCard `owner`). */
@@ -768,6 +792,12 @@ export interface OwnerSummary {
    * §5.1), those still inside `[owner] request_grace_s` included: the engine takes them in. Omitted when none.
    */
   open_requests?: number;
+  /**
+   * The request, `R<n>`, whose quote waits for the owner's go (specialists §5.1): its slices wait in
+   * `@ops/engine/plan.json` until `caster go --request` lets them on or `caster cancel` drops them, and no other
+   * request is taken in meanwhile. `owner state` lists it with its quote. Omitted when none.
+   */
+  quote_waiting?: string;
 }
 
 /** Burn rate and projection of one window (from caster-core's `pace`). */
@@ -983,6 +1013,26 @@ export interface Remediation {
   /** `run`, `ask_owner`, `edit` or `docs`. */
   action: string;
   command: string | null;
+}
+
+/**
+ * A held quote of `owner state` (docs/design/specialists.md §5.1): the slices intake planned for a request, which
+ * wait in `@ops/engine/plan.json` because they are more than `[owner] quote_hold_over`.
+ */
+export interface RequestQuote {
+  /** Its tasks: the slices intake planned. */
+  tasks: number;
+  /** `[owner] quote_hold_over` when it was read. */
+  hold_over: number;
+  /** About how many minutes the tasks take at this project's pace; none while fewer than 5 slices have merged. */
+  eta_min: number | null;
+  /** How many merged slices the estimate rests on. */
+  eta_sample: number;
+  /**
+   * Whether the owner's go lets it on: false when intake's line of it is missing from the ledger, and only a
+   * cancel ends it.
+   */
+  go: boolean;
 }
 
 /** One blind review of one slice at one commit. */

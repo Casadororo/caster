@@ -430,6 +430,10 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "quote_waiting": {
+          "description": "The request, `R<n>`, whose quote waits for the owner's go (specialists §5.1): its slices wait in\n`@ops/engine/plan.json` until `caster go --request` lets them on or `caster cancel` drops them, and no other\nrequest is taken in meanwhile. `owner state` lists it with its quote. Omitted when none.",
+          "type": "string"
         }
       },
       "required": [

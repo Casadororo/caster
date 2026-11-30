@@ -701,7 +701,21 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         ],
         returns: Shape::App("ActOutcomeOwnerAct"),
         confirm: true,
-        about: "Cancels an open request after the native confirm (registry op `cancel`, provenance app).",
+        about: "Cancels a request, open or with its quote held, after the native confirm (registry op `cancel`, provenance app).",
+    },
+    CommandSpec {
+        name: "act_go_request",
+        args: &[
+            PROJECT,
+            Arg {
+                name: "request",
+                ty: ArgType::Str(Input::RequestId),
+                optional: false,
+            },
+        ],
+        returns: Shape::App("ActOutcomeOwnerAct"),
+        confirm: true,
+        about: "Lets a request's held quote into the plan after the native confirm (registry op `go` with the request, provenance app).",
     },
     CommandSpec {
         name: "frontend_error",

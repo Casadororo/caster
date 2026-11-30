@@ -35,8 +35,11 @@ pub use caster_core::config::{path_inside, paths_overlap};
 
 /// The owner's requests intake takes in (§5.1), read from the ledger lines of [`REQUEST_KINDS`]:
 /// [`caster_core::owner::open_requests`], [`caster_core::owner::requests_open`] (those past `[owner]
-/// request_grace_s`), [`caster_core::owner::request_act`], and the Head's ID.
-pub use caster_core::owner::{HEAD, REQUEST_KINDS, open_requests, request_act, request_number, requests_open};
+/// request_grace_s`), [`caster_core::owner::request_act`], [`caster_core::owner::request_cancelled`] (a cancel names
+/// the request, before intake or after it), and the Head's ID.
+pub use caster_core::owner::{
+    HEAD, REQUEST_KINDS, open_requests, request_act, request_cancelled, request_number, requests_open,
+};
 
 /// A request's quote (§5.1), read from the ledger lines of [`QUOTE_KINDS`]: [`caster_core::owner::plan_quote`]; a
 /// held one's slices wait for the owner's go before the engine adds them.

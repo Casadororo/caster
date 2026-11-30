@@ -1064,7 +1064,36 @@
     },
     {
       "name": "act_cancel",
-      "about": "Cancels an open request after the native confirm (registry op `cancel`, provenance app).",
+      "about": "Cancels a request, open or with its quote held, after the native confirm (registry op `cancel`, provenance app).",
+      "args": [
+        {
+          "name": "project",
+          "ts": "project",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "project_id"
+          }
+        },
+        {
+          "name": "request",
+          "ts": "request",
+          "optional": false,
+          "schema": {
+            "type": "string",
+            "x-input": "request_id",
+            "maxLength": 11
+          }
+        }
+      ],
+      "returns": {
+        "app": "ActOutcomeOwnerAct"
+      },
+      "confirm": true
+    },
+    {
+      "name": "act_go_request",
+      "about": "Lets a request's held quote into the plan after the native confirm (registry op `go` with the request, provenance app).",
       "args": [
         {
           "name": "project",
@@ -1996,6 +2025,10 @@
               "type": "integer",
               "format": "uint32",
               "minimum": 0
+            },
+            "quote_waiting": {
+              "description": "The request, `R<n>`, whose quote waits for the owner's go (specialists §5.1): its slices wait in\n`@ops/engine/plan.json` until `caster go --request` lets them on or `caster cancel` drops them, and no other\nrequest is taken in meanwhile. `owner state` lists it with its quote. Omitted when none.",
+              "type": "string"
             }
           },
           "required": [
@@ -3065,6 +3098,10 @@
               "type": "integer",
               "format": "uint32",
               "minimum": 0
+            },
+            "quote_waiting": {
+              "description": "The request, `R<n>`, whose quote waits for the owner's go (specialists §5.1): its slices wait in\n`@ops/engine/plan.json` until `caster go --request` lets them on or `caster cancel` drops them, and no other\nrequest is taken in meanwhile. `owner state` lists it with its quote. Omitted when none.",
+              "type": "string"
             }
           },
           "required": [
