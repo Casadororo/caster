@@ -52,6 +52,22 @@ impl Queue {
             .unwrap()
     }
 
+    /// The `FAKE_EXEC_GATE` value that holds run `name` after its first line until [`Queue::release`]: a run
+    /// the test must act during is held by an event the test controls, not by a delay a loaded machine can outlast.
+    fn gate(&self, name: &str) -> (&'static str, String) {
+        ("FAKE_EXEC_GATE", fwd(&self.dir.join(format!("{name}.gate"))))
+    }
+
+    /// Lets run `name` (held by [`Queue::gate`]) emit its line `n` (the first line is never held).
+    fn release_line(&self, name: &str, n: usize) {
+        std::fs::write(self.dir.join(format!("{name}.gate.{n}")), "").unwrap();
+    }
+
+    /// Lets run `name` (held by [`Queue::gate`]) go on to its end.
+    fn release(&self, name: &str) {
+        (1..=32).for_each(|n| self.release_line(name, n));
+    }
+
     fn left(&self) -> usize {
         std::fs::read_dir(&self.dir)
             .unwrap()
@@ -117,6 +133,15 @@ fn engine_with_env(project: &Project, agents: ClaudeAgents, queue: &Queue, extra
     )
 }
 
+/// The silence that stalls a run in these tests. A stall is a real timeout, so it stays a duration: long enough
+/// that a run the test expects to speak (a resume that streams at once) still starts, spawns and writes its first
+/// line before it on a machine running other tests, while the tests' silent fakes (60 s between lines) stall it.
+const STALL: Duration = Duration::from_secs(6);
+
+/// How long a test waits for a process or a file an event makes appear (a pid file, a process's end): an upper
+/// bound for a loaded machine, not a pause; the wait ends at the event.
+const EVENT_WAIT: Duration = Duration::from_secs(30);
+
 fn agents() -> ClaudeAgents {
     ClaudeAgents::new(fake_exec())
 }
@@ -128,9 +153,9 @@ fn summary(steps: &[StepRecord]) -> Vec<(String, StepState, Option<String>)> {
         .collect()
 }
 
-/// The pid a fake wrote to `pid_file`, waiting up to 5 s for the file.
+/// The pid a fake wrote to `pid_file`, waiting for the file (at most [`EVENT_WAIT`]).
 fn read_pid(pid_file: &Path) -> u32 {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + EVENT_WAIT;
     loop {
         if let Some(pid) = std::fs::read_to_string(pid_file)
             .ok()
@@ -143,12 +168,12 @@ fn read_pid(pid_file: &Path) -> u32 {
     }
 }
 
-/// Whether the `fake-exec` whose pid is in `pid_file` has ended, waiting up to 5 s. A process that holds the pid
+/// Whether the `fake-exec` whose pid is in `pid_file` has ended, waiting at most [`EVENT_WAIT`]. A process that holds the pid
 /// now but is not `fake-exec` took the pid over: Windows reuses pids quickly.
 fn fake_exec_gone(pid_file: &Path) -> bool {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
     let pid = Pid::from_u32(read_pid(pid_file));
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + EVENT_WAIT;
     let mut sys = System::new().unwrap();
     loop {
         sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
@@ -743,9 +768,9 @@ fn step_argv_env_and_token_follow_the_role() {
         &[hook_line(), init(), result("Done.", Some(review_at_head()))],
         &[
             ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-review"))),
-            // The token is read between the fake's start and its first stream line, which removes it: a
-            // wide delay keeps that window open on a loaded machine (1.5 s was not always enough).
-            ("FAKE_EXEC_DELAY_MS", "5000".into()),
+            // The token is read between the fake's start and its first stream line, which removes it: the
+            // gate holds that line until the test has read the token.
+            queue.gate("01-review"),
         ],
     );
     let mut engine = engine_for(&project, agents(), &queue);
@@ -757,6 +782,9 @@ fn step_argv_env_and_token_follow_the_role() {
     // the fake runs no hook, so nothing consumes it.
     let nonce = nonce_of(&queue.read_dump("01-review"));
     let token = token_of(&project, &nonce);
+    // Only the first stream line (line 1 is the `init`, after the hook's event line): the run goes on holding the
+    // rest, so the token's removal is seen before the run's end.
+    queue.release_line("01-review", 1);
     // Engine §5: the first stream line came and the token is still there, so no registration happened: the
     // engine removes it while the run goes on, and the session stays confined.
     tick_until(
@@ -770,6 +798,7 @@ fn step_argv_env_and_token_follow_the_role() {
         !first(&project, StepKind::Review).unwrap().state.is_final(),
         "the token went with the first stream line, not with the run's end"
     );
+    queue.release("01-review");
     tick_until(
         &mut engine,
         &project,
@@ -985,7 +1014,7 @@ fn a_stall_is_resumed_once_then_fails() {
         );
     }
     let mut agents = agents();
-    agents.stall = Some(Duration::from_millis(1500));
+    agents.stall = Some(STALL);
     let mut engine = engine_for(&project, agents, &queue);
     let _guard = engine.open().unwrap();
     tick_until(&mut engine, &project, "the resume runs", 60, |_| {
@@ -1085,7 +1114,8 @@ fn restart_follows_a_live_step_and_applies_its_result() {
             said("Still building."),
             result(REPORT_AT_HEAD, None),
         ],
-        &[("FAKE_EXEC_DELAY_MS", "3000".into())],
+        // Held until the next engine follows it: the build cannot end first on a loaded machine.
+        &[queue.gate("01-build")],
     );
     // The first engine starts the build, then ends without a stop (a crash): its lock goes, the build goes on.
     let mut first_engine = engine_for(&project, agents(), &queue);
@@ -1108,6 +1138,7 @@ fn restart_follows_a_live_step_and_applies_its_result() {
         (StepState::Running, 0),
         "followed, not resumed"
     );
+    queue.release("01-build");
     tick_until(
         &mut next,
         &project,
@@ -1323,8 +1354,8 @@ fn a_runs_token_goes_once_its_session_is_registered() {
         &[hook_line(), init(), result("Done.", Some(review_at_head()))],
         &[
             ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01-review"))),
-            // Long enough that the engine sees the registration before the next line on a loaded machine.
-            ("FAKE_EXEC_DELAY_MS", "12000".into()),
+            // Held until the engine has seen the registration: the next line comes only after it.
+            queue.gate("01-review"),
         ],
     );
     let mut engine = engine_for(&project, agents(), &queue);
@@ -1360,6 +1391,7 @@ fn a_runs_token_goes_once_its_session_is_registered() {
         !lines.iter().any(|l| l["subtype"] == "init"),
         "the token went before the first stream line: {lines:#?}"
     );
+    queue.release("01-review");
     tick_until(
         &mut engine,
         &project,
@@ -1679,7 +1711,7 @@ fn a_followed_step_stalls_times_out_and_stops_by_its_pid() {
     let project = Project::new();
     let queue = Queue::new(&project);
     let mut stalling = agents();
-    stalling.stall = Some(Duration::from_millis(1500));
+    stalling.stall = Some(STALL);
     let (mut engine, _guard, build) = followed_build(&project, &queue, stalling);
     queue.push(
         "02-build-resumed",
@@ -1809,7 +1841,8 @@ fn build_waiting(engine: &mut Engine, project: &Project, id: &str) -> StepRecord
     build_of(project, id).unwrap()
 }
 
-/// A build run that ends its turn waiting on `line`, slowly enough for the test to register its session and ask.
+/// A build run that ends its turn waiting on `line`, held after its first line until the test releases it
+/// (`queue.release(name)`), so the test can register its session and ask first.
 fn waiting_run(queue: &Queue, name: &str, line: &str) {
     queue.push(
         name,
@@ -1819,7 +1852,9 @@ fn waiting_run(queue: &Queue, name: &str, line: &str) {
             result(&format!("I asked the owner.\n{line}"), None),
         ],
         &[
-            ("FAKE_EXEC_DELAY_MS", "1500".into()),
+            // Held until the test has registered the session and asked (and answered, where it must): see
+            // [`Queue::release`].
+            queue.gate(name),
             ("FAKE_EXEC_ENV_FILE", fwd(&queue.dump(name))),
         ],
     );
@@ -1917,6 +1952,7 @@ fn a_step_ending_waiting_becomes_waiting_owner_and_blocks_its_slices() {
     let build = build_running(&mut engine, &project, S1);
     register(&project, &build, Role::Lane);
     assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[S2]), 1);
+    queue.release("01-build");
 
     let waiting = build_waiting(&mut engine, &project, S1);
     assert_eq!(waiting.questions, ["Q1"]);
@@ -2028,6 +2064,7 @@ fn answering_every_question_resumes_the_step_with_the_answers() {
     let build = build_running(&mut engine, &project, S1);
     register(&project, &build, Role::Lane);
     assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    queue.release("01-build");
     let waiting = build_waiting(&mut engine, &project, S1);
 
     // Unanswered, it waits: no run starts.
@@ -2125,6 +2162,7 @@ fn release_resumes_now_and_names_defaults_and_unanswered() {
         2
     );
     assert_eq!(ask_from(&project, &build.step, "Language", None, &[]), 3);
+    queue.release("01-build");
     let waiting = build_waiting(&mut engine, &project, S1);
     assert_eq!(waiting.questions, ["Q1", "Q2", "Q3"]);
 
@@ -2211,6 +2249,8 @@ fn a_waiting_line_on_an_answered_question_is_a_normal_end() {
     register(&project, &build, Role::Lane);
     assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
     project.op("ask.answer", json!({"n": 1, "text": "Hi"}));
+    // The answer is recorded before the turn ends.
+    queue.release("01-build");
     tick_until(
         &mut engine,
         &project,
@@ -2241,6 +2281,7 @@ fn a_step_past_its_waiting_rounds_fails() {
     let build = build_running(&mut engine, &project, S1);
     register(&project, &build, Role::Lane);
     assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    queue.release("01-build");
     let mut waiting = build_waiting(&mut engine, &project, S1);
     assert_eq!(waiting.wait_rounds, 1);
 
@@ -2253,6 +2294,7 @@ fn a_step_past_its_waiting_rounds_fails() {
             && prompts(&project, &build.step).len() == 2
     });
     assert_eq!(ask_from(&project, &build.step, "Punctuation", None, &[]), 2);
+    queue.release("02-build-answered");
     tick_until(
         &mut engine,
         &project,
@@ -2292,6 +2334,7 @@ fn a_release_before_the_step_waits_is_ignored() {
     assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
     let early = project.op("ask.release", json!({}));
     assert_eq!(early["steps"], json!([]), "no step waits yet");
+    queue.release("01-build");
     build_waiting(&mut engine, &project, S1);
     for _ in 0..5 {
         engine.tick().unwrap();
@@ -2329,6 +2372,7 @@ fn a_waiting_step_stays_waiting_across_a_restart() {
     let build = build_running(&mut engine_a, &project, S1);
     register(&project, &build, Role::Lane);
     assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    queue.release("01-build");
     build_waiting(&mut engine_a, &project, S1);
     let cancelled = engine_a.shutdown("stopped by the owner").unwrap();
     drop(guard);
@@ -2397,6 +2441,7 @@ fn a_resume_without_its_worktree_or_session_fails_the_step() {
         let build = build_running(&mut engine, &project, S1);
         register(&project, &build, Role::Lane);
         assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+        queue.release("01-build");
         let mut waiting = build_waiting(&mut engine, &project, S1);
         let cwd = waiting.agent.as_ref().unwrap().cwd.clone();
         let why = if gone == "worktree" {
@@ -2441,9 +2486,10 @@ fn max_agents_and_a_hold_keep_an_answered_step_waiting_until_go() {
     let build = build_running(&mut engine, &project, S1);
     register(&project, &build, Role::Lane);
     assert_eq!(ask_from(&project, &build.step, "Greeting", Some("hello"), &[]), 1);
+    queue.release("01-build");
     build_waiting(&mut engine, &project, S1);
 
-    // A second slice takes the one agent slot, slowly; the answered run of the first comes after it.
+    // A second slice takes the one agent slot, held until the test lets it go; the answered run of the first comes after it.
     queue.push(
         "02-build-s3",
         &[
@@ -2457,7 +2503,7 @@ fn max_agents_and_a_hold_keep_an_answered_step_waiting_until_go() {
         &[
             ("FAKE_EXEC_COMMIT", FILE3.to_string()),
             ("FAKE_EXEC_COMMIT_MESSAGE", format!("{S3}: add the third file")),
-            ("FAKE_EXEC_DELAY_MS", "3000".into()),
+            queue.gate("02-build-s3"),
         ],
     );
     answered_run(&queue, "03-build-answered");
@@ -2479,6 +2525,7 @@ fn max_agents_and_a_hold_keep_an_answered_step_waiting_until_go() {
 
     // The owner holds: the running build goes on to its end, the answered one stays waiting.
     project.op("hold", json!({"reason": "a break"}));
+    queue.release("02-build-s3");
     tick_until(&mut engine, &project, "G1-S3 is built", 120, |_| {
         build_of(&project, S3).is_some_and(|b| b.state.is_final())
     });
@@ -2523,10 +2570,7 @@ fn a_waiting_end_read_back_after_a_crash_still_waits() {
             said("The wording of the greeting is the owner's call."),
             result("I asked the owner.\nStatus: waiting on Q1", None),
         ],
-        &[
-            ("FAKE_EXEC_DELAY_MS", "1500".into()),
-            ("FAKE_EXEC_PID_FILE", fwd(&pid_file)),
-        ],
+        &[queue.gate("01-build"), ("FAKE_EXEC_PID_FILE", fwd(&pid_file))],
     );
     answered_run(&queue, "02-build-answered");
     let mut engine_a = engine_for(&project, agents(), &queue);
@@ -2538,6 +2582,7 @@ fn a_waiting_end_read_back_after_a_crash_still_waits() {
     // The engine goes down without a stop (a crash) and never reads the run's end; the owner answers meanwhile.
     drop(guard);
     drop(engine_a);
+    queue.release("01-build");
     until_fake_exec_gone(&pid_file);
     project.op("ask.answer", json!({"n": 1, "text": "Hi"}));
     assert_eq!(build_of(&project, S1).unwrap().state, StepState::Running);
@@ -3315,7 +3360,9 @@ fn a_usage_limit_holds_agent_steps_until_the_reset() {
     assert_eq!(shown, reset);
 
     // While the limit holds, no agent step starts: the second slice does not launch, the cut one does not resume.
-    while chrono::Utc::now() < reset - chrono::Duration::milliseconds(1500) {
+    // The checks stop 6 s before the reset, so a test thread that a loaded machine pauses for a second or two
+    // still ticks before it.
+    while chrono::Utc::now() < reset - chrono::Duration::seconds(6) {
         engine.tick().unwrap();
         assert!(build_of(&project, S2).is_none(), "no launch under the limit");
         assert_eq!(queue.left(), 2, "no run started under the limit");

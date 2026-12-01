@@ -19,6 +19,7 @@
 //! | sleeping child PID file | `--child-pid-file <path>` | `FAKE_EXEC_CHILD_PID_FILE` | none |
 //! | own PID file | `--pid-file <path>` | `FAKE_EXEC_PID_FILE` | none |
 //! | environment dump file (the stream goes on) | `--env-file <path>` | `FAKE_EXEC_ENV_FILE` | none |
+//! | hold line `n` (after the first) until the file `<value>.<n>` exists: a test's release, at most 300 s | none | `FAKE_EXEC_GATE` (a path prefix) | none |
 //! | never read stdin | `--no-stdin` | `FAKE_EXEC_NO_STDIN=1` | off |
 //! | what `--version` prints (empty: nothing) | none | `FAKE_EXEC_VERSION` | `0.0.0-fake (Claude Code)` |
 //! | the contract nonce echo | none | `FAKE_EXEC_ECHO` (`auto`, `off`, or a line to echo instead) | `auto` |
@@ -73,6 +74,7 @@ struct Opts {
     child_pid_file: Option<PathBuf>,
     pid_file: Option<PathBuf>,
     env_file: Option<PathBuf>,
+    gate: Option<PathBuf>,
     no_stdin: bool,
     /// The `--append-system-prompt-file` file.
     contract: Option<PathBuf>,
@@ -195,6 +197,19 @@ fn main() -> ExitCode {
         if n > 0 && opts.delay_ms > 0 {
             std::thread::sleep(Duration::from_millis(opts.delay_ms));
         }
+        if n > 0
+            && let Some(gate) = &opts.gate
+        {
+            // A caller that must act while the run is open releases each line by creating `<gate>.<n>`; the cap
+            // keeps a forgotten release from leaving a process behind.
+            let mut file = gate.clone().into_os_string();
+            file.push(format!(".{n}"));
+            let file = PathBuf::from(file);
+            let until = std::time::Instant::now() + Duration::from_secs(300);
+            while !file.exists() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let line = substitute(line, id, &cwd, &prompt)
             .replace("{head}", &head)
             .replace("{nonce}", &nonce);
@@ -255,6 +270,7 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
         .get("FAKE_EXEC_ENV_FILE")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
+    o.gate = vars.get("FAKE_EXEC_GATE").filter(|v| !v.is_empty()).map(PathBuf::from);
     o.no_stdin = vars.get("FAKE_EXEC_NO_STDIN").is_some_and(|v| v == "1");
     o.echo = vars.get("FAKE_EXEC_ECHO").filter(|v| !v.is_empty()).cloned();
     let mut it = args.iter().skip(1);
