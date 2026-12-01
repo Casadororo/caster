@@ -646,6 +646,26 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
      integration head, so files the lane added there are gone; a path missing at the integration head fails closed;
    - sparse checkout skips `[proof] unmeasured` (in the example, source art and the owner's references), and
      `lfs.fetchinclude` covers only what items read and the goldens, so imports and builds stay incremental.
+
+   As built (SP12.a, `crates/caster-flow/src/proof.rs`): `ProofTrees::subject` takes full SHAs or
+   `refs/heads/` refs only (a tag can shadow a short branch name), resolves them, and commits the merged tree with
+   the integration head as first parent, identity `caster <proof@caster.invalid>` and date `@0 +0000`, so the same
+   pair always gives the same SHA; no ref names it, and a conflict is `SubjectOutcome::Conflicts` with the paths
+   (`ready()` makes it `MERGE_CONFLICT`). Every git call, on the main checkout or in a tree, goes through a pinned
+   handle (`caster_io::gitx::Git::open_pinned`): `-c core.hooksPath=<worktrees>/.proof/no-hooks -c
+   core.fsmonitor=false -c submodule.recurse=false` and the NTFS and HFS+ `.git` alias checks, placed after the
+   call's own `-c` options, and the call is refused (`POLICY_DENIED`) unless `no-hooks` is still an empty real
+   directory. A tree is made once with `worktree add --force --detach --no-checkout`. `prepare` refuses
+   (`POLICY_DENIED`) a tree or `.proof` that is not a real directory, and a tree that is not its own: its top level,
+   its git common dir, and its git dir, which must be an admin dir under `<common>/worktrees/` pointing back at the
+   tree (a rewritten `.git` file could name another worktree's), checked with a fresh handle before the checkout
+   and again before the clean. It checks out only a full SHA, clears skip-worktree and assume-unchanged marks a
+   run left and checks out again, empties each gitlink's directory (submodules are never checked out, and `clean`
+   keeps a gitlink's content), and keeps each `keep_caches` entry as a directory anchored at the tree's root
+   (`--exclude=/<path>/`; an entry with a glob, `..` or `.git` is `CONFIG_INVALID`; a kept cache reached through a
+   link is refused). Kept caches are not integrity-checked, and a tracked file lane code edits in place with its
+   stat put back survives a checkout of the same blob (§7.9); the trusted overlay rewrites the trusted paths.
+   `lease = "display"` uses `.proof/display`, every other item `.proof/headless`.
 5. **Arguments.** Values match `[a-z0-9][a-z0-9._=-]*` (BR011: no leading `-`), a `{scene}` must be in the item's
    `scenes`, and each value fills the item's own template. The engine runs no command a model wrote.
 6. **Run.** Each instrument starts with a cleared environment plus an allowlist (`PATH` from the trusted config,

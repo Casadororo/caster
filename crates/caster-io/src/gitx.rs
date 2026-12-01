@@ -6,6 +6,12 @@
 //! patterns that git would read as options are refused before any call.
 //!
 //! Needs git 2.40 or later (`merge-tree --write-tree --merge-base`, `worktree list -z`).
+//!
+//! **Pinned handles.** A handle from [`Git::open_pinned`] runs every call, its own probe included, with the
+//! options of [`PINNED`] and `-c core.hooksPath=<an empty directory>`, placed after any `-c` the call itself
+//! passes so that nothing overrides them, and refuses a call (`POLICY_DENIED`) unless that directory is still an
+//! empty real directory. It is for trees whose content a lane wrote (the proof trees): a relative hooks path such
+//! as `.caster/hooks` would otherwise run the hooks the checked-out commit carries.
 
 use crate::proc::{self, Output};
 use crate::text::{one_line, parse_time};
@@ -27,6 +33,26 @@ pub struct Git {
     dir: PathBuf,
     env: GitEnv,
     timeout: Option<Duration>,
+    /// The empty hooks directory of a pinned handle ([`Git::open_pinned`]).
+    pinned: Option<PathBuf>,
+}
+
+/// The options every call of a pinned handle passes besides its hooks path: no fsmonitor program, no submodule
+/// recursion, and the checks that refuse paths which alias `.git` on NTFS or HFS+.
+pub const PINNED: [&str; 4] = [
+    "core.fsmonitor=false",
+    "submodule.recurse=false",
+    "core.protectNTFS=true",
+    "core.protectHFS=true",
+];
+
+/// The author and committer of a commit made with [`Git::commit_tree`]: a name, an email, and a date in git's
+/// internal format with a leading `@` (`@<seconds> <+hhmm>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ident<'a> {
+    pub name: &'a str,
+    pub email: &'a str,
+    pub date: &'a str,
 }
 
 /// One commit of a log, with its trailers.
@@ -220,6 +246,25 @@ fn arg_ok(what: &str, value: &str) -> Result<(), CasterError> {
     Ok(())
 }
 
+/// Refuses a pinned call whose hooks directory is not an empty real directory: a hook that appeared there (or a
+/// link put in its place) would run.
+fn hooks_dir_empty(dir: &Path) -> Result<(), CasterError> {
+    let refuse = |why: &str| {
+        Err(CasterError::new(
+            ErrorCode::PolicyDenied,
+            format!("the empty hooks dir {} {why}: no git call runs with it", dir.display()),
+        ))
+    };
+    if !crate::fsx::real_dir(dir) {
+        return refuse("is not a real directory");
+    }
+    match std::fs::read_dir(dir).map(|mut entries| entries.next().is_none()) {
+        Ok(true) => Ok(()),
+        Ok(false) => refuse("is not empty"),
+        Err(_) => refuse("cannot be read"),
+    }
+}
+
 impl Git {
     /// Opens the repository or worktree containing `dir`.
     pub fn open(dir: &Path) -> Result<Self, CasterError> {
@@ -228,6 +273,16 @@ impl Git {
 
     /// [`Git::open`] with an extra environment for every call.
     pub fn open_with(dir: &Path, env: GitEnv) -> Result<Self, CasterError> {
+        Self::open_inner(dir, env, None)
+    }
+
+    /// [`Git::open_with`] for a pinned handle (module docs): every call runs with `hooks` as its hooks path and
+    /// the options of [`PINNED`], and is refused unless `hooks` is an empty real directory.
+    pub fn open_pinned(dir: &Path, env: GitEnv, hooks: &Path) -> Result<Self, CasterError> {
+        Self::open_inner(dir, env, Some(hooks.to_path_buf()))
+    }
+
+    fn open_inner(dir: &Path, env: GitEnv, pinned: Option<PathBuf>) -> Result<Self, CasterError> {
         if !dir.is_dir() {
             return Err(CasterError::new(
                 ErrorCode::GitFailed,
@@ -238,6 +293,7 @@ impl Git {
             dir: dir.to_path_buf(),
             env,
             timeout: None,
+            pinned,
         };
         let top = probe.exec(&["rev-parse", "--show-toplevel"], None)?;
         let root = if top.success() {
@@ -269,16 +325,48 @@ impl Git {
         &self.env
     }
 
-    /// The same repository's handle for another worktree (or any directory inside it).
+    /// The same repository's handle for another worktree (or any directory inside it), pinned as this one is.
     pub fn at(&self, dir: &Path) -> Result<Self, CasterError> {
-        let mut g = Self::open_with(dir, self.env.clone())?;
+        let mut g = Self::open_inner(dir, self.env.clone(), self.pinned.clone())?;
         g.timeout = self.timeout;
         Ok(g)
     }
 
+    /// Whether this handle is pinned ([`Git::open_pinned`]).
+    pub fn is_pinned(&self) -> bool {
+        self.pinned.is_some()
+    }
+
     fn exec(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Output, CasterError> {
-        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        git_exec(&self.dir, &self.env, &args, stdin, self.timeout)
+        self.exec_env(args, stdin, &[])
+    }
+
+    /// [`Git::exec`] with extra variables set after the handle's own. A pinned handle checks its hooks directory
+    /// and puts its options after the call's own leading `-c` options.
+    fn exec_env(&self, args: &[&str], stdin: Option<&[u8]>, extra: &[(&str, &str)]) -> Result<Output, CasterError> {
+        let extended;
+        let env = if extra.is_empty() {
+            &self.env
+        } else {
+            let mut e = self.env.clone();
+            e.set.extend(extra.iter().map(|(k, v)| ((*k).into(), (*v).into())));
+            extended = e;
+            &extended
+        };
+        let Some(hooks) = &self.pinned else {
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            return git_exec(&self.dir, env, &args, stdin, self.timeout);
+        };
+        hooks_dir_empty(hooks)?;
+        let hooks_pin = format!("core.hooksPath={}", hooks.to_string_lossy().replace('\\', "/"));
+        let lead = args.chunks(2).take_while(|c| c.len() == 2 && c[0] == "-c").count() * 2;
+        let mut all: Vec<&OsStr> = args[..lead].iter().map(OsStr::new).collect();
+        all.extend([OsStr::new("-c"), OsStr::new(hooks_pin.as_str())]);
+        for pin in PINNED {
+            all.extend([OsStr::new("-c"), OsStr::new(pin)]);
+        }
+        all.extend(args[lead..].iter().map(OsStr::new));
+        git_exec(&self.dir, env, &all, stdin, self.timeout)
     }
 
     /// Stdout of a call that must succeed.
@@ -813,6 +901,125 @@ impl Git {
             from,
             refspec,
         ];
+        let out = self.exec(&args, None)?;
+        if out.success() { Ok(()) } else { Err(fail(&args, &out)) }
+    }
+
+    /// `git commit-tree` of `tree` with these parents, `message` on stdin and `ident` as author and committer;
+    /// returns the new commit's SHA. No ref is written and no hook runs; a configured `commit.gpgSign` is
+    /// countermanded, so no signing program runs either.
+    pub fn commit_tree(
+        &self,
+        tree: &str,
+        parents: &[&str],
+        message: &str,
+        ident: &Ident<'_>,
+    ) -> Result<String, CasterError> {
+        arg_ok("tree", tree)?;
+        let mut args = vec!["commit-tree", "--no-gpg-sign"];
+        for p in parents {
+            arg_ok("revision", p)?;
+            args.extend(["-p", *p]);
+        }
+        args.extend([tree, "-F", "-"]);
+        let env = [
+            ("GIT_AUTHOR_NAME", ident.name),
+            ("GIT_AUTHOR_EMAIL", ident.email),
+            ("GIT_AUTHOR_DATE", ident.date),
+            ("GIT_COMMITTER_NAME", ident.name),
+            ("GIT_COMMITTER_EMAIL", ident.email),
+            ("GIT_COMMITTER_DATE", ident.date),
+        ];
+        let out = self.exec_env(&args, Some(message.as_bytes()), &env)?;
+        if out.success() {
+            Ok(out.stdout.trim().to_string())
+        } else {
+            Err(fail(&args, &out))
+        }
+    }
+
+    /// `git worktree add --force --detach --no-checkout <path> <commit>`: a new worktree at `path` whose `HEAD` is
+    /// `commit`, with nothing checked out (so no `post-checkout` hook either). `--force` lets it reuse a path a
+    /// deleted worktree left registered.
+    pub fn add_detached_worktree(&self, path: &Path, commit: &str) -> Result<(), CasterError> {
+        arg_ok("revision", commit)?;
+        let path = path.to_string_lossy();
+        arg_ok("path", &path)?;
+        let args = ["worktree", "add", "--force", "--detach", "--no-checkout", &path, commit];
+        let out = self.exec(&args, None)?;
+        if out.success() { Ok(()) } else { Err(fail(&args, &out)) }
+    }
+
+    /// `git checkout --force --detach <commit>`: `HEAD`, the index and the tracked files become `commit`'s, local
+    /// changes are thrown away, and submodules are left alone.
+    pub fn checkout_detached(&self, commit: &str) -> Result<(), CasterError> {
+        arg_ok("revision", commit)?;
+        let args = [
+            "checkout",
+            "--quiet",
+            "--force",
+            "--no-recurse-submodules",
+            "--detach",
+            commit,
+            "--",
+        ];
+        let out = self.exec(&args, None)?;
+        if out.success() { Ok(()) } else { Err(fail(&args, &out)) }
+    }
+
+    /// The index entries git would not compare with the work tree: marked skip-worktree or assume-unchanged
+    /// (any `git ls-files -v` tag other than `H`), so a later checkout leaves their files as they are.
+    pub fn flagged_index_paths(&self) -> Result<Vec<String>, CasterError> {
+        let out = self.text(&["ls-files", "-v", "-z"])?;
+        Ok(out
+            .split('\0')
+            .filter_map(|e| e.split_once(' '))
+            .filter(|(tag, _)| *tag != "H")
+            .map(|(_, path)| path.to_string())
+            .collect())
+    }
+
+    /// Clears the skip-worktree and assume-unchanged marks of these index entries (one `update-index` per mark:
+    /// it applies only the first mark option of a call).
+    pub fn clear_index_flags(&self, paths: &[String]) -> Result<(), CasterError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut input = paths.join("\0");
+        input.push('\0');
+        for mark in ["--no-skip-worktree", "--no-assume-unchanged"] {
+            let args = ["update-index", mark, "-z", "--stdin"];
+            let out = self.exec(&args, Some(input.as_bytes()))?;
+            if !out.success() {
+                return Err(fail(&args, &out));
+            }
+        }
+        Ok(())
+    }
+
+    /// The paths of the index's gitlinks (mode `160000`, a submodule's commit).
+    pub fn gitlinks(&self) -> Result<Vec<String>, CasterError> {
+        let out = self.text(&["ls-files", "--stage", "-z"])?;
+        Ok(out
+            .split('\0')
+            .filter_map(|e| e.split_once('\t'))
+            .filter(|(info, _)| info.starts_with("160000 "))
+            .map(|(_, path)| path.to_string())
+            .collect())
+    }
+
+    /// `git clean -ffdx`: every untracked file and directory goes, nested repositories and ignored files
+    /// included, except what the `keep` patterns (gitignore syntax, `--exclude`) match.
+    pub fn clean_untracked(&self, keep: &[String]) -> Result<(), CasterError> {
+        if let Some(bad) = keep.iter().find(|p| p.is_empty() || p.contains(['\n', '\r', '\0'])) {
+            return Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("invalid exclude pattern: {}", one_line(bad, 80)),
+            ));
+        }
+        let excludes: Vec<String> = keep.iter().map(|p| format!("--exclude={p}")).collect();
+        let mut args = vec!["clean", "--quiet", "-f", "-f", "-d", "-x"];
+        args.extend(excludes.iter().map(String::as_str));
         let out = self.exec(&args, None)?;
         if out.success() { Ok(()) } else { Err(fail(&args, &out)) }
     }

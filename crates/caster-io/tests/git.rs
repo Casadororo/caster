@@ -1,7 +1,7 @@
 //! `gitx` against real repositories, every git call under the hermetic environment of `git_test_env`.
 
 use caster_contracts::ErrorCode;
-use caster_io::gitx::{Git, GitEnv, MergeTreeOutcome};
+use caster_io::gitx::{Git, GitEnv, Ident, MergeTreeOutcome};
 use caster_op::fakes::{GitTestEnv, git_test_env};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -430,6 +430,104 @@ fn io_git_commit_runs_the_pinned_hooks() {
     assert_eq!(e.code, ErrorCode::GitFailed);
     assert!(e.message.contains("git commit failed"), "{}", e.message);
     assert_eq!(git.head().unwrap(), sha, "no commit was made");
+}
+
+#[test]
+fn io_git_pinned_handle_runs_no_hook_and_refuses_a_filled_hooks_dir() {
+    let r = Repo::new();
+    r.commit(
+        "a.txt", "a
+", "A",
+    );
+    let hooks = r.root.parent().unwrap().join("hooks");
+    write_hook(
+        &hooks,
+        "pre-commit",
+        "#!/bin/sh
+echo ran > hook-ran.txt
+exit 0
+",
+    );
+    r.git(&["config", "core.hooksPath", &hooks.to_string_lossy().replace('\\', "/")]);
+    let empty = r.root.parent().unwrap().join("no-hooks");
+    fs::create_dir_all(&empty).unwrap();
+    let git = Git::open_pinned(&r.root, r.env(), &empty).unwrap();
+    assert!(git.is_pinned() && git.at(&r.root).unwrap().is_pinned());
+    r.write(
+        "b.txt", "b
+",
+    );
+    r.git(&["add", "b.txt"]);
+    // The call's own hooks path comes before the pins, so the empty dir wins over it and over the config.
+    git.commit("add b", "", &[], &hooks).unwrap();
+    assert!(!r.root.join("hook-ran.txt").exists(), "no hook ran");
+    write_hook(
+        &empty,
+        "post-checkout",
+        "#!/bin/sh
+exit 0
+",
+    );
+    assert_eq!(git.head().unwrap_err().code, ErrorCode::PolicyDenied);
+    assert_eq!(
+        Git::open_pinned(&r.root, r.env(), &empty).unwrap_err().code,
+        ErrorCode::PolicyDenied
+    );
+}
+
+#[test]
+fn io_git_commit_tree_is_deterministic_and_unsigned() {
+    let r = Repo::new();
+    let a = r.commit(
+        "a.txt", "a
+", "A",
+    );
+    let b = r.commit(
+        "b.txt", "b
+", "B",
+    );
+    // Countermanded: a signing program would fail here.
+    r.git(&["config", "commit.gpgSign", "true"]);
+    let git = r.open();
+    let tree = git.tree(&b).unwrap();
+    let ident = Ident {
+        name: "caster",
+        email: "proof@caster.invalid",
+        date: "@0 +0000",
+    };
+    let one = git
+        .commit_tree(
+            &tree,
+            &[&b, &a],
+            "subject
+",
+            &ident,
+        )
+        .unwrap();
+    assert_eq!(
+        git.commit_tree(
+            &tree,
+            &[&b, &a],
+            "subject
+",
+            &ident
+        )
+        .unwrap(),
+        one
+    );
+    assert_eq!(
+        r.git(&["rev-list", "--parents", "-n", "1", &one]),
+        format!("{one} {b} {a}")
+    );
+    assert_eq!(
+        r.git(&["log", "-1", "--format=%an <%ae> %at %cn %ct", &one]),
+        "caster <proof@caster.invalid> 0 caster 0"
+    );
+    assert_eq!(r.git(&["for-each-ref", "--contains", &one]), "");
+    assert_eq!(
+        git.commit_tree(&tree, &["-x"], "m", &ident).unwrap_err().code,
+        ErrorCode::GitFailed
+    );
 }
 
 #[test]

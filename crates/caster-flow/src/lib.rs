@@ -11,6 +11,8 @@
 //!   writes the hooks: the generated `pre-commit` runs the same verify and writes the same `gate.log` line.
 //! - `accept`: the acceptance lines of the brief committed on the integration branch, every line checked first.
 //! - `workflow render`: Workflow scripts without commit, push or message steps ([`FORBIDDEN_STEPS`]).
+//! - [`proof`]: the proof subject (the would-be merge commit) and the two persistent proof trees, every git call
+//!   on them with hooks off (docs/design/specialists.md §7.3).
 
 mod accept;
 mod brief;
@@ -19,6 +21,7 @@ mod gate;
 mod hooks;
 mod lane;
 mod ops;
+pub mod proof;
 mod site;
 mod workflow;
 
