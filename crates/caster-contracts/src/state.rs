@@ -178,6 +178,21 @@ pub struct HoldState {
     pub reason: Option<String>,
 }
 
+/// A specialist the owner holds (docs/design/specialists.md §9.4, R-SPEC-05): `caster hold <name>`, or `hold <Name>`
+/// typed in the owner's session, until `caster go <name>`. It starts nothing meanwhile; the other specialists, the
+/// Head and the hold on all work are untouched, and neither lifts the other.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct HeldSpecialist {
+    /// Its ID, the key of `[specialists.<id>]`.
+    pub specialist: String,
+    pub since: Option<DateTime<Utc>>,
+    /// The newest reason a hold of it gave, while it is held.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// What runs a piece of work.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -438,6 +453,10 @@ pub struct ProtectedRequest {
 #[non_exhaustive]
 pub struct OwnerState {
     pub hold: HoldState,
+    /// The specialists the owner holds, by ID (R-SPEC-05): each starts nothing until `caster go <name>`. Omitted
+    /// when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldSpecialist>,
     pub open_questions: Vec<u32>,
     pub gates: Vec<GateState>,
     /// The most recent owner acts, newest last.

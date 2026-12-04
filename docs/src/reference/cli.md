@@ -1391,7 +1391,12 @@ Global options:
 ```text
 Put work on hold (owner act)
 
-Usage: caster hold [OPTIONS]
+Usage: caster hold [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  The specialist to hold, by ID or display name: it starts nothing until `caster go <name>`,
+          while the others, the Head and the hold on all work are untouched. A name no specialist
+          has is refused, never read as a reason
 
 Options:
       --reason <R>
@@ -1415,7 +1420,11 @@ Global options:
 ```text
 Lift the hold (owner act)
 
-Usage: caster go [OPTIONS]
+Usage: caster go [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  The specialist whose hold to lift, by ID or display name. A name no specialist has is
+          refused, never read as a reason
 
 Options:
       --reason <R>

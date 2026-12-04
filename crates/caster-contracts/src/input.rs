@@ -829,21 +829,31 @@ pub struct DecisionAddInput {
     pub text: Option<String>,
 }
 
-/// `hold` (an owner act).
+/// `hold [NAME]` (an owner act): holds all work, or, with a specialist's ID or display name, that specialist alone
+/// (docs/design/specialists.md §9.4, R-SPEC-05).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct HoldInput {
+    /// The specialist to hold, by ID or display name: it starts nothing until `caster go <name>`, while the others,
+    /// the Head and the hold on all work are untouched. A name no specialist has is refused, never read as a reason.
+    #[arg(value_name = "NAME")]
+    pub specialist: Option<String>,
     #[arg(long, value_name = "R")]
     pub reason: Option<String>,
 }
 
-/// `go` (an owner act): lifts the hold on all work, or, with `--request`, lets one request's held quote into the
-/// plan and leaves the hold as it is (docs/design/specialists.md §5.1).
+/// `go [NAME]` (an owner act): lifts the hold on all work; with a specialist's ID or display name, lifts that
+/// specialist's hold alone; with `--request`, lets one request's held quote into the plan (docs/design/specialists.md
+/// §5.1). Neither of the last two moves the hold on all work.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct GoInput {
+    /// The specialist whose hold to lift, by ID or display name. A name no specialist has is refused, never read as
+    /// a reason.
+    #[arg(value_name = "NAME", conflicts_with = "request")]
+    pub specialist: Option<String>,
     #[arg(long, value_name = "R")]
     pub reason: Option<String>,
     /// The request, `R<n>`, whose quote waits for the owner's go (more tasks than `[owner] quote_hold_over`): its

@@ -216,9 +216,13 @@ pub struct TickView {
     /// Repeated usage-limit hits hold the engine `limited` with no reset, until `engine start` (E3).
     /// The engine sets it.
     pub limit_stuck: bool,
-    /// The specialists the engine paused (specialists §9.2, a missing contract nonce echo), by ID, each with the
-    /// line the engine's reason gives for it: no step of their slices starts. The engine sets it.
+    /// The specialists that start nothing (R-SPEC-05, [`engine::stopped_specialists`]), by ID, each with the line
+    /// the engine's reason gives for it: retired in the trusted config, held by the owner, or paused by the engine
+    /// (specialists §9.2, a missing contract nonce echo). No agent step of their slices starts. Filled from
+    /// `state.json`'s pauses; the engine fills it again from its own.
     pub paused_specialists: BTreeMap<String, String>,
+    /// The specialists the owner holds one by one (R-SPEC-05), from the ledger.
+    pub held_specialists: Vec<caster_contracts::state::HeldSpecialist>,
 }
 
 /// The engine's view of the project now; writes `snapshot.json` like `next`.
@@ -233,7 +237,8 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
         to_fix: c.to_fix,
         limited_until: None,
         limit_stuck: false,
-        paused_specialists: BTreeMap::new(),
+        paused_specialists: c.stopped,
+        held_specialists: c.held,
         verdict: c.budget.verdict,
         hold: c.snapshot.card.hold.clone(),
         titles: c

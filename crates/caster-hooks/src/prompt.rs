@@ -4,7 +4,9 @@
 //! An owner act is recorded only from a prompt the owner typed: never when the environment carries
 //! `CASTER_AGENT_SHELL` (a session an agent started), never in a print/SDK session (V5), never when the prompt
 //! carries a relay marker of `fixtures/hooks/relay_markers.toml` (V6), and never for a subagent. The trimmed
-//! prompt must also be exactly one of the short forms `caster_core::owner::match_owner_act` reads.
+//! prompt must also be exactly one of the short forms `caster_core::owner::match_owner_act` reads, or, in a trusted
+//! config that declares specialists, `hold <Name>` or `go <Name>` (`caster_core::owner::match_specialist_act`,
+//! R-SPEC-05), which holds or lets go that one specialist and leaves the hold on all work as it is.
 //!
 //! `allow-protected <ID> <sha8> --path <glob>... [--loosen <item>.<field>=<value>]...` (specialists §9.3) passes the
 //! terminal's checks (`owner::allow_shape`), then, under the ops lock, its digits resolve against the slice's open
@@ -158,11 +160,17 @@ pub(crate) fn user_prompt(c: &Call) -> HookOutput {
     HookOutput::context(HookEvent::UserPrompt, lines.join("\n"))
 }
 
-/// The owner act a trimmed prompt is (the locale's and `[owner]`'s words).
+/// The owner act a trimmed prompt is (the locale's and `[owner]`'s words); else, in a trusted config that declares
+/// specialists, the hold or go of one specialist (`hold <Name>`, `go <Name>`, R-SPEC-05).
 fn owner_act(c: &Call, p: &str) -> Option<OwnerAct> {
     let cfg = &c.project.config;
     let loc = caster_core::locale::resolve(cfg);
-    caster_core::owner::match_owner_act(p, &loc, &cfg.owner)
+    caster_core::owner::match_owner_act(p, &loc, &cfg.owner).or_else(|| {
+        c.degraded
+            .is_none()
+            .then(|| caster_core::owner::match_specialist_act(p, &loc, cfg))
+            .flatten()
+    })
 }
 
 /// The request or cancel a trimmed prompt is, read only when `[owner] vocative` is on in the trusted config of a
@@ -234,6 +242,8 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
                 return format!("answer not recorded: it matches the {} pattern", hit.class);
             }
         }
+        // The hold or go of one specialist names it by ID, resolved from the trusted config; its reason is a reason.
+        ActKind::Go | ActKind::Hold if caster_core::owner::one_specialist(&a).is_some() => {}
         ActKind::Go | ActKind::Hold => {
             // `go: R3` (or `go: R3 please`) reads as a go of all work with a reason, which is not what the owner
             // meant: a request's quote goes on by `caster go --request` alone (specialists §5.1), never by a prompt.
@@ -259,13 +269,13 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
             // `go: <Name>` reads as a go of all work with a reason, which is not what the owner meant
             // (specialists §9.3): ask instead.
             if let Some(ids) = a.reason.as_deref().and_then(|r| names_specialist(cfg, r)) {
-                let (word, all) = match kind {
-                    ActKind::Go => ("go", "lift the hold on all work"),
-                    _ => ("hold", "hold all work"),
+                let (word, all, one) = match kind {
+                    ActKind::Go => ("go", "lift the hold on all work", "lift one specialist's hold"),
+                    _ => ("hold", "hold all work", "hold one specialist"),
                 };
                 return format!(
                     "{} not recorded: `{}` is the name of {}. Did you mean to {all}? Then type `{word}` alone, or \
-                     give a reason that is no name; a {word} of one specialist is not an act yet.",
+                     give a reason that is no name. To {one}, type `{word} <name>` with no colon.",
                     capitalized(word),
                     caster_io::text::one_line(a.reason.as_deref().unwrap_or(""), 60),
                     ids.join(" and ")
@@ -554,6 +564,18 @@ fn act_fact(a: &OwnerAct) -> String {
         .as_deref()
         .map(|r| format!(" ({})", caster_io::text::one_line(r, 120)))
         .unwrap_or_default();
+    if let Some(id) = caster_core::owner::one_specialist(a) {
+        return match a.act {
+            ActKind::Hold => format!(
+                "Owner act recorded: hold of specialist {id}{reason}; it starts nothing until `go {id}`, and the rest \
+                 of the work goes on."
+            ),
+            _ => format!(
+                "Owner act recorded: go for specialist {id}{reason}; its steps may start again, and a hold on all \
+                 work stays as it is."
+            ),
+        };
+    }
     match a.act {
         ActKind::Hold => format!("Owner act recorded: hold{reason}."),
         ActKind::Go => format!("Owner act recorded: go{reason}."),

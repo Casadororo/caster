@@ -540,6 +540,19 @@ export interface GateState {
   waiting_on: string[];
 }
 
+/**
+ * A specialist the owner holds (docs/design/specialists.md §9.4, R-SPEC-05): `caster hold <name>`, or `hold <Name>`
+ * typed in the owner's session, until `caster go <name>`. It starts nothing meanwhile; the other specialists, the
+ * Head and the hold on all work are untouched, and neither lifts the other.
+ */
+export interface HeldSpecialist {
+  /** Its ID, the key of `[specialists.<id>]`. */
+  specialist: string;
+  since: string | null;
+  /** The newest reason a hold of it gave, while it is held. */
+  reason?: string | null;
+}
+
 /** The history span of the `quota` command: one of three, so the argument is never free text. */
 export type HistorySpan = '90m' | '24h' | '7d';
 
@@ -704,7 +717,10 @@ export interface OwnerAct {
   remote_url?: string | null;
   /** The session a `claim_orchestrator` registers. */
   session_id?: string | null;
-  /** The specialist a `charter` or `hire` act names, by ID. */
+  /**
+   * The specialist a `charter` or `hire` act names, by ID; for a `hold` or a `go`, the one specialist it holds or
+   * lets go (R-SPEC-05), which leaves the hold on all work as it is.
+   */
   specialist?: string | null;
   /**
    * The request a `request` act opens, a `cancel` act withdraws, or a `go` act lets into the plan past its quote
@@ -763,6 +779,11 @@ export interface OwnerRequest {
 /** `owner state` (`caster.owner.state/1`). */
 export interface OwnerState {
   hold: HoldState;
+  /**
+   * The specialists the owner holds, by ID (R-SPEC-05): each starts nothing until `caster go <name>`. Omitted
+   * when empty.
+   */
+  held?: HeldSpecialist[];
   open_questions: number[];
   gates: GateState[];
   /** The most recent owner acts, newest last. */

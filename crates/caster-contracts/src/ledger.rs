@@ -667,7 +667,8 @@ pub struct OwnerAct {
     /// The session a `claim_orchestrator` registers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// The specialist a `charter` or `hire` act names, by ID.
+    /// The specialist a `charter` or `hire` act names, by ID; for a `hold` or a `go`, the one specialist it holds or
+    /// lets go (R-SPEC-05), which leaves the hold on all work as it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub specialist: Option<String>,
     /// The request a `request` act opens, a `cancel` act withdraws, or a `go` act lets into the plan past its quote

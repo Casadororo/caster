@@ -1,11 +1,12 @@
 //! `next`: the deterministic ranking of architecture §13, each action with a ready `do` payload (§6.4).
 //!
 //! The order: push owed, merges ready, findings to decide, reviews to run (re-reviews of stale reviews too), cut
-//! lanes to resume or relaunch, stalled lanes, launches (none during a hold, at `max_parallel`, or when `touches`
-//! overlap a running lane),
-//! briefs to write, and owner questions, which are shown and never acted on: first the ones an engine step waits on
-//! (engine §7), each naming the step. A launch or a brief needs every dependency merged; the slices that wait are
-//! listed apart ([`waiting`]).
+//! lanes to resume or relaunch, stalled lanes, launches (none during a hold, at `max_parallel`, when `touches`
+//! overlap a running lane, or past a specialist's own `max_parallel`), briefs to write, and owner questions, which are
+//! shown and never acted on: first the ones an engine step waits on (engine §7), each naming the step. A launch or a
+//! brief needs every dependency merged; the slices that wait are listed apart ([`waiting`]). A specialist that starts
+//! nothing (retired, held by the owner or paused by the engine, R-SPEC-05) gets no action that starts an agent on its
+//! slices; its merges stay.
 
 use crate::derive::sha7;
 use crate::recover;
@@ -16,7 +17,7 @@ use caster_contracts::owner::Question;
 use caster_contracts::state::{ActionDo, ActionKind, Flag, NextAction, Stage};
 use caster_op::ProjectHandle;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the ranking reads besides the derived slices.
 pub(crate) struct Inputs<'a> {
@@ -27,6 +28,8 @@ pub(crate) struct Inputs<'a> {
     /// The engine's steps that wait on the owner's answers (engine §7).
     pub waiting: &'a [StepRecord],
     pub verdict: Verdict,
+    /// The specialists that start nothing, by ID ([`crate::engine::stopped_specialists`], R-SPEC-05).
+    pub stopped: &'a BTreeMap<String, String>,
 }
 
 /// One action before ranking.
@@ -213,6 +216,25 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         ));
     }
 
+    // A specialist that starts nothing gets no action that starts an agent on its slices (R-SPEC-05): no launch,
+    // brief, review, decision, or resume or relaunch of its cut lane. Its merges, the stalled checks and the owner's
+    // questions stay.
+    out.retain(|a| {
+        let starts_an_agent = matches!(
+            a.kind,
+            ActionKind::Launch
+                | ActionKind::Brief
+                | ActionKind::Review
+                | ActionKind::Decide
+                | ActionKind::Resume
+                | ActionKind::Relaunch
+        );
+        !(starts_an_agent
+            && a.id
+                .as_deref()
+                .and_then(|id| crate::engine::specialist_of(cfg, id))
+                .is_some_and(|s| i.stopped.contains_key(s)))
+    });
     for (n, a) in out.iter_mut().enumerate() {
         a.rank = u32::try_from(n + 1).unwrap_or(u32::MAX);
     }
@@ -281,7 +303,11 @@ fn building_on_lane(s: &SliceState) -> bool {
     s.row.stage == Stage::Building
 }
 
-/// The launches: briefed slices that have not started, with their dependencies merged.
+/// The launches: briefed slices that have not started, with their dependencies merged. None of a specialist that
+/// starts nothing (retired, held by the owner or paused by the engine: [`Inputs::stopped`], R-SPEC-05), and at most
+/// `[specialists.<id>] max_parallel` lanes of one specialist at once beside `[lane] max_parallel` for all: a lane
+/// counts while its slice is building (a lane started and not reported, or lane commits) or `lanes.json` has it
+/// pending or running, whoever started it.
 fn launches(i: &Inputs) -> Vec<NextAction> {
     let e = i.evidence;
     let cfg = &i.project.config;
@@ -300,6 +326,22 @@ fn launches(i: &Inputs) -> Vec<NextAction> {
             .filter(|id| !running.iter().any(|s| s.id.raw == **id))
             .count();
     let max = usize::try_from(cfg.lane.max_parallel.max(1)).unwrap_or(usize::MAX);
+    // Each specialist's lanes at work: the building slices and the pending lanes, each slice once.
+    let specialist = |id: &str| crate::engine::specialist_of(cfg, id).map(str::to_string);
+    let lanes: BTreeSet<&str> = running
+        .iter()
+        .map(|s| s.id.raw.as_str())
+        .chain(pending.iter().map(String::as_str))
+        .collect();
+    let mut per_specialist: BTreeMap<String, usize> = BTreeMap::new();
+    for id in lanes.into_iter().filter_map(specialist) {
+        *per_specialist.entry(id).or_default() += 1;
+    }
+    let cap_of = |id: &str| {
+        cfg.specialists.get(id).map_or(usize::MAX, |s| {
+            usize::try_from(s.max_parallel.max(1)).unwrap_or(usize::MAX)
+        })
+    };
     let mut busy_touches: Vec<String> = running.iter().flat_map(|s| touches(i.project, s)).collect();
     let mut claude_out: Vec<NextAction> = Vec::new();
     for s in i.slices.iter().filter(|s| {
@@ -308,6 +350,16 @@ fn launches(i: &Inputs) -> Vec<NextAction> {
             && !pending.contains(&s.id.raw)
             && unmet_depends(s, i.slices).is_empty()
     }) {
+        let owner = specialist(&s.id.raw);
+        if owner.as_deref().is_some_and(|id| i.stopped.contains_key(id)) {
+            continue;
+        }
+        if owner
+            .as_deref()
+            .is_some_and(|id| per_specialist.get(id).copied().unwrap_or(0) >= cap_of(id))
+        {
+            continue;
+        }
         let t = touches(i.project, s);
         if overlaps(&t, &busy_touches) {
             continue;
@@ -316,6 +368,9 @@ fn launches(i: &Inputs) -> Vec<NextAction> {
             continue;
         }
         claude_busy += 1;
+        if let Some(id) = owner {
+            *per_specialist.entry(id).or_default() += 1;
+        }
         let why = if i.verdict == Verdict::Slow {
             "briefed, dependencies merged; budget slow".to_string()
         } else {
@@ -523,6 +578,8 @@ mod tests {
                 root.clone(),
                 root.join("ops"),
             );
+            let held = crate::engine::held_specialists(&e.ledger);
+            let stopped = crate::engine::stopped_specialists(&self.cfg, &held, &[]);
             rank(&Inputs {
                 project: &p,
                 evidence: &e,
@@ -530,6 +587,7 @@ mod tests {
                 questions: &[],
                 waiting: &[],
                 verdict,
+                stopped: &stopped,
             })
         }
     }

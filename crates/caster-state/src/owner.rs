@@ -125,6 +125,45 @@ pub(crate) fn act(kind: ActKind, reason: Option<&str>) -> OwnerAct {
     a
 }
 
+/// `hold <NAME>` or `go <NAME>` (an owner act, R-SPEC-05): holds one specialist, or lifts its hold, recording the act
+/// with `specialist` set to its ID; the hold on all work stays as it is. The name is a specialist's ID or display
+/// name ([`caster_core::owner::request_target`]) that the config declares, the Head as `head` where it is declared.
+/// Any other name is refused, so a reason typed without `--reason` is never recorded as a name, nor read as a hold or
+/// go of all work.
+pub(crate) fn specialist_act(
+    ctx: &Ctx,
+    kind: ActKind,
+    name: &str,
+    reason: Option<&str>,
+) -> Result<OwnerActOutput, CasterError> {
+    let p = ctx.project()?;
+    let op = if kind == ActKind::Go { "go" } else { "hold" };
+    let shown = name.trim();
+    let all = if kind == ActKind::Go {
+        "to lift the hold on all work, run `caster go` with no name"
+    } else {
+        "to hold all work with a reason, run `caster hold --reason <text>`"
+    };
+    let id = match caster_core::owner::request_target(&p.config, shown) {
+        caster_core::owner::RequestTarget::One(id) if p.config.specialists.contains_key(&id) => id,
+        caster_core::owner::RequestTarget::Ambiguous(ids) => {
+            return Err(usage(format!(
+                "{shown:?} is the display name of {}: name one by its ID",
+                ids.join(" and ")
+            )));
+        }
+        _ => {
+            return Err(CasterError::new(
+                ErrorCode::NotFound,
+                format!("caster {op}: no specialist is named {shown:?} (`caster specialist list` names them); {all}"),
+            ));
+        }
+    };
+    let mut a = act(kind, reason);
+    a.specialist = Some(id);
+    record_act(ctx, op, a)
+}
+
 /// `signoff <GATE>`: the gate must be one of `[[owner_gates]]`.
 pub(crate) fn signoff(ctx: &Ctx, gate: &str, reason: Option<&str>) -> Result<OwnerActOutput, CasterError> {
     let p = ctx.project()?;
@@ -920,13 +959,18 @@ pub(crate) fn decision_list(ctx: &Ctx) -> Result<DecisionList, CasterError> {
     Ok(out)
 }
 
-/// `owner state`: the hold, the open questions, the gates, the recent acts, the protected requests and the owner's
-/// requests that wait (open, or with a held quote).
+/// `owner state`: the hold, the specialists the owner holds, the open questions, the gates, the recent acts, the
+/// protected requests and the owner's requests that wait (open, or with a held quote).
 pub(crate) fn owner_state(ctx: &Ctx) -> Result<OwnerState, CasterError> {
     let p = ctx.project()?;
     let ledger = Ledger::open(&p.ops_dir)?.read(&Filter::default())?;
     let mut out = OwnerState::default();
     out.hold = caster_core::owner::hold_state(&ledger);
+    // The specialists the owner holds that the config still declares (R-SPEC-05).
+    out.held = caster_core::owner::held_specialists(&ledger)
+        .into_iter()
+        .filter(|h| p.config.specialists.contains_key(&h.specialist))
+        .collect();
     out.open_questions = all_questions(p).iter().filter(|q| q.is_open()).map(|q| q.n).collect();
     if !p.config.owner_gates.is_empty() {
         let (g, c) = crate::snapshot::grammar(p)?;

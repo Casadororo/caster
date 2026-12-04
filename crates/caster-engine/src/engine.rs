@@ -7,13 +7,16 @@
 //!    `waiting_owner` (engine §7);
 //! 2. reads the hold, the budget verdict, the owner's questions and the ranked actions of `next`
 //!    ([`caster_state::tick_view`]), and tends the specialists it paused: a pause whose question the owner answered
-//!    lifts (specialists §9.2, the contract nonce);
+//!    lifts (specialists §9.2, the contract nonce); with the config's retirements and the owner's holds they are the
+//!    specialists that start nothing ([`caster_state::engine::stopped_specialists`], R-SPEC-05);
 //! 3. resumes the waiting steps whose questions are all answered, or that an `ask release` let go, with the answers
-//!    in one message ([`reply_to`], [`Agents::resume_with`]);
+//!    in one message ([`reply_to`], [`Agents::resume_with`]), and the steps a restart left for later because their
+//!    specialist started nothing then; none of a specialist that starts nothing now;
 //! 4. plans what may start ([`plan`]): at most `[engine] max_agents` agent steps at once, none during an owner
 //!    hold, no agent step under a budget hold and no opus-role step under a slow verdict, no launch of a slice an
-//!    open question of a waiting step blocks, no agent step of a paused specialist's slice; mechanical steps one
-//!    at a time, after which the tick ends because the project changed;
+//!    open question of a waiting step blocks, no agent step of a slice whose specialist starts nothing (retired,
+//!    held by the owner or paused: R-SPEC-05); mechanical steps one at a time, after which the tick ends because
+//!    the project changed;
 //! 5. starts it: a mechanical step runs to its end inside the tick, an agent step is handed to [`Agents`];
 //! 6. writes `state.json`.
 
@@ -34,7 +37,7 @@ use caster_state::TickView;
 use caster_state::engine as files;
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -538,9 +541,12 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 /// - neither while those slices are a request's whose quote waits for the owner's go (`view.quote`, specialists
 ///   §5.1): the reason says so, an intake waiting meanwhile too, and the state word is `waiting` when nothing else
 ///   starts or runs;
-/// - no agent step of a slice whose specialist the engine paused (`view.paused_specialists`, specialists §9.2), a fix
-///   a merge turned into included, while its mechanical steps go on: the reason names each pause and how the owner
-///   lifts it, and the state word is `waiting` when such a step is held back and nothing else starts or runs.
+/// - no agent step of a slice whose specialist starts nothing (`view.paused_specialists`, R-SPEC-05: retired in the
+///   trusted config, held by the owner, or paused by the engine, specialists §9.2), a fix a merge turned into
+///   included, while its mechanical steps go on: the reason names each hold and pause and how the owner lifts it (a
+///   retirement only when a step of its slices was held back), and the state word is `waiting` when such a step is
+///   held back and nothing else starts or runs. `next` already proposes no launch of such a slice, and caps each
+///   specialist's lanes at its `max_parallel`.
 pub fn plan(
     view: &TickView,
     steps: &[StepRecord],
@@ -628,8 +634,8 @@ pub fn plan(
     let mut free = max.saturating_sub(running);
     let blocked = blocked_slices(view, steps);
     let mut held_back: Vec<String> = Vec::new();
-    // A step a paused specialist's slice would start (specialists §9.2).
-    let mut paused_back = false;
+    // The specialists that start nothing whose slices had a step to start (R-SPEC-05, specialists §9.2).
+    let mut paused_back: BTreeSet<String> = BTreeSet::new();
     // A mechanical step or a launch ends the plan: it changes the project.
     let mut closed = false;
     for a in &view.actions {
@@ -654,9 +660,12 @@ pub fn plan(
                 kind = StepKind::Fix;
             }
         }
-        // A paused specialist's slice starts no agent step; its mechanical steps (a merge) go on.
-        if kind.is_agent() && specialist_for(cfg, slice).is_some_and(|id| view.paused_specialists.contains_key(&id)) {
-            paused_back = true;
+        // A slice of a specialist that starts nothing (retired, held or paused) starts no agent step; its
+        // mechanical steps (a merge) go on (R-SPEC-05).
+        if kind.is_agent()
+            && let Some(id) = specialist_for(cfg, slice).filter(|id| view.paused_specialists.contains_key(id))
+        {
+            paused_back.insert(id);
             continue;
         }
         let t = tries(steps, kind, launch, slice, &a.why, run_started);
@@ -760,13 +769,23 @@ pub fn plan(
             held_back.join(", ")
         ));
     }
-    left.extend(view.paused_specialists.values().cloned());
+    // Each specialist that starts nothing and waits on the owner is named with how to lift it; a retired one only
+    // when a step of its slices was held back.
+    left.extend(
+        view.paused_specialists
+            .iter()
+            .filter(|(id, _)| paused_back.contains(*id) || !cfg.specialists.get(*id).is_some_and(|s| s.paused))
+            .map(|(_, line)| line.clone()),
+    );
     if let Some(note) = waiting_note(steps) {
         if out.state == EngineWord::Running && out.starts.is_empty() && running == 0 {
             out.state = EngineWord::Waiting;
         }
         left.insert(0, note);
-    } else if (quote_waits || paused_back) && out.state == EngineWord::Running && out.starts.is_empty() && running == 0
+    } else if (quote_waits || !paused_back.is_empty())
+        && out.state == EngineWord::Running
+        && out.starts.is_empty()
+        && running == 0
     {
         out.state = EngineWord::Waiting;
     }
@@ -868,6 +887,9 @@ pub struct Engine {
     /// The specialists whose steps the engine starts no more of, until the owner answers their questions
     /// (specialists §9.2); kept in `state.json` across restarts.
     paused: Vec<PausedSpecialist>,
+    /// The specialists that start nothing, by ID with their lines (R-SPEC-05): these pauses, the config's
+    /// retirements and the owner's holds ([`files::stopped_specialists`]), as of the last tick, or of the start.
+    stopped: BTreeMap<String, String>,
     /// Per specialist, the Claude Code version its contract was last confirmed on (specialists §9.2).
     confirmed: Vec<ConfirmedContract>,
     /// The Claude Code version read for this tick's starts, once read: `<cli> --version` runs at most once a tick.
@@ -894,6 +916,7 @@ impl Engine {
             limit_hits: 0,
             limit_stuck: false,
             paused: Vec::new(),
+            stopped: BTreeMap::new(),
             confirmed: Vec::new(),
             version_read: None,
             sessions: Arc::new(Mutex::new(SessionsMemo::default())),
@@ -939,6 +962,8 @@ impl Engine {
         // The specialists an earlier engine paused stay paused, and their confirmed versions stay confirmed.
         self.paused = before.paused_specialists;
         self.confirmed = before.confirmed_contracts;
+        // Recovery resumes no step of a specialist that starts nothing (R-SPEC-05).
+        self.stopped = self.stopped_now(&ctx);
         let mut ev = EngineStarted::default();
         ev.pid = self.pid;
         ev.version = VERSION.to_string();
@@ -1002,6 +1027,7 @@ impl Engine {
         self.tend_pauses(&ctx, &p, &mut view);
         let mut started = self.resume_waiting(&ctx, &p, &view);
         started.extend(self.resume_limited(&ctx, &p, &view));
+        started.extend(self.resume_deferred(&ctx, &p, &view));
         let steps = files::read_steps(&self.ops);
         let cleanups = if view.hold.active {
             Vec::new()
@@ -1059,7 +1085,9 @@ impl Engine {
     /// Recovery (engine §8): a running agent step whose process is alive (pid and start time) is followed again; a
     /// dead one is resumed once, then failed; a running agent step with no agent was lost before its agent started,
     /// and starts again (not a recovery); a running mechanical step failed with the engine; a step a stop cancelled
-    /// is resumed.
+    /// is resumed. A step of a specialist that starts nothing (R-SPEC-05) is not resumed: one a stop cancelled stays
+    /// cancelled and resumable, and a dead one becomes so, its one recovery counted, until a tick finds its
+    /// specialist free again ([`Engine::resume_deferred`]); one with no agent fails, as its start would.
     pub fn recover(&mut self, ctx: &Ctx) {
         self.version_read = None;
         let now = ctx.now();
@@ -1080,7 +1108,14 @@ impl Engine {
                 self.end(&rec);
                 continue;
             };
+            let stopped = ctx
+                .project()
+                .ok()
+                .and_then(|p| self.stopped_line(&p.config, rec.slice.as_deref()));
             if resumable {
+                if stopped.is_some() {
+                    continue;
+                }
                 rec.resumable = false;
                 self.resume(ctx, rec, now);
                 continue;
@@ -1100,6 +1135,17 @@ impl Engine {
                 continue;
             }
             rec.recoveries += 1;
+            if let Some(line) = stopped {
+                rec.state = StepState::Cancelled;
+                rec.resumable = true;
+                rec.ended_at = Some(now);
+                rec.error = Some(format!(
+                    "the agent's process ended while the engine was stopped; it resumes once its specialist may \
+                     start again: {line}"
+                ));
+                self.end(&rec);
+                continue;
+            }
             self.resume(ctx, rec, now);
         }
     }
@@ -1318,11 +1364,41 @@ impl Engine {
             kept.push(pause);
         }
         self.paused = kept;
-        view.paused_specialists = self
-            .paused
-            .iter()
-            .map(|p| (p.specialist.clone(), pause_note(p)))
-            .collect();
+        view.paused_specialists = files::stopped_specialists(&p.config, &view.held_specialists, &self.paused);
+        self.stopped = view.paused_specialists.clone();
+    }
+
+    /// The specialists that start nothing now, read fresh where no tick's view is at hand (the start's recovery):
+    /// the config's retirements, the owner's holds in the ledger and this engine's pauses
+    /// ([`files::stopped_specialists`]). A ledger that cannot be read stops every declared specialist, so a restart
+    /// never resumes what a hold it could not read was holding; the ticks' views decide from then on.
+    fn stopped_now(&self, ctx: &Ctx) -> BTreeMap<String, String> {
+        let Ok(p) = ctx.project() else {
+            return BTreeMap::new();
+        };
+        let mut f = caster_io::ledger::Filter::default();
+        f.kinds = vec!["owner.act".to_string()];
+        match caster_io::ledger::Ledger::open(&p.ops_dir).and_then(|l| l.read(&f)) {
+            Ok(acts) => files::stopped_specialists(&p.config, &files::held_specialists(&acts), &self.paused),
+            Err(e) => p
+                .config
+                .specialists
+                .keys()
+                .map(|id| {
+                    let line = format!("the owner's holds could not be read ({}): `{id}` waits", e.message);
+                    (id.clone(), line)
+                })
+                .collect(),
+        }
+    }
+
+    /// The line of the specialist that starts nothing whose slice `slice` is, if it is one (R-SPEC-05).
+    fn stopped_line(&self, cfg: &ProjectConfig, slice: Option<&str>) -> Option<String> {
+        let id = specialist_for(cfg, slice)?;
+        self.stopped
+            .get(&id)
+            .cloned()
+            .or_else(|| self.paused.iter().find(|p| p.specialist == id).map(files::pause_line))
     }
 
     /// Whether a step of specialist `id` on Claude Code `version` needs no echo: that version is the one its contract
@@ -1434,8 +1510,8 @@ impl Engine {
 
     /// Resumes the steps a usage limit cut, once its reset is past (E3): in their session, their turn continued
     /// ([`Agents::resume_cut`]), without a recovery, a stall or a refusal counted. Not during an owner hold, a budget
-    /// hold or a limit, and only while fewer than `[engine] max_agents` agent steps run. A resume that cannot start
-    /// fails the step. Returns the resumed steps.
+    /// hold or a limit, not for a specialist that starts nothing (R-SPEC-05), and only while fewer than `[engine]
+    /// max_agents` agent steps run. A resume that cannot start fails the step. Returns the resumed steps.
     fn resume_limited(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView) -> Vec<String> {
         if view.hold.active
             || view.verdict == Verdict::Hold
@@ -1455,6 +1531,9 @@ impl Engine {
         for mut rec in steps.into_iter().filter(|s| s.state == StepState::Limited) {
             if running >= max {
                 break;
+            }
+            if self.stopped_line(&p.config, rec.slice.as_deref()).is_some() {
+                continue;
             }
             match self.agents.resume_cut(ctx, &rec) {
                 Ok(agent) => {
@@ -1478,10 +1557,50 @@ impl Engine {
         resumed
     }
 
+    /// Resumes the steps a restart left cancelled and resumable because their specialist started nothing then
+    /// ([`Engine::recover`], R-SPEC-05), once it may start again: in their session, as recovery resumes a step a stop
+    /// cancelled. Not during an owner hold, a budget hold or a usage limit, and only while fewer than `[engine]
+    /// max_agents` agent steps run. Returns the resumed steps.
+    fn resume_deferred(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView) -> Vec<String> {
+        if view.hold.active
+            || view.verdict == Verdict::Hold
+            || view.limited_until.is_some()
+            || view.limit_stuck
+            || !self.agents.enabled()
+        {
+            return Vec::new();
+        }
+        let steps = files::read_steps(&self.ops);
+        let max = usize::try_from(p.config.engine.max_agents.max(1)).unwrap_or(usize::MAX);
+        let mut running = steps
+            .iter()
+            .filter(|s| s.kind.is_agent() && s.state == StepState::Running)
+            .count();
+        let mut resumed = Vec::new();
+        for mut rec in steps
+            .into_iter()
+            .filter(|s| s.state == StepState::Cancelled && s.resumable && s.agent.is_some())
+        {
+            if running >= max {
+                break;
+            }
+            if self.stopped_line(&p.config, rec.slice.as_deref()).is_some() {
+                continue;
+            }
+            rec.resumable = false;
+            let step = rec.step.clone();
+            self.resume(ctx, rec, ctx.now());
+            running += 1;
+            resumed.push(step);
+        }
+        resumed
+    }
+
     /// Resumes the steps that wait on the owner (engine §7) once every question they wait on is answered, or once
     /// an `ask release` was recorded after they began to wait: in their session, with the answers in one message
-    /// ([`reply_to`]). Not during an owner hold, a budget hold or a usage limit, and only while fewer than
-    /// `[engine] max_agents` agent steps run. A resume that cannot start fails the step. Returns the resumed steps.
+    /// ([`reply_to`]). Not during an owner hold, a budget hold or a usage limit, not for a specialist that starts
+    /// nothing (R-SPEC-05: it keeps waiting), and only while fewer than `[engine] max_agents` agent steps run. A
+    /// resume that cannot start fails the step. Returns the resumed steps.
     fn resume_waiting(&mut self, ctx: &Ctx, p: &ProjectHandle, view: &TickView) -> Vec<String> {
         if view.hold.active
             || view.verdict == Verdict::Hold
@@ -1501,6 +1620,9 @@ impl Engine {
         for mut rec in steps.into_iter().filter(|s| s.state == StepState::WaitingOwner) {
             if running >= max {
                 break;
+            }
+            if self.stopped_line(&p.config, rec.slice.as_deref()).is_some() {
+                continue;
             }
             let released = matches!((view.released_at, rec.waiting_since), (Some(r), Some(w)) if r >= w);
             let Some(reply) = reply_to(&rec.questions, &view.questions, released) else {
@@ -1715,8 +1837,8 @@ impl Engine {
     /// slice, and its model with it ([`role_model`]); the recorded agent names that specialist, whatever the agents
     /// returned.
     ///
-    /// The contract nonce (specialists §9.2): a step of a paused specialist never starts (it fails, with the
-    /// pause's reason). A specialist's step that gets the block (not a control) starts with the Claude Code version
+    /// A step of a specialist that starts nothing (retired, held by the owner or paused: R-SPEC-05) never starts:
+    /// it fails `HOLD_ACTIVE` with that specialist's line. The contract nonce (specialists §9.2): a specialist's step that gets the block (not a control) starts with the Claude Code version
     /// the agents read ([`Agents::claude_version`]), and is asked to echo its contract's nonce unless that version is
     /// the one its specialist's contract was confirmed on: a version change, or an unknown version, asks. The
     /// recorded agent's `claude_version` and `echo` are the engine's, whatever the agents returned.
@@ -1735,11 +1857,8 @@ impl Engine {
             Err(e) => return self.start_failed(ctx, rec, &e),
         };
         let id = rec.slice.clone().unwrap_or_default();
-        if let Some(paused) = specialist
-            .as_deref()
-            .and_then(|s| self.paused.iter().find(|p| p.specialist == s))
-        {
-            let e = CasterError::new(ErrorCode::HoldActive, pause_note(paused));
+        if let Some(line) = self.stopped_line(&p.config, rec.slice.as_deref()) {
+            let e = CasterError::new(ErrorCode::HoldActive, line);
             return self.start_failed(ctx, rec, &e);
         }
         let block = specialist.is_some() && !files::is_control_slice(&p.config, &id);
@@ -1895,16 +2014,9 @@ fn pause_title(id: &str) -> String {
     format!("Specialist `{id}` is paused: its contract nonce was not echoed")
 }
 
-/// The reason line of a paused specialist: why, and how the owner lifts it.
+/// The reason line of a paused specialist: why, and how the owner lifts it ([`files::pause_line`]).
 fn pause_note(p: &PausedSpecialist) -> String {
-    let how = match p.question {
-        Some(n) => format!("answer {} to let its steps start again", tag(n)),
-        None => "the engine could not ask the owner yet and asks again at its next tick".to_string(),
-    };
-    format!(
-        "specialist `{}` is paused: its step {} did not echo its contract nonce; {how}",
-        p.specialist, p.step
-    )
+    files::pause_line(p)
 }
 
 /// The error of an engine that is asked to run in another project than its `--project`.

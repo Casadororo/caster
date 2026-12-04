@@ -126,7 +126,7 @@ See the [security model](docs/src/security.md) and [CHANGELOG](CHANGELOG.md#know
 | Build | `lane plan/setup/commit/report/show/list/clean`, `gate run/wait/last/install/check`, `accept`, `workflow render` |
 | Review | `review packet/record/show/decide/check` |
 | Integrate | `merge plan/stage/finish/abort`, `push` |
-| Owner | `hold`, `go`, `signoff`, `ask add/list/answer/board/release`, `decision add/list`, `allow-protected`, `attest-private`, `request`, `cancel`, `charter open`, `specialist hire`, `engine start/stop`, `queue note` |
+| Owner | `hold [<name>]`, `go [<name>]`, `signoff`, `ask add/list/answer/board/release`, `decision add/list`, `allow-protected`, `attest-private`, `request`, `cancel`, `charter open`, `specialist hire`, `engine start/stop`, `queue note` |
 | Budget and recovery | `quota`, `budget`, `recover`, `measure cost/timeline/context/forks` |
 | Interfaces | `app`, `mcp serve`, `hook` (Claude Code only), `schema list/show/dump` |
 
@@ -222,9 +222,13 @@ Starting, stopping and releasing answers use in-process owner ops. See [the app 
 
 - `caster quota` reads Claude's 5-hour and weekly windows through the pinned host; caches hold numbers only.
 - `caster budget` combines readings, pace and learned cost: `go`; `slow` skips new opus steps; `hold` starts no
-  agent step. Owner hold stops all new steps, mechanical included.
+  agent step. Owner hold stops all new steps, mechanical included. `caster hold <name>` (or `hold <Name>` typed)
+  holds one specialist until `caster go <name>`: it starts nothing, its merges and the rest of the work go on, and
+  the hold on all work neither lifts it nor is lifted by it (R-SPEC-05, soft).
 - `caster budget --calibrate` reports `n` and `r2`, remaining `uncalibrated` below their thresholds.
-- `next` respects `max_parallel`, dependencies and overlapping `touches`; `[engine] max_agents` caps agent steps.
+- `next` respects `max_parallel`, each specialist's own `max_parallel`, dependencies and overlapping `touches`, and
+  offers no launch, brief, review, decision or lane resume of a retired, held or engine-paused specialist (its
+  merges stay); `[engine] max_agents` caps agent steps.
 - `caster measure cost`, `timeline`, `context` and `forks` measure spend and incidents. Every engine step sums
   the cost of all its runs.
 

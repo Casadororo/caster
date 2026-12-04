@@ -615,7 +615,8 @@ impl Op for OwnerStateOp {
     }
 }
 
-/// `caster hold` (an owner act): put work on hold (owner act).
+/// `caster hold` (an owner act): put work on hold (owner act); with a specialist's name, that specialist alone
+/// (R-SPEC-05).
 pub struct HoldOp;
 
 impl Op for HoldOp {
@@ -629,12 +630,15 @@ impl Op for HoldOp {
     type Output = Out<OwnerActOutput>;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
-        owner::record_act(ctx, "hold", owner::act(ActKind::Hold, input.reason.as_deref())).map(Into::into)
+        match input.specialist.as_deref() {
+            Some(name) => owner::specialist_act(ctx, ActKind::Hold, name, input.reason.as_deref()).map(Into::into),
+            None => owner::record_act(ctx, "hold", owner::act(ActKind::Hold, input.reason.as_deref())).map(Into::into),
+        }
     }
 }
 
-/// `caster go` (an owner act): lift the hold (owner act); with `--request`, let one request's held quote into the
-/// plan instead (specialists §5.1).
+/// `caster go` (an owner act): lift the hold (owner act); with a specialist's name, lift that specialist's hold alone
+/// (R-SPEC-05); with `--request`, let one request's held quote into the plan instead (specialists §5.1).
 pub struct GoOp;
 
 impl Op for GoOp {
@@ -648,9 +652,18 @@ impl Op for GoOp {
     type Output = Out<OwnerActOutput>;
 
     fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
-        match input.request.as_deref() {
-            Some(request) => owner::go_request(ctx, request, input.reason.as_deref()).map(Into::into),
-            None => owner::record_act(ctx, "go", owner::act(ActKind::Go, input.reason.as_deref())).map(Into::into),
+        match (input.request.as_deref(), input.specialist.as_deref()) {
+            (Some(_), Some(_)) => Err(CasterError::new(
+                ErrorCode::Usage,
+                "caster go: name a specialist or a request, not both",
+            )),
+            (Some(request), None) => owner::go_request(ctx, request, input.reason.as_deref()).map(Into::into),
+            (None, Some(name)) => {
+                owner::specialist_act(ctx, ActKind::Go, name, input.reason.as_deref()).map(Into::into)
+            }
+            (None, None) => {
+                owner::record_act(ctx, "go", owner::act(ActKind::Go, input.reason.as_deref())).map(Into::into)
+            }
         }
     }
 }
@@ -1836,6 +1849,14 @@ impl RenderText for Out<OwnerState> {
             let _ = writeln!(out, "hold: active{since}{reason}");
         } else {
             out.push_str("hold: none\n");
+        }
+        for h in &s.held {
+            let since = h
+                .since
+                .map(|t| t.format(" since %Y-%m-%d %H:%M UTC").to_string())
+                .unwrap_or_default();
+            let reason = h.reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default();
+            let _ = writeln!(out, "held specialist: {}{since}{reason}", h.specialist);
         }
         let open: Vec<String> = s.open_questions.iter().map(u32::to_string).collect();
         let _ = writeln!(

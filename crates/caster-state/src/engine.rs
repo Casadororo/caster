@@ -4,15 +4,18 @@
 //! `caster-engine`) writes the lock, the state, the steps and the jobs; `engine start` writes the start token and
 //! `engine stop` the request.
 
+use caster_contracts::config::ProjectConfig;
 use caster_contracts::engine::{
-    EngineLock, EnginePlan, EngineState, EngineStatus, EngineStepItem, EngineSummary, EngineWord, StepRecord,
-    StepState, WaitingStep,
+    EngineLock, EnginePlan, EngineState, EngineStatus, EngineStepItem, EngineSummary, EngineWord, PausedSpecialist,
+    StepRecord, StepState, WaitingStep,
 };
+use caster_contracts::state::HeldSpecialist;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::opsfs;
 use caster_op::{EnvFacts, ProjectHandle};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The specialist whose step a step of a slice is, from the trusted config (docs/design/specialists.md §3.5, §9.2):
@@ -45,6 +48,58 @@ pub use caster_core::owner::{
 /// A request's quote (§5.1), read from the ledger lines of [`QUOTE_KINDS`]: [`caster_core::owner::plan_quote`]; a
 /// held one's slices wait for the owner's go before the engine adds them.
 pub use caster_core::owner::{QUOTE_KINDS, Quote, plan_quote};
+
+/// The specialists the owner holds one by one (R-SPEC-05), from the owner's `hold` and `go` acts that name one:
+/// [`caster_core::owner::held_specialists`].
+pub use caster_core::owner::held_specialists;
+
+/// The specialists that start nothing now (docs/design/specialists.md §3.1, §9.2, §9.4, R-SPEC-05), by ID, each with
+/// the line that says why and how it ends: retired in the trusted config (`paused = true`), held by the owner
+/// (`caster hold <name>`, `held`), or paused by the engine (`state.json`'s `paused_specialists`, a contract nonce not
+/// echoed: [`pause_line`]); one with several gets each line, joined by `; `. Only the specialists the config declares
+/// count. `next`'s launches and the engine's plan, its resumes and its recovery all read this one function, so the
+/// three never drift apart; the Head and every other specialist go on.
+pub fn stopped_specialists(
+    cfg: &ProjectConfig,
+    held: &[HeldSpecialist],
+    paused: &[PausedSpecialist],
+) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (id, s) in &cfg.specialists {
+        if s.paused {
+            out.entry(id.clone()).or_default().push(format!(
+                "specialist `{id}` is retired (`paused = true` in caster.toml): it starts nothing"
+            ));
+        }
+    }
+    for h in held.iter().filter(|h| cfg.specialists.contains_key(&h.specialist)) {
+        let why = h
+            .reason
+            .as_deref()
+            .map(|r| format!(" ({})", caster_io::text::one_line(r, 120)))
+            .unwrap_or_default();
+        out.entry(h.specialist.clone()).or_default().push(format!(
+            "the owner holds specialist `{}`{why}: `caster go {}` lets its steps start again",
+            h.specialist, h.specialist
+        ));
+    }
+    for p in paused.iter().filter(|p| cfg.specialists.contains_key(&p.specialist)) {
+        out.entry(p.specialist.clone()).or_default().push(pause_line(p));
+    }
+    out.into_iter().map(|(id, lines)| (id, lines.join("; "))).collect()
+}
+
+/// The reason line of a specialist the engine paused (specialists §9.2): why, and how the owner lifts it.
+pub fn pause_line(p: &PausedSpecialist) -> String {
+    let how = match p.question {
+        Some(n) => format!("answer Q{n} to let its steps start again"),
+        None => "the engine could not ask the owner yet and asks again at its next tick".to_string(),
+    };
+    format!(
+        "specialist `{}` is paused: its step {} did not echo its contract nonce; {how}",
+        p.specialist, p.step
+    )
+}
 
 /// The engine's directory in the ops dir.
 pub const ENGINE_DIR: &str = "engine";

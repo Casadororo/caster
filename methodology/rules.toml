@@ -568,6 +568,23 @@ tests = [
 ]
 
 [[rule]]
+id = "R-SPEC-05"
+tags = ["specialists", "protected"]
+text = "A paused or held specialist starts nothing."
+why = "Retiring a specialist, holding it and the engine's pause after a missing contract echo all mean its work must wait: a lane, review or fix of its slices that started anyway would spend quota and change the project against the owner's word. Its merges, and every other specialist and the Head, go on."
+strength = "soft"
+applies_to = ["lane", "fixer", "planner", "orchestrator", "subagent"]
+audience = "claude"
+enforced_by = ["cli:next"]
+tests = [
+  "paused_specialist_launches_nothing",
+  "held_specialist_launches_nothing_until_go",
+  "held_specialist_gets_no_agent_step_but_merges",
+  "typed_hold_with_a_display_name_holds_only_that_specialist",
+  "typed_go_with_a_name_leaves_the_global_hold",
+]
+
+[[rule]]
 id = "R-PROJ-*"
 tags = ["project", "policy"]
 text = "Project rules from [policy] deny_bash deny the commands the project names, unless the rule's unless pattern matches."

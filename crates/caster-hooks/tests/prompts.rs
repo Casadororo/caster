@@ -1127,7 +1127,7 @@ fn go_with_display_name_reason_is_refused_with_question() {
     assert_eq!(
         c,
         "Go not recorded: `Ana Maria` is the name of alpha. Did you mean to lift the hold on all work? Then type `go` \
-         alone, or give a reason that is no name; a go of one specialist is not an act yet."
+         alone, or give a reason that is no name. To lift one specialist's hold, type `go <name>` with no colon."
     );
     for (text, who) in [
         ("hold (bruno)", "beta"),
@@ -1151,6 +1151,130 @@ fn go_with_display_name_reason_is_refused_with_question() {
     let w = World::new();
     let c = prompt(&w, &w.interactive(), "go: alpha");
     assert!(c.contains("Owner act recorded: go (alpha)."), "{c}");
+}
+
+/// R-SPEC-05: `hold <Name>` (a go or hold word, then exactly a specialist's display name or ID, no colon) holds that
+/// specialist alone, with the gates of every owner act; a name no specialist has stays an ordinary prompt, never a
+/// hold of all work.
+#[test]
+fn typed_hold_with_a_display_name_holds_only_that_specialist() {
+    // With the vocative off too: it is an owner act, as `hold` is.
+    let w = team_world(None);
+    let owner = w.interactive();
+    let c = prompt(&w, &owner, "hold Ana Maria");
+    assert_eq!(
+        c,
+        "Owner act recorded: hold of specialist alpha; it starts nothing until `go alpha`, and the rest of the work \
+         goes on."
+    );
+    let acts = owner_acts(&w);
+    assert_eq!(acts.len(), 1);
+    assert_eq!(
+        (acts[0].act, acts[0].specialist.as_deref()),
+        (ActKind::Hold, Some("alpha"))
+    );
+    assert!(
+        matches!(acts[0].provenance, Some(Provenance::UserPrompt(_))),
+        "{acts:#?}"
+    );
+    let ledger = w.ledger();
+    assert!(!caster_core::owner::hold_state(&ledger).active, "only alpha is held");
+    let held: Vec<String> = caster_core::owner::held_specialists(&ledger)
+        .into_iter()
+        .map(|h| h.specialist)
+        .collect();
+    assert_eq!(held, ["alpha"]);
+    // No hold sentence follows: the work goes on.
+    assert_eq!(prompt(&w, &owner, "what is the status?"), "");
+
+    // The locale's words, the ID, and a reason as a hold takes one.
+    let c = prompt(&w, &owner, "pausa Bruno (lunch)");
+    assert!(
+        c.starts_with("Owner act recorded: hold of specialist beta (lunch);"),
+        "{c}"
+    );
+    let c = prompt(&w, &owner, "hold head");
+    assert!(c.starts_with("Owner act recorded: hold of specialist head;"), "{c}");
+    assert_eq!(owner_acts(&w).len(), 3);
+
+    // A name no specialist has is no act, and a name after a colon is still refused.
+    for text in ["hold Ana", "hold Ana Maria please", "hold everyone"] {
+        assert_eq!(prompt(&w, &owner, text), "", "{text}");
+    }
+    let c = prompt(&w, &owner, "hold: Ana Maria");
+    assert!(
+        c.contains("Hold not recorded: `Ana Maria` is the name of alpha."),
+        "{c}"
+    );
+    assert!(
+        c.contains("To hold one specialist, type `hold <name>` with no colon."),
+        "{c}"
+    );
+    // The gates of every owner act: never from an agent's shell or a relayed message.
+    let nested = w.interactive().with_env("CASTER_AGENT_SHELL", "1");
+    let c = prompt(&w, &nested, "go Ana Maria");
+    assert!(c.contains("Not recorded as an owner act"), "{c}");
+    let c = prompt(&w, &owner, "go Ana Maria (relayed message)");
+    assert!(
+        c.contains("Not recorded as an owner act: the prompt carries a relayed message."),
+        "{c}"
+    );
+    assert_eq!(owner_acts(&w).len(), 3);
+    assert!(!caster_core::owner::hold_state(&w.ledger()).active);
+
+    // A project without specialists keeps 0.2's reading: `hold <word>` is no act.
+    let w = World::new();
+    assert_eq!(prompt(&w, &w.interactive(), "hold alpha"), "");
+    assert!(owner_acts(&w).is_empty());
+}
+
+/// R-SPEC-05: `go <Name>` lifts that specialist's hold alone; a hold on all work stays, and the go of all work leaves
+/// the specialist held.
+#[test]
+fn typed_go_with_a_name_leaves_the_global_hold() {
+    let w = team_world(None);
+    let owner = w.interactive();
+    prompt(&w, &owner, "hold Ana Maria");
+    let c = prompt(&w, &owner, "hold: release week");
+    assert!(c.contains("Owner act recorded: hold (release week)."), "{c}");
+    let c = prompt(&w, &owner, "continua Ana Maria");
+    assert!(
+        c.starts_with(
+            "Owner act recorded: go for specialist alpha; its steps may start again, and a hold on all work stays as \
+             it is."
+        ),
+        "{c}"
+    );
+    assert!(c.contains("Work on hold since"), "the hold on all work stays: {c}");
+    let ledger = w.ledger();
+    let hold = caster_core::owner::hold_state(&ledger);
+    assert!(hold.active);
+    assert_eq!(hold.reason.as_deref(), Some("release week"));
+    assert!(caster_core::owner::held_specialists(&ledger).is_empty());
+    let acts = owner_acts(&w);
+    assert_eq!(
+        (acts[2].act, acts[2].specialist.as_deref()),
+        (ActKind::Go, Some("alpha"))
+    );
+
+    // The go of all work leaves a held specialist held.
+    prompt(&w, &owner, "hold beta");
+    let c = prompt(&w, &owner, "go");
+    assert!(c.contains("Owner act recorded: go."), "{c}");
+    let ledger = w.ledger();
+    assert!(!caster_core::owner::hold_state(&ledger).active);
+    let held: Vec<String> = caster_core::owner::held_specialists(&ledger)
+        .into_iter()
+        .map(|h| h.specialist)
+        .collect();
+    assert_eq!(held, ["beta"]);
+    // A go of a name no specialist has is no act: it lifts nothing.
+    prompt(&w, &owner, "hold");
+    assert_eq!(
+        prompt(&w, &owner, "go Bruna").lines().next(),
+        Some("Work on hold since 14:02 UTC.")
+    );
+    assert!(caster_core::owner::hold_state(&w.ledger()).active);
 }
 
 /// Specialists §5.1: a request's quote goes on by `caster go --request` alone; a go or hold whose reason starts with

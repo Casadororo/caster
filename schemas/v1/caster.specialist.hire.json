@@ -335,7 +335,7 @@
           ]
         },
         "specialist": {
-          "description": "The specialist a `charter` or `hire` act names, by ID.",
+          "description": "The specialist a `charter` or `hire` act names, by ID; for a `hold` or a `go`, the one specialist it holds or\nlets go (R-SPEC-05), which leaves the hold on all work as it is.",
           "type": [
             "string",
             "null"

@@ -1479,7 +1479,8 @@ fn specialist_pauses_without_nonce_echo() {
     const DOC2: &str = "DOC1-S2";
     const CORE: &str = "CORE1-S1";
     let project = Project::new();
-    project.team("");
+    // The failed build's lane stays open (its slice building): room for alpha's next one (specialists §9.4).
+    project.team_with("", 2);
     project.configure("\n[engine]\nmax_agents = 4\n");
     project.briefed(DOC, "Add the guide", "src/doc.txt");
     project.push();
@@ -1647,8 +1648,8 @@ fn specialist_continues_when_nonce_echoed() {
 #[test]
 fn nonce_not_demanded_when_claude_version_unchanged() {
     let project = Project::new();
-    project.team("");
-    // Lanes that never report stay open: room for all of them.
+    // Lanes that never report stay open: room for all of them, alpha's own cap (specialists §9.4) included.
+    project.team_with("", 8);
     let toml = project.root().join("caster.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(&toml, text.replacen("[lane]\n", "[lane]\nmax_parallel = 8\n", 1)).unwrap();
@@ -1705,6 +1706,173 @@ fn nonce_not_demanded_when_claude_version_unchanged() {
         "a step of no specialist is never asked"
     );
     engine.shutdown("test over").unwrap();
+}
+
+/// A build of `id` that runs until the test ends.
+fn hanging(id: &str) -> ScriptStep {
+    hanging_build(id).steps[0].clone()
+}
+
+/// R-SPEC-05, specialists §9.4: a specialist the owner holds gets no agent step (no launch of its briefed slice)
+/// while its reviewed slice still merges, the Head and a slice of no specialist go on, and the engine's reason says
+/// who holds it and how to lift it; its go lets its launch start, and a hold on all work never lifts it.
+#[test]
+fn held_specialist_gets_no_agent_step_but_merges() {
+    const DOC: &str = "DOC1-S1";
+    const DOC2: &str = "DOC1-S2";
+    const CORE: &str = "CORE1-S1";
+    let project = Project::new();
+    project.team("");
+    project.configure("\n[engine]\nmax_agents = 4\n");
+    reviewed_by_hand(&project, DOC, "src/doc.txt");
+    for (id, file) in [(DOC2, "src/doc2.txt"), (CORE, "src/core.txt"), (S1, "src/a.txt")] {
+        project.briefed(id, &format!("Add {file}"), file);
+    }
+    project.push();
+    let held = project.op("hold", json!({"specialist": "Ana", "reason": "off track"}));
+    assert_eq!(held["act"]["specialist"], "alpha");
+    let script = Script {
+        steps: vec![hanging(CORE), hanging(S1), hanging(DOC2)],
+        ..Script::default()
+    };
+    let (mut engine, calls) = engine_with(&project, script);
+    let _guard = engine.open().unwrap();
+    ticks_until(&mut engine, &project, "the merge and the others' builds", || {
+        project.kinds().iter().any(|k| k == "merged")
+            && [CORE, S1]
+                .iter()
+                .all(|id| builds_of(&project, id).iter().any(|s| s.state == StepState::Running))
+    });
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert!(builds_of(&project, DOC2).is_empty(), "{:#?}", step_states(&project));
+    assert!(
+        !calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, Call::Start { slice: Some(s), .. } if s == DOC2)),
+        "no agent step of alpha's started"
+    );
+    let (_, reason) = engine.state();
+    assert!(
+        reason.contains("the owner holds specialist `alpha` (off track): `caster go alpha` lets its steps start again"),
+        "{reason}"
+    );
+
+    // A hold on all work and its go leave alpha held.
+    project.op("hold", json!({}));
+    engine.tick().unwrap();
+    project.op("go", json!({}));
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert!(builds_of(&project, DOC2).is_empty(), "{:#?}", step_states(&project));
+
+    // Alpha's go lets its launch start.
+    project.op("go", json!({"specialist": "alpha"}));
+    ticks_until(&mut engine, &project, "alpha's build starts", || {
+        builds_of(&project, DOC2).iter().any(|s| s.state == StepState::Running)
+    });
+    let (_, reason) = engine.state();
+    assert!(!reason.contains("holds specialist"), "{reason}");
+    engine.shutdown("test over").unwrap();
+}
+
+/// R-SPEC-05 across a restart: a held specialist's step that a stop cancelled, or whose process died while the engine
+/// was stopped, is not resumed by the next start, nor by its ticks; the owner's go resumes it in its session, and a
+/// step of no specialist is resumed at once.
+#[test]
+fn held_specialist_step_waits_out_a_restart() {
+    const DOC: &str = "DOC1-S1";
+    let project = Project::new();
+    project.team("");
+    project.configure("\n[engine]\nmax_agents = 4\n");
+    let ops = project.ops();
+    let script = Script {
+        steps: vec![hanging(DOC), hanging(S1)],
+        ..Script::default()
+    };
+    for (id, file) in [(DOC, "src/doc.txt"), (S1, "src/a.txt")] {
+        project.briefed(id, &format!("Add {file}"), file);
+    }
+    project.push();
+    let (mut engine, _calls) = engine_with(&project, script.clone());
+    let guard = engine.open().unwrap();
+    ticks_until(&mut engine, &project, "both build", || {
+        [DOC, S1]
+            .iter()
+            .all(|id| builds_of(&project, id).iter().any(|s| s.state == StepState::Running))
+    });
+    let doc = builds_of(&project, DOC).remove(0).step;
+    let s1 = builds_of(&project, S1).remove(0).step;
+    engine.shutdown("stopped by the owner").unwrap();
+    drop(guard);
+    // A step of alpha's whose process died while the engine was stopped.
+    let dead = with_agent(
+        running_agent("20260101-0009-review-DOC1-S7", StepKind::Review, "DOC1-S7"),
+        dead_pid(),
+        0,
+    );
+    store::write_step(&ops, &dead).unwrap();
+    project.op("hold", json!({"specialist": "alpha"}));
+
+    let (mut engine, calls) = engine_with(&project, script.clone());
+    let guard = engine.open().unwrap();
+    let resumes = |calls: &Arc<Mutex<Vec<Call>>>| -> Vec<String> {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|c| match c {
+                Call::Resume { step } => Some(step.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        resumes(&calls),
+        std::slice::from_ref(&s1),
+        "only the step of no specialist resumes"
+    );
+    let rec = files::read_step(&ops, &doc).unwrap();
+    assert_eq!((rec.state, rec.resumable), (StepState::Cancelled, true), "{rec:#?}");
+    let rec = files::read_step(&ops, &dead.step).unwrap();
+    assert_eq!(
+        (rec.state, rec.resumable, rec.recoveries),
+        (StepState::Cancelled, true, 1),
+        "{rec:#?}"
+    );
+    assert!(
+        rec.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("holds specialist `alpha`"),
+        "{rec:#?}"
+    );
+    for _ in 0..3 {
+        engine.tick().unwrap();
+    }
+    assert_eq!(
+        resumes(&calls),
+        std::slice::from_ref(&s1),
+        "no tick resumes them while alpha is held"
+    );
+
+    // The owner's go: both resume in their sessions, the dead one's recovery already counted.
+    project.op("go", json!({"specialist": "alpha"}));
+    engine.tick().unwrap();
+    let mut got = resumes(&calls);
+    got.sort();
+    let mut want = vec![s1, doc.clone(), dead.step.clone()];
+    want.sort();
+    assert_eq!(got, want);
+    let rec = files::read_step(&ops, &doc).unwrap();
+    assert_eq!((rec.state, rec.resumable, rec.error), (StepState::Running, false, None));
+    assert_eq!(files::read_step(&ops, &dead.step).unwrap().recoveries, 1);
+    engine.shutdown("test over").unwrap();
+    drop(guard);
 }
 
 // Jobs (SP11.a, specialists §7.3, engine §3.4): the worker `caster-engine job`, its token, its results and its

@@ -338,13 +338,19 @@ impl Project {
     /// `DOC` tracks, `alpha`'s `models` table being `models` (TOML, such as `lane = "x"`); the file goes to schema 2,
     /// committed as the owner, and each specialist gets the charter [`CHARTER`], which its steps' contracts need.
     pub fn team(&self, models: &str) {
+        self.team_with(models, 1);
+    }
+
+    /// [`Project::team`] with `alpha`'s `max_parallel` lanes at once (specialists §9.4; one by default).
+    pub fn team_with(&self, models: &str, alpha_lanes: u32) {
         let path = self.root().join("caster.toml");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("schema = 1\n"), "{text}");
         std::fs::write(&path, text.replacen("schema = 1\n", "schema = 2\n", 1)).unwrap();
         self.configure(&format!(
             "\n[specialists.head]\nname = \"Lead\"\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\n\n\
-             [specialists.alpha]\nname = \"Ana\"\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nmodels = {{ {models} }}\n"
+             [specialists.alpha]\nname = \"Ana\"\nslices = [\"DOC*\"]\ncharter = \"DOC0\"\nmodels = {{ {models} }}\n\
+             max_parallel = {alpha_lanes}\n"
         ));
         for id in ["head", "alpha"] {
             self.canon(id, &[("charter.md", Some(CHARTER))]);

@@ -970,6 +970,18 @@ failing artifact (the DPS table, the trace), never a commit.
   (`crates/caster-state/src/lib.rs:199-201`) gains `requests_open` (cut B: `handoffs_open`). In cut B,
   `unmet_depends` reads the ledger for `audit:` and `gate:` dependencies, which `slice new` refuses today
   (`ops.rs:717-724`).
+  As built (SP18.a, R-SPEC-05): one function, `caster_state::engine::stopped_specialists`, unions the three sources
+  (the trusted config's `paused = true`, the owner's holds, `state.json`'s engine pauses) with a reason line each;
+  `next` (which offers no action that starts an agent on such a specialist's slices: launch, brief, review,
+  decision, lane resume; its merges stay), `TickView.paused_specialists` and the engine's plan, `launch_agent`,
+  resumes and recovery read it. The owner's hold is `caster hold <name>` / `caster go <name>` (an ID or display name the config declares; any
+  other name is refused, never taken as a reason) and the typed `hold <Name>` / `go <Name>` (no colon), recorded as
+  `hold` and `go` acts with `OwnerAct.specialist`; `moves_the_hold` ignores them, so neither moves the hold on all
+  work, which neither lifts them. `owner state` lists them (`held`). The engine's pause still lifts only by the
+  owner's answer. A restart resumes no step of a stopped specialist: one a stop cancelled stays resumable and a dead
+  one becomes so, and a tick resumes them once it may start again. Each specialist's lanes (building slices and
+  pending lanes, whoever started them) are capped at its `max_parallel` beside `[lane] max_parallel`; the Head
+  included.
 
 ### 9.5 Skills, templates and app
 

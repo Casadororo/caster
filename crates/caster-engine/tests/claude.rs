@@ -4971,7 +4971,8 @@ fn fake_claude_echo_read_from_a_tool_pauses_and_a_real_echo_is_taken_out() {
     const DOC2: &str = "DOC1-S2";
     const GUIDE: &str = "src/guide.txt";
     let project = Project::new();
-    project.team("");
+    // The failed build's lane stays open (its slice building): room for alpha's next one (specialists §9.4).
+    project.team_with("", 2);
     project.briefed(DOC, "Add the guide", "src/first.txt");
     project.push();
     let queue = Queue::new(&project);

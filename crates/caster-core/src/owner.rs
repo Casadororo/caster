@@ -11,7 +11,7 @@ use caster_contracts::config::{OwnerSection, ProjectConfig};
 use caster_contracts::engine::EnginePlan;
 use caster_contracts::ledger::{ActKind, Event, LedgerLine, MergeRefused, OwnerAct};
 use caster_contracts::locale::Locale;
-use caster_contracts::state::HoldState;
+use caster_contracts::state::{HeldSpecialist, HoldState};
 use chrono::{DateTime, Utc};
 
 /// The owner acts of `events` that carry a provenance, in ledger order, with their lines.
@@ -22,19 +22,62 @@ fn acts(events: &[LedgerLine]) -> impl Iterator<Item = (&LedgerLine, &OwnerAct)>
     })
 }
 
-/// Whether an owner act moves the hold on all work: every `hold`, and a `go` that names no request. A go that names
-/// a request lets that request's held quote go on and leaves the hold as it is (specialists §5.1). Every reader of
-/// the hold decides by this one test.
+/// Whether an owner act moves the hold on all work: a `hold` that names no specialist, and a `go` that names neither
+/// a request nor a specialist. A go that names a request lets that request's held quote go on (specialists §5.1),
+/// and a hold or go that names a specialist holds or lets go that specialist alone ([`one_specialist`], R-SPEC-05):
+/// both leave the hold as it is. Every reader of the hold decides by this one test.
 pub fn moves_the_hold(a: &OwnerAct) -> bool {
     match a.act {
-        ActKind::Hold => true,
-        ActKind::Go => a.request.is_none(),
+        ActKind::Hold => one_specialist(a).is_none(),
+        ActKind::Go => a.request.is_none() && one_specialist(a).is_none(),
         _ => false,
     }
 }
 
+/// The specialist a `hold` or `go` act holds or lets go alone (`OwnerAct.specialist`, not blank), by ID; `None` for
+/// any other act, and for a hold or go of all work.
+pub fn one_specialist(a: &OwnerAct) -> Option<&str> {
+    if !matches!(a.act, ActKind::Hold | ActKind::Go) {
+        return None;
+    }
+    a.specialist.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The specialists the owner holds now (R-SPEC-05), by ID in ID order: the owner's `hold` and `go` acts that name
+/// one specialist ([`one_specialist`]), replayed in ledger order. A hold of a held specialist keeps its start and
+/// takes the newer reason, when it gives one; a go that names it lifts it. The hold on all work neither adds to nor
+/// lifts these, and these never move it. The IDs are as recorded: whether the config still declares one is the
+/// reader's to check.
+pub fn held_specialists(events: &[LedgerLine]) -> Vec<HeldSpecialist> {
+    let mut held: std::collections::BTreeMap<String, HeldSpecialist> = std::collections::BTreeMap::new();
+    for (line, act) in acts(events) {
+        let Some(id) = one_specialist(act) else {
+            continue;
+        };
+        match act.act {
+            ActKind::Hold => {
+                let h = held.entry(id.to_string()).or_insert_with(|| {
+                    let mut h = HeldSpecialist::default();
+                    h.specialist = id.to_string();
+                    h.since = Some(line.ts);
+                    h
+                });
+                if let Some(r) = act.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                    h.reason = Some(r.to_string());
+                }
+            }
+            ActKind::Go => {
+                held.remove(id);
+            }
+            _ => {}
+        }
+    }
+    held.into_values().collect()
+}
+
 /// The hold after replaying the owner's hold and go acts in ledger order ([`moves_the_hold`]). A hold while one is
-/// active keeps its start and takes the newer reason, when it gives one.
+/// active keeps its start and takes the newer reason, when it gives one. The specialists the owner holds one by one
+/// are [`held_specialists`].
 pub fn hold_state(events: &[LedgerLine]) -> HoldState {
     let mut h = HoldState::default();
     for (line, act) in acts(events).filter(|(_, a)| moves_the_hold(a)) {
@@ -852,6 +895,44 @@ pub fn match_owner_act(prompt: &str, loc: &Locale, extra: &OwnerSection) -> Opti
     }
 }
 
+/// The hold or go of one specialist a trimmed prompt is (R-SPEC-05), read only where [`match_owner_act`] found no
+/// act: a go word or a hold word (the locale's and `[owner]`'s, ignoring case), then, after a space and with no
+/// colon between, exactly the ID or display name of a specialist the config declares ([`request_target`]: case, a
+/// final `.` or `!` and spacing ignored), with an optional reason as [`match_owner_act`] takes one (`--reason`, final
+/// parentheses, after a `:`, ` - ` or ` — `): `hold Ana Maria`, `go alpha: checked`. A word right before a colon
+/// is no such act (`hold: <Name>` stays the hold of all work, which the handler refuses), and a name no declared
+/// specialist has makes no act: the prompt is then an ordinary one, never a hold or go of all work. The act names
+/// the specialist by ID and has no provenance.
+pub fn match_specialist_act(prompt: &str, loc: &Locale, cfg: &ProjectConfig) -> Option<OwnerAct> {
+    let p = prompt.trim();
+    if p.is_empty() || p.contains(['\n', '\r']) || cfg.specialists.is_empty() {
+        return None;
+    }
+    let (head, reason) = split_reason(p);
+    let tokens: Vec<&str> = head.split_whitespace().collect();
+    let go = norm_words(loc.go.iter().chain(&cfg.owner.go_words));
+    let hold = norm_words(loc.hold.iter().chain(&cfg.owner.hold_words));
+    let words = go
+        .iter()
+        .map(|w| (ActKind::Go, w))
+        .chain(hold.iter().map(|w| (ActKind::Hold, w)));
+    for (kind, w) in words {
+        let wt: Vec<&str> = w.split(' ').collect();
+        if tokens.len() <= wt.len() || !tokens.iter().zip(&wt).all(|(a, b)| a.to_lowercase() == *b) {
+            continue;
+        }
+        let name = tokens[wt.len()..].join(" ");
+        if let RequestTarget::One(id) = request_target(cfg, &name)
+            && cfg.specialists.contains_key(&id)
+        {
+            let mut a = act(kind, reason);
+            a.specialist = Some(id);
+            return Some(a);
+        }
+    }
+    None
+}
+
 fn act(kind: ActKind, reason: Option<String>) -> OwnerAct {
     let mut a = OwnerAct::default();
     a.act = kind;
@@ -1042,6 +1123,48 @@ mod tests {
         let mut late_go_forged = ev.clone();
         late_go_forged.push(line(9, act(ActKind::Go, None), false));
         assert!(hold_state(&late_go_forged).active);
+    }
+
+    /// R-SPEC-05: a hold or go that names one specialist holds or lets go that one alone; it never moves the hold on
+    /// all work, which never lifts it either, and an act without a provenance is no act.
+    #[test]
+    fn specialist_hold_and_the_hold_on_all_work_stay_apart() {
+        let one = |kind: ActKind, id: &str, reason: Option<&str>| {
+            let mut a = act(kind, reason.map(str::to_string));
+            a.specialist = Some(id.into());
+            a
+        };
+        let ev = vec![
+            line(0, one(ActKind::Hold, "alpha", Some("off track")), true),
+            line(1, act(ActKind::Hold, None), true),
+            line(2, one(ActKind::Hold, "alpha", None), true),
+            line(3, one(ActKind::Hold, "beta", None), true),
+            line(4, one(ActKind::Go, "beta", None), true),
+            line(5, act(ActKind::Go, None), true),
+            line(6, one(ActKind::Hold, "gamma", None), false),
+        ];
+        assert!(
+            !hold_state(&ev).active,
+            "the go of all work lifted the hold of all work"
+        );
+        let held = held_specialists(&ev);
+        assert_eq!(held.len(), 1, "{held:#?}");
+        assert_eq!(
+            (held[0].specialist.as_str(), held[0].since, held[0].reason.as_deref()),
+            ("alpha", Some(t(0)), Some("off track"))
+        );
+        // A go of one specialist leaves the hold of all work as it is.
+        let ev = vec![
+            line(0, act(ActKind::Hold, None), true),
+            line(1, one(ActKind::Go, "alpha", None), true),
+        ];
+        assert!(hold_state(&ev).active);
+        assert!(!moves_the_hold(&one(ActKind::Go, "alpha", None)));
+        assert!(!moves_the_hold(&one(ActKind::Hold, "alpha", None)));
+        assert!(
+            moves_the_hold(&one(ActKind::Hold, " ", None)),
+            "a blank name is the hold of all work"
+        );
     }
 
     #[test]
@@ -2012,6 +2135,43 @@ mod tests {
             }
             other => panic!("not a request: {other:?}"),
         }
+    }
+
+    /// R-SPEC-05's typed forms: a go or hold word, then a declared specialist's ID or display name and nothing but
+    /// a reason; anything else is no act, never a hold or go of all work.
+    #[test]
+    fn match_specialist_act_reads_only_a_declared_name() {
+        let cfg = team();
+        let pt = preset("pt-BR");
+        let r = |p: &str| match_specialist_act(p, &pt, &cfg).map(|a| (a.act, a.specialist, a.reason, a.provenance));
+        let one =
+            |kind, id: &str, reason: Option<&str>| Some((kind, Some(id.to_string()), reason.map(str::to_string), None));
+        assert_eq!(r("hold Ana Maria"), one(ActKind::Hold, "alpha", None));
+        assert_eq!(r("  PAUSA  ana   maria. "), one(ActKind::Hold, "alpha", None));
+        assert_eq!(r("pode seguir Bruno"), one(ActKind::Go, "beta", None));
+        assert_eq!(r("go gamma: checked"), one(ActKind::Go, "gamma", Some("checked")));
+        assert_eq!(
+            r("hold alpha --reason off track"),
+            one(ActKind::Hold, "alpha", Some("off track"))
+        );
+        assert_eq!(r("go lead"), one(ActKind::Go, HEAD, None));
+        for p in [
+            "hold",
+            "hold: Ana Maria",
+            "hold Ana",
+            "hold Ana Maria please",
+            "go everyone",
+            "go Ana Maria\nnow",
+            "/caster:hold alpha",
+            "Ana Maria hold",
+        ] {
+            assert_eq!(r(p), None, "{p:?}");
+        }
+        // The Head is a specialist only where the config declares it; without specialists nothing reads.
+        let mut no_head = team();
+        no_head.specialists.remove(HEAD);
+        assert_eq!(match_specialist_act("hold head", &pt, &no_head), None);
+        assert_eq!(match_specialist_act("hold alpha", &pt, &ProjectConfig::default()), None);
     }
 
     #[test]

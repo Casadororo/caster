@@ -48,6 +48,11 @@ pub(crate) struct Computed {
     pub quote: Option<caster_core::owner::Quote>,
     /// The requests intake may take in now, oldest first, as `R<n>` (specialists §5.1 `requests_open`).
     pub requests_open: Vec<String>,
+    /// The specialists the owner holds one by one (R-SPEC-05).
+    pub held: Vec<caster_contracts::state::HeldSpecialist>,
+    /// The specialists that start nothing, with their lines ([`crate::engine::stopped_specialists`]), the engine's
+    /// pauses read from `state.json`.
+    pub stopped: std::collections::BTreeMap<String, String>,
 }
 
 /// The grammar and conventions of a project.
@@ -85,6 +90,26 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         .into_iter()
         .filter(|s| s.state == caster_contracts::engine::StepState::WaitingOwner)
         .collect();
+    // The specialists that start nothing (R-SPEC-05): the config's, the owner's and the engine's, in one place. A
+    // `state.json` that is there but cannot be read stops every declared specialist, as the engine's start does when
+    // it cannot read the owner's holds; the engine writes the file again at its next tick.
+    let held = crate::engine::held_specialists(&e.ledger);
+    let state_path = crate::engine::state_path(&p.ops_dir);
+    let stopped = match crate::engine::read_state(&p.ops_dir) {
+        Some(state) => crate::engine::stopped_specialists(&p.config, &held, &state.paused_specialists),
+        None if state_path.exists() => p
+            .config
+            .specialists
+            .keys()
+            .map(|id| {
+                (
+                    id.clone(),
+                    format!("the engine's state could not be read: `{id}` waits"),
+                )
+            })
+            .collect(),
+        None => crate::engine::stopped_specialists(&p.config, &held, &[]),
+    };
     let actions = next::rank(&Inputs {
         project: p,
         evidence: &e,
@@ -92,6 +117,7 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         questions: &questions,
         waiting: &waiting,
         verdict: budget.verdict,
+        stopped: &stopped,
     });
     let released_at = e
         .ledger
@@ -155,6 +181,8 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         plan_pending: pending.is_some(),
         quote,
         requests_open,
+        held,
+        stopped,
     })
 }
 
