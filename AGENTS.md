@@ -26,10 +26,11 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
 3. **Read narrowly.** This file, the code you change and its tests, and the one design section of the area.
    `docs/design/` is reference, not a brief: do not read a whole design document to make a local change.
 4. **Check the crate while you work.** `cargo check -p <crate> --all-targets --locked`, then
-   `CI=true cargo test -p <crate> --locked`. A test that spawns a workspace binary finds it in the target dir
-   (`caster_testkit::built_bin`), and only `cargo build --workspace --bins --locked` refreshes it: run that first,
-   or a stale binary fails tests that have nothing wrong. The commit gate runs the same for the packages a commit
-   touches, not for the crates that depend on them: the full gate does, before the push.
+   `CI=true cargo test -p <crate> --locked` with a filter or `--test <file>` for what you changed. A test that
+   spawns a workspace binary finds it in the target dir (`caster_testkit::built_bin`), and only
+   `cargo build --workspace --bins --locked` refreshes it: run that first, or a stale binary fails tests that have
+   nothing wrong. The commit gate runs the crates a commit touches, not the crates that depend on them: the full
+   gate does, before the push.
 5. **Review by risk.** Read your whole diff before committing. Get one independent review (a Sonnet subagent
    given the diff and the intent only, asked for at most 12 findings) when the change touches a safety surface:
    hooks, policy, owner acts, protected paths, the gate or push hooks, credentials, or what an engine step may do.
@@ -61,13 +62,19 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
   instead of keeping one long session; compact or hand off when the context passes about 150k tokens.
 - **The model fits the work.** Opus for design and for engine, hooks or policy changes; Sonnet for docs, tests,
   mechanical edits and reviews.
-- **Few agents.** A subagent only for an independent review or for a broad search whose files you will not need
-  afterwards. No multi-agent workflow for a routine change.
-- **At most two sessions at once**, in different areas; the one that pushes second rebases on the first.
-- **One warm target dir.** The project's SessionStart hook (`.claude/settings.json`, `scripts/session-env.sh`)
-  points `CARGO_TARGET_DIR` at the main checkout's `target/`, so a new worktree builds warm. When two sessions
-  build at once, the last build's binaries win in `target/debug`: rebuild the binaries before tests that spawn
-  them.
+- **Few agents.** A subagent for a change run in a lane, for an independent review, or for a broad search whose
+  files you will not need afterwards. No multi-agent workflow for a routine change.
+- **Lanes, not a queue.** Most of a change's time is cargo, so changes that do not depend on each other run at
+  once: up to three lanes, each a worktree and a session (or a subagent of the session that plans the batch). Each
+  lane builds into its own target dir under the main checkout's `target/`: put `CARGO_TARGET_DIR=<main
+  checkout>/target/lane-<x>` on every cargo command and every `git commit` of the lane, because the SessionStart
+  hook (`.claude/settings.json`, `scripts/session-env.sh`) points every shell at `target/` itself. A lane's first
+  build is cold, the next ones warm. Integration (rebase onto the tip, the full gate, the push) builds in
+  `target/`. Two builds that share a target dir overwrite each other's binaries in `target/debug`: rebuild the
+  binaries before tests that spawn them.
+- **Run each test once where it counts.** While working, run the tests of what you changed (a filter, one test
+  file); the commit gate runs the touched crates and the full gate the workspace. The full gate runs once per
+  batch of a few changes, not per change.
 - **Quota.** Look at the usage before a long run; a weekly limit stops all work for days.
 
 ## Rules that still hold
@@ -89,11 +96,14 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
   `rust-toolchain.toml`; the workspace forbids `unsafe` and denies `dbg!`.
 - **Frozen files.** `xtask/src/genericity.rs`, `fixtures/genericity.sha256` and every field of
   `methodology/rules.toml` except `text` and `why` change only on the owner's word.
-- **Safety.** Never open, print or grep credential files or token stores. Never run `claude` with print,
-  background, attach or resume flags, and never `cargo xtask real`: runs that spend quota start only from the
-  owner's terminal, on the owner's go. Confirm Claude Code facts by their method (architecture §20) and record
-  them in `fixtures/claude-code-facts/`; a fact confirmed live in an owner run goes into `docs/design/engine.md`
-  §14.
+- **Safety.** Never open, print or grep credential files or token stores. Never run `claude` with background,
+  attach or resume flags.
+- **Real runs are the agent's, not the owner's.** A run against a real Claude Code (`cargo xtask real
+  --owner-go`, `claude -p`, an acceptance that drives caster's engine) is part of the work and does not wait for
+  the owner: run it in a throw-away project or repository under the worktree's `build/`, with a cap on turns and
+  on time, never pushing anywhere, never reading credential files. It spends quota: run it when a change needs a
+  live fact or an acceptance, not as a routine test. Confirm Claude Code facts by their method (architecture §20)
+  and record them in `fixtures/claude-code-facts/`; a fact confirmed live goes into `docs/design/engine.md` §14.
 
 ## Commands
 
