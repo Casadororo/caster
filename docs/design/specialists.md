@@ -944,6 +944,12 @@ failing artifact (the DPS table, the trace), never a commit.
   the contract's text, so a name is one text and holds across commits that do not change it; the step records it
   (`StepAgent.contract_rev`); a session rebuilt after a restart points at that file without rendering again;
   "unused" is named by no step that may still run or resume.
+  As built (SP10.d): for a step of a slice whose plan entry has a `class`, the block lists that class's `required`
+  items from `specialists/<id>/proof/exam.toml` at the same head commit as the canon, in the class's order, one
+  `` `<item>`: "<label>" `` line each (the label, lane-written text for the owner, quoted as a JSON string, display
+  names replaced). No class, no exam, an exam that is not a regular file or does not parse, a class the exam does not
+  have, or a class naming an item the exam does not define as `<id>.<name>`: the section is left out and the step
+  goes on (the merge refuses later). Over budget, the items go after the notes and before the standards.
 - **A nonce, not a probe.** Each contract carries a nonce that a specialist's first step after a Claude Code version
   change must echo (fact S4); otherwise the specialist pauses with a card. No probe step kind is added.
   As built (SP2.c): the nonce is the first 16 hex characters of a SHA-256 over the contract's text without it and the

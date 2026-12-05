@@ -312,8 +312,9 @@ pub struct SpecialistBlock {
     /// The standards index, one line per standard. The second least essential part: cut from the end when the
     /// contract is over budget.
     pub standards_index: Vec<String>,
-    /// The class's required items. The seam for the exam (`caster.exam/1`, SP10): MVP-1 has no exam, so the
-    /// callers leave it empty and the template omits the section. Cut from the end before the standards.
+    /// The class's required items, one line each: the engine's are `` `<item>`: "<label>" ``, read from the
+    /// specialist's exam (`caster.exam/1`) at the integration head for a slice with a class. Empty: the template
+    /// omits the section. Cut from the end before the standards.
     pub required_items: Vec<String>,
     /// The owner's notes, quoted as data and cut to [`SPECIALIST_NOTES_MAX_CHARS`]; the first part to give way
     /// when the contract is over budget.

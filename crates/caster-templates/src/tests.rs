@@ -68,7 +68,10 @@ fn ctx_for(name: &str, preset: &str) -> TemplateCtx {
             );
             c.insert("exit", json!("say so in `also` and stop; stopping is never penalized."));
             c.insert("standards", json!(["`canon/standards/naming.md`: how files are named"]));
-            c.insert("required", json!([]));
+            c.insert(
+                "required",
+                json!(["`alpha.render`: \"the render matches the reference\""]),
+            );
             c.insert("notes", json!("Prefer short names."));
             c.insert("fence", json!("```"));
             c.insert("nonce", json!("n-0123abcd"));
@@ -851,7 +854,7 @@ fn templates_specialist_contract_snapshot() {
     let mut b = fixture_block();
     b.required_items = vec!["every file has a header".into()];
     let out = specialist_contract("review", &b).unwrap();
-    assert!(out.contains("Required items of this class") && out.contains("- every file has a header"));
+    assert!(out.contains("Required items of this slice's class") && out.contains("- every file has a header"));
 }
 
 #[test]

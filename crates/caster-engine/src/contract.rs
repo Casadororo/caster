@@ -10,8 +10,10 @@
 //!   standards index (one line per `##` section of `standards.md`, naming the file) and `notes.md` as the owner's
 //!   notes, each with every display name replaced by its specialist's ID (R-SPEC-04), and last the contract nonce
 //!   ([`nonce_for`]: derived from the text without it and the Claude Code version the step starts on), which a step
-//!   the engine asks echoes as the first line of its final message (specialists §9.2). The class's required items
-//!   (the exam, SP10) are not there yet. `rev8` is the first 8 hex characters of the SHA-256 of the whole text, the
+//!   the engine asks echoes as the first line of its final message (specialists §9.2). For a step of a slice whose
+//!   plan entry has a class, the block also lists that class's required items from `specialists/<id>/proof/exam.toml`
+//!   at the same commit ([`required_items`]); without a class or a usable exam the section is left out and the step
+//!   goes on (the merge refuses later). `rev8` is the first 8 hex characters of the SHA-256 of the whole text, the
 //!   nonce included: one name is one text, so a file never changes under a step that has yet to read it, and the
 //!   name holds across commits that leave the block's text as it was, on one Claude Code version.
 //! - A specialist's step whose block cannot be rendered does not start (no charter at the head, no `Never` list or
@@ -35,6 +37,9 @@ use std::path::{Path, PathBuf};
 const CHARTER: &str = "charter.md";
 const STANDARDS: &str = "standards.md";
 const NOTES: &str = "notes.md";
+
+/// The exam whose class lists the required items, under `specialists/<id>/`.
+const EXAM: &str = "proof/exam.toml";
 
 /// The largest canon file the block reads; the block itself is at most 8,000 characters.
 pub const CANON_MAX_BYTES: u64 = 256 * 1024;
@@ -89,7 +94,7 @@ pub fn write(
     if is_control_slice(&p.config, slice) {
         return write_plain(&p.ops_dir, kind);
     }
-    let text = specialist_text(ctx, p, kind, id, claude_version)?;
+    let text = specialist_text(ctx, p, kind, id, slice, claude_version)?;
     let rev = rev_of(&text);
     let path = dir(&p.ops_dir).join(file_name(kind, id, &rev));
     put(&path, &text)?;
@@ -209,18 +214,20 @@ fn is_rev(s: &str) -> bool {
     s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// The contract of a step of `kind` for the specialist `id`, from its canon at the integration head, with its nonce
-/// ([`nonce_for`] of the text without it and `claude_version`).
+/// The contract of a step of `kind` of `slice` for the specialist `id`, from its canon and its exam at the
+/// integration head, with its nonce ([`nonce_for`] of the text without it and `claude_version`).
 fn specialist_text(
     ctx: &Ctx,
     p: &ProjectHandle,
     kind: StepKind,
     id: &str,
+    slice: &str,
     claude_version: Option<&str>,
 ) -> Result<String, CasterError> {
     let canon = read_canon(ctx, p, id)?;
     let names = DisplayNames::new(&p.config.specialists);
     let mut block = block_of(id, &canon, &names)?;
+    block.required_items = required_items(ctx, p, id, &canon.head, slice, &names);
     let render = |block: &SpecialistBlock| {
         caster_templates::specialist_contract(kind.as_str(), block).map_err(|e| {
             CasterError::new(
@@ -247,6 +254,8 @@ pub fn charter_at_head(ctx: &Ctx, id: &str) -> Result<(String, Option<String>), 
 struct Canon {
     /// The branch and the commit, as an error names them: `main 0123abc`.
     at: String,
+    /// The commit, in full.
+    head: String,
     charter: Option<String>,
     standards: Option<String>,
     notes: Option<String>,
@@ -288,6 +297,7 @@ fn read_canon(ctx: &Ctx, p: &ProjectHandle, id: &str) -> Result<Canon, CasterErr
     let head = head.stdout.trim().to_string();
     let mut canon = Canon {
         at: format!("{branch} {}", &head[..head.len().min(7)]),
+        head: head.clone(),
         ..Canon::default()
     };
     let base = format!("specialists/{id}/canon");
@@ -394,6 +404,97 @@ fn block_of(id: &str, canon: &Canon, names: &DisplayNames) -> Result<SpecialistB
         .map(|n| names.substitute(n.trim()))
         .unwrap_or_default();
     Ok(block)
+}
+
+/// The required items of the class of `slice` in the exam of `id` at `head` (specialists §3.3, §3.5), one line
+/// each in the class's order: `` `<item>`: "<label>" ``, the label (text a charter lane wrote for the owner) quoted
+/// as a JSON string, one line, every display name replaced (R-SPEC-04); an item with no label is its name alone.
+/// The class is the slice's plan entry's. None, so the block leaves the section out and the step goes on (the merge
+/// refuses later), for a slice with no class, no exam, an exam that is not a regular file of at most
+/// [`CANON_MAX_BYTES`] or does not parse, a class the exam does not have, or a class that names an item the exam
+/// does not define as `<id>.<name>`: an exam that cannot be used lists nothing, rather than some of its items.
+fn required_items(
+    ctx: &Ctx,
+    p: &ProjectHandle,
+    id: &str,
+    head: &str,
+    slice: &str,
+    names: &DisplayNames,
+) -> Vec<String> {
+    let Some(class) = class_of(ctx, slice) else {
+        return Vec::new();
+    };
+    let Some(exam) = read_exam(ctx, p, id, head).and_then(|t| caster_formats::exam::parse(&t).ok()) else {
+        return Vec::new();
+    };
+    let Some(of) = exam.classes.get(&class) else {
+        return Vec::new();
+    };
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut out = Vec::new();
+    for name in &of.required {
+        let Some(item) = exam.items.get(name).filter(|_| is_item_name(name, id)) else {
+            return Vec::new();
+        };
+        if !seen.insert(name.as_str()) {
+            continue;
+        }
+        let label = names.substitute(item.label.trim());
+        out.push(if label.is_empty() {
+            format!("`{name}`")
+        } else {
+            format!("`{name}`: {}", serde_json::Value::String(label))
+        });
+    }
+    out
+}
+
+/// The class of `slice`, from its entry in the plan file; `None` for a slice with none, one the plan does not have,
+/// or a plan that cannot be read.
+fn class_of(ctx: &Ctx, slice: &str) -> Option<String> {
+    crate::mech::planned(ctx)
+        .ok()?
+        .into_iter()
+        .find(|s| s.id == slice)
+        .map(|s| s.class.trim().to_string())
+        .filter(|c| !c.is_empty())
+}
+
+/// The text of `specialists/<id>/proof/exam.toml` at `head`, read through git as the canon is: a regular file of at
+/// most [`CANON_MAX_BYTES`]; `None` for anything else, git failing included.
+fn read_exam(ctx: &Ctx, p: &ProjectHandle, id: &str, head: &str) -> Option<String> {
+    let path = format!("specialists/{id}/{EXAM}");
+    let root = &p.main_root;
+    let listed = git(ctx, root, &["ls-tree", "-l", "-z", "--full-tree", head, "--", &path])
+        .ok()
+        .filter(|o| o.success())?;
+    let (meta, at) = listed.stdout.split('\0').find(|e| !e.is_empty())?.split_once('\t')?;
+    let meta: Vec<&str> = meta.split_whitespace().collect();
+    let [mode, "blob", object, size] = meta.as_slice() else {
+        return None;
+    };
+    if at != path || !matches!(*mode, "100644" | "100755") || size.parse::<u64>().map_or(true, |n| n > CANON_MAX_BYTES)
+    {
+        return None;
+    }
+    git(ctx, root, &["cat-file", "blob", object])
+        .ok()
+        .filter(|o| o.success())
+        .map(|o| o.stdout)
+}
+
+/// Whether `name` is an item of the specialist `id`'s exam as the exam lint names one: `<id>.<name>`, the name of
+/// `a-z`, `0-9`, `_` and `-`, starting with a letter or a digit, so it is one plain word of the prompt.
+fn is_item_name(name: &str, id: &str) -> bool {
+    name.strip_prefix(id)
+        .and_then(|r| r.strip_prefix('.'))
+        .is_some_and(|r| {
+            r.bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && r.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+        })
 }
 
 /// One line of a Markdown file: its text, and its heading's level and title when it is one.
