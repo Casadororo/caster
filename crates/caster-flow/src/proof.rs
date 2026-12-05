@@ -42,6 +42,13 @@
 //!   failing the checkout. A restored trusted file that is still a pointer is listed ([`Prepared::pointers`]),
 //!   and each item that needs one (its instrument, tool chain or inputs, or its specialist's `proof/golden/`)
 //!   cannot run ([`Prepared::unfetched`]).
+//! - **Runner.** [`ProofTrees::run_item`] runs one item in a prepared tree (§7.3 steps 5 and 6): its `args`
+//!   template filled word by word with checked values only ([`ProofTrees::stage_item`]), never a shell line, the
+//!   program chosen by the instrument's extension with any interpreter found on the proof `PATH`, the environment
+//!   cleared to `PATH`, `SystemRoot`, `[proof] env`, a fresh `TEMP` and [`OUT_VAR`], the process tree killed at
+//!   the timeout, and the result read from [`RESULT_FILE`] (its `value`, never a `pass`). The caller compares the
+//!   value with the threshold. [`ProofTrees::fingerprint`] records the OS build and each `[proof] fingerprint`
+//!   command's output, run the same way outside the trees.
 //!
 //! What stays soft (§7.9): lane code a run executes can write anywhere the user can, the common git dir and other
 //! worktrees included; a tracked file it edits in place with its size and times put back looks unchanged to git,
@@ -53,12 +60,17 @@ use caster_contracts::config::ProofSection;
 use caster_contracts::proof::{ExamItem, ExamLease};
 use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{PathScope, windows_reading};
+use caster_core::proof::{INSTRUMENT_EXTENSIONS, Runner, plain_path, runner_of};
+use caster_formats::exam::{self, Placeholder, arg_value_ok};
+use caster_formats::secrets::redact;
 use caster_io::fsx::{is_link, real_dir};
 use caster_io::gitx::{Git, GitEnv, Ident, MergeTreeOutcome, TreeFile};
+use caster_io::proc::{self, EnvPolicy, RunOpts};
 use caster_io::text::one_line;
 use caster_op::{Ctx, is_within, same_path};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -104,8 +116,9 @@ pub struct Harness<'a> {
     pub items: &'a [(&'a str, &'a ExamItem)],
 }
 
-/// A proof tree ready for its items.
+/// A proof tree ready for its items. Only [`ProofTrees::prepare`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Prepared {
     /// The tree's directory.
     pub dir: PathBuf,
@@ -115,6 +128,10 @@ pub struct Prepared {
     /// The items that cannot run, by name: the pointers among the files each needs (its instrument, the files its
     /// `uses` globs match, its inputs, and its specialist's `proof/golden/`).
     pub unfetched: BTreeMap<String, Vec<String>>,
+    /// The integration head the trusted paths were restored from.
+    pub integration: String,
+    /// The items the tree was prepared for, by name, sorted: the only ones [`ProofTrees::run_item`] runs in it.
+    pub items: Vec<String>,
 }
 
 /// One of the two persistent proof trees.
@@ -189,6 +206,10 @@ pub struct ProofTrees {
     main_root: PathBuf,
     worktrees: PathBuf,
     env: GitEnv,
+    /// The engine's `PATH` and `SystemRoot`, as the context read them: an instrument gets them (`PATH` unless
+    /// `[proof] env` sets one).
+    path: Option<String>,
+    system_root: Option<String>,
 }
 
 impl ProofTrees {
@@ -199,6 +220,8 @@ impl ProofTrees {
             main_root: main_root.to_path_buf(),
             worktrees: worktrees.to_path_buf(),
             env: git_env(ctx),
+            path: ctx.env.get("PATH").map(str::to_string),
+            system_root: ctx.env.get("SystemRoot").map(str::to_string),
         }
     }
 
@@ -210,6 +233,11 @@ impl ProofTrees {
     /// `<worktrees>/.proof/<name>`.
     pub fn tree_dir(&self, tree: ProofTree) -> PathBuf {
         self.proof_dir().join(tree.name())
+    }
+
+    /// `<worktrees>/.proof/tmp`: each run's scratch, `<step>/<item>/` (`out/`, `temp/`, `output.log`).
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.proof_dir().join(TMP_DIR)
     }
 
     /// `<worktrees>/.proof/no-hooks`, the hooks path of every git call of this module.
@@ -364,10 +392,15 @@ impl ProofTrees {
                 format!("the proof tree {} is at {head}, not at {subject}", slash(&dir)),
             ));
         }
+        let mut items: Vec<String> = harness.items.iter().map(|(n, _)| (*n).to_string()).collect();
+        items.sort();
+        items.dedup();
         Ok(Prepared {
             dir,
             pointers,
             unfetched,
+            integration: harness.integration.to_string(),
+            items,
         })
     }
 
@@ -400,6 +433,756 @@ impl ProofTrees {
         }
         Ok(())
     }
+}
+
+/// One item to run in a prepared tree (§7.3 steps 5 and 6).
+#[derive(Debug, Clone, Copy)]
+pub struct ItemCall<'a> {
+    /// The proof step the item runs for: its scratch is `<worktrees>/.proof/tmp/<step>/<item>/`.
+    pub step: &'a str,
+    /// The item, by name (`<specialist>.<name>`): one of the items the tree was prepared for, defined by the
+    /// harness's.
+    pub name: &'a str,
+    /// The value of each settable placeholder its `args` holds (`scene`), from a brief's `proof:` line or the
+    /// exam's `[regression] args`: each passes `arg_value_ok`, and a scene is one of the item's `scenes`.
+    pub values: &'a BTreeMap<String, String>,
+    /// The artifact directory of the item `from` names, for `{from}`: an absolute real directory.
+    pub from: Option<&'a Path>,
+    /// The seed the caller drew and records, for `{seed}`.
+    pub seed: Option<u32>,
+    /// When the item's process tree is killed and the item fails.
+    pub timeout: Duration,
+}
+
+/// What runs for an item: a program and its arguments, never a shell line, built from the integration head's
+/// template and checked values only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    /// The program, an absolute path: the instrument itself (`.exe`) or its interpreter on the proof `PATH`.
+    pub program: PathBuf,
+    /// Its arguments: the interpreter's options and the instrument (unless `.exe`), then the filled `args`.
+    pub args: Vec<String>,
+    /// The prepared tree.
+    pub cwd: PathBuf,
+    /// The whole environment (§7.3 step 6): `PATH`, `SystemRoot`, `[proof] env`, a fresh `TEMP`, `TMP` and
+    /// `TMPDIR`, and [`OUT_VAR`]. Nothing else of the engine's.
+    pub env: Vec<(String, String)>,
+    pub timeout: Duration,
+    /// `{out}`: the fresh directory the instrument writes its artifacts and [`RESULT_FILE`] into.
+    pub out: PathBuf,
+    /// The fresh `TEMP`.
+    pub temp: PathBuf,
+    /// The instrument's stdout and stderr.
+    pub log: PathBuf,
+}
+
+/// How an item ended. The engine compares a value with the integration head's threshold itself.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum ItemEnd {
+    /// Nothing ran: the item cannot pass yet ([`not_armed`]).
+    NotArmed(String),
+    /// It exited 0 within its timeout and [`RESULT_FILE`] gave this value. Any other field (a `pass`) is ignored.
+    Value(f64),
+    /// Its process tree was killed at its timeout.
+    TimedOut,
+    /// It ended with another code than 0, or was killed: how. A value it wrote is not read.
+    Crashed(String),
+    /// It exited 0 but left no usable [`RESULT_FILE`], or nothing ran because a file it needs is still a Git LFS
+    /// pointer: why.
+    Missing(String),
+}
+
+/// One item's run: how it ended, and what ran (none when nothing did).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemRun {
+    pub end: ItemEnd,
+    pub invocation: Option<Invocation>,
+}
+
+/// The environment a receipt was measured in: the OS build and each `[proof] fingerprint` command's output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fingerprint {
+    /// `caster_io::proc::os_build`.
+    pub os: String,
+    /// Each command, in the config's order.
+    pub commands: Vec<FingerprintLine>,
+}
+
+/// One `[proof] fingerprint` command and what it gave: its output (stdout and stderr, trimmed, secrets redacted,
+/// at most [`FINGERPRINT_MAX_CHARS`] characters), after `exit <n>: ` when it did not exit 0; `timed out`, or `not
+/// found on the proof PATH`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FingerprintLine {
+    pub command: String,
+    pub output: String,
+}
+
+/// The directory under [`PROOF_DIR`] that holds each run's scratch.
+pub const TMP_DIR: &str = "tmp";
+
+/// The file an instrument writes into its `{out}` directory: a JSON object whose `value` is a finite number.
+pub const RESULT_FILE: &str = "result.json";
+
+/// The variable that names the `{out}` directory to every instrument, so one whose `args` has no `{out}` (a judge
+/// that only reads) still knows where to write [`RESULT_FILE`].
+pub const OUT_VAR: &str = "CASTER_PROOF_OUT";
+
+/// The largest [`RESULT_FILE`] read; a larger one is missing.
+const RESULT_MAX: u64 = 64 * 1024;
+
+/// How long one `[proof] fingerprint` command may take.
+const FINGERPRINT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The most characters of one fingerprint command's output.
+pub const FINGERPRINT_MAX_CHARS: usize = 1000;
+
+/// The most bytes of one fingerprint command's log read.
+const FINGERPRINT_READ: u64 = 16 * 1024;
+
+/// The scratch directory of a step's fingerprint, beside its items' (no item name starts with a dot).
+const FINGERPRINT_DIR: &str = ".fingerprint";
+
+/// Why an item cannot pass yet and is not run (the exam lint keeps such an item legal, docs/design/specialists.md
+/// §3.3): no arguments, no threshold, or a `{scene}` with no `scenes`. `None` when it is armed.
+pub fn not_armed(item: &ExamItem) -> Option<String> {
+    if item.args.split_ascii_whitespace().next().is_none() {
+        return Some("it has no arguments".into());
+    }
+    if item.threshold.is_empty() {
+        return Some("it has no threshold".into());
+    }
+    let takes_scene = exam::placeholders(&item.args).is_ok_and(|ps| ps.contains(&Placeholder::Scene));
+    if takes_scene && item.scenes.is_empty() {
+        return Some("it takes {scene} and has no scenes".into());
+    }
+    None
+}
+
+impl ProofTrees {
+    /// Stages `call`'s item in `prepared` (made by [`ProofTrees::prepare`] with `harness`): makes its scratch fresh,
+    /// removing an earlier run's, and returns what runs. The scratch, `<worktrees>/.proof/tmp/<step>/<item>/`,
+    /// holds `out/` (`{out}`), `temp/` and `output.log`, outside the ops dir, the lane's scratch and the tree.
+    /// Whether the item is armed is the caller's ([`not_armed`]; [`ProofTrees::run_item`] checks it).
+    ///
+    /// The program follows the instrument's exact extension (`caster_core::proof::runner_of`): `.py` as `python
+    /// -I` (`python3` first off Windows), `.ps1` as `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass
+    /// -File` (`pwsh` off Windows; a policy Group Policy sets still wins over this process's), `.sh` as `sh` (else
+    /// Git for Windows' own, else `/bin/sh`), `.exe` directly; each interpreter is found on the proof `PATH` only,
+    /// in its absolute directories. Each word of `args` (split on whitespace, no
+    /// quoting, no shell) is filled: `{scene}` from `call.values`, `{out}` the fresh directory, `{from}` the
+    /// directory `call.from` names, `{input:N}` the tree's file of the item's `inputs[N]`, `{seed}` `call.seed`;
+    /// every path given as an absolute `/`-separated path.
+    ///
+    /// `USAGE` for a step or item name that is not one plain path part, a zero timeout, a tree prepared from
+    /// another integration head or not for this item, a value for a placeholder the item's `args` does not hold,
+    /// one that fails `arg_value_ok` or a scene outside `scenes`, a placeholder with no value, or a `{from}` that is
+    /// not an absolute real directory. `POLICY_DENIED` for a tree that is not one of these proof trees, an
+    /// instrument whose extension the runner does not start, an instrument or input that is not a plain
+    /// repository path under a trusted path, or one reached through a link or that is not a file; `NOT_FOUND` for
+    /// one missing from the tree or an interpreter missing from the proof `PATH`; `CONFIG_INVALID` for a `[proof]
+    /// env` entry that is not `KEY=VALUE`.
+    pub fn stage_item(
+        &self,
+        prepared: &Prepared,
+        harness: &Harness<'_>,
+        call: &ItemCall<'_>,
+    ) -> Result<Invocation, CasterError> {
+        let item = self.prepared_item(prepared, harness, call.name)?;
+        scratch_part(call.step)?;
+        scratch_part(call.name)?;
+        if call.timeout.is_zero() {
+            return Err(usage(format!("item {} has no timeout", call.name)));
+        }
+        let Some(runner) = runner_of(&item.instrument) else {
+            return Err(denied(format!(
+                "item {} runs {}, whose extension the proof runner does not start ({})",
+                call.name,
+                one_line(&item.instrument, 120),
+                INSTRUMENT_EXTENSIONS.join(", ")
+            )));
+        };
+        let trusted = Trusted::of(harness)?;
+        let dir = &prepared.dir;
+        let script = trusted_file(dir, &trusted, &item.instrument)?;
+        checked_values(call.name, item, call.values)?;
+        exam::placeholders(&item.args).map_err(|e| usage(format!("item {}: args: {e}", call.name)))?;
+        let scratch = self.tmp_dir().join(call.step).join(call.name);
+        let out = scratch.join("out");
+        let temp = scratch.join("temp");
+        let mut filled = Vec::new();
+        for word in item.args.split_ascii_whitespace() {
+            filled.push(fill(word, &mut |p| match p {
+                Placeholder::Scene => call
+                    .values
+                    .get("scene")
+                    .cloned()
+                    .ok_or_else(|| usage(format!("item {} takes {{scene}} and was given none", call.name))),
+                Placeholder::Out => Ok(slash(&out)),
+                Placeholder::From => match call.from {
+                    Some(f) if f.is_absolute() && real_dir(f) => Ok(slash(f)),
+                    Some(f) => Err(usage(format!(
+                        "item {}: {{from}} {} is not an absolute real directory",
+                        call.name,
+                        slash(f)
+                    ))),
+                    None => Err(usage(format!("item {} takes {{from}} and was given none", call.name))),
+                },
+                Placeholder::Input(n) => match item.inputs.get(n) {
+                    Some(input) => trusted_file(dir, &trusted, input).map(|p| slash(&p)),
+                    None => Err(usage(format!("item {} has no input {n}", call.name))),
+                },
+                Placeholder::Seed => call
+                    .seed
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| usage(format!("item {} takes {{seed}} and was given none", call.name))),
+                _ => Err(usage(format!(
+                    "item {}: a placeholder the runner does not fill",
+                    call.name
+                ))),
+            })?);
+        }
+        let env = self.proof_env(harness.proof, &temp, Some(&out))?;
+        let path = env.iter().find(|(k, _)| same_var(k, "PATH")).map(|(_, v)| v.as_str());
+        let script_arg = slash(&script);
+        let (program, mut args) = match runner {
+            Runner::Exe => (script, Vec::new()),
+            Runner::Python => (interpreter(PYTHON, path)?, vec!["-I".to_string(), script_arg]),
+            Runner::PowerShell => (
+                interpreter(POWERSHELL, path)?,
+                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .chain([script_arg])
+                    .collect(),
+            ),
+            Runner::Shell => (shell(path)?, vec![script_arg]),
+            _ => {
+                return Err(denied(format!(
+                    "item {}: the proof runner does not start {}",
+                    call.name,
+                    one_line(&item.instrument, 120)
+                )));
+            }
+        };
+        args.extend(filled);
+        self.ensure_dirs()?;
+        fresh_dir(&self.proof_dir(), &[TMP_DIR, call.step, call.name])?;
+        for d in [&out, &temp] {
+            fs::create_dir(d).map_err(|e| io_error(d, &e))?;
+        }
+        Ok(Invocation {
+            program,
+            args,
+            cwd: dir.clone(),
+            env,
+            timeout: call.timeout,
+            out,
+            temp,
+            log: scratch.join("output.log"),
+        })
+    }
+
+    /// Runs `call`'s item in `prepared` (§7.3 step 6) and reads its result. Nothing runs for an item that is not
+    /// armed ([`not_armed`]) or one a Git LFS pointer keeps from running ([`Prepared::unfetched`]). Otherwise
+    /// [`ProofTrees::stage_item`] runs with nothing of the engine's environment but what it lists, its stdout
+    /// and stderr on its log, and its process tree killed at the timeout (`caster_io::proc::run_tree`: on
+    /// Windows a process that left the tree survives). Errors as [`ProofTrees::stage_item`]'s, and `IO` when the
+    /// instrument cannot be started or waited for, or its log written: the runner's failure, not the item's.
+    pub fn run_item(
+        &self,
+        prepared: &Prepared,
+        harness: &Harness<'_>,
+        call: &ItemCall<'_>,
+    ) -> Result<ItemRun, CasterError> {
+        let item = self.prepared_item(prepared, harness, call.name)?;
+        if let Some(why) = not_armed(item) {
+            return Ok(ItemRun {
+                end: ItemEnd::NotArmed(why),
+                invocation: None,
+            });
+        }
+        if let Some(pointers) = prepared.unfetched.get(call.name) {
+            return Ok(ItemRun {
+                end: ItemEnd::Missing(format!(
+                    "it needs files that are still Git LFS pointers: {}",
+                    one_line(&pointers.join(", "), 200)
+                )),
+                invocation: None,
+            });
+        }
+        let inv = self.stage_item(prepared, harness, call)?;
+        let opts = RunOpts {
+            cwd: Some(inv.cwd.clone()),
+            timeout: Some(inv.timeout),
+            env: EnvPolicy::Clear {
+                keep: Vec::new(),
+                set: inv.env.clone(),
+            },
+            stdin: None,
+        };
+        let o = proc::run_tree(&inv.program, &inv.args, &opts, &inv.log)?;
+        let end = match o {
+            o if o.timed_out => ItemEnd::TimedOut,
+            o if o.code != Some(0) => ItemEnd::Crashed(match o.code {
+                Some(c) => format!("exit {c}"),
+                None => "killed".into(),
+            }),
+            _ => read_result(&inv.out),
+        };
+        Ok(ItemRun {
+            end,
+            invocation: Some(inv),
+        })
+    }
+
+    /// The fingerprint of `step`'s receipt: the OS build and each `[proof] fingerprint` command's output, run as an
+    /// instrument is (an argv split on whitespace, no shell; the item environment, a fresh `TEMP`) with the
+    /// fresh `<worktrees>/.proof/tmp/<step>/.fingerprint/` as its directory, never a proof tree, for at most a
+    /// minute. A command's program is a bare name found on the proof `PATH` (on Windows `<name>.exe`) or an
+    /// absolute path; one not there is recorded as not found. `CONFIG_INVALID` for an empty command, a program
+    /// that is a relative path, or a bad `[proof] env` entry; `USAGE` for a step name that is not one plain path
+    /// part.
+    pub fn fingerprint(&self, step: &str, proof: &ProofSection) -> Result<Fingerprint, CasterError> {
+        scratch_part(step)?;
+        let mut commands: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
+        for raw in &proof.fingerprint {
+            let words: Vec<&str> = raw.split_ascii_whitespace().collect();
+            let Some((first, rest)) = words.split_first() else {
+                return Err(CasterError::new(
+                    ErrorCode::ConfigInvalid,
+                    "[proof] fingerprint holds an empty command",
+                ));
+            };
+            let at = Path::new(first);
+            if first.contains(['/', '\\', ':']) && !at.is_absolute() {
+                return Err(CasterError::new(
+                    ErrorCode::ConfigInvalid,
+                    format!(
+                        "[proof] fingerprint command {:?}: its program is a bare name on the PATH or an absolute path",
+                        one_line(raw, 80)
+                    ),
+                ));
+            }
+            commands.push((
+                raw.clone(),
+                at.to_path_buf(),
+                rest.iter().map(|w| (*w).to_string()).collect(),
+            ));
+        }
+        self.ensure_dirs()?;
+        let dir = fresh_dir(&self.proof_dir(), &[TMP_DIR, step, FINGERPRINT_DIR])?;
+        let temp = dir.join("temp");
+        fs::create_dir(&temp).map_err(|e| io_error(&temp, &e))?;
+        let env = self.proof_env(proof, &temp, None)?;
+        let path = env.iter().find(|(k, _)| same_var(k, "PATH")).map(|(_, v)| v.as_str());
+        let mut lines = Vec::new();
+        for (n, (command, program, args)) in commands.into_iter().enumerate() {
+            let found = if program.is_absolute() {
+                fs::symlink_metadata(&program)
+                    .is_ok_and(|m| !m.is_dir())
+                    .then_some(program)
+            } else {
+                find_on(&[&program.to_string_lossy()], path)
+            };
+            let output = match found {
+                None => "not found on the proof PATH".to_string(),
+                Some(program) => {
+                    let log = dir.join(format!("{}.log", n + 1));
+                    let opts = RunOpts {
+                        cwd: Some(dir.clone()),
+                        timeout: Some(FINGERPRINT_TIMEOUT),
+                        env: EnvPolicy::Clear {
+                            keep: Vec::new(),
+                            set: env.clone(),
+                        },
+                        stdin: None,
+                    };
+                    match proc::run_tree(&program, &args, &opts, &log) {
+                        Err(e) => format!("cannot start: {}", e.message),
+                        Ok(o) if o.timed_out => "timed out".into(),
+                        Ok(o) => {
+                            let text = fingerprint_text(&log);
+                            match o.code {
+                                Some(0) => text,
+                                Some(c) => format!("exit {c}: {text}"),
+                                None => format!("killed: {text}"),
+                            }
+                        }
+                    }
+                }
+            };
+            lines.push(FingerprintLine {
+                command,
+                output: output.trim().to_string(),
+            });
+        }
+        Ok(Fingerprint {
+            os: proc::os_build(),
+            commands: lines,
+        })
+    }
+
+    /// The item `name` of `harness`, which `prepared` (one of these trees, prepared from the harness's integration
+    /// head) was prepared for.
+    fn prepared_item<'h>(
+        &self,
+        prepared: &Prepared,
+        harness: &Harness<'h>,
+        name: &str,
+    ) -> Result<&'h ExamItem, CasterError> {
+        let ours = [ProofTree::Display, ProofTree::Headless]
+            .into_iter()
+            .any(|t| same_path(&prepared.dir, &self.tree_dir(t)));
+        if !ours || !real_dir(&prepared.dir) {
+            return Err(denied(format!(
+                "{} is not one of this project's proof trees",
+                slash(&prepared.dir)
+            )));
+        }
+        if prepared.integration != harness.integration {
+            return Err(usage(format!(
+                "the proof tree {} was prepared from {}, not from {}",
+                slash(&prepared.dir),
+                prepared.integration,
+                harness.integration
+            )));
+        }
+        if !prepared.items.iter().any(|n| n == name) {
+            return Err(usage(format!(
+                "the proof tree {} was not prepared for item {}",
+                slash(&prepared.dir),
+                one_line(name, 80)
+            )));
+        }
+        harness
+            .items
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, item)| *item)
+            .ok_or_else(|| usage(format!("item {} is not in the harness", one_line(name, 80))))
+    }
+
+    /// An instrument's environment: the engine's `PATH` and `SystemRoot`, then each `[proof] env` entry (which may
+    /// replace them), `PATH` then kept to its absolute entries, then `TEMP`, `TMP` and `TMPDIR` naming `temp` and
+    /// [`OUT_VAR`] naming `out`, which nothing replaces. A name is set once (on Windows whatever its case). `CONFIG_INVALID` for an entry that is not
+    /// `KEY=VALUE` (a name with no `=`, space or control character, a value with no NUL).
+    fn proof_env(
+        &self,
+        proof: &ProofSection,
+        temp: &Path,
+        out: Option<&Path>,
+    ) -> Result<Vec<(String, String)>, CasterError> {
+        let mut env: Vec<(String, String)> = Vec::new();
+        let set = |env: &mut Vec<(String, String)>, k: &str, v: String| {
+            env.retain(|(n, _)| !same_var(n, k));
+            env.push((k.to_string(), v));
+        };
+        if let Some(p) = &self.path {
+            set(&mut env, "PATH", p.clone());
+        }
+        if let Some(r) = &self.system_root {
+            set(&mut env, "SystemRoot", r.clone());
+        }
+        for (n, entry) in proof.env.iter().enumerate() {
+            let ok = entry.split_once('=').filter(|(k, v)| {
+                !k.is_empty() && !k.chars().any(|c| c.is_whitespace() || c.is_control()) && !v.contains('\0')
+            });
+            let Some((k, v)) = ok else {
+                return Err(CasterError::new(
+                    ErrorCode::ConfigInvalid,
+                    format!("[proof] env entry {} is not KEY=VALUE", n + 1),
+                ));
+            };
+            set(&mut env, k, v.to_string());
+        }
+        // A relative `PATH` entry would name a directory of the tree, where the instrument runs: dropped.
+        if let Some(i) = env.iter().position(|(k, _)| same_var(k, "PATH")) {
+            let absolute: Vec<PathBuf> = std::env::split_paths(&env[i].1).filter(|d| d.is_absolute()).collect();
+            env[i].1 = std::env::join_paths(absolute)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+        let t = temp.to_string_lossy().into_owned();
+        for k in ["TEMP", "TMP", "TMPDIR"] {
+            set(&mut env, k, t.clone());
+        }
+        if let Some(out) = out {
+            set(&mut env, OUT_VAR, slash(out));
+        }
+        Ok(env)
+    }
+}
+
+/// The interpreters the runner looks for on the proof `PATH`, in order.
+const PYTHON: &[&str] = if cfg!(windows) {
+    &["python"]
+} else {
+    &["python3", "python"]
+};
+const POWERSHELL: &[&str] = if cfg!(windows) { &["powershell"] } else { &["pwsh"] };
+
+/// The first of `names` on `path`, or `NOT_FOUND`.
+fn interpreter(names: &[&str], path: Option<&str>) -> Result<PathBuf, CasterError> {
+    find_on(names, path).ok_or_else(|| {
+        CasterError::new(
+            ErrorCode::NotFound,
+            format!("{} is not on the proof PATH", names.join(" or ")),
+        )
+    })
+}
+
+/// `sh` on the proof `PATH`, else Git for Windows' own `sh.exe`, else `/bin/sh`; or `NOT_FOUND`.
+fn shell(path: Option<&str>) -> Result<PathBuf, CasterError> {
+    if let Some(sh) = find_on(&["sh"], path) {
+        return Ok(sh);
+    }
+    let fallback = if cfg!(windows) {
+        crate::site::git_bundled_sh().map(PathBuf::from)
+    } else {
+        Some(PathBuf::from("/bin/sh")).filter(|p| p.is_file())
+    };
+    fallback.ok_or_else(|| CasterError::new(ErrorCode::NotFound, "sh is not on the proof PATH"))
+}
+
+/// The first of `names` (on Windows `<name>.exe`, unless it ends so) in an absolute directory of `path`. A relative
+/// entry (`.`) is skipped: it would name a directory of the tree, which lane code wrote.
+fn find_on(names: &[&str], path: Option<&str>) -> Option<PathBuf> {
+    let path = path?;
+    for name in names {
+        let file = if cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe") {
+            format!("{name}.exe")
+        } else {
+            (*name).to_string()
+        };
+        for dir in std::env::split_paths(path) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            let at = dir.join(&file);
+            if fs::symlink_metadata(&at).is_ok_and(|m| !m.is_dir()) {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// Whether two variable names name one variable: on Windows whatever their case.
+fn same_var(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// Refuses a value for a placeholder the item's `args` does not hold, one that fails `arg_value_ok` (BR011's
+/// grammar: no leading `-`) and a scene outside the item's `scenes`.
+fn checked_values(name: &str, item: &ExamItem, values: &BTreeMap<String, String>) -> Result<(), CasterError> {
+    let settable = exam::settable(item);
+    for (k, v) in values {
+        if !settable.contains(&k.as_str()) {
+            return Err(usage(format!(
+                "item {name} has no {{{}}} a value may set",
+                one_line(k, 40)
+            )));
+        }
+        if !arg_value_ok(v) {
+            return Err(usage(format!(
+                "item {name}: {} {:?} is not a value ([a-z0-9][a-z0-9._=-]*)",
+                one_line(k, 40),
+                one_line(v, 80)
+            )));
+        }
+        if k == "scene" && !item.scenes.iter().any(|s| s == v) {
+            return Err(usage(format!(
+                "item {name}: scene {v} is not one of its scenes ({})",
+                item.scenes.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// One word of `args` with each placeholder replaced by `value`'s answer (the word's syntax is checked first).
+fn fill(word: &str, value: &mut dyn FnMut(Placeholder) -> Result<String, CasterError>) -> Result<String, CasterError> {
+    let bad = || usage(format!("args word {:?} does not parse", one_line(word, 80)));
+    let mut out = String::new();
+    let mut rest = word;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let close = rest[open..].find('}').map(|c| open + c).ok_or_else(bad)?;
+        let found = exam::placeholders(&rest[open..=close]).map_err(|_| bad())?;
+        let [p] = found.as_slice() else {
+            return Err(bad());
+        };
+        out.push_str(&value(*p)?);
+        rest = &rest[close + 1..];
+    }
+    if rest.contains('}') {
+        return Err(bad());
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The tree's file at `rel`, a plain repository path under a trusted path, reached through no link. `POLICY_DENIED`
+/// otherwise, `NOT_FOUND` when the tree lacks it.
+fn trusted_file(dir: &Path, trusted: &Trusted, rel: &str) -> Result<PathBuf, CasterError> {
+    let rel = rel.trim();
+    plain_path(rel).map_err(|why| denied(format!("{why}: an instrument is handed plain repository paths only")))?;
+    if !trusted.scope.holds(rel) {
+        return Err(denied(format!(
+            "{rel} is under no trusted path: the lane's copy would be measured"
+        )));
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut at = dir.to_path_buf();
+    for (i, part) in parts.iter().enumerate() {
+        at.push(part);
+        let last = i + 1 == parts.len();
+        match fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CasterError::new(
+                    ErrorCode::NotFound,
+                    format!("{rel} is not in the proof tree {}", slash(dir)),
+                ));
+            }
+            Err(e) => return Err(io_error(&at, &e)),
+            Ok(m) if is_link(&m) => {
+                return Err(denied(format!(
+                    "{rel} in the proof tree {} is reached through a link",
+                    slash(dir)
+                )));
+            }
+            Ok(m) if (last && !m.is_file()) || (!last && !m.is_dir()) => {
+                return Err(denied(format!("{rel} in the proof tree {} is not a file", slash(dir))));
+            }
+            Ok(_) => {}
+        }
+    }
+    Ok(at)
+}
+
+/// `USAGE` unless `s` is one plain path part: `[A-Za-z0-9][A-Za-z0-9._-]*`, at most 128 characters, no Windows
+/// device and no trailing dot. A step ID and an item name are.
+fn scratch_part(s: &str) -> Result<(), CasterError> {
+    let ok = s.len() <= 128
+        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && plain_path(s).is_ok();
+    if ok {
+        Ok(())
+    } else {
+        Err(usage(format!(
+            "{:?} is not a step or item name the proof scratch takes",
+            one_line(s, 80)
+        )))
+    }
+}
+
+/// `<root>/<parts...>`, each directory but the last made when missing and required to be real, and the last
+/// removed (a link itself, never what it names) and made again empty. `POLICY_DENIED` for a link on the way.
+fn fresh_dir(root: &Path, parts: &[&str]) -> Result<PathBuf, CasterError> {
+    let mut at = root.to_path_buf();
+    if !real_dir(&at) {
+        fs::create_dir_all(&at).map_err(|e| io_error(&at, &e))?;
+    }
+    if !real_dir(&at) {
+        return Err(denied(format!("{} is not a real directory", slash(&at))));
+    }
+    let Some((leaf, dirs)) = parts.split_last() else {
+        return Ok(at);
+    };
+    for d in dirs {
+        at.push(d);
+        match fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&at).map_err(|e| io_error(&at, &e))?;
+            }
+            Err(e) => return Err(io_error(&at, &e)),
+            Ok(_) => {}
+        }
+        if !real_dir(&at) {
+            return Err(denied(format!("{} is not a real directory", slash(&at))));
+        }
+    }
+    at.push(leaf);
+    match fs::symlink_metadata(&at) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(&at, &e)),
+        Ok(m) if is_link(&m) => {
+            fs::remove_dir(&at)
+                .or_else(|_| fs::remove_file(&at))
+                .map_err(|e| io_error(&at, &e))?;
+        }
+        Ok(m) if m.is_dir() => fs::remove_dir_all(&at).map_err(|e| io_error(&at, &e))?,
+        Ok(_) => remove_file_forced(&at)?,
+    }
+    fs::create_dir(&at).map_err(|e| io_error(&at, &e))?;
+    Ok(at)
+}
+
+/// The value of `<out>/result.json`: a JSON object whose `value` is a finite number, in a file (no link) of at most
+/// [`RESULT_MAX`] bytes in a real `out` directory; [`ItemEnd::Missing`] otherwise. Every other field is ignored.
+fn read_result(out: &Path) -> ItemEnd {
+    let missing = |why: &str| ItemEnd::Missing(why.to_string());
+    if !real_dir(out) {
+        return missing("its out directory is gone or a link");
+    }
+    let file = out.join(RESULT_FILE);
+    match fs::symlink_metadata(&file) {
+        Err(_) => return missing("it wrote no result.json"),
+        Ok(m) if is_link(&m) || !m.is_file() => return missing("its result.json is not a file"),
+        Ok(m) if m.len() > RESULT_MAX => return missing("its result.json is larger than 64 KiB"),
+        Ok(_) => {}
+    }
+    // Read no more than the cap: a process the item left running may still be writing.
+    let mut bytes = Vec::new();
+    let read = fs::File::open(&file).and_then(|f| f.take(RESULT_MAX + 1).read_to_end(&mut bytes));
+    if read.is_err() {
+        return missing("its result.json cannot be read");
+    }
+    if bytes.len() as u64 > RESULT_MAX {
+        return missing("its result.json is larger than 64 KiB");
+    }
+    let value = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|v| v.get("value").and_then(serde_json::Value::as_f64))
+        .filter(|v| v.is_finite());
+    match value {
+        Some(v) => ItemEnd::Value(v),
+        None => missing("its result.json has no finite number `value`"),
+    }
+}
+
+/// A fingerprint command's output from its log: at most [`FINGERPRINT_READ`] bytes read, secrets redacted, each line
+/// without control characters or trailing spaces, blank lines dropped, at most [`FINGERPRINT_MAX_CHARS`]
+/// characters.
+fn fingerprint_text(log: &Path) -> String {
+    let mut bytes = Vec::new();
+    if let Ok(f) = fs::File::open(log) {
+        let _ = f.take(FINGERPRINT_READ).read_to_end(&mut bytes);
+    }
+    let text = redact(&String::from_utf8_lossy(&bytes));
+    let lines: Vec<String> = text
+        .lines()
+        .map(|l| {
+            l.chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines.join("\n").chars().take(FINGERPRINT_MAX_CHARS).collect()
+}
+
+fn usage(msg: String) -> CasterError {
+    CasterError::new(ErrorCode::Usage, msg)
 }
 
 /// A fresh pinned handle on the tree at `dir`, refused unless the tree is its own: a real directory that is its

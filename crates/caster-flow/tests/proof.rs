@@ -1,17 +1,21 @@
 //! The proof subject and the persistent proof trees (docs/design/specialists.md §7.3 steps 2 and 4) on a
 //! FixtureRepo: the would-be merge commit, its conflicts, the trees' reset and their refusals, no lane hook running
-//! in them, the trusted overlay from the integration head, the sparse checkout of `[proof] unmeasured` and the Git
-//! LFS pointers left after it.
+//! in them, the trusted overlay from the integration head, the sparse checkout of `[proof] unmeasured`, the Git
+//! LFS pointers left after it, and the instrument runner (steps 5 and 6): the argv, the cleared environment, the
+//! timeout's tree kill, the result and the fingerprint.
 
 mod common;
 
 use caster_contracts::config::ProofSection;
-use caster_contracts::proof::ExamItem;
+use caster_contracts::proof::{ExamItem, ExamThreshold, ThresholdDirection};
 use caster_contracts::{CasterError, ErrorCode};
-use caster_flow::proof::{Harness, Prepared, ProofTree, ProofTrees, SubjectOutcome};
+use caster_flow::proof::{Harness, ItemCall, ItemEnd, Prepared, ProofTree, ProofTrees, SubjectOutcome};
+use caster_op::{Ctx, EnvFacts};
 use common::{World, config};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const LANE: &str = "lane/G1-S1";
 const LANE_REF: &str = "refs/heads/lane/G1-S1";
@@ -814,4 +818,472 @@ fn link_dir(target: &Path, link: &Path) -> bool {
 /// Removes the link itself, never what it points to.
 fn remove_link(link: &Path) {
     let _ = fs::remove_file(link).or_else(|_| fs::remove_dir(link));
+}
+
+// The instrument runner (§7.3 steps 5 and 6).
+
+const STEP: &str = "20260101-0001-proof-G1-S1";
+
+/// A context with the fixture's git variables, the runner's `PATH` and `SystemRoot` (an instrument needs a shell
+/// and its tools), and `extra`, none of which comes from this process's environment but those two.
+fn run_ctx(w: &World, extra: &[(&str, &str)]) -> Ctx {
+    let mut ctx = w.ctx();
+    let mut vars = ctx.env.vars.clone();
+    for (k, v) in caster_testkit::system_env() {
+        if k == "PATH" || k == "SystemRoot" {
+            vars.insert(k.to_string(), v.to_string_lossy().into_owned());
+        }
+    }
+    for (k, v) in extra {
+        vars.insert((*k).to_string(), (*v).to_string());
+    }
+    ctx.env = EnvFacts::from_vars(vars, false, false);
+    ctx
+}
+
+/// The proof trees of `w` (as [`trees`]) whose instruments see `run_ctx(w, extra)`'s environment.
+fn run_trees(w: &World, extra: &[(&str, &str)]) -> ProofTrees {
+    ProofTrees::new(&run_ctx(w, extra), w.root(), &w.repo.scratch().join("lanes"))
+}
+
+/// An armed item: `instrument` with `args` and a threshold.
+fn armed(instrument: &str, args: &str) -> ExamItem {
+    let mut i = item(instrument, &[], &[]);
+    i.args = args.to_string();
+    let mut t = ExamThreshold::default();
+    t.value = Some(1.0);
+    t.direction = Some(ThresholdDirection::LowerIsTighter);
+    i.threshold.insert("score_max".into(), t);
+    i
+}
+
+/// Commits `files` on `main` and prepares the headless tree at `main` for `items` under `proof`.
+fn prepared_at_main(
+    w: &World,
+    t: &ProofTrees,
+    files: &[(&str, &str)],
+    proof: &ProofSection,
+    items: &[(&str, &ExamItem)],
+) -> Prepared {
+    commit_main(w, files, "the harness");
+    let main = w.repo.sha("refs/heads/main");
+    prepare(w, t, &main, proof, items).expect("prepare")
+}
+
+fn call<'a>(name: &'a str, values: &'a BTreeMap<String, String>, timeout: Duration) -> ItemCall<'a> {
+    ItemCall {
+        step: STEP,
+        name,
+        values,
+        from: None,
+        seed: None,
+        timeout,
+    }
+}
+
+fn harness<'a>(p: &'a Prepared, proof: &'a ProofSection, items: &'a [(&'a str, &'a ExamItem)]) -> Harness<'a> {
+    Harness {
+        integration: &p.integration,
+        proof,
+        items,
+    }
+}
+
+#[test]
+fn instrument_runs_with_cleared_environment() {
+    let w = world();
+    let t = run_trees(&w, &[("CASTER_LEAK_PROBE", "leaked")]);
+    let mut proof = proof_with(&[INSTRUMENTS]);
+    proof.env = vec!["MODE=proof".into(), "TEMP=shared".into()];
+    let env_item = armed("tools/proof/env.sh", "{out}");
+    let items = [("alpha.env", &env_item)];
+    let script = "env > \"$1/env.txt\"\nprintf '{\"value\": 1.5}' > \"$CASTER_PROOF_OUT/result.json\"\n";
+    let p = prepared_at_main(&w, &t, &[("tools/proof/env.sh", script)], &proof, &items);
+    let none = BTreeMap::new();
+
+    let run = t
+        .run_item(
+            &p,
+            &harness(&p, &proof, &items),
+            &call("alpha.env", &none, Duration::from_secs(120)),
+        )
+        .expect("runs");
+    assert_eq!(run.end, ItemEnd::Value(1.5), "{run:?}");
+    let inv = run.invocation.expect("it ran");
+    assert_eq!(inv.cwd, p.dir);
+    let scratch = t.tmp_dir().join(STEP).join("alpha.env");
+    assert_eq!(
+        (inv.out.clone(), inv.temp.clone()),
+        (scratch.join("out"), scratch.join("temp"))
+    );
+    // The whole environment: the engine's PATH and SystemRoot, [proof] env, then a fresh TEMP that [proof] env
+    // does not replace, and the out directory.
+    let mut names: Vec<&str> = inv.env.iter().map(|(k, _)| k.as_str()).collect();
+    names.sort_unstable();
+    let mut want = vec!["CASTER_PROOF_OUT", "MODE", "PATH", "TEMP", "TMP", "TMPDIR"];
+    if caster_testkit::system_env().iter().any(|(k, _)| *k == "SystemRoot") {
+        want.push("SystemRoot");
+    }
+    want.sort_unstable();
+    assert_eq!(names, want);
+    let seen = read(&inv.out, "env.txt");
+    let lines: Vec<String> = seen.lines().map(|l| l.replace('\\', "/")).collect();
+    let has = |prefix: &str| lines.iter().any(|l| l.to_ascii_uppercase().starts_with(prefix));
+    assert!(lines.iter().any(|l| l == "MODE=proof"), "{seen}");
+    assert!(has("PATH="), "{seen}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("TEMP=") && l.ends_with("alpha.env/temp")),
+        "{seen}"
+    );
+    // Nothing else of the engine's environment, nor of this process's.
+    for leak in [
+        "CASTER_LEAK_PROBE=",
+        "CARGO_MANIFEST_DIR=",
+        "CARGO_PKG_NAME=",
+        "GIT_CONFIG_GLOBAL=",
+    ] {
+        assert!(!has(leak), "{leak} reached the instrument: {seen}");
+    }
+    assert!(inv.log.is_file());
+
+    // An item that is not armed runs nothing.
+    let mut bare = armed("tools/proof/env.sh", "{out}");
+    bare.threshold.clear();
+    let items = [("alpha.env", &bare)];
+    let run = t
+        .run_item(
+            &p,
+            &harness(&p, &proof, &items),
+            &call("alpha.env", &none, Duration::from_secs(60)),
+        )
+        .expect("refused as data");
+    assert_eq!(run.end, ItemEnd::NotArmed("it has no threshold".into()));
+    assert!(run.invocation.is_none());
+}
+
+#[test]
+fn instrument_value_counts_only_on_exit_zero() {
+    let w = world();
+    let t = run_trees(&w, &[]);
+    let proof = proof_with(&[INSTRUMENTS]);
+    let crash = armed("tools/proof/crash.sh", "{out}");
+    let nothing = armed("tools/proof/nothing.sh", "{out}");
+    let text = armed("tools/proof/text.sh", "{out}");
+    let ok = armed("tools/proof/ok.sh", "{out}");
+    let items = [
+        ("alpha.crash", &crash),
+        ("alpha.nothing", &nothing),
+        ("alpha.text", &text),
+        ("alpha.ok", &ok),
+    ];
+    let p = prepared_at_main(
+        &w,
+        &t,
+        &[
+            (
+                "tools/proof/crash.sh",
+                "printf '{\"value\": 0}' > \"$1/result.json\"\nexit 3\n",
+            ),
+            ("tools/proof/nothing.sh", "exit 0\n"),
+            (
+                "tools/proof/text.sh",
+                "printf '{\"value\": \"0.5\", \"pass\": true}' > \"$1/result.json\"\n",
+            ),
+            (
+                "tools/proof/ok.sh",
+                "printf '{\"value\": 0.25, \"pass\": false}' > \"$1/result.json\"\n",
+            ),
+        ],
+        &proof,
+        &items,
+    );
+    let h = harness(&p, &proof, &items);
+    let none = BTreeMap::new();
+    let end = |name: &str| {
+        t.run_item(&p, &h, &call(name, &none, Duration::from_secs(120)))
+            .expect("runs")
+            .end
+    };
+    assert_eq!(end("alpha.crash"), ItemEnd::Crashed("exit 3".into()));
+    assert!(matches!(end("alpha.nothing"), ItemEnd::Missing(_)));
+    assert!(matches!(end("alpha.text"), ItemEnd::Missing(_)));
+    // The value counts; the instrument's own `pass` does not.
+    assert_eq!(end("alpha.ok"), ItemEnd::Value(0.25));
+    // A tree prepared without the item runs nothing.
+    let other = armed("tools/proof/ok.sh", "{out}");
+    let more = [("alpha.ok", &ok), ("alpha.other", &other)];
+    let e = t
+        .run_item(
+            &p,
+            &harness(&p, &proof, &more),
+            &call("alpha.other", &none, Duration::from_secs(60)),
+        )
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+}
+
+#[test]
+fn item_arg_outside_scenes_is_refused() {
+    let w = world();
+    let t = run_trees(&w, &[]);
+    let proof = proof_with(&[INSTRUMENTS]);
+    let mut capture = armed("tools/proof/capture.sh", "--scene {scene} --out {out}");
+    capture.scenes = vec!["lookdev".into(), "zone1".into(), "-rf".into()];
+    let items = [("alpha.capture", &capture)];
+    let p = prepared_at_main(&w, &t, &[("tools/proof/capture.sh", "exit 0\n")], &proof, &items);
+    let h = harness(&p, &proof, &items);
+    let plan = |pairs: &[(&str, &str)]| {
+        let values: BTreeMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        t.stage_item(&p, &h, &call("alpha.capture", &values, Duration::from_secs(60)))
+    };
+
+    let inv = plan(&[("scene", "zone1")]).expect("a scene of the item");
+    assert_eq!(&inv.args[1..3], &["--scene".to_string(), "zone1".to_string()]);
+    for refused in [
+        &[("scene", "zone9")][..],
+        &[("scene", "Zone1")],
+        &[("scene", "-rf")],
+        &[("scene", "zone1 --x")],
+        &[("scene", "zone1"), ("out", "elsewhere")],
+        &[],
+    ] {
+        let e = plan(refused).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Usage, "{refused:?}: {e:?}");
+    }
+    // An item with `{scene}` and no scenes is not armed: nothing runs.
+    let mut unarmed = capture.clone();
+    unarmed.scenes.clear();
+    let items = [("alpha.capture", &unarmed)];
+    let values: BTreeMap<String, String> = [("scene".to_string(), "zone1".to_string())].into();
+    let run = t
+        .run_item(
+            &p,
+            &harness(&p, &proof, &items),
+            &call("alpha.capture", &values, Duration::from_secs(60)),
+        )
+        .expect("refused as data");
+    assert!(matches!(run.end, ItemEnd::NotArmed(_)), "{run:?}");
+}
+
+#[test]
+fn python_instrument_argv_is_isolated() {
+    let w = world();
+    // A stand-in interpreter on the PATH [proof] env sets, after a relative entry whose directory (the tree, when
+    // the instrument runs) holds a lane's decoy: the relative entry is skipped.
+    let bin = w.repo.scratch().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let exe = if cfg!(windows) { "python.exe" } else { "python3" };
+    fs::write(bin.join(exe), "").unwrap();
+    let path = std::env::join_paths([PathBuf::from("."), bin.clone()]).unwrap();
+    let t = run_trees(&w, &[]);
+    let mut proof = proof_with(&[INSTRUMENTS]);
+    proof.env = vec![format!("PATH={}", path.to_string_lossy())];
+    let input = "specialists/alpha/proof/data/levels.toml";
+    let mut measure = armed(
+        "tools/proof/measure.py",
+        "--scene {scene} --data {input:0} --seed {seed} --out={out}",
+    );
+    measure.scenes = vec!["lookdev".into()];
+    measure.inputs = vec![input.into()];
+    let items = [("alpha.measure", &measure)];
+    let p = prepared_at_main(
+        &w,
+        &t,
+        &[
+            ("tools/proof/measure.py", "print(1)\n"),
+            (input, "level = 1\n"),
+            (exe, "decoy\n"),
+        ],
+        &proof,
+        &items,
+    );
+    let values: BTreeMap<String, String> = [("scene".to_string(), "lookdev".to_string())].into();
+    let mut c = call("alpha.measure", &values, Duration::from_secs(60));
+    c.seed = Some(7);
+
+    let inv = t.stage_item(&p, &harness(&p, &proof, &items), &c).expect("plan");
+    assert_eq!(inv.program, bin.join(exe));
+    assert_eq!(
+        inv.args,
+        vec![
+            "-I".to_string(),
+            slash(&p.dir.join("tools/proof/measure.py")),
+            "--scene".into(),
+            "lookdev".into(),
+            "--data".into(),
+            slash(&p.dir.join(input)),
+            "--seed".into(),
+            "7".into(),
+            format!("--out={}", slash(&inv.out)),
+        ]
+    );
+    let get = |k: &str| inv.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    // The instrument's PATH keeps the absolute entries only.
+    assert_eq!(get("PATH"), Some(bin.to_string_lossy().into_owned()));
+    assert_eq!(get("CASTER_PROOF_OUT"), Some(slash(&inv.out)));
+    // `{seed}` with no seed is the caller's error, never a value the runner invents.
+    c.seed = None;
+    let e = t.stage_item(&p, &harness(&p, &proof, &items), &c).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+    // A [proof] env entry that is not KEY=VALUE.
+    c.seed = Some(7);
+    proof.env = vec!["NOEQUALS".into()];
+    let e = t.stage_item(&p, &harness(&p, &proof, &items), &c).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ConfigInvalid, "{e:?}");
+    // No interpreter on the proof PATH: nothing runs.
+    proof.env = vec![format!("PATH={}", w.repo.scratch().join("empty").to_string_lossy())];
+    c.seed = Some(7);
+    let e = t.stage_item(&p, &harness(&p, &proof, &items), &c).unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
+}
+
+#[test]
+fn instrument_with_unknown_extension_is_refused() {
+    let w = world();
+    let t = run_trees(&w, &[]);
+    let proof = proof_with(&[INSTRUMENTS]);
+    let cmd = armed("tools/proof/check.cmd", "{out}");
+    let upper = armed("tools/proof/check.PY", "{out}");
+    let bare = armed("tools/proof/check", "{out}");
+    let items = [("alpha.cmd", &cmd), ("alpha.upper", &upper), ("alpha.bare", &bare)];
+    let p = prepared_at_main(
+        &w,
+        &t,
+        &[
+            ("tools/proof/check.cmd", "exit 0\n"),
+            ("tools/proof/check.PY", "print(1)\n"),
+            ("tools/proof/check", "exit 0\n"),
+        ],
+        &proof,
+        &items,
+    );
+    let h = harness(&p, &proof, &items);
+    let none = BTreeMap::new();
+    for name in ["alpha.cmd", "alpha.upper", "alpha.bare"] {
+        let e = t
+            .run_item(&p, &h, &call(name, &none, Duration::from_secs(60)))
+            .unwrap_err();
+        assert_eq!(e.code, ErrorCode::PolicyDenied, "{name}: {e:?}");
+    }
+    assert!(!t.tmp_dir().join(STEP).join("alpha.cmd").exists());
+}
+
+#[test]
+fn instrument_reached_through_a_link_is_refused() {
+    let w = world();
+    let t = run_trees(&w, &[]);
+    let proof = proof_with(&[INSTRUMENTS]);
+    let mut judge = armed("tools/proof/judge.sh", "--sheet {from}/sheet.png --out {out}");
+    judge.from = "alpha.capture".into();
+    let items = [("alpha.judge", &judge)];
+    let p = prepared_at_main(
+        &w,
+        &t,
+        &[(
+            "tools/proof/judge.sh",
+            "exit 0
+",
+        )],
+        &proof,
+        &items,
+    );
+    let h = harness(&p, &proof, &items);
+    let none = BTreeMap::new();
+    let artifacts = w.repo.scratch().join("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+
+    let mut c = call("alpha.judge", &none, Duration::from_secs(60));
+    c.from = Some(&artifacts);
+    let inv = t.stage_item(&p, &h, &c).expect("stage");
+    assert_eq!(
+        inv.args[1..3],
+        ["--sheet".to_string(), format!("{}/sheet.png", slash(&artifacts))]
+    );
+    // `{from}` must be an absolute real directory.
+    let relative = Path::new("artifacts");
+    c.from = Some(relative);
+    assert_eq!(t.stage_item(&p, &h, &c).unwrap_err().code, ErrorCode::Usage);
+    c.from = None;
+    assert_eq!(t.stage_item(&p, &h, &c).unwrap_err().code, ErrorCode::Usage);
+
+    // Lane code that ran before turns the instrument's directory into a link to its own copy: refused, not followed.
+    let elsewhere = w.repo.scratch().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(
+        elsewhere.join("judge.sh"),
+        "echo lane
+",
+    )
+    .unwrap();
+    let tools = p.dir.join("tools").join("proof");
+    fs::remove_dir_all(&tools).unwrap();
+    if link_dir(&elsewhere, &tools) {
+        c.from = Some(&artifacts);
+        let e = t.stage_item(&p, &h, &c).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PolicyDenied, "{e:?}");
+        remove_link(&tools);
+    }
+}
+
+#[test]
+fn timed_out_instrument_tree_is_killed() {
+    let w = world();
+    let t = run_trees(&w, &[]);
+    let proof = proof_with(&[INSTRUMENTS]);
+    let slow = armed("tools/proof/slow.sh", "{out}");
+    let items = [("alpha.slow", &slow)];
+    // A grandchild that would write after the timeout, and a child that outlives it.
+    let script = "( sleep 3; echo late > \"$1/late.txt\" ) &\nsleep 30\n";
+    let p = prepared_at_main(&w, &t, &[("tools/proof/slow.sh", script)], &proof, &items);
+    let none = BTreeMap::new();
+
+    let started = Instant::now();
+    let run = t
+        .run_item(
+            &p,
+            &harness(&p, &proof, &items),
+            &call("alpha.slow", &none, Duration::from_secs(1)),
+        )
+        .expect("runs");
+    assert_eq!(run.end, ItemEnd::TimedOut, "{run:?}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+    let out = run.invocation.expect("it ran").out;
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(
+        !out.join("late.txt").exists(),
+        "a process of the item's tree outlived its timeout"
+    );
+}
+
+#[test]
+fn fingerprint_records_each_command() {
+    let w = world();
+    let t = run_trees(&w, &[]);
+    let mut proof = ProofSection::default();
+    proof.fingerprint = vec![
+        "git --version".into(),
+        "caster-no-such-tool --version".into(),
+        "git no-such-subcommand-xyz".into(),
+    ];
+
+    let f = t.fingerprint(STEP, &proof).expect("fingerprint");
+    assert!(f.os.ends_with(std::env::consts::ARCH), "{}", f.os);
+    let got: Vec<(&str, &str)> = f
+        .commands
+        .iter()
+        .map(|l| (l.command.as_str(), l.output.as_str()))
+        .collect();
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(got[0].0, "git --version");
+    assert!(got[0].1.starts_with("git version "), "{got:?}");
+    assert_eq!(got[1], ("caster-no-such-tool --version", "not found on the proof PATH"));
+    assert!(got[2].1.starts_with("exit 1: "), "{got:?}");
+    // It runs in its own scratch, never in a proof tree.
+    assert!(t.tmp_dir().join(STEP).join(".fingerprint").join("1.log").is_file());
+    // A program named by a relative path would be a file of some tree: refused.
+    proof.fingerprint = vec!["./tools/gpu --version".into()];
+    let e = t.fingerprint(STEP, &proof).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ConfigInvalid, "{e:?}");
 }

@@ -294,6 +294,13 @@ fn item_name(name: &str, specialist: &str, add: &mut dyn FnMut(&'static str, Str
     }
 }
 
+/// Why `p` is not one plain repository file path as `EX004` reads one (relative, `/`-separated, no `.` or `..`
+/// part, no `\`, `:` or `~`, no part ending in a dot or a space, no Windows device, no glob character), or `Ok`.
+/// The proof runner holds every path it hands an instrument to it.
+pub fn plain_path(p: &str) -> Result<(), String> {
+    spelled_plainly(p, false)
+}
+
 /// `EX004`: why `p` is not spelled as one plain repository path (a glob when `glob`), or `Ok`.
 fn spelled_plainly(p: &str, glob: bool) -> Result<(), String> {
     const DEVICES: [&str; 7] = ["con", "prn", "aux", "nul", "conin$", "conout$", "clock$"];

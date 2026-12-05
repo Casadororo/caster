@@ -699,6 +699,40 @@ result. The worker is no registry op, so no agent can call it, and a run the eng
    `SystemRoot`, a fresh `TEMP`, and `[proof] env`), Python with `-I`, in a Windows Job Object, with a per-item
    timeout. It writes `result.json {value}` and artifacts into a fresh directory
    outside the ops dir. A seed offset and camera jitter within the item's range are drawn and recorded.
+
+   As built (SP12.c, `crates/caster-flow/src/proof.rs`): `ProofTrees::stage_item(&Prepared, &Harness, &ItemCall
+   { step, name, values, from, seed, timeout })` makes the item's scratch fresh and returns what runs; `run_item`
+   runs it. The item must be one the tree was prepared for from the same integration head (`Prepared` records
+   both). Nothing runs for an item that is not armed (`not_armed`: no arguments, no threshold, or `{scene}` with no
+   `scenes`) or one in `unfetched` (`Missing`). Each word of `args` is filled: `{scene}` from `values` (only a key
+   the item's `args` holds, passing `arg_value_ok`, in `scenes`; the runner never picks one), `{out}` a fresh
+   `<worktrees>/.proof/tmp/<step>/<item>/out/` (beside `temp/` and `output.log`), `{from}` the absolute real
+   directory the caller names, `{input:N}` the tree's file, `{seed}` the caller's `u32` (no exam field gives a
+   range, so there is no jitter); paths are absolute and `/`-separated, and an instrument or input must be a plain
+   repository path (`caster_core::proof::plain_path`, as EX004) under a trusted path, reached through no link. The
+   program follows the exact extension: `.py` as `python -I` (`python3`, then `python`, off Windows), `.ps1` as
+   `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File` (`pwsh` off Windows; a client's default
+   `Restricted` would refuse every script, and a policy Group Policy sets still wins over the process's), `.sh` as
+   `sh` (else Git for Windows' own, else `/bin/sh`), `.exe` directly, any other refused (`POLICY_DENIED`); an
+   interpreter is looked for on the proof `PATH` only. The working directory is the tree. The environment is only
+   `PATH` (the one `[proof] env` sets, else the engine's, kept to its absolute entries, since a relative one would
+   name a directory of the tree), `SystemRoot`, the `[proof] env` entries, then `TEMP`, `TMP` and `TMPDIR` naming
+   the fresh `temp/` and `CASTER_PROOF_OUT` naming `{out}`, which no entry replaces (an item whose `args` has no
+   `{out}`, as a judge that only reads, still knows where to write). The instrument runs through
+   `caster_io::proc::run_tree`: stdout and stderr on the log, its process tree killed at the caller's timeout (no
+   exam field sets one): on Unix its own process group, killed again when it ends; on Windows `taskkill /T /F`,
+   which misses a process that left the tree or outlives a child that ended on its own (no Job Object without
+   `unsafe`). One the runner cannot start or wait for is its own `IO` error, not the item's end. It ends
+   `TimedOut`, `Crashed` (any code but 0, or killed: a value is then not read), `Missing` (exit 0 and no
+   `result.json` that is a file of at most 64 KiB holding a JSON object with a finite number `value`) or `Value`;
+   any other field, `pass` included, is ignored. The caller compares the value with the threshold. A producer's
+   lane code can rewrite the tree's trusted files for the items after it: the caller prepares the tree again before
+   each item. `ProofTrees::fingerprint(step, proof)` records `caster_io::proc::os_build` (the OS name, kernel
+   version and architecture, read without a process) and each `[proof] fingerprint` command's output (stdout and
+   stderr, trimmed, secrets redacted, 1,000 characters; `exit <n>: ` before it on another code, `timed out` after a
+   minute, `not found on the proof PATH`), each split on whitespace with no shell, its program a bare name on the
+   proof `PATH` (on Windows `<name>.exe`) or an absolute path (a relative one is `CONFIG_INVALID`), run like an
+   instrument in `.proof/tmp/<step>/.fingerprint/`, never in a tree.
 7. **Results.** The engine kills the job object's tree, hashes the artifacts, moves them to
    `@ops/evidence/<ID>/<sha>/<item>/` with a manifest, and compares `value` with the integration head's threshold
    itself; an instrument's own `pass` is ignored.

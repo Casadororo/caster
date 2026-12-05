@@ -98,6 +98,135 @@ pub fn run(program: &str, args: &[&str], o: &RunOpts) -> Result<Output, CasterEr
     execute(cmd, program, o.stdin.as_deref(), o.timeout)
 }
 
+/// Runs a program to completion as the root of a process tree that dies with it (a proof instrument, docs/design/
+/// specialists.md §7.3 step 6), its stdout and stderr written to `log` (created or truncated) instead of captured:
+/// the [`Output`] has no text. Its stdin is the null device; `o.stdin` is `USAGE`.
+///
+/// On Unix the child leads a process group of its own, killed whole at the timeout and again once the child has
+/// ended, so a process it left running ends with it. On Windows its tree is killed at the timeout (`taskkill /T
+/// /F`, while the child is not yet reaped, so its pid is still its own); a process that left the tree, or one still
+/// running when the child ends on its own, survives: that needs a Job Object, which safe Rust does not offer.
+/// Errors as [`run`]'s, and `IO` when `log` cannot be written.
+pub fn run_tree(program: &Path, args: &[String], o: &RunOpts, log: &Path) -> Result<Output, CasterError> {
+    let what = program.to_string_lossy();
+    if o.stdin.is_some() {
+        return Err(CasterError::new(
+            ErrorCode::Usage,
+            format!("{what}: a process tree run takes no stdin"),
+        ));
+    }
+    if let Some(dir) = &o.cwd
+        && !dir.is_dir()
+    {
+        return Err(CasterError::new(
+            ErrorCode::Io,
+            format!("cannot start {what}: no directory {}", dir.display()),
+        ));
+    }
+    let out = File::create(log).map_err(|e| err::io("cannot write", log, &e))?;
+    let errs = out.try_clone().map_err(|e| err::io("cannot write", log, &e))?;
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(out).stderr(errs);
+    if let Some(dir) = &o.cwd {
+        cmd.current_dir(dir);
+    }
+    apply_env(&mut cmd, &o.env);
+    hide_window(&mut cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let spawned = cmd.spawn();
+    // Closes this process's copies of the log handles.
+    drop(cmd);
+    let mut child = spawned.map_err(|e| spawn_error(&what, &e))?;
+    let pid = child.id();
+    let waited = wait_tree(&mut child, o.timeout);
+    // A member of the group still running ends now. While one is left the group's ID stays taken; when none is,
+    // the ID is free again only after the reap just done, and a new group would have to take it in between.
+    #[cfg(unix)]
+    kill_group(pid);
+    #[cfg(not(unix))]
+    let _ = pid;
+    let (status, timed_out) = waited?;
+    Ok(Output {
+        code: if timed_out { None } else { status.and_then(|s| s.code()) },
+        stdout: String::new(),
+        stderr: String::new(),
+        timed_out,
+    })
+}
+
+/// Waits for [`run_tree`]'s child, killing its tree at the deadline. Returns its status (none when killed) and
+/// whether it timed out. When it cannot be waited for, its tree is killed before the error returns.
+fn wait_tree(child: &mut Child, timeout: Option<Duration>) -> Result<(Option<ExitStatus>, bool), CasterError> {
+    let failed = |child: &mut Child, e: std::io::Error| {
+        #[cfg(unix)]
+        kill_group(child.id());
+        kill_tree(child);
+        let _ = child.wait();
+        CasterError::new(ErrorCode::Io, format!("cannot wait for a child: {}", err::kind(&e)))
+    };
+    let Some(timeout) = timeout else {
+        return match child.wait() {
+            Ok(s) => Ok((Some(s), false)),
+            Err(e) => Err(failed(child, e)),
+        };
+    };
+    let deadline = Instant::now() + timeout;
+    let mut nap = Duration::from_millis(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok((Some(status), false)),
+            Ok(None) => {}
+            Err(e) => return Err(failed(child, e)),
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            #[cfg(unix)]
+            kill_group(child.id());
+            kill_tree(child);
+            let _ = child.wait();
+            return Ok((None, true));
+        }
+        thread::sleep(nap.min(deadline - now));
+        nap = (nap * 2).min(Duration::from_millis(50));
+    }
+}
+
+/// Kills the process group `pid` leads ([`run_tree`]'s child), best effort.
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    let group = format!("-{pid}");
+    let mut cmd = Command::new("kill");
+    cmd.args(["-s", "KILL", "--", group.as_str()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(mut killer) = cmd.spawn() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match killer.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let _ = killer.kill();
+        let _ = killer.wait();
+    }
+}
+
+/// The operating system and its build, for a proof receipt's fingerprint: `<name>; kernel <version>; <arch>`
+/// (`Windows 11 Pro; kernel 26300; x86_64`), `unknown` for a part the system does not give. Read from the system,
+/// no process started.
+pub fn os_build() -> String {
+    use sysinfo::System;
+    let name = System::long_os_version().unwrap_or_else(|_| "unknown".into());
+    let kernel = System::kernel_version().unwrap_or_else(|_| "unknown".into());
+    format!("{name}; kernel {kernel}; {}", std::env::consts::ARCH)
+}
+
 /// Starts a program that outlives this process, with stdout and stderr appended to `log`, and returns its pid.
 /// Unix: a process group of its own (`setpgid`, the part of `setsid` that safe Rust offers). Windows:
 /// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`, retried without breakaway when the
@@ -564,6 +693,39 @@ mod tests {
         assert_eq!(out.code, None);
         assert!(!out.success());
         assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn io_run_tree_logs_output_and_kills_at_timeout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("out.log");
+        let (prog, args) = shell("echo logged&& exit 2");
+        let out = run_tree(Path::new(&prog), &args, &RunOpts::default(), &log).unwrap();
+        assert_eq!((out.code, out.timed_out), (Some(2), false));
+        assert!(out.stdout.is_empty());
+        assert!(fs::read_to_string(&log).unwrap().contains("logged"));
+
+        let (prog, args) = shell(if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >NUL"
+        } else {
+            "sleep 30"
+        });
+        let o = RunOpts {
+            timeout: Some(Duration::from_millis(300)),
+            ..RunOpts::default()
+        };
+        let started = Instant::now();
+        let out = run_tree(Path::new(&prog), &args, &o, &log).unwrap();
+        assert!(out.timed_out && out.code.is_none(), "{out:?}");
+        assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+        let fed = RunOpts {
+            stdin: Some(Vec::new()),
+            ..RunOpts::default()
+        };
+        assert_eq!(
+            run_tree(Path::new(&prog), &args, &fed, &log).unwrap_err().code,
+            ErrorCode::Usage
+        );
     }
 
     #[test]

@@ -220,7 +220,7 @@ pub(crate) fn sh_program() -> &'static str {
 }
 
 /// Git for Windows' own `sh.exe`, found from `git --exec-path` (`<root>/mingw64/libexec/git-core`).
-fn git_bundled_sh() -> Option<String> {
+pub(crate) fn git_bundled_sh() -> Option<String> {
     let opts = RunOpts {
         timeout: Some(Duration::from_secs(10)),
         ..RunOpts::default()
