@@ -136,7 +136,7 @@ fn engine_with_env(project: &Project, agents: ClaudeAgents, queue: &Queue, extra
 /// The silence that stalls a run in these tests. A stall is a real timeout, so it stays a duration: long enough
 /// that a run the test expects to speak (a resume that streams at once) still starts, spawns and writes its first
 /// line before it on a machine running other tests, while the tests' silent fakes (60 s between lines) stall it.
-const STALL: Duration = Duration::from_secs(6);
+const STALL: Duration = Duration::from_secs(15);
 
 /// How long a test waits for a process or a file an event makes appear (a pid file, a process's end): an upper
 /// bound for a loaded machine, not a pause; the wait ends at the event.
@@ -3527,7 +3527,7 @@ fn a_usage_limit_holds_agent_steps_until_the_reset() {
     project.push();
     // Far enough ahead that a loaded machine still sees the cut before the reset: the worktree and the first
     // launch can take several seconds when other builds share the CPU.
-    let reset_at = chrono::Utc::now().timestamp() + 30;
+    let reset_at = chrono::Utc::now().timestamp() + 60;
     let reset = chrono::DateTime::from_timestamp(reset_at, 0).unwrap();
     let queue = Queue::new(&project);
     let mut cut = result(&format!("Claude AI usage limit reached|{reset_at}"), None);
@@ -3577,10 +3577,14 @@ fn a_usage_limit_holds_agent_steps_until_the_reset() {
     assert_eq!(shown, reset);
 
     // While the limit holds, no agent step starts: the second slice does not launch, the cut one does not resume.
-    // The checks stop 6 s before the reset, so a test thread that a loaded machine pauses for a second or two
-    // still ticks before it.
+    // The checks stop 6 s before the reset, and only a tick that ends before the reset proves the hold: a tick reads
+    // the clock after its reconcile and its view, which a loaded machine can stretch past the reset, and the step
+    // such a tick resumes is the engine keeping time.
     while chrono::Utc::now() < reset - chrono::Duration::seconds(6) {
         engine.tick().unwrap();
+        if chrono::Utc::now() >= reset {
+            break;
+        }
         assert!(build_of(&project, S2).is_none(), "no launch under the limit");
         assert_eq!(queue.left(), 2, "no run started under the limit");
         assert_eq!(build_of(&project, S1).unwrap().state, StepState::Limited);
