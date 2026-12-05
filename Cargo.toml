@@ -20,6 +20,15 @@ dbg_macro = "deny"
 lto = "thin"
 strip = true
 
+# Line tables only: panics and backtraces keep file and line, and a test binary's debug info is a fraction of the
+# full one (every lane keeps a build of the whole workspace, and its pdbs filled hundreds of GB). Dependencies carry
+# none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # The pre-commit hook runs a debug xtask (`genericity --staged`); these keep its scan under a second.
 [profile.dev.package.sha2]
 opt-level = 3
