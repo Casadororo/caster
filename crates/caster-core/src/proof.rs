@@ -1034,6 +1034,124 @@ pub fn stale(
     out
 }
 
+// ───────────────────────────── an exam at the integration head that cannot be used (EXAM_INVALID)
+
+/// An exam at the integration head that cannot be used (docs/design/specialists.md §7.5, `EXAM_INVALID`): no exam to
+/// its readers (not a regular file, too large, not parsing), or one that parses with lint findings ([`lint`]) against
+/// the config committed there. An owner's commit puts one there, of the exam or of `caster.toml` (an `owns` that now
+/// covers an item's `inputs`): no merge linted it against that config.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Unusable {
+    /// Its parse, when it parses.
+    pub exam: Option<Exam>,
+    /// Why it cannot be used: why it is no exam, or each lint finding.
+    pub problems: Vec<String>,
+}
+
+/// The exams of `read` that cannot be used under `cfg`, the config committed at the integration head, by specialist.
+/// `read` is each specialist's exam there as the readers find it (`caster_state::proof::exams_read_at`, the merge's
+/// `exams_read_at`): parsed, or why it is no exam. A parsed exam the lint finds nothing in is usable, and left out.
+pub fn unusable(read: &BTreeMap<String, Result<Exam, String>>, cfg: &ProjectConfig) -> BTreeMap<String, Unusable> {
+    let mut out = BTreeMap::new();
+    for (specialist, r) in read {
+        let u = match r {
+            Err(why) => Unusable {
+                exam: None,
+                problems: vec![why.clone()],
+            },
+            Ok(exam) => {
+                let found = lint(exam, cfg, specialist);
+                if found.is_empty() {
+                    continue;
+                }
+                Unusable {
+                    exam: Some(exam.clone()),
+                    problems: found.iter().map(ToString::to_string).collect(),
+                }
+            }
+        };
+        out.insert(specialist.clone(), u);
+    }
+    out
+}
+
+impl Unusable {
+    /// What of a slice's work this exam, `specialist`'s at the integration head, guards, in words (the first found);
+    /// `None` when it guards none of it. Fail closed but narrow: the work its front and its items would take part in
+    /// through [`select`], read without trusting the exam's quiet marks, and nothing else:
+    ///
+    /// - a path of the slice's diff (`paths`) in one of the specialist's class paths in `cfg` (the integration head's
+    ///   config), whether the exam has that class or not;
+    /// - a path in an item's `affected_by`, an item that declares none affected by the specialist's `owns` and the
+    ///   Head's (by any path when `cfg` has no such specialist), as [`select`] reads it; an exam that does not parse
+    ///   by that default;
+    /// - the plan entry's class (`class`) being one of the specialist's classes, in `cfg` or in the exam;
+    /// - a brief's `proof:` line (`lines`) naming an item of the specialist.
+    ///
+    /// Paths match as [`select`] matches them.
+    pub fn guards(
+        &self,
+        cfg: &ProjectConfig,
+        specialist: &str,
+        paths: &[String],
+        class: &str,
+        lines: &[ProofLine],
+    ) -> Option<String> {
+        let section = cfg.specialists.get(specialist);
+        if let Some(s) = section {
+            for (name, c) in &s.classes {
+                if let Some(p) = touched(&c.paths, paths) {
+                    return Some(format!("{p} is in the paths of {specialist}'s class {name}"));
+                }
+            }
+        }
+        let default = || -> Option<String> {
+            match section {
+                Some(s) => {
+                    let head_owns: &[String] = cfg.specialists.get(crate::owner::HEAD).map_or(&[], |h| &h.owns);
+                    touched(&s.owns, paths)
+                        .or_else(|| touched(head_owns, paths))
+                        .map(|p| format!("{p} is in {specialist}'s owns or the Head's, the default affected_by"))
+                }
+                None => paths.first().map(|p| {
+                    format!("{p} changes, and {specialist} is no specialist of caster.toml: any change moves its items")
+                }),
+            }
+        };
+        match &self.exam {
+            None => {
+                if let Some(why) = default() {
+                    return Some(why);
+                }
+            }
+            Some(exam) => {
+                for (name, item) in &exam.items {
+                    let why = if item.affected_by.iter().any(|g| !g.trim().is_empty()) {
+                        touched(&item.affected_by, paths).map(|p| format!("{p} is in the affected_by of {name}"))
+                    } else {
+                        default()
+                    };
+                    if why.is_some() {
+                        return why;
+                    }
+                }
+            }
+        }
+        let planned = class.trim();
+        let theirs = section.is_some_and(|s| s.classes.contains_key(planned))
+            || self.exam.as_ref().is_some_and(|e| e.classes.contains_key(planned));
+        if !planned.is_empty() && theirs {
+            return Some(format!("its plan entry's class {planned} is {specialist}'s"));
+        }
+        lines
+            .iter()
+            .map(|l| l.item.trim())
+            .find(|item| item.split_once('.').is_some_and(|(s, _)| s == specialist))
+            .map(|item| format!("its brief asks for {item}"))
+    }
+}
+
 // ───────────────────────────── the engine's judgement
 
 /// Whether a run's `value` meets its item's threshold (docs/design/specialists.md §7.3 step 7): the engine's
@@ -2174,5 +2292,96 @@ args       = "--out {out}"
             why.iter().any(|w| w.ends_with("is selected now and did not run")),
             "{why:?}"
         );
+    }
+
+    #[test]
+    fn unusable_head_exam_guards_its_front_and_its_items_only() {
+        let c = cfg();
+        // What the readers found at the head: alpha's exam lints clean, the Head's does not parse, gamma's parses but
+        // the config has no gamma (EX014); then alpha's with an instrument outside `[proof] instrument_paths` (EX006).
+        let outside = SEL.replace("tools/proof/stats.py", "src/alpha/stats.py");
+        let read: BTreeMap<String, Result<Exam, String>> = BTreeMap::from([
+            ("alpha".to_string(), Ok(exam(SEL))),
+            ("head".to_string(), Err("does not parse: items = [".to_string())),
+            ("gamma".to_string(), Ok(exam(HEAD_EXAM))),
+        ]);
+        let bad = unusable(&read, &c);
+        assert_eq!(bad.keys().collect::<Vec<_>>(), ["gamma", "head"]);
+        assert_eq!(bad["head"].exam, None);
+        assert_eq!(bad["head"].problems, ["does not parse: items = ["]);
+        assert!(bad["gamma"].problems.iter().any(|p| p.starts_with("EX014")), "{bad:?}");
+        let lint_bad = unusable(&BTreeMap::from([("alpha".to_string(), Ok(exam(&outside)))]), &c);
+        assert!(
+            lint_bad["alpha"].problems.iter().any(|p| p.starts_with("EX006")),
+            "{lint_bad:?}"
+        );
+
+        let guards = |u: &Unusable, specialist: &str, paths: &[&str], class: &str, lines: &[ProofLine]| {
+            let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+            u.guards(&c, specialist, &paths, class, lines)
+        };
+        // An exam that does not parse guards by the default: the specialist's owns and the Head's.
+        let head = &bad["head"];
+        let why = guards(head, "head", &["docs/a.md", "src/core/x.rs"], "", &[]).expect("the Head's owns");
+        assert!(
+            why.contains("src/core/x.rs") && why.contains("default affected_by"),
+            "{why}"
+        );
+        assert_eq!(guards(head, "head", &["docs/a.md"], "", &[]), None, "nothing else");
+        let as_alpha = Unusable {
+            exam: None,
+            problems: vec!["does not parse".into()],
+        };
+        assert!(
+            guards(&as_alpha, "alpha", &["src/alpha/ui/x.rs"], "", &[]).is_some(),
+            "alpha's owns"
+        );
+        assert!(
+            guards(&as_alpha, "alpha", &["src/core/y.rs"], "", &[]).is_some(),
+            "and the Head's"
+        );
+        assert_eq!(guards(&as_alpha, "alpha", &["assets/z.png"], "", &[]), None);
+
+        // A parsed exam guards by each item's affected_by (the default where it declares none) and its class paths.
+        let alpha = &lint_bad["alpha"];
+        let mut narrow = c.clone();
+        narrow.specialists.get_mut("alpha").expect("alpha").owns = vec!["unused/**".into()];
+        narrow.specialists.get_mut("head").expect("head").owns = vec!["unused-head/**".into()];
+        let paths = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let why = alpha
+            .guards(&narrow, "alpha", &paths(&["src/core/stats/a.rs"]), "", &[])
+            .expect("alpha.stats's affected_by");
+        assert!(why.contains("affected_by of alpha.stats"), "{why}");
+        let why = alpha
+            .guards(&narrow, "alpha", &paths(&["src/alpha/core/k.rs"]), "", &[])
+            .expect("the class paths");
+        assert!(why.contains("class core"), "{why}");
+        assert_eq!(alpha.guards(&narrow, "alpha", &paths(&["docs/a.md"]), "", &[]), None);
+        // Its front's planned work and a brief line naming its item, whatever the diff touches.
+        let why = alpha
+            .guards(&narrow, "alpha", &paths(&["docs/a.md"]), "core", &[])
+            .expect("the plan class");
+        assert!(why.contains("plan entry's class core"), "{why}");
+        assert_eq!(
+            alpha.guards(&narrow, "alpha", &paths(&["docs/a.md"]), "other", &[]),
+            None
+        );
+        let why = alpha
+            .guards(
+                &narrow,
+                "alpha",
+                &paths(&["docs/a.md"]),
+                "",
+                &[line("alpha.stats", &[])],
+            )
+            .expect("the brief line");
+        assert!(why.contains("its brief asks for alpha.stats"), "{why}");
+        assert_eq!(
+            alpha.guards(&narrow, "alpha", &paths(&["docs/a.md"]), "", &[line("head.check", &[])]),
+            None
+        );
+        // An exam of no configured specialist: an undeclared item is moved by any change, as `select` reads it.
+        assert!(guards(&bad["gamma"], "gamma", &["docs/a.md"], "", &[]).is_some());
+        assert_eq!(guards(&bad["gamma"], "gamma", &[], "", &[]), None);
     }
 }

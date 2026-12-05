@@ -3397,3 +3397,201 @@ fn blocked_slice_is_refused_even_with_a_claimed_receipt() {
     assert!(proof_blockers(&w, ID).is_empty());
     w.stage(ID).expect("a passed receipt lifts the block");
 }
+
+// EXAM_INVALID at the integration head (SP14.c, docs/design/specialists.md §7.5): an exam an owner's commit left there
+// that does not parse, or that no longer lints against caster.toml there, refuses every slice whose work it guards
+// (its specialist's class paths and its items' `affected_by`; when it does not parse, the specialist's `owns` and the
+// Head's), and nothing else. No Allow lifts it; the owner fixes the exam or caster.toml on the integration branch.
+
+/// A pushed repository of [`charter_config`] (with `cfg` in its place when given) whose integration head holds `exam`
+/// as alpha's exam (an owner's commit, which no merge linted), with one reviewed lane per `(slice, files)`.
+fn head_exam_world(cfg: Option<&str>, exam: &str, lanes: &[(&str, &[(&str, &str)])]) -> World {
+    let mut repo = caster_testkit::FixtureRepo::new("main").config(&charter_config());
+    for (id, _) in lanes {
+        repo = repo.brief(id);
+    }
+    repo.write(ALPHA_EXAM_PATH, exam);
+    if let Some(cfg) = cfg {
+        repo.write("caster.toml", cfg);
+    }
+    repo.git(&["add", "--", ALPHA_EXAM_PATH, "caster.toml"]);
+    let mut repo = repo
+        .commit("Owner 2026-01-01: the exam of alpha", &[("Caster-Stage", "owner")])
+        .push();
+    for (id, files) in lanes {
+        repo = repo.lane(id, files);
+    }
+    let w = World::new(repo);
+    for (id, _) in lanes {
+        reviewed(&w, id);
+    }
+    w
+}
+
+/// An unparsable exam at the integration head refuses a slice touching its specialist's `owns`, and one touching the
+/// Head's (the default `affected_by` when the exam cannot say more), at stage, under `--plan` without a record and
+/// otherwise recorded at the lane head with the exam's path; `merge plan` shows it and no Allow lifts it. `merge
+/// finish` judges again what the commit carries: a guarded path written after the stage is refused. A charter slice
+/// that carries a new exam is judged on it instead; the owner's commit of a fixed exam lifts the refusal.
+#[test]
+fn unparseable_exam_at_integration_head_refuses_touching_slices() {
+    const OWNED: &str = "DOC1-S1";
+    const HEAD: &str = "CORE1-S1";
+    const ASIDE: &str = "DOC1-S2";
+    const FIX: &str = "DOC0-S1";
+    let w = head_exam_world(
+        None,
+        "items = [\n",
+        &[
+            (OWNED, &[("docs/guide/a.md", "guide\n")]),
+            (HEAD, &[("src/core/x.rs", "core\n")]),
+            (ASIDE, &[("notes/a.md", "a note\n")]),
+            (FIX, &[(ALPHA_EXAM_PATH, ALPHA_EXAM)]),
+        ],
+    );
+    for (id, touched) in [(OWNED, "docs/guide/a.md"), (HEAD, "src/core/x.rs")] {
+        let lane = w.repo.lane_head(id).unwrap().to_string();
+        let before = refusals_of(&w, id);
+        assert_eq!(code(stage_plan_only(&w, id)), ErrorCode::ExamInvalid, "{id}");
+        assert_eq!(refusals_of(&w, id), before, "nothing recorded under --plan");
+        let e = w.stage(id).unwrap_err();
+        assert_eq!(
+            (e.code, e.code.exit_code()),
+            (ErrorCode::ExamInvalid, 6),
+            "{}",
+            e.message
+        );
+        for want in [
+            ALPHA_EXAM_PATH,
+            "does not parse",
+            touched,
+            "default affected_by",
+            "fixed on the integration branch",
+        ] {
+            assert!(e.message.contains(want), "{id} {want}: {}", e.message);
+        }
+        assert!(e.remediation.is_none(), "no Allow command for a refusal no Allow lifts");
+        assert_eq!(
+            refusals_of(&w, id).pop(),
+            Some((
+                "merge.stage".to_string(),
+                "EXAM_INVALID".to_string(),
+                vec![ALPHA_EXAM_PATH.to_string()],
+                lane.clone()
+            ))
+        );
+        let row = &w.plan(&[id]).unwrap().rows[0];
+        assert!(
+            row.blockers
+                .iter()
+                .any(|b| b.contains("EXAM_INVALID") && b.contains("cannot be used guards its work")),
+            "{id}: {:?}",
+            row.blockers
+        );
+        w.allow_protected_at(id, &lane, &["specialists/alpha/**"]);
+        w.allow_protected(id, &[]);
+        assert_eq!(code(w.stage(id)), ErrorCode::ExamInvalid, "{id}: no Allow lifts it");
+        assert!(read_lock(&w.ops).unwrap().is_none());
+        assert_eq!(w.dirty(), "", "nothing was picked");
+    }
+
+    // Finish judges what the commit carries: a guarded path written after the stage of an unguarded slice.
+    w.stage(ASIDE).expect("work the exam does not guard stages");
+    w.repo.write("docs/guide/late.md", "written by a conflict resolution\n");
+    w.repo.git(&["add", "--", "docs/guide/late.md"]);
+    let source = w.repo.lane_head(ASIDE).unwrap().to_string();
+    let e = w.finish(ASIDE).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ExamInvalid, "{}", e.message);
+    assert!(e.message.contains("docs/guide/late.md"), "{}", e.message);
+    assert!(w.gate.calls().is_empty(), "nothing ran");
+    assert_eq!(
+        refusals_of(&w, ASIDE).pop(),
+        Some((
+            "merge.finish".to_string(),
+            "EXAM_INVALID".to_string(),
+            vec![ALPHA_EXAM_PATH.to_string()],
+            source
+        ))
+    );
+    w.abort(ASIDE).expect("the abort passes");
+
+    // The charter slice that carries a new exam is judged on that exam, not refused for the head's: the protected
+    // check comes next, then the ratchet, which leaves the change of an exam that does not parse to the owner.
+    w.open_charter(FIX, "alpha");
+    let fix = w.repo.lane_head(FIX).unwrap().to_string();
+    assert_eq!(code(w.stage(FIX)), ErrorCode::ProtectedPathTouched);
+    w.allow_protected_at(FIX, &fix, &["specialists/alpha/**"]);
+    assert_eq!(code(w.stage(FIX)), ErrorCode::Ratchet);
+    // The owner's commit fixes the exam on the integration branch: the owned work is no longer refused for it.
+    w.repo.write(ALPHA_EXAM_PATH, ALPHA_EXAM);
+    w.repo.git(&["add", "--", ALPHA_EXAM_PATH]);
+    w.repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-02: fix the exam\n\nCaster-Stage: owner",
+    ]);
+    assert_ne!(
+        code(w.stage(HEAD)),
+        ErrorCode::ExamInvalid,
+        "the head's exam is usable now"
+    );
+}
+
+/// An unparsable exam at the integration head refuses nothing it does not guard: a slice touching another
+/// specialist's paths and one touching no specialist's are ready in `merge plan`, stage and finish.
+#[test]
+fn unparseable_exam_leaves_unrelated_slices_mergeable() {
+    const OTHER: &str = "ART1-S1";
+    const NOBODY: &str = "DOC1-S3";
+    let w = head_exam_world(
+        None,
+        "[items.\"alpha.style\"]\nkind = 3\n",
+        &[
+            (OTHER, &[("assets/a.png", "png\n")]),
+            (NOBODY, &[("notes/b.md", "b\n")]),
+        ],
+    );
+    let plan = w.plan(&[OTHER, NOBODY]).unwrap();
+    assert!(plan.rows.iter().all(|r| r.ready), "{:?}", plan.rows);
+    for id in [OTHER, NOBODY] {
+        w.stage(id).expect("the stage passes");
+        w.finish(id).expect("the finish passes");
+    }
+    assert!(refusals_of(&w, OTHER).is_empty() && refusals_of(&w, NOBODY).is_empty());
+}
+
+/// An owner's change of caster.toml can make the integration head's exam invalid without touching it (here
+/// `[proof] instrument_paths` no longer covers its instrument, EX006): the exam parses, and every item's `affected_by`
+/// guards, each refusal naming the finding; work outside it merges.
+#[test]
+fn head_exam_made_invalid_by_owner_config_change_refuses_its_work() {
+    const GUARDED: &str = "DOC1-S1";
+    const FREE: &str = "DOC1-S2";
+    let narrowed = charter_config().replace(
+        "instrument_paths = [\"bench/judges/**\"]",
+        "instrument_paths = [\"bench/other/**\"]",
+    );
+    assert_ne!(narrowed, charter_config());
+    let exam = format!("{ALPHA_EXAM}affected_by = [\"docs/guide/tone/**\"]\n");
+    let w = head_exam_world(
+        Some(&narrowed),
+        &exam,
+        &[
+            (GUARDED, &[("docs/guide/tone/a.md", "tone\n")]),
+            (FREE, &[("docs/guide/b.md", "outside the item's affected_by\n")]),
+        ],
+    );
+    let e = w.stage(GUARDED).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ExamInvalid, "{}", e.message);
+    for want in [
+        "EX006",
+        "bench/judges/style.py",
+        "affected_by of alpha.style",
+        "docs/guide/tone/a.md",
+    ] {
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+    w.stage(FREE).expect("work the declared affected_by leaves out stages");
+    w.finish(FREE).expect("and merges");
+}

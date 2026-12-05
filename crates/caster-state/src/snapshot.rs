@@ -296,6 +296,8 @@ fn build_card(
         || !card.owner.gates_waiting.is_empty()
         || !card.owner.protected_waiting.is_empty()
         || budget.verdict == caster_contracts::economy::Verdict::Hold
+        // Every owner card of `next`: a question, a gate, or an exam at the integration head that holds work (SP14.c).
+        || actions.iter().any(|a| a.kind == ActionKind::AskOwner)
         || slices
             .iter()
             .any(|s| s.row.flags.contains(&Flag::Rejected) && !s.row.flags.contains(&Flag::Diagnose));

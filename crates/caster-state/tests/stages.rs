@@ -329,16 +329,36 @@ fn exam(affected_by: &str) -> String {
     )
 }
 
-/// Commits `alpha`'s exam on the integration branch, the main checkout's branch.
-fn with_exam(w: &World, affected_by: &str) {
-    w.repo.write("specialists/alpha/proof/exam.toml", &exam(affected_by));
-    w.repo.git(&["add", "--", "specialists"]);
+/// A config (schema 2) with the Head and `alpha`, which owns `src/**`, with `proof` as its `[proof]` section: alpha's
+/// exam lints clean against it when `proof` puts its instrument under `[proof] instrument_paths`.
+fn team_config(proof: &str) -> String {
+    config(&format!(
+        "{proof}\n\n[specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\n\n[specialists.alpha]\n\
+         slices = [\"DOC*\"]\ncharter = \"DOC0\"\nowns = [\"src/**\"]\n"
+    ))
+    .replacen("schema = 1", "schema = 2", 1)
+}
+
+/// The `[proof]` section alpha's exam lints clean under.
+const PROOF_PATHS: &str = "[proof]\ninstrument_paths = [\"tools/proof/**\"]";
+
+/// Commits `text` as `alpha`'s exam on the integration branch, the main checkout's branch, with `cfg` as caster.toml:
+/// an owner's commit, which no merge lints.
+fn owner_commits_exam(w: &World, cfg: &str, text: &str) {
+    w.repo.write("caster.toml", cfg);
+    w.repo.write("specialists/alpha/proof/exam.toml", text);
+    w.repo.git(&["add", "--", "specialists", "caster.toml"]);
     w.repo.git(&[
         "commit",
         "-q",
         "-m",
         "Owner 2026-01-01: alpha's exam\n\nCaster-Stage: owner",
     ]);
+}
+
+/// Commits `alpha`'s exam, affected by `affected_by`, on the integration branch, with a config it lints clean under.
+fn with_exam(w: &World, affected_by: &str) {
+    owner_commits_exam(w, &team_config(PROOF_PATHS), &exam(affected_by));
 }
 
 /// The kinds `next` ranks for the slice.
@@ -504,7 +524,14 @@ fn second_failed_proof_round_flags_slice_blocked() {
     let w = World::new(repo);
     let head = w.repo.lane_head(ID).unwrap().to_string();
     w.gate_pass(&head);
-    with_exam(&w, "src/**");
+    // The exam lints clean against the test's own team, with the `[proof]` section it needs (SP14.c).
+    let cfg = config(&format!(
+        "{PROOF_PATHS}
+
+{team}"
+    ))
+    .replacen("schema = 1", "schema = 2", 1);
+    owner_commits_exam(&w, &cfg, &exam("src/**"));
     assert_eq!(ranked(&w), [ActionKind::Proof]);
     // Round one fails, and its re-run on the same lane head fails again: one round, the review runs.
     let first = receipt_now(&w, "20260101-0001-proof-G1-S1", ReceiptLabel::Failed, 1);
@@ -721,4 +748,46 @@ fn stale_receipt_reruns_proof_only() {
     proved(&w, "20260101-0002-proof-G1-S1", &lane, &head);
     assert_eq!(w.repo.lane_head(ID), Some(lane.as_str()), "no lane commit");
     assert_eq!(ranked(&w), [ActionKind::Merge], "the same review merges");
+}
+
+/// SP14.c (`EXAM_INVALID` at the integration head): an exam an owner's commit left there that does not parse, or that
+/// no longer lints against caster.toml there, holds the work it guards: no proof, review or merge of the slice ranks,
+/// and `next` raises one owner card naming the exam, its problems and the slice, whose `do` is a `merge plan` read.
+/// Once the owner fixes it, the proof is due again.
+#[test]
+fn invalid_head_exam_holds_work_with_one_owner_card() {
+    use caster_contracts::state::{ActionKind, NextAction};
+    let w = reviewed();
+    let cards_of = |w: &World| -> Vec<NextAction> {
+        caster_state::next(&w.ctx(), 50)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.kind == ActionKind::AskOwner && a.why.contains("EXAM_INVALID"))
+            .collect()
+    };
+    // It does not parse: alpha's owns (the default affected_by) cover the slice's work.
+    owner_commits_exam(&w, &team_config(PROOF_PATHS), "items = [\n");
+    assert_eq!(ranked(&w), [], "no proof, review or merge while the exam holds it");
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert_eq!(view.proof.held.get(ID), Some(&vec!["alpha".to_string()]));
+    assert!(view.proof.due.is_empty(), "{:#?}", view.proof);
+    let cards = cards_of(&w);
+    assert_eq!(cards.len(), 1, "{cards:#?}");
+    for want in ["specialists/alpha/proof/exam.toml", "does not parse", ID, "owner fixes"] {
+        assert!(cards[0].why.contains(want), "{want}: {}", cards[0].why);
+    }
+    assert_eq!(cards[0].id, None);
+    assert_eq!(cards[0].do_.cmd.as_deref(), Some("caster merge plan G1-S1"));
+    assert!(caster_state::card(&w.ctx()).unwrap().owner.needs_owner);
+
+    // It parses, and an owner change of caster.toml makes it invalid: its instrument is outside the instrument paths.
+    owner_commits_exam(&w, &team_config(""), &exam("src/**"));
+    assert_eq!(ranked(&w), []);
+    let cards = cards_of(&w);
+    assert!(cards.len() == 1 && cards[0].why.contains("EX006"), "{cards:#?}");
+
+    // The owner's fix: the proof of the slice is due again, and the card is gone.
+    owner_commits_exam(&w, &team_config(PROOF_PATHS), &exam("src/**"));
+    assert_eq!(ranked(&w), [ActionKind::Proof]);
+    assert!(cards_of(&w).is_empty());
 }

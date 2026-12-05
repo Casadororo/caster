@@ -13,6 +13,11 @@
 //!   `PROOF_STALE` rule: nothing the integration branch changed since touches what its runs depend on, and the
 //!   selection runs nothing it did not). A fix commit moves the lane head, and a merge into the integration branch
 //!   that touches what the proof depends on makes it due again; then only the proof runs (no lane commit, no review).
+//! - **Held** (SP14.c). An exam at the integration head that cannot be used (no exam to the readers, or lint
+//!   findings against the config committed there: `caster_core::proof::unusable`) guards the work of its front and
+//!   its items (`caster_core::proof::Unusable::guards`). A slice whose work it guards is held, never due: its review
+//!   and merge wait, `next` raises one owner card per such exam, and the merge refuses it (`EXAM_INVALID`). The engine
+//!   runs no item of such an exam.
 //! - **Receipts.** A `proof.ran` line counts only when its `step` names a done proof step record of the same slice
 //!   that measured the same lane head and integration head and holds the line's digest ([`Receipts::index`],
 //!   [`receipt_digest`], in `caster_io::receipts`, which the merge reads too): lane code can append a line to the
@@ -40,7 +45,7 @@ use caster_op::Ctx;
 use std::collections::BTreeMap;
 
 pub use caster_core::proof::{
-    ProofLine, Reason, RefusedLine, SelectedRun, Selection, meets, select, threshold_value, threshold_words,
+    ProofLine, Reason, RefusedLine, SelectedRun, Selection, Unusable, meets, select, threshold_value, threshold_words,
 };
 
 /// The directory of every specialist at the root of a project.
@@ -112,6 +117,13 @@ pub struct ProofView {
     pub proof: ProofSection,
     pub exams: BTreeMap<String, Exam>,
     pub due: BTreeMap<String, Due>,
+    /// The exams at the integration head that cannot be used (`caster_core::proof::unusable`, `EXAM_INVALID`), by
+    /// specialist: the engine runs none of their items, and the merge refuses the work they guard.
+    pub invalid: BTreeMap<String, Unusable>,
+    /// The built or reviewed slices whose work an exam of [`ProofView::invalid`] guards, by ID, each with those
+    /// specialists: no proof, review or merge of theirs ranks until the owner fixes the exam or `caster.toml`, and
+    /// `next` raises one owner card per such exam.
+    pub held: BTreeMap<String, Vec<String>>,
 }
 
 impl ProofView {
@@ -143,6 +155,21 @@ impl ProofView {
 /// parses strictly; a link, a directory, a larger file or one that does not parse is no exam (the merge refuses it,
 /// `EXAM_INVALID`). caster-engine's tests hold the two readers to the same answer.
 pub fn exams_at(git: &Git, rev: &str) -> Result<BTreeMap<String, Exam>, caster_contracts::CasterError> {
+    Ok(exams_read_at(git, rev)?
+        .into_iter()
+        .filter_map(|(id, read)| read.ok().map(|exam| (id, exam)))
+        .collect())
+}
+
+/// Every exam at `rev` as [`exams_at`] reads it, by specialist ID: the parse of each usable one, and for an entry at
+/// exactly [`exam_path`] that is no exam, why (not a regular file, too large, not parsing): what
+/// `caster_core::proof::unusable` judges, with the lint, as an exam that cannot be used (`EXAM_INVALID`). A directory
+/// whose name is no specialist ID, or that is not a directory, holds no exam. The merge's `exams_read_at` has the same
+/// rules and words; caster-engine's tests hold the two to one answer.
+pub fn exams_read_at(
+    git: &Git,
+    rev: &str,
+) -> Result<BTreeMap<String, Result<Exam, String>>, caster_contracts::CasterError> {
     let mut out = BTreeMap::new();
     for dir in git.children(rev, SPECIALISTS)? {
         let Some(id) = dir.path.strip_prefix("specialists/").filter(|id| is_specialist_id(id)) else {
@@ -152,20 +179,24 @@ pub fn exams_at(git: &Git, rev: &str) -> Result<BTreeMap<String, Exam>, caster_c
             continue;
         }
         let path = exam_path(id);
-        let usable = git
+        let Some(entry) = git
             .children(rev, &format!("{SPECIALISTS}/{id}/proof"))?
             .into_iter()
-            .any(|e| {
-                e.path == path
-                    && matches!(e.mode.as_str(), "100644" | "100755")
-                    && e.size.is_some_and(|n| n <= EXAM_MAX_BYTES)
-            });
-        if usable
-            && let Some(text) = git.show_file(rev, &path)?
-            && let Ok(exam) = caster_formats::exam::parse(&text)
-        {
-            out.insert(id.to_string(), exam);
-        }
+            .find(|e| e.path == path)
+        else {
+            continue;
+        };
+        let read = if !matches!(entry.mode.as_str(), "100644" | "100755") {
+            Err("is not a regular file: a link, a directory or a submodule".to_string())
+        } else if !entry.size.is_some_and(|n| n <= EXAM_MAX_BYTES) {
+            Err(format!("is over {EXAM_MAX_BYTES} bytes"))
+        } else {
+            match git.show_file(rev, &path)? {
+                Some(text) => caster_formats::exam::parse(&text).map_err(|e| format!("does not parse: {e}")),
+                None => Err("cannot be read".to_string()),
+            }
+        };
+        out.insert(id.to_string(), read);
     }
     Ok(out)
 }
@@ -195,12 +226,50 @@ pub fn selection_of(
 ) -> Result<Selection, caster_contracts::CasterError> {
     let paths = git.slice_paths(integration, lane_head)?;
     let class = slice.facts.planned.as_ref().map_or("", |p| p.class.as_str());
+    let lines = brief_at(git, cfg, integration, slice)?;
+    Ok(select(cfg, exams, &paths, class, &lines))
+}
+
+/// The `proof:` lines of the slice's brief as committed at `integration` ([`brief_lines`]); none without one.
+fn brief_at(
+    git: &Git,
+    cfg: &ProjectConfig,
+    integration: &str,
+    slice: &SliceState,
+) -> Result<Vec<ProofLine>, caster_contracts::CasterError> {
     let brief = format!("{}/{}.md", cfg.paths.briefs.trim_end_matches('/'), slice.id.raw);
-    let lines = git
+    Ok(git
         .show_file(integration, &brief)?
         .map(|t| brief_lines(&t))
-        .unwrap_or_default();
-    Ok(select(cfg, exams, &paths, class, &lines))
+        .unwrap_or_default())
+}
+
+/// The specialists of `invalid` whose exam at `integration` guards the slice's work at its lane head `lane_head`
+/// (`caster_core::proof::Unusable::guards`, the rule of the merge's `EXAM_INVALID` for the integration head's exams):
+/// the diff's paths, the plan entry's class and the brief's `proof:` lines committed there. A slice that changes such
+/// an exam itself carries a new one, which the merge judges instead: it is not held for the one it replaces.
+fn held_by(
+    git: &Git,
+    cfg: &ProjectConfig,
+    invalid: &BTreeMap<String, Unusable>,
+    integration: &str,
+    lane_head: &str,
+    slice: &SliceState,
+) -> Result<Vec<String>, caster_contracts::CasterError> {
+    // Whether the slice carries the exam goes by git's names (the merge's rule); the guard reads `/` paths.
+    let named = git.slice_paths(integration, lane_head)?;
+    let carried = |path: &str| named.iter().any(|p| p.trim_start_matches("./") == path);
+    let paths: Vec<String> = named
+        .iter()
+        .map(|p| p.trim_start_matches("./").replace('\\', "/"))
+        .collect();
+    let class = slice.facts.planned.as_ref().map_or("", |p| p.class.as_str());
+    let lines = brief_at(git, cfg, integration, slice)?;
+    Ok(invalid
+        .iter()
+        .filter(|(id, u)| !carried(&exam_path(id)) && u.guards(cfg, id, &paths, class, &lines).is_some())
+        .map(|(id, _)| id.clone())
+        .collect())
 }
 
 /// Whether a receipt of `slice`'s lane head `lane` measured on an older integration head still stands at `head` for
@@ -236,7 +305,8 @@ fn candidate(s: &SliceState) -> bool {
 
 /// The proof view of the project (module docs). No integration branch, or none that resolves, is no proof: nothing
 /// merges without it either. Exams git cannot list, or a slice's selection git cannot read, make the slice due with
-/// the reason ([`Due::error`]), never not due.
+/// the reason ([`Due::error`]), never not due. A slice whose work an exam at the integration head that cannot be used
+/// guards is held ([`ProofView::held`]), never due: its items cannot run, and the merge refuses it (`EXAM_INVALID`).
 pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Receipts) -> ProofView {
     let mut v = ProofView::default();
     let Ok(p) = ctx.project() else {
@@ -251,7 +321,7 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
     let Ok(head) = git.rev_parse(&format!("refs/heads/{}", p.config.git.integration_branch)) else {
         return v;
     };
-    let exams = match exams_at(&git, &head) {
+    let read = match exams_read_at(&git, &head) {
         Ok(x) if x.is_empty() => return v,
         Ok(x) => Ok(x),
         Err(e) => Err(format!("{}: {}", e.code.as_str(), e.message)),
@@ -260,12 +330,41 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
     let cfg = Project::load_from_git_with(&p.main_root, &head, &|c| env.apply(c))
         .map(|p| p.cfg)
         .unwrap_or_else(|_| p.config.clone());
+    let exams: Result<BTreeMap<String, Exam>, String> = read.as_ref().map_err(Clone::clone).map(|r| {
+        r.iter()
+            .filter_map(|(id, x)| x.as_ref().ok().map(|exam| (id.clone(), exam.clone())))
+            .collect()
+    });
+    v.invalid = read
+        .as_ref()
+        .map(|r| caster_core::proof::unusable(r, &cfg))
+        .unwrap_or_default();
     for s in slices.iter().filter(|s| candidate(s)) {
         let lane = s.facts.lane_head.clone().unwrap_or_default();
+        if !v.invalid.is_empty() {
+            match held_by(&git, &cfg, &v.invalid, &head, &lane, s) {
+                Ok(by) if by.is_empty() => {}
+                Ok(by) => {
+                    v.held.insert(s.id.raw.clone(), by);
+                    continue;
+                }
+                Err(e) => {
+                    let due = Due {
+                        lane_head: lane,
+                        selection: Selection::default(),
+                        error: format!("{}: {}", e.code.as_str(), e.message),
+                    };
+                    v.due.insert(s.id.raw.clone(), due);
+                    continue;
+                }
+            }
+        }
         if receipts.for_pair(&s.id.raw, &lane, &head).is_some() {
             continue;
         }
         let read = match &exams {
+            // No usable exam selects nothing, and the merge needs no receipt then.
+            Ok(x) if x.is_empty() => continue,
             Ok(x) => selection_of(&git, &cfg, x, &head, &lane, s)
                 .and_then(|sel| {
                     let stands =

@@ -6,7 +6,9 @@
 //!   `<ops>/merge.lock.json`.
 //! - `proof`: the merge's exam check, `EXAM_INVALID`: a changed exam parses and lints clean against the integration
 //!   head's config (R-PROOF-02); and the proof gate, `PROOF_MISSING` and `PROOF_STALE`: the runs the integration head
-//!   selects need a passing receipt that stands for the lane head (R-SPEC-03). [`exams_at`] is its exam reader.
+//!   selects need a passing receipt that stands for the lane head (R-SPEC-03); an exam at the integration head that
+//!   cannot be used refuses the work it guards (`EXAM_INVALID`, SP14.c). [`exams_at`] and [`exams_read_at`] are its
+//!   exam readers.
 //! - `ratchet`: the static ratchet, `RATCHET`: a changed exam never weakens the integration head's, unless the
 //!   owner's Allow for that commit names the item, the field and the value (R-PROOF-01).
 //! - [`push`]: the only route to the remote, with every check of §8.3 and the private-origin cache
@@ -27,5 +29,5 @@ mod repo;
 pub mod review;
 
 pub use ops::*;
-pub use proof::exams_at;
+pub use proof::{exams_at, exams_read_at};
 pub use repo::{GIT_REDIRECTS, verify_command};

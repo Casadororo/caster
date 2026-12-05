@@ -4,11 +4,13 @@
 //! of a slice whose proof is due wait for its receipt), reviews to run (re-reviews of stale reviews too), cut
 //! lanes to resume or relaunch, stalled lanes, launches (none during a hold, at `max_parallel`, when `touches`
 //! overlap a running lane, or past a specialist's own `max_parallel`), briefs to write, and owner questions, which are
-//! shown and never acted on: first the ones an engine step waits on (engine §7), each naming the step. A launch or a
-//! brief needs every dependency merged; the slices that wait are listed apart ([`waiting`]). A specialist that starts
-//! nothing (retired, held by the owner or paused by the engine, R-SPEC-05) gets no action that starts an agent on its
-//! slices; its merges stay. A slice its proof blocks (specialists §5.4, `blocked`) gets no review, decision or merge
-//! (so no fix): only its proof, for a new lane head, and an owner action, first among the owner's.
+//! shown and never acted on: first one card per exam at the integration head that cannot be used and holds work
+//! (SP14.c: no proof, review or merge of a slice it holds ranks), then the ones an engine step waits on (engine §7),
+//! each naming the step. A launch or a brief needs every dependency merged; the slices that wait are listed apart
+//! ([`waiting`]). A specialist that starts nothing (retired, held by the owner or paused by the engine, R-SPEC-05)
+//! gets no action that starts an agent on its slices; its merges stay. A slice its proof blocks (specialists §5.4,
+//! `blocked`) gets no review, decision or merge (so no fix): only its proof, for a new lane head, and an owner action,
+//! right after the exam cards.
 
 use crate::derive::sha7;
 use crate::recover;
@@ -89,13 +91,15 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         ));
     }
 
-    // 2. Merges ready: reviewed, review not stale, every finding decided, no proof due, not blocked.
+    // 2. Merges ready: reviewed, review not stale, every finding decided, no proof due, not blocked, and no exam at
+    //    the integration head that cannot be used guarding its work (SP14.c: the merge refuses it, `EXAM_INVALID`).
     let proof_due = |s: &SliceState| i.proof.due.contains_key(&s.id.raw);
     let blocked = |s: &SliceState| s.row.flags.contains(&Flag::Blocked);
+    let held = |s: &SliceState| i.proof.held.contains_key(&s.id.raw);
     for s in i
         .slices
         .iter()
-        .filter(|s| merge_ready(s) && !proof_due(s) && !blocked(s))
+        .filter(|s| merge_ready(s) && !proof_due(s) && !blocked(s) && !held(s))
     {
         let f = s.facts.findings;
         out.push(action(
@@ -133,11 +137,12 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         }
     }
 
-    // 5. Reviews to run, re-reviews of stale reviews included; none of a blocked slice, whose fix cannot run.
+    // 5. Reviews to run, re-reviews of stale reviews included; none of a blocked slice, whose fix cannot run, nor of a
+    //    held one, whose proof cannot run yet.
     for s in i
         .slices
         .iter()
-        .filter(|s| review_due(s) && !proof_due(s) && !blocked(s))
+        .filter(|s| review_due(s) && !proof_due(s) && !blocked(s) && !held(s))
     {
         let head = sha7(s.facts.lane_head.as_deref().unwrap_or(""));
         let reviewed = sha7(s.facts.review_sha.as_deref().unwrap_or(""));
@@ -212,9 +217,11 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         }
     }
 
-    // 10. Owner questions and gates waiting: shown, never acted on. The slices their proof blocks come first (no
-    //     agent works on them until the owner acts), then the questions an engine step waits on, each naming the
-    //     step (engine §7).
+    // 10. Owner cards, questions and gates waiting: shown, never acted on. First one card per exam at the integration
+    //     head that cannot be used and holds work (SP14.c): only the owner fixes it. Then the slices their proof
+    //     blocks (no agent works on them until the owner acts), then the questions, those an engine step waits on
+    //     first, each naming the step (engine §7).
+    out.extend(exam_cards(i));
     for s in i.slices.iter().filter(|s| blocked(s)) {
         let b = crate::proof::blocked(&s.id.raw, e.receipts.of(&s.id.raw));
         let heads: Vec<&str> = b.iter().flat_map(|b| b.heads.iter()).map(|h| sha7(h)).collect();
@@ -289,6 +296,43 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     });
     for (n, a) in out.iter_mut().enumerate() {
         a.rank = u32::try_from(n + 1).unwrap_or(u32::MAX);
+    }
+    out
+}
+
+/// One owner card per exam at the integration head that cannot be used and holds a slice (SP14.c,
+/// [`crate::proof::ProofView::held`]): its path, its problems, the slices it holds in plan order, and what fixes it.
+/// Its `do` is `caster merge plan` of those slices, a read that names each problem and what the exam guards.
+fn exam_cards(i: &Inputs) -> Vec<NextAction> {
+    let branch = &i.evidence.integration.branch;
+    let shown = |t: &str| -> String {
+        t.chars()
+            .map(|c| if caster_formats::invisible(c) { '?' } else { c })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (specialist, bad) in &i.proof.invalid {
+        let ids: Vec<&str> = i
+            .slices
+            .iter()
+            .filter(|s| i.proof.held.get(&s.id.raw).is_some_and(|by| by.contains(specialist)))
+            .map(|s| s.id.raw.as_str())
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let problems = caster_io::text::one_line(&shown(&bad.problems.join("; ")), 300);
+        out.push(action(
+            ActionKind::AskOwner,
+            None,
+            format!(
+                "the exam {} at {branch}'s head cannot be used (EXAM_INVALID): {problems}; it holds {}: the \
+                 owner fixes the exam or caster.toml on {branch}",
+                caster_formats::exam::exam_path(specialist),
+                ids.join(", ")
+            ),
+            cmd(format!("caster merge plan {}", ids.join(" "))),
+        ));
     }
     out
 }

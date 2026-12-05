@@ -3557,6 +3557,26 @@ fn proof_exam_readers_agree_on_every_exam_shape() {
     assert_eq!(state, flow);
     // The merge's reader, which judges the receipts against the same exams (R-SPEC-03).
     assert_eq!(caster_merge::exams_at(&git, &head).unwrap(), state);
+    // Every exam that is no exam, with why, read alike by `next` and the merge (EXAM_INVALID at the integration
+    // head, SP14.c); a directory whose name is no specialist ID holds none.
+    let read = caster_state::proof::exams_read_at(&git, &head).unwrap();
+    assert_eq!(caster_merge::exams_read_at(&git, &head).unwrap(), read);
+    assert_eq!(
+        read.keys().collect::<Vec<_>>(),
+        ["alpha", "beta", "delta", "eps", "gamma", "zeta"]
+    );
+    for (id, want) in [
+        ("beta", "does not parse"),
+        ("gamma", "is over"),
+        ("delta", "is not a regular file"),
+        ("eps", "is not a regular file"),
+    ] {
+        assert!(
+            read[id].as_ref().is_err_and(|why| why.starts_with(want)),
+            "{id}: {:?}",
+            read[id]
+        );
+    }
 }
 
 /// The scripted fake's brief step (the acceptance's scripted pass): it asks its question through `ask add`, then its

@@ -15,8 +15,15 @@
 //! space, a stream suffix, a `\` for a `/`, the short name `SPECIA~1`, and a name with a `~` and the extension `.tom`
 //! in the exam's place (`EXAM~1.TOM`). So is a link, a submodule, or a directory replacing an exam, so a checkout
 //! shows the file the lint read. An exam the slice deletes is not linted: what its removal weakens is the
-//! ratchet's. An exam that an owner change of `caster.toml` makes invalid
-//! is the integration head's exam, checked where it is read.
+//! ratchet's.
+//!
+//! **The integration head's own exams** (§7.5, SP14.c): an owner's commit can leave an exam there that cannot be
+//! used, one that is no exam to the readers ([`exams_read_at`]: not a regular file, too large, not parsing) or that
+//! lints with findings against `caster.toml` there (an owner change of `caster.toml`, as an `owns` that now covers an
+//! item's `inputs`). It refuses, with `EXAM_INVALID` too, every slice whose work it guards ([`guarding_exams`]: its
+//! specialist's class paths, its items' `affected_by`, the default `owns` plus the Head's when it does not parse, a
+//! plan entry of its class, a brief's `proof:` line naming its item), and nothing else; a slice that changes that
+//! exam carries a new one, judged as above instead. Checked right after the changed exams, at stage, plan and finish.
 //!
 //! **The proof gate, `PROOF_MISSING` and `PROOF_STALE`** (§7.5, R-SPEC-03): the merge selects the runs again from the
 //! integration head itself ([`judge`], `caster_core::proof::select` over the exams and config at the integration
@@ -253,9 +260,20 @@ const SPECIALISTS: &str = "specialists";
 /// The usable exams at `rev`, by specialist ID, with the rules of `caster_state::proof::exams_at` (the engine's and
 /// `next`'s reader, which this tier-3 crate cannot call): a regular file at exactly
 /// `specialists/<id>/proof/exam.toml` under a directory whose name is a specialist ID, of at most
-/// [`EXAM_MAX_BYTES`], that parses strictly. Anything else is no exam (`EXAM_INVALID` refuses a slice changing one).
-/// caster-engine's tests hold every reader to one answer.
+/// [`EXAM_MAX_BYTES`], that parses strictly. Anything else is no exam (`EXAM_INVALID` refuses a slice changing one,
+/// and at the integration head every slice it guards). caster-engine's tests hold every reader to one answer.
 pub fn exams_at(git: &Git, rev: &str) -> Result<BTreeMap<String, Exam>, CasterError> {
+    Ok(exams_read_at(git, rev)?
+        .into_iter()
+        .filter_map(|(id, read)| read.ok().map(|exam| (id, exam)))
+        .collect())
+}
+
+/// Every exam at `rev` as [`exams_at`] reads it, by specialist ID: the parse of each usable one, and for an entry at
+/// exactly `specialists/<id>/proof/exam.toml` that is no exam, why (not a regular file, too large, not parsing). A
+/// directory whose name is no specialist ID, or that is not a directory, holds no exam. The rules and the words of
+/// `caster_state::proof::exams_read_at`.
+pub fn exams_read_at(git: &Git, rev: &str) -> Result<BTreeMap<String, Result<Exam, String>>, CasterError> {
     let mut out = BTreeMap::new();
     for dir in git.children(rev, SPECIALISTS)? {
         let Some(id) = dir.path.strip_prefix("specialists/").filter(|id| is_specialist_id(id)) else {
@@ -265,22 +283,113 @@ pub fn exams_at(git: &Git, rev: &str) -> Result<BTreeMap<String, Exam>, CasterEr
             continue;
         }
         let path = exam_file(id);
-        let usable = git
+        let Some(entry) = git
             .children(rev, &format!("{SPECIALISTS}/{id}/proof"))?
             .into_iter()
-            .any(|e| {
-                e.path == path
-                    && matches!(e.mode.as_str(), "100644" | "100755")
-                    && e.size.is_some_and(|n| n <= EXAM_MAX_BYTES)
+            .find(|e| e.path == path)
+        else {
+            continue;
+        };
+        let read = if !matches!(entry.mode.as_str(), "100644" | "100755") {
+            Err("is not a regular file: a link, a directory or a submodule".to_string())
+        } else if !entry.size.is_some_and(|n| n <= EXAM_MAX_BYTES) {
+            Err(format!("is over {EXAM_MAX_BYTES} bytes"))
+        } else {
+            match git.show_file(rev, &path)? {
+                Some(text) => caster_formats::exam::parse(&text).map_err(|e| format!("does not parse: {e}")),
+                None => Err("cannot be read".to_string()),
+            }
+        };
+        out.insert(id.to_string(), read);
+    }
+    Ok(out)
+}
+
+/// An exam at the integration head that cannot be used and guards a slice's work: its path, every problem, and what
+/// of the slice it guards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Guarding {
+    pub path: String,
+    pub problems: Vec<String>,
+    pub why: String,
+}
+
+/// The exams at the integration head `head` that cannot be used under `cfg`, the config committed there
+/// (`caster_core::proof::unusable`: no exam, or lint findings), and that guard the work of slice `id` whose paths
+/// are `paths` (`caster_core::proof::Unusable::guards`: its specialist's class paths, its items' `affected_by`, the
+/// default for an exam that does not parse, the plan entry's class, the brief's `proof:` lines, as committed at
+/// `head`). An owner's commit puts such an exam there; it refuses the work it guards with `EXAM_INVALID` until the
+/// owner fixes the exam or `caster.toml`, and nothing else. A slice that changes that exam itself (its path as git
+/// names it: `paths` are git's names) carries a new one, which [`invalid_exams`] and the ratchet judge: it is not
+/// refused for the one it replaces.
+pub(crate) fn guarding_exams(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    id: &str,
+    head: &str,
+    paths: &[String],
+) -> Result<Vec<Guarding>, CasterError> {
+    let bad = caster_core::proof::unusable(&exams_read_at(&repo.git, head)?, cfg);
+    if bad.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The exam a slice carries is the file git names exactly so: a name that reads as it only with a `\` for a `/` is
+    // no exam of the slice (the changed-exam check refuses it). The guard matches `/`-separated paths, as the merge's
+    // protection reads them.
+    let carried = |path: &str| paths.iter().any(|p| p.trim_start_matches("./") == path);
+    let read: Vec<String> = paths
+        .iter()
+        .map(|p| p.trim_start_matches("./").replace('\\', "/"))
+        .collect();
+    let class = class_of(repo, head, id)?;
+    let lines = brief_lines(repo, cfg, id, head)?;
+    let mut out = Vec::new();
+    for (specialist, u) in &bad {
+        let path = exam_file(specialist);
+        if carried(&path) {
+            continue;
+        }
+        if let Some(why) = u.guards(cfg, specialist, &read, &class, &lines) {
+            out.push(Guarding {
+                path,
+                problems: u.problems.clone(),
+                why,
             });
-        if usable
-            && let Some(text) = git.show_file(rev, &path)?
-            && let Ok(exam) = caster_formats::exam::parse(&text)
-        {
-            out.insert(id.to_string(), exam);
         }
     }
     Ok(out)
+}
+
+/// Each exam of `held` with its problems and what it guards: `<path>: <problem>; <problem> (guards: <why>)`, exams
+/// apart by ` | `.
+pub(crate) fn guarding_summary(held: &[Guarding]) -> String {
+    held.iter()
+        .map(|g| {
+            let bad = BadExam {
+                path: g.path.clone(),
+                problems: g.problems.clone(),
+            };
+            format!("{} (guards: {})", summary(std::slice::from_ref(&bad)), shown(&g.why))
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// The `EXAM_INVALID` refusal of slice `id` for the exams at the integration head that cannot be used and guard its
+/// work. No Allow lifts it, and no commit of the refused slice fixes it: the owner's commit of the exam or of
+/// `caster.toml` on the integration branch does, or, for an exam that parses, its specialist's charter slice carrying
+/// a fixed one (the ratchet leaves the change of an exam that does not parse to the owner).
+pub(crate) fn guarding_refusal(id: &str, held: &[Guarding]) -> CasterError {
+    CasterError::new(
+        ErrorCode::ExamInvalid,
+        format!(
+            "an exam at the integration branch's head guards the work of {id} and cannot be used, read against \
+             caster.toml there: {}. No allow-protected act lifts this: the exam is fixed on the integration branch, \
+             by the owner's commit of it or of caster.toml, or, for an exam that parses, by its specialist's charter \
+             slice carrying a fixed one",
+            guarding_summary(held)
+        ),
+    )
 }
 
 /// What the receipts say for a slice's selection ([`judge`]).
@@ -344,8 +453,15 @@ fn selection(
 ) -> Result<Selection, CasterError> {
     let paths = repo.git.slice_paths(head, lane)?;
     let class = class_of(repo, head, id)?;
+    let lines = brief_lines(repo, cfg, id, head)?;
+    Ok(select(cfg, exams, &paths, &class, &lines))
+}
+
+/// The `proof:` lines of slice `id`'s brief as committed at `head` (`caster_formats::brief::proof_lines`); none when
+/// it has no brief there.
+fn brief_lines(repo: &Repo, cfg: &ProjectConfig, id: &str, head: &str) -> Result<Vec<ProofLine>, CasterError> {
     let brief = format!("{}/{id}.md", cfg.paths.briefs.trim_end_matches('/'));
-    let lines: Vec<ProofLine> = repo
+    Ok(repo
         .git
         .show_file(head, &brief)?
         .map(|t| caster_formats::brief::proof_lines(&t))
@@ -355,8 +471,7 @@ fn selection(
             item: l.item,
             values: l.values,
         })
-        .collect();
-    Ok(select(cfg, exams, &paths, &class, &lines))
+        .collect())
 }
 
 /// Judges the proof of slice `id` at its lane head `lane` against the integration head `head` (full SHAs), under

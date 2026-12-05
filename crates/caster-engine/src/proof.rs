@@ -8,9 +8,10 @@
 //!   item takes `{seed}` (`caster_adopt::try_nonce`), reads each `threshold_from` at the integration head, and
 //!   writes everything a run reads into `job.json` ([`ProofJob`]), digest-pinned: the step's decision, which a
 //!   restarted engine reads back. A run the engine can record without running is recorded so, never dropped: a
-//!   refused brief `proof:` line or a class item the exam does not define (`missing`), an item that is not armed
-//!   (`not_armed`), a `threshold_from` bound that does not read, a judge whose source does not run or whose sources
-//!   loop back to it (`missing`).
+//!   refused brief `proof:` line, a class item the exam does not define or an item of an exam the integration head's
+//!   config does not lint clean (`missing`, SP14.c; `next` holds the work such an exam guards), an item that is not
+//!   armed (`not_armed`), a `threshold_from` bound that does not read, a judge whose source does not run or whose
+//!   sources loop back to it (`missing`).
 //! - **Runs, in the worker** ([`work_run`]). The job's first item records the fingerprint. Each other runs one item
 //!   in-process: the proof tree prepared again for that item alone (a producer's lane code may have rewritten trusted
 //!   files for the items after it), a judge's `{from}` a private copy of its source run's evidence (the run with its
@@ -424,6 +425,11 @@ pub(crate) fn start(
             ..Planned::default()
         };
         match def {
+            // An exam the lint refuses at the integration head never runs (SP14.c): its instrument or its inputs may
+            // be files a lane writes. `next` holds the work it guards, so this only fails closed.
+            _ if view.invalid.contains_key(&run.specialist) => {
+                pl.note = format!("the exam of {} at {at} cannot be used (EXAM_INVALID)", run.specialist);
+            }
             None => pl.note = format!("no item of that name in the exam at {at}"),
             Some(d) => match caster_flow::proof::not_armed(d) {
                 Some(why) => {

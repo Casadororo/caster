@@ -962,6 +962,20 @@ reads as it (the charter scope's reading, case ignored, and a `~` name with the 
 link, a submodule or a directory replacing it, is refused. A deleted exam is not linted (the ratchet's).
 The integration head's own exam made invalid by an owner change of `caster.toml` is SP14.c's.
 
+As built (SP14.c, `caster_core::proof::unusable` and `Unusable::guards`, `crates/caster-merge/src/proof.rs`
+`guarding_exams`): an exam at the integration head cannot be used when it is no exam to the readers (an entry at
+exactly `specialists/<id>/proof/exam.toml` that is not a regular file, is too large or does not parse:
+`exams_read_at`, the same rules and words in caster-merge and caster-state) or when it lints with findings against
+`caster.toml` there. It guards, and `EXAM_INVALID` refuses at stage, plan and finish (right after the changed exams,
+recorded at the lane head with the exam's path), a slice whose diff touches its specialist's class paths in the config
+or an item's `affected_by` (undeclared, or the exam unparsable: the specialist's `owns` plus the Head's, any path for
+an exam of no configured specialist, as `select` reads it), whose plan entry's class is the specialist's, or whose
+brief has a `proof:` line naming its item; quiet marks are not trusted. A slice that changes that exam is judged on the
+exam it carries (and the ratchet leaves the change of an unparsable exam to the owner). `next` holds such a slice (no
+proof, review or merge ranks; `ProofView::held`) and raises one `ask_owner` card per such exam, naming the slices,
+with `caster merge plan <IDs>` as its `do`; the card sets `needs_owner`. The engine records an item of such an exam
+`missing` instead of running it.
+
 As built (SP14.a, `crates/caster-merge/src/proof.rs` `judge`, `PROOF_MISSING` and `PROOF_STALE`, gate, exit 5): after
 `RATCHET`, at stage, plan and finish (the staged pair again). The merge selects with `caster_core::proof::select` from
 the exams usable at the integration head (`caster_merge::exams_at`, the rules of `caster_state::proof::exams_at`), the
