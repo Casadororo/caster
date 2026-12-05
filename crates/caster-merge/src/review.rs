@@ -370,6 +370,11 @@ fn read_input(ctx: &Ctx, input: &ReviewRecordInput) -> Result<String, CasterErro
 /// final message or alone), checks it against `[review]`, and records it. Never in an agent's environment (an
 /// engine step's, a sandbox's, a subagent role's: [`caster_op::refuse_agent_writer`], E3): the engine records its
 /// reviewers' output in its own process, and the orchestrator the rest.
+///
+/// After the reviewer's own findings it adds the engine's (docs/design/specialists.md §5.4): one MUST finding with
+/// `source = "proof"` per run that did not pass in the newest receipt that counts for the reviewed commit and judged
+/// it (`caster_io::receipts`, the reading `next`, the engine and the merge's proof gate use; a ledger or steps
+/// directory that cannot be read refuses the record). A reviewer's finding that carries a source is refused (`REVIEW_INVALID`): only caster writes one.
 pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput, CasterError> {
     caster_op::refuse_agent_writer(&ctx.env, "review record")?;
     let repo = Repo::open(ctx)?;
@@ -378,8 +383,10 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
     let value = review::extract_json(&text)
         .ok_or_else(|| CasterError::new(ErrorCode::ReviewInvalid, "no caster.review/1 JSON object in the input"))?;
     let mut r = review::from_json(&value).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
-    // Only the engine records a fix of a review (`record_fix`); a reviewer's output never carries one.
+    // Only the engine records a fix of a review (`record_fix`); a reviewer's output never carries one, nor a
+    // finding's source (specialists §5.4).
     r.fixed = None;
+    review::refuse_sourced(&r).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
     let claimed = r.id.trim().to_string();
     if claimed.is_empty() {
         r.id = id.raw.clone();
@@ -405,6 +412,9 @@ pub fn record(ctx: &Ctx, input: ReviewRecordInput) -> Result<ReviewRecordOutput,
             ),
         )
     })?;
+    // The engine's findings from the receipt for the reviewed commit, after the reviewer's (specialists §5.4).
+    let receipts = repo.receipts()?;
+    review::add_proof_findings(&mut r, receipts.of(&id.raw)).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
     // Every free text of the record passes the secret lint before it reaches the ops dir.
     review::render_md_checked(&r, &repo.cfg.review).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
     let json = serde_json::to_string(&r)

@@ -48,6 +48,8 @@ pub struct SliceFacts {
     pub undecided: Vec<u32>,
     /// The findings decided `fix`.
     pub fix_items: u32,
+    /// The findings `review record` added from a proof receipt (`source = "proof"`, specialists §5.4).
+    pub proof_findings: u32,
     pub gate: Option<GateRecord>,
     /// The last cut that named the slice with no report since.
     pub cut_at: Option<DateTime<Utc>>,
@@ -567,6 +569,8 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
                     .is_some_and(|d| d.value == caster_contracts::review::DecisionValue::Fix)
             };
             a.facts.fix_items = u32::try_from(rv.findings.iter().filter(fix).count()).unwrap_or(u32::MAX);
+            let proof = |f: &&caster_contracts::review::Finding| f.source == caster_contracts::review::PROOF_SOURCE;
+            a.facts.proof_findings = u32::try_from(rv.findings.iter().filter(proof).count()).unwrap_or(u32::MAX);
         } else {
             a.miss(
                 Stage::Reviewed,
@@ -648,6 +652,22 @@ pub(crate) fn derive_all(e: &Evidence, g: &IdGrammar, c: &Conventions, now: Date
                 && !sha_eq(rs, head)
             {
                 a.flags.insert(Flag::StaleReview);
+            }
+            // A review must carry the proof's findings (specialists §5.4): when the newest receipt that judged the
+            // lane head failed (`claimed` judges nothing), a review that holds none, or holds them for the reviewed
+            // commit while it covers the head only through the engine's fix, asks for a new review, which `review
+            // record` gives them. A review taken at the head with them has them from a failed receipt of the head.
+            if let (Some(reviewed), Some(head)) = (&a.facts.review_sha, &a.facts.lane_head)
+                && (a.facts.proof_findings == 0 || !sha_eq(reviewed, head))
+                && e.receipts
+                    .judged(&a.id.raw, head)
+                    .is_some_and(|r| r.label == caster_contracts::proof::ReceiptLabel::Failed)
+            {
+                a.flags.insert(Flag::StaleReview);
+            }
+            // Two proof-and-fix rounds failed since the slice last passed (specialists §5.4).
+            if crate::proof::blocked(&a.id.raw, e.receipts.of(&a.id.raw)).is_some() {
+                a.flags.insert(Flag::Blocked);
             }
         } else {
             a.flags.remove(&Flag::GateMissing);

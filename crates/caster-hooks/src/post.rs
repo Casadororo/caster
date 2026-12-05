@@ -531,14 +531,18 @@ pub(crate) fn subagent_stop(c: &Call) -> HookOutput {
     HookOutput::default()
 }
 
-/// Records a reviewer's final message as `<ops>/reviews/<key>.json` and `review.recorded`; returns the slice ID.
+/// Records a reviewer's final message as `<ops>/reviews/<key>.json` and `review.recorded`; returns the slice ID. As
+/// `review record` does, it refuses a finding that carries a source and adds the engine's findings from the proof
+/// receipt for the reviewed commit (docs/design/specialists.md §5.4, `caster_io::receipts`).
 fn record_review(c: &Call, ops: &Path, agent: &str, message: &str) -> Result<String, CasterError> {
     let invalid = |m: String| CasterError::new(ErrorCode::ReviewInvalid, m);
     let cfg = &c.project.config;
     let value = review::extract_json(message).ok_or_else(|| invalid("no JSON object in the final message".into()))?;
     let mut r = review::from_json(&value).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
-    // Only the engine records a fix of a review (`record_fix`); a reviewer's output never carries one.
+    // Only the engine records a fix of a review (`record_fix`); a reviewer's output never carries one, nor a
+    // finding's source.
     r.fixed = None;
+    review::refuse_sourced(&r).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
     let g = IdGrammar::from_cfg(&cfg.ids).unwrap_or_default();
     let id = g
         .parse(r.id.trim())
@@ -580,6 +584,8 @@ fn record_review(c: &Call, ops: &Path, agent: &str, message: &str) -> Result<Str
         )));
     }
     r.sha = out.stdout.trim().to_string();
+    let receipts = caster_io::receipts::Receipts::read(ops)?;
+    review::add_proof_findings(&mut r, receipts.of(&id.raw)).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
     review::render_md_checked(&r, &cfg.review).map_err(|e| e.into_error(ErrorCode::ReviewInvalid))?;
     let json = serde_json::to_string(&r)
         .map_err(|_| CasterError::new(ErrorCode::Internal, "the review does not serialise"))?;

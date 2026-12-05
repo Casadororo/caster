@@ -88,6 +88,11 @@ pub struct Evidence {
     pub idle: BTreeMap<String, f64>,
     /// Legacy study commits (`ids.legacy_studies`).
     pub studies: Vec<studies::StudyCommit>,
+    /// The engine's step records (`@ops/engine/steps/`), oldest first.
+    pub steps: Vec<caster_contracts::engine::StepRecord>,
+    /// The proof receipts that count ([`proof::Receipts::index`] over the ledger and the step records), indexed once
+    /// per evidence read.
+    pub receipts: proof::Receipts,
     /// One line per source that could not be read ("git: ...").
     pub errors: Vec<String>,
 }
@@ -227,6 +232,9 @@ pub struct TickView {
     /// The proof (specialists §7.3): the integration head, its `[proof]` and exams, and each slice whose proof step
     /// is due with what it runs, as `next` ranked it.
     pub proof: proof::ProofView,
+    /// The slices their proof blocks (specialists §5.4, [`proof::blocked`]): no agent step of theirs starts, and the
+    /// engine raises each block's owner card once ([`proof::Blocked::carded`], [`proof::raise_card`]).
+    pub blocked: Vec<proof::Blocked>,
 }
 
 /// The engine's view of the project now; writes `snapshot.json` like `next`.
@@ -244,6 +252,7 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
         paused_specialists: c.stopped,
         held_specialists: c.held,
         proof: c.proof,
+        blocked: c.blocked,
         verdict: c.budget.verdict,
         hold: c.snapshot.card.hold.clone(),
         titles: c

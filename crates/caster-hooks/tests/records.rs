@@ -282,6 +282,97 @@ fn hook_subagent_stop_records_a_reviewers_review() {
     assert!(w.kinds().contains(&"review.recorded"));
 }
 
+/// Specialists §5.4: the reviewer's hook records a review as `review record` does: a finding that carries a source is
+/// refused (only caster writes one), and each run of the receipt for the reviewed commit that did not pass is added
+/// after the reviewer's findings as a MUST finding with `source = "proof"`.
+#[test]
+fn hook_subagent_stop_adds_proof_findings_and_refuses_a_sourced_one() {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::proof::{ItemResult, Receipt, ReceiptItem, ReceiptLabel};
+    let w = World::new();
+    let reviewer = w.agent("reviewer", w.root());
+    let head = w.repo.head();
+    let mut receipt = Receipt::default();
+    receipt.id = ID.into();
+    receipt.step = "20261121-0003-proof-G1-S1".into();
+    receipt.lane_head = head.clone();
+    receipt.integration = head.clone();
+    receipt.label = ReceiptLabel::Failed;
+    let mut run = ReceiptItem::default();
+    run.item = "a.speed".into();
+    run.result = ItemResult::Crash;
+    run.note = "exit code 3".into();
+    receipt.items.push(run);
+    // What the engine's proof step leaves: its `proof.ran` line and its done step record holding the line's digest,
+    // so the receipt counts (`caster_io::receipts::Receipts::index`).
+    caster_io::ledger::Ledger::open(&w.ops)
+        .unwrap()
+        .append(
+            caster_contracts::ledger::Event::ProofRan(receipt.clone()),
+            caster_contracts::ledger::Source::engine(),
+        )
+        .unwrap();
+    let mut pair = StepProof::default();
+    pair.lane_head = receipt.lane_head.clone();
+    pair.integration = receipt.integration.clone();
+    pair.receipt = caster_io::receipts::receipt_digest(&receipt);
+    let mut rec = StepRecord::default();
+    rec.v = 1;
+    rec.step = receipt.step.clone();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(ID.into());
+    rec.state = StepState::Done;
+    rec.proof = Some(pair);
+    let path = caster_io::opsfs::steps_dir(&w.ops).join(format!("{}.json", rec.step));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    caster_io::opsfs::write_json(&path, &rec).unwrap();
+    let ctx = w.ctx_at(&reviewer.cwd, &reviewer.env_refs());
+    let review = json!({
+        "id": ID, "sha": &head[..7], "reviewer": "sonnet",
+        "lenses": [{"name": "correctness", "score": 8}],
+        "verdict": "merge", "confirmed": "the run line passes",
+        "findings": [{"n": 1, "severity": "NICE", "lens": "tests", "file": "src/x.rs", "line": 4,
+            "summary": "a name could be clearer", "evidence": "x", "failure_scenario": "y", "fix": "z", "decision": null}],
+        "also": []
+    });
+    let stop = |review: &serde_json::Value| {
+        let fields = json!({"last_assistant_message": format!("```json
+{review}
+```"), "stop_hook_active": false});
+        w.run_with(
+            HookEvent::SubagentStop,
+            &ctx,
+            reviewer.input(HookEvent::SubagentStop, fields),
+        )
+    };
+    let mut forged = review.clone();
+    forged["findings"][0]["source"] = json!("proof");
+    let out = stop(&forged);
+    let reason = out.reason.unwrap_or_default();
+    assert!(
+        reason.starts_with("REVIEW_INVALID:") && reason.contains("source"),
+        "{reason}"
+    );
+    assert!(!w.ops.join("reviews/g1-s1.json").exists());
+    let out = stop(&review);
+    assert!(out.decision.is_none(), "{out:?}");
+    let recorded: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(w.ops.join("reviews/g1-s1.json")).unwrap()).unwrap();
+    let findings = recorded["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2, "{recorded:#}");
+    assert!(findings[0].get("source").is_none(), "{recorded:#}");
+    assert_eq!(findings[1]["n"], json!(2));
+    assert_eq!(findings[1]["severity"], json!("MUST"));
+    assert_eq!(findings[1]["source"], json!("proof"));
+    assert!(
+        findings[1]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("proof item a.speed crashed"),
+        "{recorded:#}"
+    );
+}
+
 /// E3: an engine step's session records no review and no lane report of its subagents: the engine applies its
 /// steps' outputs in its own process, and a step's subagent could otherwise forge a review of its own lane.
 #[test]

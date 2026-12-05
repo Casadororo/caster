@@ -904,6 +904,11 @@
           "description": "A lane commit without a gate record.",
           "type": "string",
           "const": "gate_missing"
+        },
+        {
+          "description": "Not merged, and its proof failed at two lane heads since its last passing receipt (two proof-and-fix rounds,\ndocs/design/specialists.md §5.4): no review, decision, merge or fix of it is ranked, only its proof (a new\nlane head is measured, and a passing receipt lifts the flag) and an owner action.",
+          "type": "string",
+          "const": "blocked"
         }
       ]
     },

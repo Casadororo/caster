@@ -270,10 +270,11 @@ pub fn decide_schema() -> Value {
 }
 
 /// The `--json-schema` of a kind: `caster.review/1` for a review, its `sha` required (the engine compares it with
-/// the commit it pinned at the step's start) and without `fixed`, which only the engine sets; `{brief}` for a brief;
-/// the plan's and the decisions' for a plan and a decide (E3), intake's for a plan step that takes in a request
-/// (specialists §5.1); none for a build or a fix. The review's names draft 2020-12 in `$schema`, as the catalog's
-/// schemas do, which Claude Code refuses: the command line carries every schema without it (`headless`, engine §14).
+/// the commit it pinned at the step's start) and without `fixed` or a finding's `source`, which only caster sets
+/// (E3, specialists §5.4); `{brief}` for a brief; the plan's and the decisions' for a plan and a decide (E3),
+/// intake's for a plan step that takes in a request (specialists §5.1); none for a build or a fix. The review's names
+/// draft 2020-12 in `$schema`, as the catalog's schemas do, which Claude Code refuses: the command line carries every
+/// schema without it (`headless`, engine §14).
 fn schema_of(kind: StepKind, intake: bool) -> Option<String> {
     match kind {
         StepKind::Review => caster_contracts::schema::schema(caster_contracts::review::REVIEW_CONTRACT).and_then(|s| {
@@ -285,6 +286,14 @@ fn schema_of(kind: StepKind, intake: bool) -> Option<String> {
             for defs in ["$defs", "definitions"] {
                 if let Some(d) = obj.get_mut(defs).and_then(Value::as_object_mut) {
                     d.remove("ReviewFix");
+                    // A finding's source is caster's (specialists §5.4): `review record` refuses a reviewer's.
+                    if let Some(p) = d
+                        .get_mut("Finding")
+                        .and_then(|f| f.get_mut("properties"))
+                        .and_then(Value::as_object_mut)
+                    {
+                        p.remove("source");
+                    }
                 }
             }
             let required = obj.entry("required").or_insert_with(|| json!([]));
@@ -2736,8 +2745,15 @@ mod tests {
         let brief: Value = serde_json::from_str(&schema_of(StepKind::Brief, false).unwrap()).unwrap();
         assert_eq!(brief["required"], json!(["brief"]));
         assert!(schema_of(StepKind::Build, false).is_none());
-        // E3: a reviewer never gets the engine's `fixed`; the plan and the decisions have their own.
+        // E3: a reviewer never gets the engine's `fixed`, nor a finding's `source` (specialists §5.4); the plan
+        // and the decisions have their own.
         assert!(review["properties"].get("fixed").is_none(), "{review:#}");
+        let finding = review["$defs"]["Finding"]
+            .as_object()
+            .or(review["definitions"]["Finding"].as_object());
+        let finding = finding.expect("the review schema defines a finding");
+        assert!(finding["properties"].get("summary").is_some(), "{review:#}");
+        assert!(finding["properties"].get("source").is_none(), "{review:#}");
         let plan: Value = serde_json::from_str(&schema_of(StepKind::Plan, false).unwrap()).unwrap();
         assert_eq!(plan["required"], json!(["milestone", "slices"]));
         let decide: Value = serde_json::from_str(&schema_of(StepKind::Decide, false).unwrap()).unwrap();

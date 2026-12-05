@@ -1255,6 +1255,7 @@ fn flag_word(f: Flag) -> &'static str {
         Flag::Undecided => "undecided",
         Flag::StaleReview => "stale_review",
         Flag::GateMissing => "gate_missing",
+        Flag::Blocked => "blocked",
         _ => "flag",
     }
 }
@@ -1289,6 +1290,7 @@ fn kind_word(k: caster_contracts::state::ActionKind) -> &'static str {
         K::CheckStalled => "check_stalled",
         K::Launch => "launch",
         K::Brief => "brief",
+        K::Proof => "proof",
         K::AskOwner => "ask_owner",
         _ => "action",
     }
@@ -1318,7 +1320,7 @@ fn flags_painted(o: &RenderOpts, flags: &[Flag]) -> String {
         .map(|f| {
             let w = flag_word(*f);
             match f {
-                Flag::Rejected | Flag::Cut | Flag::Stalled | Flag::GateMissing => o.alarm(w),
+                Flag::Rejected | Flag::Cut | Flag::Stalled | Flag::GateMissing | Flag::Blocked => o.alarm(w),
                 Flag::Held => o.owner(w),
                 _ => o.accent(w),
             }

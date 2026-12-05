@@ -64,11 +64,16 @@ pub(crate) fn gather_with(ctx: &Ctx, readers: &mut Readers) -> Result<Evidence, 
         e.stamp = Stamp(Git::stamp(&git.watched(&[branch.as_str()])).0);
     }
 
-    // The ledger.
+    // The ledger, then the engine's step records and the receipts that count (specialists §7.3).
     match Ledger::open(&p.ops_dir).and_then(|l| l.read(&Filter::default())) {
         Ok(lines) => e.ledger = lines,
         Err(err) => errors.push(format!("ledger: {}", err.message)),
     }
+    match crate::engine::read_steps_checked(&p.ops_dir) {
+        Ok(steps) => e.steps = steps,
+        Err(err) => errors.push(format!("engine steps: {}", err.message)),
+    }
+    e.receipts = crate::proof::Receipts::index(&e.ledger, &e.steps);
 
     // The plan: the integration worktree's file, else the integration branch's copy.
     let plan_file = project_path(p, &cfg.paths.plan);

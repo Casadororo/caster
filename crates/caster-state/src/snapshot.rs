@@ -55,6 +55,8 @@ pub(crate) struct Computed {
     pub stopped: std::collections::BTreeMap<String, String>,
     /// The proof's view: the integration head's exams and the slices whose proof is due (specialists §7.3).
     pub proof: crate::proof::ProofView,
+    /// The slices their proof blocks (specialists §5.4), each with whether its owner card is raised.
+    pub blocked: Vec<crate::proof::Blocked>,
 }
 
 /// The grammar and conventions of a project.
@@ -88,15 +90,16 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
     let usage = economy::usages(ctx, quotas);
     let budget = economy::budget_of(ctx, &usage, &e.ledger, false);
     let questions = questions(p);
-    let steps = crate::engine::read_steps(&p.ops_dir);
-    let waiting: Vec<caster_contracts::engine::StepRecord> = steps
+    let waiting: Vec<caster_contracts::engine::StepRecord> = e
+        .steps
         .iter()
         .filter(|s| s.state == caster_contracts::engine::StepState::WaitingOwner)
         .cloned()
         .collect();
-    // The receipts that count, indexed once per evidence read, and the proofs due (specialists §7.3).
-    let receipts = crate::proof::Receipts::index(&e.ledger, &steps);
-    let proof = crate::proof::view(ctx, &e, &slices, &receipts);
+    // The receipts that count, indexed once per evidence read, and the proofs due (specialists §7.3); the slices
+    // their proof blocks (§5.4).
+    let proof = crate::proof::view(ctx, &e, &slices, &e.receipts);
+    let blocked = crate::proof::blocks(&slices, &e.receipts, &e.ledger, &questions);
     // The specialists that start nothing (R-SPEC-05): the config's, the owner's and the engine's, in one place. A
     // `state.json` that is there but cannot be read stops every declared specialist, as the engine's start does when
     // it cannot read the owner's holds; the engine writes the file again at its next tick.
@@ -192,6 +195,7 @@ pub(crate) fn compute(ctx: &Ctx, readers: &mut Readers, quotas: QuotaMode) -> Re
         held,
         stopped,
         proof,
+        blocked,
     })
 }
 

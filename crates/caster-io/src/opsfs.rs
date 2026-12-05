@@ -137,6 +137,20 @@ pub fn read_steps(ops: &Path) -> Vec<StepRecord> {
     steps
 }
 
+/// Every readable step record, oldest first ([`read_steps`]), but a steps directory that is there and cannot be listed
+/// is an error, never "no step": what decides which proof receipts count (`crate::receipts::read`) must not read an
+/// unlistable directory as none. A missing directory has no step.
+pub fn read_steps_checked(ops: &Path) -> Result<Vec<StepRecord>, CasterError> {
+    let dir = steps_dir(ops);
+    match std::fs::read_dir(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(CasterError::new(
+            ErrorCode::Io,
+            format!("cannot list {}: {}", dir.display(), e.kind()),
+        )),
+        _ => Ok(read_steps(ops)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

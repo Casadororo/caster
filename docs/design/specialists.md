@@ -462,6 +462,30 @@ Head's.
   cannot drop; review, decide and fix run as for any finding.
 - The fixer's commit triggers one proof job. After two proof-and-fix rounds with a failing item, the slice is flagged
   `blocked` (new `Flag`, `crates/caster-contracts/src/state.rs:53-75`) with an owner card.
+
+  As built (SP13.d): every reader takes the receipts from `caster_io::receipts` (`Receipts::index`, and
+  `Receipts::read` over an ops dir), where SP14.a put them, as tier-3 crates never depend on each other.
+  `review record` and the reviewer's SubagentStop hook both call `caster_formats::review::add_proof_findings`: a
+  reviewer's finding with any `source` is refused (`REVIEW_INVALID`; the engine's reviewer schema leaves the field
+  out), then the newest counting receipt whose lane head is the reviewed commit and that is not `claimed`
+  (`Receipts::judged`: `claimed` proves nothing, so it hides no older failure) adds one MUST finding per run that is
+  not `pass` (lens and source `proof`, no file, the summary naming the item, its arguments and how it ended, the
+  evidence as `@ops/<dir>`, the note as the failure; a `failed` receipt with no such run adds one), numbered after
+  the review's highest. A ledger, or a steps directory, that cannot be read refuses the record, never "no receipt"
+  (`caster_io::opsfs::read_steps_checked`; an evidence error for `next`). With no file named, a fix of a proof
+  finding is never recorded as the review's fix (`FixRecord::Beyond`): the lane goes back to proof, then review.
+  When the newest receipt that judged the lane head failed, a review with no proof finding, or one that covers the
+  head only through the engine's fix, is `stale_review`, so the next review carries them. A round is a lane head:
+  `caster_io::receipts::blocked` flags a slice once its `failed` receipts since its newest `passed` one measured two
+  lane heads (a re-run on a moved integration head is no round; `claimed` neither counts nor lifts). `next` then
+  ranks no review, decision or merge of it, keeps its proof for a new lane head (the owner's own fix), and adds an
+  owner action first among the owner's; the engine starts no fix of it (from a merge or a conflicted proof subject),
+  and at each tick raises the block's card once: a question titled
+  `<ID> is blocked: its proof failed in two rounds since <sha8>` under the slice's specialist
+  (`caster_state::proof::raise_card`, the engine's source), found again by that title in the questions file or the
+  engine's `ask.added` lines. The merge's proof gate refuses a blocked slice `PROOF_MISSING` whatever receipt
+  stands (only a `claimed` one could pass), unless its selection runs nothing. A passing receipt lifts the flag; the
+  card stays until the owner answers it.
 - **Cut B.** The decider gains `blocked-upstream <ID|specialist>`: it parks the slice and opens a request to the
   input's owner ("SKL4-S3 espera a Tati: alvo de DPS inalcançável com GD4-S7"). A suspected origin is a suggestion;
   only the owner's Escape charges a specialist.

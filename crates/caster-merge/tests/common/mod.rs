@@ -100,6 +100,40 @@ impl World {
         ctx
     }
 
+    /// A receipt of `id` at `lane_head` (measured on the integration head `main`), by the proof step `step`, with one
+    /// run per `(item, result, note)`, labelled `passed` when every run passed, else `failed`. Each run that did not
+    /// pass names an evidence directory. [`World::proof_step`] records it so it counts.
+    pub fn receipt(
+        &self,
+        id: &str,
+        step: &str,
+        lane_head: &str,
+        runs: &[(&str, caster_contracts::proof::ItemResult, &str)],
+    ) -> caster_contracts::proof::Receipt {
+        use caster_contracts::proof::{ItemResult, Receipt, ReceiptItem, ReceiptLabel};
+        let mut r = Receipt::default();
+        r.id = id.to_string();
+        r.step = step.to_string();
+        r.lane_head = lane_head.to_string();
+        r.integration = self.repo.git(&["rev-parse", "main"]);
+        for (item, result, note) in runs {
+            let mut i = ReceiptItem::default();
+            i.item = (*item).to_string();
+            i.result = *result;
+            i.note = (*note).to_string();
+            if *result != ItemResult::Pass {
+                i.evidence = format!("evidence/{id}/{}/{item}", &lane_head[..8.min(lane_head.len())]);
+            }
+            r.items.push(i);
+        }
+        r.label = if r.items.iter().all(|i| i.result == ItemResult::Pass) {
+            ReceiptLabel::Passed
+        } else {
+            ReceiptLabel::Failed
+        };
+        r
+    }
+
     pub fn ledger(&self) -> Vec<LedgerLine> {
         Ledger::open(&self.ops).unwrap().read(&Filter::default()).unwrap()
     }

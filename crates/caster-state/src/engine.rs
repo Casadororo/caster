@@ -103,7 +103,7 @@ pub fn pause_line(p: &PausedSpecialist) -> String {
 
 /// The engine's directory in the ops dir, its step records' directory, their order and their reader: in caster-io,
 /// which the merge reads them through too (the proof receipts that count, `caster_io::receipts`).
-pub use caster_io::opsfs::{ENGINE_DIR, STEPS_DIR, read_steps, step_order, steps_dir};
+pub use caster_io::opsfs::{ENGINE_DIR, STEPS_DIR, read_steps, read_steps_checked, step_order, steps_dir};
 /// The lock file in the engine's directory.
 pub const LOCK_FILE: &str = "engine.lock";
 /// The state file.

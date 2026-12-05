@@ -3583,6 +3583,11 @@
               "description": "A lane commit without a gate record.",
               "type": "string",
               "const": "gate_missing"
+            },
+            {
+              "description": "Not merged, and its proof failed at two lane heads since its last passing receipt (two proof-and-fix rounds,\ndocs/design/specialists.md §5.4): no review, decision, merge or fix of it is ranked, only its proof (a new\nlane head is measured, and a passing receipt lifts the flag) and an owner action.",
+              "type": "string",
+              "const": "blocked"
             }
           ]
         },
@@ -4349,6 +4354,11 @@
               "description": "A lane commit without a gate record.",
               "type": "string",
               "const": "gate_missing"
+            },
+            {
+              "description": "Not merged, and its proof failed at two lane heads since its last passing receipt (two proof-and-fix rounds,\ndocs/design/specialists.md §5.4): no review, decision, merge or fix of it is ranked, only its proof (a new\nlane head is measured, and a passing receipt lifts the flag) and an owner action.",
+              "type": "string",
+              "const": "blocked"
             }
           ]
         },
@@ -4703,6 +4713,10 @@
                 }
               ],
               "default": null
+            },
+            "source": {
+              "description": "Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the\nfailing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4). Only caster\nsets it: `review record` refuses a reviewer's finding that carries one, and a reviewer's schema leaves it out.",
+              "type": "string"
             }
           },
           "required": [
@@ -5065,6 +5079,10 @@
                 }
               ],
               "default": null
+            },
+            "source": {
+              "description": "Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the\nfailing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4). Only caster\nsets it: `review record` refuses a reviewer's finding that carries one, and a reviewer's schema leaves it out.",
+              "type": "string"
             }
           },
           "required": [

@@ -32,7 +32,7 @@
   | pushed | that merge commit reachable from the remote's integration branch |
   | signed_off | an owner sign-off for a gate that covers the ID |
 
-  Flags sit next to the stage: `held`, `rejected`, `diagnose`, `stalled`, `cut`, `undecided`, `stale_review` and `gate_missing`.
+  Flags sit next to the stage: `held`, `rejected`, `diagnose`, `stalled`, `cut`, `undecided`, `stale_review`, `gate_missing` and `blocked` (its proof failed in two rounds since it last passed).
 - **Commit subjects are for humans; trailers are for machines.** caster writes `Caster-Slice`, `Caster-Stage`, `Caster-Plan`, `Caster-Source` and `Caster-Executor` trailers, and parses a subject only when trailers are missing.
 
 ## How caster enforces it

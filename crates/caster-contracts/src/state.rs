@@ -74,6 +74,10 @@ pub enum Flag {
     #[serde(alias = "gate-missing")]
     #[value(alias = "gate_missing")]
     GateMissing,
+    /// Not merged, and its proof failed at two lane heads since its last passing receipt (two proof-and-fix rounds,
+    /// docs/design/specialists.md §5.4): no review, decision, merge or fix of it is ranked, only its proof (a new
+    /// lane head is measured, and a passing receipt lifts the flag) and an owner action.
+    Blocked,
 }
 
 /// One row of `slice list`.

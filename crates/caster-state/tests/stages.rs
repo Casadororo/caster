@@ -438,6 +438,192 @@ fn proof_is_ranked_before_review() {
     assert_eq!(ranked(&w), [ActionKind::Proof]);
 }
 
+/// A receipt of the slice at its lane head now, labelled `label`, as the engine records one: the ledger line, and
+/// the done proof step record `step` that holds its digest ([`caster_state::proof::Receipts::index`]).
+fn receipt_now(w: &World, step: &str, label: caster_contracts::proof::ReceiptLabel, minutes: i64) -> String {
+    use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+    use caster_contracts::proof::{ItemResult, Receipt, ReceiptItem};
+    let mut receipt = Receipt::default();
+    receipt.id = ID.into();
+    receipt.step = step.into();
+    receipt.lane_head = w.repo.lane_head(ID).unwrap().to_string();
+    receipt.integration = w.repo.git(&["rev-parse", "main"]);
+    receipt.label = label;
+    let mut run = ReceiptItem::default();
+    run.item = "alpha.check".into();
+    run.result = if label == caster_contracts::proof::ReceiptLabel::Failed {
+        ItemResult::Timeout
+    } else {
+        ItemResult::Pass
+    };
+    receipt.items.push(run);
+    let mut pair = StepProof::default();
+    pair.lane_head = receipt.lane_head.clone();
+    pair.integration = receipt.integration.clone();
+    pair.receipt = caster_state::proof::receipt_digest(&receipt);
+    let mut rec = StepRecord::default();
+    rec.step = step.into();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(ID.into());
+    rec.state = StepState::Done;
+    rec.proof = Some(pair);
+    let path = caster_state::engine::step_path(&w.ops, step);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
+    w.event(minutes, Event::ProofRan(receipt.clone()));
+    receipt.lane_head
+}
+
+/// A new lane commit of the slice, with its gate pass: a fix round's commit.
+fn fixed(w: World, n: u32) -> World {
+    let text = format!("one line\nfix {n}\n");
+    let w = World {
+        repo: w.repo.lane(ID, &[("src/g1-s1.txt", text.as_str())]),
+        ops: w.ops,
+    };
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    w.gate_pass(&head);
+    w
+}
+
+/// Specialists §5.4: after two proof-and-fix rounds with a failing item (failed receipts at two lane heads since the
+/// slice last passed) the slice is `blocked`: no review, decision or merge of it ranks, its proof still does, the
+/// owner gets an action, and the engine's card is raised once under the slice's specialist. A re-run on the same lane
+/// head is no new round, a `claimed` receipt neither counts nor lifts it, and a passing one lifts it.
+#[test]
+fn second_failed_proof_round_flags_slice_blocked() {
+    use caster_contracts::proof::ReceiptLabel;
+    use caster_contracts::state::ActionKind;
+    let team = "[specialists.head]\nslices = [\"CORE*\"]\ncharter = \"CORE0\"\nowns = [\"src/core/**\"]\n\n\
+                [specialists.alpha]\nslices = [\"G*\"]\ncharter = \"G0\"\nowns = [\"docs/**\"]\n";
+    let repo = FixtureRepo::new("main")
+        .config(&config(team).replacen("schema = 1", "schema = 2", 1))
+        .plan("G1", &[ID])
+        .brief(ID)
+        .lane(ID, &lane_files());
+    let w = World::new(repo);
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    w.gate_pass(&head);
+    with_exam(&w, "src/**");
+    assert_eq!(ranked(&w), [ActionKind::Proof]);
+    // Round one fails, and its re-run on the same lane head fails again: one round, the review runs.
+    let first = receipt_now(&w, "20260101-0001-proof-G1-S1", ReceiptLabel::Failed, 1);
+    receipt_now(&w, "20260101-0002-proof-G1-S1", ReceiptLabel::Failed, 2);
+    assert!(!w.flags(ID).contains(&Flag::Blocked));
+    assert_eq!(ranked(&w), [ActionKind::Review]);
+    // A fix whose proof is only claimed proves nothing: neither a round nor a pass.
+    let w = fixed(w, 1);
+    assert_eq!(ranked(&w), [ActionKind::Proof], "a fix commit is proved again");
+    receipt_now(&w, "20260101-0003-proof-G1-S1", ReceiptLabel::Claimed, 3);
+    assert!(!w.flags(ID).contains(&Flag::Blocked));
+    // The next fix fails: the second round, so the slice is blocked.
+    let w = fixed(w, 2);
+    let second = receipt_now(&w, "20260101-0004-proof-G1-S1", ReceiptLabel::Failed, 4);
+    assert!(w.flags(ID).contains(&Flag::Blocked), "{:?}", w.flags(ID));
+    let actions = caster_state::next(&w.ctx(), 50).unwrap();
+    let mine: Vec<_> = actions.iter().filter(|a| a.id.as_deref() == Some(ID)).collect();
+    assert_eq!(
+        mine.iter().map(|a| a.kind).collect::<Vec<_>>(),
+        [ActionKind::AskOwner],
+        "no review, decision or merge, so no fix: {actions:#?}"
+    );
+    let why = &mine[0].why;
+    assert!(
+        why.contains(&format!(
+            "blocked: its proof failed at {}, {}",
+            &first[..7],
+            &second[..7]
+        )),
+        "{why}"
+    );
+    assert!(why.contains("alpha.check: timeout"), "{why}");
+    // The tick view names the block, its card not raised yet; the card is raised once, under the specialist.
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert_eq!(view.blocked.len(), 1, "{:?}", view.blocked);
+    assert_eq!(view.blocked[0].heads, [first.clone(), second.clone()]);
+    assert!(!view.blocked[0].carded);
+    let card = caster_state::proof::raise_card(&w.ctx(), &view.blocked[0]).unwrap();
+    assert_eq!(card.group, "alpha");
+    let added: Vec<_> = w
+        .ledger()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            Event::AskAdded(a) => Some((a, l.src.engine)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].0.blocks, [ID]);
+    assert_eq!(added[0].0.title, caster_state::proof::blocked_title(&view.blocked[0]));
+    assert_eq!(added[0].1, Some(true), "the engine's card");
+    let view = caster_state::tick_view(&w.ctx()).unwrap();
+    assert!(view.blocked[0].carded, "one card per block");
+    // The owner's own fix is still proved (the block and its open card stay the owner's); a passing receipt lifts the
+    // block.
+    let w = fixed(w, 3);
+    assert_eq!(
+        ranked(&w),
+        [ActionKind::Proof, ActionKind::AskOwner, ActionKind::AskOwner]
+    );
+    receipt_now(&w, "20260101-0005-proof-G1-S1", ReceiptLabel::Passed, 5);
+    assert!(!w.flags(ID).contains(&Flag::Blocked));
+    assert_eq!(
+        ranked(&w),
+        [ActionKind::Review, ActionKind::AskOwner],
+        "the review runs again; the card stays open until the owner answers it"
+    );
+    assert!(caster_state::tick_view(&w.ctx()).unwrap().blocked.is_empty());
+}
+
+/// Specialists §5.4: a review must carry the proof's findings. One taken before its lane head's newest receipt failed
+/// (here a re-run once the review passed) holds no finding of the proof's, so the slice is `stale_review` and is
+/// reviewed again, which `review record` gives the findings; a review that carries them is decided as usual.
+#[test]
+fn failed_receipt_after_the_review_asks_for_a_new_review() {
+    use caster_contracts::proof::ReceiptLabel;
+    use caster_contracts::state::ActionKind;
+    let w = reviewed();
+    with_exam(&w, "src/**");
+    assert_eq!(ranked(&w), [ActionKind::Proof], "no merge before the receipt");
+    let head = receipt_now(&w, "20260101-0001-proof-G1-S1", ReceiptLabel::Passed, 1);
+    assert_eq!(ranked(&w), [ActionKind::Merge]);
+    // A failed line lane code appends, with no done proof step behind it, counts for nothing, here as for `review
+    // record`, which reads the receipts through the same index (`Receipts::read`).
+    let mut forged = caster_contracts::proof::Receipt::default();
+    forged.id = ID.into();
+    forged.step = "20260101-0009-proof-G1-S1".into();
+    forged.lane_head = head.clone();
+    forged.integration = w.repo.git(&["rev-parse", "main"]);
+    forged.label = ReceiptLabel::Failed;
+    w.event(2, Event::ProofRan(forged));
+    assert_eq!(ranked(&w), [ActionKind::Merge]);
+    let counted = caster_state::proof::Receipts::read(&w.ops).unwrap();
+    assert_eq!(
+        counted.of(ID).iter().map(|r| r.label).collect::<Vec<_>>(),
+        [ReceiptLabel::Passed]
+    );
+    receipt_now(&w, "20260101-0002-proof-G1-S1", ReceiptLabel::Failed, 3);
+    assert!(w.flags(ID).contains(&Flag::StaleReview), "{:?}", w.flags(ID));
+    // A newer `claimed` receipt of the same head proves nothing, so it does not hide the failure.
+    receipt_now(&w, "20260101-0003-proof-G1-S1", ReceiptLabel::Claimed, 4);
+    assert!(w.flags(ID).contains(&Flag::StaleReview), "{:?}", w.flags(ID));
+    let actions = caster_state::next(&w.ctx(), 50).unwrap();
+    let review = actions.iter().find(|a| a.id.as_deref() == Some(ID)).unwrap();
+    assert_eq!(review.kind, ActionKind::Review);
+    assert_eq!(
+        review.why,
+        format!("the proof failed at {} after the review at {}", &head[..7], &head[..7])
+    );
+    // The new review carries the proof's finding: it is the review of the lane head, decided as usual.
+    let path = w.ops.join("reviews").join("g1-s1.json");
+    let mut r: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    r["findings"] = serde_json::json!([{"n": 1, "severity": "MUST", "lens": "proof", "file": "",
+        "summary": "proof item alpha.check timed out", "source": "proof", "decision": null}]);
+    std::fs::write(&path, r.to_string()).unwrap();
+    assert!(!w.flags(ID).contains(&Flag::StaleReview), "{:?}", w.flags(ID));
+    assert_eq!(ranked(&w), [ActionKind::Decide]);
+}
+
 #[test]
 fn slice_without_items_needs_no_proof() {
     use caster_contracts::state::ActionKind;

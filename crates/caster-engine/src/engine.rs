@@ -755,6 +755,10 @@ pub fn plan(
                 slice.is_some_and(|id| last_conflict(steps, id).is_some())
             };
             if fix {
+                // A slice its proof blocks gets no fix step (specialists §5.4): the owner acts on it.
+                if slice.is_some_and(|id| view.blocked.iter().any(|b| b.id == id)) {
+                    continue;
+                }
                 kind = StepKind::Fix;
             }
         }
@@ -1141,6 +1145,7 @@ impl Engine {
         view.limit_stuck = self.limit_stuck;
         let p = ctx.project()?.clone();
         self.tend_pauses(&ctx, &p, &mut view);
+        self.raise_cards(&ctx, &view);
         let mut started = self.resume_waiting(&ctx, &p, &view);
         started.extend(self.resume_limited(&ctx, &p, &view));
         started.extend(self.resume_deferred(&ctx, &p, &view));
@@ -1603,6 +1608,16 @@ impl Engine {
         });
         let out = self.registry.run_json(ctx, "ask.add", input).ok()?;
         out.json.get("n")?.as_u64().and_then(|n| u32::try_from(n).ok())
+    }
+
+    /// Raises the owner card of each slice its proof blocks and has none yet (specialists §5.4): once per block, read
+    /// from the ledger ([`caster_state::proof::Blocked::carded`]), so a card an ended engine did not write is raised
+    /// at the next tick. A card that cannot be written is tried again at the next tick.
+    fn raise_cards(&mut self, ctx: &Ctx, view: &TickView) {
+        for b in view.blocked.iter().filter(|b| !b.carded) {
+            let raised = caster_state::proof::raise_card(ctx, b).map(|_| ());
+            self.note(raised);
+        }
     }
 
     /// The pauses at a tick (specialists §9.2): one whose question the owner answered lifts; one whose specialist the

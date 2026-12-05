@@ -47,6 +47,10 @@ caster review check --all
 
 `review check` exits 10 while any finding is undecided. FIX items become a fix step in the lane worktree, where the fixer verifies each claim before changing code. A wrong claim is rejected with evidence. `later` items stay in the queue or known gaps.
 
+## Proof findings
+
+When a slice has a proof receipt for the reviewed commit (a specialist's exam items ran on it), `review record` adds one MUST finding per item that did not pass, after the reviewer's own: the item, how it ended, its evidence under `@ops/evidence/` and the engine's note, with `source: proof` (`Source: proof` in the rendered review). The reviewer cannot drop them, and a reviewer's finding that carries a `source` is refused (`REVIEW_INVALID`). They are decided and fixed like any finding; the fix's commit is proved again before the next review, and a review taken before a failed receipt of its commit is `stale_review` until a new one carries the findings. After two such rounds (failed receipts at two lane heads since the slice last passed) the slice is flagged `blocked`: `next` offers no review, decision or merge of it, only its proof and an owner action, and the engine raises one question for the owner under the slice's specialist. A passing receipt lifts the flag.
+
 ## Stale reviews and fixed heads
 
 A review covers one commit. If the lane moves after it, the slice is `stale_review`, `next` proposes another review and `merge stage` refuses `REVIEW_STALE`.

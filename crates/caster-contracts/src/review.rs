@@ -107,6 +107,9 @@ pub enum Severity {
     Nice,
 }
 
+/// The [`Finding::source`] of a finding the engine wrote from a proof receipt (docs/design/specialists.md §5.4).
+pub const PROOF_SOURCE: &str = "proof";
+
 /// One finding. `decision` is null until the orchestrator decides it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -123,6 +126,11 @@ pub struct Finding {
     pub failure_scenario: String,
     pub fix: String,
     pub decision: Option<Decision>,
+    /// Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the
+    /// failing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4). Only caster
+    /// sets it: `review record` refuses a reviewer's finding that carries one, and a reviewer's schema leaves it out.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 /// The orchestrator's decision on a finding.

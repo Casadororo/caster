@@ -444,13 +444,11 @@ impl<'a> Repo<'a> {
 
     /// The proof receipts that count (`proof.ran`, `caster.receipt/1`): each backed by a done proof step record of
     /// the same slice and pair that holds its digest ([`Receipts::index`], the one reading `next` and the engine use
-    /// too). A line lane code appended counts for nothing (specialists §7.9). What `PROOF_MISSING`, `PROOF_STALE` and
-    /// the ratchet's noise floors read.
+    /// too, [`Receipts::read`]). A line lane code appended counts for nothing (specialists §7.9); a steps directory
+    /// that cannot be listed is an error. What `PROOF_MISSING`, `PROOF_STALE`, the ratchet's noise floors and a
+    /// review's proof findings read.
     pub fn receipts(&self) -> Result<Receipts, CasterError> {
-        let mut f = Filter::default();
-        f.kinds = vec!["proof.ran".into()];
-        let lines = self.events(&f)?;
-        Ok(Receipts::index(&lines, &caster_io::opsfs::read_steps(self.ops_dir())))
+        Receipts::read(self.ops_dir())
     }
 
     /// The last report a lane of `id` recorded, if any.

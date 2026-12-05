@@ -10,9 +10,10 @@ use crate::FormatError;
 use crate::secrets;
 use caster_contracts::config::ReviewSection;
 use caster_contracts::flow::ReviewPacket;
+use caster_contracts::proof::{ItemResult, Receipt, ReceiptItem, ReceiptLabel};
 use caster_contracts::report::Accepted;
 use caster_contracts::review::{
-    Decision, DecisionValue, Finding, LensScore, REVIEW_CONTRACT, Review, Severity, Verdict,
+    Decision, DecisionValue, Finding, LensScore, PROOF_SOURCE, REVIEW_CONTRACT, Review, Severity, Verdict,
 };
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -178,6 +179,7 @@ pub fn parse_md(text: &str) -> Result<Review, FormatError> {
                     "Evidence" => f.evidence = v,
                     "Failure" => f.failure_scenario = v,
                     "Fix" => f.fix = v,
+                    "Source" => f.source = v,
                     _ => {}
                 }
             }
@@ -199,7 +201,7 @@ pub fn parse_md(text: &str) -> Result<Review, FormatError> {
 /// - a `Scores:` line with the total, followed by `Verdict:`;
 /// - a `Confirmed:` line;
 /// - the findings, each as `N. MUST path:line — text -> FIX: reason`, with indented `Lens:`, `Evidence:`,
-///   `Failure:` and `Fix:` lines;
+///   `Failure:`, `Fix:` and, for one caster wrote, `Source:` lines;
 /// - the `Also:` notes.
 ///
 /// Secret values are redacted ([`secrets::redact`]); [`render_md_checked`] refuses them instead.
@@ -233,6 +235,117 @@ pub fn decide(r: &mut Review, n: u32, d: Decision) -> Result<(), FormatError> {
         .ok_or_else(|| FormatError::NotFound(format!("finding {n} of review {}", r.id)))?;
     f.decision = Some(d);
     Ok(())
+}
+
+/// Refuses a reviewer's review whose findings carry a [`Finding::source`]: only caster writes one (`proof`, from a
+/// proof receipt), so a reviewer can forge none.
+pub fn refuse_sourced(r: &Review) -> Result<(), FormatError> {
+    let sourced: Vec<String> = r
+        .findings
+        .iter()
+        .filter(|f| !f.source.is_empty())
+        .map(|f| f.n.to_string())
+        .collect();
+    if sourced.is_empty() {
+        return Ok(());
+    }
+    let (which, verb) = if sourced.len() == 1 {
+        ("finding", "carries")
+    } else {
+        ("findings", "carry")
+    };
+    Err(FormatError::Invalid(format!(
+        "{which} {} {verb} a `source`: only caster writes one (`{PROOF_SOURCE}`, from a proof receipt)",
+        sourced.join(", ")
+    )))
+}
+
+/// Adds the engine's findings to a reviewer's review `r` (docs/design/specialists.md §5.4), after the reviewer's
+/// own: one MUST finding with `source = "proof"` per run that did not pass in the newest of `receipts` (the ones
+/// that count, in ledger order) that measured the reviewed commit, `r.sha` as a full SHA, and is not `claimed`. A
+/// receipt of another lane head adds nothing, so an older lane head's never reaches a newer review; a `claimed`
+/// one proves nothing, so it neither adds findings nor hides an older failure; a `passed` one has no failing run,
+/// and a `failed` one without any (none is written so) still adds one finding. They are
+/// numbered after the review's highest number, so the reviewer can drop none of them and decide and fix run on
+/// them as on any finding. A reviewer's finding that already carries a source is refused ([`refuse_sourced`]).
+/// Returns how many it added.
+pub fn add_proof_findings(r: &mut Review, receipts: &[Receipt]) -> Result<u32, FormatError> {
+    refuse_sourced(r)?;
+    let sha = r.sha.trim();
+    let Some(receipt) = receipts
+        .iter()
+        .rev()
+        .find(|x| !sha.is_empty() && x.lane_head.trim().eq_ignore_ascii_case(sha) && x.label != ReceiptLabel::Claimed)
+    else {
+        return Ok(0);
+    };
+    let mut found: Vec<Finding> = receipt
+        .items
+        .iter()
+        .filter(|i| i.result != ItemResult::Pass)
+        .map(|i| proof_finding(receipt, Some(i)))
+        .collect();
+    if found.is_empty() && receipt.label != ReceiptLabel::Passed {
+        found.push(proof_finding(receipt, None));
+    }
+    let mut n = r.findings.iter().map(|f| f.n).max().unwrap_or(0);
+    let added = u32::try_from(found.len()).unwrap_or(u32::MAX);
+    for mut f in found {
+        n = n
+            .checked_add(1)
+            .ok_or_else(|| FormatError::Invalid("the review's finding numbers leave no room for the proof's".into()))?;
+        f.n = n;
+        r.findings.push(f);
+    }
+    Ok(added)
+}
+
+/// The finding of one run that did not pass (`None`: of a failed receipt with none), on one line each, its texts
+/// redacted: the receipt's words are the engine's, but a note can quote what an instrument printed.
+fn proof_finding(receipt: &Receipt, run: Option<&ReceiptItem>) -> Finding {
+    let sha7: String = receipt.lane_head.trim().chars().take(7).collect();
+    let text = |t: String| secrets::redact(&one_line(&t));
+    let mut f = Finding::default();
+    f.severity = Severity::Must;
+    f.lens = PROOF_SOURCE.to_string();
+    f.source = PROOF_SOURCE.to_string();
+    f.fix = "Change the lane so the item passes; the engine runs the proof again on the fix's commit, and the \
+             exam is not the lane's to change."
+        .to_string();
+    let Some(i) = run else {
+        f.summary = text(format!("the proof at {sha7} is labelled failed"));
+        f.failure_scenario = text(format!("the receipt of proof step {} does not pass", receipt.step));
+        return f;
+    };
+    let args: Vec<String> = i.args.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let args = if args.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", args.join(", "))
+    };
+    let ended = match i.result {
+        ItemResult::Fail => "failed",
+        ItemResult::Timeout => "timed out",
+        ItemResult::Crash => "crashed",
+        ItemResult::Missing => "gave no result",
+        ItemResult::NotArmed => "is not armed",
+        _ => "did not pass",
+    };
+    f.summary = text(format!("proof item {}{args} {ended} at {sha7}", i.item));
+    if !i.evidence.trim().is_empty() {
+        f.evidence = text(format!("@ops/{}", i.evidence.trim().trim_start_matches('/')));
+    }
+    f.failure_scenario = text(if i.note.trim().is_empty() {
+        format!(
+            "{}: {} in the receipt of proof step {}",
+            i.item,
+            i.result.as_str(),
+            receipt.step
+        )
+    } else {
+        format!("{}: {}: {}", i.item, i.result.as_str(), i.note)
+    });
+    f
 }
 
 /// The reviewer prompt of a packet: claims only. The text is deterministic, so its SHA-256 identifies the packet.
@@ -566,6 +679,7 @@ fn render_plain(r: &Review, cfg: &ReviewSection) -> String {
             ("Evidence", &f.evidence),
             ("Failure", &f.failure_scenario),
             ("Fix", &f.fix),
+            ("Source", &f.source),
         ] {
             let v = one_line(v);
             if !v.is_empty() {
@@ -739,6 +853,96 @@ mod tests {
     fn review_snake_spellings() {
         assert_eq!(snake("Merge with fixes"), "merge_with_fixes");
         assert_eq!(snake("no-change"), "no_change");
+    }
+
+    #[test]
+    fn proof_findings_come_from_the_reviewed_commits_newest_receipt() {
+        let head = "a".repeat(40);
+        let receipt = |lane: &str, label: ReceiptLabel, runs: &[(&str, ItemResult)]| {
+            let mut r = Receipt::default();
+            r.id = "G1-S1".into();
+            r.step = "20261120-0001-proof-G1-S1".into();
+            r.lane_head = lane.to_string();
+            r.label = label;
+            for (item, result) in runs {
+                let mut i = ReceiptItem::default();
+                i.item = (*item).to_string();
+                i.result = *result;
+                r.items.push(i);
+            }
+            r
+        };
+        let mut review = Review::default();
+        review.sha = head.clone();
+        let mut own = Finding::default();
+        own.n = 4;
+        own.summary = "the reviewer's".into();
+        review.findings.push(own);
+        // Another lane head's receipt adds nothing; a claimed one proves nothing: no finding of its own, and it hides
+        // no older failure of the same head.
+        let other = receipt(&"b".repeat(40), ReceiptLabel::Failed, &[("a.x", ItemResult::Fail)]);
+        let claimed = receipt(&head, ReceiptLabel::Claimed, &[("a.x", ItemResult::Pass)]);
+        let mut r = review.clone();
+        assert_eq!(
+            add_proof_findings(&mut r, &[other.clone(), claimed.clone()]).unwrap(),
+            0
+        );
+        assert_eq!(r, review);
+        let fail = receipt(&head, ReceiptLabel::Failed, &[("a.w", ItemResult::Crash)]);
+        let mut r = review.clone();
+        assert_eq!(add_proof_findings(&mut r, &[fail, claimed]).unwrap(), 1);
+        assert!(
+            r.findings[1].summary.starts_with("proof item a.w crashed"),
+            "{:?}",
+            r.findings[1]
+        );
+        // A failed receipt with no failing run still adds one finding; numbers follow the review's highest.
+        let odd = receipt(&head, ReceiptLabel::Failed, &[("a.x", ItemResult::Pass)]);
+        let mut r = review.clone();
+        assert_eq!(add_proof_findings(&mut r, &[odd]).unwrap(), 1);
+        assert_eq!((r.findings[1].n, r.findings[1].source.as_str()), (5, PROOF_SOURCE));
+        assert!(r.findings[1].summary.contains("labelled failed"), "{:?}", r.findings[1]);
+        // The newest receipt of the reviewed commit wins; each run that did not pass is a MUST finding.
+        let failed = receipt(
+            &head,
+            ReceiptLabel::Failed,
+            &[
+                ("a.x", ItemResult::NotArmed),
+                ("a.y", ItemResult::Pass),
+                ("a.z", ItemResult::Missing),
+            ],
+        );
+        let mut r = review.clone();
+        assert_eq!(add_proof_findings(&mut r, &[other, failed]).unwrap(), 2);
+        let added: Vec<(u32, &str)> = r.findings[1..].iter().map(|f| (f.n, f.summary.as_str())).collect();
+        assert_eq!(
+            added,
+            [
+                (5, "proof item a.x is not armed at aaaaaaa"),
+                (6, "proof item a.z gave no result at aaaaaaa")
+            ]
+        );
+        assert!(
+            r.findings[1..]
+                .iter()
+                .all(|f| f.severity == Severity::Must && f.file.is_empty())
+        );
+        // The source survives the Markdown form; a reviewer's sourced finding is refused.
+        let cfg = ReviewSection::default();
+        r.id = "G1-S1".into();
+        let back = parse_md(&render_md(&r, &cfg)).unwrap();
+        assert_eq!(back.findings[2].source, PROOF_SOURCE);
+        assert!(back.findings[0].source.is_empty());
+        let e = add_proof_findings(&mut r, &[]).unwrap_err();
+        assert!(e.to_string().contains("findings 5, 6 carry a `source`"), "{e}");
+        let mut blank = review.clone();
+        blank.findings[0].source = "  ".into();
+        assert!(refuse_sourced(&blank).is_err(), "a blank source is a source");
+        // Numbers that leave no room are refused, never shared.
+        let mut full = review.clone();
+        full.findings[0].n = u32::MAX;
+        let failed = receipt(&head, ReceiptLabel::Failed, &[("a.x", ItemResult::Fail)]);
+        assert!(add_proof_findings(&mut full, &[failed]).is_err());
     }
 
     #[test]

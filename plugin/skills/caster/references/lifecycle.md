@@ -28,6 +28,7 @@ The stage is derived from evidence; the highest stage with evidence wins.
 - `undecided`: the review has findings without a decision.
 - `stale_review`: the lane moved after the review's sha; review again before merging.
 - `gate_missing`: a lane commit without a gate record.
+- `blocked`: the slice's proof failed at two lane heads since it last passed; the engine no longer reviews, decides or fixes it, only proves each new lane head, until a passing receipt or the owner's act.
 
 ## The path
 

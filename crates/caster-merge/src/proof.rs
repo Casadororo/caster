@@ -24,8 +24,9 @@
 //! never from the receipt's own list, and needs a passing receipt the engine wrote for the lane head
 //! (`caster_io::receipts`, the reading `next` and the engine use). A receipt of an older integration head still
 //! stands while nothing the integration branch changed since touches what its runs depend on; otherwise it is
-//! `PROOF_STALE`, and only a proof job runs again. Zero selected runs need no receipt. The checks come after
-//! `RATCHET`; no Allow lifts them.
+//! `PROOF_STALE`, and only a proof job runs again. Zero selected runs need no receipt. A slice its proof blocks
+//! (failed at two lane heads since it last passed, §5.4) has no passing proof until a passed receipt lifts the block.
+//! The checks come after `RATCHET`; no Allow lifts them.
 
 use crate::repo::Repo;
 use caster_contracts::config::ProjectConfig;
@@ -35,7 +36,7 @@ use caster_core::config::{CharterScope, is_specialist_id};
 use caster_core::proof::{ProofLine, Selection, select, shortfall, stale};
 use caster_formats::exam::{EXAM_MAX_BYTES, exam_path as exam_file};
 use caster_io::gitx::Git;
-use caster_io::receipts::{Receipts, Standing};
+use caster_io::receipts::{Receipts, Standing, blocked};
 use caster_io::text::one_line;
 use std::collections::BTreeMap;
 
@@ -367,7 +368,10 @@ fn selection(
 /// - else the newest one for the lane head on an older integration head: `PROOF_STALE` when the integration head no
 ///   longer holds that head, or what changed since touches what its runs depend on, or the selection runs something
 ///   it did not (`caster_core::proof::stale`); otherwise it stands and must pass, as above;
-/// - no receipt at all: `PROOF_MISSING`.
+/// - no receipt at all: `PROOF_MISSING`;
+/// - a receipt that passes while the slice is blocked (its proof failed at two lane heads since it last passed,
+///   `caster_io::receipts::blocked`, specialists §5.4; only a `claimed` one can, which proves nothing):
+///   `PROOF_MISSING`, as `next` offers no merge of it. A selection that runs nothing needs no receipt, blocked or not.
 pub(crate) fn judge(
     repo: &Repo,
     cfg: &ProjectConfig,
@@ -432,6 +436,13 @@ pub(crate) fn judge(
     let short = shortfall(&sel, receipt);
     if !short.is_empty() {
         out.proven = Proven::Missing(short);
+    } else if let Some(b) = blocked(id, receipts.of(id)) {
+        let heads: Vec<String> = b.heads.iter().map(|h| sha8(h)).collect();
+        out.proven = Proven::Missing(vec![format!(
+            "it is blocked: its proof failed at lane heads {} since it last passed, and only a passed receipt lifts \
+             the block",
+            heads.join(", ")
+        )]);
     }
     Ok(out)
 }

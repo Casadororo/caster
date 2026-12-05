@@ -29,6 +29,7 @@ use crate::Evidence;
 use crate::paths::{git_env, integration_dir};
 use crate::{SliceState, derive::sha7};
 use caster_contracts::config::{ProjectConfig, ProofSection};
+use caster_contracts::ledger::{Event, LedgerLine};
 use caster_contracts::proof::{EvidenceManifest, Exam};
 use caster_contracts::state::{EvidenceFileOutput, Flag, ProofShow, ProofShowItem, ProofShowReceipt, Stage};
 use caster_contracts::{CasterError, ErrorCode};
@@ -47,7 +48,48 @@ const SPECIALISTS: &str = "specialists";
 
 /// The receipts that count and the digest a proof step record keeps of its receipt: one reading for `next`, the
 /// engine and the merge (`caster_io::receipts`).
-pub use caster_io::receipts::{Receipts, Standing, receipt_digest};
+pub use caster_io::receipts::{Blocked, Receipts, Standing, blocked, receipt_digest};
+
+/// The title of a block's owner card: the slice and the first lane head of the block, so a block lifted by a passing
+/// receipt and come back is a new card, and one block is one card.
+pub fn blocked_title(b: &Blocked) -> String {
+    let first: String = b.heads.first().map_or("", String::as_str).chars().take(8).collect();
+    format!("{} is blocked: its proof failed in two rounds since {first}", b.id)
+}
+
+/// Raises the owner card of block `b` (the engine's, once per block: [`Blocked::carded`]): a question titled
+/// [`blocked_title`] under the slice's specialist, recorded `ask.added` with the engine's source.
+pub fn raise_card(ctx: &Ctx, b: &Blocked) -> Result<caster_contracts::owner::AskAdd, caster_contracts::CasterError> {
+    crate::owner::ask_blocked(ctx, b)
+}
+
+/// The block of every slice flagged [`Flag::Blocked`] (not merged), with whether the engine raised its card: a
+/// question of the questions file, or an `ask.added` line the engine wrote, whose title is [`blocked_title`] and
+/// whose `blocks` names the slice (the file too, so a card whose ledger line failed after the file was written is
+/// not raised twice). Lane code can write either (§7.9) and so keep the card from being raised; the flag and
+/// `next`'s owner action stay.
+pub(crate) fn blocks(
+    slices: &[SliceState],
+    receipts: &Receipts,
+    ledger: &[LedgerLine],
+    questions: &[caster_contracts::owner::Question],
+) -> Vec<Blocked> {
+    slices
+        .iter()
+        .filter(|s| s.row.flags.contains(&Flag::Blocked))
+        .filter_map(|s| blocked(&s.id.raw, receipts.of(&s.id.raw)))
+        .map(|mut b| {
+            let title = blocked_title(&b);
+            let names = |blocks: &[String]| blocks.iter().any(|x| x.trim() == b.id);
+            b.carded = questions.iter().any(|q| q.title.trim() == title && names(&q.blocks))
+                || ledger.iter().any(|l| {
+                    l.src.engine == Some(true)
+                        && matches!(&l.event, Event::AskAdded(a) if a.title == title && names(&a.blocks))
+                });
+            b
+        })
+        .collect()
+}
 
 /// A slice whose proof step is due.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

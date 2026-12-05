@@ -496,10 +496,16 @@ export interface Finding {
   failure_scenario: string;
   fix: string;
   decision: Decision | null;
+  /**
+   * Who wrote the finding: empty for the reviewer's own, [`PROOF_SOURCE`] for one `review record` adds from the
+   * failing items of the proof receipt for the reviewed commit (docs/design/specialists.md §5.4). Only caster
+   * sets it: `review record` refuses a reviewer's finding that carries one, and a reviewer's schema leaves it out.
+   */
+  source?: string;
 }
 
 /** A flag shown next to the stage. */
-export type Flag = 'held' | 'rejected' | 'diagnose' | 'stalled' | 'cut' | 'undecided' | 'stale_review' | 'gate_missing';
+export type Flag = 'held' | 'rejected' | 'diagnose' | 'stalled' | 'cut' | 'undecided' | 'stale_review' | 'gate_missing' | 'blocked';
 
 /** A picked folder. `shown` is display-only and is never an IPC argument. */
 export interface FolderView {

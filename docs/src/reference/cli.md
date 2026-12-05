@@ -858,6 +858,10 @@ Options:
           - undecided:    The review has findings without a decision
           - stale-review: The lane HEAD moved after the review's sha
           - gate-missing: A lane commit without a gate record
+          - blocked:      Not merged, and its proof failed at two lane heads since its last passing
+            receipt (two proof-and-fix rounds, docs/design/specialists.md §5.4): no review,
+            decision, merge or fix of it is ranked, only its proof (a new lane head is measured, and
+            a passing receipt lifts the flag) and an owner action
 
       --cursor <CURSOR>
           The `next_cursor` of the previous page

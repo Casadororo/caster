@@ -1,6 +1,6 @@
 //! The proof receipts that count (docs/design/specialists.md §7.3, §7.9, R-SPEC-03): one reading of the ledger's
-//! `proof.ran` lines for every reader, so `next`, the engine, the merge's `PROOF_MISSING` and `PROOF_STALE`, and the
-//! ratchet's noise floors never disagree on which receipt stands.
+//! `proof.ran` lines for every reader, so `next`, the engine, the merge's `PROOF_MISSING` and `PROOF_STALE`, a
+//! review's proof findings and the ratchet's noise floors never disagree on which receipt stands.
 //!
 //! Lane code can append a line to the ledger (§7.9), so a `proof.ran` line counts only when its `step` names a done
 //! proof step record of the same slice that measured the same lane head and integration head and holds the line's
@@ -8,16 +8,19 @@
 //! newer `passed` among them, counts for nothing. The step records are writable by lane code too: the check raises
 //! the bar, it does not close it.
 //!
-//! It lives here, under the tier-3 crates, because `caster-state` (`next`, the engine's view) and `caster-merge` (the
-//! merge gate) may not depend on each other.
+//! A slice whose proof failed in two proof-and-fix rounds since it last passed is blocked ([`blocked`], §5.4).
+//!
+//! It lives here, under the tier-3 crates, because `caster-state` (`next`, the engine's view), `caster-merge` (the
+//! merge gate, `review record`) and `caster-hooks` (the reviewer's record) may not depend on each other.
 
 use crate::gitx::Git;
 use caster_contracts::CasterError;
 use caster_contracts::engine::{StepKind, StepRecord, StepState};
 use caster_contracts::ledger::{Event, LedgerLine};
-use caster_contracts::proof::Receipt;
+use caster_contracts::proof::{ItemResult, Receipt, ReceiptLabel};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// The digest a proof step record keeps of the receipt it recorded (`StepProof::receipt`): the SHA-256 of the
 /// receipt's JSON as the ledger holds it, so the engine's line and a reader's parse of it give the same digest.
@@ -25,16 +28,12 @@ pub fn receipt_digest(r: &Receipt) -> String {
     crate::fsx::sha256_hex(&serde_json::to_vec(r).unwrap_or_default())
 }
 
-/// The receipts that count ([`Receipts::index`]), by slice and lane head, oldest first.
+/// The receipts that count ([`Receipts::index`]), by slice, in ledger order.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Receipts(BTreeMap<(String, String), Vec<Counted>>);
-
-/// One receipt that counts, with the place of its line in the ledger read and the time it was recorded.
-#[derive(Debug, Clone, PartialEq)]
-struct Counted {
-    n: usize,
-    ts: DateTime<Utc>,
-    receipt: Receipt,
+pub struct Receipts {
+    by_slice: BTreeMap<String, Vec<Receipt>>,
+    /// The time each receipt's line was recorded, in the same order as `by_slice`'s.
+    times: BTreeMap<String, Vec<DateTime<Utc>>>,
 }
 
 /// Where a slice's receipts stand for its lane head against the integration head ([`Receipts::standing`]).
@@ -64,8 +63,8 @@ impl Receipts {
             .filter(|s| s.kind == StepKind::Proof && s.state == StepState::Done)
             .map(|s| (s.step.as_str(), s))
             .collect();
-        let mut out: BTreeMap<(String, String), Vec<Counted>> = BTreeMap::new();
-        for (n, line) in ledger.iter().enumerate() {
+        let mut out = Self::default();
+        for line in ledger {
             let Event::ProofRan(r) = &line.event else {
                 continue;
             };
@@ -79,52 +78,63 @@ impl Receipts {
                     })
             });
             if backed && !r.lane_head.is_empty() {
-                out.entry((r.id.clone(), r.lane_head.clone()))
-                    .or_default()
-                    .push(Counted {
-                        n,
-                        ts: line.ts,
-                        receipt: r.clone(),
-                    });
+                out.by_slice.entry(r.id.clone()).or_default().push(r.clone());
+                out.times.entry(r.id.clone()).or_default().push(line.ts);
             }
         }
-        Self(out)
+        out
+    }
+
+    /// Indexes the receipts that count in the ops dir `ops`: its ledger's `proof.ran` lines and the engine's step
+    /// records ([`Receipts::index`]). A steps directory that is there and cannot be listed is an error
+    /// (`crate::opsfs::read_steps_checked`), never "no receipt counts".
+    pub fn read(ops: &Path) -> Result<Self, CasterError> {
+        let f = crate::ledger::Filter {
+            kinds: vec!["proof.ran".into()],
+            ..Default::default()
+        };
+        let lines = crate::ledger::Ledger::open(ops)?.read(&f)?;
+        Ok(Self::index(&lines, &crate::opsfs::read_steps_checked(ops)?))
+    }
+
+    /// Every receipt of `slice` that counts, oldest first (what blocks a slice, specialists §5.4).
+    pub fn of(&self, slice: &str) -> &[Receipt] {
+        self.by_slice.get(slice).map_or(&[], Vec::as_slice)
     }
 
     /// The newest receipt of `slice` at `lane_head` measured on `integration`.
     pub fn for_pair(&self, slice: &str, lane_head: &str, integration: &str) -> Option<&Receipt> {
-        self.0.get(&(slice.to_string(), lane_head.to_string())).and_then(|v| {
-            v.iter()
-                .rev()
-                .map(|c| &c.receipt)
-                .find(|r| r.integration == integration)
-        })
+        self.of(slice)
+            .iter()
+            .rev()
+            .find(|r| r.lane_head == lane_head && r.integration == integration)
     }
 
     /// The newest receipt of `slice` at `lane_head`, on any integration head.
     pub fn latest(&self, slice: &str, lane_head: &str) -> Option<&Receipt> {
-        self.0
-            .get(&(slice.to_string(), lane_head.to_string()))
-            .and_then(|v| v.last())
-            .map(|c| &c.receipt)
+        self.of(slice).iter().rev().find(|r| r.lane_head == lane_head)
     }
 
-    /// Every receipt that counts, by slice and lane head, oldest first within each.
+    /// The newest receipt of `slice` at `lane_head` that judged it, on any integration head: `passed` or `failed`,
+    /// never `claimed`, which proves nothing and so neither passes nor hides an older failure (what a review's proof
+    /// findings come from, `caster_formats::review::add_proof_findings`, and what makes a review stale).
+    pub fn judged(&self, slice: &str, lane_head: &str) -> Option<&Receipt> {
+        self.of(slice)
+            .iter()
+            .rev()
+            .find(|r| r.lane_head == lane_head && r.label != ReceiptLabel::Claimed)
+    }
+
+    /// Every receipt that counts, by slice, in ledger order within each.
     pub fn all(&self) -> impl Iterator<Item = &Receipt> {
-        self.0.values().flatten().map(|c| &c.receipt)
+        self.by_slice.values().flatten()
     }
 
     /// Every receipt of `slice` that counts, on any lane head, newest first (the reverse of the ledger's order), each
     /// with the time its line was recorded: what `caster proof show` lists.
     pub fn of_slice(&self, slice: &str) -> Vec<(DateTime<Utc>, &Receipt)> {
-        let mut v: Vec<&Counted> = self
-            .0
-            .iter()
-            .filter(|((s, _), _)| s == slice)
-            .flat_map(|(_, c)| c)
-            .collect();
-        v.sort_by_key(|c| std::cmp::Reverse(c.n));
-        v.into_iter().map(|c| (c.ts, &c.receipt)).collect()
+        let times = self.times.get(slice).map_or(&[][..], Vec::as_slice);
+        times.iter().copied().zip(self.of(slice)).rev().collect()
     }
 
     /// Where `slice`'s receipts stand for `lane_head` against the integration head `head` (full SHAs): the receipt for
@@ -149,6 +159,69 @@ impl Receipts {
         };
         Ok(Standing::Older { receipt: r, moved })
     }
+}
+
+/// A slice blocked by its proof (docs/design/specialists.md §5.4): after its newest `passed` receipt (or from its
+/// first), receipts labelled `failed` measured two lane heads or more, two proof-and-fix rounds. A `claimed` receipt
+/// proves nothing: it neither lifts the block nor counts as a round; a re-run on a moved integration head at the
+/// same lane head is no new round either. A `passed` receipt lifts it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Blocked {
+    /// The slice.
+    pub id: String,
+    /// The lane heads whose proof failed since the slice last passed, in the order they first failed: two or more.
+    pub heads: Vec<String>,
+    /// The runs of the newest failed receipt that did not pass, as `<item>[ (<args>)]: <result>`.
+    pub failing: Vec<String>,
+    /// Whether the engine has raised the owner card of this block (`caster_state::proof::blocked_title`); set by
+    /// caster-state, which reads the questions and the ledger.
+    pub carded: bool,
+}
+
+/// The slice's block, from its receipts that count in ledger order ([`Receipts::of`]); `None` when it is not
+/// blocked. `next`, the engine's plan and the merge's proof gate read it.
+pub fn blocked(id: &str, receipts: &[Receipt]) -> Option<Blocked> {
+    let since = receipts
+        .iter()
+        .rposition(|r| r.label == ReceiptLabel::Passed)
+        .map_or(0, |i| i + 1);
+    let failed: Vec<&Receipt> = receipts[since..]
+        .iter()
+        .filter(|r| r.label == ReceiptLabel::Failed)
+        .collect();
+    let mut heads: Vec<String> = Vec::new();
+    for r in &failed {
+        if !heads.iter().any(|h| h == &r.lane_head) {
+            heads.push(r.lane_head.clone());
+        }
+    }
+    if heads.len() < 2 {
+        return None;
+    }
+    let failing = failed
+        .last()
+        .map(|r| {
+            r.items
+                .iter()
+                .filter(|i| i.result != ItemResult::Pass)
+                .map(|i| {
+                    let args: Vec<String> = i.args.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                    if args.is_empty() {
+                        format!("{}: {}", i.item, i.result.as_str())
+                    } else {
+                        format!("{} ({}): {}", i.item, args.join(", "), i.result.as_str())
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Blocked {
+        id: id.to_string(),
+        heads,
+        failing,
+        carded: false,
+    })
 }
 
 #[cfg(test)]
@@ -207,6 +280,33 @@ mod tests {
         let mut running = record(&old);
         running.state = StepState::Running;
         assert_eq!(Receipts::index(&[line(&old)], &[running]), Receipts::default());
+        // A slice's receipts keep ledger order; a newer `claimed` one is the latest but judged nothing.
+        let mut claimed = receipt("s4", "aaaa", "3333");
+        claimed.label = ReceiptLabel::Claimed;
+        let idx = Receipts::index(
+            &[line(&old), line(&new), line(&claimed)],
+            &[record(&old), record(&new), record(&claimed)],
+        );
+        let steps: Vec<&str> = idx.of("A1-S1").iter().map(|r| r.step.as_str()).collect();
+        assert_eq!(steps, ["s1", "s2", "s4"]);
+        assert_eq!(idx.latest("A1-S1", "aaaa"), Some(&claimed));
+        assert_eq!(idx.judged("A1-S1", "aaaa"), Some(&new));
+        assert!(idx.of("A1-S2").is_empty());
+    }
+
+    #[test]
+    fn io_receipts_read_refuses_steps_it_cannot_list() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            Receipts::read(dir.path()).unwrap(),
+            Receipts::default(),
+            "no steps dir: none"
+        );
+        let steps = crate::opsfs::steps_dir(dir.path());
+        std::fs::create_dir_all(steps.parent().unwrap()).unwrap();
+        std::fs::write(&steps, "not a directory\n").unwrap();
+        let e = Receipts::read(dir.path()).unwrap_err();
+        assert_eq!(e.code, caster_contracts::ErrorCode::Io, "{e:?}");
     }
 
     #[test]

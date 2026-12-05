@@ -665,6 +665,46 @@ fn ended_step(step: &str, kind: StepKind, slice: Option<&str>, state: StepState,
 /// done since, is a fix step (an agent step); a merge that failed twice is left to the owner, fixes between them or
 /// not; an empty plan gets a plan step, a plan step's slices waiting a slices step (mechanical); a usage limit starts
 /// no agent step, says `limited`, and a step it cut keeps its slice busy.
+/// Specialists §5.4: a slice its proof blocks gets no fix step, from a merge with FIX items or from a proof whose
+/// subject conflicted; its proof still runs when no fix stands in its way.
+#[test]
+fn plan_starts_no_fix_of_a_blocked_slice() {
+    let cfg = caster_contracts::config::ProjectConfig::default();
+    let mut view = TickView::default();
+    view.actions = vec![action(ActionKind::Merge, Some(S1), "reviewed at abc1234, 1/1 decided")];
+    view.to_fix = vec![S1.into()];
+    assert_eq!(
+        kinds_of(&plan(&view, &[], &cfg, true, 2, &[], None)),
+        [(StepKind::Fix, Some(S1.into()))]
+    );
+    let mut b = caster_state::proof::Blocked::default();
+    b.id = S1.into();
+    view.blocked = vec![b];
+    assert!(plan(&view, &[], &cfg, true, 2, &[], None).starts.is_empty());
+    // A proof whose last subject conflicted would be a fix step: none for a blocked slice.
+    let why = "lane at abc1234 on def5678: 1 proof run, no receipt";
+    view.to_fix.clear();
+    view.actions = vec![action(ActionKind::Proof, Some(S1), why)];
+    let mut conflict = ended_step(
+        "20261120-0001-proof-G1-S1",
+        StepKind::Proof,
+        Some(S1),
+        StepState::Failed,
+        why,
+    );
+    conflict.error = Some("MERGE_CONFLICT: the subject of G1-S1 conflicts in a.txt".into());
+    assert!(
+        plan(&view, std::slice::from_ref(&conflict), &cfg, true, 2, &[], None)
+            .starts
+            .is_empty()
+    );
+    assert_eq!(
+        kinds_of(&plan(&view, &[], &cfg, true, 2, &[], None)),
+        [(StepKind::Proof, Some(S1.into()))],
+        "the proof of a new lane head still runs"
+    );
+}
+
 #[test]
 fn plan_turns_merges_into_fix_steps_plans_and_holds_on_a_usage_limit() {
     let cfg = caster_contracts::config::ProjectConfig::default();

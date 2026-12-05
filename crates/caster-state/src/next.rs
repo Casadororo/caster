@@ -7,7 +7,8 @@
 //! shown and never acted on: first the ones an engine step waits on (engine §7), each naming the step. A launch or a
 //! brief needs every dependency merged; the slices that wait are listed apart ([`waiting`]). A specialist that starts
 //! nothing (retired, held by the owner or paused by the engine, R-SPEC-05) gets no action that starts an agent on its
-//! slices; its merges stay.
+//! slices; its merges stay. A slice its proof blocks (specialists §5.4, `blocked`) gets no review, decision or merge
+//! (so no fix): only its proof, for a new lane head, and an owner action, first among the owner's.
 
 use crate::derive::sha7;
 use crate::recover;
@@ -88,9 +89,14 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         ));
     }
 
-    // 2. Merges ready: reviewed, review not stale, every finding decided, no proof due.
+    // 2. Merges ready: reviewed, review not stale, every finding decided, no proof due, not blocked.
     let proof_due = |s: &SliceState| i.proof.due.contains_key(&s.id.raw);
-    for s in i.slices.iter().filter(|s| merge_ready(s) && !proof_due(s)) {
+    let blocked = |s: &SliceState| s.row.flags.contains(&Flag::Blocked);
+    for s in i
+        .slices
+        .iter()
+        .filter(|s| merge_ready(s) && !proof_due(s) && !blocked(s))
+    {
         let f = s.facts.findings;
         out.push(action(
             ActionKind::Merge,
@@ -107,7 +113,7 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
     for s in i
         .slices
         .iter()
-        .filter(|s| s.row.stage == Stage::Reviewed && s.row.flags.contains(&Flag::Undecided))
+        .filter(|s| s.row.stage == Stage::Reviewed && s.row.flags.contains(&Flag::Undecided) && !blocked(s))
     {
         out.push(action(
             ActionKind::Decide,
@@ -119,21 +125,34 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
 
     // 4. Proofs to run (specialists §7.3): a built slice whose lane head has no receipt for the integration head,
     //    and whose selection runs something. Only the engine runs one (its worker is no op), so the action names no
-    //    command. Its review and its merge wait for the receipt, whatever its label.
+    //    command. Its review and its merge wait for the receipt, whatever its label. A blocked slice's proof stays:
+    //    a new lane head (the owner's own fix) is measured, and a passing receipt lifts the block.
     for s in i.slices.iter().filter(|s| proof_due(s)) {
         if let Some(why) = i.proof.why(&s.id.raw) {
             out.push(action(ActionKind::Proof, Some(&s.id.raw), why, ActionDo::default()));
         }
     }
 
-    // 5. Reviews to run, re-reviews of stale reviews included.
-    for s in i.slices.iter().filter(|s| review_due(s) && !proof_due(s)) {
+    // 5. Reviews to run, re-reviews of stale reviews included; none of a blocked slice, whose fix cannot run.
+    for s in i
+        .slices
+        .iter()
+        .filter(|s| review_due(s) && !proof_due(s) && !blocked(s))
+    {
         let head = sha7(s.facts.lane_head.as_deref().unwrap_or(""));
-        let why = if s.row.flags.contains(&Flag::StaleReview) {
-            format!(
-                "lane moved to {head} after the review at {}",
-                sha7(s.facts.review_sha.as_deref().unwrap_or(""))
-            )
+        let reviewed = sha7(s.facts.review_sha.as_deref().unwrap_or(""));
+        let covered = s.facts.fixed_sha.as_deref().or(s.facts.review_sha.as_deref());
+        let moved = covered.is_none_or(|c| {
+            !s.facts
+                .lane_head
+                .as_deref()
+                .is_some_and(|h| crate::derive::sha_eq(c, h))
+        });
+        let why = if s.row.flags.contains(&Flag::StaleReview) && !moved {
+            // The lane did not move: its newest receipt failed, and the review carries no finding of the proof's.
+            format!("the proof failed at {head} after the review at {reviewed}")
+        } else if s.row.flags.contains(&Flag::StaleReview) {
+            format!("lane moved to {head} after the review at {reviewed}")
         } else {
             format!("built at {head}, not reviewed")
         };
@@ -193,8 +212,26 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
         }
     }
 
-    // 10. Owner questions and gates waiting: shown, never acted on. The questions an engine step waits on come first,
-    //     each naming the step (engine §7).
+    // 10. Owner questions and gates waiting: shown, never acted on. The slices their proof blocks come first (no
+    //     agent works on them until the owner acts), then the questions an engine step waits on, each naming the
+    //     step (engine §7).
+    for s in i.slices.iter().filter(|s| blocked(s)) {
+        let b = crate::proof::blocked(&s.id.raw, e.receipts.of(&s.id.raw));
+        let heads: Vec<&str> = b.iter().flat_map(|b| b.heads.iter()).map(|h| sha7(h)).collect();
+        let mut why = format!(
+            "blocked: its proof failed at {} since it last passed; the engine no longer fixes it",
+            heads.join(", ")
+        );
+        if let Some(f) = b.as_ref().filter(|b| !b.failing.is_empty()) {
+            why.push_str(&format!(" (failing: {})", f.failing.join("; ")));
+        }
+        out.push(action(
+            ActionKind::AskOwner,
+            Some(&s.id.raw),
+            why,
+            cmd(format!("caster slice show {}", s.id.raw)),
+        ));
+    }
     let waits_on = |q: &Question| {
         let tag = format!("Q{}", q.n);
         i.waiting.iter().find(|s| s.questions.iter().any(|x| x.trim() == tag))

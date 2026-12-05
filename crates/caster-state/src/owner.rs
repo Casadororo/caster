@@ -714,11 +714,19 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
     }
     q.blocks = blocks.iter().map(|b| inert(b)).filter(|b| !b.is_empty()).collect();
     q.step = asker.as_ref().map(|a| a.step.clone());
+    let role = asker.map_or(Role::Orchestrator, |a| a.role);
+    write_question(ctx, p, &q, Source::cli("ask.add", role))
+}
+
+/// Adds question `q` to the questions file and appends its `ask.added` line under `src`, under one hold of the
+/// ops-dir lock; under `--plan` it only says what it would add.
+fn write_question(ctx: &Ctx, p: &ProjectHandle, q: &NewQuestion, src: Source) -> Result<AskAdd, CasterError> {
+    let loc = caster_core::locale::resolve(&p.config);
     let path = questions_path(p);
     let lock = caster_io::opsfs::lock(&p.ops_dir)?;
     let text = read_text(&path)?;
     let (new_text, n) =
-        caster_formats::questions::add_checked(&text, &q, &loc).map_err(|e| e.into_error(ErrorCode::Usage))?;
+        caster_formats::questions::add_checked(&text, q, &loc).map_err(|e| e.into_error(ErrorCode::Usage))?;
     let mut out = AskAdd::default();
     out.n = n;
     out.group = q.group.clone();
@@ -733,10 +741,45 @@ pub(crate) fn ask_add(ctx: &Ctx, input: &AskAddInput) -> Result<AskAdd, CasterEr
     ev.group = q.group.clone();
     ev.blocks = q.blocks.clone();
     ev.step = q.step.clone();
-    let role = asker.map_or(Role::Orchestrator, |a| a.role);
-    let line = LedgerLine::new(ctx.now(), Source::cli("ask.add", role), Event::AskAdded(ev));
+    let line = LedgerLine::new(ctx.now(), src, Event::AskAdded(ev));
     Ledger::open(&p.ops_dir)?.append_line_held(&lock, &line)?;
     Ok(out)
+}
+
+/// The engine's owner card for a slice its proof blocks (docs/design/specialists.md §5.4): a question titled
+/// [`crate::proof::blocked_title`], grouped under the slice's specialist (its ID, from the trusted config; the
+/// default group for a slice of none), that blocks the slice and names no step, recorded `ask.added` with the
+/// engine's source. A library call of the engine's, not an op: no asker may name a specialist's group through `ask
+/// add` but that specialist's own step, and no agent reaches this. Refused in an agent's environment.
+pub(crate) fn ask_blocked(ctx: &Ctx, b: &crate::proof::Blocked) -> Result<AskAdd, CasterError> {
+    caster_op::refuse_agent_writer(&ctx.env, "a blocked slice's owner card")?;
+    let p = ctx.project()?;
+    let loc = caster_core::locale::resolve(&p.config);
+    let inert = |t: &str| caster_formats::questions::neutral(t.trim(), &loc);
+    let sha7 = |h: &String| h.chars().take(7).collect::<String>();
+    let heads: Vec<String> = b.heads.iter().map(sha7).collect();
+    let mut q = NewQuestion::default();
+    q.group = crate::engine::specialist_of(&p.config, &b.id)
+        .map(str::to_string)
+        .unwrap_or_else(|| DEFAULT_GROUP.to_string());
+    // caster's own words, a slice ID and a commit: kept as written, so the ledger finds the card by its title.
+    q.title = crate::proof::blocked_title(b);
+    q.question = inert(&format!(
+        "The proof of {} failed at lane heads {} since it last passed, so the engine no longer fixes it. Fix the \
+         lane by hand (the engine proves each new lane commit, and a passing receipt lifts the block), change the \
+         exam through a charter slice, or reject the slice.",
+        b.id,
+        heads.join(", ")
+    ));
+    if !b.failing.is_empty() {
+        q.context = inert(&format!(
+            "Failing at {}: {}.",
+            heads.last().map_or("", String::as_str),
+            b.failing.join("; ")
+        ));
+    }
+    q.blocks = vec![b.id.clone()];
+    write_question(ctx, p, &q, Source::engine())
 }
 
 /// The questions of a project, in number order.

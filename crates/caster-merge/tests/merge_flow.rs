@@ -630,6 +630,142 @@ fn review_record_refuses_invalid_reviews() {
     );
 }
 
+/// Specialists §5.4: each run of the receipt for the reviewed commit that did not pass becomes a MUST finding the
+/// engine writes (`source = "proof"`), after the reviewer's own, whatever the reviewer returned. A receipt of an
+/// older lane head adds nothing to a newer review, and the newest receipt of the reviewed commit is the one read.
+#[test]
+fn failing_item_becomes_must_finding_reviewer_cannot_drop() {
+    use caster_contracts::proof::ItemResult;
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    let lane = w.repo.lane_head("G1-S2").unwrap().to_string();
+    let older = w.repo.head();
+    let step = "20261120-0005-proof-G1-S2";
+    // A failed receipt of an older lane head, then the lane head's: one run passed, one failed with the engine's note.
+    w.proof_step(w.receipt(
+        "G1-S2",
+        "20261120-0001-proof-G1-S2",
+        &older,
+        &[("a.stale", ItemResult::Fail, "")],
+    ));
+    w.proof_step(w.receipt(
+        "G1-S2",
+        step,
+        &lane,
+        &[
+            ("a.style", ItemResult::Pass, ""),
+            ("a.speed", ItemResult::Fail, "value 12 is above the threshold 10"),
+        ],
+    ));
+    // The reviewer returned one finding of its own.
+    let out = w.record("G1-S2", &w.review_file("G1-S2", &lane, 1)).unwrap();
+    assert_eq!((out.findings, out.undecided.clone()), (2, vec![1, 2]));
+    let r = w.show("G1-S2", false).unwrap().review;
+    let f = &r.findings[1];
+    assert_eq!((f.n, f.severity), (2, caster_contracts::review::Severity::Must));
+    assert_eq!(
+        (f.source.as_str(), f.lens.as_str(), f.file.as_str()),
+        ("proof", "proof", "")
+    );
+    assert!(f.summary.contains("proof item a.speed failed"), "{f:?}");
+    assert_eq!(f.evidence, format!("@ops/evidence/G1-S2/{}/a.speed", &lane[..8]));
+    assert!(
+        f.failure_scenario.contains("value 12 is above the threshold 10"),
+        "{f:?}"
+    );
+    assert!(
+        r.findings[0].source.is_empty(),
+        "the reviewer's own finding has no source"
+    );
+    let text = serde_json::to_string(&r).unwrap();
+    assert!(!text.contains("a.stale") && !text.contains("a.style"), "{text}");
+    // The ledger counts the engine's finding too.
+    let recorded = w.ledger().into_iter().find_map(|l| match l.event {
+        Event::ReviewRecorded(e) => Some(e.findings),
+        _ => None,
+    });
+    assert_eq!(recorded, Some(2));
+    // A reviewer that returns no finding cannot drop it: the engine's finding is the review's first.
+    let none = w.review_file("G1-S2", &lane, 0);
+    let out = w.record("G1-S2", &none).unwrap();
+    assert_eq!((out.findings, out.undecided), (1, vec![1]));
+    let r = w.show("G1-S2", false).unwrap().review;
+    assert_eq!((r.findings[0].n, r.findings[0].source.as_str()), (1, "proof"));
+    // The review in Markdown says whose the finding is.
+    assert!(caster_formats::review::render_md(&r, &Default::default()).contains("   Source: proof\n"));
+    // A newer receipt of the same lane head that passed (the integration head moved) adds nothing.
+    w.proof_step(w.receipt(
+        "G1-S2",
+        "20261120-0009-proof-G1-S2",
+        &lane,
+        &[("a.speed", ItemResult::Pass, "")],
+    ));
+    let out = w.record("G1-S2", &w.review_file("G1-S2", &lane, 1)).unwrap();
+    assert_eq!(out.findings, 1);
+    // Step records that cannot be listed refuse the record instead of recording without the engine's findings.
+    let steps = caster_io::opsfs::steps_dir(&w.ops);
+    std::fs::remove_dir_all(&steps).unwrap();
+    std::fs::write(&steps, "not a directory\n").unwrap();
+    let e = w.record("G1-S2", &w.review_file("G1-S2", &lane, 1)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Io, "{e:?}");
+}
+
+/// Specialists §5.4: only caster writes a finding's source. A reviewer's finding that carries one, `proof` or any
+/// other, is refused, and nothing is recorded.
+#[test]
+fn reviewer_json_with_proof_source_is_refused() {
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    let lane = w.repo.lane_head("G1-S2").unwrap().to_string();
+    for source in ["proof", "engine"] {
+        let file = w.review_file("G1-S2", &lane, 2);
+        let text = std::fs::read_to_string(&file).unwrap().replacen(
+            "\"decision\": null",
+            &format!("\"decision\": null, \"source\": \"{source}\""),
+            1,
+        );
+        assert!(text.contains("\"source\""), "{text}");
+        std::fs::write(&file, text).unwrap();
+        let e = w.record("G1-S2", &file).unwrap_err();
+        assert_eq!(e.code, ErrorCode::ReviewInvalid, "{e:?}");
+        assert!(e.message.contains("finding 1 carries a `source`"), "{}", e.message);
+    }
+    assert!(!review_path(&w.ops, "g1-s2").exists());
+    assert!(w.ledger().is_empty());
+}
+
+/// Specialists §5.4: a run that timed out is a failure, and its MUST finding holds the merge until it is decided, as
+/// any finding does; the reviewer's own decision alone does not let it through.
+#[test]
+fn timed_out_item_blocks_merge() {
+    use caster_contracts::proof::ItemResult;
+    let w = world_with_lanes(&public_config(), &["G1-S2"]);
+    let lane = w.repo.lane_head("G1-S2").unwrap().to_string();
+    w.proof_step(w.receipt(
+        "G1-S2",
+        "20261120-0005-proof-G1-S2",
+        &lane,
+        &[("a.capture", ItemResult::Timeout, "killed at its 30-minute timeout")],
+    ));
+    w.review_at_head("G1-S2", 1);
+    let r = w.show("G1-S2", false).unwrap().review;
+    assert!(
+        r.findings[1].summary.contains("proof item a.capture timed out"),
+        "{r:?}"
+    );
+    w.decide_all("G1-S2", 1);
+    let plan = w.plan(&["G1-S2"]).unwrap();
+    assert!(!plan.rows[0].ready);
+    assert!(
+        plan.rows[0].blockers.contains(&"undecided findings: 2".to_string()),
+        "{:?}",
+        plan.rows[0].blockers
+    );
+    w.stage("G1-S2").unwrap();
+    let e = w.finish("G1-S2").unwrap_err();
+    assert_eq!(e.code, ErrorCode::ReviewUndecided);
+    assert!(e.message.contains("findings 2 of G1-S2"), "{}", e.message);
+    assert!(!w.kinds().contains(&"merged"));
+}
+
 #[test]
 fn review_decide_show_and_packet_refusals() {
     let w = world_with_lanes(&public_config(), &["G1-S2"]);
@@ -3206,4 +3342,58 @@ fn claimed_receipt_passes_a_selection_only_the_plan_class_made() {
     assert!(proof_blockers(&w, ID).is_empty());
     w.stage(ID)
         .expect("a claimed receipt of a planner-class selection stages");
+}
+
+/// Specialists §5.4: a slice whose proof failed at two lane heads since it last passed is blocked, and the merge
+/// refuses it `PROOF_MISSING` even with a receipt that would otherwise pass (a `claimed` one, which proves nothing),
+/// as `next` offers no merge of it; a passed receipt lifts the block.
+#[test]
+fn blocked_slice_is_refused_even_with_a_claimed_receipt() {
+    use caster_contracts::proof::{ItemResult, ReceiptLabel};
+    const ID: &str = "DOC1-S1";
+    let exam = format!("{PROOF_EXAM}\n[classes.guide]\nrequired = [\"alpha.style\"]\n");
+    let plan = format!("[[slice]]\nid = \"{ID}\"\ntitle = \"Fixture slice {ID}\"\nclass = \"guide\"\n");
+    let repo = caster_testkit::FixtureRepo::new("main")
+        .config(&charter_config())
+        .brief(ID);
+    repo.write(ALPHA_EXAM_PATH, &exam);
+    repo.write("docs/process/plan.toml", &plan);
+    repo.git(&["add", "--", ALPHA_EXAM_PATH, "docs/process/plan.toml"]);
+    let repo = repo
+        .commit(
+            "Owner 2026-01-01: the exam of alpha and the plan",
+            &[("Caster-Stage", "owner")],
+        )
+        .push()
+        .lane(ID, &[("notes/a.md", "a note\n")]);
+    let w = World::new(repo);
+    reviewed(&w, ID);
+    let lane = w.repo.lane_head(ID).unwrap().to_string();
+    let head = w.repo.head();
+    let run = |step: &str, at: &str, result: ItemResult, label: ReceiptLabel| {
+        w.proof_step(proof_receipt(ID, at, &head, step, &[("alpha.style", result)], label));
+    };
+    // Failed at an earlier lane head, then at this one: two rounds, blocked.
+    run("001", &"e".repeat(40), ItemResult::Fail, ReceiptLabel::Failed);
+    run("002", &lane, ItemResult::Fail, ReceiptLabel::Failed);
+    run("003", &lane, ItemResult::Pass, ReceiptLabel::Claimed);
+    let e = w.stage(ID).unwrap_err();
+    assert_eq!(e.code, ErrorCode::ProofMissing, "{}", e.message);
+    assert!(
+        e.message.contains(&format!(
+            "it is blocked: its proof failed at lane heads eeeeeeee, {} since it last passed, and only a passed \
+             receipt lifts the block",
+            &lane[..8]
+        )),
+        "{}",
+        e.message
+    );
+    assert!(
+        proof_blockers(&w, ID).iter().any(|b| b.contains("it is blocked")),
+        "{:?}",
+        proof_blockers(&w, ID)
+    );
+    run("004", &lane, ItemResult::Pass, ReceiptLabel::Passed);
+    assert!(proof_blockers(&w, ID).is_empty());
+    w.stage(ID).expect("a passed receipt lifts the block");
 }
