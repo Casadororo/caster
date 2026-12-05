@@ -1612,6 +1612,12 @@ impl RenderText for Out<SliceDetail> {
         }
         if let Some(r) = &d.report {
             let _ = writeln!(out, "  report: accepted {:?} at {}", r.accepted, r.sha);
+            // What the lane says went otherwise or is left, as data: what a rejected slice's owner reads.
+            for (k, items) in [("deviation", &r.deviations), ("open", &r.open)] {
+                for x in items.iter().filter(|x| !x.trim().is_empty()) {
+                    let _ = writeln!(out, "    {k}: {}", crate::next::shown(x, 300));
+                }
+            }
         }
         if let Some(gr) = &d.gate {
             let _ = writeln!(out, "  gate: pass for tree {} ({}s)", gr.tree, gr.seconds);
@@ -2268,5 +2274,29 @@ mod tests {
         );
         let json = serde_json::to_value(TextPlus(show.clone(), Some("x".to_string()))).unwrap();
         assert_eq!(json, serde_json::to_value(&show).unwrap(), "the data is the contract's");
+    }
+
+    #[test]
+    fn slice_show_lists_the_reports_deviations_and_open_items() {
+        let mut report = caster_contracts::report::LaneReport::default();
+        report.sha = "1111111aaaa".into();
+        report.accepted = caster_contracts::report::Accepted::No;
+        report.deviations = vec!["skipped\nthe \u{1b}[2Jlexer".into(), " ".into()];
+        report.open = vec!["tests".into()];
+        let mut d = SliceDetail::default();
+        d.row.id = "G1-S1".into();
+        d.report = Some(report);
+        let mut t = String::new();
+        Out(d).render_text(&mut t, &RenderOpts::default());
+        let lines: Vec<&str> = t.lines().skip_while(|l| !l.starts_with("  report:")).collect();
+        assert_eq!(
+            lines,
+            [
+                "  report: accepted No at 1111111aaaa",
+                "    deviation: skipped the ?[2Jlexer",
+                "    open: tests"
+            ],
+            "{t}"
+        );
     }
 }

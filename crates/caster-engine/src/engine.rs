@@ -604,7 +604,10 @@ fn waiting_note(steps: &[StepRecord]) -> Option<String> {
 ///   holds one its slice's `touches` name (a fix beside a building lane is what it always was); `next` already
 ///   launches nothing on a lease that is held or that a due proof takes (a waiting proof goes first). A step this
 ///   tick starts takes its leases at once: a later proof or launch on them waits, a later fix only for a proof job.
-///   The reason names each wait and what holds the lease.
+///   The reason names each wait and what holds the lease;
+/// - a slice its latest lane report rejects (`view.rejected`) gets only the owner's card from `next`, which no step
+///   serves: the reason names it as waiting for the owner, and the state word is `waiting` when nothing else starts or
+///   runs.
 pub fn plan(
     view: &TickView,
     steps: &[StepRecord],
@@ -944,12 +947,20 @@ pub fn plan(
             .filter(|(id, _)| paused_back.contains(*id) || !cfg.specialists.get(*id).is_some_and(|s| s.paused))
             .map(|(_, line)| line.clone()),
     );
+    // A slice its latest lane report rejects gets no step of `next`'s, only the owner's card.
+    if !view.rejected.is_empty() {
+        let verb = if view.rejected.len() == 1 { "waits" } else { "wait" };
+        left.push(format!(
+            "{} {verb} for the owner: rejected, `Accepted: no` in the latest lane report (`caster next` shows the card)",
+            few(&view.rejected)
+        ));
+    }
     if let Some(note) = waiting_note(steps) {
         if out.state == EngineWord::Running && out.starts.is_empty() && running == 0 {
             out.state = EngineWord::Waiting;
         }
         left.insert(0, note);
-    } else if (quote_waits || !paused_back.is_empty())
+    } else if (quote_waits || !paused_back.is_empty() || !view.rejected.is_empty())
         && out.state == EngineWord::Running
         && out.starts.is_empty()
         && running == 0
@@ -3033,5 +3044,30 @@ mod tests {
             "{}",
             p.reason
         );
+    }
+
+    /// A rejected slice's owner card starts no step: with nothing else to do the engine is `waiting`, and its reason
+    /// names the slice.
+    #[test]
+    fn plan_leaves_a_rejected_slice_to_the_owner() {
+        let mut cfg = ProjectConfig::default();
+        cfg.engine.max_agents = 2;
+        let mut v = TickView::default();
+        v.rejected = vec!["G1-S1".into()];
+        v.actions = vec![act(ActionKind::AskOwner, "G1-S1")];
+        let p = plan(&v, &[], &cfg, true, 2, &[], None);
+        assert!(p.starts.is_empty(), "{p:#?}");
+        assert_eq!(p.state, EngineWord::Waiting);
+        assert_eq!(
+            p.reason,
+            "G1-S1 waits for the owner: rejected, `Accepted: no` in the latest lane report (`caster next` shows the card)"
+        );
+        // Other work goes on, and the engine is running while it does.
+        v.actions.push(act(ActionKind::Review, "G1-S2"));
+        let p = plan(&v, &[], &cfg, true, 2, &[], None);
+        let started: Vec<(StepKind, Option<String>)> = p.starts.iter().map(|s| (s.kind, s.slice.clone())).collect();
+        assert_eq!(started, [(StepKind::Review, Some("G1-S2".to_string()))]);
+        assert_eq!(p.state, EngineWord::Running);
+        assert!(p.reason.starts_with("G1-S1 waits for the owner"), "{}", p.reason);
     }
 }

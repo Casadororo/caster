@@ -11,7 +11,9 @@
 //! ([`waiting`]). A specialist that starts nothing (retired, held by the owner or paused by the engine, R-SPEC-05)
 //! gets no action that starts an agent on its slices; its merges stay. A slice its proof blocks (specialists §5.4,
 //! `blocked`) gets no review, decision or merge (so no fix): only its proof, for a new lane head, and an owner action,
-//! right after the exam cards.
+//! right after the exam cards. A slice its latest lane report rejects (`Accepted: no`, `rejected`) gets no review,
+//! merge, launch or proof, so no step takes it further: with no diagnosis planned, an owner card names it, after the
+//! blocked slices' ([`rejected_cards`]).
 
 use crate::derive::sha7;
 use crate::recover;
@@ -235,8 +237,9 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
 
     // 10. Owner cards, questions and gates waiting: shown, never acted on. First one card per exam at the integration
     //     head that cannot be used and holds work (SP14.c): only the owner fixes it. Then the slices their proof
-    //     blocks (no agent works on them until the owner acts), then the questions, those an engine step waits on
-    //     first, each naming the step (engine §7).
+    //     blocks (no agent works on them until the owner acts), then the slices that would merge but rebaseline items,
+    //     then the rejected slices with no diagnosis planned, then the questions, those an engine step waits on first,
+    //     each naming the step (engine §7).
     out.extend(exam_cards(i));
     for s in i.slices.iter().filter(|s| blocked(s)) {
         let b = crate::proof::blocked(&s.id.raw, e.receipts.of(&s.id.raw));
@@ -276,6 +279,7 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
             cmd(format!("caster merge plan {}", s.id.raw)),
         ));
     }
+    out.extend(rejected_cards(i.slices));
     let waits_on = |q: &Question| {
         let tag = format!("Q{}", q.n);
         i.waiting.iter().find(|s| s.questions.iter().any(|x| x.trim() == tag))
@@ -342,11 +346,6 @@ pub(crate) fn rank(i: &Inputs) -> Vec<NextAction> {
 /// Its `do` is `caster merge plan` of those slices, a read that names each problem and what the exam guards.
 fn exam_cards(i: &Inputs) -> Vec<NextAction> {
     let branch = &i.evidence.integration.branch;
-    let shown = |t: &str| -> String {
-        t.chars()
-            .map(|c| if caster_formats::invisible(c) { '?' } else { c })
-            .collect()
-    };
     let mut out = Vec::new();
     for (specialist, bad) in &i.proof.invalid {
         let ids: Vec<&str> = i
@@ -358,7 +357,7 @@ fn exam_cards(i: &Inputs) -> Vec<NextAction> {
         if ids.is_empty() {
             continue;
         }
-        let problems = caster_io::text::one_line(&shown(&bad.problems.join("; ")), 300);
+        let problems = shown(&bad.problems.join("; "), 300);
         out.push(action(
             ActionKind::AskOwner,
             None,
@@ -372,6 +371,61 @@ fn exam_cards(i: &Inputs) -> Vec<NextAction> {
         ));
     }
     out
+}
+
+/// Text a lane or a file wrote, as a card shows it: on one line of at most `n` characters, each invisible or control
+/// character left as `?`.
+pub(crate) fn shown(t: &str, n: usize) -> String {
+    caster_io::text::one_line(t, n)
+        .chars()
+        .map(|c| if caster_formats::invisible(c) { '?' } else { c })
+        .collect()
+}
+
+/// One owner card per slice its latest lane report rejects (`Accepted: no`, the flag `rejected`) with no diagnosis
+/// slice planned for it (no `diagnose`; app §2.2's "Rejected" row). `next` ranks no review, merge, launch or proof of
+/// such a slice, so no step takes it further and it waits for the owner. The card names the slice, its report's commit
+/// and the report's first deviation, else its first open item, as data; its `do` is `caster slice show <ID>`, which
+/// shows the report.
+fn rejected_cards(slices: &[SliceState]) -> Vec<NextAction> {
+    let first = |items: &[String]| {
+        items
+            .iter()
+            .map(|x| x.trim())
+            .find(|x| !x.is_empty())
+            .map(str::to_string)
+    };
+    slices
+        .iter()
+        .filter(|s| s.row.flags.contains(&Flag::Rejected) && !s.row.flags.contains(&Flag::Diagnose))
+        .map(|s| {
+            let id = s.id.raw.as_str();
+            let report = s.facts.report.as_ref();
+            let at = report
+                .map(|r| sha7(&r.sha))
+                .filter(|x| !x.is_empty())
+                .map_or_else(String::new, |x| format!(" at {x}"));
+            let said = report
+                .and_then(|r| {
+                    first(&r.deviations)
+                        .map(|d| ("first deviation", d))
+                        .or_else(|| first(&r.open).map(|o| ("first open item", o)))
+                })
+                .map_or_else(
+                    || "it gives no deviation or open item".to_string(),
+                    |(what, t)| format!("{what}: \"{}\"", shown(&t, 160)),
+                );
+            action(
+                ActionKind::AskOwner,
+                Some(id),
+                format!(
+                    "{id} is rejected: its lane report{at} reads `Accepted: no` ({said}); no diagnosis is planned, \
+                     and no step builds, reviews or merges it"
+                ),
+                cmd(format!("caster slice show {id}")),
+            )
+        })
+        .collect()
 }
 
 /// Reviewed at the lane head, every finding decided, and not rejected.
@@ -1099,6 +1153,70 @@ mod tests {
             ],
             "an unknown dependency never merges, so its slice waits too"
         );
+    }
+
+    #[test]
+    fn next_rejected_slice_gets_one_owner_card_naming_its_report() {
+        let mut w = World::new();
+        w.plan("G1-S1", &[], "").brief("G1-S1").lane("G1-S1", "1111111aaaa");
+        w.plan("G1-S2", &[], "").brief("G1-S2");
+        let reject = |w: &mut World, deviations: &[&str], open: &[&str]| {
+            let mut report = LaneReport::default();
+            report.sha = "1111111aaaa".into();
+            report.accepted = Accepted::No;
+            report.deviations = deviations.iter().map(|d| d.to_string()).collect();
+            report.open = open.iter().map(|o| o.to_string()).collect();
+            let mut r = LaneReported::default();
+            r.id = "G1-S1".into();
+            r.report = report;
+            w.event(20, Event::LaneReported(r));
+        };
+        // G1-S2 waits on G1-S1, which never merges: only the owner's card ranks, for G1-S1 alone.
+        {
+            let p = w.e.plan.as_mut().unwrap();
+            p.slice.iter_mut().find(|s| s.id == "G1-S2").unwrap().depends = vec!["G1-S1".into()];
+        }
+        reject(
+            &mut w,
+            &[" ", "the parser\tskips\nblank lines \u{1b}[31m"],
+            &["an open item"],
+        );
+        let a = w.rank(Verdict::Go);
+        assert_eq!(kinds(&a), [(ActionKind::AskOwner, "G1-S1".to_string())]);
+        assert_eq!(
+            a[0].why,
+            "G1-S1 is rejected: its lane report at 1111111 reads `Accepted: no` (first deviation: \"the parser skips \
+             blank lines ?[31m\"); no diagnosis is planned, and no step builds, reviews or merges it"
+        );
+        assert_eq!(a[0].do_.cmd.as_deref(), Some("caster slice show G1-S1"));
+        assert_eq!((a[0].do_.agent.as_deref(), a[0].do_.tool.as_deref()), (None, None));
+        assert_eq!(a[0].rank, 1);
+        // With no deviation, the first open item; with neither, it says so.
+        reject(&mut w, &[], &["", "the lexer is not done"]);
+        let a = w.rank(Verdict::Go);
+        assert!(
+            a[0].why.contains("(first open item: \"the lexer is not done\")"),
+            "{}",
+            a[0].why
+        );
+        reject(&mut w, &[], &[]);
+        let a = w.rank(Verdict::Go);
+        assert_eq!(kinds(&a), [(ActionKind::AskOwner, "G1-S1".to_string())]);
+        assert!(
+            a[0].why.contains("(it gives no deviation or open item)"),
+            "{}",
+            a[0].why
+        );
+        // A diagnosis slice planned for it leaves the card out (it waits on G1-S1 too, so nothing ranks).
+        w.plan("G1-S3", &[], "");
+        {
+            let p = w.e.plan.as_mut().unwrap();
+            let s = p.slice.iter_mut().find(|s| s.id == "G1-S3").unwrap();
+            s.title = "Diagnose the parser".into();
+            s.depends = vec!["G1-S1".into()];
+        }
+        let a = w.rank(Verdict::Go);
+        assert!(a.is_empty(), "{:?}", kinds(&a));
     }
 
     #[test]

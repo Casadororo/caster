@@ -48,7 +48,7 @@ use caster_contracts::engine::{EchoCheck, EngineStatus, EngineWord, StepKind, St
 use caster_contracts::ledger::{ActKind, Event, LedgerLine, OwnerAct};
 use caster_contracts::proof::ReceiptLabel;
 use caster_contracts::review::DecisionValue;
-use caster_contracts::state::OwnerState;
+use caster_contracts::state::{Flag, OwnerState, SliceDetail, SliceList};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -511,6 +511,55 @@ fn left_open(steps: &[&StepRecord], lines: &[LedgerLine]) -> Option<String> {
         })
 }
 
+/// The slices `rejected` now (their latest lane report reads `Accepted: no`), each as `slice show` gives it.
+fn rejected_slices(h: &Harness) -> Result<Vec<SliceDetail>, Halt> {
+    let list: SliceList = h.read("slice.list", json!({"flag": "rejected"}))?;
+    list.rows
+        .iter()
+        .map(|r| h.read("slice.show", json!({"id": r.id})))
+        .collect()
+}
+
+/// Slices whose latest lane report reads `Accepted: no` (`rejected`): `next` ranks nothing a step serves for them
+/// and no act of the owner's table moves them, so the wait stops at once as `needs-human`, naming each and the first
+/// deviation (else open item) of the first one's report, rather than idle to the stage's timeout.
+fn rejected(what: &str, slices: &[SliceDetail]) -> Option<Halt> {
+    let rejected: Vec<&SliceDetail> = slices
+        .iter()
+        .filter(|s| s.row.flags.contains(&Flag::Rejected))
+        .collect();
+    let first = rejected.first()?;
+    let ids: Vec<&str> = rejected.iter().map(|s| s.row.id.as_str()).collect();
+    let said = first
+        .report
+        .as_ref()
+        .and_then(|r| {
+            r.deviations
+                .iter()
+                .chain(&r.open)
+                .map(|x| x.trim())
+                .find(|x| !x.is_empty())
+        })
+        .map_or_else(
+            || format!("{}'s report gives no deviation or open item", first.row.id),
+            |d| {
+                format!(
+                    "{}'s report says \"{}\"",
+                    first.row.id,
+                    caster_io::text::one_line(d, 200)
+                )
+            },
+        );
+    Some(Halt::new(
+        StopReason::NeedsHuman,
+        format!(
+            "{what}: {} rejected (`Accepted: no` in the latest lane report), which no step takes further until the \
+             owner acts: {said}",
+            ids.join(", ")
+        ),
+    ))
+}
+
 /// What one wait reads each round.
 struct Seen {
     poll: Poll,
@@ -518,7 +567,8 @@ struct Seen {
 }
 
 /// Polls (answering the cards from the table) until `cond` holds on the poll and the ledger; a slice stuck in the
-/// engine's current run ([`stuck`]) or the stage's timeout fails the stage, and the invocation's caps stop it. A
+/// engine's current run ([`stuck`]) or the stage's timeout fails the stage, a rejected slice ([`rejected`]) stops it
+/// as `needs-human`, and the invocation's caps stop it. A
 /// resume starts the engine again, so what an earlier run left to the owner gets its tries again before it counts.
 fn wait_for(h: &mut Harness, what: &str, mut cond: impl FnMut(&Seen) -> bool) -> Result<Seen, Halt> {
     let timeout = if h.scripted() { WAIT_SCRIPTED } else { WAIT_REAL };
@@ -535,6 +585,9 @@ fn wait_for(h: &mut Harness, what: &str, mut cond: impl FnMut(&Seen) -> bool) ->
                 StopReason::NeedsHuman,
                 format!("{what}: intake of {r} ended done and left it open: the engine leaves it to the owner"),
             ));
+        }
+        if let Some(halt) = rejected(what, &rejected_slices(h)?) {
+            return Err(halt);
         }
         if poll.status.live && poll.status.state == EngineWord::Limited {
             return Err(Halt::new(StopReason::UsageLimit, "the engine is limited"));
@@ -3102,6 +3155,56 @@ mod tests {
             why,
             "review of F1-S1 failed 2 times in a row since the engine started at 2026-12-05T10:10:00Z; the last: \
              EXECUTOR_FAILED: try 5"
+        );
+    }
+
+    #[test]
+    fn acceptance_a_rejected_slice_stops_the_wait_as_needs_human() {
+        let slice = |id: &str, flags: Vec<Flag>, deviations: &[&str], open: &[&str]| {
+            let mut report = caster_contracts::report::LaneReport::default();
+            report.accepted = caster_contracts::report::Accepted::No;
+            report.deviations = deviations.iter().map(|d| d.to_string()).collect();
+            report.open = open.iter().map(|o| o.to_string()).collect();
+            let mut s = SliceDetail::default();
+            s.row.id = id.into();
+            s.row.flags = flags;
+            s.report = Some(report);
+            s
+        };
+        let fine = slice("F1-S1", vec![Flag::Stalled], &["not rejected"], &[]);
+        assert!(rejected("a merge", &[]).is_none());
+        assert!(rejected("a merge", std::slice::from_ref(&fine)).is_none());
+        let both = [
+            fine,
+            slice(
+                "F1-S2",
+                vec![Flag::Rejected],
+                &[" ", "the fix\nleft the test red"],
+                &["the lexer"],
+            ),
+            slice("F2-S1", vec![Flag::Rejected, Flag::Diagnose], &[], &[]),
+        ];
+        let halt = rejected("a merge", &both).unwrap();
+        assert_eq!(halt.reason, StopReason::NeedsHuman);
+        assert_eq!(
+            halt.why,
+            "a merge: F1-S2, F2-S1 rejected (`Accepted: no` in the latest lane report), which no step takes further \
+             until the owner acts: F1-S2's report says \"the fix left the test red\""
+        );
+        // With no deviation, its first open item; with neither, it says so.
+        let open = [slice("F1-S2", vec![Flag::Rejected], &[], &["the lexer"])];
+        assert!(
+            rejected("w", &open)
+                .unwrap()
+                .why
+                .ends_with("F1-S2's report says \"the lexer\"")
+        );
+        let none = [slice("F2-S1", vec![Flag::Rejected], &[], &[])];
+        assert!(
+            rejected("w", &none)
+                .unwrap()
+                .why
+                .ends_with("F2-S1's report gives no deviation or open item")
         );
     }
 

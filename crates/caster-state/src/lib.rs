@@ -245,6 +245,10 @@ pub struct TickView {
     /// due proof take. `next` launches nothing on a lease that is held or that a due proof takes; the engine starts no
     /// proof whose lease another slice's work holds, and no fix step whose lease another slice's proof job holds.
     pub leases: Leases,
+    /// The slices whose latest lane report reads `Accepted: no` (`rejected`) with no diagnosis planned, in slice
+    /// order: `next` gives each an owner card and nothing a step serves, so the engine's reason says they wait for the
+    /// owner.
+    pub rejected: Vec<String>,
 }
 
 /// The engine's view of the project now; writes `snapshot.json` like `next`.
@@ -283,6 +287,16 @@ pub fn tick_view(ctx: &Ctx) -> Result<TickView, CasterError> {
                         | caster_contracts::state::Stage::Pushed
                         | caster_contracts::state::Stage::SignedOff
                 )
+            })
+            .map(|r| r.id.clone())
+            .collect(),
+        rejected: c
+            .snapshot
+            .slices
+            .iter()
+            .filter(|r| {
+                r.flags.contains(&caster_contracts::state::Flag::Rejected)
+                    && !r.flags.contains(&caster_contracts::state::Flag::Diagnose)
             })
             .map(|r| r.id.clone())
             .collect(),
