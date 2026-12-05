@@ -576,7 +576,10 @@ fn reviewer_reads_of_reviews_denied() {
 #[test]
 fn reviewer_cannot_run_specialist_show() {
     let w = World::new();
-    assert_eq!(caster_hooks::REVIEWER_WITHHELD, ["specialist.list", "specialist.show"]);
+    assert_eq!(
+        caster_hooks::REVIEWER_WITHHELD,
+        ["specialist.list", "specialist.show", "proof.show", "evidence.file"]
+    );
     for name in ["reviewer", "digest"] {
         let who = w.agent(name, &w.lane);
         for cmd in [
@@ -597,6 +600,69 @@ fn reviewer_cannot_run_specialist_show() {
     // The orchestrator and the lane keep every read.
     assert_passed(&w.bash(&w.orchestrator(), "caster specialist list --json"));
     assert_passed(&w.bash(&w.lane_agent(), "caster specialist show x"));
+}
+
+/// Specialists §9.3, R-REV-01, R-REV-02: `proof show` is a Read op, yet no reviewer (nor a digest, planner or
+/// decider, who read as reviewers) runs it, however the call is spelled: a review never reads a slice's receipts,
+/// its own or another's. The orchestrator and the lane keep it.
+#[test]
+fn reviewer_cannot_run_proof_show() {
+    let w = World::new();
+    assert!(caster_hooks::REVIEWER_WITHHELD.contains(&"proof.show"));
+    for name in ["reviewer", "digest", "planner", "decider"] {
+        let who = w.agent(name, &w.lane);
+        for cmd in [
+            "caster proof show G1-S1",
+            "caster proof show G1-S1 --json",
+            "caster --json proof show G1-S1",
+            "caster --config status proof show G1-S1",
+            "caster -C status proof show G1-S1",
+            "caster --format=json proof show G1-S1",
+            "cd .. && caster.exe proof show G1-S1",
+        ] {
+            let r = assert_denied(&w.bash(&who, cmd), "R-REV-01");
+            assert!(r.contains("caster proof show"), "{name}: {cmd}: {r}");
+        }
+        // The group's word alone is no Read op either.
+        assert_denied(&w.bash(&who, "caster proof"), "R-REV-01");
+        assert_passed(&w.bash(&who, "caster slice show G1-S1"));
+    }
+    assert_passed(&w.bash(&w.orchestrator(), "caster proof show G1-S1 --json"));
+    assert_passed(&w.bash(&w.lane_agent(), "caster proof show G1-S1"));
+}
+
+/// Specialists §7.4, §9.3, R-REV-01, R-REV-02: `evidence file` reads under the ops dir, so no reviewer (nor a digest,
+/// planner or decider) runs it, however the call is spelled: a review reads the engine's staged copy of its own
+/// slice's evidence, never the ops dir or another slice's bundle. The orchestrator and the lane keep it.
+#[test]
+fn reviewer_cannot_run_evidence_file() {
+    let w = World::new();
+    assert!(caster_hooks::REVIEWER_WITHHELD.contains(&"evidence.file"));
+    let sha = "0123abcd";
+    for name in ["reviewer", "digest", "planner", "decider"] {
+        let who = w.agent(name, &w.lane);
+        for cmd in [
+            format!("caster evidence file G1-S1 {sha} alpha.check shot.png"),
+            format!("caster evidence file G1-S1 {sha} alpha.check shot.png --json"),
+            format!("caster --json evidence file G1-S2 {sha} alpha.check out/a.txt"),
+            format!("caster --config next evidence file G1-S1 {sha} alpha.check shot.png"),
+            format!("caster -C status evidence file G1-S1 {sha} alpha.check shot.png"),
+            format!("caster evidence file G1-S1 {sha} alpha.check shot.png > build/G1-S1/x.png"),
+        ] {
+            let r = assert_denied(&w.bash(&who, &cmd), "R-REV-01");
+            assert!(r.contains("caster evidence file"), "{name}: {cmd}: {r}");
+        }
+        assert_denied(&w.bash(&who, "caster evidence"), "R-REV-01");
+        assert_passed(&w.bash(&who, "caster status --json"));
+    }
+    assert_passed(&w.bash(
+        &w.orchestrator(),
+        &format!("caster evidence file G1-S1 {sha} alpha.check shot.png --json"),
+    ));
+    assert_passed(&w.bash(
+        &w.lane_agent(),
+        &format!("caster evidence file G1-S1 {sha} alpha.check shot.png"),
+    ));
 }
 
 /// R-REV-01: withholding the specialists' reads takes no other Read op off the reviewer's allowlist, and the ops

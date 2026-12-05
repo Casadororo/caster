@@ -16,6 +16,7 @@ use caster_contracts::CasterError;
 use caster_contracts::engine::{StepKind, StepRecord, StepState};
 use caster_contracts::ledger::{Event, LedgerLine};
 use caster_contracts::proof::Receipt;
+use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
 
 /// The digest a proof step record keeps of the receipt it recorded (`StepProof::receipt`): the SHA-256 of the
@@ -26,7 +27,15 @@ pub fn receipt_digest(r: &Receipt) -> String {
 
 /// The receipts that count ([`Receipts::index`]), by slice and lane head, oldest first.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Receipts(BTreeMap<(String, String), Vec<Receipt>>);
+pub struct Receipts(BTreeMap<(String, String), Vec<Counted>>);
+
+/// One receipt that counts, with the place of its line in the ledger read and the time it was recorded.
+#[derive(Debug, Clone, PartialEq)]
+struct Counted {
+    n: usize,
+    ts: DateTime<Utc>,
+    receipt: Receipt,
+}
 
 /// Where a slice's receipts stand for its lane head against the integration head ([`Receipts::standing`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -55,8 +64,8 @@ impl Receipts {
             .filter(|s| s.kind == StepKind::Proof && s.state == StepState::Done)
             .map(|s| (s.step.as_str(), s))
             .collect();
-        let mut out: BTreeMap<(String, String), Vec<Receipt>> = BTreeMap::new();
-        for line in ledger {
+        let mut out: BTreeMap<(String, String), Vec<Counted>> = BTreeMap::new();
+        for (n, line) in ledger.iter().enumerate() {
             let Event::ProofRan(r) = &line.event else {
                 continue;
             };
@@ -72,7 +81,11 @@ impl Receipts {
             if backed && !r.lane_head.is_empty() {
                 out.entry((r.id.clone(), r.lane_head.clone()))
                     .or_default()
-                    .push(r.clone());
+                    .push(Counted {
+                        n,
+                        ts: line.ts,
+                        receipt: r.clone(),
+                    });
             }
         }
         Self(out)
@@ -80,9 +93,12 @@ impl Receipts {
 
     /// The newest receipt of `slice` at `lane_head` measured on `integration`.
     pub fn for_pair(&self, slice: &str, lane_head: &str, integration: &str) -> Option<&Receipt> {
-        self.0
-            .get(&(slice.to_string(), lane_head.to_string()))
-            .and_then(|v| v.iter().rev().find(|r| r.integration == integration))
+        self.0.get(&(slice.to_string(), lane_head.to_string())).and_then(|v| {
+            v.iter()
+                .rev()
+                .map(|c| &c.receipt)
+                .find(|r| r.integration == integration)
+        })
     }
 
     /// The newest receipt of `slice` at `lane_head`, on any integration head.
@@ -90,11 +106,25 @@ impl Receipts {
         self.0
             .get(&(slice.to_string(), lane_head.to_string()))
             .and_then(|v| v.last())
+            .map(|c| &c.receipt)
     }
 
     /// Every receipt that counts, by slice and lane head, oldest first within each.
     pub fn all(&self) -> impl Iterator<Item = &Receipt> {
-        self.0.values().flatten()
+        self.0.values().flatten().map(|c| &c.receipt)
+    }
+
+    /// Every receipt of `slice` that counts, on any lane head, newest first (the reverse of the ledger's order), each
+    /// with the time its line was recorded: what `caster proof show` lists.
+    pub fn of_slice(&self, slice: &str) -> Vec<(DateTime<Utc>, &Receipt)> {
+        let mut v: Vec<&Counted> = self
+            .0
+            .iter()
+            .filter(|((s, _), _)| s == slice)
+            .flat_map(|(_, c)| c)
+            .collect();
+        v.sort_by_key(|c| std::cmp::Reverse(c.n));
+        v.into_iter().map(|c| (c.ts, &c.receipt)).collect()
     }
 
     /// Where `slice`'s receipts stand for `lane_head` against the integration head `head` (full SHAs): the receipt for
@@ -177,5 +207,24 @@ mod tests {
         let mut running = record(&old);
         running.state = StepState::Running;
         assert_eq!(Receipts::index(&[line(&old)], &[running]), Receipts::default());
+    }
+
+    #[test]
+    fn io_receipts_of_a_slice_are_newest_first_across_lane_heads() {
+        // Lane head `ffff` sorts after `aaaa`, yet its receipt is the older one: the ledger's order wins.
+        let first = receipt("s1", "ffff", "1111");
+        let second = receipt("s2", "aaaa", "1111");
+        let third = receipt("s3", "ffff", "2222");
+        let mut other = receipt("s4", "aaaa", "1111");
+        other.id = "A1-S2".into();
+        let ledger = [line(&first), line(&second), line(&other), line(&third)];
+        let idx = Receipts::index(
+            &ledger,
+            &[record(&first), record(&second), record(&third), record(&other)],
+        );
+        let steps: Vec<&str> = idx.of_slice("A1-S1").iter().map(|(_, r)| r.step.as_str()).collect();
+        assert_eq!(steps, ["s3", "s2", "s1"]);
+        assert_eq!(idx.of_slice("A1-S1")[0].0, ledger[3].ts, "each with its line's time");
+        assert!(idx.of_slice("A1-S3").is_empty());
     }
 }

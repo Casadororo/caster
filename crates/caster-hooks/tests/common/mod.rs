@@ -10,8 +10,8 @@ use caster_contracts::config::{LaneKind, ProjectConfig};
 use caster_contracts::flow::ReviewPacket;
 use caster_contracts::hook::{HookEvent, HookInput, HookOutput, PermissionDecision};
 use caster_contracts::input::{
-    AskAddInput, HoldInput, NextInput, QueueNoteInput, SliceShowInput, SpecialistListInput, SpecialistShowInput,
-    StatusInput,
+    AskAddInput, EvidenceFileInput, HoldInput, NextInput, ProofShowInput, QueueNoteInput, SliceShowInput,
+    SpecialistListInput, SpecialistShowInput, StatusInput,
 };
 use caster_contracts::ledger::{LedgerLine, Role, RoleVia};
 use caster_contracts::measure::AgentCost;
@@ -554,6 +554,23 @@ fake_op!(
     None,
     SpecialistShowInput
 );
+// The proof reads (specialists §9.3): a slice's receipts and one evidence file, withheld from reviewers the same way.
+fake_op!(
+    ProofShowOp,
+    "proof.show",
+    ["proof", "show"],
+    Effect::Read,
+    None,
+    ProofShowInput
+);
+fake_op!(
+    EvidenceFileOp,
+    "evidence.file",
+    ["evidence", "file"],
+    Effect::Read,
+    None,
+    EvidenceFileInput
+);
 
 /// The roles of caster-state's `ask.add` (engine §7): the orchestrator's and the owner's sessions, and the agent
 /// roles of the engine's steps.
@@ -577,8 +594,8 @@ fake_op!(
     AskAddInput
 );
 
-/// The fake registry: `status`, `slice show`, `next`, `queue note`, `queue`, `ask add`, `hold`, `specialist list`
-/// and `specialist show`.
+/// The fake registry: `status`, `slice show`, `next`, `queue note`, `queue`, `ask add`, `hold`, `specialist list`,
+/// `specialist show`, `proof show` and `evidence file`.
 pub fn registry() -> Registry {
     let mut r = Registry::new();
     r.add::<StatusOp>();
@@ -590,6 +607,8 @@ pub fn registry() -> Registry {
     r.add::<HoldOp>();
     r.add::<SpecialistListOp>();
     r.add::<SpecialistShowOp>();
+    r.add::<ProofShowOp>();
+    r.add::<EvidenceFileOp>();
     r
 }
 

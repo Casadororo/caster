@@ -2,17 +2,21 @@
 //! `[specialists]` blocks of the project's config, whether each directory and its parts exist, and the charter
 //! track's slices with their stages; never a word of a directory's content. They are Read ops with no MCP tool.
 //! The scheduling of their lanes (R-SPEC-05, specialists §9.4): a retired, held or paused specialist launches
-//! nothing, and each launches at most its `max_parallel` lanes at once.
+//! nothing, and each launches at most its `max_parallel` lanes at once. The proof reads (SP15.d, specialists §7.4,
+//! §9.3): `proof show` lists a slice's receipts that count, and `evidence file` reads one evidence file only through
+//! a counted receipt's run and its manifest.
 
 mod common;
 
 use caster_contracts::ErrorCode;
-use caster_contracts::engine::{EngineState, PausedSpecialist};
+use caster_contracts::engine::{EngineState, PausedSpecialist, StepKind, StepProof, StepRecord, StepState};
 use caster_contracts::ledger::{ActKind, Event, LaneStarted, OwnerAct};
+use caster_contracts::proof::{EvidenceFile, EvidenceManifest, ItemResult, Receipt, ReceiptItem, ReceiptLabel};
 use caster_contracts::state::{ActionKind, Stage};
 use caster_op::{Effect, Registry};
 use common::{World, config};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 /// A fixture team (schema 2): the Head, whose directory is a file, and a paused specialist whose directory holds its
 /// canon and its exam (and a file named like a part), with two charter slices and one production slice planned.
@@ -175,7 +179,7 @@ fn specialist_show_unknown_id_is_not_found() {
 #[test]
 fn specialist_reads_are_read_ops_with_no_mcp_tool() {
     let r = registry();
-    for name in ["specialist.list", "specialist.show"] {
+    for name in ["specialist.list", "specialist.show", "proof.show", "evidence.file"] {
         let e = r.get(name).unwrap_or_else(|| panic!("{name} is registered"));
         assert_eq!(e.effect, Effect::Read, "{name}");
         assert!(e.mcp.is_none(), "{name}");
@@ -413,4 +417,453 @@ fn specialist_max_parallel_caps_its_launches() {
     let w = stop_world("", "");
     lane_started(&w, "DOC1-S2");
     assert_eq!(launched(&w), ["CORE1-S1", "UI1-S1"]);
+}
+
+// ----- the proof reads (SP15.d, specialists §7.4, §9.3)
+
+/// The slice whose receipts the proof reads list.
+const PROVED: &str = "G1-S1";
+
+/// Two commits a proof ran on (`subject`), which no read resolves: only their digits name them.
+fn subject(n: u8) -> String {
+    format!("{n}{n}{n}{n}{n}{n}{n}{n}{}", "ab".repeat(16))
+}
+
+/// A planned, briefed and built slice [`PROVED`], and an exam at the integration head whose item `alpha.check`
+/// passes at a `score` of at most 1.
+fn proof_world() -> World {
+    let repo = common::repo()
+        .plan("G1", &[PROVED])
+        .brief(PROVED)
+        .lane(PROVED, &[("src/g1-s1.txt", "one line\n")]);
+    repo.write(
+        "specialists/alpha/proof/exam.toml",
+        "[items.\"alpha.check\"]\nkind = \"judge\"\ntier = \"static\"\ninstrument = \"tools/proof/check.sh\"\n\
+         args = \"{out}\"\naffected_by = [\"src/**\"]\n\n[items.\"alpha.check\".threshold.score]\nvalue = 1.0\n\
+         direction = \"lower_is_tighter\"\n",
+    );
+    repo.git(&["add", "--", "specialists"]);
+    repo.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam\n\nCaster-Stage: owner",
+    ]);
+    World::new(repo)
+}
+
+/// A run of a receipt of [`PROVED`] whose evidence directory is `evidence`.
+fn proof_run(item: &str, value: f64, result: ItemResult, evidence: &str) -> ReceiptItem {
+    let mut it = ReceiptItem::default();
+    it.item = item.into();
+    it.value = Some(value);
+    it.result = result;
+    it.evidence = evidence.into();
+    it
+}
+
+/// A receipt of [`PROVED`] by `step`, measured on the fixture's lane head and integration head, on commit
+/// `subject`.
+fn proof_receipt(w: &World, step: &str, subject: &str, label: ReceiptLabel, items: Vec<ReceiptItem>) -> Receipt {
+    let mut r = Receipt::default();
+    r.id = PROVED.into();
+    r.step = step.into();
+    r.lane_head = w.repo.lane_head(PROVED).unwrap().to_string();
+    r.integration = w.repo.head();
+    r.subject = subject.into();
+    r.label = label;
+    r.items = items;
+    r
+}
+
+/// What the engine's proof step leaves for `receipt`: its done step record holding the pair and the line's digest,
+/// and the `proof.ran` line, `minutes` after the test clock's epoch.
+fn recorded(w: &World, minutes: i64, receipt: &Receipt) {
+    let mut pair = StepProof::default();
+    pair.lane_head = receipt.lane_head.clone();
+    pair.integration = receipt.integration.clone();
+    pair.receipt = caster_state::proof::receipt_digest(receipt);
+    let mut rec = StepRecord::default();
+    rec.step = receipt.step.clone();
+    rec.kind = StepKind::Proof;
+    rec.slice = Some(receipt.id.clone());
+    rec.state = StepState::Done;
+    rec.proof = Some(pair);
+    let path = caster_state::engine::step_path(&w.ops, &rec.step);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&rec).unwrap()).unwrap();
+    w.event(minutes, Event::ProofRan(receipt.clone()));
+}
+
+/// Writes the evidence of `receipt`'s run `run` (its first item) at `dir`, as the engine's worker does: each file,
+/// and `manifest.json` listing them with their hashes. The directory.
+fn kept(dir: &Path, receipt: &Receipt, files: &[(&str, &[u8])]) -> PathBuf {
+    let mut m = EvidenceManifest::default();
+    m.id = receipt.id.clone();
+    m.step = receipt.step.clone();
+    m.subject = receipt.subject.clone();
+    m.item = receipt.items[0].item.clone();
+    m.args = receipt.items[0].args.clone();
+    for (path, data) in files {
+        let at = dir.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, data).unwrap();
+        let mut f = EvidenceFile::default();
+        f.path = (*path).to_string();
+        f.sha256 = caster_io::fsx::sha256_hex(data);
+        f.bytes = data.len() as u64;
+        m.bytes += f.bytes;
+        m.files.push(f);
+    }
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    dir.to_path_buf()
+}
+
+/// The run directory of `receipt`'s run `run` under the fixture's ops dir.
+fn run_path(w: &World, receipt: &Receipt, run: &str) -> PathBuf {
+    w.ops.join("evidence").join(PROVED).join(&receipt.subject).join(run)
+}
+
+/// The error `evidence file` gives for `file` of `run` at the commit digits `sha`.
+fn evidence_refusal(w: &World, sha: &str, run: &str, file: &str) -> caster_contracts::CasterError {
+    registry()
+        .run_json(
+            &w.ctx(),
+            "evidence.file",
+            json!({"id": PROVED, "sha": sha, "run": run, "file": file}),
+        )
+        .expect_err(file)
+}
+
+/// A link at `link` to the directory `target`: a symbolic link, or on Windows without the right to make one a
+/// junction, which needs none. Whether one was made (on Windows one must be).
+fn link_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_dir(target, link).is_ok()
+        || std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link.to_string_lossy().replace('/', "\\"))
+            .arg(target.to_string_lossy().replace('/', "\\"))
+            .output()
+            .is_ok_and(|o| o.status.success());
+    #[cfg(windows)]
+    assert!(linked, "neither a symbolic link nor a junction could be made");
+    linked
+}
+
+/// Removes the link itself, never what it points to.
+fn remove_link(link: &Path) {
+    let _ = std::fs::remove_file(link).or_else(|_| std::fs::remove_dir(link));
+}
+
+/// SP15.d (specialists §9.3): `proof show` lists the slice's receipts that count, newest first, each run with its
+/// result, value, the threshold of the exam at the receipt's integration head and its evidence directory; a line
+/// with no done step record holding its digest is not listed.
+#[test]
+fn proof_show_lists_receipts_newest_first() {
+    let w = proof_world();
+    let a = subject(1);
+    let b = subject(2);
+    let mut failing = proof_run(
+        "alpha.check",
+        2.0,
+        ItemResult::Fail,
+        &format!("evidence/{PROVED}/{a}/alpha.check"),
+    );
+    failing.note = "score 2, at most 1".into();
+    // A run the exam no longer defines has no threshold, and one whose evidence is not the engine's path no run.
+    let gone = proof_run(
+        "alpha.gone",
+        1.0,
+        ItemResult::Missing,
+        &format!("evidence/G1-S2/{a}/alpha.gone"),
+    );
+    let older = proof_receipt(
+        &w,
+        "20260101-0001-proof-G1-S1",
+        &a,
+        ReceiptLabel::Failed,
+        vec![failing, gone],
+    );
+    recorded(&w, 1, &older);
+    let mut passing = proof_run(
+        "alpha.check",
+        0.5,
+        ItemResult::Pass,
+        &format!("evidence/{PROVED}/{b}/alpha.check"),
+    );
+    passing.args.insert("scene".into(), "intro".into());
+    let newer = proof_receipt(&w, "20260101-0002-proof-G1-S1", &b, ReceiptLabel::Passed, vec![passing]);
+    recorded(&w, 2, &newer);
+    // A line appended under the newer step's name with other content counts for nothing.
+    let mut forged = newer.clone();
+    forged.items[0].value = Some(0.1);
+    w.event(3, Event::ProofRan(forged));
+
+    let (data, text) = run(&w, "proof.show", json!({"id": PROVED}));
+    assert_eq!(data["id"], PROVED);
+    let receipts = data["receipts"].as_array().unwrap();
+    let steps: Vec<&str> = receipts.iter().map(|r| r["step"].as_str().unwrap()).collect();
+    assert_eq!(steps, [newer.step.as_str(), older.step.as_str()], "{data:#}");
+    assert_eq!(receipts[0]["label"], "passed");
+    assert_eq!(receipts[0]["subject"], b.as_str());
+    assert_eq!(receipts[0]["integration"], w.repo.head().as_str());
+    assert_eq!(
+        receipts[0]["items"][0],
+        json!({"item": "alpha.check", "args": {"scene": "intro"}, "result": "pass", "value": 0.5,
+               "threshold": "score at most 1", "run": "alpha.check"})
+    );
+    assert_eq!(
+        receipts[1]["items"][0],
+        json!({"item": "alpha.check", "args": {}, "result": "fail", "value": 2.0, "threshold": "score at most 1",
+               "run": "alpha.check", "note": "score 2, at most 1"})
+    );
+    assert_eq!(
+        receipts[1]["items"][1],
+        json!({"item": "alpha.gone", "args": {}, "result": "missing", "value": 1.0})
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "G1-S1: 2 proof receipts, newest first", "{text}");
+    assert!(
+        lines[1].starts_with("passed ") && lines[1].contains(&format!("commit {}", &b[..8])),
+        "{text}"
+    );
+    assert_eq!(
+        lines[2],
+        "  pass      alpha.check scene=intro = 0.5 (score at most 1) [run alpha.check]"
+    );
+    assert_eq!(
+        lines[4],
+        "  fail      alpha.check = 2 (score at most 1) [run alpha.check]: score 2, at most 1"
+    );
+
+    // A known slice with no receipt lists none; an unknown one is not found.
+    let empty = proof_world();
+    let (data, text) = run(&empty, "proof.show", json!({"id": PROVED}));
+    assert_eq!(data, json!({"id": PROVED, "receipts": []}));
+    assert_eq!(text, "G1-S1: no proof receipt\n");
+    let err = registry()
+        .run_json(&w.ctx(), "proof.show", json!({"id": "G9-S9"}))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
+}
+
+/// SP15.d (specialists §7.4, §9.3): `evidence file` reads a file only by its run's manifest entry, from the
+/// evidence directory a counted receipt's run names, and checks it against the manifest's hash; a name the
+/// manifest does not list (a stray file of the directory, the manifest itself, another spelling) is not found, and
+/// digits or a run no counted receipt has are not either.
+#[test]
+fn evidence_file_refuses_name_outside_manifest() {
+    let w = proof_world();
+    let a = subject(1);
+    let r = proof_receipt(
+        &w,
+        "20260101-0001-proof-G1-S1",
+        &a,
+        ReceiptLabel::Passed,
+        vec![proof_run(
+            "alpha.check",
+            0.5,
+            ItemResult::Pass,
+            &format!("evidence/{PROVED}/{a}/alpha.check"),
+        )],
+    );
+    recorded(&w, 1, &r);
+    let dir = kept(
+        &run_path(&w, &r, "alpha.check"),
+        &r,
+        &[("shot.txt", b"frame one\n"), ("frames/f1.bin", &[0, 159, 255])],
+    );
+    std::fs::write(dir.join("stray.txt"), "not in the manifest\n").unwrap();
+
+    // By the commit's first 8 digits or all of them.
+    let (data, text) = run(
+        &w,
+        "evidence.file",
+        json!({"id": PROVED, "sha": &a[..8], "run": "alpha.check", "file": "shot.txt"}),
+    );
+    assert_eq!(
+        data,
+        json!({"id": PROVED, "subject": a.as_str(), "run": "alpha.check", "item": "alpha.check",
+               "path": "shot.txt", "sha256": caster_io::fsx::sha256_hex(b"frame one\n"), "bytes": 10,
+               "content_base64": "ZnJhbWUgb25lCg=="})
+    );
+    assert_eq!(text, "frame one\n");
+    let (data, text) = run(
+        &w,
+        "evidence.file",
+        json!({"id": PROVED, "sha": a.to_uppercase(), "run": "alpha.check", "file": "frames/f1.bin"}),
+    );
+    assert_eq!(data["content_base64"], "AJ//");
+    assert!(
+        text.contains("frames/f1.bin: 3 bytes") && text.contains("not text"),
+        "{text}"
+    );
+
+    for file in [
+        "stray.txt",
+        "manifest.json",
+        "./shot.txt",
+        "frames\\f1.bin",
+        "SHOT.TXT",
+        "../alpha.check/shot.txt",
+        "",
+    ] {
+        let err = evidence_refusal(&w, &a, "alpha.check", file);
+        assert_eq!(err.code, ErrorCode::NotFound, "{file:?}: {err}");
+    }
+    // Digits no counted receipt measured, a run it does not have, or a commit's digits that are not one.
+    let err = evidence_refusal(&w, &subject(3)[..8], "alpha.check", "shot.txt");
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
+    let err = evidence_refusal(&w, &a, "alpha.other", "shot.txt");
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
+    for sha in ["1111111", "1111111z", "--all"] {
+        let err = evidence_refusal(&w, sha, "alpha.check", "shot.txt");
+        assert_eq!(err.code, ErrorCode::Usage, "{sha}: {err}");
+    }
+    // Evidence whose receipt does not count (no step record holds it) is not read.
+    let b = subject(2);
+    let unbacked = proof_receipt(
+        &w,
+        "20260101-0002-proof-G1-S1",
+        &b,
+        ReceiptLabel::Passed,
+        vec![proof_run(
+            "alpha.check",
+            0.5,
+            ItemResult::Pass,
+            &format!("evidence/{PROVED}/{b}/alpha.check"),
+        )],
+    );
+    w.event(2, Event::ProofRan(unbacked.clone()));
+    kept(
+        &run_path(&w, &unbacked, "alpha.check"),
+        &unbacked,
+        &[("shot.txt", b"frame one\n")],
+    );
+    let err = evidence_refusal(&w, &b, "alpha.check", "shot.txt");
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
+
+    // A file changed since the engine hashed it is refused.
+    std::fs::write(dir.join("shot.txt"), "frame two\n").unwrap();
+    let err = evidence_refusal(&w, &a, "alpha.check", "shot.txt");
+    assert_eq!(err.code, ErrorCode::PolicyDenied, "{err}");
+}
+
+/// SP15.d (specialists §7.4): `evidence file`'s path checks are its whole safety. A link or reparse point on the way
+/// (inside the run's directory, or the run's directory itself), a manifest path that leaves the directory, and a
+/// manifest another step wrote are refused, whatever the manifest says of their hashes.
+#[test]
+fn evidence_file_refuses_links_and_paths_out_of_the_bundle() {
+    let w = proof_world();
+    let a = subject(1);
+    let r = proof_receipt(
+        &w,
+        "20260101-0001-proof-G1-S1",
+        &a,
+        ReceiptLabel::Passed,
+        vec![proof_run(
+            "alpha.check",
+            0.5,
+            ItemResult::Pass,
+            &format!("evidence/{PROVED}/{a}/alpha.check"),
+        )],
+    );
+    recorded(&w, 1, &r);
+    let secret = b"outside the bundle\n";
+    let outside = w.repo.scratch().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("x.txt"), secret).unwrap();
+
+    // A directory of the run that is a link: the manifest lists the file behind it with its true hash.
+    let dir = run_path(&w, &r, "alpha.check");
+    std::fs::create_dir_all(&dir).unwrap();
+    kept(&dir, &r, &[]);
+    // The receipt's own manifest, listing `path` with the true hash of the file outside.
+    let listing = |path: &str| {
+        let mut m: EvidenceManifest =
+            serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        let mut f = EvidenceFile::default();
+        f.path = path.into();
+        f.sha256 = caster_io::fsx::sha256_hex(secret);
+        f.bytes = secret.len() as u64;
+        m.files = vec![f];
+        std::fs::write(dir.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+    };
+    let inner = dir.join("linked");
+    if link_dir(&outside, &inner) {
+        listing("linked/x.txt");
+        let err = evidence_refusal(&w, &a, "alpha.check", "linked/x.txt");
+        assert_eq!(err.code, ErrorCode::PolicyDenied, "{err}");
+        assert!(err.message.contains("link"), "{err}");
+        remove_link(&inner);
+    }
+
+    // A manifest path that climbs out of the run's directory.
+    std::fs::write(dir.parent().unwrap().join("escape.txt"), secret).unwrap();
+    listing("../escape.txt");
+    let err = evidence_refusal(&w, &a, "alpha.check", "../escape.txt");
+    assert_eq!(err.code, ErrorCode::PolicyDenied, "{err}");
+
+    // A manifest another step wrote for the run, with the file it lists in place.
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut other = r.clone();
+    other.step = "20260101-0009-proof-G1-S1".into();
+    kept(&dir, &other, &[("shot.txt", b"frame one\n")]);
+    let err = evidence_refusal(&w, &a, "alpha.check", "shot.txt");
+    assert_eq!(err.code, ErrorCode::PolicyDenied, "{err}");
+    assert!(err.message.contains("is not the one step"), "{err}");
+
+    // The run's directory itself a link to a bundle kept elsewhere, the receipt's own manifest in it.
+    std::fs::remove_dir_all(&dir).unwrap();
+    let elsewhere = w.repo.scratch().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    kept(&elsewhere, &r, &[("shot.txt", b"frame one\n")]);
+    if link_dir(&elsewhere, &dir) {
+        let err = evidence_refusal(&w, &a, "alpha.check", "shot.txt");
+        assert_eq!(err.code, ErrorCode::PolicyDenied, "{err}");
+        assert!(err.message.contains("link"), "{err}");
+        remove_link(&dir);
+    }
+    // The same bundle in place reads.
+    kept(&dir, &r, &[("shot.txt", b"frame one\n")]);
+    let (data, _) = run(
+        &w,
+        "evidence.file",
+        json!({"id": PROVED, "sha": &a[..8], "run": "alpha.check", "file": "shot.txt"}),
+    );
+    assert_eq!(data["bytes"], 10);
+
+    // A manifest whose values are not the receipt's run's, or whose files were over the cap and not kept.
+    let rewrite = |edit: &dyn Fn(&mut EvidenceManifest)| {
+        let path = dir.join("manifest.json");
+        let mut m: EvidenceManifest = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut m);
+        std::fs::write(&path, serde_json::to_vec(&m).unwrap()).unwrap();
+    };
+    rewrite(&|m| {
+        m.args.insert("scene".into(), "other".into());
+    });
+    let err = evidence_refusal(&w, &a, "alpha.check", "shot.txt");
+    assert_eq!(err.code, ErrorCode::PolicyDenied, "{err}");
+    rewrite(&|m| {
+        m.args.clear();
+        m.over_cap = true;
+    });
+    let err = evidence_refusal(&w, &a, "alpha.check", "shot.txt");
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
+    assert!(err.message.contains("over the evidence cap"), "{err}");
+    // A listed file that is gone, or a bundle removed, is not found rather than refused.
+    rewrite(&|m| m.over_cap = false);
+    std::fs::remove_file(dir.join("shot.txt")).unwrap();
+    let err = evidence_refusal(&w, &a, "alpha.check", "shot.txt");
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    let err = evidence_refusal(&w, &a, "alpha.check", "shot.txt");
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
 }

@@ -122,7 +122,7 @@ See the [security model](docs/src/security.md) and [CHANGELOG](CHANGELOG.md#know
 | Job | Commands |
 |---|---|
 | Adopt and maintain | `init`, `setup`, `adopt commit`, `doctor`, `config ...`, `rollback`, `uninstall`, `version`, `report`, `completions` |
-| State | `status`, `next`, `slice list/show/explain`, `session list`, `engine status`, `owner state`, `queue show`, `specialist list/show` (not reviewers') |
+| State | `status`, `next`, `slice list/show/explain`, `session list`, `engine status`, `owner state`, `queue show`, `specialist list/show`, `proof show`, `evidence file` (these four not reviewers') |
 | Plan | `slice new`, `brief new/lint/show/commit` |
 | Build | `lane plan/setup/commit/report/show/list/clean`, `gate run/wait/last/install/check`, `accept`, `workflow render` |
 | Review | `review packet/record/show/decide/check` |

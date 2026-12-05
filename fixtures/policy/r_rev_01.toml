@@ -5,9 +5,13 @@ rule = "R-REV-01"
 
 [spec]
 actor = "reviewer"
-# As caster-hooks fills them: some Read ops, a withheld one, and caster's global options (caster_op::GLOBAL_FLAGS).
+# As caster-hooks fills them: some Read ops, the withheld ones, and caster's global options (caster_op::GLOBAL_FLAGS).
 read_commands = [["caster", "status"], ["caster", "slice", "show"], ["caster", "ask", "list"]]
-withheld_commands = [["caster", "specialist", "show"]]
+withheld_commands = [
+  ["caster", "specialist", "show"],
+  ["caster", "proof", "show"],
+  ["caster", "evidence", "file"],
+]
 global_flags = [
   { flag = "--json", value = false },
   { flag = "--format", value = true },
@@ -332,6 +336,24 @@ command = "caster --config status specialist show x"
 expect = "deny"
 rule = "R-REV-01"
 note = "a withheld read stays denied before the allowlist"
+
+[[case]]
+command = "caster --config status proof show G1-S2"
+expect = "deny"
+rule = "R-REV-01"
+note = "a slice's proof receipts are withheld from reviewers (specialists §9.3)"
+
+[[case]]
+command = "caster evidence file G1-S2 0123abcd alpha.check shot.png --json"
+actor = "digest"
+expect = "deny"
+rule = "R-REV-01"
+note = "evidence under the ops dir is withheld; a review reads the engine's staged copy (specialists §7.4)"
+
+[[case]]
+command = "caster -C status evidence file G1-S2 0123abcd alpha.check shot.png"
+expect = "deny"
+rule = "R-REV-01"
 
 [[case]]
 command = "caster --config status status"

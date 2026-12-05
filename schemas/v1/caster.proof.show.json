@@ -1,0 +1,252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProofShow",
+  "description": "`proof show` (`caster.proof.show/1`, docs/design/specialists.md §9.3): a slice's proof receipts that count, newest\nfirst. A `proof.ran` line counts only when a done proof step record of the slice holds its digest\n(`caster_io::receipts::Receipts::index`), so a line lane code appended is not listed.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "description": "The slice.",
+      "type": "string",
+      "default": ""
+    },
+    "receipts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProofShowReceipt"
+      },
+      "default": []
+    }
+  },
+  "required": [
+    "id",
+    "receipts"
+  ],
+  "$defs": {
+    "ProofShowReceipt": {
+      "description": "One receipt of `proof show`: the `proof.ran` line's (`caster.receipt/1`) with each run's threshold and evidence\ndirectory.",
+      "type": "object",
+      "properties": {
+        "ts": {
+          "description": "When the engine recorded it.",
+          "type": "string",
+          "format": "date-time",
+          "default": "1970-01-01T00:00:00Z"
+        },
+        "step": {
+          "description": "The proof step that ran it.",
+          "type": "string",
+          "default": ""
+        },
+        "lane_head": {
+          "description": "The lane head measured, a full SHA.",
+          "type": "string",
+          "default": ""
+        },
+        "integration": {
+          "description": "The integration head the items were read at, a full SHA.",
+          "type": "string",
+          "default": ""
+        },
+        "subject": {
+          "description": "The would-be merge commit the items ran on, a full SHA: `evidence file` takes it as `<SHA>`.",
+          "type": "string",
+          "default": ""
+        },
+        "label": {
+          "$ref": "#/$defs/ReceiptLabel",
+          "default": "failed"
+        },
+        "items": {
+          "description": "Each run, in the receipt's order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProofShowItem"
+          },
+          "default": []
+        },
+        "variation": {
+          "$ref": "#/$defs/ProofVariation",
+          "default": {}
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/Fingerprint",
+          "default": {
+            "os": "",
+            "commands": []
+          }
+        }
+      },
+      "required": [
+        "ts",
+        "step",
+        "lane_head",
+        "integration",
+        "subject",
+        "label",
+        "items",
+        "variation",
+        "fingerprint"
+      ]
+    },
+    "ReceiptLabel": {
+      "description": "A receipt's label (§7.1).",
+      "oneOf": [
+        {
+          "description": "Every selected run passed.",
+          "type": "string",
+          "const": "passed"
+        },
+        {
+          "description": "A run did not pass. The default, so a receipt without a label never passes.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "No exam covers the touched paths: a display label, which proves nothing.",
+          "type": "string",
+          "const": "claimed"
+        }
+      ]
+    },
+    "ProofShowItem": {
+      "description": "One run of a `proof show` receipt.",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "The item, `<specialist>.<name>`.",
+          "type": "string",
+          "default": ""
+        },
+        "args": {
+          "description": "The value each settable placeholder took (`scene`), by key.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "result": {
+          "$ref": "#/$defs/ItemResult",
+          "default": "missing"
+        },
+        "value": {
+          "description": "The value its `result.json` gave, when one was read.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "threshold": {
+          "description": "Its pass condition in words (`palette_de at most 2`), from the exam and any `threshold_from` file at the\nreceipt's integration head, as the engine judged it; empty when it does not read there.",
+          "type": "string"
+        },
+        "run": {
+          "description": "Its evidence directory's name, which `evidence file` takes as `<RUN>`; empty when it kept none.",
+          "type": "string"
+        },
+        "note": {
+          "description": "Why it did not pass, in one line, when the engine knows.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "args",
+        "result"
+      ]
+    },
+    "ItemResult": {
+      "description": "How a run ended (§7.1): only `pass` passes; a timeout, crash, missing result or unarmed item is a failure.",
+      "oneOf": [
+        {
+          "description": "Its value met the integration head's threshold.",
+          "type": "string",
+          "const": "pass"
+        },
+        {
+          "description": "Its value missed the threshold, or the engine failed it for its evidence (over `[proof] evidence_cap_mb`:\n`EVIDENCE_TOO_LARGE`, in its note).",
+          "type": "string",
+          "const": "fail"
+        },
+        {
+          "description": "Its process tree was killed at its timeout.",
+          "type": "string",
+          "const": "timeout"
+        },
+        {
+          "description": "It ended with another code than 0, or was killed.",
+          "type": "string",
+          "const": "crash"
+        },
+        {
+          "description": "No usable result: no `result.json`, a file it needs still a Git LFS pointer, or no run at all. The default,\nso a run recorded without a result never passes.",
+          "type": "string",
+          "const": "missing"
+        },
+        {
+          "description": "Nothing ran: the item cannot pass yet (no arguments, no threshold, or `{scene}` with no scenes).",
+          "type": "string",
+          "const": "not_armed"
+        }
+      ]
+    },
+    "ProofVariation": {
+      "description": "What the engine drew for a proof step from OS randomness and recorded (§7.3 step 6). No exam field gives a range,\nso there is no camera jitter: an item opts in to variation with a `{seed}` placeholder.",
+      "type": "object",
+      "properties": {
+        "seed": {
+          "description": "The seed every run whose `args` take `{seed}` got; absent when none does.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      }
+    },
+    "Fingerprint": {
+      "description": "The environment a receipt was measured in (§7.3 step 6): the OS build and each `[proof] fingerprint` command's\noutput. `caster_flow::proof::ProofTrees::fingerprint` records it.",
+      "type": "object",
+      "properties": {
+        "os": {
+          "description": "The OS name, kernel version and architecture (`caster_io::proc::os_build`).",
+          "type": "string",
+          "default": ""
+        },
+        "commands": {
+          "description": "Each command, in the config's order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FingerprintLine"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "os",
+        "commands"
+      ]
+    },
+    "FingerprintLine": {
+      "description": "One `[proof] fingerprint` command and what it gave: its output (stdout and stderr, trimmed, secrets redacted, at\nmost 1,000 characters), after `exit <n>: ` when it did not exit 0; `timed out`, or `not found on the proof PATH`.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The command as the config writes it.",
+          "type": "string",
+          "default": ""
+        },
+        "output": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "required": [
+        "command",
+        "output"
+      ]
+    }
+  }
+}

@@ -72,6 +72,7 @@ fn value_for(entry: &OpEntry, id: &str, w: &World) -> String {
         ("schema.dump", _) => format!("{scratch}/schemas"),
         ("measure.forks", _) | ("measure.context", _) => format!("{scratch}/none.jsonl"),
         ("signoff", _) => "milestone-1".into(),
+        ("evidence.file", "sha") => "0123abcd".into(),
         (_, "n") => "1".into(),
         (_, "name") => "kimi".into(),
         (_, "summary" | "text" | "reason") => "a summary".into(),

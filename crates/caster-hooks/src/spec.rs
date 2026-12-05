@@ -80,13 +80,15 @@ pub const OWNER_COMMANDS: &[&[&str]] = &[
 ];
 
 /// The Read ops kept off the reviewer's allowlist, by op name (specialists §9.3, R-REV-01): a review is blind, so
-/// no reviewer runs the specialists' reads. The ops only: the files they read (`caster.toml`, `specialists/**`) stay
-/// as readable as any other file. Keyed on the registry's op name, never
-/// on CLI words, so renaming a command cannot put it back on the allowlist; their argv prefixes are also denied to
-/// reviewers before the allowlist ([`caster_policy::PolicySpec::withheld_commands`]). A later read of the
-/// specialists' area (`proof show`, `evidence file`) joins this list: a test of the `caster` crate fails while a
-/// Read op under `specialist`, `proof` or `evidence` is missing from it, or a name here is not a registered Read op.
-pub const REVIEWER_WITHHELD: &[&str] = &["specialist.list", "specialist.show"];
+/// no reviewer runs the specialists' reads: their config and directory (`specialist list`, `specialist show`), a
+/// slice's proof receipts (`proof show`) and the evidence under the ops dir (`evidence file`; a review reads the
+/// engine's staged copy, §7.4, R-REV-02). The ops only: the files `specialist` reads (`caster.toml`,
+/// `specialists/**`) stay as readable as any other file, and the ops dir stays R-REV-02's. Keyed on the registry's
+/// op name, never on CLI words, so renaming a command cannot put it back on the allowlist; their argv prefixes are
+/// also denied to reviewers before the allowlist ([`caster_policy::PolicySpec::withheld_commands`]). A test of the
+/// `caster` crate fails while a Read op under `specialist`, `proof` or `evidence` is missing from this list, or a
+/// name here is not a registered Read op.
+pub const REVIEWER_WITHHELD: &[&str] = &["specialist.list", "specialist.show", "proof.show", "evidence.file"];
 
 /// The Claude Code home's directory name under a user home, named only for the deny list.
 const CLAUDE_DIR: &str = ".claude";

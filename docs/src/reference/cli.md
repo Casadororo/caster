@@ -30,6 +30,8 @@ Commands:
   budget           The budget verdict, the pace and the calibration
   quota            Quota windows per provider, with their history
   recover          Recovery actions after a cut, a dead run or a stale lane
+  proof            Commands: show
+  evidence         Commands: file
   ask              Commands: add, list, answer, release, board
   decision         Commands: add, list
   owner            Commands: state
@@ -1086,6 +1088,112 @@ Global options:
 Recovery actions after a cut, a dead run or a stale lane
 
 Usage: caster recover [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster proof`
+
+```text
+Commands: show
+
+Usage: caster proof [OPTIONS] <COMMAND>
+
+Commands:
+  show  Show a slice's proof receipts, newest first: each run's result, value and threshold
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster proof show`
+
+```text
+Show a slice's proof receipts, newest first: each run's result, value and threshold
+
+Usage: caster proof show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The slice
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster evidence`
+
+```text
+Commands: file
+
+Usage: caster evidence [OPTIONS] <COMMAND>
+
+Commands:
+  file  Read one file of a run's proof evidence, by its manifest entry only
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --json             Print exactly one JSON envelope on stdout
+      --format <FORMAT>  Output format: text, json, jsonl (one envelope per item) or md
+  -C, --project <DIR>    Run as if started in DIR
+      --config <FILE>    Read the user config from FILE
+      --yes              Answer yes to every confirmation
+      --quiet            Print the shortest useful text
+      --no-color         Never colour the text output
+      --timings          Print timings to stderr
+      --contract <N>     Serve major N of the data contract
+```
+
+## `caster evidence file`
+
+```text
+Read one file of a run's proof evidence, by its manifest entry only
+
+Usage: caster evidence file [OPTIONS] <ID> <SHA> <RUN> <FILE>
+
+Arguments:
+  <ID>    The slice
+  <SHA>   The commit the run measured (a receipt's `subject`): 8 to 64 hex digits of it
+  <RUN>   The run: its evidence directory's name, as `proof show` gives it (the item, then
+          `@<key>=<value>` per value)
+  <FILE>  The file, exactly as the run's manifest names it (`/`-separated)
 
 Options:
   -h, --help  Print help

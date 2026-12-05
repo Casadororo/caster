@@ -20,20 +20,27 @@
 //! - **Fails closed.** A slice whose selection cannot be read (git fails) is due with the reason ([`Due::error`]): its
 //!   proof step fails with it, and its review and merge wait. The merge judges the same receipts again and refuses
 //!   without a passing one (`PROOF_MISSING`, `PROOF_STALE`, `caster-merge`'s `proof`).
+//! - **The reads (§9.3).** `caster proof show` lists the same receipts that count, and `caster evidence file` reads
+//!   one evidence file only through a counted receipt's run and its manifest, refusing any link or reparse point on
+//!   the way. Both are withheld from reviewers by op name (`caster_hooks::REVIEWER_WITHHELD`, R-REV-01): a review
+//!   reads the engine's staged copy, never the ops dir.
 
 use crate::Evidence;
 use crate::paths::{git_env, integration_dir};
 use crate::{SliceState, derive::sha7};
 use caster_contracts::config::{ProjectConfig, ProofSection};
-use caster_contracts::proof::Exam;
-use caster_contracts::state::{Flag, Stage};
+use caster_contracts::proof::{EvidenceManifest, Exam};
+use caster_contracts::state::{EvidenceFileOutput, Flag, ProofShow, ProofShowItem, ProofShowReceipt, Stage};
+use caster_contracts::{CasterError, ErrorCode};
 use caster_core::config::{Project, is_specialist_id};
 use caster_formats::exam::{EXAM_MAX_BYTES, exam_path};
 use caster_io::gitx::Git;
 use caster_op::Ctx;
 use std::collections::BTreeMap;
 
-pub use caster_core::proof::{ProofLine, Reason, RefusedLine, SelectedRun, Selection, meets, select, threshold_value};
+pub use caster_core::proof::{
+    ProofLine, Reason, RefusedLine, SelectedRun, Selection, meets, select, threshold_value, threshold_words,
+};
 
 /// The directory of every specialist at the root of a project.
 const SPECIALISTS: &str = "specialists";
@@ -247,9 +254,384 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
     v
 }
 
+// ───────────────────────────── the reads: `proof show` and `evidence file` (§9.3)
+
+/// The evidence of every slice, under the ops dir: `@ops/evidence/<ID>/<subject>/<run>/` (the engine's
+/// `caster_engine::proof::EVIDENCE_DIR`).
+pub const EVIDENCE_DIR: &str = "evidence";
+
+/// A run's manifest in its evidence directory (the engine's `caster_engine::proof::MANIFEST_FILE`).
+pub const MANIFEST_FILE: &str = "manifest.json";
+
+/// The most bytes of a manifest `evidence file` reads.
+const MANIFEST_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// A full commit SHA: 40 or 64 lowercase hex digits.
+fn full_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// One plain path part the engine names an evidence directory by (its `plain_part`): `[A-Za-z0-9._@=-]`, at most
+/// 200 characters, starting with a letter or digit, not ending in a dot.
+fn plain_part(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && !s.ends_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b'=' | b'-'))
+}
+
+/// The name of a receipt run's evidence directory, when its `evidence` is exactly the engine's
+/// `evidence/<id>/<subject>/<run>` with plain parts; `None` for any other path, which no read follows.
+fn run_dir(id: &str, subject: &str, evidence: &str) -> Option<String> {
+    let rest = evidence
+        .strip_prefix(EVIDENCE_DIR)?
+        .strip_prefix('/')?
+        .strip_prefix(id)?
+        .strip_prefix('/')?
+        .strip_prefix(subject)?
+        .strip_prefix('/')?;
+    (plain_part(id) && full_sha(subject) && plain_part(rest)).then(|| rest.to_string())
+}
+
+/// Whether one part of a manifest file path can name a file in the run's directory on every platform: not empty,
+/// `.` or `..`, no separator, drive colon, wildcard or control character, no trailing dot or space (Windows drops
+/// them) and no Windows device name (`CON`, `NUL`, `COM1`, ...).
+fn file_part_ok(s: &str) -> bool {
+    // Windows also drops the spaces before the extension (`NUL .txt` is the device).
+    let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(
+                &stem[3..],
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            ));
+    !s.is_empty()
+        && s.len() <= 255
+        && s != "."
+        && s != ".."
+        && !s.ends_with(['.', ' '])
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        && !device
+}
+
+/// A refusal of `evidence file`, its message after the op's name.
+fn evidence_refused(code: ErrorCode, why: impl std::fmt::Display) -> CasterError {
+    CasterError::new(code, format!("caster evidence file: {why}"))
+}
+
+/// `base` joined with the `/`-separated `rel`: `base` and every part on the way read without following them, each a
+/// real directory, the last one a regular file when `file`. A link or reparse point anywhere
+/// (`caster_io::fsx::is_link`), or a part of another kind, is refused (`POLICY_DENIED`); a part that is not there is
+/// not found (`NOT_FOUND`: evidence removed, or never kept).
+fn walk(base: &std::path::Path, rel: &str, file: bool) -> Result<std::path::PathBuf, CasterError> {
+    let check = |at: &std::path::Path, want_file: bool| {
+        let m = std::fs::symlink_metadata(at)
+            .map_err(|_| evidence_refused(ErrorCode::NotFound, format!("{} is not there", at.display())))?;
+        if caster_io::fsx::is_link(&m) {
+            return Err(evidence_refused(
+                ErrorCode::PolicyDenied,
+                format!("{} is a link or a reparse point", at.display()),
+            ));
+        }
+        if (want_file && !m.is_file()) || (!want_file && !m.is_dir()) {
+            let want = if want_file { "a file" } else { "a directory" };
+            return Err(evidence_refused(
+                ErrorCode::PolicyDenied,
+                format!("{} is not {want}", at.display()),
+            ));
+        }
+        Ok(())
+    };
+    check(base, false)?;
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut at = base.to_path_buf();
+    for (n, part) in parts.iter().enumerate() {
+        at.push(part);
+        check(&at, file && n + 1 == parts.len())?;
+    }
+    Ok(at)
+}
+
+/// The text of a `proof show` threshold: the exam item's pass condition at `integration`
+/// ([`caster_core::proof::threshold_words`]) with a `threshold_from` bound read there, as the engine judged it;
+/// empty when it does not read. `exams` caches each integration head's exams.
+fn threshold_at(
+    git: Option<&Git>,
+    exams: &mut BTreeMap<String, BTreeMap<String, Exam>>,
+    integration: &str,
+    item: &str,
+) -> String {
+    let Some(git) = git.filter(|_| full_sha(integration)) else {
+        return String::new();
+    };
+    let at = exams
+        .entry(integration.to_string())
+        .or_insert_with(|| exams_at(git, integration).unwrap_or_default());
+    let Some(def) = item
+        .split_once('.')
+        .and_then(|(specialist, _)| at.get(specialist))
+        .and_then(|x| x.items.get(item))
+    else {
+        return String::new();
+    };
+    let from_file = match &def.threshold_from {
+        Some(f) => match git.show_file(integration, &f.path) {
+            Ok(Some(text)) => threshold_value(&f.path, &text, &f.key).ok(),
+            _ => None,
+        },
+        None => None,
+    };
+    caster_core::proof::threshold_words(def, from_file).unwrap_or_default()
+}
+
+/// `caster proof show`: the receipts of slice `id` that count ([`Receipts::index`] over the ledger of `e` and the
+/// step records), newest first, each run with the threshold of the exam at its receipt's integration head and the
+/// name of its evidence directory. Git failing leaves the thresholds empty, never the receipts out.
+pub(crate) fn show(ctx: &Ctx, e: &Evidence, id: &str) -> Result<ProofShow, CasterError> {
+    let p = ctx.project()?;
+    let receipts = Receipts::index(&e.ledger, &crate::engine::read_steps(&p.ops_dir));
+    let git = Git::open_with(&integration_dir(p), git_env(&ctx.env)).ok();
+    let mut exams = BTreeMap::new();
+    let mut out = ProofShow::default();
+    out.id = id.to_string();
+    for (ts, r) in receipts.of_slice(id) {
+        let mut v = ProofShowReceipt::default();
+        v.ts = ts;
+        v.step = r.step.clone();
+        v.lane_head = r.lane_head.clone();
+        v.integration = r.integration.clone();
+        v.subject = r.subject.clone();
+        v.label = r.label;
+        v.variation = r.variation.clone();
+        v.fingerprint = r.fingerprint.clone();
+        for it in &r.items {
+            let mut i = ProofShowItem::default();
+            i.item = it.item.clone();
+            i.args = it.args.clone();
+            i.result = it.result;
+            i.value = it.value;
+            i.threshold = threshold_at(git.as_ref(), &mut exams, &r.integration, &it.item);
+            i.run = run_dir(id, &r.subject, &it.evidence).unwrap_or_default();
+            i.note = it.note.clone();
+            v.items.push(i);
+        }
+        out.receipts.push(v);
+    }
+    Ok(out)
+}
+
+/// `caster evidence file`: one file of a run's evidence (§7.4), by its manifest entry only. `sha` (8 to 64 hex
+/// digits) must begin exactly one commit a receipt of `id` that counts measured, `run` name an evidence directory
+/// of a run of such a receipt (the newest that has it), and `file` be exactly a path that run's `manifest.json`
+/// lists. The manifest must name that receipt's slice, step, commit, item and values, and must not be over the cap
+/// (its files not kept); every part from `@ops/evidence/` down to the file must be a real directory or file, never
+/// a link or reparse point; the file's size must be the manifest's (and within `[proof] evidence_cap_mb`) and its
+/// SHA-256 the manifest's. Returns the bytes and, for the text form, the file as text when it is UTF-8 without NUL.
+///
+/// What it guards against is a name or a path that reads outside the run's kept files. The ops dir itself is
+/// trusted: nothing records a digest of a manifest, so whoever can write the ops dir can write a manifest and the
+/// files it lists (§7.9), and a link made between the checks and the read is not seen.
+pub(crate) fn evidence_file(
+    ctx: &Ctx,
+    e: &Evidence,
+    id: &str,
+    sha: &str,
+    run: &str,
+    file: &str,
+) -> Result<(EvidenceFileOutput, Option<String>), CasterError> {
+    let p = ctx.project()?;
+    let digits = sha.trim().to_ascii_lowercase();
+    if !(8..=64).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(evidence_refused(
+            ErrorCode::Usage,
+            format!(
+                "<SHA> is 8 to 64 hex digits of a commit a run of {id} measured (a receipt's subject in `caster proof \
+                 show {id}`)"
+            ),
+        ));
+    }
+    let receipts = Receipts::index(&e.ledger, &crate::engine::read_steps(&p.ops_dir));
+    let all = receipts.of_slice(id);
+    let subjects: std::collections::BTreeSet<&str> = all
+        .iter()
+        .map(|(_, r)| r.subject.as_str())
+        .filter(|s| full_sha(s) && s.starts_with(&digits))
+        .collect();
+    let subject = match subjects.into_iter().collect::<Vec<_>>().as_slice() {
+        [one] => (*one).to_string(),
+        [] => {
+            return Err(evidence_refused(
+                ErrorCode::NotFound,
+                format!("no receipt of {id} measured a commit {digits}: `caster proof show {id}` lists them"),
+            ));
+        }
+        _ => {
+            return Err(evidence_refused(
+                ErrorCode::Usage,
+                format!("{digits} begins more than one commit the receipts of {id} measured: give more digits"),
+            ));
+        }
+    };
+    let short = &subject[..8];
+    let Some((r, it)) = all.iter().filter(|(_, r)| r.subject == subject).find_map(|(_, r)| {
+        r.items
+            .iter()
+            .find(|it| run_dir(id, &subject, &it.evidence).as_deref() == Some(run))
+            .map(|it| (*r, it))
+    }) else {
+        return Err(evidence_refused(
+            ErrorCode::NotFound,
+            format!("no run {run:?} of {id} at {short} kept evidence: `caster proof show {id}` lists the runs"),
+        ));
+    };
+    let denied = |why: String| evidence_refused(ErrorCode::PolicyDenied, why);
+    let bundle = walk(&p.ops_dir.join(EVIDENCE_DIR), &format!("{id}/{subject}/{run}"), false)?;
+    let manifest_path = walk(&bundle, MANIFEST_FILE, true)?;
+    let text = read_capped(&manifest_path, MANIFEST_MAX_BYTES)?;
+    let m: EvidenceManifest = serde_json::from_slice(&text)
+        .map_err(|_| denied(format!("the manifest of run {run} at {short} does not parse")))?;
+    if m.id != id || m.subject != subject || m.step != r.step || m.item != it.item || m.args != it.args {
+        return Err(denied(format!(
+            "the manifest of run {run} at {short} is not the one step {} wrote for it",
+            r.step
+        )));
+    }
+    if m.over_cap {
+        return Err(evidence_refused(
+            ErrorCode::NotFound,
+            format!("run {run} at {short} was over the evidence cap: only its manifest was kept"),
+        ));
+    }
+    let Some(entry) = m.files.iter().find(|f| f.path == file) else {
+        return Err(evidence_refused(
+            ErrorCode::NotFound,
+            format!("{file:?} is not a file of the manifest of run {run} at {short}"),
+        ));
+    };
+    if !entry.path.split('/').all(file_part_ok) {
+        return Err(denied(format!("{file:?} is no plain path under the run's directory")));
+    }
+    let path = walk(&bundle, &entry.path, true)?;
+    // Under the run's directory however the platform resolves it.
+    let inside = match (std::fs::canonicalize(&bundle), std::fs::canonicalize(&path)) {
+        (Ok(b), Ok(f)) => f.starts_with(&b) && f != b,
+        _ => false,
+    };
+    if !inside {
+        return Err(denied(format!("{file:?} leaves the run's directory")));
+    }
+    let cap = u64::from(p.config.proof.evidence_cap_mb.max(1)) * 1024 * 1024;
+    if entry.bytes > cap {
+        return Err(denied(format!(
+            "{file:?} is over the {} MB evidence cap",
+            p.config.proof.evidence_cap_mb
+        )));
+    }
+    let bytes = read_capped(&path, entry.bytes)?;
+    if bytes.len() as u64 != entry.bytes || caster_io::fsx::sha256_hex(&bytes) != entry.sha256 {
+        return Err(denied(format!(
+            "{file:?} is not the file the manifest of run {run} at {short} hashed"
+        )));
+    }
+    let mut out = EvidenceFileOutput::default();
+    out.id = id.to_string();
+    out.subject = subject;
+    out.run = run.to_string();
+    out.item = it.item.clone();
+    out.path = entry.path.clone();
+    out.sha256 = entry.sha256.clone();
+    out.bytes = entry.bytes;
+    out.content_base64 = base64(&bytes);
+    let as_text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0'));
+    Ok((out, as_text))
+}
+
+/// The bytes of the file at `path`, of at most `max` bytes: a larger one is refused (`POLICY_DENIED`) before it is
+/// read whole; one that cannot be read is `IO`.
+fn read_capped(path: &std::path::Path, max: u64) -> Result<Vec<u8>, CasterError> {
+    use std::io::Read as _;
+    let unread = || evidence_refused(ErrorCode::Io, format!("{} cannot be read", path.display()));
+    let f = std::fs::File::open(path).map_err(|_| unread())?;
+    let mut bytes = Vec::new();
+    f.take(max.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| unread())?;
+    if bytes.len() as u64 > max {
+        return Err(evidence_refused(
+            ErrorCode::PolicyDenied,
+            format!("{} is larger than {max} bytes", path.display()),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Standard base64 with padding (RFC 4648 §4).
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for (i, shift) in [18u32, 12, 6, 0].into_iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(char::from(ABC[((n >> shift) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_base64_is_the_standard_alphabet_with_padding() {
+        for (raw, want) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff, 0xfe][..], "+//+"),
+        ] {
+            assert_eq!(base64(raw), want, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn evidence_paths_are_plain_parts_only() {
+        let sha = "a".repeat(40);
+        assert_eq!(
+            run_dir("G1-S1", &sha, &format!("evidence/G1-S1/{sha}/alpha.check@scene=intro")).as_deref(),
+            Some("alpha.check@scene=intro")
+        );
+        for bad in [
+            format!("evidence/G1-S2/{sha}/alpha.check"),
+            format!("evidence/G1-S1/{sha}/../x"),
+            format!("evidence/G1-S1/{sha}/a/b"),
+            format!("evidence/G1-S1/{}/alpha.check", "a".repeat(8)),
+            format!("other/G1-S1/{sha}/alpha.check"),
+            String::new(),
+        ] {
+            assert_eq!(run_dir("G1-S1", &sha, &bad), None, "{bad}");
+        }
+        for ok in ["shot.png", "frame 01.png", "ação.txt", ".hidden"] {
+            assert!(file_part_ok(ok), "{ok}");
+        }
+        for bad in [
+            "", ".", "..", "a:b", "a\\b", "a/b", "x.", "x ", "CON", "nul.txt", "NUL .txt", "com1", "LPT9.log",
+            "a\u{1b}b", "a*",
+        ] {
+            assert!(!file_part_ok(bad), "{bad:?}");
+        }
+    }
 
     #[test]
     fn brief_proof_lines_are_read_from_the_acceptance_block_only() {

@@ -6,6 +6,7 @@ use crate::economy::{Usage, Verdict};
 use crate::flow::{GateRecord, PlannedSlice};
 use crate::ledger::OwnerAct;
 use crate::owner::Question;
+use crate::proof::{Fingerprint, ItemResult, ProofVariation, ReceiptLabel};
 use crate::report::LaneReport;
 use crate::review::Review;
 use crate::session::SessionInfo;
@@ -564,6 +565,89 @@ pub struct SpecialistDetail {
     pub parts: Vec<String>,
     /// The known slices of its charter track (`<charter>`, `<charter>-S<n>`), in the order `slice list` gives.
     pub charter_slices: Vec<SliceRow>,
+}
+
+/// `proof show` (`caster.proof.show/1`, docs/design/specialists.md §9.3): a slice's proof receipts that count, newest
+/// first. A `proof.ran` line counts only when a done proof step record of the slice holds its digest
+/// (`caster_io::receipts::Receipts::index`), so a line lane code appended is not listed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProofShow {
+    /// The slice.
+    pub id: String,
+    pub receipts: Vec<ProofShowReceipt>,
+}
+
+/// One receipt of `proof show`: the `proof.ran` line's (`caster.receipt/1`) with each run's threshold and evidence
+/// directory.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProofShowReceipt {
+    /// When the engine recorded it.
+    pub ts: DateTime<Utc>,
+    /// The proof step that ran it.
+    pub step: String,
+    /// The lane head measured, a full SHA.
+    pub lane_head: String,
+    /// The integration head the items were read at, a full SHA.
+    pub integration: String,
+    /// The would-be merge commit the items ran on, a full SHA: `evidence file` takes it as `<SHA>`.
+    pub subject: String,
+    pub label: ReceiptLabel,
+    /// Each run, in the receipt's order.
+    pub items: Vec<ProofShowItem>,
+    pub variation: ProofVariation,
+    pub fingerprint: Fingerprint,
+}
+
+/// One run of a `proof show` receipt.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProofShowItem {
+    /// The item, `<specialist>.<name>`.
+    pub item: String,
+    /// The value each settable placeholder took (`scene`), by key.
+    pub args: BTreeMap<String, String>,
+    pub result: ItemResult,
+    /// The value its `result.json` gave, when one was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    /// Its pass condition in words (`palette_de at most 2`), from the exam and any `threshold_from` file at the
+    /// receipt's integration head, as the engine judged it; empty when it does not read there.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub threshold: String,
+    /// Its evidence directory's name, which `evidence file` takes as `<RUN>`; empty when it kept none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub run: String,
+    /// Why it did not pass, in one line, when the engine knows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// `evidence file` (`caster.evidence.file/1`, docs/design/specialists.md §7.4, §9.3): one file of a run's evidence,
+/// read by its manifest entry only, from the evidence directory a receipt that counts names, its hash checked
+/// against the manifest's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EvidenceFileOutput {
+    /// The slice.
+    pub id: String,
+    /// The commit the run measured, a full SHA.
+    pub subject: String,
+    /// The run's evidence directory's name.
+    pub run: String,
+    /// The item, `<specialist>.<name>`.
+    pub item: String,
+    /// The file, `/`-separated under the run's directory, as the manifest names it.
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    /// The file's bytes, in standard base64 with padding.
+    pub content_base64: String,
 }
 
 /// `recover` (`caster.recover/1`): one action per cut item.

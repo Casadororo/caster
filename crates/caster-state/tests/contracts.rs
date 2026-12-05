@@ -91,15 +91,24 @@ fn every_op_output_matches_its_schema() {
         ("quota", json!({})),
         ("recover", json!({})),
         ("specialist.list", json!({})),
+        ("proof.show", json!({"id": "G1-S2"})),
     ];
     for (name, input) in calls {
         check(&r, &w, name, input);
         ran.push(name);
     }
-    // `specialist show` and `charter open` need a team, which tests/specialists.rs and tests/owner.rs build and
-    // validate the output of.
+    // `specialist show` and `charter open` need a team, and `evidence file` a receipt and its evidence, which
+    // tests/specialists.rs and tests/owner.rs build and validate the output of.
     for e in r.iter() {
-        if !["signoff", "attest-private", "specialist.show", "charter.open"].contains(&e.name) {
+        if ![
+            "signoff",
+            "attest-private",
+            "specialist.show",
+            "charter.open",
+            "evidence.file",
+        ]
+        .contains(&e.name)
+        {
             assert!(ran.contains(&e.name), "{} is not exercised", e.name);
         }
     }

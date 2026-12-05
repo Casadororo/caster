@@ -1042,6 +1042,50 @@ pub fn stale(
 /// (`palette_de 3.5, at most 2`); `Err` why the value cannot be judged: no threshold, more than one metric, a band
 /// without both ends or with `threshold_from`, no direction, or a bound that is missing or not finite.
 pub fn meets(item: &ExamItem, value: f64, from_file: Option<f64>) -> Result<(bool, String), String> {
+    let (metric, _) = one_metric(item)?;
+    if !value.is_finite() {
+        return Err(format!("{metric} is not a finite number"));
+    }
+    let (metric, b) = bound(item, from_file)?;
+    Ok((b.holds(value), format!("{metric} {value}, {}", b.words())))
+}
+
+/// An item's pass condition in words (`palette_de at most 2`, `score within 0 to 1`): the bound [`meets`] judges a
+/// value by, for the owner's reads (`caster proof show`). `from_file` and the errors are [`meets`]'s.
+pub fn threshold_words(item: &ExamItem, from_file: Option<f64>) -> Result<String, String> {
+    let (metric, b) = bound(item, from_file)?;
+    Ok(format!("{metric} {}", b.words()))
+}
+
+/// The bound of an item's one metric ([`bound`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Bound {
+    /// A band, both ends inclusive.
+    Within(f64, f64),
+    AtMost(f64),
+    AtLeast(f64),
+}
+
+impl Bound {
+    fn holds(self, v: f64) -> bool {
+        match self {
+            Self::Within(min, max) => (min..=max).contains(&v),
+            Self::AtMost(b) => v <= b,
+            Self::AtLeast(b) => v >= b,
+        }
+    }
+
+    fn words(self) -> String {
+        match self {
+            Self::Within(min, max) => format!("within {min} to {max}"),
+            Self::AtMost(b) => format!("at most {b}"),
+            Self::AtLeast(b) => format!("at least {b}"),
+        }
+    }
+}
+
+/// The one metric of an item's threshold: `Err` when it has none or more than one.
+fn one_metric(item: &ExamItem) -> Result<(&str, &ExamThreshold), String> {
     let mut metrics = item.threshold.iter();
     let (Some((metric, t)), None) = (metrics.next(), metrics.next()) else {
         return Err(if item.threshold.is_empty() {
@@ -1050,9 +1094,12 @@ pub fn meets(item: &ExamItem, value: f64, from_file: Option<f64>) -> Result<(boo
             "its threshold names more than one metric".into()
         });
     };
-    if !value.is_finite() {
-        return Err(format!("{metric} is not a finite number"));
-    }
+    Ok((metric.as_str(), t))
+}
+
+/// The metric of an item's threshold and its bound ([`meets`]'s rules): `Err` why it does not read.
+fn bound(item: &ExamItem, from_file: Option<f64>) -> Result<(&str, Bound), String> {
+    let (metric, t) = one_metric(item)?;
     if t.min.is_some() || t.max.is_some() {
         let (Some(min), Some(max)) = (t.min, t.max) else {
             return Err(format!("the band of {metric} lacks an end"));
@@ -1060,10 +1107,7 @@ pub fn meets(item: &ExamItem, value: f64, from_file: Option<f64>) -> Result<(boo
         if item.threshold_from.is_some() || !min.is_finite() || !max.is_finite() || min > max {
             return Err(format!("the band of {metric} does not read"));
         }
-        return Ok((
-            (min..=max).contains(&value),
-            format!("{metric} {value}, within {min} to {max}"),
-        ));
+        return Ok((metric, Bound::Within(min, max)));
     }
     let bound = match (&item.threshold_from, from_file) {
         (Some(_), Some(b)) => b,
@@ -1076,10 +1120,8 @@ pub fn meets(item: &ExamItem, value: f64, from_file: Option<f64>) -> Result<(boo
         return Err(format!("the threshold of {metric} is not a finite number"));
     }
     match t.direction {
-        Some(ThresholdDirection::LowerIsTighter) => Ok((value <= bound, format!("{metric} {value}, at most {bound}"))),
-        Some(ThresholdDirection::HigherIsTighter) => {
-            Ok((value >= bound, format!("{metric} {value}, at least {bound}")))
-        }
+        Some(ThresholdDirection::LowerIsTighter) => Ok((metric, Bound::AtMost(bound))),
+        Some(ThresholdDirection::HigherIsTighter) => Ok((metric, Bound::AtLeast(bound))),
         _ => Err(format!("the threshold of {metric} has no direction")),
     }
 }
@@ -1993,7 +2035,24 @@ args       = "--out {out}"
         assert!(meets(&ExamItem::default(), 1.0, None).is_err(), "no threshold");
         let mut none = ExamThreshold::default();
         none.value = Some(1.0);
-        assert!(meets(&with(none, false), 1.0, None).is_err(), "no direction");
+        assert!(meets(&with(none.clone(), false), 1.0, None).is_err(), "no direction");
+        // The bound in words is the one `meets` judges by (`proof show`).
+        let mut higher = ExamThreshold::default();
+        higher.value = Some(0.5);
+        higher.direction = Some(ThresholdDirection::HigherIsTighter);
+        assert_eq!(
+            threshold_words(&with(higher.clone(), false), None),
+            Ok("de at least 0.5".into())
+        );
+        assert_eq!(
+            threshold_words(&with(higher, true), Some(0.75)),
+            Ok("de at least 0.75".into())
+        );
+        let mut band = ExamThreshold::default();
+        band.min = Some(1.0);
+        band.max = Some(3.0);
+        assert_eq!(threshold_words(&with(band, false), None), Ok("de within 1 to 3".into()));
+        assert!(threshold_words(&with(none, false), None).is_err(), "no direction");
 
         assert_eq!(threshold_value("a.toml", "[palette]\nde = 3\n", "palette.de"), Ok(3.0));
         assert_eq!(

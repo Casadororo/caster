@@ -12,10 +12,10 @@ use caster_contracts::economy::{Budget, QuotaOutput, Usage};
 use caster_contracts::flow::PlannedSlice;
 use caster_contracts::input::{
     AllowProtectedInput, AskAddInput, AskAnswerInput, AskBoardInput, AskListInput, AskReleaseInput, AttestPrivateInput,
-    BudgetInput, CancelInput, CharterOpenInput, DecisionAddInput, DecisionListInput, GoInput, HoldInput, IncludePart,
-    NextInput, OwnerStateInput, QueueNoteInput, QueueShowInput, QuotaInput, RecoverInput, RequestInput,
-    SessionListInput, SignoffInput, SliceExplainInput, SliceListInput, SliceNewInput, SliceShowInput,
-    SpecialistListInput, SpecialistShowInput, StatusInput,
+    BudgetInput, CancelInput, CharterOpenInput, DecisionAddInput, DecisionListInput, EvidenceFileInput, GoInput,
+    HoldInput, IncludePart, NextInput, OwnerStateInput, ProofShowInput, QueueNoteInput, QueueShowInput, QuotaInput,
+    RecoverInput, RequestInput, SessionListInput, SignoffInput, SliceExplainInput, SliceListInput, SliceNewInput,
+    SliceShowInput, SpecialistListInput, SpecialistShowInput, StatusInput,
 };
 use caster_contracts::ledger::{ActKind, OwnerAct, Provenance};
 use caster_contracts::owner::{
@@ -24,8 +24,9 @@ use caster_contracts::owner::{
 };
 use caster_contracts::session::SessionList;
 use caster_contracts::state::{
-    EvidenceItem, Flag, NextAction, NextOutput, OwnerState, RecoverOutput, SliceDetail, SliceList, SliceNewOutput,
-    SliceRow, SpecialistDetail, SpecialistList, SpecialistRow, Stage, StageExplain, StatusSnapshot,
+    EvidenceFileOutput, EvidenceItem, Flag, NextAction, NextOutput, OwnerState, ProofShow, RecoverOutput, SliceDetail,
+    SliceList, SliceNewOutput, SliceRow, SpecialistDetail, SpecialistList, SpecialistRow, Stage, StageExplain,
+    StatusSnapshot,
 };
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::ledger::{Filter, Ledger};
@@ -445,6 +446,52 @@ impl Op for SpecialistShowOp {
                 .collect();
         }
         Ok(d.into())
+    }
+}
+
+/// `caster proof show` (reads): a slice's proof receipts that count, newest first, each run with its result, value,
+/// threshold and evidence directory (specialists §9.3). No MCP tool, and off the reviewer's allowlist
+/// (`caster_hooks::REVIEWER_WITHHELD`): a review is blind to receipts and to the ops dir (R-REV-01, R-REV-02).
+pub struct ProofShowOp;
+
+impl Op for ProofShowOp {
+    const NAME: &'static str = "proof.show";
+    const CLI: &'static [&'static str] = &["proof", "show"];
+    const FAMILY: Family = Family::State;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "Show a slice's proof receipts, newest first: each run's result, value and threshold";
+    const DATA_CONTRACT: &'static str = "caster.proof.show/1";
+    type Input = ProofShowInput;
+    type Output = Out<ProofShow>;
+
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        let (e, s) = find_slice(ctx, &input.id)?;
+        crate::proof::show(ctx, &e, &s.id.raw).map(Into::into)
+    }
+}
+
+/// `caster evidence file` (reads): one file of a run's evidence, by its manifest entry only (specialists §7.4,
+/// §9.3): a name the manifest does not list, a path that leaves the run's directory, or a link or reparse point on
+/// the way is refused. No MCP tool, and off the reviewer's allowlist, like `proof show`.
+pub struct EvidenceFileOp;
+
+/// `evidence file`'s output: the `caster.evidence.file/1` data and, for the text, the file as text when it is one.
+pub type EvidenceFileOut = TextPlus<EvidenceFileOutput, Option<String>>;
+
+impl Op for EvidenceFileOp {
+    const NAME: &'static str = "evidence.file";
+    const CLI: &'static [&'static str] = &["evidence", "file"];
+    const FAMILY: Family = Family::State;
+    const EFFECT: Effect = Effect::Read;
+    const ABOUT: &'static str = "Read one file of a run's proof evidence, by its manifest entry only";
+    const DATA_CONTRACT: &'static str = "caster.evidence.file/1";
+    type Input = EvidenceFileInput;
+    type Output = EvidenceFileOut;
+
+    fn run(ctx: &Ctx, input: Self::Input) -> Result<Self::Output, CasterError> {
+        let (e, s) = find_slice(ctx, &input.id)?;
+        crate::proof::evidence_file(ctx, &e, &s.id.raw, &input.sha, &input.run, &input.file)
+            .map(|(out, text)| TextPlus(out, text))
     }
 }
 
@@ -1740,6 +1787,85 @@ impl RenderText for Out<SpecialistDetail> {
     }
 }
 
+impl RenderText for Out<ProofShow> {
+    fn render_text(&self, out: &mut String, opts: &RenderOpts) {
+        let d = &self.0;
+        if d.receipts.is_empty() {
+            let _ = writeln!(out, "{}: no proof receipt", d.id);
+            return;
+        }
+        let n = d.receipts.len();
+        let _ = writeln!(
+            out,
+            "{}: {n} proof {}, newest first",
+            d.id,
+            if n == 1 { "receipt" } else { "receipts" }
+        );
+        for r in &d.receipts {
+            let label = r.label.as_str();
+            let label = match r.label {
+                caster_contracts::proof::ReceiptLabel::Passed => opts.good(label),
+                caster_contracts::proof::ReceiptLabel::Failed => opts.alarm(label),
+                _ => opts.dim(label),
+            };
+            let _ = writeln!(
+                out,
+                "{label} {} lane {} on {}, commit {} ({})",
+                r.ts.format("%Y-%m-%d %H:%M"),
+                short8(&r.lane_head),
+                short8(&r.integration),
+                short8(&r.subject),
+                r.step
+            );
+            for i in &r.items {
+                let mut line = format!("  {:<9} {}", i.result.as_str(), i.item);
+                for (k, v) in &i.args {
+                    let _ = write!(line, " {k}={v}");
+                }
+                if let Some(v) = i.value {
+                    let _ = write!(line, " = {v}");
+                }
+                if !i.threshold.is_empty() {
+                    let _ = write!(line, " ({})", i.threshold);
+                }
+                if !i.run.is_empty() {
+                    let _ = write!(line, " {}", opts.dim(&format!("[run {}]", i.run)));
+                }
+                if !i.note.is_empty() {
+                    let _ = write!(line, ": {}", i.note);
+                }
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+    }
+}
+
+impl RenderText for EvidenceFileOut {
+    fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
+        match &self.1 {
+            Some(text) => {
+                out.push_str(text);
+                if !text.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "{}: {} bytes, sha256 {}; not text: --json gives its bytes in base64",
+                    self.0.path, self.0.bytes, self.0.sha256
+                );
+            }
+        }
+    }
+}
+
+/// The first 8 characters of a SHA (all of a shorter one).
+fn short8(sha: &str) -> &str {
+    sha.get(..8).unwrap_or(sha)
+}
+
 impl RenderText for Out<AskAdd> {
     fn render_text(&self, out: &mut String, _opts: &RenderOpts) {
         let _ = writeln!(out, "question {} added to {} ({})", self.0.n, self.0.group, self.0.path);
@@ -2018,6 +2144,8 @@ pub fn register(r: &mut Registry) {
     r.add::<RecoverOp>();
     r.add::<SpecialistListOp>();
     r.add::<SpecialistShowOp>();
+    r.add::<ProofShowOp>();
+    r.add::<EvidenceFileOp>();
     r.add::<AskAddOp>();
     r.add::<AskListOp>();
     r.add::<AskAnswerOp>();

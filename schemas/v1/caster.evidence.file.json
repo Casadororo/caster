@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EvidenceFileOutput",
+  "description": "`evidence file` (`caster.evidence.file/1`, docs/design/specialists.md §7.4, §9.3): one file of a run's evidence,\nread by its manifest entry only, from the evidence directory a receipt that counts names, its hash checked\nagainst the manifest's.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "description": "The slice.",
+      "type": "string",
+      "default": ""
+    },
+    "subject": {
+      "description": "The commit the run measured, a full SHA.",
+      "type": "string",
+      "default": ""
+    },
+    "run": {
+      "description": "The run's evidence directory's name.",
+      "type": "string",
+      "default": ""
+    },
+    "item": {
+      "description": "The item, `<specialist>.<name>`.",
+      "type": "string",
+      "default": ""
+    },
+    "path": {
+      "description": "The file, `/`-separated under the run's directory, as the manifest names it.",
+      "type": "string",
+      "default": ""
+    },
+    "sha256": {
+      "type": "string",
+      "default": ""
+    },
+    "bytes": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "default": 0
+    },
+    "content_base64": {
+      "description": "The file's bytes, in standard base64 with padding.",
+      "type": "string",
+      "default": ""
+    }
+  },
+  "required": [
+    "id",
+    "subject",
+    "run",
+    "item",
+    "path",
+    "sha256",
+    "bytes",
+    "content_base64"
+  ]
+}

@@ -12,8 +12,9 @@ use std::path::Path;
 /// The rows of architecture §8.2 that are registry ops: every row except `completions` (an adapter command),
 /// `hook` and `mcp serve` (dispatched by the binary), with the multi-command rows expanded; plus `adopt commit`
 /// (E5a, engine.md §10); plus the owner's `request`, `cancel` and `charter open`, and the reads `specialist list`
-/// and `specialist show` (specialists §9.3); plus the owner's `specialist hire` (specialists §6.1).
-const OPS_IN_ARCHITECTURE: usize = 83;
+/// and `specialist show` (specialists §9.3); plus the owner's `specialist hire` (specialists §6.1); plus the reads
+/// `proof show` and `evidence file` (specialists §9.3).
+const OPS_IN_ARCHITECTURE: usize = 85;
 
 /// The MCP tools of architecture §9, by family.
 const MCP_TOOLS: &[(&str, McpFamily)] = &[

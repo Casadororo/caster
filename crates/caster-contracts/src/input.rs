@@ -460,6 +460,36 @@ pub struct SpecialistHireInput {
     pub from: Option<String>,
 }
 
+/// `proof show <ID>`: a slice's proof receipts, newest first (docs/design/specialists.md §9.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ProofShowInput {
+    /// The slice.
+    #[arg(value_name = "ID")]
+    pub id: String,
+}
+
+/// `evidence file <ID> <SHA> <RUN> <FILE>`: one file of a run's evidence, by its manifest entry only
+/// (docs/design/specialists.md §7.4, §9.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Args, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct EvidenceFileInput {
+    /// The slice.
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// The commit the run measured (a receipt's `subject`): 8 to 64 hex digits of it.
+    #[arg(value_name = "SHA")]
+    pub sha: String,
+    /// The run: its evidence directory's name, as `proof show` gives it (the item, then `@<key>=<value>` per value).
+    #[arg(value_name = "RUN")]
+    pub run: String,
+    /// The file, exactly as the run's manifest names it (`/`-separated).
+    #[arg(value_name = "FILE")]
+    pub file: String,
+}
+
 // ----- brief -----
 
 /// `brief new <ID>`.
