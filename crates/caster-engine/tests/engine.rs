@@ -4435,8 +4435,10 @@ fn display_lease_serializes_proof_job_and_lane() {
     let mut engine = project.engine_with_jobs(Box::new(ScriptedAgents::new(script)), Box::new(ProcessJobs::new(&bin)));
     let _guard = engine.open().unwrap();
 
-    // The lane holds the display: G1-S1 built, its proof waits for it, and says so.
-    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the lane", 120, || {
+    // The lane holds the display: G1-S1 built, its proof waits for it, and says so. Each wait allows 300 s: the
+    // jobs' workers and the scripted steps run beside the ticks, and a machine running other builds stretched one
+    // wait past 120 s.
+    ticks_while_jobs_run(&mut engine, &project, "the proof waits for the lane", 300, || {
         engine_reason(&project).contains("the proof of G1-S1 waits for `@machine/display`, which G1-S2's lane holds")
     });
     assert!(steps_of(&project, S1, StepKind::Proof).is_empty());
@@ -4459,7 +4461,7 @@ fn display_lease_serializes_proof_job_and_lane() {
     );
 
     // The lane built, the proof runs; its job holds the display.
-    ticks_while_jobs_run(&mut engine, &project, "the proof step starts", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "the proof step starts", 300, || {
         !steps_of(&project, S1, StepKind::Proof).is_empty()
     });
     let lane = steps_of(&project, S2, StepKind::Build).remove(0);
@@ -4488,7 +4490,7 @@ fn display_lease_serializes_proof_job_and_lane() {
     // While the job runs, a slice on no lease launches, and G1-S3 on the display does not.
     project.briefed(S4, "Add the fourth", "docs/four.txt");
     project.push();
-    ticks_while_jobs_run(&mut engine, &project, "G1-S4 launches", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "G1-S4 launches", 300, || {
         !steps_of(&project, S4, StepKind::Build).is_empty()
     });
     for _ in 0..3 {
@@ -4502,7 +4504,7 @@ fn display_lease_serializes_proof_job_and_lane() {
 
     // The job ends: the display is free, and G1-S3 launches.
     std::fs::write(&gate, "").unwrap();
-    ticks_while_jobs_run(&mut engine, &project, "G1-S3 launches", 120, || {
+    ticks_while_jobs_run(&mut engine, &project, "G1-S3 launches", 300, || {
         !steps_of(&project, S3, StepKind::Worktree).is_empty()
     });
     let ended = files::read_step(&ops, &job.step).unwrap();
