@@ -17,8 +17,9 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
 1. **One change, one session, one worktree, made with git.** From the main checkout, which stays on `foundation`
    and clean: `git fetch origin`, then `git worktree add .claude/worktrees/<name> -b <name> origin/foundation`, then
    `cd .claude/worktrees/<name>` and do every edit, build and commit there. Nothing goes outside the repository: no
-   folders next to it (lanes, prototypes, reports) and no scratch in the main checkout. Scratch goes to the
-   worktree's `build/` (gitignored); an artifact worth keeping goes under `docs/` and is committed with the change.
+   folders next to it (lanes, prototypes, reports) and no scratch in the main checkout; the one exception is a real
+   run's throw-away project ("Real runs" below). Scratch goes to the worktree's `build/` (gitignored); an artifact
+   worth keeping goes under `docs/` and is committed with the change.
 2. **Size it to one session.** A change is what one session finishes and verifies: a fix, a feature of a few
    files, a doc. When it needs more than one session, or adds a crate, a command, a contract or a screen, first
    write a one-page note under `docs/design/` (or a clickable prototype) and get the owner's yes. Code built and
@@ -99,11 +100,14 @@ rule), read [README.ai.md](README.ai.md); README.md is the short page for people
 - **Safety.** Never open, print or grep credential files or token stores. Never run `claude` with background,
   attach or resume flags.
 - **Real runs are the agent's, not the owner's.** A run against a real Claude Code (`cargo xtask real
-  --owner-go`, `claude -p`, an acceptance that drives caster's engine) is part of the work and does not wait for
-  the owner: run it in a throw-away project or repository under the worktree's `build/`, with a cap on turns and
-  on time, never pushing anywhere, never reading credential files. It spends quota: run it when a change needs a
-  live fact or an acceptance, not as a routine test. Confirm Claude Code facts by their method (architecture §20)
-  and record them in `fixtures/claude-code-facts/`; a fact confirmed live goes into `docs/design/engine.md` §14.
+  --owner-go`, `claude -p`, the acceptance harness of `docs/design/acceptance.md`) is part of the work and does not
+  wait for the owner. Its throw-away project goes to the system temp dir, never under the repository: Claude Code
+  loads every `CLAUDE.md` above a session's directory, so a project here would hand this file to every step. Its
+  record goes to the worktree's `build/`. Cap turns and time, never push anywhere, never read credential files. It
+  spends quota: run it when a change needs a live fact or an acceptance, not as a routine test. The acceptance
+  harness is the only stand-in for the owner: it plays owner acts in-process on the project it made, and no agent
+  runs an owner act by dropping its own markers. Confirm Claude Code facts by their method (architecture §20) and
+  record them in `fixtures/claude-code-facts/`; a fact confirmed live goes into `docs/design/engine.md` §14.
 
 ## Commands
 

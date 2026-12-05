@@ -1190,13 +1190,14 @@ re-measured on import); a separate OS account for agents and proof jobs; a launc
 independent review and should expect more rounds than the rest. Re-plan after the first five changes merge. SP2's
 nonce check lands last, just before the acceptance, since it rests on fact S4, which only a live run confirms.
 
-**The 0.3 acceptance.** It replaces E6 (`docs/design/engine.md`), which the owner dropped on 2026-11-26. Once every cut
-has merged, the owner starts caster 0.3 from their terminal on a new project made for the test, never one of the
-owner's existing projects, and drives it through the app: adoption, the Head's first plan and slices, hiring a front
+**The 0.3 acceptance.** It replaces E6 (`docs/design/engine.md`), which the owner dropped on 2026-11-26. An agent runs
+it with the harness of `docs/design/acceptance.md`, which plays the owner in-process on a new project it makes in the
+system temp dir, never one of the owner's existing projects; the owner does no step (decided 2026-12-04). Its stages
+run as their items merge (acceptance §5): adoption, the Head's first plan and slices, hiring a front
 of each template and a review-only front, their preparation with every owner act, requests by name, proof jobs and
 their refusals, the ratchet, a correction and a certification. It proves 0.3 as a whole, the engine included, and
 confirms §13's facts and those of `docs/design/engine.md` §14. What fails is fixed during the run, each fix a change
-through the gate, and the run goes on until all of 0.3 works. Its plan is a one-page note the owner approves first.
+through the gate, and the run goes on until all of 0.3 works. Its plan is `docs/design/acceptance.md`.
 
 ## 12. Risks and costs
 
