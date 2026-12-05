@@ -6,7 +6,7 @@ mod common;
 
 use caster_contracts::engine::{StepCost, StepKind, StepRecord, StepState};
 use caster_contracts::ledger::Role;
-use caster_engine::claude::{ASK_TOOL, CONTINUE, ECHO_ASK, SCHEMA_TOOL, role_tools};
+use caster_engine::claude::{ASK_TOOL, CONTINUE, ECHO_ASK, ECHO_ASK_FIELD, NONCE_FIELD, SCHEMA_TOOL, role_tools};
 use caster_engine::{ClaudeAgents, CtxFactory, Engine, EngineOptions, MAX_WAIT_ROUNDS, mech, process_matches, store};
 use caster_state::engine as files;
 use common::*;
@@ -4613,7 +4613,8 @@ fn a_head_with_a_charter_runs_its_brief_with_its_block() {
     );
     let text = std::fs::read_to_string(&passed).unwrap();
     assert!(text.contains("- Never write outside the owned paths.\n"), "{text}");
-    assert!(prompt.contains(ECHO_ASK), "{prompt}");
+    // A brief has a schema: the ask names its field (specialists §9.2).
+    assert!(prompt.contains(ECHO_ASK_FIELD), "{prompt}");
     let state = files::read_state(&project.ops()).unwrap();
     assert!(state.paused_specialists.is_empty(), "{state:#?}");
     assert_eq!(
@@ -5588,4 +5589,162 @@ fn fake_claude_echo_read_from_a_tool_pauses_and_a_real_echo_is_taken_out() {
         [("alpha", "0.0.0-fake")]
     );
     engine.shutdown("test over").unwrap();
+}
+
+/// The `--json-schema` a dumped run passed, parsed.
+fn schema_passed(dump: &Value) -> Value {
+    let args = dump["args"].as_array().unwrap();
+    let at = args.iter().position(|a| a == "--json-schema").expect("a schema");
+    serde_json::from_str(args[at + 1].as_str().unwrap()).unwrap()
+}
+
+/// The Head's brief of [`head_by_hand`] with a charter, through the fake `claude`, as Claude Code 2.1.337 runs a
+/// structured step: `before` (the tools it used), its `StructuredOutput` call and Claude Code's answer, then, when
+/// it `ends`, the result line whose `result` is the output's JSON text. `env` sets the run. The step once it ended,
+/// the run's dump and the contract's nonce.
+fn structured_head_brief(before: &[Value], ends: bool, env: &[(&str, String)]) -> (Project, StepRecord, Value, String) {
+    let project = head_by_hand(Some(CHARTER));
+    let queue = Queue::new(&project);
+    let out = json!({"brief": brief(HEAD_SLICE, "Add the greeting", FILE)});
+    let mut lines = vec![init()];
+    lines.extend_from_slice(before);
+    lines.extend([
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_out", "name": SCHEMA_TOOL, "input": out}]}}),
+        json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_out", "content": "Structured output provided successfully"}]}}),
+    ]);
+    if ends {
+        lines.push(result(&out.to_string(), Some(out.clone())));
+    }
+    let mut env = env.to_vec();
+    env.push(("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01"))));
+    queue.push("01-brief", &lines, &env);
+    let mut engine = engine_for(&project, agents(), &queue);
+    let guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        &project,
+        "the Head's brief ends",
+        120,
+        ended(&project, StepKind::Brief),
+    );
+    engine.shutdown("test over").unwrap();
+    drop(guard);
+    let step = first(&project, StepKind::Brief).unwrap();
+    let dump = queue.read_dump("01");
+    let nonce = caster_engine::contract::nonce_in(&contract_of(&dump).unwrap()).expect("a nonce");
+    (project, step, dump, nonce)
+}
+
+/// Specialists §9.2, through the fake `claude`: a specialist's step with a schema that is asked for its contract
+/// nonce gets [`NONCE_FIELD`] as a required property of the `--json-schema` it passes and an ask that names the
+/// field, which its contract allows. Its echo in that field, inside the `StructuredOutput` call, is taken: the brief
+/// is committed without the field, the version is confirmed, and no file under the ops dir but the contract holds the
+/// nonce (the call's input, the result line's `result` and `structured_output` replaced in the stream).
+#[test]
+fn fake_claude_structured_step_echoes_its_nonce_in_the_field() {
+    let (project, step, dump, nonce) = structured_head_brief(&[], true, &[]);
+    assert_eq!(step.state, StepState::Done, "{step:#?}");
+    assert_eq!(
+        step.agent.as_ref().unwrap().echo,
+        Some(caster_contracts::engine::EchoCheck::Echoed)
+    );
+    let schema = schema_passed(&dump);
+    assert_eq!(schema["properties"][NONCE_FIELD]["type"], "string", "{schema:#}");
+    assert_eq!(schema["required"], json!(["brief", NONCE_FIELD]), "{schema:#}");
+    let lines = stream(&project, &step.step);
+    let prompt = of_type(&lines, "system")[0]["note"].as_str().unwrap();
+    assert!(
+        prompt.contains(ECHO_ASK_FIELD) && !prompt.contains(ECHO_ASK),
+        "{prompt}"
+    );
+    let contract = std::fs::read_to_string(contract_of(&dump).unwrap()).unwrap();
+    assert!(contract.contains(&format!("`{NONCE_FIELD}` field")), "{contract}");
+    // The fake echoed in all three places, and the engine replaced each.
+    let call = of_type(&lines, "assistant")[0]["message"]["content"][0]["input"].clone();
+    let end = of_type(&lines, "result")[0].clone();
+    let said: Value = serde_json::from_str(end["result"].as_str().unwrap()).unwrap();
+    for out in [&call, &end["structured_output"], &said] {
+        assert_eq!(out[NONCE_FIELD], "[contract nonce]", "{out:#}");
+    }
+    for (path, text) in ops_texts(&project) {
+        assert!(!text.contains(&nonce), "{} holds the nonce", path.display());
+    }
+    let shown = project.op("brief.show", json!({"id": HEAD_SLICE})).to_string();
+    assert!(
+        shown.contains("Add the greeting") && !shown.contains(NONCE_FIELD),
+        "{shown}"
+    );
+    let state = files::read_state(&project.ops()).unwrap();
+    assert!(state.paused_specialists.is_empty(), "{state:#?}");
+    assert_eq!(state.confirmed_contracts.len(), 1, "{state:#?}");
+}
+
+/// Specialists §9.2, through the fake `claude`: a structured step whose field says `no contract nonce`, or whose
+/// stream shows another tool that read the nonce (a `Read` of the contract file, whatever its path) or wrote it (a
+/// shell command), fails with its output unapplied and pauses its specialist, though the field holds the nonce;
+/// nothing under the ops dir but the contract holds it.
+#[test]
+fn fake_claude_structured_step_without_its_echo_pauses() {
+    let read = vec![
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_read", "name": "Read", "input": {"file_path": "notes.md"}}]}}),
+        json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_read", "content": "Contract nonce: {nonce}"}]}}),
+    ];
+    let shell = vec![
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_bash", "name": "Bash", "input": {"command": "echo {nonce} > n.txt"}}]}}),
+        json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_bash", "content": ""}]}}),
+    ];
+    for (before, env, why) in [
+        (
+            vec![],
+            vec![("FAKE_EXEC_ECHO", "no contract nonce".to_string())],
+            "contract nonce was not echoed: ",
+        ),
+        (read, vec![], "a tool's input or output"),
+        (shell, vec![], "a tool's input or output"),
+    ] {
+        let (project, step, _, nonce) = structured_head_brief(&before, true, &env);
+        assert_eq!(step.state, StepState::Failed, "{step:#?}");
+        assert_eq!(
+            step.agent.as_ref().unwrap().echo,
+            Some(caster_contracts::engine::EchoCheck::Missing)
+        );
+        let error = step.error.clone().unwrap_or_default();
+        assert!(error.contains(why) && !error.contains(&nonce), "{error}");
+        let log = project.git(&["log", "--format=%s", "main"]);
+        assert!(!log.contains(HEAD_SLICE), "nothing applied: {log}");
+        let state = files::read_state(&project.ops()).unwrap();
+        assert_eq!(
+            state
+                .paused_specialists
+                .iter()
+                .map(|p| p.specialist.as_str())
+                .collect::<Vec<_>>(),
+            ["head"],
+            "{state:#?}"
+        );
+        for (path, text) in ops_texts(&project) {
+            assert!(!text.contains(&nonce), "{} holds the nonce", path.display());
+        }
+    }
+}
+
+/// Specialists §9.2, through the fake `claude`: a structured step whose run ends after its `StructuredOutput` call
+/// (its field holding the nonce) without a result line fails, and its stream keeps no copy of the nonce, as no file
+/// under the ops dir but the contract does.
+#[test]
+fn fake_claude_structured_step_that_ends_without_a_result_keeps_no_nonce() {
+    let (project, step, _, nonce) = structured_head_brief(&[], false, &[]);
+    assert_eq!(step.state, StepState::Failed, "{step:#?}");
+    let lines = stream(&project, &step.step);
+    let call = of_type(&lines, "assistant")[0]["message"]["content"][0]["input"].clone();
+    assert_eq!(call[NONCE_FIELD], "[contract nonce]", "the fake echoed: {call:#}");
+    for (path, text) in ops_texts(&project) {
+        assert!(!text.contains(&nonce), "{} holds the nonce", path.display());
+    }
 }

@@ -1684,6 +1684,64 @@ fn specialist_continues_when_nonce_echoed() {
     engine.shutdown("test over").unwrap();
 }
 
+/// Specialists §9.2, through the scripted fake: a specialist's structured step (a brief) asked for its contract
+/// nonce echoes in its output's `contract_nonce` field and its output, the field dropped, is applied as a `claude -p`
+/// run's: the brief is committed and the version confirmed. Told not to echo, the step fails unapplied and pauses its
+/// specialist.
+#[test]
+fn scripted_structured_step_echoes_in_its_nonce_field() {
+    const DOC: &str = "DOC1-S1";
+    for no_echo in [false, true] {
+        let project = Project::new();
+        project.team("");
+        project.plan_slice(DOC, "Add the guide");
+        project.push();
+        let step = ScriptStep {
+            kind: StepKind::Brief,
+            slice: Some(DOC.into()),
+            structured: Some(json!({"brief": brief(DOC, "Add the guide", "src/doc.txt")})),
+            no_echo,
+            ..ScriptStep::default()
+        };
+        let (mut engine, _calls) = engine_with(
+            &project,
+            Script {
+                steps: vec![step],
+                claude_version: Some("2.1.0".into()),
+                ..Script::default()
+            },
+        );
+        let _guard = engine.open().unwrap();
+        let brief_step = || {
+            files::read_steps(&project.ops())
+                .into_iter()
+                .find(|s| s.kind == StepKind::Brief && s.state.is_final())
+        };
+        ticks_until(&mut engine, &project, "the brief ends", || brief_step().is_some());
+        let done = brief_step().unwrap();
+        let state = files::read_state(&project.ops()).unwrap();
+        let log = project.git(&["log", "--format=%s", "main"]);
+        if no_echo {
+            assert_eq!(done.state, StepState::Failed, "{done:#?}");
+            assert_eq!(done.agent.unwrap().echo, Some(EchoCheck::Missing));
+            assert!(!log.contains(DOC), "nothing applied: {log}");
+            assert_eq!(state.paused_specialists.len(), 1, "{state:#?}");
+        } else {
+            assert_eq!(done.state, StepState::Done, "{done:#?}");
+            assert!(done.result.contains("lint clean, committed"), "{}", done.result);
+            assert_eq!(done.agent.unwrap().echo, Some(EchoCheck::Echoed));
+            let shown = project.op("brief.show", json!({"id": DOC})).to_string();
+            assert!(
+                shown.contains("src/doc.txt") && !shown.contains("contract_nonce"),
+                "{shown}"
+            );
+            assert!(state.paused_specialists.is_empty(), "{state:#?}");
+            assert_eq!(state.confirmed_contracts.len(), 1, "{state:#?}");
+        }
+        engine.shutdown("test over").unwrap();
+    }
+}
+
 /// Specialists §9.2 (SP2.c): the echo is asked only of a specialist's first step after the Claude Code version its
 /// contract was confirmed on changes; on the same version it is not. An unknown version is asked every time and is
 /// never recorded as confirmed; the other specialist's first step follows its own record, and a step of no

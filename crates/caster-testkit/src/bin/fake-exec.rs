@@ -22,7 +22,7 @@
 //! | hold line `n` (after the first) until the file `<value>.<n>` exists: a test's release, at most 300 s | none | `FAKE_EXEC_GATE` (a path prefix) | none |
 //! | never read stdin | `--no-stdin` | `FAKE_EXEC_NO_STDIN=1` | off |
 //! | what `--version` prints (empty: nothing) | none | `FAKE_EXEC_VERSION` | `0.0.0-fake (Claude Code)` |
-//! | the contract nonce echo | none | `FAKE_EXEC_ECHO` (`auto`, `off`, or a line to echo instead) | `auto` |
+//! | the contract nonce echo (first line, or the schema's `contract_nonce` field) | none | `FAKE_EXEC_ECHO` (`auto`, `off`, or a value to echo instead) | `auto` |
 //!
 //! In a script, `{id}`, `{session}`, `{cwd}`, `{prompt}`, `{head}` (the cwd's `HEAD` after the commit, empty
 //! outside a repository) and `{nonce}` (the contract nonce of the `--append-system-prompt-file` file, empty when it
@@ -42,8 +42,11 @@
 //!
 //! **The contract nonce** (specialists §9.2). The fake plays a model its contract reached: when its prompt asks
 //! for the `contract nonce` and the contract file names one (`Contract nonce: <nonce>`), every `result` line's
-//! `result` gets the nonce as its first line (`FAKE_EXEC_ECHO=auto`). `off` leaves the result as it is; any other
-//! value is put first instead of the nonce.
+//! `result` gets the nonce as its first line (`FAKE_EXEC_ECHO=auto`). A run whose `--json-schema` has the
+//! engine's `contract_nonce` property echoes in that field instead, as Claude Code makes a model fill a required
+//! property: every `StructuredOutput` call's input, and a `result` line's `structured_output` and its `result`
+//! when that is a JSON object (the output's text, as Claude Code writes it), get the field. `off` leaves the run as
+//! it is; any other value is echoed instead of the nonce.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -59,6 +62,13 @@ const VERSION: &str = "0.0.0-fake (Claude Code)";
 
 /// The contract line that names the nonce (`caster-templates`' specialist block).
 const NONCE_LINE: &str = "Contract nonce: ";
+
+/// The property the engine adds to the schema of a structured step it asks for the nonce
+/// (`caster_engine::claude::NONCE_FIELD`).
+const NONCE_FIELD: &str = "contract_nonce";
+
+/// The tool through which a structured step returns its output (`caster_engine::claude::SCHEMA_TOOL`).
+const SCHEMA_TOOL: &str = "StructuredOutput";
 
 #[derive(Debug, Default)]
 struct Opts {
@@ -78,6 +88,8 @@ struct Opts {
     no_stdin: bool,
     /// The `--append-system-prompt-file` file.
     contract: Option<PathBuf>,
+    /// The `--json-schema` has [`NONCE_FIELD`] among its properties.
+    nonce_field: bool,
     /// `FAKE_EXEC_ECHO`: `None` for `auto`.
     echo: Option<String>,
 }
@@ -214,6 +226,7 @@ fn main() -> ExitCode {
             .replace("{head}", &head)
             .replace("{nonce}", &nonce);
         let line = match &echo {
+            Some(said) if opts.nonce_field => in_field(&line, said),
             Some(first) => echoed(&line, first),
             None => line,
         };
@@ -297,6 +310,10 @@ fn parse(args: &[String], vars: &BTreeMap<String, String>) -> Result<Opts, Strin
             "--append-system-prompt-file" => {
                 o.contract = Some(PathBuf::from(value("--append-system-prompt-file")?));
             }
+            "--json-schema" => {
+                let schema = serde_json::from_str::<Value>(&value("--json-schema")?).unwrap_or_default();
+                o.nonce_field = schema["properties"].get(NONCE_FIELD).is_some();
+            }
             // A vendor flag: ignored.
             _ => {}
         }
@@ -366,6 +383,47 @@ fn echoed(line: &str, first: &str) -> String {
     }
     let text = v.get("result").and_then(Value::as_str).unwrap_or_default();
     v["result"] = json!(format!("{first}\n{text}"));
+    v.to_string()
+}
+
+/// A stream line with `said` as the structured output's [`NONCE_FIELD`]: in every [`SCHEMA_TOOL`] call's input of
+/// an `assistant` line, and in a `result` line's `structured_output` and its `result` when that parses as a JSON
+/// object.
+fn in_field(line: &str, said: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(line) else {
+        return line.to_string();
+    };
+    let put = |out: &mut Value| {
+        if let Some(o) = out.as_object_mut() {
+            o.insert(NONCE_FIELD.into(), json!(said));
+        }
+    };
+    match v.get("type").and_then(Value::as_str) {
+        Some("assistant") => {
+            let content = v
+                .get_mut("message")
+                .and_then(|m| m.get_mut("content"))
+                .and_then(Value::as_array_mut);
+            for item in content.into_iter().flatten() {
+                if item["type"] == "tool_use" && item["name"] == SCHEMA_TOOL {
+                    put(&mut item["input"]);
+                }
+            }
+        }
+        Some("result") => {
+            if let Some(out) = v.get_mut("structured_output") {
+                put(out);
+            }
+            let text = v.get("result").and_then(Value::as_str).unwrap_or_default();
+            if let Ok(mut out) = serde_json::from_str::<Value>(text)
+                && out.is_object()
+            {
+                put(&mut out);
+                v["result"] = json!(out.to_string());
+            }
+        }
+        _ => {}
+    }
     v.to_string()
 }
 

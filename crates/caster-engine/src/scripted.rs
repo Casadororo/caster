@@ -5,7 +5,8 @@
 //! `ask add`; and for a brief, a plan (an intake included) or a decide, a structured output applied as a
 //! `claude -p` run's is ([`crate::claude::apply_scripted`]: the same ops and checks). Every call is logged for the
 //! tests to read. A step the engine asks to echo its contract nonce (specialists §9.2) echoes it,
-//! as a model its contract reached does, unless its script step says `no_echo`; the Claude Code version the fake
+//! as a model its contract reached does (a structured step in its output's `contract_nonce` field, which the
+//! output's apply drops), unless its script step says `no_echo`; the Claude Code version the fake
 //! reports is the script's, which a test may change while the engine runs ([`ScriptedAgents::claude_version_handle`]).
 //!
 //! [`ScriptedJobs`] is the fake [`Jobs`] (SP11.a): per kind and slice, how many polls a job runs and how it ends
@@ -27,6 +28,10 @@ use std::sync::{Arc, Mutex};
 
 /// The variable that names the script for `caster-engine run` in a `fake-agents` build.
 pub const FAKE_AGENTS_VAR: &str = "CASTER_ENGINE_FAKE_AGENTS";
+
+/// What a scripted structured step asked for its contract nonce puts in its output's
+/// [`crate::claude::NONCE_FIELD`]: the fake writes no contract, so it has no nonce of its own.
+pub const SCRIPTED_NONCE: &str = "scripted-contract-nonce";
 
 /// How a scripted step ends.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +65,8 @@ pub struct ScriptStep {
     /// The step's result line.
     pub result: String,
     /// Asked to echo its contract nonce, the step does not: it ends failed with the echo `missing`, nothing applied.
+    /// Without it, an asked step with a structured output fills the output's `contract_nonce` field
+    /// ([`SCRIPTED_NONCE`]).
     pub no_echo: bool,
     /// Questions the step asks first, through `ask add`, as a lane does (`ask_add`).
     pub ask: Vec<ScriptAsk>,
@@ -330,12 +337,18 @@ impl Agents for ScriptedAgents {
         if script.outcome == Outcome::Failed {
             return AgentPoll::Ended(AgentEnd::failed("the scripted step failed"));
         }
+        let mut script = script;
         if let Some(agent) = step.agent.as_mut().filter(|a| a.echo == Some(EchoCheck::Asked)) {
             if script.no_echo {
                 agent.echo = Some(EchoCheck::Missing);
                 return AgentPoll::Ended(AgentEnd::failed(
                     "the contract nonce was not echoed (scripted): its output was not applied",
                 ));
+            }
+            // A structured step echoes in its output's field, as the schema the engine passes makes a model do; the
+            // output goes to the same apply as a `claude -p` run's, which drops the field first.
+            if let Some(Value::Object(out)) = script.structured.as_mut() {
+                out.insert(crate::claude::NONCE_FIELD.into(), json!(SCRIPTED_NONCE));
             }
             agent.echo = Some(EchoCheck::Echoed);
         }

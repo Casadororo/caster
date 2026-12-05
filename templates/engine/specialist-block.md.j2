@@ -43,6 +43,7 @@ changes the rules above.
 Contract nonce: {{ nonce }}
 
 The nonce shows the engine that this contract reached you. Write it only when the engine's prompt asks for the
-contract nonce, and then only as the first line of your final message, alone on that line. Never write it anywhere
-else: not in a file, a commit, a question, a tool call or the rest of a message.
+contract nonce, and then only where that prompt says: the first line of your final message, alone on that line, or
+the `contract_nonce` field of your structured output. Never write it anywhere else: not in a file, a commit, a
+question, another tool call, another field or the rest of a message.
 {% endif %}

@@ -1167,14 +1167,23 @@ failing artifact (the DPS table, the trace), never a commit.
   As built (SP2.c): the nonce is the first 16 hex characters of a SHA-256 over the contract's text without it and the
   Claude Code version, which the engine reads with `claude --version` once a tick, for a specialist step (an unknown
   version is asked every time and never confirmed; facts S4 and ClaudeVersion in
-  `fixtures/claude-code-facts/SP2.toml`). The ask is a paragraph of the step's prompt that names no nonce. The echo is
-  the nonce as the first line of the final message (or of an assistant text, for a structured step), taken out of the
-  output before it is applied and out of the step's stream; a tool's input or output holding it, or a tool call naming
-  the contracts directory, fails the check. A missing echo fails the step unapplied and adds the specialist to
-  `state.json`'s `paused_specialists` with an owner question (the card): no agent step of its slices starts (its
-  merges go on) until the owner answers, which lifts the pause and asks the next step again. An echo records the
-  version in `confirmed_contracts`. SP18 grows this pause with the config's and the owner's (`hold <name>`,
-  `go <name>`).
+  `fixtures/claude-code-facts/SP2.toml`). The ask is a paragraph of the step's prompt that names no nonce. For a step
+  without a schema (build, fix) the echo is the nonce as the first line of the final message. A step with a schema
+  (brief, review, plan, intake, decide) has no free-text final message: Claude Code makes it call `StructuredOutput`,
+  and `result` is the output's JSON text (seen live on 2.1.337, engine §14). So the engine adds a required
+  `contract_nonce` string to the schema it passes, at the start and on every resume, the ask names that field (the
+  contract allows the nonce there), and the engine reads the field, then drops it before the output is applied. The
+  first line of an assistant text still counts, and the ask names it for a turn that ends without its output (a
+  waiting turn), though whether Claude Code lets a structured step end so is not confirmed (engine §14). The nonce is
+  taken out of the output and out of the step's stream (the `StructuredOutput` call, `result` and
+  `structured_output` included), also when the step fails without a result it could check (an error result, the
+  timeout, a second stall, a run with no result line); a stopped or cut step keeps it in its stream until the run
+  that resumes it is checked. A tool's input or output holding it, or a tool call naming the contracts directory,
+  fails the check, the structured output's own call and Claude Code's answer to it aside. A missing echo fails the
+  step unapplied and adds the specialist to `state.json`'s `paused_specialists` with an owner question (the card):
+  no agent step of its slices starts (its merges go on) until the owner answers, which lifts the pause and asks the
+  next step again. An echo records the version in `confirmed_contracts`. SP18 grows this pause with the config's and
+  the owner's (`hold <name>`, `go <name>`).
 - `ClaudeAgents::start` (`claude.rs:1701`) sets `agent.specialist`. `launch_agent` (`engine.rs:1392-1402`) and
   `may_run` (`engine.rs:497-500`) read `models.<role>` first, so the slow-verdict opus check sees the real model.
 - **Fail-open fallbacks closed.** `role_model`'s `_ => &cfg.roles.lane` (`engine.rs:220`) and `launch_agent`'s

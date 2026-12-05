@@ -116,13 +116,31 @@ const PLAN_HINT: &str = "three to eight slices, never more than thirty";
 /// The start of the line a final message ends with when the step cannot go on without the owner (engine §7).
 pub const WAITING_LINE: &str = "Status: waiting on ";
 
-/// What the engine adds to the prompt of a specialist's step it asks to echo its contract nonce (specialists §9.2).
-/// It names no nonce: only the contract the step's system prompt appends does.
+/// What the engine adds to the prompt of a specialist's step it asks to echo its contract nonce (specialists §9.2),
+/// for a step without a schema (a build, a fix). It names no nonce: only the contract the step's system prompt
+/// appends does.
 pub const ECHO_ASK: &str = "Contract check: this step must show that its contract reached you. Make the first line of \
                             your final message the contract nonce that your system prompt's contract gives, alone on \
                             that line, then go on with your final message as your contract asks. Take the nonce only \
                             from your system prompt, never from a file or a tool. If your system prompt gives no \
                             contract nonce, make that first line `no contract nonce` instead.";
+
+/// The property the engine adds to the `--json-schema` of a step with a schema that it asks to echo its contract
+/// nonce (specialists §9.2), required, so Claude Code enforces it: such a step's final message is its structured
+/// output (live on 2.1.337, a step that ends its turn with a text is told to call `StructuredOutput`, and `result`
+/// is the output's JSON text), so the nonce goes in this field. The engine reads it, then drops it before the output
+/// is applied ([`without_nonce_field`]). No schema of a step kind has a property of this name.
+pub const NONCE_FIELD: &str = "contract_nonce";
+
+/// [`ECHO_ASK`] for a step with a schema (a brief, a review, a plan, an intake, a decide): it names
+/// [`NONCE_FIELD`]. A turn that ends without a structured output (a waiting turn) still echoes on its first line.
+pub const ECHO_ASK_FIELD: &str = "Contract check: this step must show that its contract reached you. Set the \
+                                  `contract_nonce` field of your structured output to the contract nonce that your \
+                                  system prompt's contract gives, and to nothing else. Take the nonce only from your \
+                                  system prompt, never from a file or a tool. If your system prompt gives no contract \
+                                  nonce, set that field to `no contract nonce` instead. If you end your turn without \
+                                  a structured output, make the first line of your final message that value instead, \
+                                  alone on that line.";
 
 /// What stands for a contract nonce left in a step's output after its echo line was taken out.
 const NONCE_MARK: &str = "[contract nonce]";
@@ -311,6 +329,46 @@ fn schema_of(kind: StepKind, intake: bool) -> Option<String> {
     }
 }
 
+/// The `--json-schema` of a step: its kind's ([`schema_of`]), with [`NONCE_FIELD`] added as a required string
+/// when the engine asks the step to echo its contract nonce (`echo`). The start passes it, and every resume of the
+/// step passes it again (a session rebuilt from its record too, which knows the ask by its agent's `echo` and
+/// `contract_rev`), so each run of an asked step fills the field.
+fn step_schema(kind: StepKind, intake: bool, echo: bool) -> Option<String> {
+    let schema = schema_of(kind, intake)?;
+    Some(if echo { with_nonce_field(&schema) } else { schema })
+}
+
+/// A schema with [`NONCE_FIELD`] among its root's properties, required. A text that does not parse, a root that is
+/// not an object, or one whose `properties` or `required` is not of its type, goes as it is (no field the model
+/// could not fill): `headless` refuses a text that does not parse before a spawn, and a step without the field
+/// echoes on its first line or not at all.
+fn with_nonce_field(schema: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(schema) else {
+        return schema.to_string();
+    };
+    let Some(root) = v.as_object_mut() else {
+        return schema.to_string();
+    };
+    let props_ok = root.get("properties").is_none_or(Value::is_object);
+    let required_ok = root.get("required").is_none_or(Value::is_array);
+    if !props_ok || !required_ok {
+        return schema.to_string();
+    }
+    if let Some(props) = root.entry("properties").or_insert_with(|| json!({})).as_object_mut() {
+        props.insert(
+            NONCE_FIELD.into(),
+            json!({"type": "string", "description": "The contract nonce your system prompt's contract gives, as the \
+                                                     engine's prompt asks."}),
+        );
+    }
+    if let Some(required) = root.entry("required").or_insert_with(|| json!([])).as_array_mut()
+        && !required.iter().any(|r| r == NONCE_FIELD)
+    {
+        required.push(json!(NONCE_FIELD));
+    }
+    v.to_string()
+}
+
 /// A text with its secrets redacted: model text goes through it before it reaches an error, a step record or
 /// the ledger.
 fn redact(text: &str) -> String {
@@ -453,8 +511,9 @@ pub fn waiting_on(text: &str) -> Option<Vec<u32>> {
 /// How a step the engine asked to echo its contract's nonce answered (specialists §9.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Echo {
-    /// The nonce is the first line of its final message, or of a text it wrote in its stream: the final message
-    /// with that first line taken out and any other copy of the nonce replaced.
+    /// The nonce is its structured output's [`NONCE_FIELD`], or the first line of its final message or of a text it
+    /// wrote in its stream: the final message with that first line taken out and any other copy of the nonce
+    /// replaced.
     Shown(String),
     /// Neither: its contract may not have reached the model.
     Missing,
@@ -491,28 +550,35 @@ fn names_contracts(input: &Value) -> bool {
     text.contains("engine/contracts")
 }
 
-/// What a step asked for its contract's nonce answered (specialists §9.2): its final message (`result`) and the
-/// step's stream (every run's lines in `jsonl`) are read. [`Echo::Revealed`], whatever the message says, when a
-/// `user` line (a tool's result) holds the nonce in any case or a contract's `Contract nonce:` line, or a tool call
-/// other than the structured output's ([`SCHEMA_TOOL`], whose input is the output the engine scrubs) holds the nonce
-/// or names the contracts directory: the contract tells the model never to write it anywhere else, and a model its
-/// contract did not reach could only have found it in a contract file. A stream that cannot be read shows nothing:
-/// [`Echo::Missing`]. Else the nonce as the first line of the final message, or of an assistant text in the stream
-/// (a step with a structured output may write it before it returns the output), is [`Echo::Shown`], with the final
-/// message as [`take_out`] leaves it.
-pub fn echo_of(result: &str, jsonl: &Path, nonce: &str) -> Echo {
+/// What a step asked for its contract's nonce answered (specialists §9.2): its final message (`result`), its
+/// structured output and the step's stream (every run's lines in `jsonl`) are read. [`Echo::Revealed`], whatever
+/// the message says, when a `user` line (a tool's result) holds the nonce in any case or a contract's `Contract
+/// nonce:` line, or a tool call holds the nonce or names the contracts directory: the contract tells the model never
+/// to write it anywhere else, and a model its contract did not reach could only have found it in a contract file.
+/// The structured output's own call ([`SCHEMA_TOOL`]) is not such a tool: its input is the output, where
+/// [`NONCE_FIELD`] holds the echo, and its result is Claude Code's answer to that input, so neither counts; any other
+/// tool's input or result does. A stream that cannot be read shows nothing: [`Echo::Missing`]. Else the nonce as the
+/// structured output's [`NONCE_FIELD`], or as the first line of the final message or of an assistant text in the
+/// stream (a structured step that ends a turn without its output), is [`Echo::Shown`], with the final message as
+/// [`take_out`] leaves it.
+pub fn echo_of(result: &str, structured: Option<&Value>, jsonl: &Path, nonce: &str) -> Echo {
     let Ok(text) = std::fs::read(jsonl) else {
         return Echo::Missing;
     };
     let nonce_lc = nonce.to_ascii_lowercase();
     let label = contract::NONCE_LINE.trim().to_ascii_lowercase();
     let mut written = false;
+    // The ids of the structured output's calls, whose results are Claude Code's answer to the output.
+    let mut schema_calls: Vec<String> = Vec::new();
     for line in String::from_utf8_lossy(&text).lines() {
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
         match v.get("type").and_then(Value::as_str) {
             Some("user") => {
+                if answers_only(&v, &schema_calls) {
+                    continue;
+                }
                 let lc = line.to_ascii_lowercase();
                 if lc.contains(&nonce_lc) || lc.contains(&label) {
                     return Echo::Revealed;
@@ -521,7 +587,11 @@ pub fn echo_of(result: &str, jsonl: &Path, nonce: &str) -> Echo {
             Some("assistant") => {
                 for item in v["message"]["content"].as_array().into_iter().flatten() {
                     match item.get("type").and_then(Value::as_str) {
-                        Some("tool_use") if item["name"].as_str() == Some(SCHEMA_TOOL) => {}
+                        Some("tool_use") if item["name"].as_str() == Some(SCHEMA_TOOL) => {
+                            if let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) {
+                                schema_calls.push(id.to_string());
+                            }
+                        }
                         Some("tool_use")
                             if item["input"].to_string().to_ascii_lowercase().contains(&nonce_lc)
                                 || names_contracts(&item["input"]) =>
@@ -538,10 +608,47 @@ pub fn echo_of(result: &str, jsonl: &Path, nonce: &str) -> Echo {
             _ => {}
         }
     }
-    if !is_nonce_line(first_line(result), nonce) && !written {
+    let in_field = structured
+        .and_then(|v| v.get(NONCE_FIELD))
+        .and_then(Value::as_str)
+        .is_some_and(|f| is_nonce_line(f, nonce));
+    if !in_field && !is_nonce_line(first_line(result), nonce) && !written {
         return Echo::Missing;
     }
     Echo::Shown(take_out(result, nonce))
+}
+
+/// Whether a `user` line is only Claude Code's answers to the structured output's calls (`calls`, their ids): every
+/// item of its content is a `tool_result` of one of them, and there is one at least.
+fn answers_only(v: &Value, calls: &[String]) -> bool {
+    let Some(items) = v["message"]["content"].as_array() else {
+        return false;
+    };
+    !items.is_empty()
+        && items.iter().all(|i| {
+            i["type"] == "tool_result"
+                && i["tool_use_id"]
+                    .as_str()
+                    .is_some_and(|id| calls.iter().any(|c| c == id))
+        })
+}
+
+/// A finished run with [`NONCE_FIELD`] dropped from its structured output: the field is the engine's, for the echo
+/// (specialists §9.2), so no op, record or check that applies the output sees it, whether the step was asked or not.
+fn without_nonce_field(r: &StepResult) -> std::borrow::Cow<'_, StepResult> {
+    let has = r
+        .structured_output
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|o| o.contains_key(NONCE_FIELD));
+    if !has {
+        return std::borrow::Cow::Borrowed(r);
+    }
+    let mut r = r.clone();
+    if let Some(o) = r.structured_output.as_mut().and_then(Value::as_object_mut) {
+        o.remove(NONCE_FIELD);
+    }
+    std::borrow::Cow::Owned(r)
 }
 
 /// A final message with the nonce taken out (specialists §9.2): a first line that is the nonce goes, and any other
@@ -570,6 +677,17 @@ fn redact_stream(jsonl: &Path, nonce: &str) {
     {
         let _ = caster_io::fsx::atomic_write(jsonl, text.replace(nonce, NONCE_MARK).as_bytes());
     }
+}
+
+/// The stream of a session whose step ends failed without a result it could check (an error result, the timeout,
+/// a second stall, a run with no result line) with its contract's nonce replaced (specialists §9.2): a structured
+/// step's `StructuredOutput` call holds it before its result line comes. A failed step's stream is read by no later
+/// check (its retry is a new step). Not for a stop or a cut, whose step resumes and is checked on this stream. The
+/// nonce, when the contract names one.
+fn forget_nonce(s: &Session) -> Option<String> {
+    let nonce = s.spec.contract.as_deref().and_then(contract::nonce_in)?;
+    redact_stream(&s.spec.jsonl, &nonce);
+    Some(nonce)
 }
 
 /// Every string of a structured output with the nonce replaced, so no record keeps it.
@@ -1489,7 +1607,9 @@ impl ClaudeAgents {
         };
         spec.session_id = agent.session_id.clone();
         spec.cwd = PathBuf::from(&agent.cwd);
-        spec.json_schema = schema_of(rec.kind, rec.request.is_some());
+        // The start asked for the echo when the step's agent records the ask and a contract with a block.
+        let asked = agent.echo.is_some() && agent.contract_rev.is_some();
+        spec.json_schema = step_schema(rec.kind, rec.request.is_some(), asked);
         spec.contract = Some(match contract::recorded(&p.ops_dir, rec.kind, &agent) {
             Some(path) => path,
             None => contract::write_plain(&p.ops_dir, rec.kind)?.path,
@@ -1533,8 +1653,10 @@ impl ClaudeAgents {
         Next::Relaunched(Self::agent_of(&base, pid, s.control.pid_started()))
     }
 
-    /// Applies a finished run's output through ops; the step's result line.
+    /// Applies a finished run's output through ops, [`NONCE_FIELD`] dropped first; the step's result line.
     fn apply(ctx: &Ctx, rec: &StepRecord, r: &StepResult) -> Result<String, Problem> {
+        let stripped = without_nonce_field(r);
+        let r = &*stripped;
         let id = rec.slice.clone().unwrap_or_default();
         match rec.kind {
             StepKind::Build => Self::apply_build(ctx, rec, &id, r),
@@ -1926,11 +2048,13 @@ impl ClaudeAgents {
     }
 
     /// The contract nonce of a finished run (specialists §9.2). A step whose agent's `echo` is still `asked` is
-    /// checked ([`echo_of`]): `Ok` and the `echo` set to `echoed`, or `Err` with why the step fails unapplied and the
-    /// `echo` set to `missing`; the nonce is read back from the contract the session started with, and one that names
-    /// none fails the check. Every run of a step whose contract names a nonce (asked or not, a later run after a
-    /// send-back or a waiting turn included) then has it taken out of what is applied ([`take_out`], the structured
-    /// output scrubbed) and out of its stream. No message quotes the model's line: it may be the nonce.
+    /// checked ([`echo_of`]: its structured output's [`NONCE_FIELD`], or the first line of its final message): `Ok`
+    /// and the `echo` set to `echoed`, or `Err` with why the step fails unapplied and the `echo` set to `missing`; the
+    /// nonce is read back from the contract the session started with, and one that names none fails the check. Every
+    /// run of a step whose contract names a nonce (asked or not, a later run after a send-back or a waiting turn
+    /// included) then has it taken out of what is applied ([`take_out`], the structured output scrubbed) and out of
+    /// its stream (the structured output's call, the `result` and `structured_output` of its result line included);
+    /// [`Self::apply`] drops the field itself. No message quotes the model's line: it may be the nonce.
     fn check_echo(
         rec: &mut StepRecord,
         contract: Option<&Path>,
@@ -1940,7 +2064,7 @@ impl ClaudeAgents {
         let nonce = contract.and_then(contract::nonce_in);
         let verdict = match rec.agent.as_mut().filter(|a| a.echo == Some(EchoCheck::Asked)) {
             Some(agent) => {
-                let verdict = Self::echo_verdict(nonce.as_deref(), &r.result, jsonl);
+                let verdict = Self::echo_verdict(nonce.as_deref(), r, jsonl);
                 agent.echo = Some(if verdict.is_ok() {
                     EchoCheck::Echoed
                 } else {
@@ -1961,16 +2085,15 @@ impl ClaudeAgents {
     }
 
     /// Why an asked step's echo does not show its contract reached the model; `Ok` when it does.
-    fn echo_verdict(nonce: Option<&str>, result: &str, jsonl: &Path) -> Result<(), String> {
+    fn echo_verdict(nonce: Option<&str>, r: &StepResult, jsonl: &Path) -> Result<(), String> {
         match nonce {
-            Some(nonce) => match echo_of(result, jsonl, nonce) {
+            Some(nonce) => match echo_of(&r.result, r.structured_output.as_ref(), jsonl, nonce) {
                 Echo::Shown(_) => Ok(()),
-                Echo::Missing => Err(
-                    "the contract nonce was not echoed: the engine asked this step to make its contract's nonce the \
-                     first line of its final message, and it did not, so its contract may not have reached the model; \
-                     its output was not applied"
-                        .to_string(),
-                ),
+                Echo::Missing => Err(format!(
+                    "the contract nonce was not echoed: the engine asked this step to give its contract's nonce (the \
+                     first line of its final message, or its structured output's `{NONCE_FIELD}` field), and it did \
+                     not, so its contract may not have reached the model; its output was not applied"
+                )),
                 Echo::Revealed => Err(
                     "the contract nonce was not echoed from the contract: a tool's input or output in this step's \
                      stream holds it, so the step may have read it from a file; its output was not applied"
@@ -2019,7 +2142,8 @@ impl ClaudeAgents {
                     if let Some(code) = r.exit_code.filter(|c| *c != 0) {
                         msg.push_str(&format!(" (exit {code})"));
                     }
-                    let said = quote(&r.result);
+                    let nonce = forget_nonce(s);
+                    let said = quote(&nonce.map_or_else(|| r.result.clone(), |n| take_out(&r.result, &n)));
                     if !said.is_empty() {
                         msg.push_str(&format!(": {said}"));
                     }
@@ -2063,6 +2187,7 @@ impl ClaudeAgents {
             }
             Run::Stalled => {
                 s.tally.stalls += 1;
+                forget_nonce(s);
                 ended(
                     s,
                     AgentEnd::failed(format!(
@@ -2072,11 +2197,17 @@ impl ClaudeAgents {
                     None,
                 )
             }
-            Run::TimedOut => ended(
-                s,
-                AgentEnd::failed("timed out: past roles.<role>.timeout_min of run time; its process tree was killed"),
-                None,
-            ),
+            Run::TimedOut => {
+                forget_nonce(s);
+                ended(
+                    s,
+                    AgentEnd::failed(
+                        "timed out: past roles.<role>.timeout_min of run time; its process tree was killed",
+                    ),
+                    None,
+                )
+            }
+            // A stopped step is resumed by the next start, whose echo check still reads this run's stream.
             Run::Stopped => ended(s, AgentEnd::failed("stopped"), None),
             // A run that ended without a result line may still say it hit a usage limit: when its stream ends with
             // an `is_error` result that starts with a limit message (an error result's hit), or its error does (E3).
@@ -2095,7 +2226,10 @@ impl ClaudeAgents {
                         limit.from_error = from_error;
                         Next::Limited(limit)
                     }
-                    None => ended(s, AgentEnd::failed(msg), None),
+                    None => {
+                        forget_nonce(s);
+                        ended(s, AgentEnd::failed(msg), None)
+                    }
                 }
             }
         }
@@ -2123,10 +2257,10 @@ impl Agents for ClaudeAgents {
         // The engine resolved the model with the specialist (`launch_agent`): the task's is the one that runs.
         spec.model = task.model.clone();
         spec.cwd = task.cwd.clone();
-        spec.json_schema = schema_of(task.kind, task.request.is_some());
         // The contract first: a specialist's step whose block cannot be rendered fails before any op runs. Its nonce
         // comes from the Claude Code version the engine read; the ask names no nonce (specialists §9.2). A step the
-        // engine found plain (a control, the Head running as in 0.2) gets the plain contract.
+        // engine found plain (a control, the Head running as in 0.2) gets the plain contract. A step with a schema
+        // that is asked echoes in its schema's [`NONCE_FIELD`], one without on its final message's first line.
         let written = contract::write(
             ctx,
             task.kind,
@@ -2139,8 +2273,15 @@ impl Agents for ClaudeAgents {
             crate::evidence::same_commit(&p.ops_dir, &task.step, review_sha.as_deref())?;
             prompt = format!("{}\n\n{}\n", prompt.trim_end(), evidence_note(dir, &task.cwd));
         }
-        if task.ask_echo && written.rev.is_some() {
-            prompt = format!("{}\n\n{ECHO_ASK}\n", prompt.trim_end());
+        let asked = task.ask_echo && written.rev.is_some();
+        spec.json_schema = step_schema(task.kind, task.request.is_some(), asked);
+        if asked {
+            let ask = if spec.json_schema.is_some() {
+                ECHO_ASK_FIELD
+            } else {
+                ECHO_ASK
+            };
+            prompt = format!("{}\n\n{ask}\n", prompt.trim_end());
         }
         spec.prompt = prompt;
         spec.contract = Some(written.path);
@@ -2172,7 +2313,7 @@ impl Agents for ClaudeAgents {
         agent.cwd = fwd(&task.cwd);
         agent.review_sha = review_sha;
         agent.specialist = task.specialist.clone();
-        agent.echo = (task.ask_echo && written.rev.is_some()).then_some(EchoCheck::Asked);
+        agent.echo = asked.then_some(EchoCheck::Asked);
         agent.claude_version = task.claude_version.clone().filter(|_| written.rev.is_some());
         agent.contract_rev = written.rev;
         s.reported = pid;
@@ -2998,18 +3139,18 @@ mod tests {
         write(&[init.clone(), text("Building.")]);
         let report = "Slice: DOC1-S1\nCommit: none";
         assert_eq!(
-            echo_of(&format!("{N}\n{report}"), &jsonl, N),
+            echo_of(&format!("{N}\n{report}"), None, &jsonl, N),
             Echo::Shown(report.into())
         );
         for lead in [format!("`{N}`"), format!("Contract nonce: {N}"), format!("  **{N}**  ")] {
             assert_eq!(
-                echo_of(&format!("\n{lead}\r\n{report}"), &jsonl, N),
+                echo_of(&format!("\n{lead}\r\n{report}"), None, &jsonl, N),
                 Echo::Shown(report.into())
             );
         }
         // Another copy of the nonce in what is applied is replaced.
         assert_eq!(
-            echo_of(&format!("{N}\nOpen: {N}"), &jsonl, N),
+            echo_of(&format!("{N}\nOpen: {N}"), None, &jsonl, N),
             Echo::Shown(format!("Open: {NONCE_MARK}"))
         );
         for missing in [
@@ -3018,44 +3159,48 @@ mod tests {
             format!("{N}x\n{report}"),
             String::new(),
         ] {
-            assert_eq!(echo_of(&missing, &jsonl, N), Echo::Missing, "{missing:?}");
+            assert_eq!(echo_of(&missing, None, &jsonl, N), Echo::Missing, "{missing:?}");
         }
-        assert_eq!(echo_of(N, &jsonl, ""), Echo::Missing, "an empty nonce never matches");
+        assert_eq!(
+            echo_of(N, None, &jsonl, ""),
+            Echo::Missing,
+            "an empty nonce never matches"
+        );
         // A structured step may write it before it returns its output.
         write(&[init.clone(), text(&format!("{N}\nReturning the review."))]);
-        assert_eq!(echo_of("", &jsonl, N), Echo::Shown(String::new()));
+        assert_eq!(echo_of("", None, &jsonl, N), Echo::Shown(String::new()));
         // A tool's output or input that holds it shows it was read, whatever the final message says.
         let read =
             json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": format!("x {N}")}]}});
         write(&[init.clone(), read]);
-        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), None, &jsonl, N), Echo::Revealed);
         let grep = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
                           "input": {"command": format!("echo {N} > f")}}]}});
         write(&[init.clone(), grep]);
-        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), None, &jsonl, N), Echo::Revealed);
         // In any case, and a contract's nonce line however its nonce was mangled.
         let upper = json!({"type": "user", "message": {"content": [{"type": "tool_result",
                            "content": format!("x {}", N.to_ascii_uppercase())}]}});
         write(&[init.clone(), upper]);
-        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), None, &jsonl, N), Echo::Revealed);
         let label = json!({"type": "user", "message": {"content": [{"type": "tool_result",
                            "content": "## Contract\n\nContract Nonce: 0123 4567 89ab cdef"}]}});
         write(&[init.clone(), label]);
-        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), None, &jsonl, N), Echo::Revealed);
         // A tool call that names the contracts directory reads a contract, whatever its output shows.
         let open = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read",
                           "input": {"file_path": "C:\\ops\\Engine\\Contracts\\build-doc-1234abcd.md"}}]}});
         write(&[init.clone(), open]);
-        assert_eq!(echo_of(&format!("{N}\n{report}"), &jsonl, N), Echo::Revealed);
+        assert_eq!(echo_of(&format!("{N}\n{report}"), None, &jsonl, N), Echo::Revealed);
         // The structured output's input is the output itself, which the engine scrubs: it shows nothing read.
         let output = json!({"type": "assistant", "message": {"content": [
             {"type": "text", "text": format!("{N}\nReturning.")},
             {"type": "tool_use", "name": SCHEMA_TOOL, "input": {"summary": format!("{N} done")}}]}});
         write(&[init, output]);
-        assert_eq!(echo_of("", &jsonl, N), Echo::Shown(String::new()));
+        assert_eq!(echo_of("", None, &jsonl, N), Echo::Shown(String::new()));
         // A stream that cannot be read shows nothing.
         assert_eq!(
-            echo_of(&format!("{N}\n{report}"), &dir.path().join("none.jsonl"), N),
+            echo_of(&format!("{N}\n{report}"), None, &dir.path().join("none.jsonl"), N),
             Echo::Missing
         );
         // Taking it out of a message whose first line is not the nonce keeps that line.
@@ -3111,5 +3256,140 @@ mod tests {
         let mut r = run(format!("{n}\nDone."));
         let why = ClaudeAgents::check_echo(&mut rec, None, &jsonl, &mut r).unwrap_err();
         assert!(why.contains("could not be checked"), "{why}");
+    }
+
+    /// Specialists §9.2: an asked step with a schema gets [`NONCE_FIELD`] as a required string of the schema it
+    /// passes, every kind's own properties and requirements kept; no kind's schema has the field of its own, and
+    /// a step not asked, or without a schema, gets none. The ask of such a step names the field.
+    #[test]
+    fn claude_echo_schema_requires_the_nonce_field() {
+        for (kind, intake) in [
+            (StepKind::Brief, false),
+            (StepKind::Review, false),
+            (StepKind::Plan, false),
+            (StepKind::Plan, true),
+            (StepKind::Decide, false),
+        ] {
+            let own: Value = serde_json::from_str(&schema_of(kind, intake).unwrap()).unwrap();
+            assert!(own["properties"].get(NONCE_FIELD).is_none(), "{kind:?}: {own:#}");
+            assert_eq!(step_schema(kind, intake, false), schema_of(kind, intake), "{kind:?}");
+            let asked: Value = serde_json::from_str(&step_schema(kind, intake, true).unwrap()).unwrap();
+            assert_eq!(asked["properties"][NONCE_FIELD]["type"], "string", "{kind:?}");
+            let required = asked["required"].as_array().unwrap();
+            assert!(required.iter().any(|r| r == NONCE_FIELD), "{kind:?}: {asked:#}");
+            for r in own["required"].as_array().unwrap() {
+                assert!(required.contains(r), "{kind:?} keeps {r}");
+            }
+            let mut back = asked.clone();
+            back["properties"].as_object_mut().unwrap().remove(NONCE_FIELD);
+            back["required"].as_array_mut().unwrap().retain(|r| r != NONCE_FIELD);
+            assert_eq!(back, own, "{kind:?}: only the field is added");
+            // Added once, however often.
+            let twice: Value =
+                serde_json::from_str(&with_nonce_field(&step_schema(kind, intake, true).unwrap())).unwrap();
+            assert_eq!(twice, asked, "{kind:?}");
+        }
+        for kind in [StepKind::Build, StepKind::Fix] {
+            assert_eq!(step_schema(kind, false, true), None, "{kind:?}");
+        }
+        // A schema the field cannot join goes as it is: never a required field without its property.
+        for odd in [
+            "not json",
+            "[1]",
+            r#"{"properties": [], "required": []}"#,
+            r#"{"properties": {}, "required": "x"}"#,
+        ] {
+            assert_eq!(with_nonce_field(odd), odd, "{odd}");
+        }
+        let bare: Value = serde_json::from_str(&with_nonce_field(r#"{"type": "object"}"#)).unwrap();
+        assert_eq!(bare["required"], json!([NONCE_FIELD]), "{bare:#}");
+        assert_eq!(bare["properties"][NONCE_FIELD]["type"], "string", "{bare:#}");
+        assert!(ECHO_ASK_FIELD.contains(&format!("`{NONCE_FIELD}`")), "{ECHO_ASK_FIELD}");
+        assert!(!ECHO_ASK.contains(NONCE_FIELD), "{ECHO_ASK}");
+    }
+
+    /// Specialists §9.2: a structured step echoes in its output's [`NONCE_FIELD`]. Its own `StructuredOutput` call,
+    /// whose input holds the field, and Claude Code's answer to it show nothing read; any other tool's input or
+    /// result that holds the nonce still does, field or not. `no contract nonce`, another value or no field is no
+    /// echo. The engine drops the field before it applies the output.
+    #[test]
+    fn claude_echo_reads_the_nonce_field_of_a_structured_output() {
+        const N: &str = "0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("step.jsonl");
+        let write = |lines: &[Value]| {
+            let all: Vec<String> = lines.iter().map(Value::to_string).collect();
+            std::fs::write(&jsonl, all.join("\n")).unwrap();
+        };
+        let init = json!({"type": "system", "subtype": "init", "note": "the prompt"});
+        let out = |field: &str| json!({"brief": "# DOC1-S1: Add the guide", NONCE_FIELD: field});
+        let call = |input: Value| {
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_out", "name": SCHEMA_TOOL, "input": input}]}})
+        };
+        let answer = |content: Value, id: &str| {
+            json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "content": content}]}, "tool_use_result": content})
+        };
+        let result = out(N).to_string();
+        // The call, refused once by the schema with its input quoted, then taken.
+        write(&[
+            init.clone(),
+            call(out(N)),
+            answer(
+                json!(format!("Output does not match required schema: {}", out(N))),
+                "toolu_out",
+            ),
+            call(out(N)),
+            answer(json!("Structured output provided successfully"), "toolu_out"),
+        ]);
+        let shown = echo_of(&result, Some(&out(N)), &jsonl, N);
+        assert_eq!(shown, Echo::Shown(result.replace(N, NONCE_MARK)));
+        for lead in [format!("`{N}`"), format!("Contract nonce: {N}")] {
+            assert!(
+                matches!(echo_of("", Some(&out(&lead)), &jsonl, N), Echo::Shown(_)),
+                "{lead}"
+            );
+        }
+        for field in ["no contract nonce", "0123456789abcdee", "", "0123456789abcdef and more"] {
+            assert_eq!(echo_of("", Some(&out(field)), &jsonl, N), Echo::Missing, "{field:?}");
+        }
+        assert_eq!(echo_of("", Some(&json!({"brief": "x"})), &jsonl, N), Echo::Missing);
+        assert_eq!(echo_of("", Some(&json!({NONCE_FIELD: 7})), &jsonl, N), Echo::Missing);
+        // Another tool's result holding it, even under an id like the output's, or beside the output's answer.
+        let read = |id: &str| answer(json!(format!("Contract nonce: {N}")), id);
+        for lines in [
+            vec![init.clone(), read("toolu_read"), call(out(N))],
+            vec![init.clone(), read("toolu_out"), call(out(N))],
+            vec![
+                init.clone(),
+                call(out(N)),
+                json!({"type": "user", "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_out", "content": "ok"},
+                    {"type": "tool_result", "tool_use_id": "toolu_read", "content": format!("x {N}")}]}}),
+            ],
+        ] {
+            write(&lines);
+            assert_eq!(echo_of(&result, Some(&out(N)), &jsonl, N), Echo::Revealed, "{lines:#?}");
+        }
+        // Another tool's input holding it, or naming the contracts directory.
+        for input in [
+            json!({"command": format!("echo {N}")}),
+            json!({"file_path": "ops/engine/contracts/brief-doc-1234abcd.md"}),
+        ] {
+            let other = json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_bash", "name": "Bash", "input": input}]}});
+            write(&[init.clone(), other, call(out(N))]);
+            assert_eq!(echo_of(&result, Some(&out(N)), &jsonl, N), Echo::Revealed, "{input}");
+        }
+        // The field never reaches what is applied, asked or not; an output without it is left as it is.
+        let mut r = StepResult::default();
+        r.structured_output = Some(out(NONCE_MARK));
+        assert_eq!(
+            without_nonce_field(&r).structured_output,
+            Some(json!({"brief": "# DOC1-S1: Add the guide"}))
+        );
+        r.structured_output = Some(json!({"brief": "x"}));
+        assert!(matches!(without_nonce_field(&r), std::borrow::Cow::Borrowed(_)));
     }
 }
