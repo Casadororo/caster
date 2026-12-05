@@ -625,6 +625,9 @@ tests = [
   "ratchet_refuses_rubric_item_change_without_loosen",
   "ratchet_refuses_known_bad_removal",
   "rubric_item_with_imperative_is_refused",
+  "kill_table_runs_judges_against_goldens_and_known_bads",
+  "mutant_params_are_drawn_per_run_and_recorded",
+  "ratchet_refuses_without_kill_table_receipt",
 ]
 
 [[rule]]

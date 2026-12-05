@@ -2210,10 +2210,12 @@ impl Engine {
     }
 
     /// A proof step whose job ended (specialists §7.3): with a result for every run, the receipt
-    /// ([`crate::proof::receipt`]) is appended as one `proof.ran` line, then the step's record says done with the
-    /// line's digest (`StepProof::receipt`), which is what makes the line count. A line that cannot be appended
-    /// fails the step, so its attempts count; without a receipt the step fails and nothing is appended. Then the base
-    /// cache learns from the step (fail-to-pass, [`crate::proof::after_proof`]).
+    /// ([`crate::proof::receipt`]) is appended as one `proof.ran` line, and the kill table of a slice that changes
+    /// exam data ([`crate::proof::kill_table`], §7.6) as one `ratchet.ran` line (a job that ran only the table records
+    /// no receipt); then the step's record says done with each line's digest (`StepProof::receipt`,
+    /// `StepProof::kill_table`), which is what makes the lines count. A line that cannot be appended fails the step,
+    /// so its attempts count; without a receipt the step fails and nothing is appended. Then the base cache learns
+    /// from the step (fail-to-pass, [`crate::proof::after_proof`]).
     fn proof_ended(&mut self, rec: &mut StepRecord, end: JobEnd, now: DateTime<Utc>) {
         let total = rec.job.as_ref().map_or(0, |j| j.items) as usize;
         let spec = rec
@@ -2221,23 +2223,36 @@ impl Engine {
             .as_ref()
             .and_then(|j| jobs::load_spec(Path::new(&j.dir), &j.digest).ok());
         let made = match &spec {
-            Some(spec) if end.results.len() == total => crate::proof::receipt(rec, spec, &end.results),
+            Some(spec) if end.results.len() == total => crate::proof::records(rec, spec, &end.results),
             Some(_) => Err(end
                 .error
                 .clone()
                 .unwrap_or_else(|| "the proof job ended without a result for every run".into())),
             None => Err("the proof job's job.json cannot be read again".into()),
         };
-        let made = made.and_then(|(receipt, lines)| {
-            let digest = caster_state::proof::receipt_digest(&receipt);
-            store::record(&self.ops, Event::ProofRan(receipt))
-                .map_err(|e| format!("the receipt cannot be recorded: {}: {}", e.code.as_str(), e.message))?;
-            Ok((digest, lines))
+        let made = made.and_then(|(receipt, table)| {
+            let mut lines = Vec::new();
+            let mut digests = (String::new(), String::new());
+            if let Some((receipt, said)) = receipt {
+                digests.0 = caster_state::proof::receipt_digest(&receipt);
+                store::record(&self.ops, Event::ProofRan(receipt))
+                    .map_err(|e| format!("the receipt cannot be recorded: {}: {}", e.code.as_str(), e.message))?;
+                lines.extend(said);
+            }
+            if let Some((table, said)) = table {
+                digests.1 = caster_state::proof::kill_table_digest(&table);
+                store::record(&self.ops, Event::RatchetRan(table))
+                    .map_err(|e| format!("the kill table cannot be recorded: {}: {}", e.code.as_str(), e.message))?;
+                lines.extend(said);
+            }
+            Ok((digests, lines))
         });
         rec.ended_at = Some(now);
         match made {
-            Ok((digest, lines)) => {
-                rec.proof.get_or_insert_with(StepProof::default).receipt = digest;
+            Ok(((receipt, kill_table), lines)) => {
+                let pair = rec.proof.get_or_insert_with(StepProof::default);
+                pair.receipt = receipt;
+                pair.kill_table = kill_table;
                 rec.state = StepState::Done;
                 rec.result = clip(&lines.join("\n"));
                 rec.error = None;

@@ -389,6 +389,20 @@
       ]
     },
     {
+      "description": "A proof step's kill table of a candidate exam (docs/design/specialists.md §7.6, lock 5 of §7.7).",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "ratchet.ran"
+        }
+      },
+      "$ref": "#/$defs/KillTable",
+      "required": [
+        "kind"
+      ]
+    },
+    {
       "description": "A commit the engine made on the integration branch from an owner act (docs/design/specialists.md §3.4, §7.6).",
       "type": "object",
       "properties": {
@@ -2247,6 +2261,171 @@
         "variation",
         "fingerprint",
         "label"
+      ]
+    },
+    "KillRow": {
+      "description": "One row of a kill table: a judge item against one golden, known-bad or mutant.",
+      "type": "object",
+      "properties": {
+        "item": {
+          "description": "The judge item, `<specialist>.<name>`.",
+          "type": "string",
+          "default": ""
+        },
+        "against": {
+          "description": "What it ran against, under the specialist's `proof/` directory: a golden's directory (`golden/<item>`), a\nknown-bad (`known-bad/<item>/<name>`), or a mutant spec (`mutants.toml#<n>`, the spec's place in the file,\nfrom 1).",
+          "type": "string",
+          "default": ""
+        },
+        "expect": {
+          "description": "What the judge must do: pass a golden, fail a known-bad or a mutant.",
+          "$ref": "#/$defs/KillExpect",
+          "default": "fail"
+        },
+        "value": {
+          "description": "The value its `result.json` gave, when one was read.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "ok": {
+          "description": "The row holds: a golden passed, or a known-bad or mutant failed by a value off the threshold (a timeout, a\ncrash or a missing result shows nothing, and is not `ok`).",
+          "type": "boolean",
+          "default": false
+        },
+        "note": {
+          "description": "Why it does not hold, in one line, when the engine knows.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item",
+        "against",
+        "expect",
+        "ok"
+      ]
+    },
+    "KillExpect": {
+      "description": "What a kill table row expects of its judge.",
+      "oneOf": [
+        {
+          "description": "A golden: the judge passes it.",
+          "type": "string",
+          "const": "pass"
+        },
+        {
+          "description": "A known-bad or a mutant: the judge fails it.",
+          "type": "string",
+          "const": "fail"
+        }
+      ]
+    },
+    "MutantDraw": {
+      "description": "The parameters one mutant was made with (`ratchet.ran`'s `params`): drawn per run inside the spec's ranges, an\ninteger range giving an integer and a number range a number, and handed to the operator as `--<name> <value>`.",
+      "type": "object",
+      "properties": {
+        "against": {
+          "description": "The row's `against`: `mutants.toml#<n>`.",
+          "type": "string",
+          "default": ""
+        },
+        "item": {
+          "description": "The item the mutant must fail.",
+          "type": "string",
+          "default": ""
+        },
+        "op": {
+          "description": "The operator, by name.",
+          "type": "string",
+          "default": ""
+        },
+        "golden": {
+          "description": "The golden it started from, under the specialist's `proof/` directory.",
+          "type": "string",
+          "default": ""
+        },
+        "values": {
+          "description": "Each parameter's value, as the operator was given it.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        }
+      },
+      "required": [
+        "against",
+        "item",
+        "op",
+        "golden",
+        "values"
+      ]
+    },
+    "KillTable": {
+      "description": "`ratchet.ran` (docs/design/specialists.md §7.6, lock 5 of §7.7): the kill table a proof step ran for a slice that\nchanges a specialist's exam, rubric, known-bads, mutant specs or goldens. Every armed judge item of the candidate\nexam (the would-be merge commit's) that reads another item's artifacts (`{from}`) ran against each golden of that\nitem, which it must pass, and each known-bad and mutant of its own, which it must fail: a value the engine judged\noff its threshold. The instruments and the operators that made the mutants are the integration head's. Lane code\ncan append a line to the ledger (§7.9), so a table counts only with a done `proof` step record of the same slice,\nlane head and integration head holding its digest (`StepProof::kill_table`), which `step` names. A table passes when\nevery row is `ok`: one with no row passes, since nothing is there to kill.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The slice.",
+          "type": "string",
+          "default": ""
+        },
+        "step": {
+          "description": "The proof step that ran it, by step ID.",
+          "type": "string",
+          "default": ""
+        },
+        "lane_head": {
+          "description": "The lane head measured, a full SHA.",
+          "type": "string",
+          "default": ""
+        },
+        "integration": {
+          "description": "The integration head whose instruments and operators ran, a full SHA.",
+          "type": "string",
+          "default": ""
+        },
+        "subject": {
+          "description": "The would-be merge commit the candidate exams, goldens and known-bads were read at, a full SHA.",
+          "type": "string",
+          "default": ""
+        },
+        "exam": {
+          "description": "The candidate exams, by path (`specialists/<id>/proof/exam.toml`): one per specialist whose proof files the\nslice changes and that has an exam at the subject.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "rows": {
+          "description": "Each row, in the order they ran.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KillRow"
+          },
+          "default": []
+        },
+        "params": {
+          "description": "What each mutant was made with: the parameters drawn for this run from OS randomness.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MutantDraw"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "step",
+        "lane_head",
+        "integration",
+        "subject",
+        "exam",
+        "rows",
+        "params"
       ]
     },
     "EngineCommitKind": {

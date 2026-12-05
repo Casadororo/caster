@@ -1152,6 +1152,54 @@ impl Unusable {
     }
 }
 
+// ───────────────────────────── the kill table's trigger (§7.6)
+
+/// The specialist directory whose kill table a change to `path` calls for (docs/design/specialists.md §7.6, lock 5 of
+/// §7.7), as `path` spells it: `specialists/<dir>/proof/` then `exam.toml`, `rubric.toml`, `mutants.toml`, or a file
+/// under `golden/` or `known-bad/`, each part read as Windows reads it ([`crate::config::windows_reading`]) and case
+/// ignored. `None` for any other path. The engine's proof view (`next` and the proof step) and the merge's `RATCHET`
+/// read a slice's diff through this one function, so a table the merge waits for is one the engine runs.
+pub fn kill_table_dir(path: &str) -> Option<String> {
+    let read = crate::config::windows_reading(path.trim().trim_start_matches("./").replace('\\', "/").as_str());
+    let parts: Vec<&str> = read.split('/').collect();
+    let [top, dir, proof, rest @ ..] = parts.as_slice() else {
+        return None;
+    };
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if !is(top, "specialists") || !is(proof, "proof") || dir.is_empty() {
+        return None;
+    }
+    let hit = match rest {
+        [file] => ["exam.toml", "rubric.toml", "mutants.toml"].iter().any(|f| is(file, f)),
+        [first, more @ ..] if !more.is_empty() => is(first, "golden") || is(first, "known-bad"),
+        _ => false,
+    };
+    hit.then(|| (*dir).to_string())
+}
+
+/// The paths of `paths` under the `[proof] instrument_paths` of `cfg`, matched as the merge's charter scope matches
+/// them ([`PathScope`]). A slice that changes them together with exam data gets no kill table before the owner's
+/// Allow can bind the new instruments (SP17.b): the merge refuses it `RATCHET`. A glob that does not compile counts
+/// every path (fail closed).
+pub fn instrument_changes(cfg: &ProjectConfig, paths: &[String]) -> Vec<String> {
+    let globs: Vec<&str> = cfg
+        .proof
+        .instrument_paths
+        .iter()
+        .map(|g| g.trim())
+        .filter(|g| !g.is_empty() && !g.starts_with("@ops/"))
+        .collect();
+    if globs.is_empty() {
+        return Vec::new();
+    }
+    let scope = PathScope::new(&globs).ok();
+    paths
+        .iter()
+        .filter(|p| scope.as_ref().is_none_or(|s| s.holds(p)))
+        .cloned()
+        .collect()
+}
+
 // ───────────────────────────── the engine's judgement
 
 /// Whether a run's `value` meets its item's threshold (docs/design/specialists.md §7.3 step 7): the engine's
@@ -2383,5 +2431,50 @@ args       = "--out {out}"
         // An exam of no configured specialist: an undeclared item is moved by any change, as `select` reads it.
         assert!(guards(&bad["gamma"], "gamma", &["docs/a.md"], "", &[]).is_some());
         assert_eq!(guards(&bad["gamma"], "gamma", &[], "", &[]), None);
+    }
+
+    #[test]
+    fn kill_table_dir_reads_exam_data_in_any_spelling() {
+        for (path, dir) in [
+            ("specialists/alpha/proof/exam.toml", Some("alpha")),
+            ("specialists/alpha/proof/rubric.toml", Some("alpha")),
+            ("specialists/alpha/proof/mutants.toml", Some("alpha")),
+            ("specialists/alpha/proof/golden/alpha.shot/a.png", Some("alpha")),
+            ("specialists/alpha/proof/known-bad/alpha.edge/thin.png", Some("alpha")),
+            // Spelled otherwise, as Windows or a case-insensitive file system reads it.
+            ("Specialists/Alpha/Proof/Exam.TOML", Some("Alpha")),
+            (r"specialists\alpha\proof\known-bad\x\y", Some("alpha")),
+            ("./specialists/alpha/proof/golden./g/a.png", Some("alpha")),
+            ("specialists/alpha/proof/exam.toml.", Some("alpha")),
+            // Not exam data: another file of the directory, a bare `golden` or `known-bad` file, another place.
+            ("specialists/alpha/proof/notes.md", None),
+            ("specialists/alpha/proof/golden", None),
+            ("specialists/alpha/proof/known-bad", None),
+            ("specialists/alpha/canon/exam.toml", None),
+            ("src/specialists/alpha/proof/exam.toml", None),
+            ("specialists/alpha/exam.toml", None),
+        ] {
+            assert_eq!(kill_table_dir(path).as_deref(), dir, "{path}");
+        }
+    }
+
+    #[test]
+    fn instrument_changes_fail_closed_on_a_bad_glob() {
+        let mut c = cfg();
+        c.proof.instrument_paths = vec!["tools/proof/**".into(), "@ops/x/**".into()];
+        let paths = vec![
+            "tools/proof/a.sh".to_string(),
+            "src/a.rs".to_string(),
+            "Tools/Proof/b.sh".to_string(),
+        ];
+        assert_eq!(instrument_changes(&c, &paths), ["tools/proof/a.sh", "Tools/Proof/b.sh"]);
+        c.proof.instrument_paths = vec!["tools/[proof/**".into()];
+        assert_eq!(
+            instrument_changes(&c, &paths).len(),
+            3,
+            "a glob that does not compile counts every path"
+        );
+        c.proof.instrument_paths = Vec::new();
+        assert!(instrument_changes(&c, &paths).is_empty());
     }
 }

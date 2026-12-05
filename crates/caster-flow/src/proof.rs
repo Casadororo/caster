@@ -48,7 +48,9 @@
 //!   cleared to `PATH`, `SystemRoot`, `[proof] env`, a fresh `TEMP` and [`OUT_VAR`], the process tree killed at
 //!   the timeout, and the result read from [`RESULT_FILE`] (its `value`, never a `pass`). The caller compares the
 //!   value with the threshold. [`ProofTrees::fingerprint`] records the OS build and each `[proof] fingerprint`
-//!   command's output, run the same way outside the trees.
+//!   command's output, run the same way outside the trees. [`ProofTrees::run_operator_noting`] runs a kill table's
+//!   mutant operator (§7.6) the same way: a file under the instrument paths, with `--in <golden> --out <file>` and
+//!   `--<name> <value>` per parameter.
 //!
 //! What stays soft (§7.9): lane code a run executes can write anywhere the user can, the common git dir and other
 //! worktrees included; a tracked file it edits in place with its size and times put back looks unchanged to git,
@@ -502,6 +504,39 @@ pub struct ItemRun {
     pub invocation: Option<Invocation>,
 }
 
+/// One mutant operator to run in a prepared tree ([`ProofTrees::run_operator_noting`], docs/design/specialists.md
+/// §7.6): a Head operator, `tools/proof/mutate/<op>.<ext>`, turning a golden into a mutant its item must fail.
+#[derive(Debug, Clone, Copy)]
+pub struct OperatorCall<'a> {
+    /// The proof step it runs for.
+    pub step: &'a str,
+    /// Its scratch directory's name under the step's (one plain path part).
+    pub name: &'a str,
+    /// The operator, a repository path under `[proof] instrument_paths`.
+    pub operator: &'a str,
+    /// `--in`: the golden, an absolute path to a regular file.
+    pub input: &'a Path,
+    /// `--out`: the mutant to write, an absolute path in an existing real directory.
+    pub output: &'a Path,
+    /// Each parameter by name, a plain decimal number: `--<name> <value>`.
+    pub params: &'a BTreeMap<String, String>,
+    pub timeout: Duration,
+}
+
+/// How a mutant operator ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OperatorEnd {
+    /// It exited 0 within its timeout, and a file is at `--out`.
+    Made,
+    /// Its process tree was killed at its timeout.
+    TimedOut,
+    /// It ended with another code than 0, or was killed: how.
+    Crashed(String),
+    /// It exited 0 and left nothing usable: why.
+    Missing(String),
+}
+
 /// The directory under [`PROOF_DIR`] that holds each run's scratch.
 pub const TMP_DIR: &str = "tmp";
 
@@ -820,14 +855,147 @@ impl ProofTrees {
         Ok(f)
     }
 
-    /// The item `name` of `harness`, which `prepared` (one of these trees, prepared from the harness's integration
-    /// head) was prepared for.
-    fn prepared_item<'h>(
+    /// Runs the mutant operator of `call` in `prepared` (made by [`ProofTrees::prepare`] with `harness`; docs/design/
+    /// specialists.md §7.6): the program `<operator>` names, which must lie under `[proof] instrument_paths` (so the
+    /// overlay restored it from the integration head) and start by its exact extension, as an instrument does, with
+    /// `--in <input> --out <output>` and each parameter as `--<name> <value>` (in name order), never a shell line;
+    /// the environment an instrument gets (no [`OUT_VAR`]); its tree killed at the timeout; its stdout and stderr on
+    /// `<worktrees>/.proof/tmp/<step>/<name>/output.log`. `started` is told its pid once it runs. A file at `output`
+    /// after an exit 0 within the timeout is [`OperatorEnd::Made`].
+    ///
+    /// `USAGE` for a step or scratch name that is not one plain path part, a zero timeout, a tree prepared from
+    /// another integration head, an input that is not an absolute regular file, an output whose directory is not an
+    /// absolute real directory, a parameter name outside `[a-z][a-z0-9_]*` or a value that is not a plain decimal
+    /// number. `POLICY_DENIED` for a tree that is not one of these proof trees, an operator outside the instrument
+    /// paths, of an extension the runner does not start, or reached through a link; `NOT_FOUND` for one missing from
+    /// the tree or an interpreter missing from the proof `PATH`. `IO` when it cannot be started or waited for.
+    pub fn run_operator_noting(
         &self,
         prepared: &Prepared,
-        harness: &Harness<'h>,
-        name: &str,
-    ) -> Result<&'h ExamItem, CasterError> {
+        harness: &Harness<'_>,
+        call: &OperatorCall<'_>,
+        started: &mut dyn FnMut(u32),
+    ) -> Result<OperatorEnd, CasterError> {
+        self.our_tree(prepared, harness)?;
+        scratch_part(call.step)?;
+        scratch_part(call.name)?;
+        if call.timeout.is_zero() {
+            return Err(usage(format!("operator {} has no timeout", call.name)));
+        }
+        let globs: Vec<&str> = harness
+            .proof
+            .instrument_paths
+            .iter()
+            .map(|g| g.trim())
+            .filter(|g| !g.is_empty())
+            .collect();
+        let under = PathScope::new(&globs).is_ok_and(|s| s.holds(call.operator));
+        if globs.is_empty() || !under {
+            return Err(denied(format!(
+                "the operator {} is under no [proof] instrument_paths glob: only the integration head's instruments run",
+                one_line(call.operator, 120)
+            )));
+        }
+        let Some(runner) = runner_of(call.operator) else {
+            return Err(denied(format!(
+                "the operator {} has an extension the proof runner does not start ({})",
+                one_line(call.operator, 120),
+                INSTRUMENT_EXTENSIONS.join(", ")
+            )));
+        };
+        let script = trusted_file(&prepared.dir, &Trusted::of(harness)?, call.operator)?;
+        let is_file = |p: &Path| p.is_absolute() && fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !is_link(&m));
+        if !is_file(call.input) {
+            return Err(usage(format!(
+                "operator {}: its input is not an absolute file",
+                call.name
+            )));
+        }
+        if !call.output.is_absolute() || !call.output.parent().is_some_and(real_dir) {
+            return Err(usage(format!(
+                "operator {}: its output's directory is not an absolute real directory",
+                call.name
+            )));
+        }
+        let mut words = vec![
+            "--in".to_string(),
+            slash(call.input),
+            "--out".to_string(),
+            slash(call.output),
+        ];
+        for (k, v) in call.params {
+            let name_ok = k.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+                && k.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+            let digits = v.strip_prefix('-').unwrap_or(v);
+            let (whole, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+            let value_ok = !whole.is_empty()
+                && !frac.is_empty()
+                && whole.bytes().all(|b| b.is_ascii_digit())
+                && frac.bytes().all(|b| b.is_ascii_digit());
+            if !name_ok || !value_ok {
+                return Err(usage(format!(
+                    "operator {}: parameter {} = {} is not a name and a plain decimal number",
+                    call.name,
+                    one_line(k, 40),
+                    one_line(v, 40)
+                )));
+            }
+            words.push(format!("--{k}"));
+            words.push(v.clone());
+        }
+        let scratch = self.tmp_dir().join(call.step).join(call.name);
+        let temp = scratch.join("temp");
+        let env = self.proof_env(harness.proof, &temp, None)?;
+        let path = env.iter().find(|(k, _)| same_var(k, "PATH")).map(|(_, v)| v.as_str());
+        let script_arg = slash(&script);
+        let (program, mut args) = match runner {
+            Runner::Exe => (script, Vec::new()),
+            Runner::Python => (interpreter(PYTHON, path)?, vec!["-I".to_string(), script_arg]),
+            Runner::PowerShell => (
+                interpreter(POWERSHELL, path)?,
+                ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .chain([script_arg])
+                    .collect(),
+            ),
+            Runner::Shell => (shell(path)?, vec![script_arg]),
+            _ => {
+                return Err(denied(format!(
+                    "the proof runner does not start the operator {}",
+                    one_line(call.operator, 120)
+                )));
+            }
+        };
+        args.extend(words);
+        self.ensure_dirs()?;
+        fresh_dir(&self.proof_dir(), &[TMP_DIR, call.step, call.name])?;
+        fs::create_dir(&temp).map_err(|e| io_error(&temp, &e))?;
+        let opts = RunOpts {
+            cwd: Some(prepared.dir.clone()),
+            timeout: Some(call.timeout),
+            env: EnvPolicy::Clear {
+                keep: Vec::new(),
+                set: env,
+            },
+            stdin: None,
+        };
+        let o = proc::run_tree_noting(&program, &args, &opts, &scratch.join("output.log"), started)?;
+        Ok(match o {
+            o if o.timed_out => OperatorEnd::TimedOut,
+            o if o.code != Some(0) => OperatorEnd::Crashed(match o.code {
+                Some(c) => format!("exit {c}"),
+                None => "killed".into(),
+            }),
+            _ if is_file(call.output) => OperatorEnd::Made,
+            _ => OperatorEnd::Missing("it exited 0 and wrote no file at --out".into()),
+        })
+    }
+
+    /// Refuses a tree that is not one of these proof trees, or that was prepared from another integration head than
+    /// the harness's.
+    fn our_tree(&self, prepared: &Prepared, harness: &Harness<'_>) -> Result<(), CasterError> {
         let ours = [ProofTree::Display, ProofTree::Headless]
             .into_iter()
             .any(|t| same_path(&prepared.dir, &self.tree_dir(t)));
@@ -845,6 +1013,18 @@ impl ProofTrees {
                 harness.integration
             )));
         }
+        Ok(())
+    }
+
+    /// The item `name` of `harness`, which `prepared` (one of these trees, prepared from the harness's integration
+    /// head) was prepared for.
+    fn prepared_item<'h>(
+        &self,
+        prepared: &Prepared,
+        harness: &Harness<'h>,
+        name: &str,
+    ) -> Result<&'h ExamItem, CasterError> {
+        self.our_tree(prepared, harness)?;
         if !prepared.items.iter().any(|n| n == name) {
             return Err(usage(format!(
                 "the proof tree {} was not prepared for item {}",

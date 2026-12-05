@@ -74,6 +74,7 @@ pub(crate) fn gather_with(ctx: &Ctx, readers: &mut Readers) -> Result<Evidence, 
         Err(err) => errors.push(format!("engine steps: {}", err.message)),
     }
     e.receipts = crate::proof::Receipts::index(&e.ledger, &e.steps);
+    e.kill_tables = crate::proof::KillTables::index(&e.ledger, &e.steps);
 
     // The plan: the integration worktree's file, else the integration branch's copy.
     let plan_file = project_path(p, &cfg.paths.plan);

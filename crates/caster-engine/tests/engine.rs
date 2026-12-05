@@ -3760,6 +3760,279 @@ fn scripted_brief_step_asks_and_applies_its_structured_output() {
     engine.shutdown("test over").unwrap();
 }
 
+// The kill table (SP17.a, specialists §7.6 lock 5): a slice that changes exam data gets a proof job that runs every
+// armed judge of the candidate exam that reads `{from}` against each golden of its source item (must pass), each of
+// its known-bads and each mutant made from a golden (must fail), and records `ratchet.ran`. The judges are `.sh`
+// files that read only shell builtins.
+
+/// alpha's exam in the kill table tests: a producer `alpha.shot` and two judges of its artifacts, `alpha.edge`
+/// (score 0.5 on a shot whose first line starts with `good`, else 5; at most 1 passes) and `alpha.size` (the first
+/// line's length; at most 100 passes). Nothing the slices change affects them, so no item is selected.
+const KILL_EXAM: &str = "[items.\"alpha.edge\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"the edge holds\"\n\
+     instrument = \"tools/proof/edge.sh\"\nuses = [\"tools/proof/edge.sh\"]\nfrom = \"alpha.shot\"\n\
+     args = \"{from} {out}\"\naffected_by = [\"app/**\"]\n\n[items.\"alpha.edge\".threshold.score]\nvalue = 1.0\n\
+     direction = \"lower_is_tighter\"\n\n\
+     [items.\"alpha.shot\"]\nkind = \"producer\"\ntier = \"baseline\"\nlabel = \"the shot\"\n\
+     instrument = \"tools/proof/shot.sh\"\nuses = [\"tools/proof/shot.sh\"]\nargs = \"{out}\"\n\
+     affected_by = [\"app/**\"]\n\n\
+     [items.\"alpha.size\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"the shot is small\"\n\
+     instrument = \"tools/proof/size.sh\"\nuses = [\"tools/proof/size.sh\"]\nfrom = \"alpha.shot\"\n\
+     args = \"{from} {out}\"\naffected_by = [\"app/**\"]\n\n[items.\"alpha.size\".threshold.chars]\nvalue = 100.0\n\
+     direction = \"lower_is_tighter\"\n";
+
+const KILL_EDGE: &str = "read -r line < \"$1/shot.txt\" || line=\n\
+     case \"$line\" in good*) v=0.5 ;; *) v=5 ;; esac\n\
+     printf '{\"value\": %s}' \"$v\" > \"$2/result.json\"\n";
+
+const KILL_SIZE: &str = "read -r line < \"$1/shot.txt\" || line=\n\
+     printf '{\"value\": %s}' \"${#line}\" > \"$2/result.json\"\n";
+
+/// alpha's proof directory.
+const KILL_PROOF: &str = "specialists/alpha/proof";
+
+/// A project whose integration head holds [`KILL_EXAM`], its judges, the golden `golden/alpha.shot/shot.txt` and
+/// `head` (paths from the repository root); each slice of `slices` briefed to add `src/<its file>`.
+fn kill_project(head: &[(&str, String)], slices: &[(&str, &str)]) -> Project {
+    let project = Project::new();
+    project.team("");
+    project.configure("\n[proof]\ninstrument_paths = [\"tools/proof/**\"]\n");
+    let mut files: Vec<(String, String)> = vec![
+        (format!("{KILL_PROOF}/exam.toml"), KILL_EXAM.into()),
+        (format!("{KILL_PROOF}/golden/alpha.shot/shot.txt"), "good\n".into()),
+        ("tools/proof/edge.sh".into(), KILL_EDGE.into()),
+        ("tools/proof/size.sh".into(), KILL_SIZE.into()),
+        (
+            "tools/proof/shot.sh".into(),
+            "printf 'good\\n' > \"$1/shot.txt\"\n".into(),
+        ),
+    ];
+    files.extend(head.iter().map(|(p, t)| ((*p).to_string(), t.clone())));
+    for (rel, text) in &files {
+        let path = project.root().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    project.git(&["add", "-A", "--", "specialists", "tools"]);
+    project.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Owner 2026-01-01: alpha's exam and its goldens\n\nCaster-Stage: owner",
+    ]);
+    for (id, file) in slices {
+        project.briefed(id, &format!("Add {file}"), file);
+    }
+    project.push();
+    project
+}
+
+/// The build of `id`: it adds `file`, as the brief asks, and `data` under alpha's proof directory.
+fn kill_build(id: &str, file: &str, data: &[(&str, &str)]) -> ScriptStep {
+    let mut step = build_and_review(id, file).steps.remove(0);
+    for (rel, text) in data {
+        step.files.insert(format!("{KILL_PROOF}/{rel}"), (*text).to_string());
+    }
+    step
+}
+
+/// The `ratchet.ran` lines of the ledger.
+fn kill_tables(project: &Project) -> Vec<caster_contracts::proof::KillTable> {
+    caster_io::ledger::Ledger::open(&project.ops())
+        .unwrap()
+        .read(&caster_io::ledger::Filter::default())
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            caster_contracts::ledger::Event::RatchetRan(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A kill row as `(item, against, expect, value, ok)`.
+fn kill_row(r: &caster_contracts::proof::KillRow) -> (&str, &str, &str, Option<f64>, bool) {
+    (r.item.as_str(), r.against.as_str(), r.expect.as_str(), r.value, r.ok)
+}
+
+#[test]
+fn kill_table_runs_judges_against_goldens_and_known_bads() {
+    let project = kill_project(&[], &[(S1, "src/greeting.txt")]);
+    let bin = worker_bin(project.repo.scratch());
+    // Two known-bads of alpha.edge, each a directory `{from}` is made of: one it fails (killed), one it passes; and
+    // one under a name that is no item, which no judge takes.
+    let build = kill_build(
+        S1,
+        "src/greeting.txt",
+        &[
+            ("known-bad/alpha.edge/thin/shot.txt", "thin\n"),
+            ("known-bad/alpha.edge/sly/shot.txt", "good, but not\n"),
+            ("known-bad/alpha.edgy/typo/shot.txt", "thin\n"),
+        ],
+    );
+    let rec = ftp_proved(&project, &bin, vec![build, ftp_review(S1)], S1);
+    let pair = rec.proof.clone().unwrap_or_default();
+    assert_eq!(
+        rec.job.as_ref().map(|j| j.items),
+        Some(5),
+        "the fingerprint and the four rows that run: {rec:#?}"
+    );
+    assert!(receipts(&project).is_empty(), "nothing was selected, so no receipt");
+    assert!(pair.receipt.is_empty(), "{pair:#?}");
+    let tables = kill_tables(&project);
+    assert_eq!(tables.len(), 1, "{tables:#?}");
+    let t = &tables[0];
+    assert_eq!(
+        (
+            t.id.as_str(),
+            t.step.as_str(),
+            t.lane_head.as_str(),
+            t.integration.as_str(),
+            t.subject.as_str()
+        ),
+        (
+            S1,
+            rec.step.as_str(),
+            pair.lane_head.as_str(),
+            pair.integration.as_str(),
+            pair.subject.as_str()
+        )
+    );
+    assert_eq!(t.exam, [format!("{KILL_PROOF}/exam.toml")]);
+    let rows: Vec<_> = t.rows.iter().map(kill_row).collect();
+    assert_eq!(
+        rows,
+        [
+            ("", "known-bad/alpha.edgy/typo", "fail", None, false),
+            ("alpha.edge", "golden/alpha.shot", "pass", Some(0.5), true),
+            ("alpha.edge", "known-bad/alpha.edge/sly", "fail", Some(0.5), false),
+            ("alpha.edge", "known-bad/alpha.edge/thin", "fail", Some(5.0), true),
+            ("alpha.size", "golden/alpha.shot", "pass", Some(4.0), true),
+        ],
+        "{t:#?}"
+    );
+    assert_eq!(
+        t.rows[0].note,
+        "alpha.edgy is no item of the candidate exam or the rubric"
+    );
+    assert!(t.rows[2].note.starts_with("not killed: it passes"), "{t:#?}");
+    assert!(t.params.is_empty() && !t.passed());
+    // The step keeps the digest of the line, so the table counts; its result says which row does not hold.
+    assert_eq!(pair.kill_table, caster_state::proof::kill_table_digest(t));
+    let counted = caster_state::proof::KillTables::read(&project.ops()).unwrap();
+    assert_eq!(counted.for_pair(S1, &pair.lane_head, &pair.integration), Some(t));
+    assert!(rec.result.contains("kill table: 3 of 5 rows hold"), "{}", rec.result);
+    assert!(
+        rec.result
+            .contains("alpha.edge against known-bad/alpha.edge/sly (must fail): not killed: it passes"),
+        "{}",
+        rec.result
+    );
+    // Nothing of a row is kept as evidence.
+    assert!(!project.ops().join(format!("evidence/{S1}")).exists());
+}
+
+/// alpha's mutant spec in [`mutant_params_are_drawn_per_run_and_recorded`]: the operator `smudge` over the golden, an
+/// integer and a number drawn from wide ranges.
+const KILL_MUTANTS: &str = "[[mutant]]\nitem = \"alpha.edge\"\nop = \"smudge\"\n\
+     params = { level = [1, 1000000000], amount = [0.0, 1.0] }\ngolden = \"golden/alpha.shot/shot.txt\"\n";
+
+/// The operator `smudge`: it logs its arguments to `log`, checks it was given the golden, and writes the mutant.
+fn kill_operator(log: &Path) -> String {
+    format!(
+        "printf '%s\\n' \"$*\" >> {}\n\
+         while [ $# -gt 1 ]; do case \"$1\" in --in) in=$2 ;; --out) out=$2 ;; esac; shift 2; done\n\
+         read -r line < \"$in\" || exit 3\n\
+         case \"$line\" in good*) ;; *) exit 4 ;; esac\n\
+         printf 'smudged\\n' > \"$out\"\n",
+        sh_quoted(log)
+    )
+}
+
+/// The value of `--<name>` in one logged operator call.
+fn kill_arg<'a>(call: &'a str, name: &str) -> &'a str {
+    let words: Vec<&str> = call.split_whitespace().collect();
+    let at = words.iter().position(|w| *w == format!("--{name}")).unwrap();
+    words[at + 1]
+}
+
+#[test]
+fn mutant_params_are_drawn_per_run_and_recorded() {
+    let scratch = tempfile::tempdir().unwrap();
+    let log = scratch.path().join("smudge.log");
+    let project = kill_project(
+        &[("tools/proof/mutate/smudge.sh", kill_operator(&log))],
+        &[(S1, "src/greeting.txt"), (FTP_DOC, "src/doc.txt")],
+    );
+    let bin = worker_bin(project.repo.scratch());
+    // Both slices add the same mutant spec; alpha is held, so its slice waits while G1-S1 is proved first.
+    project.op("hold", json!({"specialist": "alpha"}));
+    let spec = [("mutants.toml", KILL_MUTANTS)];
+    let first = ftp_proved(
+        &project,
+        &bin,
+        vec![kill_build(S1, "src/greeting.txt", &spec), ftp_review(S1)],
+        S1,
+    );
+    project.op("go", json!({"specialist": "alpha"}));
+    let second = ftp_proved(
+        &project,
+        &bin,
+        vec![
+            kill_build(FTP_DOC, "src/doc.txt", &spec),
+            ftp_review(S1),
+            ftp_review(FTP_DOC),
+        ],
+        FTP_DOC,
+    );
+    let tables = kill_tables(&project);
+    assert_eq!(tables.len(), 2, "{tables:#?}");
+    let calls: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        calls.len(),
+        2,
+        "the operator ran once per job, nothing cached: {calls:#?}"
+    );
+    let mut drawn = Vec::new();
+    for ((t, rec), call) in tables.iter().zip([&first, &second]).zip(&calls) {
+        assert_eq!(t.step, rec.step);
+        let mutant = t
+            .rows
+            .iter()
+            .find(|r| r.against == "mutants.toml#1")
+            .expect("the mutant's row");
+        assert_eq!(
+            kill_row(mutant),
+            ("alpha.edge", "mutants.toml#1", "fail", Some(5.0), true),
+            "{t:#?}"
+        );
+        assert!(t.passed(), "{t:#?}");
+        assert_eq!(t.params.len(), 1, "{t:#?}");
+        let p = &t.params[0];
+        assert_eq!(
+            (p.against.as_str(), p.item.as_str(), p.op.as_str(), p.golden.as_str()),
+            ("mutants.toml#1", "alpha.edge", "smudge", "golden/alpha.shot/shot.txt")
+        );
+        // Each value inside its range, as recorded, and as the operator got it.
+        let level: i64 = p.values["level"].parse().unwrap();
+        let amount: f64 = p.values["amount"].parse().unwrap();
+        assert!((1..=1_000_000_000).contains(&level), "{p:#?}");
+        assert!((0.0..=1.0).contains(&amount), "{p:#?}");
+        assert_eq!(kill_arg(call, "level"), p.values["level"], "{call}");
+        assert_eq!(kill_arg(call, "amount"), p.values["amount"], "{call}");
+        assert!(call.contains("--in ") && call.contains("--out "), "{call}");
+        assert_eq!(
+            rec.proof.as_ref().unwrap().kill_table,
+            caster_state::proof::kill_table_digest(t)
+        );
+        drawn.push(p.values.clone());
+    }
+    assert_ne!(drawn[0], drawn[1], "drawn again for each run");
+}
+
 // The reviewer's evidence copy (SP15.a, specialists §7.4): before a review of a slice with a receipt, the engine stages
 // the receipt's evidence and the goldens the rubric names in `<worktrees>/.evidence/<nonce>/`, read-only, and hashes
 // the copy again before the review is recorded. The proof runs with the real worker, the review with the scripted

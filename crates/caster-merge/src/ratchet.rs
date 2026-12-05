@@ -66,6 +66,13 @@
 //!   A new file a case-insensitive file system reads as a file of the integration head is refused: it would
 //!   overwrite that one.
 //!
+//! **The kill table** (§7.6, lock 5 of §7.7): once nothing above weakens, a slice whose merge would carry exam data
+//! (an exam, a rubric, mutant specs, a golden or a known-bad: `caster_core::proof::kill_table_dir`) needs the newest
+//! `ratchet.ran` that counts for its lane head to pass (`caster_io::receipts::KillTables`, backed by the done proof
+//! step record holding its digest), every judge of the candidate exam having passed each golden and failed each
+//! known-bad and mutant; one that also changes an instrument path is refused, since its table could run only the
+//! integration head's instruments (the instruments' own table after the owner's Allow is SP17.b's). Never loosened.
+//!
 //! The ledger, the step records and the evidence manifests are all writable by lane code (§7.9): these reads raise
 //! the bar, they do not close it.
 
@@ -96,6 +103,8 @@ pub(crate) struct Weakening {
     pub what: String,
     /// The loosening that lifts it, when one may.
     pub lift: Option<Lift>,
+    /// It is the kill table's (lock 5 of §7.7): no passing table for the judged commit, or one that cannot run.
+    pub kill: bool,
 }
 
 /// The item and field a loosening names to lift a weakening, and the lane's new value it must name.
@@ -1440,6 +1449,7 @@ fn guarded_weakenings(
             path: path.clone(),
             what,
             lift,
+            kill: false,
         }));
     }
     Ok(out)
@@ -1509,6 +1519,7 @@ pub(crate) fn weakenings(
                 path: path.clone(),
                 what,
                 lift,
+                kill: false,
             })
         };
         let Some(old) = readable(at_commit(repo, head, &exact)?) else {
@@ -1555,7 +1566,10 @@ pub(crate) fn weakenings(
     }
     found.extend(guarded_weakenings(repo, at, head, &others)?);
     if found.is_empty() {
-        return Ok(Ratchet::default());
+        return Ok(Ratchet {
+            weak: kill_weakenings(repo, cfg, id, paths, head, sha)?,
+            idle: Vec::new(),
+        });
     }
     let mut loosen: Vec<Loosening> = bound_loosen(&repo.allow_events()?, id, sha)
         .iter()
@@ -1578,16 +1592,107 @@ pub(crate) fn weakenings(
             weak.push(w);
         }
     }
-    let idle = if weak.is_empty() {
-        Vec::new()
-    } else {
-        loosen
-            .iter()
-            .filter(|l| !l.used)
-            .map(|l| format!("{}.{}={}", l.item, l.field, l.value))
-            .collect()
-    };
+    if weak.is_empty() {
+        return Ok(Ratchet {
+            weak: kill_weakenings(repo, cfg, id, paths, head, sha)?,
+            idle: Vec::new(),
+        });
+    }
+    let idle = loosen
+        .iter()
+        .filter(|l| !l.used)
+        .map(|l| format!("{}.{}={}", l.item, l.field, l.value))
+        .collect();
     Ok(Ratchet { weak, idle })
+}
+
+/// The kill table's weakenings (§7.6, lock 5 of §7.7) of slice `id` at the judged commit `sha` (the lane head), whose
+/// merge would carry `paths`, under `cfg`: when they change exam data ([`caster_core::proof::kill_table_dir`]: an
+/// exam, a rubric, mutant specs, a golden or a known-bad), the kill table that counts for `sha` on the integration
+/// head `head` (`caster_io::receipts::KillTables::for_pair`, backed by its done proof step record; a failing one of
+/// the pair decides) must pass, since a table of an older head ran other instruments and goldens; and they must
+/// change no instrument path, since the table runs only the integration head's instruments until the owner's Allow
+/// can bind new ones (SP17.b). Each is named on the exam of each specialist whose exam data changes, and none is
+/// loosened. Checked once the static ratchet holds, so a weakening the owner may loosen keeps its command.
+fn kill_weakenings(
+    repo: &Repo,
+    cfg: &ProjectConfig,
+    id: &str,
+    paths: &[String],
+    head: &str,
+    sha: &str,
+) -> Result<Vec<Weakening>, CasterError> {
+    let mut exams: Vec<String> = Vec::new();
+    for p in paths {
+        if let Some(dir) = caster_core::proof::kill_table_dir(p) {
+            let id = cfg
+                .specialists
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(&dir))
+                .cloned()
+                .unwrap_or(dir);
+            let exam = caster_formats::exam::exam_path(&id);
+            if !exams.contains(&exam) {
+                exams.push(exam);
+            }
+        }
+    }
+    if exams.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sha8 = sha.get(..8).unwrap_or(sha);
+    let instruments = caster_core::proof::instrument_changes(cfg, paths);
+    let what = if !instruments.is_empty() {
+        format!(
+            "the slice changes exam data together with instruments ({}): its kill table runs only the integration \
+             head's instruments until the owner's Allow can bind new ones, so none runs; merge the instruments in a \
+             slice of their own first",
+            shown(&instruments.join(", "))
+        )
+    } else {
+        match repo.kill_tables()?.for_pair(id, sha, head) {
+            None => format!(
+                "the slice changes exam data and has no kill table for {sha8} on the integration head {}: the \
+                 engine's proof job runs it (every judge against each golden, known-bad and mutant)",
+                head.get(..8).unwrap_or(head)
+            ),
+            Some(t) if t.passed() => return Ok(Vec::new()),
+            Some(t) => {
+                let failing: Vec<String> = t
+                    .rows
+                    .iter()
+                    .filter(|r| !r.ok)
+                    .map(|r| {
+                        let who = if r.item.is_empty() {
+                            "the table"
+                        } else {
+                            r.item.as_str()
+                        };
+                        format!("{who} against {} (must {}): {}", r.against, r.expect.as_str(), r.note)
+                    })
+                    .collect();
+                let more = failing.len().saturating_sub(SHOWN);
+                let mut list = failing.into_iter().take(SHOWN).collect::<Vec<_>>().join("; ");
+                if more > 0 {
+                    list.push_str(&format!("; and {more} more"));
+                }
+                format!(
+                    "its kill table at {sha8} (step {}) does not hold: {}",
+                    t.step,
+                    shown(&list)
+                )
+            }
+        }
+    };
+    Ok(exams
+        .into_iter()
+        .map(|path| Weakening {
+            path,
+            what: what.clone(),
+            lift: None,
+            kill: true,
+        })
+        .collect())
 }
 
 /// The exams of `weak`, as a `merge.refused` line names them.
@@ -1669,6 +1774,18 @@ fn loosen_command(id: &str, sha: &str, weak: &[Weakening]) -> Option<String> {
 /// lifted nothing are listed, so a mistyped one does not pass unseen.
 pub(crate) fn refusal(id: &str, sha: &str, r: &Ratchet) -> CasterError {
     let sha8 = sha.get(..8).unwrap_or(sha);
+    if r.weak.iter().all(|w| w.kill) {
+        return CasterError::new(
+            ErrorCode::Ratchet,
+            format!(
+                "{id} at {sha8} has no passing kill table (R-PROOF-01, lock 5): {}. Every judge item of the \
+                 candidate exam must pass each golden and fail each known-bad and mutant; the engine's proof job runs \
+                 the table for the lane head, and a row that does not hold is fixed in the slice, or the owner commits \
+                 the change on the integration branch",
+                summary(&r.weak)
+            ),
+        );
+    }
     let mut message = format!(
         "{id} at {sha8} weakens a specialist's exam or what it is measured against, against the integration \
          branch's head (R-PROOF-01): {}.",
@@ -2012,6 +2129,7 @@ mod tests {
             path: "specialists/a/proof/exam.toml".into(),
             what: "a.x: affected_by drops src/**".into(),
             lift: Some(lift),
+            kill: false,
         });
         let sha = "0123456789abcdef0123456789abcdef01234567";
         let e = refusal("A1-S1", sha, &r);
@@ -2026,6 +2144,7 @@ mod tests {
             path: "specialists/a/proof/exam.toml".into(),
             what: "item a.y is removed".into(),
             lift: None,
+            kill: false,
         });
         r.idle.push("a.x.args=--x".into());
         let e = refusal("A1-S1", sha, &r);

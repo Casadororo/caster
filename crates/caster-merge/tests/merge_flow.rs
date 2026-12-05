@@ -1593,6 +1593,7 @@ fn charter_slice_with_open_record_stages() {
             .is_some_and(|c| c.starts_with("caster allow-protected DOC0-S2")),
     );
     w.allow_protected_at(ID, &w.refused_sha(ID), &["specialists/alpha/**"]);
+    w.killed(ID, &w.refused_sha(ID));
 
     // The owner's notes are the engine's to write, and another specialist's directory is not this charter's: no
     // Allow lifts either.
@@ -1779,6 +1780,7 @@ fn fix_scope_allows_charter_fix_in_own_canon() {
     assert_eq!(code(w.stage(ID)), ErrorCode::ProtectedPathTouched);
     assert_eq!(w.refused_sha(ID), head);
     w.allow_protected_at(ID, &head, &["specialists/alpha/**"]);
+    w.killed(ID, &head);
     let staged = w.stage(ID).expect("the fixed charter slice stages");
     assert_eq!(staged.fixed.as_deref(), Some(head.as_str()));
     w.finish(ID).expect("the finish passes");
@@ -2289,6 +2291,7 @@ fn exam_with_severity_on_item_refused_at_stage() {
     assert_eq!(code(w.stage("DOC0-S1")), ErrorCode::ProtectedPathTouched);
     assert_eq!(w.refused_sha("DOC0-S1"), fixed);
     w.allow_protected_at("DOC0-S1", &fixed, &["specialists/alpha/**"]);
+    w.killed("DOC0-S1", &fixed);
     assert!(w.plan(&["DOC0-S1"]).unwrap().rows[0].ready);
     w.stage("DOC0-S1").expect("the fixed exam stages");
     let done = w.finish("DOC0-S1").expect("the finish passes");
@@ -2310,6 +2313,7 @@ fn exam_lint_runs_again_at_finish() {
     let head = w.repo.lane_head(ID).unwrap().to_string();
     assert_eq!(code(w.stage(ID)), ErrorCode::ProtectedPathTouched);
     w.allow_protected_at(ID, &head, &["specialists/alpha/**"]);
+    w.killed(ID, &head);
     w.stage(ID).expect("a valid exam stages");
 
     w.repo.write(
@@ -2477,11 +2481,14 @@ fn ratchet_world(exam: &str, lanes: &[(&str, &str)]) -> World {
 }
 
 /// Stages `id` once to record its protected refusal at the lane head, and has the owner allow alpha's directory
-/// for that commit, with no loosening; the lane head.
+/// for that commit, with no loosening; the lane head. The engine's passing kill table for that head is recorded too
+/// (§7.6: a slice that changes exam data needs one), which lifts no other refusal: the kill check runs only once
+/// the exam's own ratchet holds.
 fn allowed_at_head(w: &World, id: &str) -> String {
     let head = w.repo.lane_head(id).unwrap().to_string();
     assert_eq!(code(w.stage(id)), ErrorCode::ProtectedPathTouched, "{id}");
     w.allow_protected_at(id, &head, &["specialists/alpha/**"]);
+    w.killed(id, &head);
     head
 }
 
@@ -2765,6 +2772,7 @@ fn ratchet_accepts_loosen_named_by_allow() {
         &["specialists/alpha/**"],
         &["alpha.style.args=--strict --wide"],
     );
+    w.killed(ID, &head);
     assert!(w.plan(&[ID]).unwrap().rows[0].ready);
     w.stage(ID).expect("the loosened exam stages");
     let done = w.finish(ID).expect("and merges");
@@ -2787,6 +2795,7 @@ fn ratchet_ignores_loosen_of_an_older_allow() {
         &["specialists/alpha/**"],
         &["alpha.style.threshold=5", "alpha.style.tier=static"],
     );
+    w.killed(ID, &older);
     assert!(
         w.plan(&[ID]).unwrap().rows[0].ready,
         "the loosening lifts the first commit"
@@ -3280,6 +3289,144 @@ fn ratchet_refuses_known_bad_removal() {
             vec![thin.clone()],
             staged
         ))
+    );
+}
+
+/// A slice that changes exam data (here a known-bad) stages only with the engine's passing kill table for its lane
+/// head (R-PROOF-01, §7.6 lock 5), judged once the exam's own ratchet holds: with none, with one no done proof step
+/// backs, with one of another lane head or of another integration head, or with one whose row does not hold (whatever
+/// passing table of the same pair follows it), it is refused `RATCHET`, recorded at the lane head naming the
+/// specialist's exam and shown by `merge plan`, and no loosening lifts it. A slice that changes exam data together
+/// with an instrument is refused whatever table it has.
+#[test]
+fn ratchet_refuses_without_kill_table_receipt() {
+    const ID: &str = "DOC0-S1";
+    let w = guard_world(
+        GUARD_HEAD,
+        &[(ID, &[("known-bad/alpha.edge/blur.png", "a blurred edge\n")], &[])],
+    );
+    let head = w.repo.lane_head(ID).unwrap().to_string();
+    assert_eq!(code(w.stage(ID)), ErrorCode::ProtectedPathTouched);
+    w.allow_protected_at(ID, &head, &["specialists/alpha/**"]);
+    let refused = |want: &str| {
+        let e = w.stage(ID).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+        assert!(
+            e.message
+                .contains(&format!("{ID} at {} has no passing kill table", &head[..8])),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+        assert!(e.remediation.is_none(), "no loosening lifts it");
+        let (op, code, paths, sha) = refusals_of(&w, ID).pop().unwrap();
+        assert_eq!(
+            (op.as_str(), code.as_str(), paths, sha.as_str()),
+            (
+                "merge.stage",
+                "RATCHET",
+                vec![ALPHA_EXAM_PATH.to_string()],
+                head.as_str()
+            )
+        );
+        assert!(!w.plan(&[ID]).unwrap().rows[0].ready);
+        assert!(read_lock(&w.ops).unwrap().is_none());
+    };
+    let main = w.repo.git(&["rev-parse", "main"]).trim().to_string();
+    let none = format!(
+        "has no kill table for {} on the integration head {}",
+        &head[..8],
+        &main[..8]
+    );
+    refused(&none);
+
+    // A passing table in the ledger that no done proof step backs, as lane code could append, counts for nothing; so
+    // do a backed one of another lane head and a backed one of the lane head measured on another integration head.
+    let unbacked = w.kill_table(
+        ID,
+        &head,
+        "20260101-003-proof-DOC0-S1",
+        &[("alpha.edge", "golden/g1", true)],
+    );
+    w.ratchet_ran(unbacked);
+    refused(&none);
+    w.killed(ID, &"0".repeat(40));
+    refused(&none);
+    let mut older = w.kill_table(
+        ID,
+        &head,
+        "20260101-005-proof-DOC0-S1",
+        &[("alpha.edge", "golden/g1", true)],
+    );
+    older.integration = "1".repeat(40);
+    w.kill_step(older);
+    refused(&none);
+
+    // The engine's table for the lane head with a known-bad its judge passes: refused, naming the row. A passing
+    // table of the same pair recorded after it lifts nothing: a failing one of the pair decides.
+    let mut failing = w.kill_table(
+        ID,
+        &head,
+        "20260101-004-proof-DOC0-S1",
+        &[
+            ("alpha.edge", "golden/g1", true),
+            ("alpha.edge", "known-bad/alpha.edge/blur.png", false),
+        ],
+    );
+    failing.rows[1].note = "not killed: it passes".into();
+    w.kill_step(failing);
+    let not_held = "its kill table at {} (step 20260101-004-proof-DOC0-S1) does not hold: alpha.edge against \
+         known-bad/alpha.edge/blur.png (must fail): not killed: it passes"
+        .replace("{}", &head[..8]);
+    refused(&not_held);
+    w.killed(ID, &head);
+    refused(&not_held);
+
+    // The lane fixes the case: its new head, allowed and with a passing table, stages and merges.
+    let blur = format!("{ALPHA_PROOF}/known-bad/alpha.edge/blur.png");
+    let w = World {
+        repo: w.repo.lane(ID, &[(blur.as_str(), "a blurred edge, sharper\n")]),
+        ..w
+    };
+    reviewed(&w, ID);
+    let fixed = w.repo.lane_head(ID).unwrap().to_string();
+    assert_ne!(fixed, head);
+    assert_eq!(code(w.stage(ID)), ErrorCode::ProtectedPathTouched);
+    w.allow_protected_at(ID, &fixed, &["specialists/alpha/**"]);
+    w.killed(ID, &fixed);
+    assert!(w.plan(&[ID]).unwrap().rows[0].ready);
+    w.stage(ID).expect("a slice with a passing kill table stages");
+    w.finish(ID).expect("and merges");
+
+    // The Head's charter slice changes its own exam data and an instrument: refused whatever table it has, as its
+    // table would run the integration head's instruments.
+    const MIXED: &str = "CORE0-S1";
+    let w = charter_world(&[(
+        MIXED,
+        &[
+            ("specialists/head/proof/known-bad/head.check/a.txt", "a bad case\n"),
+            ("bench/judges/score.py", "print(1)\n"),
+        ],
+    )]);
+    w.open_charter(MIXED, "head");
+    reviewed(&w, MIXED);
+    let head = w.repo.lane_head(MIXED).unwrap().to_string();
+    assert_eq!(code(w.stage(MIXED)), ErrorCode::ProtectedPathTouched);
+    w.allow_protected_at(MIXED, &head, &["specialists/head/**", "bench/judges/**"]);
+    w.killed(MIXED, &head);
+    let e = w.stage(MIXED).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
+    assert!(
+        e.message
+            .contains("changes exam data together with instruments (bench/judges/score.py)")
+            && e.message
+                .contains("merge the instruments in a slice of their own first"),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        refusals_of(&w, MIXED).pop().unwrap().2,
+        ["specialists/head/proof/exam.toml"]
     );
 }
 

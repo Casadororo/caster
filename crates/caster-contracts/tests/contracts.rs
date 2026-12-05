@@ -321,6 +321,9 @@ fn every_contract_struct_round_trips_and_reads_from_empty_object() {
         ProofVariation,
         Fingerprint,
         FingerprintLine,
+        KillTable,
+        KillRow,
+        MutantDraw,
         QueueNote,
         QueueShow,
         LaneReport,
@@ -1612,6 +1615,39 @@ fn engine_committed_line_round_trips() {
         (c.sha.as_str(), c.commit_kind),
         (sha.as_str(), ledger::EngineCommitKind::Other)
     );
+}
+
+/// `ratchet.ran` (specialists §7.6): a proof step's kill table names the slice, the step, the pair, the subject, the
+/// candidate exams, each row (`expect` `pass` or `fail`, the value when one was read) and each mutant's drawn
+/// parameters, and validates against the ledger's schema; it passes only when every row holds.
+#[test]
+fn ratchet_ran_line_round_trips() {
+    let (lane, base, subject) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+    let line = json!({"v":1,"ts":"2026-12-05T10:00:00Z","src":{"engine":true},"kind":"ratchet.ran",
+        "id":"DOC1-S1","step":"20261205-0001-proof-DOC1-S1","lane_head":lane,"integration":base,"subject":subject,
+        "exam":["specialists/alpha/proof/exam.toml"],
+        "rows":[{"item":"alpha.edge","against":"golden/alpha.shot","expect":"pass","value":0.5,"ok":true},
+                {"item":"alpha.edge","against":"mutants.toml#1","expect":"fail","value":0.5,"ok":false,
+                 "note":"not killed: it passes"}],
+        "params":[{"against":"mutants.toml#1","item":"alpha.edge","op":"smudge",
+                   "golden":"golden/alpha.shot/shot.txt","values":{"level":"7"}}]});
+    let parsed: ledger::LedgerLine = serde_json::from_value(line.clone()).unwrap();
+    assert_eq!(parsed.event.kind(), "ratchet.ran");
+    let ledger::Event::RatchetRan(t) = &parsed.event else {
+        panic!("unexpected event {:?}", parsed.event)
+    };
+    assert_eq!(
+        (t.rows[0].expect, t.rows[1].expect, t.params[0].values["level"].as_str()),
+        (proof::KillExpect::Pass, proof::KillExpect::Fail, "7")
+    );
+    assert!(!t.passed(), "a row that does not hold fails the table");
+    assert!(
+        proof::KillTable::default().passed(),
+        "a table with no row has nothing to kill"
+    );
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), line, "written back as read");
+    let ledger_schema = jsonschema::validator_for(schema::schema("caster.ledger/1").unwrap().as_value()).unwrap();
+    assert!(ledger_schema.is_valid(&line));
 }
 
 /// `request.planned` and `request.answered` (specialists §5.1, §9.1): an intake outcome names its request and the

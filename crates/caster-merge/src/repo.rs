@@ -20,7 +20,7 @@ use caster_io::gitx::{Git, GitEnv, scrub_urls};
 use caster_io::ledger::{Filter, Ledger};
 use caster_io::opsfs::OpsLock;
 use caster_io::proc::{self, EnvPolicy, Output, RunOpts};
-use caster_io::receipts::Receipts;
+use caster_io::receipts::{KillTables, Receipts};
 use caster_io::text::one_line;
 use caster_op::{ConfigSource, Ctx, ProjectHandle};
 use std::path::{Path, PathBuf};
@@ -465,6 +465,12 @@ impl<'a> Repo<'a> {
     /// review's proof findings read.
     pub fn receipts(&self) -> Result<Receipts, CasterError> {
         Receipts::read(self.ops_dir())
+    }
+
+    /// The kill tables that count (`ratchet.ran`, specialists §7.6), each backed by a done proof step record of the
+    /// same slice and pair holding its digest ([`KillTables::read`]): what the ratchet's kill table check reads.
+    pub fn kill_tables(&self) -> Result<KillTables, CasterError> {
+        KillTables::read(self.ops_dir())
     }
 
     /// The last report a lane of `id` recorded, if any.

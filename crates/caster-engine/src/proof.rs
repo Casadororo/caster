@@ -47,11 +47,11 @@ use crate::jobs::{self, ItemResult as JobResult, JobItem, JobSpec, JobTask};
 use caster_contracts::config::ProofSection;
 use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
 use caster_contracts::proof::{
-    EvidenceFile, EvidenceManifest, Exam, ExamItem, Fingerprint, ItemResult, ProofVariation, Receipt, ReceiptItem,
-    ReceiptLabel,
+    EvidenceFile, EvidenceManifest, Exam, ExamItem, ExamItemKind, Fingerprint, ItemResult, KillExpect, KillRow,
+    KillTable, MutantDraw, MutantRange, ProofVariation, Receipt, ReceiptItem, ReceiptLabel,
 };
 use caster_contracts::{CasterError, ErrorCode};
-use caster_flow::proof::{Harness, ItemCall, ItemEnd, ProofTree, ProofTrees};
+use caster_flow::proof::{Harness, ItemCall, ItemEnd, OperatorCall, OperatorEnd, ProofTree, ProofTrees};
 use caster_op::{Ctx, EnvFacts, ProjectHandle};
 use caster_state::proof::{ProofView, Reason, SelectedRun};
 use chrono::Utc;
@@ -92,6 +92,15 @@ const RESULT_MAX_BYTES: u64 = 256 * 1024;
 /// What a base run's job item name ends with.
 const BASE_SUFFIX: &str = "@base";
 
+/// What a kill table row's job item name starts with, before the row's number from 1.
+const KILL_PREFIX: &str = "kill-";
+
+/// Where a mutant operator is, by its name, under the instrument paths (§7.6): `<dir>/<op>.<ext>`.
+pub const MUTATE_DIR: &str = "tools/proof/mutate";
+
+/// The largest Git LFS pointer file.
+const LFS_POINTER_MAX: usize = 1024;
+
 /// One run of a proof job ([`JobItem::run`]): the item and its settable values; empty for the fingerprint.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +116,10 @@ pub struct ProofRun {
     /// It runs on the integration head itself, not on the subject (fail-to-pass, module docs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base: bool,
+    /// The kill table row it runs (`ProofJob::kill`'s `rows`, by index): its judge against a golden, a known-bad or a
+    /// mutant (module docs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
 }
 
 /// One run of the receipt, as the step's start planned it: run by a job item, or recorded without running.
@@ -220,6 +233,72 @@ pub struct ProofJob {
     pub runs: Vec<Planned>,
     /// Some run was selected because the diff touches an exam's class paths or an item's `affected_by`.
     pub covered: bool,
+    /// The kill table the step runs, when the slice changes exam data (module docs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kill: Option<KillPlan>,
+}
+
+/// The kill table of a proof step (§7.6), all of it decided at the step's start: the candidate exams read at the
+/// subject, each row's judge and the files its `{from}` holds, each mutant's operator and drawn parameters.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KillPlan {
+    /// The candidate exams, by path.
+    #[serde(default)]
+    pub exams: Vec<String>,
+    /// The definition of every judge a row runs, from the candidate exams.
+    #[serde(default)]
+    pub items: BTreeMap<String, ExamItem>,
+    /// Each `threshold_from` bound of those, read at the integration head, by item.
+    #[serde(default)]
+    pub bounds: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub rows: Vec<KillCase>,
+}
+
+/// One row of a kill table as the step's start planned it: run by a job item, or recorded without running.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KillCase {
+    /// The judge item; empty for a row that stands for a file that does not read (the exam, the mutant specs).
+    #[serde(default)]
+    pub item: String,
+    /// The row's `against` (`caster_contracts::proof::KillRow`).
+    pub against: String,
+    #[serde(default)]
+    pub expect: KillExpect,
+    /// The values the judge's settable placeholders take: its first scene.
+    #[serde(default)]
+    pub args: BTreeMap<String, String>,
+    /// Each file its `{from}` holds: the repository path at the subject, then its place under `{from}`.
+    #[serde(default)]
+    pub files: Vec<(String, String)>,
+    /// The mutant made first, for a mutant row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutant: Option<MutantPlan>,
+    /// The job item that runs it, by number; none when nothing runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u32>,
+    /// Why it does not run (the row is then not `ok`).
+    #[serde(default)]
+    pub note: String,
+}
+
+/// A mutant to make before its row's judge runs: the operator, the golden's place under `{from}`, which the mutant
+/// replaces, and the parameters drawn at the step's start.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MutantPlan {
+    /// The operator, a repository path at the integration head (`tools/proof/mutate/<op>.<ext>`).
+    pub operator: String,
+    /// Its name, as the spec writes it.
+    pub op: String,
+    /// The golden, as the spec writes it (under the specialist's `proof/`).
+    pub golden: String,
+    /// The golden's place under `{from}`: the mutant is written there.
+    pub replaces: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
 }
 
 /// How a proof run ended, as the runner read it.
@@ -327,8 +406,16 @@ pub fn check_run(n: u32, name: &str, run: &ProofRun) -> Result<(), String> {
     if run.from.is_some_and(|f| f < 2 || f >= n) {
         return Err("its source is not an earlier run of the job".into());
     }
+    if run.row.is_some() && (run.from.is_some() || run.base || !name.starts_with(KILL_PREFIX)) {
+        return Err("a kill table row reads no other run, runs on the subject and is named `kill-<n>`".into());
+    }
     if run.item.is_empty() {
-        return if name == FINGERPRINT_ITEM && run.args.is_empty() && run.from.is_none() && !run.base {
+        return if name == FINGERPRINT_ITEM
+            && run.args.is_empty()
+            && run.from.is_none()
+            && !run.base
+            && run.row.is_none()
+        {
             Ok(())
         } else {
             Err("a run with no item is the fingerprint".into())
@@ -540,7 +627,14 @@ pub(crate) fn start(
             job.items.insert(job.runs[i].item.clone(), d.clone());
         }
     }
-    if job.items.values().any(|d| d.args.contains("{seed}")) {
+    // The kill table (§7.6): planned now, from the subject's exam data, its rows numbered after the selection's runs.
+    let mut kill = if due.kill {
+        Some(plan_kill(&git, view, &job.subject, &due.lane_head)?)
+    } else {
+        None
+    };
+    let judges = kill.iter().flat_map(|k| k.items.values());
+    if job.items.values().chain(judges).any(|d| d.args.contains("{seed}")) {
         job.seed = Some(draw_seed()?);
     }
     // Fail-to-pass (§7.3 step 8): a run its class lists in `fail_to_pass` also runs on the integration head, its
@@ -620,6 +714,7 @@ pub(crate) fn start(
                 args: pl.args.clone(),
                 from: source.map(base_n),
                 base: true,
+                row: None,
             }),
             ..JobItem::default()
         });
@@ -656,10 +751,36 @@ pub(crate) fn start(
                 args: pl.args.clone(),
                 from: from[*i].and_then(|j| number.get(&j).copied()),
                 base: false,
+                row: None,
             }),
             ..JobItem::default()
         });
     }
+    if let Some(k) = kill.as_mut() {
+        for (r, row) in k.rows.iter_mut().enumerate() {
+            if !row.note.is_empty() || row.item.is_empty() {
+                continue;
+            }
+            if items.len() >= jobs::MAX_ITEMS {
+                row.note = format!("over the {} items one proof job runs", jobs::MAX_ITEMS);
+                continue;
+            }
+            let n = u32::try_from(items.len() + 1).unwrap_or(u32::MAX);
+            row.n = Some(n);
+            items.push(JobItem {
+                name: format!("{KILL_PREFIX}{}", r + 1),
+                timeout_secs: timeout,
+                run: Some(ProofRun {
+                    item: row.item.clone(),
+                    args: row.args.clone(),
+                    row: u32::try_from(r).ok(),
+                    ..ProofRun::default()
+                }),
+                ..JobItem::default()
+            });
+        }
+    }
+    job.kill = kill;
     for pl in &due.selection.refused {
         job.runs.push(Planned {
             item: pl.line.item.clone(),
@@ -734,6 +855,9 @@ fn run_proof(
             ..ProofResult::default()
         });
     }
+    if let Some(row) = run.row {
+        return run_kill_row(dir, spec, job, n, item, run, row, &ctx, &trees);
+    }
     let def = job
         .items
         .get(&run.item)
@@ -771,27 +895,7 @@ fn run_proof(
     let ran = trees.run_item_noting(&prepared, &harness, &call, &mut |pid| jobs::note_running(dir, n, pid));
     jobs::clear_running(dir);
     let ran = ran?;
-    let mut res = ProofResult::default();
-    match ran.end {
-        ItemEnd::Value(v) => {
-            res.end = RunEnd::Value;
-            res.value = Some(v);
-        }
-        ItemEnd::NotArmed(why) => {
-            res.end = RunEnd::NotArmed;
-            res.why = why;
-        }
-        ItemEnd::TimedOut => {
-            res.end = RunEnd::Timeout;
-            res.why = format!("killed at its timeout, {} minutes", item.timeout_secs / 60);
-        }
-        ItemEnd::Crashed(how) => {
-            res.end = RunEnd::Crash;
-            res.why = how;
-        }
-        ItemEnd::Missing(why) => res.why = why,
-        _ => res.why = "it ended in a way this engine does not read".into(),
-    }
+    let mut res = ended(&ran.end, item.timeout_secs);
     if let Some(inv) = &ran.invocation {
         let mut argv = vec![slash(&inv.program)];
         argv.extend(inv.args.iter().cloned());
@@ -807,6 +911,32 @@ fn run_proof(
         keep_evidence(job, subject, &item.name, &inv.out, m, &mut res)?;
     }
     Ok(res)
+}
+
+/// The result of a run that ended `end` (`timeout_secs` its item's timeout), before any evidence is kept.
+fn ended(end: &ItemEnd, timeout_secs: u64) -> ProofResult {
+    let mut res = ProofResult::default();
+    match end {
+        ItemEnd::Value(v) => {
+            res.end = RunEnd::Value;
+            res.value = Some(*v);
+        }
+        ItemEnd::NotArmed(why) => {
+            res.end = RunEnd::NotArmed;
+            res.why = why.clone();
+        }
+        ItemEnd::TimedOut => {
+            res.end = RunEnd::Timeout;
+            res.why = format!("killed at its timeout, {} minutes", timeout_secs / 60);
+        }
+        ItemEnd::Crashed(how) => {
+            res.end = RunEnd::Crash;
+            res.why = how.clone();
+        }
+        ItemEnd::Missing(why) => res.why = why.clone(),
+        _ => res.why = "it ended in a way this engine does not read".into(),
+    }
+    res
 }
 
 /// A file's SHA-256.
@@ -1445,6 +1575,675 @@ pub(crate) fn after_proof(ops: &Path, rec: &StepRecord, spec: &JobSpec, results:
     }
 }
 
+// ───────────────────────────── the kill table (§7.6)
+
+/// The files of one kill table case, gathered from the subject's tree.
+#[derive(Debug, Default)]
+struct Case {
+    against: String,
+    files: Vec<(String, String)>,
+    /// Why it cannot be given to a judge: a link or a submodule in it, or a path no file system takes as written.
+    bad: Option<String>,
+}
+
+impl Case {
+    fn new(against: String) -> Self {
+        Self {
+            against,
+            ..Self::default()
+        }
+    }
+
+    /// Adds the subject's entry `f` at `rel` under `{from}`.
+    fn add(&mut self, f: &caster_io::gitx::TreeFile, rel: &str) {
+        if !matches!(f.mode.as_str(), "100644" | "100755") {
+            self.bad
+                .get_or_insert_with(|| format!("{} is a link or a submodule, which no judge is given", f.path));
+        } else if !caster_formats::rubric::golden_ok(rel) {
+            self.bad
+                .get_or_insert_with(|| format!("{} is no path every file system takes as written", f.path));
+        } else {
+            self.files.push((f.path.clone(), rel.to_string()));
+        }
+    }
+}
+
+/// Whether a judge reads another item's artifacts: `{from}` in its `args` and a `from` named.
+fn reads_from(d: &ExamItem) -> bool {
+    !d.from.trim().is_empty()
+        && caster_formats::exam::placeholders(&d.args)
+            .is_ok_and(|ps| ps.contains(&caster_formats::exam::Placeholder::From))
+}
+
+/// Whether `dir`, a directory under `golden/`, holds goldens of the item `source`: `<source>` or `<source>@<name>`.
+fn of_source(dir: &str, source: &str) -> bool {
+    !source.is_empty() && (dir == source || dir.strip_prefix(source).is_some_and(|r| r.starts_with('@')))
+}
+
+/// Whether an item takes rows: an armed judge.
+fn armed_judge(d: &ExamItem) -> bool {
+    d.kind == Some(ExamItemKind::Judge) && caster_flow::proof::not_armed(d).is_none()
+}
+
+/// The kill table of the slice whose lane head is `lane_head` (§7.6, module docs): for each specialist directory its
+/// diff changes exam data under ([`caster_state::proof::kill_table_dir`]), the candidate exam at `subject` and its
+/// rows, from the subject's goldens, known-bads and mutant specs; each mutant's operator found at the integration head
+/// and its parameters drawn from OS randomness now. A row that cannot run is recorded with why.
+fn plan_kill(
+    git: &caster_io::gitx::Git,
+    view: &ProofView,
+    subject: &str,
+    lane_head: &str,
+) -> Result<KillPlan, CasterError> {
+    let mut dirs: Vec<String> = Vec::new();
+    for p in git.slice_paths(&view.integration, lane_head)? {
+        if let Some(d) = caster_state::proof::kill_table_dir(&p) {
+            let id = view
+                .exams
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(&d))
+                .cloned()
+                .unwrap_or(d);
+            if !dirs.contains(&id) {
+                dirs.push(id);
+            }
+        }
+    }
+    dirs.sort();
+    let tree = git.tree_files(subject)?;
+    let mut plan = KillPlan::default();
+    for id in &dirs {
+        if !plain_part(id) {
+            plan.rows.push(KillCase {
+                against: format!("specialists/{id}"),
+                note: "the specialist's directory is no plain name".into(),
+                ..KillCase::default()
+            });
+            continue;
+        }
+        plan_specialist(git, view, subject, id, &tree, &mut plan)?;
+    }
+    // Each judge's `threshold_from` bound, read at the integration head, as the selection's are.
+    let at = sha7(&view.integration);
+    let mut unread: BTreeMap<String, String> = BTreeMap::new();
+    for (name, d) in &plan.items {
+        let Some(f) = &d.threshold_from else { continue };
+        let bound = match git.show_file(&view.integration, &f.path) {
+            Ok(Some(text)) => caster_state::proof::threshold_value(&f.path, &text, &f.key),
+            Ok(None) => Err(format!("{} is not a file at {at}", f.path)),
+            Err(e) => Err(format!("{}: {}", e.code.as_str(), e.message)),
+        };
+        match bound {
+            Ok(b) => {
+                plan.bounds.insert(name.clone(), b);
+            }
+            Err(why) => {
+                unread.insert(name.clone(), why);
+            }
+        }
+    }
+    for row in plan.rows.iter_mut().filter(|r| r.note.is_empty()) {
+        if let Some(why) = unread.get(&row.item) {
+            row.note = format!("its threshold_from does not read: {why}");
+        }
+    }
+    Ok(plan)
+}
+
+/// The rows of specialist `id` (module docs): each armed judge of its candidate exam that reads `{from}` against each
+/// golden directory of its source item (`golden/<from>` or `golden/<from>@...`) and each known-bad of its own
+/// (`known-bad/<item>/<name>`, a file or a directory), and each mutant spec of an armed judge, made from a golden of
+/// its source item. Rows that cannot run, recorded with why: a known-bad or a spec of an armed judge that reads no
+/// `{from}`, a spec whose golden is not its source item's, and a known-bad or a spec that names no item of the
+/// candidate exam or the rubric. An item that is no armed judge takes no row: an exam change that arms it runs the
+/// table again, and the static ratchet refuses one that disarms it.
+fn plan_specialist(
+    git: &caster_io::gitx::Git,
+    view: &ProofView,
+    subject: &str,
+    id: &str,
+    tree: &[caster_io::gitx::TreeFile],
+    plan: &mut KillPlan,
+) -> Result<(), CasterError> {
+    let proof = format!("specialists/{id}/proof/");
+    let exam_file = caster_formats::exam::exam_path(id);
+    let Some(entry) = tree.iter().find(|f| f.path == exam_file) else {
+        return Ok(());
+    };
+    plan.exams.push(exam_file.clone());
+    let read = |path: &str, entry: &caster_io::gitx::TreeFile| -> Result<Result<String, String>, CasterError> {
+        if !matches!(entry.mode.as_str(), "100644" | "100755") {
+            return Ok(Err("is not a regular file".into()));
+        }
+        Ok(match git.show_file(subject, path)? {
+            Some(t) if t.len() as u64 <= caster_formats::exam::EXAM_MAX_BYTES => Ok(t),
+            Some(_) => Err(format!("is over {} bytes", caster_formats::exam::EXAM_MAX_BYTES)),
+            None => Err("cannot be read".into()),
+        })
+    };
+    let refused = |against: &str, why: String| KillCase {
+        against: against.to_string(),
+        note: why,
+        ..KillCase::default()
+    };
+    let exam = match read(&exam_file, entry)?
+        .and_then(|t| caster_formats::exam::parse(&t).map_err(|e| format!("does not parse: {e}")))
+    {
+        Ok(exam) => exam,
+        Err(why) => {
+            plan.rows.push(refused(&exam_file, format!("the candidate exam {why}")));
+            return Ok(());
+        }
+    };
+    // The subject's goldens, by directory under `golden/`, and its known-bads, by item then case.
+    let mut golden: BTreeMap<String, Case> = BTreeMap::new();
+    let mut known: BTreeMap<String, BTreeMap<String, Case>> = BTreeMap::new();
+    for f in tree {
+        let Some(rest) = f.path.strip_prefix(&proof) else {
+            continue;
+        };
+        if let Some((dir, rel)) = rest.strip_prefix("golden/").and_then(|r| r.split_once('/')) {
+            golden
+                .entry(dir.to_string())
+                .or_insert_with(|| Case::new(format!("golden/{dir}")))
+                .add(f, rel);
+        } else if let Some((item, inner)) = rest.strip_prefix("known-bad/").and_then(|r| r.split_once('/')) {
+            let (name, rel) = inner.split_once('/').unwrap_or((inner, inner));
+            known
+                .entry(item.to_string())
+                .or_default()
+                .entry(name.to_string())
+                .or_insert_with(|| Case::new(format!("known-bad/{item}/{name}")))
+                .add(f, rel);
+        }
+    }
+    // A known-bad or a mutant spec names an item of the candidate exam or of the rubric (whose own are the reviewer's,
+    // with no row): one that names neither, a typo or another spelling, is a row that does not hold, so nothing the
+    // slice adds is left unjudged without a word.
+    let rubric: Vec<String> = match tree.iter().find(|f| f.path == caster_formats::rubric::rubric_path(id)) {
+        Some(entry) => read(&entry.path, entry)?
+            .ok()
+            .and_then(|t| caster_formats::rubric::parse(&t).ok())
+            .map(|r| r.item.into_iter().map(|i| i.id).collect())
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let named = |item: &str| exam.items.contains_key(item) || rubric.iter().any(|r| r == item);
+    for (item, cases) in known.iter().filter(|(item, _)| !named(item)) {
+        for c in cases.values() {
+            plan.rows.push(refused(
+                &c.against,
+                format!("{item} is no item of the candidate exam or the rubric"),
+            ));
+        }
+    }
+    let row = |plan: &mut KillPlan, item: &str, d: &ExamItem, c: &Case, expect: KillExpect| {
+        plan.items.insert(item.to_string(), d.clone());
+        plan.rows.push(KillCase {
+            item: item.to_string(),
+            against: c.against.clone(),
+            expect,
+            args: first_scene(d),
+            files: c.files.clone(),
+            note: c.bad.clone().unwrap_or_default(),
+            ..KillCase::default()
+        });
+    };
+    for (name, d) in exam.items.iter().filter(|(_, d)| armed_judge(d)) {
+        let bads: Vec<&Case> = known.get(name).map(|k| k.values().collect()).unwrap_or_default();
+        if !reads_from(d) {
+            for c in bads {
+                plan.rows.push(refused(
+                    &c.against,
+                    format!("{name} reads no {{from}}: no known-bad can be given to it"),
+                ));
+            }
+            continue;
+        }
+        let source = d.from.trim();
+        for (_, c) in golden.iter().filter(|(dir, _)| of_source(dir, source)) {
+            row(plan, name, d, c, KillExpect::Pass);
+        }
+        for c in bads {
+            row(plan, name, d, c, KillExpect::Fail);
+        }
+    }
+    // The mutant specs: each makes a mutant of its golden, in a copy of the golden's directory, which its item fails.
+    let specs_file = caster_formats::exam::mutants_path(id);
+    let Some(entry) = tree.iter().find(|f| f.path == specs_file) else {
+        return Ok(());
+    };
+    let specs = match read(&specs_file, entry)?
+        .and_then(|t| caster_formats::exam::parse_mutants(&t).map_err(|e| format!("do not parse: {e}")))
+    {
+        Ok(specs) => specs,
+        Err(why) => {
+            plan.rows.push(refused(&specs_file, format!("the mutant specs {why}")));
+            return Ok(());
+        }
+    };
+    let operators = operators(git, &view.integration)?;
+    for (k, m) in specs.mutant.iter().enumerate() {
+        let against = format!("mutants.toml#{}", k + 1);
+        if !named(&m.item) {
+            plan.rows.push(refused(
+                &against,
+                format!("{} is no item of the candidate exam or the rubric", m.item),
+            ));
+            continue;
+        }
+        let Some(d) = exam.items.get(&m.item).filter(|d| armed_judge(d)) else {
+            continue;
+        };
+        if !reads_from(d) {
+            plan.rows.push(refused(
+                &against,
+                format!("{} reads no {{from}}: no mutant can be given to it", m.item),
+            ));
+            continue;
+        }
+        // The mutant starts from a golden of the judge's source item, so it fails for what the operator did, not
+        // for being another item's artifacts.
+        let source = d.from.trim();
+        let of_its_source = m
+            .golden
+            .strip_prefix("golden/")
+            .and_then(|r| r.split_once('/'))
+            .is_some_and(|(dir, _)| of_source(dir, source));
+        if !of_its_source {
+            plan.rows.push(refused(
+                &against,
+                format!(
+                    "its golden {} is not one of {source}'s (golden/{source}/ or golden/{source}@<name>/)",
+                    m.golden
+                ),
+            ));
+            continue;
+        }
+        let (dir, replaces) = m.golden.rsplit_once('/').unwrap_or(("", m.golden.as_str()));
+        let mut c = Case::new(against.clone());
+        let within = format!("{proof}{dir}/");
+        for f in tree.iter().filter(|f| !dir.is_empty() && f.path.starts_with(&within)) {
+            c.add(f, &f.path[within.len()..]);
+        }
+        let golden_path = format!("{proof}{}", m.golden);
+        let mut note = c.bad.clone().unwrap_or_default();
+        if !c.files.iter().any(|(p, _)| *p == golden_path) {
+            note = format!("its golden {} is not a file at the subject", m.golden);
+        }
+        let operator = match operator_of(&operators, &m.op) {
+            Ok(op) => op,
+            Err(why) => {
+                if note.is_empty() {
+                    note = format!("{why} at the integration head {}", sha7(&view.integration));
+                }
+                String::new()
+            }
+        };
+        let mut params = BTreeMap::new();
+        for (name, range) in &m.params {
+            params.insert(name.clone(), draw_param(range)?);
+        }
+        plan.items.insert(m.item.clone(), d.clone());
+        plan.rows.push(KillCase {
+            item: m.item.clone(),
+            against,
+            expect: KillExpect::Fail,
+            args: first_scene(d),
+            files: c.files,
+            mutant: Some(MutantPlan {
+                operator,
+                op: m.op.clone(),
+                golden: m.golden.clone(),
+                replaces: replaces.to_string(),
+                params,
+            }),
+            n: None,
+            note,
+        });
+    }
+    Ok(())
+}
+
+/// The regular files directly under [`MUTATE_DIR`] at the integration head `rev`.
+fn operators(git: &caster_io::gitx::Git, rev: &str) -> Result<Vec<String>, CasterError> {
+    Ok(git
+        .children(rev, MUTATE_DIR)?
+        .into_iter()
+        .filter(|f| matches!(f.mode.as_str(), "100644" | "100755"))
+        .map(|f| f.path)
+        .collect())
+}
+
+/// The operator `op` among `operators`: `<MUTATE_DIR>/<op><ext>` for exactly one instrument extension.
+fn operator_of(operators: &[String], op: &str) -> Result<String, String> {
+    let found: Vec<&String> = caster_state::proof::INSTRUMENT_EXTENSIONS
+        .iter()
+        .map(|ext| format!("{MUTATE_DIR}/{op}{ext}"))
+        .filter_map(|want| operators.iter().find(|p| **p == want))
+        .collect();
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(format!("no operator {MUTATE_DIR}/{op}.<py|ps1|sh|exe>")),
+        _ => Err(format!("more than one operator {MUTATE_DIR}/{op}.*")),
+    }
+}
+
+/// One parameter's value drawn from OS randomness (`caster_adopt::try_nonce`) inside `range`, both ends included: an
+/// integer for an integer range, a number for a number range, written as the operator gets it (no exponent).
+fn draw_param(range: &MutantRange) -> Result<String, CasterError> {
+    let nonce = caster_adopt::try_nonce()?;
+    let r = u64::from_str_radix(nonce.get(..16).unwrap_or_default(), 16)
+        .map_err(|_| CasterError::new(ErrorCode::Internal, "the drawn parameter does not read"))?;
+    match range {
+        MutantRange::Int([a, b]) => {
+            let span = u128::try_from(i128::from(*b) - i128::from(*a) + 1).unwrap_or(1).max(1);
+            let off = i128::try_from(u128::from(r) % span).unwrap_or(0);
+            Ok((i128::from(*a) + off).to_string())
+        }
+        MutantRange::Float([a, b]) => {
+            // 53 random bits, a fraction in [0, 1].
+            let t = (r >> 11) as f64 / ((1u64 << 53) - 1) as f64;
+            Ok(format!("{}", (a + (b - a) * t).clamp(*a, *b)))
+        }
+        _ => Err(CasterError::new(
+            ErrorCode::Usage,
+            "a mutant parameter's range is of a kind this engine does not draw",
+        )),
+    }
+}
+
+/// Whether `bytes` are a Git LFS pointer: a spec line, then an `oid sha256:` line. A kill table judges no pointer
+/// (a known-bad still a pointer would fail its judge for the wrong reason).
+fn lfs_pointer(bytes: &[u8]) -> bool {
+    if bytes.len() > LFS_POINTER_MAX {
+        return false;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    [
+        "version https://git-lfs.github.com/spec/",
+        "version https://hawser.github.com/spec/",
+    ]
+    .iter()
+    .any(|h| text.starts_with(h))
+        && text.lines().any(|l| l.starts_with("oid sha256:"))
+}
+
+/// `dir` removed (a link itself, never what it names) and made again, empty.
+fn fresh(dir: &Path) -> Result<(), CasterError> {
+    if let Ok(m) = std::fs::symlink_metadata(dir) {
+        let gone = if m.is_dir() && !caster_io::fsx::is_link(&m) {
+            std::fs::remove_dir_all(dir)
+        } else {
+            std::fs::remove_file(dir).or_else(|_| std::fs::remove_dir(dir))
+        };
+        gone.map_err(|e| io_err("remove", dir, &e))?;
+    }
+    std::fs::create_dir_all(dir).map_err(|e| io_err("create", dir, &e))
+}
+
+/// A kill table row's run (job item `n`, the plan's row `row`; module docs): its `{from}` made fresh in
+/// `<worktrees>/.proof/tmp/<step>/.case-<n>/` from the subject's blobs, the proof tree prepared for its judge at the
+/// subject (the instruments and the operators restored from the integration head), the mutant made there for a mutant
+/// row, then the judge run. Nothing is kept as evidence. A case that cannot be made is the run's `missing`, with why.
+#[allow(clippy::too_many_arguments)]
+fn run_kill_row(
+    dir: &Path,
+    spec: &JobSpec,
+    job: &ProofJob,
+    n: u32,
+    item: &JobItem,
+    run: &ProofRun,
+    row: u32,
+    ctx: &Ctx,
+    trees: &ProofTrees,
+) -> Result<ProofResult, CasterError> {
+    let mismatch = || {
+        CasterError::new(
+            ErrorCode::Usage,
+            format!("job.json plans no kill row {row} for job item {n}"),
+        )
+    };
+    let kill = job.kill.as_ref().ok_or_else(mismatch)?;
+    let case = kill.rows.get(row as usize).ok_or_else(mismatch)?;
+    if case.n != Some(n) || case.item != run.item || case.args != run.args {
+        return Err(mismatch());
+    }
+    let def = kill.items.get(&case.item).ok_or_else(mismatch)?;
+    let missing = |why: String| {
+        Ok(ProofResult {
+            why,
+            ..ProofResult::default()
+        })
+    };
+    let main_root = Path::new(&job.main_root);
+    let git = caster_io::gitx::Git::open_with(main_root, caster_state::paths::git_env(&ctx.env))?;
+    let tmp = Path::new(&job.worktrees)
+        .join(caster_flow::proof::PROOF_DIR)
+        .join(caster_flow::proof::TMP_DIR)
+        .join(&spec.step);
+    let from = tmp.join(format!(".case-{n}"));
+    fresh(&from)?;
+    let cap = u64::from(job.proof.evidence_cap_mb.max(1)) * 1024 * 1024;
+    let mut total = 0u64;
+    for (path, rel) in &case.files {
+        if !caster_formats::rubric::golden_ok(rel) {
+            return missing(format!("{path} is no path every file system takes as written"));
+        }
+        let Some(bytes) = git.show_bytes(&job.subject, path)? else {
+            return missing(format!("{path} is not a file at the subject"));
+        };
+        if lfs_pointer(&bytes) {
+            return missing(format!(
+                "{path} is still a Git LFS pointer: the kill table judges no pointer"
+            ));
+        }
+        total += bytes.len() as u64;
+        if total > cap {
+            return missing(format!(
+                "its files are over the {} MB evidence cap",
+                job.proof.evidence_cap_mb
+            ));
+        }
+        let to = from.join(rel);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| io_err("create", parent, &e))?;
+        }
+        // Never over another file of the case: two paths this file system reads as one (case, a trailing dot) would
+        // give the judge other files than the commit holds.
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&to)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes));
+        match made {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return missing(format!(
+                    "{path} is another file of the case as this file system reads it"
+                ));
+            }
+            Err(e) => return Err(io_err("write", &to, &e)),
+        }
+    }
+    let pair = [(case.item.as_str(), def)];
+    let harness = Harness {
+        integration: &job.integration,
+        proof: &job.proof,
+        items: &pair,
+    };
+    let prepared = trees.prepare(ProofTree::Headless, &job.subject, &harness)?;
+    // The operator and the judge share the row's one timeout, as the job's watchdog counts one per item.
+    let budget = Duration::from_secs(item.timeout_secs);
+    let began = std::time::Instant::now();
+    if let Some(m) = &case.mutant {
+        // The golden moves out of `{from}` to the operator's input; the mutant takes its place.
+        let golden = from.join(&m.replaces);
+        let input_dir = tmp.join(format!(".golden-{n}"));
+        fresh(&input_dir)?;
+        let input = input_dir.join(
+            Path::new(&m.replaces)
+                .file_name()
+                .map_or_else(|| "golden".into(), std::ffi::OsStr::to_os_string),
+        );
+        std::fs::copy(&golden, &input).map_err(|e| io_err("copy", &golden, &e))?;
+        std::fs::remove_file(&golden).map_err(|e| io_err("remove", &golden, &e))?;
+        let name = format!("mutate-{n}");
+        let call = OperatorCall {
+            step: &spec.step,
+            name: &name,
+            operator: &m.operator,
+            input: &input,
+            output: &golden,
+            params: &m.params,
+            timeout: budget,
+        };
+        let made = trees.run_operator_noting(&prepared, &harness, &call, &mut |pid| jobs::note_running(dir, n, pid));
+        jobs::clear_running(dir);
+        let why = match made? {
+            OperatorEnd::Made => None,
+            OperatorEnd::TimedOut => Some(format!("killed at its timeout, {} minutes", item.timeout_secs / 60)),
+            OperatorEnd::Crashed(how) => Some(how),
+            OperatorEnd::Missing(why) => Some(why),
+            _ => Some("it ended in a way this engine does not read".into()),
+        };
+        if let Some(why) = why {
+            return missing(format!("the operator {} made no mutant: {why}", m.operator));
+        }
+    }
+    let timeout = budget.saturating_sub(began.elapsed());
+    if timeout.is_zero() {
+        return missing("the operator took the row's whole timeout".into());
+    }
+    let call = ItemCall {
+        step: &spec.step,
+        name: &case.item,
+        values: &case.args,
+        from: Some(&from),
+        seed: job.seed,
+        timeout,
+    };
+    let ran = trees.run_item_noting(&prepared, &harness, &call, &mut |pid| jobs::note_running(dir, n, pid));
+    jobs::clear_running(dir);
+    Ok(ended(&ran?.end, item.timeout_secs))
+}
+
+/// A kill row's run judged by the engine against the candidate definition `def` (`bound` its `threshold_from`
+/// value): its result, its value and the words.
+fn kill_judge(def: Option<&ExamItem>, bound: Option<f64>, r: &JobResult) -> (ItemResult, Option<f64>, String) {
+    if let Some(e) = &r.error {
+        return (ItemResult::Missing, None, e.clone());
+    }
+    let Some(p) = &r.proof else {
+        return (ItemResult::Missing, None, "its run recorded no proof result".into());
+    };
+    match p.end {
+        RunEnd::Value => match (p.value, def) {
+            (Some(v), Some(def)) => match caster_state::proof::meets(def, v, bound) {
+                Ok((true, how)) => (ItemResult::Pass, Some(v), how),
+                Ok((false, how)) => (ItemResult::Fail, Some(v), how),
+                Err(why) => (
+                    ItemResult::Missing,
+                    Some(v),
+                    format!("its value cannot be judged: {why}"),
+                ),
+            },
+            _ => (
+                ItemResult::Missing,
+                p.value,
+                "its value or its definition is missing".into(),
+            ),
+        },
+        RunEnd::NotArmed => (ItemResult::NotArmed, None, p.why.clone()),
+        RunEnd::Timeout => (ItemResult::Timeout, None, p.why.clone()),
+        RunEnd::Crash => (ItemResult::Crash, None, p.why.clone()),
+        _ => (ItemResult::Missing, None, p.why.clone()),
+    }
+}
+
+/// The kill table of proof step `rec` from its job's `spec` and `results` (module docs), and the lines of the step's
+/// result; `None` when the job ran none. A row holds when a golden passed, or a known-bad or a mutant failed by a value
+/// off its threshold; anything else shows nothing.
+pub(crate) fn kill_table(rec: &StepRecord, spec: &JobSpec, results: &[JobResult]) -> Option<(KillTable, Vec<String>)> {
+    let job = spec.proof.as_ref()?;
+    let kill = job.kill.as_ref()?;
+    let by_n: BTreeMap<u32, &JobResult> = results.iter().map(|r| (r.n, r)).collect();
+    let mut t = KillTable::default();
+    t.id = job.slice.clone();
+    t.step = rec.step.clone();
+    t.lane_head = job.lane_head.clone();
+    t.integration = job.integration.clone();
+    t.subject = job.subject.clone();
+    t.exam = kill.exams.clone();
+    for case in &kill.rows {
+        let mut row = KillRow::default();
+        row.item = case.item.clone();
+        row.against = case.against.clone();
+        row.expect = case.expect;
+        match case.n.map(|n| (n, by_n.get(&n))) {
+            None => row.note = case.note.clone(),
+            Some((n, None)) => row.note = format!("job item {n} has no result"),
+            Some((_, Some(r))) => {
+                let def = kill.items.get(&case.item);
+                let (result, value, how) = kill_judge(def, kill.bounds.get(&case.item).copied(), r);
+                row.value = value;
+                let how = if how.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {how}")
+                };
+                match (case.expect, result) {
+                    (KillExpect::Pass, ItemResult::Pass) | (KillExpect::Fail, ItemResult::Fail) => row.ok = true,
+                    (KillExpect::Fail, ItemResult::Pass) => row.note = format!("not killed: it passes{how}"),
+                    (KillExpect::Pass, ItemResult::Fail) => row.note = format!("the golden fails{how}"),
+                    (_, other) => row.note = format!("shows nothing: it ended {}{how}", other.as_str()),
+                }
+            }
+        }
+        if let Some(m) = &case.mutant {
+            let mut d = MutantDraw::default();
+            d.against = case.against.clone();
+            d.item = case.item.clone();
+            d.op = m.op.clone();
+            d.golden = m.golden.clone();
+            d.values = m.params.clone();
+            t.params.push(d);
+        }
+        t.rows.push(row);
+    }
+    let held = t.rows.iter().filter(|r| r.ok).count();
+    let mut lines = vec![format!("kill table: {held} of {} rows hold", t.rows.len())];
+    for r in t.rows.iter().filter(|r| !r.ok) {
+        let who = if r.item.is_empty() {
+            "the table"
+        } else {
+            r.item.as_str()
+        };
+        lines.push(format!(
+            "{who} against {} (must {}): {}",
+            r.against,
+            r.expect.as_str(),
+            r.note
+        ));
+    }
+    Some((t, lines))
+}
+
+/// What a proof step records: its receipt and the receipt's lines, unless the job ran only a kill table (nothing
+/// selected), and its kill table with its lines, when it ran one.
+pub(crate) type Records = (Option<(Receipt, Vec<String>)>, Option<(KillTable, Vec<String>)>);
+
+/// What proof step `rec` records from its job's `spec` and `results` ([`Records`]). `Err` as [`receipt`]'s.
+pub(crate) fn records(rec: &StepRecord, spec: &JobSpec, results: &[JobResult]) -> Result<Records, String> {
+    let job = spec.proof.as_ref().ok_or("the step's job is no proof job")?;
+    let receipt = if job.runs.is_empty() && job.kill.is_some() {
+        None
+    } else {
+        Some(receipt(rec, spec, results)?)
+    };
+    Ok((receipt, kill_table(rec, spec, results)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1991,5 +2790,27 @@ mod tests {
         for from in [0, 1, 3, 4] {
             assert!(check_run(3, "a.judge", &judge(from)).is_err(), "from {from}");
         }
+    }
+
+    #[test]
+    fn kill_case_reads_a_git_lfs_pointer_as_one() {
+        let pointer = format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n",
+            "a".repeat(64)
+        );
+        assert!(lfs_pointer(pointer.as_bytes()));
+        assert!(!lfs_pointer(b"version https://git-lfs.github.com/spec/v1\nno oid\n"));
+        assert!(!lfs_pointer(b"a golden\n"));
+        let long = format!("{pointer}{}", "x".repeat(LFS_POINTER_MAX));
+        assert!(!lfs_pointer(long.as_bytes()), "a pointer is small");
+    }
+
+    #[test]
+    fn kill_golden_dir_of_its_source_item() {
+        assert!(of_source("alpha.shot", "alpha.shot"));
+        assert!(of_source("alpha.shot@wide", "alpha.shot"));
+        assert!(!of_source("alpha.shotgun", "alpha.shot"));
+        assert!(!of_source("alpha.other", "alpha.shot"));
+        assert!(!of_source("alpha.shot", ""));
     }
 }

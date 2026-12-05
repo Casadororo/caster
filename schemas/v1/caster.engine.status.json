@@ -708,6 +708,10 @@
         "receipt": {
           "description": "The SHA-256 of the receipt the step recorded, its JSON as the ledger holds it: a `proof.ran` line naming the\nstep counts only with this digest, so a line appended under the step's name with other content does not.",
           "type": "string"
+        },
+        "kill_table": {
+          "description": "The SHA-256 of the kill table the step recorded (`ratchet.ran`, specialists §7.6), its JSON as the ledger holds\nit: a `ratchet.ran` line naming the step counts only with this digest.",
+          "type": "string"
         }
       },
       "required": [

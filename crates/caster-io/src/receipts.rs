@@ -10,6 +10,9 @@
 //!
 //! A slice whose proof failed in two proof-and-fix rounds since it last passed is blocked ([`blocked`], §5.4).
 //!
+//! The kill tables (`ratchet.ran`, §7.6) count the same way, by the digest the step record holds of the line
+//! ([`KillTables::index`], [`kill_table_digest`]).
+//!
 //! It lives here, under the tier-3 crates, because `caster-state` (`next`, the engine's view), `caster-merge` (the
 //! merge gate, `review record`) and `caster-hooks` (the reviewer's record) may not depend on each other.
 
@@ -17,7 +20,7 @@ use crate::gitx::Git;
 use caster_contracts::CasterError;
 use caster_contracts::engine::{StepKind, StepRecord, StepState};
 use caster_contracts::ledger::{Event, LedgerLine};
-use caster_contracts::proof::{ItemResult, Receipt, ReceiptLabel};
+use caster_contracts::proof::{ItemResult, KillTable, Receipt, ReceiptLabel};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -158,6 +161,89 @@ impl Receipts {
             None
         };
         Ok(Standing::Older { receipt: r, moved })
+    }
+}
+
+/// The digest a proof step record keeps of the kill table it recorded (`StepProof::kill_table`): the SHA-256 of the
+/// table's JSON as the ledger holds it, as [`receipt_digest`] is a receipt's. Empty when the table does not
+/// serialize, which no record's digest matches ([`KillTables::index`]).
+pub fn kill_table_digest(t: &KillTable) -> String {
+    serde_json::to_vec(t)
+        .map(|b| crate::fsx::sha256_hex(&b))
+        .unwrap_or_default()
+}
+
+/// The kill tables that count ([`KillTables::index`]), by slice, in ledger order: what the merge's `RATCHET` reads for
+/// a slice that changes exam data, and what tells `next` and the engine that a slice's table already ran.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KillTables {
+    by_slice: BTreeMap<String, Vec<KillTable>>,
+}
+
+impl KillTables {
+    /// Indexes the `ratchet.ran` lines of `ledger` that count: each whose `step` names a done proof step of `steps`
+    /// with the same slice, lane head and integration head, whose record holds the line's [`kill_table_digest`]. Lane
+    /// code can append a line to the ledger (§7.9): one appended under a real step's name with other content, a
+    /// passing table among them, counts for nothing.
+    pub fn index(ledger: &[LedgerLine], steps: &[StepRecord]) -> Self {
+        let done: BTreeMap<&str, &StepRecord> = steps
+            .iter()
+            .filter(|s| s.kind == StepKind::Proof && s.state == StepState::Done)
+            .map(|s| (s.step.as_str(), s))
+            .collect();
+        let mut out = Self::default();
+        for line in ledger {
+            let Event::RatchetRan(t) = &line.event else {
+                continue;
+            };
+            let backed = done.get(t.step.as_str()).is_some_and(|s| {
+                s.slice.as_deref() == Some(t.id.as_str())
+                    && s.proof.as_ref().is_some_and(|p| {
+                        p.lane_head == t.lane_head
+                            && p.integration == t.integration
+                            && !p.kill_table.is_empty()
+                            && p.kill_table == kill_table_digest(t)
+                    })
+            });
+            if backed && !t.lane_head.is_empty() {
+                out.by_slice.entry(t.id.clone()).or_default().push(t.clone());
+            }
+        }
+        out
+    }
+
+    /// Indexes the kill tables that count in the ops dir `ops`, as [`Receipts::read`] does the receipts.
+    pub fn read(ops: &Path) -> Result<Self, CasterError> {
+        let f = crate::ledger::Filter {
+            kinds: vec!["ratchet.ran".into()],
+            ..Default::default()
+        };
+        let lines = crate::ledger::Ledger::open(ops)?.read(&f)?;
+        Ok(Self::index(&lines, &crate::opsfs::read_steps_checked(ops)?))
+    }
+
+    /// Every table of `slice` that counts, oldest first.
+    pub fn of(&self, slice: &str) -> &[KillTable] {
+        self.by_slice.get(slice).map_or(&[], Vec::as_slice)
+    }
+
+    /// The table of `slice` the merge judges for the pair (`lane_head`, `integration`): a table on an older
+    /// integration head ran its instruments, operators and goldens, so it never counts after the head moves. Of the
+    /// tables that count for the pair, the first that does not pass, else the newest: the order of the ledger's lines
+    /// is lane code's to change (§7.9), so an older passing table copied after a failing one decides nothing.
+    pub fn for_pair(&self, slice: &str, lane_head: &str, integration: &str) -> Option<&KillTable> {
+        let pair = self
+            .of(slice)
+            .iter()
+            .filter(|t| t.lane_head == lane_head && t.integration == integration);
+        let mut newest = None;
+        for t in pair {
+            if !t.passed() {
+                return Some(t);
+            }
+            newest = Some(t);
+        }
+        newest
     }
 }
 
@@ -326,5 +412,83 @@ mod tests {
         assert_eq!(steps, ["s3", "s2", "s1"]);
         assert_eq!(idx.of_slice("A1-S1")[0].0, ledger[3].ts, "each with its line's time");
         assert!(idx.of_slice("A1-S3").is_empty());
+    }
+
+    fn table(step: &str, lane: &str, integration: &str, ok: bool) -> KillTable {
+        let mut row = caster_contracts::proof::KillRow::default();
+        row.item = "a1.edge".into();
+        row.against = "known-bad/a1.edge/thin".into();
+        row.ok = ok;
+        let mut t = KillTable::default();
+        t.id = "A1-S1".into();
+        t.step = step.into();
+        t.lane_head = lane.into();
+        t.integration = integration.into();
+        t.rows = vec![row];
+        t
+    }
+
+    fn table_line(t: &KillTable) -> LedgerLine {
+        LedgerLine::new(chrono::Utc::now(), Source::engine(), Event::RatchetRan(t.clone()))
+    }
+
+    fn table_record(t: &KillTable) -> StepRecord {
+        let mut s = StepRecord::default();
+        s.step = t.step.clone();
+        s.kind = StepKind::Proof;
+        s.state = StepState::Done;
+        s.slice = Some(t.id.clone());
+        let mut p = StepProof::default();
+        p.lane_head = t.lane_head.clone();
+        p.integration = t.integration.clone();
+        p.kill_table = kill_table_digest(t);
+        s.proof = Some(p);
+        s
+    }
+
+    #[test]
+    fn io_kill_tables_count_only_with_the_record_holding_their_digest() {
+        let good = table("s1", "L1", "I1", true);
+        let rec = table_record(&good);
+        // Another content under the step's name (a row flipped to ok), another slice, a record not done or of
+        // another kind, or one holding the receipt's digest only: none counts.
+        let mut forged = table("s1", "L1", "I1", false);
+        forged.rows[0].ok = true;
+        forged.rows[0].note = "forged".into();
+        let mut other_slice = rec.clone();
+        other_slice.slice = Some("A1-S2".into());
+        let mut running = rec.clone();
+        running.state = StepState::Running;
+        let mut build = rec.clone();
+        build.kind = StepKind::Build;
+        let mut no_digest = rec.clone();
+        no_digest.proof.as_mut().unwrap().kill_table = String::new();
+        let mut other_pair = rec.clone();
+        other_pair.proof.as_mut().unwrap().integration = "I0".into();
+        for steps in [other_slice, running, build, no_digest, other_pair] {
+            let t = KillTables::index(&[table_line(&good)], &[steps]);
+            assert!(t.of("A1-S1").is_empty(), "{t:?}");
+        }
+        let t = KillTables::index(&[table_line(&forged)], std::slice::from_ref(&rec));
+        assert!(t.of("A1-S1").is_empty(), "{t:?}");
+        let t = KillTables::index(&[table_line(&good)], std::slice::from_ref(&rec));
+        assert_eq!(t.for_pair("A1-S1", "L1", "I1"), Some(&good));
+        // A table of another integration head is not the pair's.
+        assert_eq!(t.for_pair("A1-S1", "L1", "I2"), None);
+        assert_eq!(t.for_pair("A1-S1", "L2", "I1"), None);
+    }
+
+    #[test]
+    fn io_kill_tables_failing_table_of_the_pair_wins_over_order() {
+        let (pass, fail) = (table("s1", "L1", "I1", true), table("s2", "L1", "I1", false));
+        let steps = [table_record(&pass), table_record(&fail)];
+        // The engine's failing table, then the older passing one copied after it.
+        let t = KillTables::index(&[table_line(&pass), table_line(&fail), table_line(&pass)], &steps);
+        assert_eq!(t.of("A1-S1").len(), 3);
+        assert_eq!(t.for_pair("A1-S1", "L1", "I1"), Some(&fail));
+        let newer = table("s3", "L1", "I1", true);
+        let steps = [table_record(&pass), table_record(&newer)];
+        let t = KillTables::index(&[table_line(&pass), table_line(&newer)], &steps);
+        assert_eq!(t.for_pair("A1-S1", "L1", "I1"), Some(&newer));
     }
 }

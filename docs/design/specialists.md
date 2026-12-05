@@ -1074,6 +1074,39 @@ failing artifact (the DPS table, the trace), never a commit.
 - **Instrument changes** show the code diff on the Allow card, never a table that code produced. Only after the owner's
   Allow for that commit does the engine run the kill table and the slice's proof with the allowed instruments.
 
+As built (SP17.a, `crates/caster-engine/src/proof.rs`, `caster_core::proof::kill_table_dir`, the same `RATCHET`): a
+slice whose diff against the integration head changes a specialist's `proof/exam.toml`, `rubric.toml`,
+`mutants.toml` or a file under `golden/` or `known-bad/` (case ignored), and no instrument path, gets the kill table
+in its proof job: rows after the fingerprint and the selection's runs, job items `kill-<n>` of the same worker; with
+nothing selected the job runs the table alone and records no receipt. The candidate exam is the subject's, parsed
+(`EXAM_INVALID` lints it at stage). Rows: each armed judge (§7.3) that reads `{from}` against each golden directory
+of its `from` item (`golden/<from>/` or `golden/<from>@<name>/`, its files given as `{from}`), which it must pass,
+and against each of its own known-bads (`known-bad/<item>/<name>`, a file given as `{from}/<name>`, a directory as
+`{from}`) and mutant specs, which it must fail. Rows that do not hold, with why: a known-bad or spec of a judge that
+reads no `{from}`, a spec whose golden is not under its judge's `golden/<from>[@<name>]/`, and a known-bad or spec that
+names no item of the candidate exam or the rubric. An item that is no armed judge takes none (arming it changes the
+exam, so the table runs again; disarming one is the static ratchet's). Case files are the subject's blobs, written
+fresh to `<worktrees>/.proof/tmp/<step>/.case-<n>/`, never over each other; a link, a submodule, a path not every file
+system takes, two paths this file system reads as one, a Git LFS pointer, or more than `[proof] evidence_cap_mb` leave
+the row without a result. A mutant: the spec's golden is moved out of a copy of its directory, the operator
+`tools/proof/mutate/<op>.<ext>` (one instrument extension, a regular file at the integration head, under the
+instrument paths) runs in the proof tree with `--in <golden> --out <file>` and `--<name> <value>` per parameter, each
+value drawn from OS randomness (`caster_adopt::try_nonce`) inside the spec's inclusive range when the job is planned
+(an integer for an integer range, a number for a number range), recorded, never cached; then the judge runs on the
+copy, the operator and the judge sharing the row's one timeout. Instruments and operators are the integration head's
+(the trusted overlay); judges take no lease. The engine judges each value against the candidate definition
+(`threshold_from` read at the integration head): a row holds when a golden passes or a known-bad or mutant fails; a
+timeout, a crash, no value or an unarmed run shows nothing. The step records `ratchet.ran {id, step, lane_head,
+integration, subject, exam, rows: [{item, against, expect, value, ok, note}], params}` and keeps the line's digest
+(`StepProof::kill_table`); like a receipt, a table counts only so (`caster_io::receipts::KillTables`). A table is
+for its pair (lane head, integration head): `next` wants the proof step until the pair has one, so the table runs
+again when the integration head moves. At `merge stage`, `plan` and `finish`, once the static checks hold, such a slice
+needs the pair's table to pass, and a failing one of the pair decides whatever line follows it (`RATCHET`, recorded at
+the lane head naming the exams; no loosening lifts it). A slice that changes exam data together with an instrument
+path is refused whatever table it has, since the table would run the integration head's instruments; the allowed ones
+are SP17.b's. Not built: the near-miss rule and `unkilled` (SP17.b), known-bads from escapes, the Allow card's table,
+the table in `caster proof show`.
+
 ### 7.7 Why a specialist cannot weaken its own judge
 
 | # | Lock | Strength |

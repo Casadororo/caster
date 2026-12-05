@@ -13,6 +13,10 @@
 //!   `PROOF_STALE` rule: nothing the integration branch changed since touches what its runs depend on, and the
 //!   selection runs nothing it did not). A fix commit moves the lane head, and a merge into the integration branch
 //!   that touches what the proof depends on makes it due again; then only the proof runs (no lane commit, no review).
+//!   A slice whose diff changes exam data (an exam, a rubric, mutant specs, a golden or a known-bad) and no instrument
+//!   path, with no kill table that counts for its lane head on the integration head ([`KillTables::for_pair`]), is
+//!   due too ([`Due::kill`], §7.6): its proof step runs the kill table, with or without a selection, and again after
+//!   the integration head moves.
 //! - **Held** (SP14.c). An exam at the integration head that cannot be used (no exam to the readers, or lint
 //!   findings against the config committed there: `caster_core::proof::unusable`) guards the work of its front and
 //!   its items (`caster_core::proof::Unusable::guards`). A slice whose work it guards is held, never due: its review
@@ -45,7 +49,8 @@ use caster_op::Ctx;
 use std::collections::BTreeMap;
 
 pub use caster_core::proof::{
-    ProofLine, Reason, RefusedLine, SelectedRun, Selection, Unusable, meets, select, threshold_value, threshold_words,
+    INSTRUMENT_EXTENSIONS, ProofLine, Reason, RefusedLine, SelectedRun, Selection, Unusable, kill_table_dir, meets,
+    select, threshold_value, threshold_words,
 };
 
 /// The directory of every specialist at the root of a project.
@@ -53,7 +58,7 @@ const SPECIALISTS: &str = "specialists";
 
 /// The receipts that count and the digest a proof step record keeps of its receipt: one reading for `next`, the
 /// engine and the merge (`caster_io::receipts`).
-pub use caster_io::receipts::{Blocked, Receipts, Standing, blocked, receipt_digest};
+pub use caster_io::receipts::{Blocked, KillTables, Receipts, Standing, blocked, kill_table_digest, receipt_digest};
 
 /// The title of a block's owner card: the slice and the first lane head of the block, so a block lifted by a passing
 /// receipt and come back is a new card, and one block is one card.
@@ -102,8 +107,13 @@ pub(crate) fn blocks(
 pub struct Due {
     /// The lane head to measure, a full SHA.
     pub lane_head: String,
-    /// What runs ([`select`]): never empty, unless [`Due::error`] says why it could not be read.
+    /// What runs ([`select`]): never empty unless [`Due::kill`] is set (only the kill table runs), or
+    /// [`Due::error`] says why it could not be read.
     pub selection: Selection,
+    /// The step also runs the kill table of the slice's candidate exams (specialists §7.6): its diff changes an exam,
+    /// a rubric, mutant specs, a golden or a known-bad ([`caster_core::proof::kill_table_dir`]) and no instrument
+    /// path, and no table counts for its lane head on the integration head yet ([`KillTables::for_pair`]).
+    pub kill: bool,
     /// Why the selection could not be read (`<CODE>: <message>`), else empty: the step fails with it.
     pub error: String,
 }
@@ -144,8 +154,13 @@ impl ProofView {
         }
         let n = d.selection.runs.len() + d.selection.refused.len();
         let runs = if n == 1 { "run" } else { "runs" };
+        let what = match (n, d.kill) {
+            (0, _) => "the kill table of its exam changes, none ran".to_string(),
+            (_, true) => format!("{n} proof {runs} and the kill table of its exam changes, no receipt"),
+            _ => format!("{n} proof {runs}, no receipt"),
+        };
         Some(format!(
-            "lane at {} on {}: {n} proof {runs}, no receipt",
+            "lane at {} on {}: {what}",
             sha7(&d.lane_head),
             sha7(&self.integration)
         ))
@@ -228,9 +243,29 @@ pub fn selection_of(
     slice: &SliceState,
 ) -> Result<Selection, caster_contracts::CasterError> {
     let paths = git.slice_paths(integration, lane_head)?;
+    selection_over(git, cfg, exams, integration, &paths, slice)
+}
+
+/// [`selection_of`] over the slice's diff `paths`, read once by the caller.
+fn selection_over(
+    git: &Git,
+    cfg: &ProjectConfig,
+    exams: &BTreeMap<String, Exam>,
+    integration: &str,
+    paths: &[String],
+    slice: &SliceState,
+) -> Result<Selection, caster_contracts::CasterError> {
     let class = slice.facts.planned.as_ref().map_or("", |p| p.class.as_str());
     let lines = brief_at(git, cfg, integration, slice)?;
-    Ok(select(cfg, exams, &paths, class, &lines))
+    Ok(select(cfg, exams, paths, class, &lines))
+}
+
+/// Whether a slice whose diff is `paths` needs a kill table (specialists §7.6): it changes exam data
+/// ([`caster_core::proof::kill_table_dir`]) and no instrument path of `cfg`. One that changes both gets none until
+/// the owner's Allow can bind the new instruments (SP17.b): the merge refuses it `RATCHET`.
+pub fn kill_needed(cfg: &ProjectConfig, paths: &[String]) -> bool {
+    paths.iter().any(|p| caster_core::proof::kill_table_dir(p).is_some())
+        && caster_core::proof::instrument_changes(cfg, paths).is_empty()
 }
 
 /// The `proof:` lines of the slice's brief as committed at `integration` ([`brief_lines`]); none without one.
@@ -310,6 +345,8 @@ fn candidate(s: &SliceState) -> bool {
 /// merges without it either. Exams git cannot list, or a slice's selection git cannot read, make the slice due with
 /// the reason ([`Due::error`]), never not due. A slice whose work an exam at the integration head that cannot be used
 /// guards is held ([`ProofView::held`]), never due: its items cannot run, and the merge refuses it (`EXAM_INVALID`).
+/// A slice that changes exam data with no kill table for its lane head is due for the table ([`Due::kill`]), even
+/// when nothing is selected or no exam is at the integration head yet (a specialist's first exam).
 pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Receipts) -> ProofView {
     let mut v = ProofView::default();
     let Ok(p) = ctx.project() else {
@@ -325,7 +362,8 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
         return v;
     };
     let read = match exams_read_at(&git, &head) {
-        Ok(x) if x.is_empty() => return v,
+        // No exam and no specialist: nothing selects, and no slice can bring exam data the merge would take.
+        Ok(x) if x.is_empty() && p.config.specialists.is_empty() => return v,
         Ok(x) => Ok(x),
         Err(e) => Err(format!("{}: {}", e.code.as_str(), e.message)),
     };
@@ -344,6 +382,12 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
         .unwrap_or_default();
     for s in slices.iter().filter(|s| candidate(s)) {
         let lane = s.facts.lane_head.clone().unwrap_or_default();
+        let failed = |error: String| Due {
+            lane_head: lane.clone(),
+            selection: Selection::default(),
+            kill: false,
+            error,
+        };
         if !v.invalid.is_empty() {
             match held_by(&git, &cfg, &v.invalid, &head, &lane, s) {
                 Ok(by) if by.is_empty() => {}
@@ -352,41 +396,49 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
                     continue;
                 }
                 Err(e) => {
-                    let due = Due {
-                        lane_head: lane,
-                        selection: Selection::default(),
-                        error: format!("{}: {}", e.code.as_str(), e.message),
-                    };
-                    v.due.insert(s.id.raw.clone(), due);
+                    v.due
+                        .insert(s.id.raw.clone(), failed(format!("{}: {}", e.code.as_str(), e.message)));
                     continue;
                 }
             }
         }
-        if receipts.for_pair(&s.id.raw, &lane, &head).is_some() {
-            continue;
-        }
-        let read = match &exams {
-            // No usable exam selects nothing, and the merge needs no receipt then.
-            Ok(x) if x.is_empty() => continue,
-            Ok(x) => selection_of(&git, &cfg, x, &head, &lane, s)
-                .and_then(|sel| {
-                    let stands =
-                        !sel.is_empty() && older_stands(&git, &cfg, x, receipts, &s.id.raw, &lane, &head, &sel)?;
-                    Ok((sel, stands))
-                })
-                .map_err(|e| format!("{}: {}", e.code.as_str(), e.message)),
-            Err(e) => Err(e.clone()),
+        let paths = match git.slice_paths(&head, &lane) {
+            Ok(paths) => paths,
+            Err(e) => {
+                v.due
+                    .insert(s.id.raw.clone(), failed(format!("{}: {}", e.code.as_str(), e.message)));
+                continue;
+            }
+        };
+        let kill = kill_needed(&cfg, &paths) && e.kill_tables.for_pair(&s.id.raw, &lane, &head).is_none();
+        let read = if receipts.for_pair(&s.id.raw, &lane, &head).is_some() {
+            Ok(None)
+        } else {
+            match &exams {
+                // No usable exam selects nothing, and the merge needs no receipt then.
+                Ok(x) if x.is_empty() => Ok(None),
+                Ok(x) => selection_over(&git, &cfg, x, &head, &paths, s)
+                    .and_then(|sel| {
+                        let stands =
+                            !sel.is_empty() && older_stands(&git, &cfg, x, receipts, &s.id.raw, &lane, &head, &sel)?;
+                        Ok((!sel.is_empty() && !stands).then_some(sel))
+                    })
+                    .map_err(|e| format!("{}: {}", e.code.as_str(), e.message)),
+                Err(e) => Err(e.clone()),
+            }
         };
         let due = match read {
-            Ok((selection, stands)) if selection.is_empty() || stands => continue,
-            Ok((selection, _)) => Due {
+            Ok(None) if !kill => continue,
+            Ok(selection) => Due {
                 lane_head: lane,
-                selection,
+                selection: selection.unwrap_or_default(),
+                kill,
                 error: String::new(),
             },
             Err(error) => Due {
                 lane_head: lane,
                 selection: Selection::default(),
+                kill,
                 error,
             },
         };

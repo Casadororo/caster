@@ -1387,6 +1387,11 @@ export interface StepProof {
    * step counts only with this digest, so a line appended under the step's name with other content does not.
    */
   receipt?: string;
+  /**
+   * The SHA-256 of the kill table the step recorded (`ratchet.ran`, specialists §7.6), its JSON as the ledger holds
+   * it: a `ratchet.ran` line naming the step counts only with this digest.
+   */
+  kill_table?: string;
 }
 
 /** `@ops/engine/steps/<step>.json`: one unit of the engine's work (engine §3). */

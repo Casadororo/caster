@@ -96,6 +96,9 @@ pub struct Evidence {
     /// The proof receipts that count ([`proof::Receipts::index`] over the ledger and the step records), indexed once
     /// per evidence read.
     pub receipts: proof::Receipts,
+    /// The kill tables that count ([`proof::KillTables::index`], `ratchet.ran`, specialists §7.6), indexed with the
+    /// receipts.
+    pub kill_tables: proof::KillTables,
     /// One line per source that could not be read ("git: ...").
     pub errors: Vec<String>,
 }

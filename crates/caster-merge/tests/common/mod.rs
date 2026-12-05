@@ -215,6 +215,80 @@ impl World {
         caster_io::opsfs::write_json(&path, &rec).unwrap();
     }
 
+    /// What the engine's proof step leaves for a kill table (§7.6): its `ratchet.ran` line, then its done step record
+    /// (named by the table's `step`) holding the pair and the line's digest, so the table counts
+    /// (`caster_io::receipts::KillTables::index`).
+    pub fn kill_step(&self, table: caster_contracts::proof::KillTable) {
+        use caster_contracts::engine::{StepKind, StepProof, StepRecord, StepState};
+        let mut pair = StepProof::default();
+        pair.lane_head = table.lane_head.clone();
+        pair.integration = table.integration.clone();
+        pair.subject = table.subject.clone();
+        pair.kill_table = caster_io::receipts::kill_table_digest(&table);
+        let mut rec = StepRecord::default();
+        rec.v = 1;
+        rec.step = table.step.clone();
+        rec.kind = StepKind::Proof;
+        rec.slice = Some(table.id.clone());
+        rec.state = StepState::Done;
+        rec.proof = Some(pair);
+        self.ratchet_ran(table);
+        let path = caster_io::opsfs::steps_dir(&self.ops).join(format!("{}.json", rec.step));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        caster_io::opsfs::write_json(&path, &rec).unwrap();
+    }
+
+    /// Appends a `ratchet.ran` line to the ledger, as the engine records one, with no step record behind it.
+    pub fn ratchet_ran(&self, table: caster_contracts::proof::KillTable) {
+        Ledger::open(&self.ops)
+            .unwrap()
+            .append_at(fakes::epoch(), Event::RatchetRan(table), Source::engine())
+            .unwrap();
+    }
+
+    /// A kill table of `id` at the lane head `sha` (step `step`), each row of `rows` an (item, against, ok) triple.
+    pub fn kill_table(
+        &self,
+        id: &str,
+        sha: &str,
+        step: &str,
+        rows: &[(&str, &str, bool)],
+    ) -> caster_contracts::proof::KillTable {
+        use caster_contracts::proof::{KillExpect, KillRow, KillTable};
+        let mut t = KillTable::default();
+        t.id = id.into();
+        t.step = step.into();
+        t.lane_head = sha.into();
+        t.integration = self.repo.git(&["rev-parse", "main"]).trim().to_string();
+        t.subject = sha.into();
+        t.exam = vec![ALPHA_EXAM_PATH.into()];
+        t.rows = rows
+            .iter()
+            .map(|(item, against, ok)| {
+                let mut r = KillRow::default();
+                r.item = (*item).into();
+                r.against = (*against).into();
+                r.expect = if against.contains("golden") {
+                    KillExpect::Pass
+                } else {
+                    KillExpect::Fail
+                };
+                r.value = Some(if *ok { 0.0 } else { 1.0 });
+                r.ok = *ok;
+                r
+            })
+            .collect();
+        t
+    }
+
+    /// A passing kill table of `id` at its lane head `sha`, recorded as the engine's proof step does: what lets a slice
+    /// that changes exam data stage (`RATCHET`, §7.6).
+    pub fn killed(&self, id: &str, sha: &str) {
+        let step = format!("20260101-002-proof-{id}-{}", &sha[..8.min(sha.len())]);
+        let t = self.kill_table(id, sha, &step, &[("alpha.edge", "golden/alpha.shot", true)]);
+        self.kill_step(t);
+    }
+
     /// The commit the latest `merge.refused` of `id` records, empty when there is none.
     pub fn refused_sha(&self, id: &str) -> String {
         self.ledger()

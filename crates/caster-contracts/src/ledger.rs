@@ -295,6 +295,9 @@ pub enum Event {
     /// A proof step's receipt (`caster.receipt/1`, docs/design/specialists.md §7.3 step 9).
     #[serde(rename = "proof.ran")]
     ProofRan(crate::proof::Receipt),
+    /// A proof step's kill table of a candidate exam (docs/design/specialists.md §7.6, lock 5 of §7.7).
+    #[serde(rename = "ratchet.ran")]
+    RatchetRan(crate::proof::KillTable),
     /// A commit the engine made on the integration branch from an owner act (docs/design/specialists.md §3.4, §7.6).
     #[serde(rename = "engine.committed")]
     EngineCommitted(EngineCommitted),
@@ -336,6 +339,7 @@ impl Event {
             Self::RequestPlanned(_) => "request.planned",
             Self::RequestAnswered(_) => "request.answered",
             Self::ProofRan(_) => "proof.ran",
+            Self::RatchetRan(_) => "ratchet.ran",
             Self::EngineCommitted(_) => "engine.committed",
             Self::Other => "other",
         }

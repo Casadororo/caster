@@ -256,6 +256,10 @@ pub struct StepProof {
     /// step counts only with this digest, so a line appended under the step's name with other content does not.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub receipt: String,
+    /// The SHA-256 of the kill table the step recorded (`ratchet.ran`, specialists §7.6), its JSON as the ledger holds
+    /// it: a `ratchet.ran` line naming the step counts only with this digest.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kill_table: String,
 }
 
 /// The worker of a job step (specialists §7.3, engine §3.4): the `caster-engine job` process the engine started

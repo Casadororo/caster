@@ -1,5 +1,6 @@
 //! A specialist's proof: the exam, `specialists/<id>/proof/exam.toml` (`caster.exam/1`, docs/design/specialists.md
-//! §3.3), and the receipt of a proof step, the ledger line `proof.ran` (`caster.receipt/1`, §7.3 step 9).
+//! §3.3), the receipt of a proof step, the ledger line `proof.ran` (`caster.receipt/1`, §7.3 step 9), and the kill
+//! table of a candidate exam, the ledger line `ratchet.ran` (§7.6).
 //!
 //! The rubric (`rubric.toml`) and the mutant specs (`mutants.toml`) of the same directory are read here too, with
 //! no schema: their changes are the ratchet's (§7.6).
@@ -410,6 +411,107 @@ pub struct FingerprintLine {
     /// The command as the config writes it.
     pub command: String,
     pub output: String,
+}
+
+/// `ratchet.ran` (docs/design/specialists.md §7.6, lock 5 of §7.7): the kill table a proof step ran for a slice that
+/// changes a specialist's exam, rubric, known-bads, mutant specs or goldens. Every armed judge item of the candidate
+/// exam (the would-be merge commit's) that reads another item's artifacts (`{from}`) ran against each golden of that
+/// item, which it must pass, and each known-bad and mutant of its own, which it must fail: a value the engine judged
+/// off its threshold. The instruments and the operators that made the mutants are the integration head's. Lane code
+/// can append a line to the ledger (§7.9), so a table counts only with a done `proof` step record of the same slice,
+/// lane head and integration head holding its digest (`StepProof::kill_table`), which `step` names. A table passes when
+/// every row is `ok`: one with no row passes, since nothing is there to kill.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct KillTable {
+    /// The slice.
+    pub id: String,
+    /// The proof step that ran it, by step ID.
+    pub step: String,
+    /// The lane head measured, a full SHA.
+    pub lane_head: String,
+    /// The integration head whose instruments and operators ran, a full SHA.
+    pub integration: String,
+    /// The would-be merge commit the candidate exams, goldens and known-bads were read at, a full SHA.
+    pub subject: String,
+    /// The candidate exams, by path (`specialists/<id>/proof/exam.toml`): one per specialist whose proof files the
+    /// slice changes and that has an exam at the subject.
+    pub exam: Vec<String>,
+    /// Each row, in the order they ran.
+    pub rows: Vec<KillRow>,
+    /// What each mutant was made with: the parameters drawn for this run from OS randomness.
+    pub params: Vec<MutantDraw>,
+}
+
+impl KillTable {
+    /// Whether every row is `ok`.
+    pub fn passed(&self) -> bool {
+        self.rows.iter().all(|r| r.ok)
+    }
+}
+
+/// One row of a kill table: a judge item against one golden, known-bad or mutant.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct KillRow {
+    /// The judge item, `<specialist>.<name>`.
+    pub item: String,
+    /// What it ran against, under the specialist's `proof/` directory: a golden's directory (`golden/<item>`), a
+    /// known-bad (`known-bad/<item>/<name>`), or a mutant spec (`mutants.toml#<n>`, the spec's place in the file,
+    /// from 1).
+    pub against: String,
+    /// What the judge must do: pass a golden, fail a known-bad or a mutant.
+    pub expect: KillExpect,
+    /// The value its `result.json` gave, when one was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    /// The row holds: a golden passed, or a known-bad or mutant failed by a value off the threshold (a timeout, a
+    /// crash or a missing result shows nothing, and is not `ok`).
+    pub ok: bool,
+    /// Why it does not hold, in one line, when the engine knows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// What a kill table row expects of its judge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum KillExpect {
+    /// A golden: the judge passes it.
+    Pass,
+    /// A known-bad or a mutant: the judge fails it.
+    #[default]
+    Fail,
+}
+
+impl KillExpect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+        }
+    }
+}
+
+/// The parameters one mutant was made with (`ratchet.ran`'s `params`): drawn per run inside the spec's ranges, an
+/// integer range giving an integer and a number range a number, and handed to the operator as `--<name> <value>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MutantDraw {
+    /// The row's `against`: `mutants.toml#<n>`.
+    pub against: String,
+    /// The item the mutant must fail.
+    pub item: String,
+    /// The operator, by name.
+    pub op: String,
+    /// The golden it started from, under the specialist's `proof/` directory.
+    pub golden: String,
+    /// Each parameter's value, as the operator was given it.
+    pub values: BTreeMap<String, String>,
 }
 
 /// `manifest.json` of one run's evidence, `@ops/evidence/<ID>/<subject>/<run>/` (docs/design/specialists.md §7.4):
