@@ -1109,6 +1109,22 @@ failing artifact (the DPS table, the trace), never a commit.
   hashed after the tree is killed; the engine computes pass; receipts only for jobs it started; approval acts (Allow,
   accept, certify) from a prompt or the app refused while a proof job runs ("espera a prova terminar, ~4 min"). The real
   fix, a separate low-privilege Windows account for agent steps and proof jobs, is later work.
+
+  As built (SP18.c): `caster_core::owner::APPROVAL_ACTS` is the one list (today `allow_protected`; SP19.b adds
+  `accept`), and `waits_for_proof` refuses an approval from any provenance but `tty`.
+  `caster_io::proofjob::running_proof` (in caster-io so the hook shares it; `caster_state::engine` re-exports it) is
+  the one reading of "a proof job
+  runs": each proof step record's worker and its `running.json` item, by pid and start time, and the steps
+  `state.json` lists as running whose record does not read, when their `job.json` is a proof job's; a stale record or
+  state never holds the owner up, and a worker a stopped engine left running still counts, as does, for two minutes
+  after its start, a running record whose worker pid the engine has not recorded yet. The UserPromptSubmit hook
+  refuses the typed act after its shape checks and before the ops lock; the app refuses before its dialog, and the
+  op (`owner_act_line`) again right before it records, so a job that starts while the dialog is open still refuses it
+  (`RUN_ACTIVE`). The reply and the error say why, with the wait in the owner's words (`espera a prova terminar,
+  ~4 min` in pt-BR, `wait for the proof to finish, ~4 min` otherwise; `caster_core::owner::proof_wait`): each item
+  left counts its duration in the newest of the ten earlier proof jobs that ran an item of its name to exit 0, or its
+  timeout, and the item under way what is left of it. They name no step or slice (record text lane code can write
+  never reaches the session), and say that the terminal form does not wait. Nothing is recorded.
 - **Caches** kept between proof runs are written by lane-built code, so they are cleared on every fingerprint change
   and weekly.
 - **Product code can special-case measurement** (detect the capture camera). Run-time variation, review's Goodhart lens,

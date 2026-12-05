@@ -391,6 +391,30 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// The start time a process recorded at its spawn and its start time now may differ by this much (seconds), as
+/// `caster-claude`'s process watch allows.
+const START_SKEW_SECS: u64 = 2;
+
+/// When a process started, in Unix seconds; `None` when it does not run (or is a zombie) or the process table
+/// cannot be read. With the pid it tells one process from a later one that reuses the pid.
+pub fn process_started(pid: u32) -> Option<u64> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+    if pid == 0 {
+        return None;
+    }
+    let mut sys = System::new().ok()?;
+    let p = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[p]), true, ProcessRefreshKind::nothing());
+    let proc = sys.process(p)?;
+    (!matches!(proc.status(), ProcessStatus::Zombie | ProcessStatus::Dead)).then(|| proc.start_time())
+}
+
+/// Whether `pid` runs and started at `started` (Unix seconds, within 2 s): the engine's check of a job's worker and
+/// item (`caster-engine`'s `process_matches`), for readers below it. A start time of 0 never matches.
+pub fn process_matches(pid: u32, started: u64) -> bool {
+    started != 0 && process_started(pid).is_some_and(|at| at.abs_diff(started) <= START_SKEW_SECS)
+}
+
 /// The program names of agent hosts: a process below one of them runs for an agent, whatever its environment
 /// says. `node` and `bun` count only when their command line names the agent's npm package.
 const AGENT_HOSTS: &[&str] = &["claude", "claude-code", "codex", "kimi"];

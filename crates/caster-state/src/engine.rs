@@ -1,14 +1,16 @@
 //! The engine's files under `@ops/engine/` (docs/design/engine.md §2, §3), as the CLI, the status card and the
 //! engine itself read them: the lock and its live-pid rule, `state.json`, the step records, the stop request, the
-//! one-time start token, and the job directories with their one-time tokens (§3.4). The engine process (crate
-//! `caster-engine`) writes the lock, the state, the steps and the jobs; `engine start` writes the start token and
-//! `engine stop` the request.
+//! one-time start token, and the job directories with their one-time tokens (§3.4), and from them whether a proof
+//! job runs, which approval acts from a prompt or the app wait for (docs/design/specialists.md §7.9). The engine
+//! process (crate `caster-engine`) writes the lock, the state, the steps and the jobs; `engine start` writes the
+//! start token and `engine stop` the request.
 
 use caster_contracts::config::ProjectConfig;
 use caster_contracts::engine::{
     EngineLock, EnginePlan, EngineState, EngineStatus, EngineStepItem, EngineSummary, EngineWord, PausedSpecialist,
     StepRecord, StepState, WaitingStep,
 };
+use caster_contracts::ledger::{ActKind, Provenance};
 use caster_contracts::state::HeldSpecialist;
 use caster_contracts::{CasterError, ErrorCode};
 use caster_io::opsfs;
@@ -106,8 +108,6 @@ pub fn pause_line(p: &PausedSpecialist) -> String {
 pub use caster_io::opsfs::{ENGINE_DIR, STEPS_DIR, read_steps, read_steps_checked, step_order, steps_dir};
 /// The lock file in the engine's directory.
 pub const LOCK_FILE: &str = "engine.lock";
-/// The state file.
-pub const STATE_FILE: &str = "state.json";
 /// The stop request `engine stop` writes and the engine consumes.
 pub const STOP_FILE: &str = "stop.json";
 /// The one-time token `engine start` writes and the engine it starts consumes.
@@ -118,16 +118,13 @@ pub const LOG_FILE: &str = "engine.log";
 pub const PLAN_FILE: &str = "plan.json";
 /// How long a start token stays valid: `engine start` waits for the engine far less.
 pub const START_TOKEN_TTL_SECS: i64 = 120;
-/// The job directories (engine §3.4): `jobs/<step>/`, one per job step.
-pub const JOBS_DIR: &str = "jobs";
-/// A job's items, as the engine wrote them.
-pub const JOB_FILE: &str = "job.json";
+/// The state file (`STATE_FILE`); the job directories (engine §3.4), `jobs/<step>/` (`JOBS_DIR`), one per job step,
+/// with the job's items (`JOB_FILE`), its results, `results/<n>.json` (`JOB_RESULTS_DIR`, one per finished item,
+/// `n` counting from 1) and the item its worker runs now, `{n, pid, pid_started}` (`JOB_RUNNING_FILE`): in caster-io,
+/// which reads them to tell whether a proof job runs ([`running_proof`]).
+pub use caster_io::proofjob::{JOB_FILE, JOB_RESULTS_DIR, JOB_RUNNING_FILE, JOBS_DIR, STATE_FILE};
 /// A job's one-time token, which its worker consumes before it runs anything.
 pub const JOB_TOKEN_FILE: &str = "token.json";
-/// A job's results: `results/<n>.json`, one per finished item, `n` counting from 1.
-pub const JOB_RESULTS_DIR: &str = "results";
-/// The item a job's worker runs now: `{n, pid, pid_started}`.
-pub const JOB_RUNNING_FILE: &str = "running.json";
 /// How long a job token stays valid: the engine starts the worker right after it writes the token.
 pub const JOB_TOKEN_TTL_SECS: i64 = 120;
 
@@ -224,6 +221,36 @@ pub fn read_state(ops: &Path) -> Option<EngineState> {
 
 pub fn read_step(ops: &Path, step: &str) -> Option<StepRecord> {
     opsfs::read_json(&step_path(ops, step))
+}
+
+/// The proof job that runs now, with about how long it has left (docs/design/specialists.md §7.9): one reading, in
+/// caster-io so the UserPromptSubmit hook shares it, of the step records and `state.json`, each job's worker and
+/// item checked by pid and start time ([`caster_io::proofjob::running_proof`]).
+pub use caster_io::proofjob::{RunningProof, running_proof};
+
+/// The refusal of an owner act of `kind` recorded from `from` while a proof job runs (docs/design/specialists.md
+/// §7.9), or `None`: an approval act from anywhere but the terminal ([`caster_core::owner::waits_for_proof`]),
+/// `RUN_ACTIVE`, with the wait in the owner's words and the act's terminal form, which does not wait
+/// ([`caster_core::owner::proof_wait_reason`]). The app reads it before its dialog and the owner ops right before they
+/// write the act's line, so a job that starts while the dialog is open still refuses the act.
+pub fn approval_refusal(
+    p: &ProjectHandle,
+    kind: ActKind,
+    from: &Provenance,
+    now: DateTime<Utc>,
+) -> Option<CasterError> {
+    if !caster_core::owner::waits_for_proof(kind, from) {
+        return None;
+    }
+    let job = running_proof(&p.ops_dir, now)?;
+    let loc = caster_core::locale::resolve(&p.config);
+    Some(
+        CasterError::new(
+            ErrorCode::RunActive,
+            caster_core::owner::proof_wait_reason(kind, &loc, job.eta_min),
+        )
+        .with_run("caster engine status"),
+    )
 }
 
 /// `engine status`: the state word (`stopped` unless a live engine holds the lock), the steps that wait on the owner

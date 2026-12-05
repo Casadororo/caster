@@ -1562,3 +1562,81 @@ fn allow_protected_prompt_short_form_keeps_0_2_reply() {
         "Owner act recorded: G1-S2 may change caster.toml."
     );
 }
+
+/// A proof job running for slice G1-S2, its worker this test process, by its pid and its start time moved by
+/// `shift` seconds (a stale record when it is not 0): its fingerprint ended a minute before the clock, and its one
+/// item left has a 5-minute timeout and no earlier run.
+fn proof_job(w: &World, step: &str, shift: u64) {
+    use caster_contracts::engine::{StepJob, StepKind, StepRecord, StepState};
+    let me = std::process::id();
+    let started = caster_io::proc::process_started(me).expect("this process runs");
+    let mut job = StepJob::default();
+    job.pid = Some(me);
+    job.pid_started = Some(started + shift);
+    job.items = 2;
+    let mut r = StepRecord::default();
+    r.step = step.into();
+    r.kind = StepKind::Proof;
+    r.slice = Some("G1-S2".into());
+    r.state = StepState::Running;
+    r.started_at = Some(fakes::epoch() - chrono::Duration::minutes(3));
+    r.job = Some(job);
+    opsfs::write_json(&opsfs::steps_dir(&w.ops).join(format!("{step}.json")), &r).unwrap();
+    let dir = caster_io::proofjob::jobs_dir(&w.ops).join(step);
+    let item = |name: &str, timeout: u64| json!({"name": name, "program": "", "cwd": "", "timeout_secs": timeout});
+    let spec = json!({
+        "v": 1,
+        "step": step,
+        "items": [item("fingerprint", 1800), item("alpha.shot", 300)],
+        "keep_going": true,
+        "proof": {},
+    });
+    opsfs::write_json(&dir.join("job.json"), &spec).unwrap();
+    let at = |min: i64| fakes::epoch() - chrono::Duration::minutes(min);
+    let fingerprint =
+        json!({"n": 1, "name": "fingerprint", "code": 0, "timed_out": false, "started_at": at(3), "ended_at": at(1)});
+    opsfs::write_json(&dir.join("results").join("1.json"), &fingerprint).unwrap();
+}
+
+/// An Allow typed in a prompt while a proof job runs records nothing and says why, with the wait in the owner's
+/// words and the terminal's way (specialists §7.9); other acts do not wait, and a record whose worker is gone (its
+/// pid started at another time) holds nothing up.
+#[test]
+fn approval_act_refused_while_proof_job_runs() {
+    let w = World::new();
+    let owner = w.interactive();
+    refused(&w, ID, &["caster.toml", CANON], NEW);
+    proof_job(&w, "20261101-4-proof-G1-S2", 0);
+    let allow = format!("allow-protected G1-S1 9f8e7d6c --path {CANON} --path caster.toml");
+    assert_eq!(
+        prompt(&w, &owner, &allow),
+        "allow-protected not recorded: a proof job is running, and lane-built code can type into your windows while \
+         it runs, so an approval from a prompt or the app waits for it: wait for the proof to finish, ~4 min \
+         (`caster engine status` shows the job). `caster allow-protected` in a terminal does not wait."
+    );
+    let c = prompt(&w, &owner, "allow-protected G1-S1 --path caster.toml");
+    assert!(
+        c.starts_with("allow-protected not recorded: a proof job is running"),
+        "0.2's form too: {c}"
+    );
+    assert!(!c.contains("G1-S2") && !c.contains("20261101"), "no record's text: {c}");
+    // A malformed Allow says what is wrong with it first.
+    let c = prompt(&w, &owner, "allow-protected G1-S1 --loosen exam.item.threshold=0.08");
+    assert!(!c.contains("proof job"), "{c}");
+    assert!(owner_acts(&w).is_empty(), "the refusal records nothing");
+    assert!(!merge_allows(&w, ID, &["caster.toml", CANON], NEW));
+
+    // Acts that approve nothing are recorded as before.
+    prompt(&w, &owner, "hold");
+    prompt(&w, &owner, "go");
+    let kinds: Vec<ActKind> = owner_acts(&w).iter().map(|a| a.act).collect();
+    assert_eq!(kinds, [ActKind::Hold, ActKind::Go]);
+
+    // The record still says running, but its pid started at another time: no job runs, and the Allow records.
+    proof_job(&w, "20261101-4-proof-G1-S2", 3600);
+    assert_eq!(
+        prompt(&w, &owner, &allow),
+        format!("Owner act recorded: G1-S1 may change {CANON}, caster.toml at 9f8e7d6c.")
+    );
+    assert!(merge_allows(&w, ID, &["caster.toml", CANON], NEW));
+}

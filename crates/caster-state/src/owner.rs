@@ -93,7 +93,8 @@ pub(crate) fn record_act(ctx: &Ctx, op: &str, act: OwnerAct) -> Result<OwnerActO
 }
 
 /// The ledger line of an owner act, once the owner capability holds and every free text of the act passes the
-/// secret lint (R-SECRET-01), with the provenance and source of `ctx.surface`.
+/// secret lint (R-SECRET-01), with the provenance and source of `ctx.surface`. An approval act from the app is
+/// refused while a proof job runs (`RUN_ACTIVE`, [`crate::engine::approval_refusal`]); the terminal's is not.
 pub(crate) fn owner_act_line(ctx: &Ctx, op: &str, mut act: OwnerAct) -> Result<LedgerLine, CasterError> {
     ctx.caps.require(Capability::OwnerAct)?;
     for text in [
@@ -113,6 +114,12 @@ pub(crate) fn owner_act_line(ctx: &Ctx, op: &str, mut act: OwnerAct) -> Result<L
         caster_formats::secrets::guard(text)?;
     }
     let (provenance, source) = act_origin(ctx, op)?;
+    // Read here, right before the line is written, so a job that starts while the app's dialog is open still counts.
+    if caster_core::owner::waits_for_proof(act.act, &provenance)
+        && let Some(e) = crate::engine::approval_refusal(ctx.project()?, act.act, &provenance, ctx.now())
+    {
+        return Err(e);
+    }
     act.provenance = Some(provenance);
     Ok(LedgerLine::new(ctx.now(), source, Event::OwnerAct(act)))
 }

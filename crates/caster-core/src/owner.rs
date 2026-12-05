@@ -9,7 +9,7 @@ use crate::config::CharterScope;
 use caster_contracts::ErrorCode;
 use caster_contracts::config::{OwnerSection, ProjectConfig};
 use caster_contracts::engine::EnginePlan;
-use caster_contracts::ledger::{ActKind, Event, LedgerLine, MergeRefused, OwnerAct};
+use caster_contracts::ledger::{ActKind, Event, LedgerLine, MergeRefused, OwnerAct, Provenance};
 use caster_contracts::locale::Locale;
 use caster_contracts::state::{HeldSpecialist, HoldState};
 use chrono::{DateTime, Utc};
@@ -317,6 +317,54 @@ pub fn allow_shape(sha: Option<&str>, paths: &[String], loosen: &[String]) -> Re
         return Err(AllowFault::ShaWithoutPaths);
     }
     Ok(())
+}
+
+/// The owner acts that approve what lane-built code made (docs/design/specialists.md §7.9): one from a typed prompt
+/// or the app waits while a proof job runs, since lane-built code runs then and can synthesize input into the
+/// owner's windows. SP19.b adds `accept`.
+pub const APPROVAL_ACTS: &[ActKind] = &[ActKind::AllowProtected];
+
+/// Whether an act of `kind` recorded from `from` waits for a running proof job: an approval act ([`APPROVAL_ACTS`])
+/// from anywhere but the terminal. The terminal's op runs only with a terminal on stdin and stdout and no agent
+/// marker, and stays the owner's way through while a job runs; a typed prompt, the app and any later surface wait.
+pub fn waits_for_proof(kind: ActKind, from: &Provenance) -> bool {
+    APPROVAL_ACTS.contains(&kind) && !matches!(from, Provenance::Tty(_))
+}
+
+/// The wait in the owner's words: `espera a prova terminar, ~4 min` in pt-BR (and `legacy`), `wait for the proof to
+/// finish, ~4 min` otherwise; without the minutes when the job's length is unknown.
+pub fn proof_wait(loc: &Locale, eta_min: Option<u32>) -> String {
+    let words = match loc.tag.as_str() {
+        "pt-BR" | "legacy" => "espera a prova terminar",
+        _ => "wait for the proof to finish",
+    };
+    match eta_min {
+        Some(m) => format!("{words}, ~{m} min"),
+        None => words.to_string(),
+    }
+}
+
+/// An approval act's name in a reply and its terminal form, which does not wait for a proof job: the one table the
+/// hook, the app and the owner ops word a refusal by. An act [`APPROVAL_ACTS`] gains before it gets its words here
+/// reads as an owner act.
+pub fn approval_words(kind: ActKind) -> (&'static str, &'static str) {
+    match kind {
+        ActKind::AllowProtected => ("allow-protected", "caster allow-protected"),
+        _ => ("Owner act", "caster"),
+    }
+}
+
+/// Why an approval act of `kind` waits ([`waits_for_proof`]), the same from the hook, the app and the owner ops: the
+/// job, the reason, the wait in the owner's words ([`proof_wait`]) and the act's terminal form ([`approval_words`]),
+/// which does not wait. It names no step or slice: a record lane code can write never reaches the owner's session.
+pub fn proof_wait_reason(kind: ActKind, loc: &Locale, eta_min: Option<u32>) -> String {
+    let terminal = approval_words(kind).1;
+    format!(
+        "a proof job is running, and lane-built code can type into your windows while it runs, so an approval from \
+         a prompt or the app waits for it: {} (`caster engine status` shows the job). `{terminal}` in a terminal \
+         does not wait",
+        proof_wait(loc, eta_min)
+    )
 }
 
 /// Whether `s` has the shape of a loosening an Allow may record (docs/design/specialists.md §6.5):
@@ -1474,6 +1522,57 @@ mod tests {
         assert_eq!(
             allow_shape(Some("a1b2c3d4"), &[], &[]),
             Err(AllowFault::ShaWithoutPaths)
+        );
+    }
+
+    /// An approval act waits for a running proof job from a typed prompt, the app and any other surface, never from
+    /// the terminal; no other act waits (specialists §7.9).
+    #[test]
+    fn terminal_allow_is_not_refused_during_proof_job() {
+        use caster_contracts::ledger::{AppProvenance, CockpitKeyProvenance, UserPromptProvenance};
+        let tty = Provenance::Tty(TtyProvenance::default());
+        let prompt = Provenance::UserPrompt(UserPromptProvenance::default());
+        let app = Provenance::App(AppProvenance::default());
+        let key = Provenance::CockpitKey(CockpitKeyProvenance::default());
+        assert_eq!(APPROVAL_ACTS, [ActKind::AllowProtected]);
+        assert!(!waits_for_proof(ActKind::AllowProtected, &tty), "the terminal's Allow");
+        for from in [&prompt, &app, &key] {
+            assert!(waits_for_proof(ActKind::AllowProtected, from), "{from:?}");
+        }
+        let others = [
+            ActKind::Hold,
+            ActKind::Go,
+            ActKind::Signoff,
+            ActKind::Answer,
+            ActKind::ClaimOrchestrator,
+            ActKind::AttestPrivate,
+            ActKind::Release,
+            ActKind::Charter,
+            ActKind::Request,
+            ActKind::Cancel,
+            ActKind::Hire,
+        ];
+        for kind in others {
+            for from in [&tty, &prompt, &app, &key] {
+                assert!(!waits_for_proof(kind, from), "{kind:?} from {from:?}");
+            }
+        }
+        // The wait in the owner's words.
+        assert_eq!(proof_wait(&preset("pt-BR"), Some(4)), "espera a prova terminar, ~4 min");
+        assert_eq!(proof_wait(&preset("legacy"), None), "espera a prova terminar");
+        assert_eq!(
+            proof_wait(&preset("en"), Some(12)),
+            "wait for the proof to finish, ~12 min"
+        );
+        assert_eq!(
+            approval_words(ActKind::AllowProtected),
+            ("allow-protected", "caster allow-protected")
+        );
+        let why = proof_wait_reason(ActKind::AllowProtected, &preset("pt-BR"), Some(4));
+        assert!(why.contains(": espera a prova terminar, ~4 min ("), "{why}");
+        assert!(
+            why.ends_with("`caster allow-protected` in a terminal does not wait"),
+            "{why}"
         );
     }
 

@@ -13,7 +13,9 @@
 //! protected refusal (`owner::refused_commit`), and the act records that commit in full, or nothing with the reason.
 //! It takes the same gates as 0.2's form: the binding to the refused commit, not the session, is what it adds. 0.2's
 //! `allow-protected <ID> [--path <glob>]...` records as it did, and its reply also says when the slice's open
-//! refusal names paths it cannot cover.
+//! refusal names paths it cannot cover. An approval act (`caster_core::owner::APPROVAL_ACTS`) is not recorded while
+//! a proof job runs (specialists §7.9: lane-built code runs then and can type into the owner's windows): the reply
+//! says why, with the wait in the owner's words, and that the terminal's form does not wait.
 //!
 //! A request to the specialists by name (the vocative `<Name>, <text>`) and its `cancela R12` (specialists §5.1)
 //! are read only when `[owner] vocative` is on in the trusted config of a project that declares specialists, and
@@ -283,6 +285,19 @@ fn record_act(c: &Call, ops: &Path, prompt: &str, mut a: OwnerAct) -> String {
             }
         }
         _ => {}
+    }
+    // An approval typed in a prompt waits while a proof job runs (specialists §7.9): lane-built code runs then and can
+    // type into the owner's windows. The reading is the app's and the owner ops' (`caster_io::proofjob`), each job's
+    // worker and item checked by pid and start time; the refusal records nothing.
+    if caster_core::owner::waits_for_proof(kind, &Provenance::UserPrompt(UserPromptProvenance::default()))
+        && let Some(job) = caster_io::proofjob::running_proof(ops, now)
+    {
+        let loc = caster_core::locale::resolve(cfg);
+        return format!(
+            "{} not recorded: {}.",
+            caster_core::owner::approval_words(kind).0,
+            caster_core::owner::proof_wait_reason(kind, &loc, job.eta_min)
+        );
     }
     // An Allow's typed digits become the refused commit in full, resolved and appended under one hold of the lock,
     // or the act is refused; an Allow without them reads the slice's open refusal only to say what it leaves out.

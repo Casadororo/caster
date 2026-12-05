@@ -202,6 +202,45 @@ fn hold_state_counts_app_acts() {
     }
 }
 
+/// A proof job's step record whose worker is this test process, by its pid and start time.
+fn proof_job_running(w: &World) {
+    use caster_contracts::engine::{StepJob, StepKind, StepRecord, StepState};
+    let me = std::process::id();
+    let mut job = StepJob::default();
+    job.pid = Some(me);
+    job.pid_started = Some(caster_io::proc::process_started(me).expect("this process runs"));
+    let mut r = StepRecord::default();
+    r.step = "20261101-2-proof-G1-S1".into();
+    r.kind = StepKind::Proof;
+    r.slice = Some("G1-S1".into());
+    r.state = StepState::Running;
+    r.job = Some(job);
+    let path = caster_io::opsfs::steps_dir(&w.ops).join(format!("{}.json", r.step));
+    caster_io::opsfs::write_json(&path, &r).unwrap();
+}
+
+/// The op itself refuses an Allow from the app while a proof job runs (`RUN_ACTIVE`, nothing recorded), right
+/// before it writes the line; the terminal's Allow and the app's other acts do not wait (specialists §7.9).
+#[test]
+fn allow_protected_op_waits_for_a_proof_job_from_the_app_only() {
+    let w = world();
+    proof_job_running(&w);
+    let r = registry();
+    let allow = json!({"id": "G1-S1", "paths": ["caster.toml"]});
+    let err = r
+        .run_json(&app_ctx(&w, &[]), "allow-protected", allow.clone())
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::RunActive, "{}", err.message);
+    assert!(err.message.contains("a proof job is running"), "{}", err.message);
+    assert_eq!(owner_acts(&w), 0, "nothing recorded");
+    r.run_json(&app_ctx(&w, &[]), "hold", json!({}))
+        .expect("a hold from the app does not wait");
+    r.run_json(&owner_terminal(&w), "allow-protected", allow)
+        .expect("the terminal's Allow does not wait");
+    let kinds: Vec<ActKind> = act_lines(&w).into_iter().map(|(_, a)| a.act).collect();
+    assert_eq!(kinds, [ActKind::Hold, ActKind::AllowProtected]);
+}
+
 #[test]
 fn ask_answer_from_the_app_records_app_provenance() {
     let w = world();

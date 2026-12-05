@@ -15,6 +15,11 @@
 //! 5. one registry op with the app's context (`Surface::App`), so the ledger records the act once with provenance
 //!    `{app:{}}` and source `{app: true}`; `--plan` is never used, and a refused op writes nothing.
 //!
+//! An approval act (`caster_core::owner::APPROVAL_ACTS`: allow protected paths) is refused while a proof job runs
+//! (docs/design/specialists.md §7.9: lane-built code runs then and can synthesize input into the owner's windows),
+//! with `RUN_ACTIVE` and the wait in the owner's words: before its dialog, after the owner check, and again by the op
+//! right before it records, so a job that starts while the dialog is open still refuses it.
+//!
 //! An act only records: the app tells no session. The record is the authority, and whoever needs it reads it: the
 //! engine resumes a step that waits on an answered question (docs/design/engine.md §7), the orchestrator reads
 //! `owner state`.
@@ -25,6 +30,7 @@ use crate::projects::Slot;
 use crate::state::AppCore;
 use crate::worker::Job;
 use caster_contracts::engine::{EngineStartOutput, EngineStatus, EngineStopOutput, StepKind, StepState};
+use caster_contracts::ledger::{ActKind, AppProvenance, Provenance};
 use caster_contracts::owner::{AskAnswer, AskRelease, OwnerActOutput, QueueNote};
 use caster_contracts::state::{OwnerRequest, OwnerState, RequestQuote};
 use caster_contracts::{CasterError, ErrorCode};
@@ -148,6 +154,17 @@ fn owner_gate(core: &AppCore, ctx: &Ctx) -> Result<(), CasterError> {
     let facts = core.recheck_owner();
     match crate::owner::act_refusal(&facts, ctx) {
         Some(why) => Err(crate::owner::refused(&why)),
+        None => Ok(()),
+    }
+}
+
+/// The refusal of an approval act of `kind` while a proof job runs, before its dialog
+/// ([`caster_state::engine::approval_refusal`] for the app's provenance): `RUN_ACTIVE` with the wait in the owner's
+/// words.
+fn proof_gate(ctx: &Ctx, kind: ActKind) -> Result<(), CasterError> {
+    let from = Provenance::App(AppProvenance::default());
+    match caster_state::engine::approval_refusal(ctx.project()?, kind, &from, ctx.now()) {
+        Some(e) => Err(e),
         None => Ok(()),
     }
 }
@@ -465,6 +482,7 @@ pub fn act_allow_protected(
     drop(ctx);
     let id = id.to_string();
     run(core, project, |_, ctx| {
+        proof_gate(ctx, ActKind::AllowProtected)?;
         let state = owner_state(core, ctx)?;
         // The latest request of the slice is the open refusal: the card's one row, oldest first.
         let Some(open) = state.protected.iter().rev().find(|r| r.id == id) else {

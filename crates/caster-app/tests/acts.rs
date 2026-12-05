@@ -391,6 +391,110 @@ fn act_allow_protected_without_recorded_sha_keeps_the_0_2_act() {
     t.untouched();
 }
 
+/// A proof job running in the project's ops dir: its worker this test process, by its pid and its start time moved
+/// by `shift` seconds (a stale record when it is not 0), its one item a 5-minute one that started now.
+fn run_proof_job(ops: &std::path::Path, shift: u64) {
+    use caster_contracts::engine::{StepJob, StepKind, StepRecord, StepState};
+    let step = "20261101-7-proof-G1-S3";
+    let me = std::process::id();
+    let started = caster_io::proc::process_started(me).expect("this process runs");
+    let mut job = StepJob::default();
+    job.pid = Some(me);
+    job.pid_started = Some(started + shift);
+    job.items = 1;
+    let mut r = StepRecord::default();
+    r.step = step.into();
+    r.kind = StepKind::Proof;
+    r.slice = Some("G1-S3".into());
+    r.state = StepState::Running;
+    r.started_at = Some(chrono::Utc::now());
+    r.job = Some(job);
+    caster_io::opsfs::write_json(&caster_io::opsfs::steps_dir(ops).join(format!("{step}.json")), &r).unwrap();
+    let spec = json!({
+        "v": 1,
+        "step": step,
+        "items": [{"name": "alpha.shot", "program": "", "cwd": "", "timeout_secs": 300}],
+        "keep_going": true,
+        "proof": {},
+    });
+    caster_io::opsfs::write_json(&caster_io::proofjob::jobs_dir(ops).join(step).join("job.json"), &spec).unwrap();
+}
+
+/// The owner's confirm while lane-built code starts a proof job: the job starts as the dialog shows, and the owner
+/// (or a synthesized click) presses the act's button.
+struct JobStartsAtTheDialog {
+    ops: std::path::PathBuf,
+    inner: FakeConfirm,
+}
+
+impl caster_app::confirm::Confirm for JobStartsAtTheDialog {
+    fn ask(&self, req: &caster_app::confirm::ConfirmRequest) -> Choice {
+        run_proof_job(&self.ops, 0);
+        self.inner.ask(req)
+    }
+
+    fn choose_folder(&self, start: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+        self.inner.choose_folder(start)
+    }
+}
+
+/// An Allow from the app while a proof job runs is refused before its dialog, with the wait in the owner's words, and
+/// by the op when the job starts while the dialog is open (specialists §7.9); a record whose worker is gone holds
+/// nothing up.
+#[test]
+fn app_allow_refused_while_proof_job_runs() {
+    let t = Acts::new(Choice::Act);
+    refuse_merge_at(&t.world, "G1-S2", &["caster.toml"], SHA_A);
+    let ops = ops_dir(&t.world);
+    run_proof_job(&ops, 0);
+    let e = acts::act_allow_protected(&t.core, "demo", "G1-S2", SHA_A).unwrap_err();
+    assert_eq!(e.code, ErrorCode::RunActive, "{}", e.message);
+    assert!(
+        e.message
+            .starts_with("a proof job is running, and lane-built code can type into your windows"),
+        "{}",
+        e.message
+    );
+    // Its one item's 5-minute timeout, less what the clock moved since the job started.
+    assert!(
+        [
+            ": wait for the proof to finish, ~5 min (",
+            ": wait for the proof to finish, ~4 min ("
+        ]
+        .iter()
+        .any(|w| e.message.contains(w)),
+        "{}",
+        e.message
+    );
+    assert!(
+        e.message
+            .ends_with("`caster allow-protected` in a terminal does not wait"),
+        "{}",
+        e.message
+    );
+    assert!(!e.message.contains("G1-S3"), "no record's text: {}", e.message);
+    t.untouched();
+
+    // The job starts while the dialog is open: the op refuses the act right before it records.
+    let t2 = Acts::new(Choice::Act);
+    refuse_merge_at(&t2.world, "G1-S2", &["caster.toml"], SHA_A);
+    t2.core.set_confirm(Arc::new(JobStartsAtTheDialog {
+        ops: ops_dir(&t2.world),
+        inner: FakeConfirm::new(Choice::Act),
+    }));
+    assert_eq!(
+        code(acts::act_allow_protected(&t2.core, "demo", "G1-S2", SHA_A)),
+        ErrorCode::RunActive
+    );
+    assert!(t2.acts().is_empty(), "nothing recorded");
+
+    // The record still says running, but its pid started at another time: the Allow records.
+    run_proof_job(&ops, 3600);
+    let out = acts::act_allow_protected(&t.core, "demo", "G1-S2", SHA_A).unwrap();
+    assert_eq!(out.recorded.expect("recorded").act.sha.as_deref(), Some(SHA_A));
+    assert_eq!(t.acts().len(), 1);
+}
+
 #[test]
 fn act_request_dialog_shows_text_and_records_app_provenance() {
     let t = Acts::new(Choice::Cancel);

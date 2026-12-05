@@ -16,7 +16,7 @@ Every soft rule has a hard backstop. The git hooks, merge gate, push checks and 
 
 | Boundary | What crosses it | What guards it |
 |---|---|---|
-| owner, engine and agents | holds, goes, sign-offs, answers, protected-path allowances, engine start and stop | owner acts exist only with provenance: the owner's typed prompt, a terminal or a confirmed app action (R-OWN-02); agents and the engine itself cannot run owner commands (R-OWN-01) |
+| owner, engine and agents | holds, goes, sign-offs, answers, protected-path allowances, engine start and stop | owner acts exist only with provenance: the owner's typed prompt, a terminal or a confirmed app action (R-OWN-02); agents and the engine itself cannot run owner commands (R-OWN-01); an approval from a prompt or the app waits while a proof job runs |
 | engine and agent steps | prompts, structured output, resumes | one-time step tokens bind session, role, step, slice and worktree; unregistered engine sessions fail closed as read-only digest; ops validate output before applying it |
 | a lane's worktree and the rest of the repository | commits, config, hooks | only build and fix steps write, confined to their worktree (R-PATH-02); plan, brief, review and decide steps write nothing; protected paths refused at merge (R-LANE-04); trusted config only (R-CFG-01) |
 | integration branch | merged work | the engine stages one merge at a time; FIX items and conflicts are fixed in the lane; acceptance and gate re-run with integration config (R-GATE-01, R-ACC-01) |
@@ -92,6 +92,7 @@ This table restates `methodology/rules.toml`, which is the source; chapter [14](
 - **The gate log is a convenience.** A local process can append to it. It only saves re-running the gate on commit; merges and pushes do not trust it alone.
 - **Some Claude Code facts are unverified.** Live-only facts ship with conservative fallbacks; doctor `FCT001` lists them until confirmed locally.
 - **Remote branch protection is the owner's to configure.** caster documents but does not set it.
+- **Lane-built code runs with the owner's rights.** A proof job runs code a lane built, unattended, and that code can write any file the owner can and synthesize input into the owner's windows. While a proof job runs, approval acts (protected-path allowances) typed in a prompt or confirmed in the app are refused with the wait (`RUN_ACTIVE` in the app); `caster allow-protected` in a terminal is not. The check reads the step records, `state.json` and the job files, and counts a job only while its worker or item process runs (pid and start time); the same code can rewrite those files, so the check raises the bar and does not close it. A separate low-privilege account for agent steps and proof jobs is later work.
 - **Terminal owner acts are a heuristic.** A detached process with a new console can pass the terminal checks, so R-OWN-02 is soft; typed prompts and confirmed app actions are stronger provenances.
 - **The pre-push hook checks shape, not review.** `--no-verify` skips it and other API clients bypass git. Remote branch protection is the hard backstop.
 - **The secret lint is pattern matching.** Unknown, encoded or split secret forms can pass; treat it as a net, not proof.
