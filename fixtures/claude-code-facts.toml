@@ -1,9 +1,9 @@
 # The Claude Code facts of architecture §20, merged by integration (build plan §3 I2a) from the per-slice
-# files under fixtures/claude-code-facts/ (F5, F7, A3, A4, A5, SP7, SP2, ACC-A4). Each table keeps its slice's
-# record verbatim and names that slice in `slice`; when two slices record a fact, the table is the one checked
-# later (`checked`), as a live run's record supersedes a builder's. Doctor check FCT001 reads this file. The
-# per-slice files stay as the record of who checked what; the test `facts_merged_file_holds_every_slice_record`
-# keeps the two in step.
+# files under fixtures/claude-code-facts/ (F5, F7, A3, A4, A5, SP7, SP2, ACC-A4, ACC-JSON-SCHEMA). Each table
+# keeps its slice's record verbatim and names that slice in `slice`; when two slices record a fact, the table is
+# the one checked later (`checked`), as a live run's record supersedes a builder's. Doctor check FCT001 reads
+# this file. The per-slice files stay as the record of who checked what; the test
+# `facts_merged_file_holds_every_slice_record` keeps the two in step.
 #
 # Methods: `docs` from the current documentation, `cli-readonly` from read-only commands, `live` only from a
 # running session: unverified, with the fallback active, until an agent-run `cargo xtask real --owner-go`, which
@@ -339,3 +339,13 @@ status = "verified"
 checked = "2026-12-04"
 claude_version = "2.1.337"
 evidence = "All three runs of the A4 probe: `claude -p --plugin-dir <dir> --agent caster-real-probe:session` (with --model, --permission-mode dontAsk and --max-turns) ran the plugin's agent, whose prompt's nonce was the session's whole final result. The plugin's hooks fired, and SessionStart, UserPromptSubmit and Stop carried agent_type `caster-real-probe:session`, the scoped name given to --agent, with no agent_id."
+
+[JsonSchemaDraft]
+slice = "ACC-JSON-SCHEMA"
+fact = "which JSON Schema drafts and keywords `claude -p --json-schema` accepts, and whether it enforces them on the structured output"
+method = "live"
+status = "verified"
+checked = "2026-12-05"
+claude_version = "2.1.337"
+evidence = "The review schema as the engine passed it (schemas/v1/caster.review.json without `fixed`, `sha` required) with its schemars root `\"$schema\": \"https://json-schema.org/draft/2020-12/schema\"`: exit 1 before any session, empty stdout, stderr `Error: --json-schema is not a valid JSON Schema: no schema with key or ref \"https://json-schema.org/draft/2020-12/schema\"`. The same schema without `$schema` (keeping `$defs` with `#/$defs/` refs, `const`, `oneOf`, `anyOf`, `default`, `minimum` and `format: uint32`), with `$defs` renamed `definitions` and its refs `#/definitions/`, and with `$schema` set to draft-07's `http://json-schema.org/draft-07/schema#`: each a success with its structured_output. A schema whose property is a `#/$defs/` ref to a two-value enum, with `additionalProperties: false`, asked for a third value: the StructuredOutput call came back `is_error` with `Output does not match required schema: /v: must be equal to one of the allowed values: [\"yes\",\"no\"]` and the run ended `error_max_turns`. So the validator knows draft-07's meta-schema, not draft 2020-12's, resolves and enforces `$defs` refs, and lets an unknown format pass; its messages are Ajv's."
+value = { refused_schema = "https://json-schema.org/draft/2020-12/schema", accepted_schema = ["none", "http://json-schema.org/draft-07/schema#"], defs = ["$defs", "definitions"] }

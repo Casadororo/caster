@@ -270,7 +270,8 @@ pub fn decide_schema() -> Value {
 /// The `--json-schema` of a kind: `caster.review/1` for a review, its `sha` required (the engine compares it with
 /// the commit it pinned at the step's start) and without `fixed`, which only the engine sets; `{brief}` for a brief;
 /// the plan's and the decisions' for a plan and a decide (E3), intake's for a plan step that takes in a request
-/// (specialists §5.1); none for a build or a fix.
+/// (specialists §5.1); none for a build or a fix. The review's names draft 2020-12 in `$schema`, as the catalog's
+/// schemas do, which Claude Code refuses: the command line carries every schema without it (`headless`, engine §14).
 fn schema_of(kind: StepKind, intake: bool) -> Option<String> {
     match kind {
         StepKind::Review => caster_contracts::schema::schema(caster_contracts::review::REVIEW_CONTRACT).and_then(|s| {
@@ -2688,6 +2689,130 @@ mod tests {
         let intake: Value = serde_json::from_str(&schema_of(StepKind::Plan, true).unwrap()).unwrap();
         assert_eq!(intake, crate::intake::schema());
         assert_eq!(schema_of(StepKind::Decide, true), schema_of(StepKind::Decide, false));
+    }
+
+    /// The keywords Claude Code's `--json-schema` took live (engine §14, 2.1.337): the review schema's, which the
+    /// probes of `fixtures/claude-code-facts/ACC-JSON-SCHEMA.toml` passed, and `maxItems` and `additionalProperties`
+    /// of the intake, brief, plan and decide schemas, which real steps passed before. A step schema that uses
+    /// another keyword is probed live first.
+    const CLI_SCHEMA_KEYWORDS: &[&str] = &[
+        "type",
+        "title",
+        "description",
+        "default",
+        "properties",
+        "required",
+        "additionalProperties",
+        "items",
+        "maxItems",
+        "enum",
+        "const",
+        "anyOf",
+        "oneOf",
+        "$ref",
+        "$defs",
+        "format",
+        "minimum",
+    ];
+
+    /// Walks the schema `node` of `root`: no `$schema` at any level, only [`CLI_SCHEMA_KEYWORDS`], and every
+    /// `$ref` a local `#/$defs/` one that resolves.
+    fn assert_cli_schema_form(node: &Value, root: &Value, at: &str) {
+        let schema = node
+            .as_object()
+            .unwrap_or_else(|| panic!("{at}: a schema is an object: {node}"));
+        assert!(
+            !schema.contains_key("$schema"),
+            "{at}: Claude Code refuses a `$schema` naming draft 2020-12; the command line drops the root's"
+        );
+        for (key, value) in schema {
+            assert!(
+                CLI_SCHEMA_KEYWORDS.contains(&key.as_str()),
+                "{at}: `{key}` has not passed --json-schema live"
+            );
+            let path = format!("{at}/{key}");
+            match key.as_str() {
+                "properties" | "$defs" => {
+                    for (name, sub) in value.as_object().unwrap() {
+                        assert_cli_schema_form(sub, root, &format!("{path}/{name}"));
+                    }
+                }
+                "items" => assert_cli_schema_form(value, root, &path),
+                "additionalProperties" if value.is_object() => assert_cli_schema_form(value, root, &path),
+                "anyOf" | "oneOf" => {
+                    for (i, sub) in value.as_array().unwrap().iter().enumerate() {
+                        assert_cli_schema_form(sub, root, &format!("{path}/{i}"));
+                    }
+                }
+                "$ref" => {
+                    let target = value.as_str().unwrap();
+                    assert!(target.starts_with("#/$defs/"), "{path}: {target}");
+                    assert!(
+                        root.pointer(&target[1..]).is_some(),
+                        "{path}: {target} does not resolve"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Engine §14: the second real 0.3 acceptance pass failed every review step at its start, as Claude Code
+    /// refused the review schema's 2020-12 `$schema`. Every schema a step passes, of every kind and for a start and
+    /// a resume, reaches the command line in the form `--json-schema` was confirmed to take.
+    #[test]
+    fn claude_step_schemas_reach_the_cli_in_the_form_it_takes() {
+        let kinds = [
+            StepKind::Push,
+            StepKind::Merge,
+            StepKind::Worktree,
+            StepKind::Cleanup,
+            StepKind::Brief,
+            StepKind::Build,
+            StepKind::Review,
+            StepKind::Plan,
+            StepKind::Decide,
+            StepKind::Fix,
+            StepKind::Slices,
+            StepKind::Proof,
+        ];
+        let mut with_schema = Vec::new();
+        for kind in kinds {
+            for intake in [false, true] {
+                let Some(schema) = schema_of(kind, intake) else {
+                    continue;
+                };
+                let mut spec = StepSpec::default();
+                spec.session_id = "11111111-1111-1111-1111-111111111111".into();
+                spec.json_schema = Some(schema);
+                for args in [
+                    headless::argv(&spec),
+                    headless::resume_argv(&spec.resumed("Go on.", false)),
+                ] {
+                    let at = args.iter().position(|a| a == "--json-schema").expect("a schema");
+                    let passed: Value = serde_json::from_str(&args[at + 1]).unwrap();
+                    assert_cli_schema_form(
+                        &passed,
+                        &passed,
+                        &format!("{kind:?}{}", if intake { " intake" } else { "" }),
+                    );
+                }
+                with_schema.push((kind, intake));
+            }
+        }
+        assert_eq!(
+            with_schema,
+            [
+                (StepKind::Brief, false),
+                (StepKind::Brief, true),
+                (StepKind::Review, false),
+                (StepKind::Review, true),
+                (StepKind::Plan, false),
+                (StepKind::Plan, true),
+                (StepKind::Decide, false),
+                (StepKind::Decide, true),
+            ]
+        );
     }
 
     #[test]

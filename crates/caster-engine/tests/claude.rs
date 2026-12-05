@@ -868,6 +868,8 @@ fn step_argv_env_and_token_follow_the_role() {
     let schema: Value = serde_json::from_str(&args[17]).unwrap();
     assert_eq!(schema["title"], "Review");
     assert_eq!(schema["required"], json!(["sha"]), "the review must name its commit");
+    // Engine §14: Claude Code refuses a `--json-schema` that names draft 2020-12, as the catalog's schemas do.
+    assert!(schema.get("$schema").is_none(), "{schema}");
     assert!(
         std::fs::read_to_string(files::dir(&ops).join("contracts").join("review.md"))
             .unwrap()

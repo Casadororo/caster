@@ -57,7 +57,8 @@ pub struct StepSpec {
     pub max_turns: u32,
     pub timeout: Duration,
     /// The JSON Schema of the structured output (`--json-schema`), as JSON text. It goes on the command line
-    /// inline, on one line: the CLI takes the schema itself, not a file.
+    /// inline, on one line and without a root `$schema` ([`cli_schema`]): the CLI takes the schema itself, not a
+    /// file.
     pub json_schema: Option<String>,
     /// The contract appended to the system prompt (`--append-system-prompt-file`).
     pub contract: Option<PathBuf>,
@@ -267,7 +268,7 @@ pub fn argv(spec: &StepSpec) -> Vec<String> {
     ]);
     if let Some(schema) = &spec.json_schema {
         out.push("--json-schema".into());
-        out.push(one_line_json(schema));
+        out.push(cli_schema(schema));
     }
     if let Some(path) = &spec.contract {
         out.push("--append-system-prompt-file".into());
@@ -304,7 +305,7 @@ pub fn resume_argv(spec: &StepSpec) -> Vec<String> {
     ]);
     if let Some(schema) = &spec.json_schema {
         out.push("--json-schema".into());
-        out.push(one_line_json(schema));
+        out.push(cli_schema(schema));
     }
     out
 }
@@ -338,9 +339,25 @@ pub fn plugin_dir(user: &UserConfig, env: &EnvFacts) -> Result<Option<PathBuf>, 
     }
 }
 
-/// A JSON text on one line (a schema that does not parse is refused before the spawn, [`check`]).
-fn one_line_json(text: &str) -> String {
-    serde_json::from_str::<Value>(text).map_or_else(|_| text.trim().to_string(), |v| v.to_string())
+/// The `--json-schema` argument: the schema on one line, without its root `$schema`. Claude Code compiles the
+/// schema with a validator that knows draft-07's meta-schema but not draft 2020-12's, and refuses a schema that
+/// names one it does not know before the session starts: the 2020-12 `$schema` schemars writes failed every review
+/// step with "--json-schema is not a valid JSON Schema: no schema with key or ref" (engine §14, confirmed live on
+/// Claude Code 2.1.337, `fixtures/claude-code-facts/ACC-JSON-SCHEMA.toml`). Without one the schema is read in the
+/// validator's default draft, which resolves and enforces a `#/$defs/` ref and takes the rest of what the schemas
+/// use (`const`, `oneOf`, `anyOf`, a `format` it does not know), so every kind's schema keeps its meaning. Only the
+/// root's goes: a property named `$schema` is data. A text that does not parse goes as it is, and [`check`]
+/// refuses it before a spawn.
+fn cli_schema(text: &str) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut schema) => {
+            if let Some(root) = schema.as_object_mut() {
+                root.remove("$schema");
+            }
+            schema.to_string()
+        }
+        Err(_) => text.trim().to_string(),
+    }
 }
 
 /// The exact child environment (§4.2): the step's starting environment without the variables of
@@ -902,6 +919,36 @@ mod tests {
         });
         assert!(!lane.iter().any(|a| a == "--json-schema"));
         assert!(lane.contains(&"caster:lane".into()));
+    }
+
+    /// Engine §14, confirmed live on 2.1.337: `--json-schema` refuses a schema whose `$schema` names draft 2020-12,
+    /// so the start and every resume pass the schema without its root `$schema`, the rest as it is.
+    #[test]
+    fn headless_json_schema_goes_without_its_meta_schema() {
+        let mut spec = spec();
+        spec.json_schema = Some(
+            json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"$schema": {"type": "string"}, "kind": {"$ref": "#/$defs/Kind"}},
+                "required": ["kind"],
+                "$defs": {"Kind": {"type": "string", "enum": ["a", "b"]}}
+            })
+            .to_string(),
+        );
+        let want = json!({
+            "type": "object",
+            "properties": {"$schema": {"type": "string"}, "kind": {"$ref": "#/$defs/Kind"}},
+            "required": ["kind"],
+            "$defs": {"Kind": {"type": "string", "enum": ["a", "b"]}}
+        });
+        for args in [argv(&spec), resume_argv(&spec.resumed("Go on.", false))] {
+            let at = args.iter().position(|a| a == "--json-schema").expect("a schema");
+            let passed: Value = serde_json::from_str(&args[at + 1]).unwrap();
+            assert_eq!(passed, want, "only the root's $schema goes: {args:?}");
+        }
+        spec.json_schema = Some(r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object"}"#.into());
+        assert!(argv(&spec).contains(&r#"{"type":"object"}"#.to_string()));
     }
 
     #[test]

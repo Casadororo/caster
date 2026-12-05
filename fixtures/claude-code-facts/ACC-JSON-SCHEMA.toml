@@ -1,0 +1,16 @@
+# Claude Code facts confirmed live by the fix of the second real pass of the 0.3 acceptance (docs/design/acceptance.md),
+# whose review steps all failed at their start with "--json-schema is not a valid JSON Schema: no schema with key or
+# ref "https://json-schema.org/draft/2020-12/schema"". Six runs on 2026-12-05 against Claude Code 2.1.337
+# (`claude --version`) on Windows, from a throw-away directory in the system temp dir, each `claude -p --model haiku
+# --max-turns 2 --output-format json --json-schema '<schema>' "<prompt>"` (one with --max-turns 3, one with
+# stream-json --verbose to read the tool result), no --agent and no plugin dir. This file is merged into
+# fixtures/claude-code-facts.toml.
+
+[JsonSchemaDraft]
+fact = "which JSON Schema drafts and keywords `claude -p --json-schema` accepts, and whether it enforces them on the structured output"
+method = "live"
+status = "verified"
+checked = "2026-12-05"
+claude_version = "2.1.337"
+evidence = "The review schema as the engine passed it (schemas/v1/caster.review.json without `fixed`, `sha` required) with its schemars root `\"$schema\": \"https://json-schema.org/draft/2020-12/schema\"`: exit 1 before any session, empty stdout, stderr `Error: --json-schema is not a valid JSON Schema: no schema with key or ref \"https://json-schema.org/draft/2020-12/schema\"`. The same schema without `$schema` (keeping `$defs` with `#/$defs/` refs, `const`, `oneOf`, `anyOf`, `default`, `minimum` and `format: uint32`), with `$defs` renamed `definitions` and its refs `#/definitions/`, and with `$schema` set to draft-07's `http://json-schema.org/draft-07/schema#`: each a success with its structured_output. A schema whose property is a `#/$defs/` ref to a two-value enum, with `additionalProperties: false`, asked for a third value: the StructuredOutput call came back `is_error` with `Output does not match required schema: /v: must be equal to one of the allowed values: [\"yes\",\"no\"]` and the run ended `error_max_turns`. So the validator knows draft-07's meta-schema, not draft 2020-12's, resolves and enforces `$defs` refs, and lets an unknown format pass; its messages are Ajv's."
+value = { refused_schema = "https://json-schema.org/draft/2020-12/schema", accepted_schema = ["none", "http://json-schema.org/draft-07/schema#"], defs = ["$defs", "definitions"] }
