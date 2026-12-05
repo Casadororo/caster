@@ -1,8 +1,11 @@
 //! A step's contract: the text its system prompt appends (`--append-system-prompt-file`, docs/design/engine.md
 //! §3.2), written under `@ops/engine/contracts/` (docs/design/specialists.md §3.5, §9.2).
 //!
-//! - A step of no specialist, and a control (`<TRACK>0-C<n>`, a baseline rebuilt without the block), get caster's
-//!   plain contract of their kind, `<kind>.md`, rewritten at every start as in 0.2.
+//! - A step of no specialist, a control (`<TRACK>0-C<n>`, a baseline rebuilt without the block), and a step of the
+//!   Head that never had a canon (specialists §4: no file of `specialists/head/canon/` at the integration head nor
+//!   in its history, no `hire` act of `head` in the ledger, [`takes_block`]) get caster's plain contract of their
+//!   kind, `<kind>.md`, rewritten at every start as in 0.2, with no nonce to echo. The engine decides it once per
+//!   start ([`takes_block`]), and the contract and the echo ask both follow that one answer.
 //! - A specialist's step gets `<kind>-<id>-<rev8>.md`: the plain contract plus the specialist block
 //!   ([`caster_templates::specialist_contract`]), rendered from `specialists/<id>/canon/` at the integration branch's
 //!   head commit, read through git and never from a working copy (the lane's or the integration worktree's). The
@@ -19,7 +22,8 @@
 //!   leave the block's text as it was, on one Claude Code version.
 //! - A specialist's step whose block cannot be rendered does not start (no charter at the head, no `Never` list or
 //!   exit, a canon file over [`CANON_MAX_BYTES`] or not a regular file, git failing): it never runs without its
-//!   rules.
+//!   rules. That holds for every hired specialist, and for the Head once it has had a canon or was hired: a Head
+//!   whose canon has a standards or notes file but no charter, or whose canon is gone, is refused.
 //! - The step records the rev (`StepAgent.contract_rev`). A session rebuilt after a restart points at that file
 //!   again without rendering anything ([`recorded`]): its runs are resumes, which never pass the contract, since the
 //!   session keeps its system prompt. At engine start, [`prune`] removes every specialist contract no step that may
@@ -27,9 +31,11 @@
 
 use crate::mech::git;
 use caster_contracts::engine::{StepAgent, StepKind, StepRecord, StepState};
+use caster_contracts::ledger::{ActKind, Event};
 use caster_contracts::{CasterError, ErrorCode};
+use caster_io::ledger::{Filter, Ledger};
 use caster_op::{Ctx, ProjectHandle};
-use caster_state::engine::{DisplayNames, is_control_slice, is_specialist_id};
+use caster_state::engine::{DisplayNames, HEAD, is_control_slice, is_specialist_id};
 use caster_templates::SpecialistBlock;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -77,7 +83,9 @@ const UNKNOWN_VERSION: &str = "unknown";
 
 /// Writes the contract of a step of `kind` that starts now for `slice`, of `specialist` when it has one: the plain
 /// `<kind>.md`, or the specialist's `<kind>-<id>-<rev8>.md` rendered from the integration head, its nonce derived
-/// with `claude_version` (`None`: not known) (module docs).
+/// with `claude_version` (`None`: not known) (module docs). Given a specialist (not on a control), it renders the
+/// block or refuses, the Head's included: whether a step takes the block is [`takes_block`]'s answer, which the
+/// caller passes as `specialist` (`None` for a step that does not).
 pub fn write(
     ctx: &Ctx,
     kind: StepKind,
@@ -97,6 +105,63 @@ pub fn write(
     let path = dir(&p.ops_dir).join(file_name(kind, id, &rev));
     put(&path, &text)?;
     Ok(Written { path, rev: Some(rev) })
+}
+
+/// Whether a step of `specialist` for `slice` takes the specialist block (module docs): `false` for a step of no
+/// specialist, a control, and a Head that never had a canon, which runs as in 0.2 (specialists §4): no file of
+/// `specialists/head/canon/` at the integration head nor in any commit it reaches (any case), and no `hire` act of
+/// `head` in the ledger. So the Head's block comes with the first canon file that lands on the integration branch
+/// and never goes again: a Head whose canon was there once, or that was hired (the hire commits its canon), takes the
+/// block like every other specialist and is refused without its charter, whatever this machine's ledger holds. Read
+/// fresh at every start, never cached; the canon is read in full, as the block reads it, so a canon file the block
+/// would refuse refuses here first. An error (git, the canon or the ledger cannot be read) means the step does not
+/// start.
+pub fn takes_block(ctx: &Ctx, specialist: Option<&str>, slice: &str) -> Result<bool, CasterError> {
+    let Some(id) = specialist else {
+        return Ok(false);
+    };
+    let p = ctx.project()?;
+    if is_control_slice(&p.config, slice) {
+        return Ok(false);
+    }
+    if id != HEAD {
+        return Ok(true);
+    }
+    let canon = read_canon(ctx, p, id)?;
+    if canon.charter.is_some() || canon.standards.is_some() || canon.notes.is_some() {
+        return Ok(true);
+    }
+    Ok(hired(p, id)? || canon_ever(ctx, p, id, &canon)?)
+}
+
+/// Whether the ledger records a `hire` act of specialist `id`, for any commit.
+fn hired(p: &ProjectHandle, id: &str) -> Result<bool, CasterError> {
+    let mut f = Filter::default();
+    f.kinds = vec!["owner.act".to_string()];
+    Ok(Ledger::open(&p.ops_dir)?.read(&f)?.into_iter().any(
+        |l| matches!(&l.event, Event::OwnerAct(a) if a.act == ActKind::Hire && a.specialist.as_deref() == Some(id)),
+    ))
+}
+
+/// Whether a commit `canon.head` reaches (itself included) touched `specialists/<id>/canon/`, in any case: a canon
+/// that was there once, even if no file of it is there now.
+fn canon_ever(ctx: &Ctx, p: &ProjectHandle, id: &str, canon: &Canon) -> Result<bool, CasterError> {
+    let spec = format!(":(icase)specialists/{id}/canon");
+    let out = git(
+        ctx,
+        &p.main_root,
+        &["rev-list", "-1", canon.head.as_str(), "--", spec.as_str()],
+    )?;
+    if !out.success() {
+        return Err(CasterError::new(
+            ErrorCode::GitFailed,
+            format!(
+                "cannot tell whether specialists/{id}/canon was ever on {}: git rev-list failed",
+                canon.at
+            ),
+        ));
+    }
+    Ok(!out.stdout.trim().is_empty())
 }
 
 /// Writes the plain contract of a kind to `<kind>.md`. It is caster's own template text, with no word of the

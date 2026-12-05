@@ -2072,11 +2072,12 @@ impl Agents for ClaudeAgents {
         spec.cwd = task.cwd.clone();
         spec.json_schema = schema_of(task.kind, task.request.is_some());
         // The contract first: a specialist's step whose block cannot be rendered fails before any op runs. Its nonce
-        // comes from the Claude Code version the engine read; the ask names no nonce (specialists §9.2).
+        // comes from the Claude Code version the engine read; the ask names no nonce (specialists §9.2). A step the
+        // engine found plain (a control, the Head running as in 0.2) gets the plain contract.
         let written = contract::write(
             ctx,
             task.kind,
-            task.specialist.as_deref(),
+            task.specialist.as_deref().filter(|_| !task.plain),
             &slice,
             task.claude_version.as_deref(),
         )?;

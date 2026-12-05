@@ -331,6 +331,21 @@ points (Zheng et al. 2024), while curated knowledge plus verifiers helps (Skills
 - **Never.** The Head never judges a deliverable alone and never edits a specialist's exam; its production lanes are
   not exempt from protection. Writes stay single-threaded per lane.
 
+As built (fix after the first real acceptance pass, `crates/caster-engine/src/contract.rs` `takes_block`): the owner
+may declare `[specialists.head]` in `caster.toml` by hand (at adoption, or later) instead of hiring it (§6.1), and
+then nothing writes `specialists/head/canon/`. Such a Head runs as in 0.2 until it has a canon: while no file of
+`specialists/head/canon/` is at the integration branch's head nor in any commit it reaches (any case), and the ledger
+records no `hire` act of `head`, its steps get the plain contract of their kind, with no specialist block and no
+contract nonce, so no echo is asked (§9.2). The engine decides it once per start, read fresh from the integration
+head, and the contract and the echo ask both follow that one answer; a canon that cannot be read fails the start. The
+Head's block, and its nonce, come with the first canon file that lands there (its charter track, under the owner's
+Allow) and never go again: a Head that has had a canon or was hired (the hire commits its canon) is refused without
+its charter, as every hired specialist is, whatever the machine's ledger holds; so is a Head whose canon has notes or
+standards but no charter (the owner's words would not reach the model). Writing an initial Head canon at adoption from
+a template was rejected: it covers only a Head declared at adoption, and the code-front template's rules ("never
+write outside the owned paths", nothing under `specialists/`) would be wrong for a Head that owns everything no other
+specialist does, written as protected canon the owner never wrote.
+
 ## 5. How work flows
 
 ### 5.1 Asking by name
@@ -1046,7 +1061,8 @@ failing artifact (the DPS table, the trace), never a commit.
 ### 9.2 Engine (SP2, SP3, SP11-SP13)
 
 - `write_contract` (`claude.rs:1107-1115`) writes `contracts/<kind>-<id>-<rev8>.md` through
-  `caster_templates::specialist_contract`; a control gets no block; unused revisions are pruned at engine start.
+  `caster_templates::specialist_contract`; a control gets no block, nor does a Head that runs as in 0.2 (§4 as built);
+  unused revisions are pruned at engine start.
   As built (SP2.b, `crates/caster-engine/src/contract.rs`): `rev8` is the first 8 hex characters of the SHA-256 of
   the contract's text, so a name is one text and holds across commits that do not change it; the step records it
   (`StepAgent.contract_rev`); a session rebuilt after a restart points at that file without rendering again;

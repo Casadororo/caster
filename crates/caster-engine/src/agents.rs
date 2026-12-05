@@ -44,6 +44,10 @@ pub struct AgentTask {
     /// The engine asks the step to echo its contract's nonce as the first line of its final message (specialists
     /// §9.2): a specialist's step on a Claude Code version its contract was not confirmed on, or on an unknown one.
     pub ask_echo: bool,
+    /// The engine found that this step of a specialist runs on caster's plain contract, with no specialist block and
+    /// no nonce ([`crate::contract::takes_block`]): a control, or the Head while it runs as in 0.2 (specialists §4).
+    /// `false` by default, so a specialist's step gets its block (or does not start) unless the engine said so.
+    pub plain: bool,
 }
 
 /// How a running agent step is doing.

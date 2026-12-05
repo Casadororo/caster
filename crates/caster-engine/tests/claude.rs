@@ -4418,6 +4418,217 @@ fn specialist_step_without_charter_rules_does_not_start() {
     assert_eq!(build.agent.unwrap().specialist.as_deref(), Some("alpha"));
 }
 
+/// A freshly adopted project whose owner declares the Head in `caster.toml` by hand, as at adoption: the Head
+/// alone, on the `F` and `H` tracks with its charter track `HQ0`, and no hire, so nothing writes
+/// `specialists/head/canon/`. `charter` is committed as its charter when given. Its slice `H1-S1` is planned.
+fn head_by_hand(charter: Option<&str>) -> Project {
+    let project = Project::new();
+    let toml = project.root().join("caster.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replacen("schema = 1\n", "schema = 2\n", 1)).unwrap();
+    project.configure(
+        "\n[specialists.head]\nname = \"Lead\"\nscope = \"Everything no other specialist owns.\"\n\
+         slices = [\"F*\", \"H*\"]\ncharter = \"HQ0\"\n",
+    );
+    if let Some(text) = charter {
+        project.canon("head", &[("charter.md", Some(text))]);
+    }
+    project.plan_slice(HEAD_SLICE, "Add the greeting");
+    project.push();
+    project
+}
+
+/// The Head's slice of [`head_by_hand`].
+const HEAD_SLICE: &str = "H1-S1";
+
+/// The brief step of [`HEAD_SLICE`] through `ClaudeAgents` and the fake `claude`, run to its end; the step, the
+/// contract its start passed, and its prompt.
+fn head_brief(project: &Project) -> (StepRecord, PathBuf, String) {
+    let queue = Queue::new(project);
+    queue.push(
+        "01-brief",
+        &[
+            init(),
+            result(
+                "Here it is.",
+                Some(json!({"brief": brief(HEAD_SLICE, "Add the greeting", FILE)})),
+            ),
+        ],
+        &[("FAKE_EXEC_ENV_FILE", fwd(&queue.dump("01")))],
+    );
+    let mut engine = engine_for(project, agents(), &queue);
+    let guard = engine.open().unwrap();
+    tick_until(
+        &mut engine,
+        project,
+        "the Head's brief ends",
+        120,
+        ended(project, StepKind::Brief),
+    );
+    engine.shutdown("test over").unwrap();
+    drop(guard);
+    let step = first(project, StepKind::Brief).unwrap();
+    assert_eq!(step.state, StepState::Done, "{step:#?}");
+    assert!(
+        step.result
+            .starts_with(&format!("brief {HEAD_SLICE}: written, lint clean, committed ")),
+        "{}",
+        step.result
+    );
+    assert_eq!(step.agent.as_ref().and_then(|a| a.specialist.as_deref()), Some("head"));
+    let passed = contract_of(&queue.read_dump("01")).expect("the start passes its contract");
+    let prompt = of_type(&stream(project, &step.step), "system")[0]["note"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (step, passed, prompt)
+}
+
+/// Specialists §4, §9.2: a freshly adopted project whose owner declared the Head by hand (no hire, so no canon) runs
+/// the Head's brief step through `ClaudeAgents` and the real contract path as in 0.2: the plain contract, no block,
+/// no nonce, no echo asked, and the brief is committed. A canon that cannot be read refuses the Head's steps; a canon
+/// with notes but no charter, or one that was there and is gone, refuses them too (no going back to the plain
+/// contract); once a charter is there, the Head's contract carries its block. A control stays plain.
+#[test]
+fn a_head_declared_by_hand_runs_its_brief_on_the_plain_contract() {
+    use caster_engine::contract;
+    const H1: &str = HEAD_SLICE;
+    let project = head_by_hand(None);
+    let ctx = project.ctx();
+    assert!(!contract::takes_block(&ctx, Some("head"), H1).unwrap());
+    let (step, passed, prompt) = head_brief(&project);
+    let agent = step.agent.clone().unwrap();
+    assert_eq!(
+        (agent.echo, agent.claude_version, agent.contract_rev),
+        (None, None, None)
+    );
+    let contracts = files::dir(&project.ops()).join("contracts");
+    assert_eq!(fwd(&passed), fwd(&contracts.join("brief.md")));
+    assert_eq!(
+        std::fs::read_to_string(&passed).unwrap(),
+        caster_templates::engine_contract("brief").unwrap()
+    );
+    assert!(!prompt.contains(ECHO_ASK), "{prompt}");
+    assert!(
+        contract_names(&project).iter().all(|n| !n.contains("-head-")),
+        "{:?}",
+        contract_names(&project)
+    );
+
+    let no_charter = |e: caster_contracts::CasterError| {
+        assert!(
+            e.message
+                .starts_with("specialist `head` has no specialists/head/canon/charter.md at main "),
+            "{}",
+            e.message
+        );
+    };
+    // A canon file the block cannot read refuses the step before it starts: never the plain contract.
+    project.canon("head", &[("standards.md/rules.md", Some("- a rule\n"))]);
+    let e = contract::takes_block(&ctx, Some("head"), H1).unwrap_err();
+    assert!(
+        e.message
+            .starts_with("specialists/head/canon/standards.md is not a regular file at main "),
+        "{}",
+        e.message
+    );
+    // A canon that was there and is gone: the Head keeps its block, so its steps are refused.
+    project.canon("head", &[("standards.md/rules.md", None)]);
+    assert!(
+        project.git(&["ls-files", "--", "specialists/head"]).is_empty(),
+        "no canon file at the head"
+    );
+    assert!(contract::takes_block(&ctx, Some("head"), H1).unwrap());
+    no_charter(contract::write(&ctx, StepKind::Build, Some("head"), H1, None).unwrap_err());
+    // Notes without a charter: the owner's words would not reach the model.
+    project.canon("head", &[("notes.md", Some("Keep the greeting short.\n"))]);
+    assert!(contract::takes_block(&ctx, Some("head"), H1).unwrap());
+    no_charter(contract::write(&ctx, StepKind::Build, Some("head"), H1, None).unwrap_err());
+    // A charter on the integration branch: the Head's contract carries its block and its nonce.
+    project.canon("head", &[("charter.md", Some(CHARTER))]);
+    assert!(contract::takes_block(&ctx, Some("head"), H1).unwrap());
+    let block = contract::write(&ctx, StepKind::Build, Some("head"), H1, None).unwrap();
+    let name = block.path.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(name, format!("build-head-{}.md", block.rev.clone().unwrap()));
+    let text = std::fs::read_to_string(&block.path).unwrap();
+    assert!(text.contains("- Never write outside the owned paths.\n"), "{text}");
+    assert!(contract::nonce_in(&block.path).is_some(), "{text}");
+    // A control of the Head stays plain whatever its canon.
+    assert!(!contract::takes_block(&ctx, Some("head"), "HQ0-C1").unwrap());
+}
+
+/// Specialists §4, §9.2: a Head declared by hand whose charter is on the integration branch runs its brief step
+/// through `ClaudeAgents` with its block: its own contract file, the echo asked, the nonce echoed and confirmed.
+#[test]
+fn a_head_with_a_charter_runs_its_brief_with_its_block() {
+    let project = head_by_hand(Some(CHARTER));
+    let (step, passed, prompt) = head_brief(&project);
+    let agent = step.agent.clone().unwrap();
+    assert_eq!(
+        agent.echo,
+        Some(caster_contracts::engine::EchoCheck::Echoed),
+        "{agent:#?}"
+    );
+    let rev = agent.contract_rev.clone().expect("the step records its contract's rev");
+    assert_eq!(
+        fwd(&passed),
+        fwd(&files::dir(&project.ops()).join(format!("contracts/brief-head-{rev}.md")))
+    );
+    let text = std::fs::read_to_string(&passed).unwrap();
+    assert!(text.contains("- Never write outside the owned paths.\n"), "{text}");
+    assert!(prompt.contains(ECHO_ASK), "{prompt}");
+    let state = files::read_state(&project.ops()).unwrap();
+    assert!(state.paused_specialists.is_empty(), "{state:#?}");
+    assert_eq!(
+        state
+            .confirmed_contracts
+            .iter()
+            .map(|c| c.specialist.as_str())
+            .collect::<Vec<_>>(),
+        ["head"]
+    );
+}
+
+/// Specialists §4, §6.1: a Head that was hired (`specialist hire head`, which writes its canon) is a hired specialist
+/// like any other: with its canon gone from the integration branch, its steps take the block and are refused, never
+/// run on the plain contract.
+#[test]
+fn a_hired_head_without_its_canon_is_refused() {
+    use caster_engine::contract;
+    let project = Project::new();
+    hire_from_draft(
+        &project,
+        "head",
+        "[specialists.head]\nname = \"Lead\"\nscope = \"Everything no other specialist owns.\"\n\
+         slices = [\"CORE*\"]\ncharter = \"CORE0\"\n",
+        None,
+    );
+    let ctx = engine_ctx(&project);
+    assert!(contract::takes_block(&ctx, Some("head"), "CORE1-S1").unwrap());
+    contract::write(&ctx, StepKind::Build, Some("head"), "CORE1-S1", None).expect("the hire wrote its charter");
+    let canon: Vec<String> = project
+        .git(&["ls-files", "--", "specialists/head/canon"])
+        .lines()
+        .map(|l| l.trim_start_matches("specialists/head/canon/").to_string())
+        .collect();
+    assert!(canon.iter().any(|f| f == "charter.md"), "{canon:?}");
+    let gone: Vec<(&str, Option<&str>)> = canon.iter().map(|f| (f.as_str(), None)).collect();
+    project.canon("head", &gone);
+    assert!(
+        project.git(&["ls-files", "--", "specialists/head/canon"]).is_empty(),
+        "the canon is gone"
+    );
+    assert!(contract::takes_block(&ctx, Some("head"), "CORE1-S1").unwrap());
+    let e = contract::write(&ctx, StepKind::Build, Some("head"), "CORE1-S1", None).unwrap_err();
+    assert_eq!(e.code, caster_contracts::ErrorCode::NotFound, "{e:?}");
+    assert!(
+        e.message
+            .starts_with("specialist `head` has no specialists/head/canon/charter.md at main "),
+        "{}",
+        e.message
+    );
+}
+
 /// Specialists §9.2: a control's steps run without their specialist's block, so a plan step (an agent's output) may
 /// not make one; a work slice of the same specialist passes.
 #[test]

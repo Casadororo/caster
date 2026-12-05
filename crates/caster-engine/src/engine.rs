@@ -2256,10 +2256,13 @@ impl Engine {
     /// returned.
     ///
     /// A step of a specialist that starts nothing (retired, held by the owner or paused: R-SPEC-05) never starts:
-    /// it fails `HOLD_ACTIVE` with that specialist's line. The contract nonce (specialists §9.2): a specialist's step that gets the block (not a control) starts with the Claude Code version
-    /// the agents read ([`Agents::claude_version`]), and is asked to echo its contract's nonce unless that version is
-    /// the one its specialist's contract was confirmed on: a version change, or an unknown version, asks. The
-    /// recorded agent's `claude_version` and `echo` are the engine's, whatever the agents returned.
+    /// it fails `HOLD_ACTIVE` with that specialist's line. Whether a specialist's step takes its block is decided once
+    /// here ([`crate::contract::takes_block`]: not a control, nor the Head running as in 0.2, specialists §4), and the
+    /// task says so (`plain`); a decision that cannot be read fails the start. The contract nonce (specialists §9.2):
+    /// a specialist's step that gets the block starts with the Claude Code version the agents read
+    /// ([`Agents::claude_version`]), and is asked to echo its contract's nonce unless that version is the one its
+    /// specialist's contract was confirmed on: a version change, or an unknown version, asks. The recorded agent's
+    /// `claude_version` and `echo` are the engine's, whatever the agents returned.
     fn launch_agent(
         &mut self,
         ctx: &Ctx,
@@ -2279,7 +2282,12 @@ impl Engine {
             let e = CasterError::new(ErrorCode::HoldActive, line);
             return self.start_failed(ctx, rec, &e);
         }
-        let block = specialist.is_some() && !files::is_control_slice(&p.config, &id);
+        // Whether the step takes its specialist's block, decided once: the contract the agents write and the echo
+        // asked below both follow it (a control, and the Head running as in 0.2, take none).
+        let block = match crate::contract::takes_block(ctx, specialist.as_deref(), &id) {
+            Ok(block) => block,
+            Err(e) => return self.agent_failed(ctx, rec, role, model, &cwd, specialist, &e),
+        };
         let claude_version = if block { self.claude_version(ctx) } else { None };
         let ask_echo = block
             && !specialist
@@ -2326,6 +2334,7 @@ impl Engine {
             },
             claude_version: claude_version.clone(),
             ask_echo,
+            plain: specialist.is_some() && !block,
         };
         match self.agents.start(ctx, &task) {
             Ok(mut agent) => {
@@ -2335,17 +2344,31 @@ impl Engine {
                 rec.agent = Some(agent);
                 self.begin(&rec, false);
             }
-            Err(e) => {
-                let mut agent = StepAgent::default();
-                agent.role = role;
-                agent.model = model;
-                agent.cwd = cwd.to_string_lossy().replace('\\', "/");
-                agent.specialist = specialist;
-                rec.agent = Some(agent);
-                return self.start_failed(ctx, rec, &e);
-            }
+            Err(e) => return self.agent_failed(ctx, rec, role, model, &cwd, specialist, &e),
         }
         rec.step
+    }
+
+    /// Records an agent step whose agent did not start, with the agent it would have run as (its role, model,
+    /// worktree and specialist), then fails it with the reason ([`Self::start_failed`]).
+    #[allow(clippy::too_many_arguments)]
+    fn agent_failed(
+        &mut self,
+        ctx: &Ctx,
+        mut rec: StepRecord,
+        role: Role,
+        model: String,
+        cwd: &Path,
+        specialist: Option<String>,
+        e: &CasterError,
+    ) -> String {
+        let mut agent = StepAgent::default();
+        agent.role = role;
+        agent.model = model;
+        agent.cwd = cwd.to_string_lossy().replace('\\', "/");
+        agent.specialist = specialist;
+        rec.agent = Some(agent);
+        self.start_failed(ctx, rec, e)
     }
 
     /// Records an agent step whose agent did not start: started, then failed with the reason.
