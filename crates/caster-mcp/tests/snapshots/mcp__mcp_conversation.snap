@@ -110,7 +110,8 @@ expression: responses
                   "cut",
                   "undecided",
                   "stale_review",
-                  "gate_missing"
+                  "gate_missing",
+                  "blocked"
                 ]
               },
               "cursor": {
