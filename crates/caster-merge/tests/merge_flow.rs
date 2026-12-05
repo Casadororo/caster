@@ -1637,10 +1637,14 @@ fn instrument_path_change_needs_head_charter() {
         assert_eq!(e.code, ErrorCode::CharterScope, "{id}: {}", e.message);
         assert!(e.message.contains("bench/judges/score.py"), "{}", e.message);
     }
-    // The Head's charter slice, opened by an owner act, changes the instruments once the owner allows them.
+    // The Head's charter slice, opened by an owner act, changes the instruments once the owner allows them and the
+    // kill table ran with them (SP17.b).
     reviewed(&w, "CORE0-S1");
     assert_eq!(code(w.stage("CORE0-S1")), ErrorCode::ProtectedPathTouched);
-    w.allow_protected_at("CORE0-S1", &w.refused_sha("CORE0-S1"), &["bench/judges/**"]);
+    let sha = w.refused_sha("CORE0-S1");
+    w.allow_protected_at("CORE0-S1", &sha, &["bench/judges/**"]);
+    assert_eq!(code(w.stage("CORE0-S1")), ErrorCode::Ratchet, "no kill table yet");
+    w.killed("CORE0-S1", &sha);
     w.stage("CORE0-S1").expect("the Head's charter slice stages");
     w.finish("CORE0-S1").expect("the finish passes");
 }
@@ -1660,7 +1664,12 @@ fn hire_opened_charter_slice_passes_charter_scope() {
         reviewed(&w, id);
         let e = w.stage(id).unwrap_err();
         assert_eq!(e.code, ErrorCode::ProtectedPathTouched, "{id}: {}", e.message);
-        w.allow_protected_at(id, &w.refused_sha(id), &[allowed]);
+        let sha = w.refused_sha(id);
+        w.allow_protected_at(id, &sha, &[allowed]);
+        if id == "CORE0-S1" {
+            // An instrument change wants its kill table too (SP17.b).
+            w.killed(id, &sha);
+        }
         w.stage(id).expect("a slice the hire opened stages");
         w.finish(id).expect("the finish passes");
     }
@@ -3432,7 +3441,7 @@ fn ratchet_refuses_known_bad_removal() {
 /// backs, with one of another lane head or of another integration head, or with one whose row does not hold (whatever
 /// passing table of the same pair follows it), it is refused `RATCHET`, recorded at the lane head naming the
 /// specialist's exam and shown by `merge plan`, and no loosening lifts it. A slice that changes exam data together
-/// with an instrument is refused whatever table it has.
+/// with an instrument needs the table too, which the engine runs only after the owner's Allow (SP17.b).
 #[test]
 fn ratchet_refuses_without_kill_table_receipt() {
     const ID: &str = "DOC0-S1";
@@ -3533,14 +3542,23 @@ fn ratchet_refuses_without_kill_table_receipt() {
     w.stage(ID).expect("a slice with a passing kill table stages");
     w.finish(ID).expect("and merges");
 
-    // The Head's charter slice changes its own exam data and an instrument: refused whatever table it has, as its
-    // table would run the integration head's instruments.
+    // The Head's charter slice changes its own exam data and an instrument (SP17.b): once the owner's Allow binds its
+    // lane head the engine runs the table with the slice's instruments, for every specialist's exam; refused without
+    // it, naming both changes, and staged with it.
     const MIXED: &str = "CORE0-S1";
     let w = charter_world(&[(
         MIXED,
         &[
-            ("specialists/head/proof/known-bad/head.check/a.txt", "a bad case\n"),
-            ("bench/judges/score.py", "print(1)\n"),
+            (
+                "specialists/head/proof/known-bad/head.check/a.txt",
+                "a bad case
+",
+            ),
+            (
+                "bench/judges/score.py",
+                "print(1)
+",
+            ),
         ],
     )]);
     w.open_charter(MIXED, "head");
@@ -3548,21 +3566,29 @@ fn ratchet_refuses_without_kill_table_receipt() {
     let head = w.repo.lane_head(MIXED).unwrap().to_string();
     assert_eq!(code(w.stage(MIXED)), ErrorCode::ProtectedPathTouched);
     w.allow_protected_at(MIXED, &head, &["specialists/head/**", "bench/judges/**"]);
-    w.killed(MIXED, &head);
     let e = w.stage(MIXED).unwrap_err();
     assert_eq!(e.code, ErrorCode::Ratchet, "{}", e.message);
     assert!(
         e.message
-            .contains("changes exam data together with instruments (bench/judges/score.py)")
-            && e.message
-                .contains("merge the instruments in a slice of their own first"),
+            .contains("changes exam data and instruments (bench/judges/score.py) and has no kill table for")
+            && e.message.contains(&format!(
+                "with the slice's instruments once the owner's Allow binds {}",
+                &head[..8]
+            )),
         "{}",
         e.message
     );
     assert_eq!(
         refusals_of(&w, MIXED).pop().unwrap().2,
-        ["specialists/head/proof/exam.toml"]
+        [
+            "specialists/alpha/proof/exam.toml",
+            "specialists/beta/proof/exam.toml",
+            "specialists/head/proof/exam.toml"
+        ]
     );
+    w.killed(MIXED, &head);
+    w.stage(MIXED)
+        .expect("with the table of its allowed instruments it stages");
 }
 
 /// A receipt of slice `DOC0-S9` by its own proof step, measured on `subject`, with one passing run of `item` whose

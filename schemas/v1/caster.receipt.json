@@ -53,6 +53,16 @@
     "label": {
       "$ref": "#/$defs/ReceiptLabel",
       "default": "failed"
+    },
+    "unkilled": {
+      "description": "The items of its runs no kill table killed (§7.6, lock 5 of §7.7), sorted: they may fail work, but their passes\nare never to count toward a proven label (cut B's; no label reads this yet). An item is killed at the definition\nand threshold bound it ran with (and its instrument's files at the head it ran from) by the newest kill table\nthat counts and judged it so: this step's own, or another slice's. Absent on lines written before the kill table\njudged kills.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [

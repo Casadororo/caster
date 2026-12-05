@@ -72,6 +72,7 @@ fn reset(w: &World, t: &ProofTrees, tree: ProofTree, subject: &str, keep: &[&str
     let integration = w.repo.sha("refs/heads/main");
     let h = Harness {
         integration: &integration,
+        allowed: None,
         proof: &proof,
         items: &[],
     };
@@ -84,6 +85,140 @@ fn subject_sha(t: &ProofTrees) -> String {
         .ready()
         .expect("no conflict")
         .sha
+}
+
+#[test]
+fn proof_tree_restores_allowed_instruments_from_the_subject() {
+    let w = world();
+    commit_main(
+        &w,
+        &[
+            (
+                "tools/proof/a.sh",
+                "head a
+",
+            ),
+            (
+                "tools/proof/b.sh",
+                "1
+2
+3
+4
+5
+",
+            ),
+        ],
+        "the instruments",
+    );
+    let base = w.repo.head();
+    let lane = commit_lane(
+        &w,
+        &[(
+            "tools/proof/a.sh",
+            "lane a
+",
+        )],
+        false,
+    );
+    commit_main(
+        &w,
+        &[(
+            "tools/proof/b.sh",
+            "one
+2
+3
+4
+5
+",
+        )],
+        "the head's own change",
+    );
+    let integration = w.repo.sha("refs/heads/main");
+    let t = trees(&w);
+    let subject = subject_sha(&t);
+    let mut proof = ProofSection::default();
+    proof.instrument_paths = vec!["tools/proof/**".into()];
+    let harness = |allowed: Option<&str>| -> Result<Prepared, CasterError> {
+        let h = Harness {
+            integration: &integration,
+            allowed,
+            proof: &proof,
+            items: &[],
+        };
+        t.prepare(ProofTree::Headless, &subject, &h)
+    };
+    let read = |dir: &Path, rel: &str| fs::read_to_string(dir.join(rel)).unwrap();
+    // Without an Allow the overlay puts the integration head's instruments back over the lane's.
+    let p = harness(None).unwrap();
+    assert_eq!(
+        (read(&p.dir, "tools/proof/a.sh"), p.allowed),
+        (
+            "head a
+"
+            .to_string(),
+            None
+        )
+    );
+    // With one, the subject's: the allowed lane head's change, and the integration head's own.
+    let p = harness(Some(&lane)).unwrap();
+    assert_eq!(p.allowed.as_deref(), Some(lane.as_str()));
+    assert_eq!(
+        read(&p.dir, "tools/proof/a.sh"),
+        "lane a
+"
+    );
+    assert_eq!(
+        read(&p.dir, "tools/proof/b.sh"),
+        "one
+2
+3
+4
+5
+"
+    );
+    // The allowed commit must be the subject's second parent.
+    let e = harness(Some(&integration)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
+
+    // A lane from before the head's change edits the same instrument elsewhere: the subject holds a merge of both,
+    // which neither side committed and the owner never saw, so nothing is restored.
+    w.repo.git(&["switch", "-q", "-C", LANE, &base]);
+    w.repo.write(
+        "tools/proof/b.sh",
+        "1
+2
+3
+4
+five
+",
+    );
+    w.repo.git(&["add", "--", "tools/proof/b.sh"]);
+    w.repo.git(&["commit", "-q", "-m", "lane edits b"]);
+    let merged_lane = w.repo.git(&["rev-parse", "HEAD"]);
+    w.repo.git(&["switch", "-q", "main"]);
+    let subject = subject_sha(&t);
+    assert_eq!(
+        w.repo.git(&["show", &format!("{subject}:tools/proof/b.sh")]),
+        "one
+2
+3
+4
+five"
+    );
+    let h = Harness {
+        integration: &integration,
+        allowed: Some(&merged_lane),
+        proof: &proof,
+        items: &[],
+    };
+    let e = t.prepare(ProofTree::Headless, &subject, &h).unwrap_err();
+    assert_eq!(e.code, ErrorCode::PolicyDenied, "{e:?}");
+    assert!(
+        e.message.contains(
+            "tools/proof/b.sh of the would-be merge commit is neither the integration head's nor the allowed"
+        ),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -131,6 +266,7 @@ fn proof_subject_is_the_would_be_merge_commit() {
     let proof = ProofSection::default();
     let wrong = Harness {
         integration: &lane,
+        allowed: None,
         proof: &proof,
         items: &[],
     };
@@ -138,6 +274,7 @@ fn proof_subject_is_the_would_be_merge_commit() {
     assert_eq!(e.code, ErrorCode::Usage, "{e:?}");
     let itself = Harness {
         integration: &integration,
+        allowed: None,
         proof: &proof,
         items: &[],
     };
@@ -432,6 +569,7 @@ fn prepare(
     let integration = w.repo.sha("refs/heads/main");
     let h = Harness {
         integration: &integration,
+        allowed: None,
         proof,
         items,
     };
@@ -884,6 +1022,7 @@ fn call<'a>(name: &'a str, values: &'a BTreeMap<String, String>, timeout: Durati
 fn harness<'a>(p: &'a Prepared, proof: &'a ProofSection, items: &'a [(&'a str, &'a ExamItem)]) -> Harness<'a> {
     Harness {
         integration: &p.integration,
+        allowed: None,
         proof,
         items,
     }

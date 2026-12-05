@@ -70,8 +70,9 @@
 //! (an exam, a rubric, mutant specs, a golden or a known-bad: `caster_core::proof::kill_table_dir`) needs the newest
 //! `ratchet.ran` that counts for its lane head to pass (`caster_io::receipts::KillTables`, backed by the done proof
 //! step record holding its digest), every judge of the candidate exam having passed each golden and failed each
-//! known-bad and mutant; one that also changes an instrument path is refused, since its table could run only the
-//! integration head's instruments (the instruments' own table after the owner's Allow is SP17.b's). Never loosened.
+//! known-bad and mutant. A slice that changes an instrument path needs it too, for every specialist's exam: the
+//! engine runs that table, and the slice's proof, with the slice's instruments only once the owner's Allow binds its
+//! lane head (SP17.b), which the protected-path check before this one asks for. Never loosened.
 //!
 //! The ledger, the step records and the evidence manifests are all writable by lane code (§7.9): these reads raise
 //! the bar, they do not close it.
@@ -1608,11 +1609,12 @@ pub(crate) fn weakenings(
 
 /// The kill table's weakenings (§7.6, lock 5 of §7.7) of slice `id` at the judged commit `sha` (the lane head), whose
 /// merge would carry `paths`, under `cfg`: when they change exam data ([`caster_core::proof::kill_table_dir`]: an
-/// exam, a rubric, mutant specs, a golden or a known-bad), the kill table that counts for `sha` on the integration
-/// head `head` (`caster_io::receipts::KillTables::for_pair`, backed by its done proof step record; a failing one of
-/// the pair decides) must pass, since a table of an older head ran other instruments and goldens; and they must
-/// change no instrument path, since the table runs only the integration head's instruments until the owner's Allow
-/// can bind new ones (SP17.b). Each is named on the exam of each specialist whose exam data changes, and none is
+/// exam, a rubric, mutant specs, a golden or a known-bad) or an instrument path of a project with specialists, the
+/// kill table that counts for `sha` on the integration head `head` (`caster_io::receipts::KillTables::for_pair`,
+/// backed by its done proof step record; a failing one of the pair decides) must pass, since a table of an older head
+/// ran other instruments and goldens. The engine runs the table of an instrument change with the slice's instruments
+/// only once the owner's Allow binds `sha` (SP17.b), which `PROTECTED_PATH_TOUCHED` asks for first. Each is named on
+/// the exam of each specialist whose exam data changes, every specialist's for an instrument change, and none is
 /// loosened. Checked once the static ratchet holds, so a weakening the owner may loosen keeps its command.
 fn kill_weakenings(
     repo: &Repo,
@@ -1637,23 +1639,38 @@ fn kill_weakenings(
             }
         }
     }
+    let exam_data = !exams.is_empty();
+    let instruments = caster_core::proof::instrument_changes(cfg, paths);
+    if !instruments.is_empty() {
+        for id in cfg.specialists.keys() {
+            let exam = caster_formats::exam::exam_path(id);
+            if !exams.contains(&exam) {
+                exams.push(exam);
+            }
+        }
+        exams.sort();
+    }
     if exams.is_empty() {
         return Ok(Vec::new());
     }
     let sha8 = sha.get(..8).unwrap_or(sha);
-    let instruments = caster_core::proof::instrument_changes(cfg, paths);
-    let what = if !instruments.is_empty() {
-        format!(
-            "the slice changes exam data together with instruments ({}): its kill table runs only the integration \
-             head's instruments until the owner's Allow can bind new ones, so none runs; merge the instruments in a \
-             slice of their own first",
-            shown(&instruments.join(", "))
-        )
+    let (changes, with) = if instruments.is_empty() {
+        ("exam data".to_string(), String::new())
     } else {
+        (
+            format!(
+                "{}instruments ({})",
+                if exam_data { "exam data and " } else { "" },
+                shown(&instruments.join(", "))
+            ),
+            format!(", with the slice's instruments once the owner's Allow binds {sha8}"),
+        )
+    };
+    let what = {
         match repo.kill_tables()?.for_pair(id, sha, head) {
             None => format!(
-                "the slice changes exam data and has no kill table for {sha8} on the integration head {}: the \
-                 engine's proof job runs it (every judge against each golden, known-bad and mutant)",
+                "the slice changes {changes} and has no kill table for {sha8} on the integration head {}: the \
+                 engine's proof job runs it (every judge against each golden, known-bad and mutant{with})",
                 head.get(..8).unwrap_or(head)
             ),
             Some(t) if t.passed() => return Ok(Vec::new()),

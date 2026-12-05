@@ -2249,6 +2249,16 @@
         "label": {
           "$ref": "#/$defs/ReceiptLabel",
           "default": "failed"
+        },
+        "unkilled": {
+          "description": "The items of its runs no kill table killed (§7.6, lock 5 of §7.7), sorted: they may fail work, but their passes\nare never to count toward a proven label (cut B's; no label reads this yet). An item is killed at the definition\nand threshold bound it ran with (and its instrument's files at the head it ran from) by the newest kill table\nthat counts and judged it so: this step's own, or another slice's. Absent on lines written before the kill table\njudged kills.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -2296,7 +2306,7 @@
           "default": false
         },
         "note": {
-          "description": "Why it does not hold, in one line, when the engine knows.",
+          "description": "Why it does not hold, in one line, when the engine knows; for a row that holds but kills nothing (a far\nmutant, a known-bad the slice brings), why it kills nothing.",
           "type": "string"
         }
       },
@@ -2364,7 +2374,7 @@
       ]
     },
     "KillTable": {
-      "description": "`ratchet.ran` (docs/design/specialists.md §7.6, lock 5 of §7.7): the kill table a proof step ran for a slice that\nchanges a specialist's exam, rubric, known-bads, mutant specs or goldens. Every armed judge item of the candidate\nexam (the would-be merge commit's) that reads another item's artifacts (`{from}`) ran against each golden of that\nitem, which it must pass, and each known-bad and mutant of its own, which it must fail: a value the engine judged\noff its threshold. The instruments and the operators that made the mutants are the integration head's. Lane code\ncan append a line to the ledger (§7.9), so a table counts only with a done `proof` step record of the same slice,\nlane head and integration head holding its digest (`StepProof::kill_table`), which `step` names. A table passes when\nevery row is `ok`: one with no row passes, since nothing is there to kill.",
+      "description": "`ratchet.ran` (docs/design/specialists.md §7.6, lock 5 of §7.7): the kill table a proof step ran for a slice that\nchanges a specialist's exam, rubric, known-bads, mutant specs or goldens, or an instrument path. Every armed judge\nitem of the candidate exam (the would-be merge commit's) that reads another item's artifacts (`{from}`) ran against\neach golden of that item, which it must pass, and each known-bad and mutant of its own, which it must fail: a value\nthe engine judged off its threshold. The instruments and the operators that made the mutants are the integration\nhead's, or, for a slice that changes instrument paths, the would-be merge commit's once the owner's Allow binds its\nlane head. Lane code can append a line to the ledger (§7.9), so a table counts only with a done `proof` step record\nof the same slice, lane head and integration head holding its digest (`StepProof::kill_table`), which `step` names.\nA table passes when every row is `ok`: one with no row passes, since nothing is there to kill.",
       "type": "object",
       "properties": {
         "id": {
@@ -2383,7 +2393,7 @@
           "default": ""
         },
         "integration": {
-          "description": "The integration head whose instruments and operators ran, a full SHA.",
+          "description": "The integration head whose instruments and operators ran (but an allowed change of the slice's), a full SHA.",
           "type": "string",
           "default": ""
         },
@@ -2415,6 +2425,16 @@
             "$ref": "#/$defs/MutantDraw"
           },
           "default": []
+        },
+        "unkilled": {
+          "description": "The items of the candidate exams it killed none of, sorted (§7.6, lock 5 of §7.7): their passes are never to\ncount toward a proven label. An item is killed when every row of it holds and one of them counts as a kill: a\nknown-bad case the integration head holds as it is, as the owner's or the engine's commit brought it (one a\nslice brings or changes kills nothing), or a mutant of a golden whose directory the integration head holds as it\nis that the judge fails by a near miss (its value beyond the threshold by at most the threshold's own distance:\nup to twice a lower-is-tighter one, down to half a higher-is-tighter one, one band width outside a band; a\nthreshold of zero or a band of no width has no near miss). Absent on lines written before the kill table judged\nkills.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

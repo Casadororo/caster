@@ -1059,6 +1059,52 @@ impl Git {
         }
     }
 
+    /// The commits on `rev`'s first-parent history whose change against their first parent brings the blob `oid` to
+    /// a path (added there, or changed to it), newest first, each with that path as `git log --raw` prints it (a
+    /// path git quotes, with a character outside plain ASCII or a quote, is printed quoted and so matches no plain
+    /// path). `git log --first-parent -m --find-object`: no pathspec, so a merge's own change is read against its
+    /// first parent, never simplified away.
+    pub fn first_parent_bringers(&self, rev: &str, oid: &str) -> Result<Vec<(String, String)>, CasterError> {
+        arg_ok("revision", rev)?;
+        if oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(CasterError::new(
+                ErrorCode::GitFailed,
+                format!("invalid object name: {}", one_line(oid, 80)),
+            ));
+        }
+        let find = format!("--find-object={oid}");
+        let out = self.text(&[
+            "log",
+            "--first-parent",
+            "-m",
+            "--no-renames",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--raw",
+            "--no-abbrev",
+            "--format=commit %H",
+            &find,
+            rev,
+            "--",
+        ])?;
+        let mut commit: Option<&str> = None;
+        let mut found = Vec::new();
+        for line in out.lines() {
+            if let Some(c) = line.strip_prefix("commit ") {
+                commit = Some(c.trim());
+            } else if let Some((raw, to)) = line.strip_prefix(':').and_then(|l| l.split_once('\t'))
+                && raw
+                    .split_whitespace()
+                    .nth(3)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(oid))
+                && let Some(c) = commit
+            {
+                found.push((c.to_ascii_lowercase(), to.to_string()));
+            }
+        }
+        Ok(found)
+    }
+
     /// Fetches one refspec from a remote name, URL or path, without tags or submodules.
     pub fn fetch(&self, from: &str, refspec: &str) -> Result<(), CasterError> {
         arg_ok("remote", from)?;

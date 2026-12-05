@@ -4131,6 +4131,331 @@ fn mutant_params_are_drawn_per_run_and_recorded() {
     assert_ne!(drawn[0], drawn[1], "drawn again for each run");
 }
 
+// Which items a kill table kills (SP17.b, specialists §7.6, lock 5 of §7.7): only a known-bad the owner or the engine
+// committed, or a mutant of the integration head's golden failed by a near miss; every other item is `unkilled`, in
+// the table and in the receipts whose runs measure it, and a pass of it never proves. Instruments a slice changes run
+// only after the owner's Allow of its lane head; exam data alone runs the integration head's.
+
+/// The job a proof step ran, read back from its directory through the digest its record keeps.
+fn proof_job(rec: &StepRecord) -> caster_engine::proof::ProofJob {
+    let job = rec.job.as_ref().expect("the step's job");
+    jobs::load_spec(Path::new(&job.dir), &job.digest)
+        .unwrap()
+        .proof
+        .expect("a proof job")
+}
+
+/// The exam and the producer that arm alpha.shot (a frame count of at least 1, its shot recording 1), so a slice
+/// touching `app/` runs every item of [`KILL_EXAM`].
+fn armed_shot() -> Vec<(String, String)> {
+    vec![
+        (
+            format!("{KILL_PROOF}/exam.toml"),
+            format!(
+                "{KILL_EXAM}\n[items.\"alpha.shot\".threshold.frames]\nvalue = 1.0\n\
+                 direction = \"higher_is_tighter\"\n"
+            ),
+        ),
+        (
+            "tools/proof/shot.sh".into(),
+            "printf 'good\\n' > \"$1/shot.txt\"\nprintf '{\"value\": 1}' > \"$1/result.json\"\n".into(),
+        ),
+    ]
+}
+
+/// A mutant operator that logs nothing and writes `text`'s line (`printf` format) at `--out`.
+fn writing_operator(text: &str) -> String {
+    format!(
+        "while [ $# -gt 1 ]; do case \"$1\" in --out) out=$2 ;; esac; shift 2; done\n\
+         printf '{text}' > \"$out\"\n"
+    )
+}
+
+#[test]
+fn far_mutant_does_not_count() {
+    // `smudge` makes a shot alpha.edge scores 5 (more than twice its threshold of 1: far); `widen` one of 150
+    // characters, which alpha.size fails against its 100 by a near miss (at most twice).
+    let project = kill_project(
+        &[
+            ("tools/proof/mutate/smudge.sh", writing_operator("smudged\\n")),
+            ("tools/proof/mutate/widen.sh", writing_operator("%0150d\\n")),
+        ],
+        &[(S1, "src/greeting.txt")],
+    );
+    let bin = worker_bin(project.repo.scratch());
+    let specs = "[[mutant]]\nitem = \"alpha.edge\"\nop = \"smudge\"\nparams = { level = [1, 3] }\n\
+         golden = \"golden/alpha.shot/shot.txt\"\n\n[[mutant]]\nitem = \"alpha.size\"\nop = \"widen\"\n\
+         params = { level = [1, 3] }\ngolden = \"golden/alpha.shot/shot.txt\"\n";
+    let build = kill_build(S1, "src/greeting.txt", &[("mutants.toml", specs)]);
+    let rec = ftp_proved(&project, &bin, vec![build, ftp_review(S1)], S1);
+    let tables = kill_tables(&project);
+    assert_eq!(tables.len(), 1, "{tables:#?}");
+    let t = &tables[0];
+    let mutants: Vec<_> = t
+        .rows
+        .iter()
+        .filter(|r| r.against.starts_with("mutants.toml"))
+        .collect();
+    assert_eq!(
+        mutants.iter().map(|r| kill_row(r)).collect::<Vec<_>>(),
+        [
+            ("alpha.edge", "mutants.toml#1", "fail", Some(5.0), true),
+            ("alpha.size", "mutants.toml#2", "fail", Some(150.0), true),
+        ],
+        "{t:#?}"
+    );
+    // Both rows hold, so the table passes; only the near one kills.
+    assert!(t.passed(), "{t:#?}");
+    assert!(
+        mutants[0].note.starts_with("kills nothing: far: score 5 is beyond 2"),
+        "{t:#?}"
+    );
+    assert!(mutants[1].note.is_empty(), "{t:#?}");
+    assert_eq!(
+        t.unkilled.as_deref(),
+        Some(&["alpha.edge".to_string(), "alpha.shot".to_string()][..]),
+        "the far mutant leaves alpha.edge unkilled, and the producer has no row"
+    );
+    assert!(
+        rec.result
+            .contains("unkilled (their passes never prove): alpha.edge, alpha.shot"),
+        "{}",
+        rec.result
+    );
+}
+
+#[test]
+fn unkilled_item_pass_does_not_prove() {
+    // The owner committed a known-bad of alpha.edge; the slice brings one of alpha.size (a line of 150 characters),
+    // which its judge fails but which kills nothing. Both slices touch app/, so every item runs in their proofs.
+    let armed = armed_shot();
+    let mut head: Vec<(&str, String)> = armed.iter().map(|(p, t)| (p.as_str(), t.clone())).collect();
+    head.push((
+        "specialists/alpha/proof/known-bad/alpha.edge/thin/shot.txt",
+        "thin\n".to_string(),
+    ));
+    let project = kill_project(&head, &[(S1, "app/greeting.txt"), (FTP_DOC, "app/doc.txt")]);
+    let bin = worker_bin(project.repo.scratch());
+    let long = format!("{}\n", "x".repeat(150));
+    project.op("hold", json!({"specialist": "alpha"}));
+    let first = ftp_proved(
+        &project,
+        &bin,
+        vec![
+            kill_build(
+                S1,
+                "app/greeting.txt",
+                &[("known-bad/alpha.size/long/shot.txt", long.as_str())],
+            ),
+            ftp_review(S1),
+        ],
+        S1,
+    );
+    let tables = kill_tables(&project);
+    assert_eq!(tables.len(), 1, "{tables:#?}");
+    let t = &tables[0];
+    let rows: Vec<_> = t.rows.iter().map(kill_row).collect();
+    assert_eq!(
+        rows,
+        [
+            ("alpha.edge", "golden/alpha.shot", "pass", Some(0.5), true),
+            ("alpha.edge", "known-bad/alpha.edge/thin", "fail", Some(5.0), true),
+            ("alpha.size", "golden/alpha.shot", "pass", Some(4.0), true),
+            ("alpha.size", "known-bad/alpha.size/long", "fail", Some(150.0), true),
+        ],
+        "{t:#?}"
+    );
+    assert!(t.rows[1].note.is_empty(), "the owner's known-bad kills: {t:#?}");
+    assert!(
+        t.rows[3]
+            .note
+            .starts_with("kills nothing: the slice brings or changes this known-bad"),
+        "{t:#?}"
+    );
+    let unkilled = ["alpha.shot".to_string(), "alpha.size".to_string()];
+    assert_eq!(t.unkilled.as_deref(), Some(&unkilled[..]));
+    // The receipt passes every run, alpha.size's included, and names the items whose passes prove nothing.
+    let r = receipt_of(&project, &first);
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Passed, "{r:#?}");
+    let size = r.items.iter().find(|i| i.item == "alpha.size").expect("alpha.size ran");
+    assert_eq!(size.result, caster_contracts::proof::ItemResult::Pass);
+    assert_eq!(r.unkilled.as_deref(), Some(&unkilled[..]), "{r:#?}");
+
+    // Another slice's proof, with no table of its own, takes the verdict of the table that judged the same
+    // definitions under the same instruments.
+    project.op("go", json!({"specialist": "alpha"}));
+    let second = ftp_proved(
+        &project,
+        &bin,
+        vec![ftp_build(FTP_DOC, "app/doc.txt"), ftp_review(S1), ftp_review(FTP_DOC)],
+        FTP_DOC,
+    );
+    assert_eq!(
+        kill_tables(&project).len(),
+        1,
+        "no table for a slice that changes no exam data"
+    );
+    let r = receipt_of(&project, &second);
+    assert_eq!(r.label, caster_contracts::proof::ReceiptLabel::Passed, "{r:#?}");
+    assert_eq!(r.unkilled.as_deref(), Some(&unkilled[..]), "{r:#?}");
+    assert_eq!(proof_job(&second).killed, ["alpha.edge"]);
+}
+
+#[test]
+fn exam_data_change_runs_integration_head_instruments() {
+    // The slice adds a judge whose instrument only it could bring (it brings none, so it changes no instrument path)
+    // and a known-bad: the table runs at once, with no owner act, under the integration head's instruments.
+    let project = kill_project(&[], &[(S1, "src/greeting.txt")]);
+    let bin = worker_bin(project.repo.scratch());
+    let exam = format!(
+        "{KILL_EXAM}\n[items.\"alpha.edge2\"]\nkind = \"judge\"\ntier = \"metric\"\nlabel = \"another edge\"\n\
+         instrument = \"tools/proof/edge2.sh\"\nuses = [\"tools/proof/edge2.sh\"]\nfrom = \"alpha.shot\"\n\
+         args = \"{{from}} {{out}}\"\n\n[items.\"alpha.edge2\".threshold.score]\nvalue = 1.0\n\
+         direction = \"lower_is_tighter\"\n"
+    );
+    let build = kill_build(
+        S1,
+        "src/greeting.txt",
+        &[
+            ("exam.toml", exam.as_str()),
+            ("known-bad/alpha.edge/thin/shot.txt", "thin\n"),
+        ],
+    );
+    let rec = ftp_proved(&project, &bin, vec![build, ftp_review(S1)], S1);
+    let job = proof_job(&rec);
+    assert_eq!(job.allowed, None, "no Allow binds anything here");
+    let main = project.git(&["rev-parse", "main"]);
+    let tree = caster_io::gitx::Git::open(project.root())
+        .unwrap()
+        .tree_files(&main)
+        .unwrap();
+    assert_eq!(
+        job.instruments,
+        caster_engine::proof::instruments_digest(&job.proof, &tree),
+        "the runs use the integration head's instruments"
+    );
+    assert_eq!(
+        job.kill.as_ref().map(|k| k.instruments.clone()),
+        Some(job.instruments.clone())
+    );
+    let tables = kill_tables(&project);
+    assert_eq!(tables.len(), 1, "{tables:#?}");
+    let t = &tables[0];
+    let edge2 = t
+        .rows
+        .iter()
+        .find(|r| r.item == "alpha.edge2")
+        .expect("the new judge's row");
+    assert!(!edge2.ok, "{t:#?}");
+    assert!(
+        edge2
+            .note
+            .contains("item alpha.edge2 needs tools/proof/edge2.sh, which the integration head"),
+        "{t:#?}"
+    );
+    let thin = t
+        .rows
+        .iter()
+        .find(|r| r.against == "known-bad/alpha.edge/thin")
+        .expect("the known-bad's row");
+    assert_eq!(
+        kill_row(thin),
+        ("alpha.edge", "known-bad/alpha.edge/thin", "fail", Some(5.0), true)
+    );
+}
+
+/// Appends what `merge stage` and the owner's Allow leave for slice `id`'s commit `sha` changing `paths`: the
+/// `PROTECTED_PATH_TOUCHED` refusal of that commit and an `allow_protected` act bound to it, from the terminal.
+fn allow_at(project: &Project, id: &str, sha: &str, paths: &[&str]) {
+    use caster_contracts::ledger::{ActKind, Event, MergeRefused, OwnerAct, Provenance, Role, Source, TtyProvenance};
+    let ledger = caster_io::ledger::Ledger::open(&project.ops()).unwrap();
+    let mut refused = MergeRefused::default();
+    refused.id = id.into();
+    refused.code = "PROTECTED_PATH_TOUCHED".into();
+    refused.paths = paths.iter().map(|p| (*p).to_string()).collect();
+    refused.sha = sha.into();
+    ledger
+        .append(Event::MergeRefused(refused), Source::cli("merge.stage", Role::Merger))
+        .unwrap();
+    let mut act = OwnerAct::default();
+    act.act = ActKind::AllowProtected;
+    act.id = Some(id.into());
+    act.sha = Some(sha.into());
+    act.paths = paths.iter().map(|p| (*p).to_string()).collect();
+    act.provenance = Some(Provenance::Tty(TtyProvenance::default()));
+    ledger
+        .append(Event::OwnerAct(act), Source::cli("allow-protected", Role::Owner))
+        .unwrap();
+}
+
+#[test]
+fn instrument_kill_table_waits_for_allow() {
+    // The slice rewrites alpha.edge's instrument (0.7 for a good shot, where the integration head's gives 0.5) and
+    // touches app/, so its proof would run every item.
+    let armed = armed_shot();
+    let head: Vec<(&str, String)> = armed.iter().map(|(p, t)| (p.as_str(), t.clone())).collect();
+    let project = kill_project(&head, &[(S1, "app/greeting.txt")]);
+    let bin = worker_bin(project.repo.scratch());
+    let edited = "read -r line < \"$1/shot.txt\" || line=\n\
+         case \"$line\" in good*) v=0.7 ;; *) v=5 ;; esac\n\
+         printf '{\"value\": %s}' \"$v\" > \"$2/result.json\"\n";
+    let mut build = ftp_build(S1, "app/greeting.txt");
+    build.files.insert("tools/proof/edge.sh".into(), edited.into());
+    // Before the owner's Allow: no proof and no table, so the review runs without waiting for one and the merge
+    // refuses the instrument change.
+    let review = build_and_review(S1, "app/greeting.txt").steps.remove(1);
+    let mut engine = project.engine_with_jobs(
+        Box::new(ScriptedAgents::new(Script {
+            steps: vec![build, review],
+            ..Script::default()
+        })),
+        Box::new(ProcessJobs::new(&bin)),
+    );
+    let guard = engine.open().unwrap();
+    ticks_while_jobs_run(&mut engine, &project, "the merge ends", 240, || {
+        files::read_steps(&project.ops())
+            .iter()
+            .any(|s| s.kind == StepKind::Merge && matches!(s.state, StepState::Done | StepState::Failed))
+    });
+    engine.shutdown("test over").unwrap();
+    drop(guard);
+    assert!(
+        proofs_of(&project, S1).is_empty(),
+        "no proof before the Allow: {:#?}",
+        step_states(&project)
+    );
+    assert!(receipts(&project).is_empty() && kill_tables(&project).is_empty());
+
+    // The owner allows the refused commit: the proof and the table run with the slice's instruments.
+    let lane = project.git(&["rev-parse", &mech::lane_branch(S1)]);
+    allow_at(&project, S1, &lane, &["tools/proof/edge.sh"]);
+    let rec = ftp_proved(&project, &bin, vec![ftp_review(S1)], S1);
+    let job = proof_job(&rec);
+    assert_eq!(job.allowed.as_deref(), Some(lane.as_str()));
+    let r = receipt_of(&project, &rec);
+    let edge = r.items.iter().find(|i| i.item == "alpha.edge").expect("alpha.edge ran");
+    assert_eq!(edge.value, Some(0.7), "the allowed instrument measured it: {r:#?}");
+    let tables = kill_tables(&project);
+    assert_eq!(tables.len(), 1, "{tables:#?}");
+    let t = &tables[0];
+    assert_eq!(
+        t.exam,
+        [format!("{KILL_PROOF}/exam.toml")],
+        "every specialist with an exam"
+    );
+    assert_eq!(
+        t.rows.iter().map(kill_row).collect::<Vec<_>>(),
+        [
+            ("alpha.edge", "golden/alpha.shot", "pass", Some(0.7), true),
+            ("alpha.size", "golden/alpha.shot", "pass", Some(4.0), true),
+        ],
+        "{t:#?}"
+    );
+    let all = ["alpha.edge", "alpha.shot", "alpha.size"].map(String::from);
+    assert_eq!(t.unkilled.as_deref(), Some(&all[..]));
+    assert_eq!(r.unkilled.as_deref(), Some(&all[..]));
+}
+
 // The reviewer's evidence copy (SP15.a, specialists §7.4): before a review of a slice with a receipt, the engine stages
 // the receipt's evidence and the goldens the rubric names in `<worktrees>/.evidence/<nonce>/`, read-only, and hashes
 // the copy again before the review is recorded. The proof runs with the real worker, the review with the scripted

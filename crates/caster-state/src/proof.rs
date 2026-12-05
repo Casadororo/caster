@@ -13,10 +13,16 @@
 //!   `PROOF_STALE` rule: nothing the integration branch changed since touches what its runs depend on, and the
 //!   selection runs nothing it did not). A fix commit moves the lane head, and a merge into the integration branch
 //!   that touches what the proof depends on makes it due again; then only the proof runs (no lane commit, no review).
-//!   A slice whose diff changes exam data (an exam, a rubric, mutant specs, a golden or a known-bad) and no instrument
+//!   A slice whose diff changes exam data (an exam, a rubric, mutant specs, a golden or a known-bad) or an instrument
 //!   path, with no kill table that counts for its lane head on the integration head ([`KillTables::for_pair`]), is
 //!   due too ([`Due::kill`], §7.6): its proof step runs the kill table, with or without a selection, and again after
 //!   the integration head moves.
+//! - **Instruments after the Allow** (SP17.b, §7.6). A slice whose diff changes an instrument path is not due at all,
+//!   neither its proof nor its kill table, until the owner's Allow binds its lane head
+//!   ([`instruments_allowed`], `caster_core::owner::allowed_protected`: an Allow for those paths bound to the slice's
+//!   latest protected refusal of that commit). Its review and merge go on, so the merge records the refusal the
+//!   owner answers. Then both run with its instruments ([`Due::instruments`]), and the engine checks the Allow again
+//!   when the job starts.
 //! - **Held** (SP14.c). An exam at the integration head that cannot be used (no exam to the readers, or lint
 //!   findings against the config committed there: `caster_core::proof::unusable`) guards the work of its front and
 //!   its items (`caster_core::proof::Unusable::guards`). A slice whose work it guards is held, never due: its review
@@ -112,8 +118,12 @@ pub struct Due {
     pub selection: Selection,
     /// The step also runs the kill table of the slice's candidate exams (specialists §7.6): its diff changes an exam,
     /// a rubric, mutant specs, a golden or a known-bad ([`caster_core::proof::kill_table_dir`]) and no instrument
-    /// path, and no table counts for its lane head on the integration head yet ([`KillTables::for_pair`]).
+    /// path, and no table counts for its lane head on the integration head yet ([`KillTables::for_pair`]); or it
+    /// changes an instrument path the owner allowed ([`Due::instruments`]).
     pub kill: bool,
+    /// The instrument paths the slice changes, when the owner's Allow binds its lane head ([`instruments_allowed`]):
+    /// its proof and its kill table run with the subject's instruments (SP17.b). Empty for any other slice.
+    pub instruments: Vec<String>,
     /// Why the selection could not be read (`<CODE>: <message>`), else empty: the step fails with it.
     pub error: String,
 }
@@ -158,6 +168,11 @@ impl ProofView {
             (0, _) => "the kill table of its exam changes, none ran".to_string(),
             (_, true) => format!("{n} proof {runs} and the kill table of its exam changes, no receipt"),
             _ => format!("{n} proof {runs}, no receipt"),
+        };
+        let what = if d.instruments.is_empty() {
+            what
+        } else {
+            format!("{what}, with the instruments the owner allowed")
         };
         Some(format!(
             "lane at {} on {}: {what}",
@@ -261,11 +276,45 @@ fn selection_over(
 }
 
 /// Whether a slice whose diff is `paths` needs a kill table (specialists §7.6): it changes exam data
-/// ([`caster_core::proof::kill_table_dir`]) and no instrument path of `cfg`. One that changes both gets none until
-/// the owner's Allow can bind the new instruments (SP17.b): the merge refuses it `RATCHET`.
+/// ([`caster_core::proof::kill_table_dir`]), or an instrument path of `cfg` in a project with specialists, whose table
+/// then covers every specialist with an exam. One that changes an instrument path gets it, and its proof, only once
+/// the owner's Allow binds its lane head ([`instruments_allowed`], SP17.b); the merge's `RATCHET` asks for the same
+/// table.
 pub fn kill_needed(cfg: &ProjectConfig, paths: &[String]) -> bool {
     paths.iter().any(|p| caster_core::proof::kill_table_dir(p).is_some())
-        && caster_core::proof::instrument_changes(cfg, paths).is_empty()
+        || (!cfg.specialists.is_empty() && !caster_core::proof::instrument_changes(cfg, paths).is_empty())
+}
+
+/// The paths of `paths` under the `instrument_paths` of `proof` (`caster_core::proof::instrument_changes`'s reading: a
+/// glob that does not compile holds every path).
+pub fn under_instruments(proof: &ProofSection, paths: &[String]) -> Vec<String> {
+    let mut cfg = ProjectConfig::default();
+    cfg.proof = proof.clone();
+    caster_core::proof::instrument_changes(&cfg, paths)
+}
+
+/// Whether the owner's Allow binds the instrument changes `instruments` of slice `id` at its lane head `lane_head`
+/// (SP17.b, lock 3 of specialists §7.7): `caster_core::owner::allowed_protected` over the owner acts and the
+/// `merge.refused` lines of `events`, with the instrument globs of `proof` (the integration head's `[proof]`). Only
+/// then does a proof or a kill table run the slice's instruments; a lane head that moves needs a new refusal and a new
+/// Allow. A glob that does not compile allows nothing.
+pub fn instruments_allowed(
+    events: &[LedgerLine],
+    proof: &ProofSection,
+    id: &str,
+    instruments: &[String],
+    lane_head: &str,
+) -> bool {
+    let mut cfg = ProjectConfig::default();
+    cfg.proof = proof.clone();
+    match caster_core::config::CharterScope::of(&cfg) {
+        Ok(scope) => {
+            !instruments.is_empty()
+                && instruments.iter().all(|p| scope.holds(p))
+                && caster_core::owner::allowed_protected(events, id, instruments, &scope, lane_head)
+        }
+        Err(_) => false,
+    }
 }
 
 /// The `proof:` lines of the slice's brief as committed at `integration` ([`brief_lines`]); none without one.
@@ -386,6 +435,7 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
             lane_head: lane.clone(),
             selection: Selection::default(),
             kill: false,
+            instruments: Vec::new(),
             error,
         };
         if !v.invalid.is_empty() {
@@ -410,6 +460,11 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
                 continue;
             }
         };
+        // A change of instruments waits for the owner's Allow of this lane head: no proof and no table before it.
+        let instruments = caster_core::proof::instrument_changes(&cfg, &paths);
+        if !instruments.is_empty() && !instruments_allowed(&e.ledger, &cfg.proof, &s.id.raw, &instruments, &lane) {
+            continue;
+        }
         let kill = kill_needed(&cfg, &paths) && e.kill_tables.for_pair(&s.id.raw, &lane, &head).is_none();
         let read = if receipts.for_pair(&s.id.raw, &lane, &head).is_some() {
             Ok(None)
@@ -433,12 +488,14 @@ pub(crate) fn view(ctx: &Ctx, e: &Evidence, slices: &[SliceState], receipts: &Re
                 lane_head: lane,
                 selection: selection.unwrap_or_default(),
                 kill,
+                instruments,
                 error: String::new(),
             },
             Err(error) => Due {
                 lane_head: lane,
                 selection: Selection::default(),
                 kill,
+                instruments,
                 error,
             },
         };

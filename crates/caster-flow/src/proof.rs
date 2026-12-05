@@ -36,6 +36,13 @@
 //!   reads (its instrument, a literal `uses` entry, an input) that the integration head lacks, or that lies under
 //!   no trusted path, fails the whole run before the tree is touched. Trusted paths are restored even where
 //!   `unmeasured` would leave them out.
+//! - **Allowed instruments** (SP17.b, §7.6). A slice that changes instrument paths is measured with its own
+//!   instruments only once the owner's Allow binds its lane head ([`Harness::allowed`], which the engine checks when
+//!   the job starts): then the paths under `[proof] instrument_paths` are restored from the subject instead, the
+//!   would-be merge commit of that lane head, and each such entry there (mode and blob, or its absence) must be the
+//!   integration head's or the allowed commit's, so no textual merge of the two that the owner never saw runs. A link
+//!   or gitlink under the instrument paths there, or two of their paths one file system reads as one, is refused.
+//!   Every other trusted path is the integration head's as always.
 //! - **Git LFS.** Every checkout in a tree passes `lfs.fetchinclude` naming only the trusted paths' leading
 //!   directories and the inputs (the instruments, the exams' data, the goldens), an empty `lfs.fetchexclude` and
 //!   `lfs.skipdownloaderrors`, so git-lfs downloads nothing else and a failed download leaves a pointer instead of
@@ -111,8 +118,13 @@ const LFS_POINTER_MAX: u64 = 1024;
 /// the trusted config and the items about to run, from the integration head's exams.
 #[derive(Debug, Clone, Copy)]
 pub struct Harness<'a> {
-    /// The integration head, a full SHA: every trusted path is restored from it.
+    /// The integration head, a full SHA: every trusted path is restored from it, but the instrument paths when
+    /// [`Harness::allowed`] names a commit.
     pub integration: &'a str,
+    /// The lane head whose instrument changes the owner's Allow binds, a full SHA, the subject's second parent: the
+    /// instrument paths are restored from the subject, each entry the integration head's or this commit's (module
+    /// docs). `None` for every other run.
+    pub allowed: Option<&'a str>,
     /// The integration head's `[proof]`: `instrument_paths` (trusted), `keep_caches` and `unmeasured`.
     pub proof: &'a ProofSection,
     /// The items about to run, by name (`<specialist>.<name>`): their inputs are trusted, and the files each runs
@@ -134,6 +146,9 @@ pub struct Prepared {
     pub unfetched: BTreeMap<String, Vec<String>>,
     /// The integration head the trusted paths were restored from.
     pub integration: String,
+    /// The allowed lane head whose instruments the subject carries ([`Harness::allowed`]), when the instrument paths
+    /// were restored from the subject.
+    pub allowed: Option<String>,
     /// The items the tree was prepared for, by name, sorted: the only ones [`ProofTrees::run_item`] runs in it.
     pub items: Vec<String>,
 }
@@ -307,6 +322,7 @@ impl ProofTrees {
         for (what, sha) in [
             ("checks out", subject),
             ("restores its trusted paths from", harness.integration),
+            ("restores allowed instruments of", harness.allowed.unwrap_or(subject)),
         ] {
             if !full_sha(sha) {
                 return Err(CasterError::new(
@@ -350,7 +366,25 @@ impl ProofTrees {
                 ),
             ));
         }
-        let restore = trusted.files_at(&main, harness.integration)?;
+        // Allowed instruments come from the subject, the would-be merge commit of the allowed lane head.
+        if let Some(allowed) = harness.allowed
+            && (subject == harness.integration
+                || main.rev_parse(&format!("{subject}^2")).ok().as_deref() != Some(allowed))
+        {
+            return Err(CasterError::new(
+                ErrorCode::Usage,
+                format!("the allowed lane head {allowed} is not the second parent of the subject {subject}"),
+            ));
+        }
+        let mut restore = trusted.files_at(&main, harness.integration)?;
+        let mut from_subject: Vec<String> = Vec::new();
+        if let Some(allowed) = harness.allowed {
+            let scope = instrument_scope(harness)?;
+            restore.retain(|f| !scope.holds(&f.path));
+            let carried = allowed_instruments(&main, &scope, harness.integration, allowed, subject)?;
+            from_subject = carried.iter().map(|f| f.path.clone()).collect();
+            restore.extend(carried);
+        }
         needs_at_integration(harness, &trusted, &restore)?;
         if !exists {
             main.add_detached_worktree(&dir, subject)?;
@@ -381,12 +415,15 @@ impl ProofTrees {
         for k in &keep {
             kept_without_links(&dir, k)?;
         }
-        // The trusted overlay: emptied, then the integration head's files, through its own attributes.
+        // The trusted overlay: emptied, then the integration head's files, through its own attributes, and allowed
+        // instruments from the subject, through the subject's.
         let paths: Vec<String> = restore.iter().map(|f| f.path.clone()).collect();
         empty_trusted(&dir, &trusted, &guarded(&trusted, &paths))?;
-        git.clone()
-            .with_config(&tree_config(false, &include))?
-            .checkout_paths_from(harness.integration, &paths)?;
+        let restorer = git.clone().with_config(&tree_config(false, &include))?;
+        let (subject_paths, head_paths): (Vec<String>, Vec<String>) =
+            paths.iter().cloned().partition(|p| from_subject.contains(p));
+        restorer.checkout_paths_from(harness.integration, &head_paths)?;
+        restorer.checkout_paths_from(subject, &subject_paths)?;
         let pointers = restored(&dir, &paths)?;
         let unfetched = unfetched(harness, &pointers);
         let head = git.head()?;
@@ -404,6 +441,7 @@ impl ProofTrees {
             pointers,
             unfetched,
             integration: harness.integration.to_string(),
+            allowed: harness.allowed.map(str::to_string),
             items,
         })
     }
@@ -892,7 +930,7 @@ impl ProofTrees {
         let under = PathScope::new(&globs).is_ok_and(|s| s.holds(call.operator));
         if globs.is_empty() || !under {
             return Err(denied(format!(
-                "the operator {} is under no [proof] instrument_paths glob: only the integration head's instruments run",
+                "the operator {} is under no [proof] instrument_paths glob: only the trusted overlay's instruments run",
                 one_line(call.operator, 120)
             )));
         }
@@ -1005,12 +1043,21 @@ impl ProofTrees {
                 slash(&prepared.dir)
             )));
         }
-        if prepared.integration != harness.integration {
+        if prepared.integration != harness.integration || prepared.allowed.as_deref() != harness.allowed {
             return Err(usage(format!(
-                "the proof tree {} was prepared from {}, not from {}",
+                "the proof tree {} was prepared from {}{}, not from {}{}",
                 slash(&prepared.dir),
                 prepared.integration,
-                harness.integration
+                prepared
+                    .allowed
+                    .as_deref()
+                    .map(|a| format!(" with {a}'s instruments"))
+                    .unwrap_or_default(),
+                harness.integration,
+                harness
+                    .allowed
+                    .map(|a| format!(" with {a}'s instruments"))
+                    .unwrap_or_default()
             )));
         }
         Ok(())
@@ -1570,10 +1617,11 @@ fn parts_read(p: &str) -> Vec<String> {
         .collect()
 }
 
-/// Refuses a run whose items need a file the integration head does not give: the instrument, each `uses` entry
-/// that names one file (no glob character), each input. One under no trusted path would be the lane's copy
-/// (`POLICY_DENIED`); one the integration head lacks fails the run closed (`NOT_FOUND`). The files a `uses` glob
-/// matches are held to the instrument paths by the exam's lint (EX006).
+/// Refuses a run whose items need a file the overlay does not restore (`restore`: the integration head's trusted
+/// files, an allowed change's instruments from the subject): the instrument, each `uses` entry that names one file
+/// (no glob character), each input. One under no trusted path would be the lane's copy (`POLICY_DENIED`); one the
+/// overlay lacks fails the run closed (`NOT_FOUND`). The files a `uses` glob matches are held to the instrument paths
+/// by the exam's lint (EX006).
 fn needs_at_integration(h: &Harness<'_>, trusted: &Trusted, restore: &[TreeFile]) -> Result<(), CasterError> {
     let have: BTreeSet<String> = restore.iter().map(|f| lower_reading(&f.path)).collect();
     let sha8 = h.integration.get(..8).unwrap_or(h.integration);
@@ -1593,12 +1641,96 @@ fn needs_at_integration(h: &Harness<'_>, trusted: &Trusted, restore: &[TreeFile]
             if !have.contains(&lower_reading(p)) {
                 return Err(CasterError::new(
                     ErrorCode::NotFound,
-                    format!("item {name} needs {p}, which the integration head {sha8} does not have: nothing runs"),
+                    format!(
+                        "item {name} needs {p}, which the integration head {sha8}{} does not have: nothing runs",
+                        if h.allowed.is_some() {
+                            " (with the allowed instruments)"
+                        } else {
+                            ""
+                        }
+                    ),
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// The `[proof] instrument_paths` globs of `h` as one scope (`CONFIG_INVALID` for one that does not compile): the paths
+/// an allowed change's instruments are restored from the subject at.
+fn instrument_scope(h: &Harness<'_>) -> Result<PathScope, CasterError> {
+    let globs: Vec<String> = h
+        .proof
+        .instrument_paths
+        .iter()
+        .map(|g| g.trim().to_string())
+        .filter(|g| !g.is_empty())
+        .collect();
+    PathScope::new(&globs).map_err(|g| {
+        CasterError::new(
+            ErrorCode::ConfigInvalid,
+            format!("[proof] instrument_paths: {g:?} is not a valid glob"),
+        )
+    })
+}
+
+/// The entries of `rev`'s tree under `scope`, by path. `POLICY_DENIED` for a symbolic link or a gitlink there.
+fn scoped_files(git: &Git, rev: &str, scope: &PathScope) -> Result<BTreeMap<String, TreeFile>, CasterError> {
+    let mut out = BTreeMap::new();
+    for f in git.tree_files(rev)? {
+        if !scope.holds(&f.path) {
+            continue;
+        }
+        if !f.mode.starts_with("100") {
+            return Err(denied(format!(
+                "{} at {} is not a regular file under the instrument paths: a proof tree restores files only",
+                f.path,
+                rev.get(..8).unwrap_or(rev)
+            )));
+        }
+        out.insert(f.path.clone(), f);
+    }
+    Ok(out)
+}
+
+/// The instrument files the subject carries for an allowed change (module docs): every entry under `scope` at
+/// `subject`, each path's entry there (mode and blob, or none) equal to the integration head's or the allowed
+/// commit's. `POLICY_DENIED` for one equal to neither (a merge of both sides the owner never saw), a link or gitlink
+/// under the instrument paths of any of the three, or two subject paths a case-insensitive file system reads as one.
+fn allowed_instruments(
+    git: &Git,
+    scope: &PathScope,
+    integration: &str,
+    allowed: &str,
+    subject: &str,
+) -> Result<Vec<TreeFile>, CasterError> {
+    let at_subject = scoped_files(git, subject, scope)?;
+    let at_head = scoped_files(git, integration, scope)?;
+    let at_allowed = scoped_files(git, allowed, scope)?;
+    let entry = |m: &BTreeMap<String, TreeFile>, p: &str| m.get(p).map(|f| (f.mode.clone(), f.oid.clone()));
+    let mut every: BTreeSet<&String> = at_subject.keys().collect();
+    every.extend(at_head.keys());
+    every.extend(at_allowed.keys());
+    for p in every {
+        let mine = entry(&at_subject, p);
+        if mine != entry(&at_head, p) && mine != entry(&at_allowed, p) {
+            return Err(denied(format!(
+                "the instrument {p} of the would-be merge commit is neither the integration head's nor the allowed \
+                 commit's {}: a merge of both that the owner did not allow; nothing runs",
+                allowed.get(..8).unwrap_or(allowed)
+            )));
+        }
+    }
+    let mut seen: BTreeMap<String, &String> = BTreeMap::new();
+    for p in at_subject.keys() {
+        if let Some(other) = seen.insert(lower_reading(p), p) {
+            return Err(denied(format!(
+                "the instruments {other} and {p} of the would-be merge commit are one file to a case-insensitive file \
+                 system: nothing runs"
+            )));
+        }
+    }
+    Ok(at_subject.into_values().collect())
 }
 
 /// The readings (lower-cased, `/`-joined) at which a link is refused besides the trusted paths themselves: each
@@ -1938,6 +2070,7 @@ mod tests {
         let sha = "a".repeat(40);
         let h = Harness {
             integration: &sha,
+            allowed: None,
             proof: &proof,
             items: &items,
         };

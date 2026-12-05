@@ -343,6 +343,38 @@ fn io_git_dirty_tree_and_index_match() {
 }
 
 #[test]
+fn io_git_first_parent_bringers_name_the_commit_and_path() {
+    let r = Repo::new();
+    let owner = r.commit(
+        "kb/a.txt",
+        "a bad case
+",
+        "owner's own",
+    );
+    let oid = r.git(&["rev-parse", "HEAD:kb/a.txt"]);
+    // A lane brings the same bytes to another path; its merge does so against the first parent.
+    r.git(&["checkout", "-q", "-b", "lane"]);
+    r.commit(
+        "kb/b.txt",
+        "a bad case
+",
+        "lane copy",
+    );
+    r.git(&["checkout", "-q", "main"]);
+    r.git(&["merge", "-q", "--no-ff", "-m", "merge the lane", "lane"]);
+    let merge = r.git(&["rev-parse", "HEAD"]);
+    let git = r.open();
+    let found = git.first_parent_bringers(&merge, &oid).unwrap();
+    assert_eq!(
+        found,
+        [(merge.clone(), "kb/b.txt".to_string()), (owner, "kb/a.txt".to_string())],
+        "newest first, the lane's own commit off the first-parent line"
+    );
+    assert!(git.first_parent_bringers(&merge, &"0".repeat(40)).unwrap().is_empty());
+    assert!(git.first_parent_bringers(&merge, "not-hex").is_err());
+}
+
+#[test]
 fn io_git_merge_tree_clean_and_conflicts() {
     let r = Repo::new();
     let base = r.commit("shared.txt", "one\ntwo\n", "base");

@@ -42,6 +42,18 @@
 //!   step's fails the step without a receipt and is forgotten, so the next proof runs it again. Running the base
 //!   first keeps this slice's code out of the trees until then; the job's result files stay writable by lane code
 //!   while its runs go on, as every result file is (§7.9).
+//! - **Kill table** (§7.6, lock 5 of §7.7; SP17.a, SP17.b). A slice that changes exam data gets the kill table of its
+//!   candidate exams in the same job ([`plan_kill`], [`kill_table`]). An item is killed only by a known-bad the
+//!   integration head holds as the owner's or the engine's commit brought it ([`owners_case`]), or by a mutant of a
+//!   golden the integration head holds that its judge fails by a near miss ([`near_miss`]); every other item of the
+//!   candidate exams is `unkilled` in `ratchet.ran`, and the receipt lists the unkilled items of its runs
+//!   ([`unkilled_runs`]): the newest table that judged the item at the definition, bound and instruments it ran with
+//!   decides, the step's own or an earlier one ([`prior_kills`]). Their passes never count toward a proven label.
+//! - **Instruments after the Allow** (SP17.b). A slice that changes instrument paths is due only once the owner's
+//!   Allow binds its lane head (`caster_state::proof::instruments_allowed`), checked again here when the step starts;
+//!   then its runs and its kill table, which covers every specialist with an exam, use the subject's instruments
+//!   ([`ProofJob::allowed`], `caster_flow::proof::Harness::allowed`), each the integration head's or the allowed
+//!   commit's bytes. An exam-data change alone runs the integration head's instruments.
 
 use crate::jobs::{self, ItemResult as JobResult, JobItem, JobSpec, JobTask};
 use caster_contracts::config::ProofSection;
@@ -233,9 +245,22 @@ pub struct ProofJob {
     pub runs: Vec<Planned>,
     /// Some run was selected because the diff touches an exam's class paths or an item's `affected_by`.
     pub covered: bool,
-    /// The kill table the step runs, when the slice changes exam data (module docs).
+    /// The kill table the step runs, when the slice changes exam data or allowed instruments (module docs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kill: Option<KillPlan>,
+    /// The lane head whose instrument changes the owner's Allow binds, checked at the step's start (SP17.b): the runs
+    /// and the kill table use the subject's instruments (`caster_flow::proof::Harness::allowed`). None for every other
+    /// step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed: Option<String>,
+    /// The digest of every file under `[proof] instrument_paths` the runs use ([`instruments_digest`]): part of what a
+    /// kill is judged for.
+    #[serde(default)]
+    pub instruments: String,
+    /// The items of the runs an earlier kill table that counts killed at the definition, threshold bound and
+    /// instruments they run with ([`prior_kills`]), sorted.
+    #[serde(default)]
+    pub killed: Vec<String>,
 }
 
 /// The kill table of a proof step (§7.6), all of it decided at the step's start: the candidate exams read at the
@@ -254,6 +279,12 @@ pub struct KillPlan {
     pub bounds: BTreeMap<String, f64>,
     #[serde(default)]
     pub rows: Vec<KillCase>,
+    /// Every item of the candidate exams, sorted: those the table kills none of are `unkilled`.
+    #[serde(default)]
+    pub candidates: Vec<String>,
+    /// The digest of the instrument files the rows run ([`instruments_digest`]), the job's.
+    #[serde(default)]
+    pub instruments: String,
 }
 
 /// One row of a kill table as the step's start planned it: run by a job item, or recorded without running.
@@ -282,6 +313,13 @@ pub struct KillCase {
     /// Why it does not run (the row is then not `ok`).
     #[serde(default)]
     pub note: String,
+    /// A failing verdict of a known-bad or mutant row may kill its item (§7.6): a known-bad the integration head holds
+    /// as the owner's or the engine's commit brought it, a mutant of a golden the integration head holds (and then only
+    /// by a near miss). False kills nothing, with why in `weak`.
+    #[serde(default)]
+    pub kills: bool,
+    #[serde(default)]
+    pub weak: String,
 }
 
 /// A mutant to make before its row's judge runs: the operator, the golden's place under `{from}`, which the mutant
@@ -477,6 +515,22 @@ pub(crate) fn start(
             format!("the proof's selection cannot be read: {}", due.error),
         ));
     }
+    // Instruments after the Allow (SP17.b): a slice that changes instrument paths runs its own only while the owner's
+    // Allow binds its lane head, read again from the ledger now, not only when `next` ranked the step.
+    if !due.instruments.is_empty() {
+        let mut f = caster_io::ledger::Filter::default();
+        f.kinds = vec!["owner.act".into(), "merge.refused".into()];
+        let events = caster_io::ledger::Ledger::open(ops)?.read(&f)?;
+        if !caster_state::proof::instruments_allowed(&events, &view.proof, slice, &due.instruments, &due.lane_head) {
+            return Err(CasterError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "the owner's Allow no longer binds {slice}'s instruments at {}: nothing runs until a new one does",
+                    sha7(&due.lane_head)
+                ),
+            ));
+        }
+    }
     let worktrees = crate::mech::worktrees_dir(p);
     let trees = ProofTrees::new(ctx, &p.main_root, &worktrees);
     let outcome = trees.subject(&view.integration, &due.lane_head)?;
@@ -498,10 +552,18 @@ pub(crate) fn start(
                 .iter()
                 .any(|w| matches!(w, Reason::Class(_) | Reason::Affected))
         }),
+        allowed: (!due.instruments.is_empty()).then(|| due.lane_head.clone()),
         ..ProofJob::default()
     };
     let at = sha7(&view.integration);
     let git = caster_io::gitx::Git::open_with(&p.main_root, caster_state::paths::git_env(&ctx.env))?;
+    // The instruments the runs use: the integration head's, or the subject's for an allowed change.
+    let overlay = if job.allowed.is_some() {
+        job.subject.clone()
+    } else {
+        view.integration.clone()
+    };
+    job.instruments = instruments_digest(&view.proof, &git.tree_files(&overlay)?);
     // Each run of the selection: a definition to run, or a result recorded now.
     let mut defs: Vec<Option<&ExamItem>> = Vec::new();
     for run in &due.selection.runs {
@@ -629,7 +691,27 @@ pub(crate) fn start(
     }
     // The kill table (§7.6): planned now, from the subject's exam data, its rows numbered after the selection's runs.
     let mut kill = if due.kill {
-        Some(plan_kill(&git, view, &job.subject, &due.lane_head)?)
+        let mut f = caster_io::ledger::Filter::default();
+        f.kinds = vec!["merged".into()];
+        let merged = caster_io::ledger::Ledger::open(ops)?
+            .read(&f)?
+            .into_iter()
+            .filter_map(|l| match l.event {
+                caster_contracts::ledger::Event::Merged(m) => Some(m.sha.trim().to_ascii_lowercase()),
+                _ => None,
+            })
+            .filter(|sha| !sha.is_empty())
+            .collect();
+        let kill_at = KillAt {
+            subject: &job.subject,
+            lane_head: &due.lane_head,
+            overlay: &overlay,
+            allowed: job.allowed.is_some(),
+            merged,
+        };
+        let mut plan = plan_kill(&git, view, &kill_at)?;
+        plan.instruments = job.instruments.clone();
+        Some(plan)
     } else {
         None
     };
@@ -781,6 +863,7 @@ pub(crate) fn start(
         }
     }
     job.kill = kill;
+    job.killed = prior_kills(ops, &job);
     for pl in &due.selection.refused {
         job.runs.push(Planned {
             item: pl.line.item.clone(),
@@ -877,6 +960,7 @@ fn run_proof(
     let pair = [(run.item.as_str(), def)];
     let harness = Harness {
         integration: &job.integration,
+        allowed: job.allowed.as_deref(),
         proof: &job.proof,
         items: &pair,
     };
@@ -1625,18 +1709,26 @@ fn armed_judge(d: &ExamItem) -> bool {
     d.kind == Some(ExamItemKind::Judge) && caster_flow::proof::not_armed(d).is_none()
 }
 
-/// The kill table of the slice whose lane head is `lane_head` (§7.6, module docs): for each specialist directory its
-/// diff changes exam data under ([`caster_state::proof::kill_table_dir`]), the candidate exam at `subject` and its
-/// rows, from the subject's goldens, known-bads and mutant specs; each mutant's operator found at the integration head
-/// and its parameters drawn from OS randomness now. A row that cannot run is recorded with why.
-fn plan_kill(
-    git: &caster_io::gitx::Git,
-    view: &ProofView,
-    subject: &str,
-    lane_head: &str,
-) -> Result<KillPlan, CasterError> {
+/// Where a kill table is planned (§7.6): the subject, the lane head, the commit the overlay's instruments and operators
+/// come from (the integration head, or the subject for an allowed change), and the integration commits a `merged`
+/// line names (lower case, each a prefix of the commit it names), so a known-bad a slice brought kills nothing.
+struct KillAt<'a> {
+    subject: &'a str,
+    lane_head: &'a str,
+    overlay: &'a str,
+    allowed: bool,
+    merged: Vec<String>,
+}
+
+/// The kill table of the slice whose lane head is `at.lane_head` (§7.6, module docs): for each specialist directory
+/// its diff changes exam data under ([`caster_state::proof::kill_table_dir`]), and for an allowed change of
+/// instruments every specialist with an exam at the subject, the candidate exam at the subject and its rows, from the
+/// subject's goldens, known-bads and mutant specs; each mutant's operator found where the overlay takes it from and
+/// its parameters drawn from OS randomness now. A row that cannot run is recorded with why; one that may kill says so
+/// ([`KillCase::kills`]).
+fn plan_kill(git: &caster_io::gitx::Git, view: &ProofView, at: &KillAt<'_>) -> Result<KillPlan, CasterError> {
     let mut dirs: Vec<String> = Vec::new();
-    for p in git.slice_paths(&view.integration, lane_head)? {
+    for p in git.slice_paths(&view.integration, at.lane_head)? {
         if let Some(d) = caster_state::proof::kill_table_dir(&p) {
             let id = view
                 .exams
@@ -1649,8 +1741,29 @@ fn plan_kill(
             }
         }
     }
+    let tree = git.tree_files(at.subject)?;
+    // Allowed instruments can change what any judge measures: every specialist's exam gets its table.
+    if at.allowed {
+        for f in &tree {
+            let Some(id) = f
+                .path
+                .strip_prefix("specialists/")
+                .and_then(|r| r.split_once('/'))
+                .map(|(id, _)| id)
+            else {
+                continue;
+            };
+            if f.path == caster_formats::exam::exam_path(id) && !dirs.iter().any(|d| d == id) {
+                dirs.push(id.to_string());
+            }
+        }
+    }
     dirs.sort();
-    let tree = git.tree_files(subject)?;
+    let head: BTreeMap<String, (String, String)> = git
+        .tree_files(&view.integration)?
+        .into_iter()
+        .map(|f| (f.path, (f.mode, f.oid)))
+        .collect();
     let mut plan = KillPlan::default();
     for id in &dirs {
         if !plain_part(id) {
@@ -1661,8 +1774,10 @@ fn plan_kill(
             });
             continue;
         }
-        plan_specialist(git, view, subject, id, &tree, &mut plan)?;
+        plan_specialist(git, view, at, id, &tree, &head, &mut plan)?;
     }
+    plan.candidates.sort();
+    plan.candidates.dedup();
     // Each judge's `threshold_from` bound, read at the integration head, as the selection's are.
     let at = sha7(&view.integration);
     let mut unread: BTreeMap<String, String> = BTreeMap::new();
@@ -1696,15 +1811,19 @@ fn plan_kill(
 /// its source item. Rows that cannot run, recorded with why: a known-bad or a spec of an armed judge that reads no
 /// `{from}`, a spec whose golden is not its source item's, and a known-bad or a spec that names no item of the
 /// candidate exam or the rubric. An item that is no armed judge takes no row: an exam change that arms it runs the
-/// table again, and the static ratchet refuses one that disarms it.
+/// table again, and the static ratchet refuses one that disarms it. A known-bad row may kill its item only when the
+/// integration head (`head`, its entries by path) holds the case as the owner's or the engine's commit brought it
+/// ([`owners_case`]); a mutant row only when the integration head holds its golden.
 fn plan_specialist(
     git: &caster_io::gitx::Git,
     view: &ProofView,
-    subject: &str,
+    at: &KillAt<'_>,
     id: &str,
     tree: &[caster_io::gitx::TreeFile],
+    head: &BTreeMap<String, (String, String)>,
     plan: &mut KillPlan,
 ) -> Result<(), CasterError> {
+    let subject = at.subject;
     let proof = format!("specialists/{id}/proof/");
     let exam_file = caster_formats::exam::exam_path(id);
     let Some(entry) = tree.iter().find(|f| f.path == exam_file) else {
@@ -1734,6 +1853,24 @@ fn plan_specialist(
             plan.rows.push(refused(&exam_file, format!("the candidate exam {why}")));
             return Ok(());
         }
+    };
+    plan.candidates.extend(exam.items.keys().cloned());
+    // Whether the integration head holds a file of the subject as it is (mode and blob).
+    let at_head = |path: &str| {
+        tree.iter()
+            .find(|f| f.path == path)
+            .is_some_and(|f| head.get(path) == Some(&(f.mode.clone(), f.oid.clone())))
+    };
+    // Whether the integration head holds a case (`files`, the file or directory `base`) as the subject has it: each
+    // file the same and no other file under `base`, so the slice neither changed, added nor dropped one.
+    let head_holds = |base: &str, files: &[(String, String)]| {
+        let under = format!("{base}/");
+        let at = usize::from(head.contains_key(base))
+            + head
+                .range(under.clone()..)
+                .take_while(|(p, _)| p.starts_with(&under))
+                .count();
+        !files.is_empty() && files.iter().all(|(p, _)| at_head(p)) && at == files.len()
     };
     // The subject's goldens, by directory under `golden/`, and its known-bads, by item then case.
     let mut golden: BTreeMap<String, Case> = BTreeMap::new();
@@ -1777,7 +1914,7 @@ fn plan_specialist(
             ));
         }
     }
-    let row = |plan: &mut KillPlan, item: &str, d: &ExamItem, c: &Case, expect: KillExpect| {
+    let row = |plan: &mut KillPlan, item: &str, d: &ExamItem, c: &Case, expect: KillExpect, weak: Option<String>| {
         plan.items.insert(item.to_string(), d.clone());
         plan.rows.push(KillCase {
             item: item.to_string(),
@@ -1786,6 +1923,8 @@ fn plan_specialist(
             args: first_scene(d),
             files: c.files.clone(),
             note: c.bad.clone().unwrap_or_default(),
+            kills: expect == KillExpect::Fail && weak.is_none(),
+            weak: weak.unwrap_or_default(),
             ..KillCase::default()
         });
     };
@@ -1802,10 +1941,18 @@ fn plan_specialist(
         }
         let source = d.from.trim();
         for (_, c) in golden.iter().filter(|(dir, _)| of_source(dir, source)) {
-            row(plan, name, d, c, KillExpect::Pass);
+            row(plan, name, d, c, KillExpect::Pass, None);
         }
         for c in bads {
-            row(plan, name, d, c, KillExpect::Fail);
+            let weak = if c.bad.is_none() && head_holds(&format!("{proof}{}", c.against), &c.files) {
+                owners_case(git, &view.integration, &c.files, head, &at.merged)?
+            } else {
+                Some(
+                    "the slice brings or changes this known-bad: only one the owner or the engine committed kills"
+                        .into(),
+                )
+            };
+            row(plan, name, d, c, KillExpect::Fail, weak);
         }
     }
     // The mutant specs: each makes a mutant of its golden, in a copy of the golden's directory, which its item fails.
@@ -1822,7 +1969,7 @@ fn plan_specialist(
             return Ok(());
         }
     };
-    let operators = operators(git, &view.integration)?;
+    let operators = operators(git, at.overlay)?;
     for (k, m) in specs.mutant.iter().enumerate() {
         let against = format!("mutants.toml#{}", k + 1);
         if !named(&m.item) {
@@ -1875,11 +2022,28 @@ fn plan_specialist(
             Ok(op) => op,
             Err(why) => {
                 if note.is_empty() {
-                    note = format!("{why} at the integration head {}", sha7(&view.integration));
+                    let place = if at.allowed {
+                        "the would-be merge commit"
+                    } else {
+                        "the integration head"
+                    };
+                    note = format!("{why} at {place} {}", sha7(at.overlay));
                 }
                 String::new()
             }
         };
+        // An engine-evidence golden: one the integration head holds, with its whole directory as it is (the judge is
+        // given every file of the copy), whose provenance its merge or the owner gave.
+        let holds = c.bad.is_none()
+            && c.files.iter().any(|(p, _)| *p == golden_path)
+            && head_holds(&format!("{proof}{dir}"), &c.files);
+        let weak = (!holds).then(|| {
+            format!(
+                "its golden {} or a file beside it is not the integration head's: only a mutant of a golden whose \
+                 directory the integration head holds as it is kills",
+                m.golden
+            )
+        });
         let mut params = BTreeMap::new();
         for (name, range) in &m.params {
             params.insert(name.clone(), draw_param(range)?);
@@ -1900,12 +2064,54 @@ fn plan_specialist(
             }),
             n: None,
             note,
+            kills: weak.is_none(),
+            weak: weak.unwrap_or_default(),
         });
     }
     Ok(())
 }
 
-/// The regular files directly under [`MUTATE_DIR`] at the integration head `rev`.
+/// Why a known-bad case whose `files` (subject path, place under `{from}`) the integration head holds as they are
+/// kills nothing, or `None` when it may: each file must have been brought to its path on the integration head's
+/// first-parent history by a commit no `merged` line names (`merged`: lower case, each a prefix of the commit it
+/// names), the owner's own or the engine's (§7.6: a known-bad from the owner or the engine). The newest commit that
+/// brought the blob there decides; none found kills nothing.
+fn owners_case(
+    git: &caster_io::gitx::Git,
+    integration: &str,
+    files: &[(String, String)],
+    head: &BTreeMap<String, (String, String)>,
+    merged: &[String],
+) -> Result<Option<String>, CasterError> {
+    for (path, _) in files {
+        let Some((_, oid)) = head.get(path) else {
+            return Ok(Some(format!("{path} is not at the integration head")));
+        };
+        let brought = git
+            .first_parent_bringers(integration, oid)?
+            .into_iter()
+            .find(|(_, to)| to == path)
+            .map(|(commit, _)| commit);
+        match brought {
+            None => {
+                return Ok(Some(format!(
+                    "no commit of the integration branch is found to bring {path}: only a known-bad the owner or the \
+                     engine committed kills"
+                )));
+            }
+            Some(c) if merged.iter().any(|m| c.starts_with(m.as_str())) => {
+                return Ok(Some(format!(
+                    "{path} came with a merged slice ({}): only a known-bad the owner or the engine committed kills",
+                    sha7(&c)
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+/// The regular files directly under [`MUTATE_DIR`] at `rev`, the commit the overlay takes the instruments from.
 fn operators(git: &caster_io::gitx::Git, rev: &str) -> Result<Vec<String>, CasterError> {
     Ok(git
         .children(rev, MUTATE_DIR)?
@@ -2069,6 +2275,7 @@ fn run_kill_row(
     let pair = [(case.item.as_str(), def)];
     let harness = Harness {
         integration: &job.integration,
+        allowed: job.allowed.as_deref(),
         proof: &job.proof,
         items: &pair,
     };
@@ -2163,7 +2370,9 @@ fn kill_judge(def: Option<&ExamItem>, bound: Option<f64>, r: &JobResult) -> (Ite
 
 /// The kill table of proof step `rec` from its job's `spec` and `results` (module docs), and the lines of the step's
 /// result; `None` when the job ran none. A row holds when a golden passed, or a known-bad or a mutant failed by a value
-/// off its threshold; anything else shows nothing.
+/// off its threshold; anything else shows nothing. An item is killed when every row of it holds and one of them may
+/// kill ([`KillCase::kills`]: a mutant's only by a near miss, [`near_miss`]); every other item of the candidate exams
+/// is `unkilled`, and a row that holds but kills nothing says why.
 pub(crate) fn kill_table(rec: &StepRecord, spec: &JobSpec, results: &[JobResult]) -> Option<(KillTable, Vec<String>)> {
     let job = spec.proof.as_ref()?;
     let kill = job.kill.as_ref()?;
@@ -2175,6 +2384,8 @@ pub(crate) fn kill_table(rec: &StepRecord, spec: &JobSpec, results: &[JobResult]
     t.integration = job.integration.clone();
     t.subject = job.subject.clone();
     t.exam = kill.exams.clone();
+    let mut kills: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut fails: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for case in &kill.rows {
         let mut row = KillRow::default();
         row.item = case.item.clone();
@@ -2198,7 +2409,34 @@ pub(crate) fn kill_table(rec: &StepRecord, spec: &JobSpec, results: &[JobResult]
                     (KillExpect::Pass, ItemResult::Fail) => row.note = format!("the golden fails{how}"),
                     (_, other) => row.note = format!("shows nothing: it ended {}{how}", other.as_str()),
                 }
+                // Whether the failure kills (§7.6): a known-bad from the owner or the engine, or a mutant of the
+                // integration head's golden failed by a near miss.
+                if row.ok && case.expect == KillExpect::Fail {
+                    let why = if !case.kills {
+                        Some(if case.weak.is_empty() {
+                            "it may kill nothing".to_string()
+                        } else {
+                            case.weak.clone()
+                        })
+                    } else if case.mutant.is_some() {
+                        match (def, value) {
+                            (Some(def), Some(v)) => near_miss(def, v, kill.bounds.get(&case.item).copied()).err(),
+                            _ => Some("its value or its definition is missing".into()),
+                        }
+                    } else {
+                        None
+                    };
+                    match why {
+                        None => {
+                            kills.insert(case.item.clone());
+                        }
+                        Some(why) => row.note = format!("kills nothing: {why}"),
+                    }
+                }
             }
+        }
+        if !row.ok && !case.item.is_empty() {
+            fails.insert(case.item.clone());
         }
         if let Some(m) = &case.mutant {
             let mut d = MutantDraw::default();
@@ -2211,8 +2449,19 @@ pub(crate) fn kill_table(rec: &StepRecord, spec: &JobSpec, results: &[JobResult]
         }
         t.rows.push(row);
     }
+    let unkilled: Vec<String> = kill
+        .candidates
+        .iter()
+        .filter(|i| !kills.contains(*i) || fails.contains(*i))
+        .cloned()
+        .collect();
     let held = t.rows.iter().filter(|r| r.ok).count();
     let mut lines = vec![format!("kill table: {held} of {} rows hold", t.rows.len())];
+    if !unkilled.is_empty() {
+        lines.push(format!("unkilled (their passes never prove): {}", unkilled.join(", ")));
+    }
+    // A job planned before kills were judged (no instruments digest, no candidates) says nothing of them.
+    t.unkilled = (!kill.instruments.is_empty()).then_some(unkilled);
     for r in t.rows.iter().filter(|r| !r.ok) {
         let who = if r.item.is_empty() {
             "the table"
@@ -2236,12 +2485,179 @@ pub(crate) type Records = (Option<(Receipt, Vec<String>)>, Option<(KillTable, Ve
 /// What proof step `rec` records from its job's `spec` and `results` ([`Records`]). `Err` as [`receipt`]'s.
 pub(crate) fn records(rec: &StepRecord, spec: &JobSpec, results: &[JobResult]) -> Result<Records, String> {
     let job = spec.proof.as_ref().ok_or("the step's job is no proof job")?;
+    let table = kill_table(rec, spec, results);
     let receipt = if job.runs.is_empty() && job.kill.is_some() {
         None
     } else {
-        Some(receipt(rec, spec, results)?)
+        let (mut receipt, lines) = receipt(rec, spec, results)?;
+        receipt.unkilled = Some(unkilled_runs(job, table.as_ref().map(|(t, _)| t)));
+        Some((receipt, lines))
     };
-    Ok((receipt, kill_table(rec, spec, results)))
+    Ok((receipt, table))
+}
+
+/// The items of the receipt's runs no kill table killed (§7.6, lock 5 of §7.7), sorted: for each, the newest table
+/// that judged it at the definition, threshold bound and instruments it ran with decides, the step's own `own` first
+/// (its kill plan holds the item as the job runs it), then the earlier ones the step's start read ([`prior_kills`]).
+pub(crate) fn unkilled_runs(job: &ProofJob, own: Option<&KillTable>) -> Vec<String> {
+    let plan = job.kill.as_ref();
+    let mut out: Vec<String> = Vec::new();
+    for pl in &job.runs {
+        if pl.item.is_empty() || out.contains(&pl.item) {
+            continue;
+        }
+        // The own table decides an item it planned with no row too (a candidate whose cases are gone): unkilled.
+        let judged_here = plan.zip(own).is_some_and(|(k, _)| {
+            !k.instruments.is_empty()
+                && k.instruments == job.instruments
+                && match k.items.get(&pl.item) {
+                    Some(d) => job.items.get(&pl.item) == Some(d) && k.bounds.get(&pl.item) == job.bounds.get(&pl.item),
+                    None => k.candidates.contains(&pl.item),
+                }
+        });
+        let killed = if judged_here {
+            own.and_then(|t| t.unkilled.as_ref())
+                .is_some_and(|u| !u.contains(&pl.item))
+        } else {
+            job.killed.contains(&pl.item)
+        };
+        if !killed {
+            out.push(pl.item.clone());
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The items of `job`'s runs an earlier kill table that counts killed (§7.6): the newest `ratchet.ran` (in ledger
+/// order) backed by its done proof step ([`caster_state::proof::KillTables`]) whose step's `job.json` (pinned by the
+/// record's digest) plans the item with the same definition and threshold bound, under the same instruments
+/// ([`instruments_digest`]), decides: killed unless its `unkilled` names it. A table recorded before kills were judged
+/// (no `unkilled`), or whose job does not read, decides nothing. Lane code can write the ledger, the step records and
+/// the job directories (§7.9): this raises the bar, it does not close it.
+fn prior_kills(ops: &Path, job: &ProofJob) -> Vec<String> {
+    let mut f = caster_io::ledger::Filter::default();
+    f.kinds = vec!["ratchet.ran".into()];
+    let Ok(lines) = caster_io::ledger::Ledger::open(ops).and_then(|l| l.read(&f)) else {
+        return Vec::new();
+    };
+    let Ok(steps) = caster_io::opsfs::read_steps_checked(ops) else {
+        return Vec::new();
+    };
+    let counted = caster_state::proof::KillTables::index(&lines, &steps);
+    let mut open: Vec<&String> = job.items.keys().collect();
+    let mut killed: Vec<String> = Vec::new();
+    for line in lines.iter().rev() {
+        if open.is_empty() {
+            break;
+        }
+        let caster_contracts::ledger::Event::RatchetRan(t) = &line.event else {
+            continue;
+        };
+        let Some(unkilled) = t.unkilled.as_ref() else {
+            continue;
+        };
+        if !counted.of(&t.id).contains(t) || !plain_part(&t.step) {
+            continue;
+        }
+        let Some(plan) = caster_state::engine::read_step(ops, &t.step)
+            .and_then(|r| r.job)
+            .and_then(|j| jobs::load_spec(&caster_state::engine::job_dir(ops, &t.step), &j.digest).ok())
+            .filter(|spec| spec.step == t.step)
+            .and_then(|spec| spec.proof)
+            .and_then(|p| p.kill)
+        else {
+            continue;
+        };
+        if plan.instruments.is_empty() || plan.instruments != job.instruments {
+            continue;
+        }
+        // A table that planned the item as a candidate with no row decides it too: unkilled (fails closed).
+        open.retain(|item| {
+            let same = match plan.items.get(*item) {
+                Some(d) => job.items.get(*item) == Some(d) && plan.bounds.get(*item) == job.bounds.get(*item),
+                None => plan.candidates.contains(*item),
+            };
+            if same && plan.items.contains_key(*item) && !unkilled.contains(*item) {
+                killed.push((*item).clone());
+            }
+            !same
+        });
+    }
+    killed.sort();
+    killed
+}
+
+/// The digest of every entry of `tree` under the `instrument_paths` of `proof` (mode, object name and path, in the
+/// tree's order): the instruments, their tool chains and the mutant operators a step runs. Two steps judged a kill
+/// under the same instruments when their digests are equal.
+pub fn instruments_digest(proof: &ProofSection, tree: &[caster_io::gitx::TreeFile]) -> String {
+    let paths: Vec<String> = tree.iter().map(|f| f.path.clone()).collect();
+    let held: std::collections::BTreeSet<String> = caster_state::proof::under_instruments(proof, &paths)
+        .into_iter()
+        .collect();
+    let mut text = String::new();
+    for f in tree.iter().filter(|f| held.contains(&f.path)) {
+        text.push_str(&format!("{} {} {}\n", f.mode, f.oid, f.path));
+    }
+    caster_io::fsx::sha256_hex(text.as_bytes())
+}
+
+/// Why `value`, which fails `def`'s threshold (`bound` its `threshold_from` value), fails it by no near miss (§7.6),
+/// or `Ok` when it is near: beyond the threshold by at most the threshold's own distance from zero, so up to twice a
+/// lower-is-tighter threshold, down to half a higher-is-tighter one, and within one band width outside a band. A
+/// threshold of zero or a band of no width has no near miss: only a known-bad kills its item.
+pub(crate) fn near_miss(def: &ExamItem, value: f64, bound: Option<f64>) -> Result<(), String> {
+    let mut metrics = def.threshold.iter();
+    let (Some((metric, t)), None) = (metrics.next(), metrics.next()) else {
+        return Err("its threshold names no one metric".into());
+    };
+    if !value.is_finite() {
+        return Err(format!("far: {metric} is not a finite number"));
+    }
+    if let (Some(min), Some(max)) = (t.min, t.max) {
+        let w = max - min;
+        if !(w > 0.0 && w.is_finite()) {
+            return Err(format!("far: the band {min} to {max} has no width, so no near miss"));
+        }
+        return if (value >= min - w && value < min) || (value > max && value <= max + w) {
+            Ok(())
+        } else {
+            Err(format!(
+                "far: {metric} {value} is more than one band width ({w}) outside {min} to {max}"
+            ))
+        };
+    }
+    let Some(b) = bound.or(t.value).filter(|b| b.is_finite()) else {
+        return Err("its threshold has no value".into());
+    };
+    let d = b.abs();
+    if d == 0.0 {
+        return Err(format!("far: {metric}'s threshold is 0, which has no near miss"));
+    }
+    match t.direction {
+        Some(caster_contracts::proof::ThresholdDirection::LowerIsTighter) => {
+            if value > b && value <= b + d {
+                Ok(())
+            } else {
+                Err(format!(
+                    "far: {metric} {value} is beyond {}, the threshold {b} and its own distance again",
+                    b + d
+                ))
+            }
+        }
+        Some(caster_contracts::proof::ThresholdDirection::HigherIsTighter) => {
+            if value < b && value >= b - d / 2.0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "far: {metric} {value} is below {}, the threshold {b} less half its own distance",
+                    b - d / 2.0
+                ))
+            }
+        }
+        _ => Err("its threshold has no direction".into()),
+    }
 }
 
 #[cfg(test)]
@@ -2812,5 +3228,184 @@ mod tests {
         assert!(!of_source("alpha.shotgun", "alpha.shot"));
         assert!(!of_source("alpha.other", "alpha.shot"));
         assert!(!of_source("alpha.shot", ""));
+    }
+
+    /// An item with one metric: a value and a direction, or a band.
+    fn bounded(value: Option<f64>, lower: bool, band: Option<(f64, f64)>) -> ExamItem {
+        let mut i = ExamItem::default();
+        let mut t = caster_contracts::proof::ExamThreshold::default();
+        t.value = value;
+        t.direction = Some(if lower {
+            caster_contracts::proof::ThresholdDirection::LowerIsTighter
+        } else {
+            caster_contracts::proof::ThresholdDirection::HigherIsTighter
+        });
+        if let Some((min, max)) = band {
+            t.direction = None;
+            t.min = Some(min);
+            t.max = Some(max);
+        }
+        i.threshold.insert("score".into(), t);
+        i
+    }
+
+    #[test]
+    fn kill_near_miss_is_the_thresholds_own_distance() {
+        // Lower is tighter, at most 2 passes: a failing value up to 4 is near, past it far.
+        let lower = bounded(Some(2.0), true, None);
+        assert!(near_miss(&lower, 2.5, None).is_ok());
+        assert!(near_miss(&lower, 4.0, None).is_ok());
+        let far = near_miss(&lower, 4.5, None).unwrap_err();
+        assert!(far.starts_with("far: score 4.5 is beyond 4"), "{far}");
+        // The bound threshold_from gave is the threshold.
+        assert!(near_miss(&lower, 9.0, Some(5.0)).is_ok());
+        assert!(near_miss(&lower, 11.0, Some(5.0)).is_err());
+        // Higher is tighter, at least 2 passes: down to 1 is near.
+        let higher = bounded(Some(2.0), false, None);
+        assert!(near_miss(&higher, 1.5, None).is_ok());
+        assert!(near_miss(&higher, 1.0, None).is_ok());
+        assert!(
+            near_miss(&higher, 0.9, None)
+                .unwrap_err()
+                .starts_with("far: score 0.9 is below 1")
+        );
+        // A negative threshold measures its distance from zero: at most -4 passes, up to 0 is near.
+        let negative = bounded(Some(-4.0), true, None);
+        assert!(near_miss(&negative, -1.0, None).is_ok());
+        assert!(near_miss(&negative, 0.5, None).is_err());
+        let negative = bounded(Some(-4.0), false, None);
+        assert!(near_miss(&negative, -6.0, None).is_ok());
+        assert!(near_miss(&negative, -6.5, None).is_err());
+        // A threshold of zero has no near miss.
+        let zero = bounded(Some(0.0), true, None);
+        assert!(near_miss(&zero, 0.1, None).unwrap_err().contains("threshold is 0"));
+        // A band from 1 to 3 (width 2): from -1 below it to 5 above it is near.
+        let band = bounded(None, true, Some((1.0, 3.0)));
+        assert!(near_miss(&band, -1.0, None).is_ok());
+        assert!(near_miss(&band, 5.0, None).is_ok());
+        assert!(near_miss(&band, -1.5, None).is_err());
+        assert!(near_miss(&band, 5.5, None).is_err());
+        let flat = bounded(None, true, Some((1.0, 1.0)));
+        assert!(near_miss(&flat, 1.1, None).unwrap_err().contains("no width"));
+        assert!(near_miss(&lower, f64::NAN, None).is_err());
+    }
+
+    /// A kill case of `item` against `against` that ran as job item `n`.
+    fn case(item: &str, against: &str, expect: KillExpect, n: u32, kills: bool, mutant: bool) -> KillCase {
+        KillCase {
+            item: item.into(),
+            against: against.into(),
+            expect,
+            n: Some(n),
+            kills,
+            weak: if kills {
+                String::new()
+            } else {
+                "the slice brings or changes this known-bad".into()
+            },
+            mutant: mutant.then(MutantPlan::default),
+            ..KillCase::default()
+        }
+    }
+
+    #[test]
+    fn kill_table_kills_only_by_trusted_sources_and_near_mutants() {
+        let mut job = ProofJob {
+            slice: "G1-S1".into(),
+            integration: "a".repeat(40),
+            lane_head: "b".repeat(40),
+            subject: "c".repeat(40),
+            instruments: "d".repeat(64),
+            ..ProofJob::default()
+        };
+        let mut kill = KillPlan {
+            exams: vec!["specialists/a/proof/exam.toml".into()],
+            candidates: ["a.bad", "a.far", "a.near", "a.owned", "a.shot", "a.weak"]
+                .map(String::from)
+                .to_vec(),
+            instruments: job.instruments.clone(),
+            ..KillPlan::default()
+        };
+        for name in ["a.bad", "a.far", "a.near", "a.owned", "a.weak"] {
+            kill.items.insert(name.into(), bounded(Some(2.0), true, None));
+        }
+        kill.rows = vec![
+            case("a.owned", "known-bad/a.owned/x", KillExpect::Fail, 2, true, false),
+            case("a.weak", "known-bad/a.weak/x", KillExpect::Fail, 3, false, false),
+            case("a.near", "mutants.toml#1", KillExpect::Fail, 4, true, true),
+            case("a.far", "mutants.toml#2", KillExpect::Fail, 5, true, true),
+            case("a.bad", "golden/a.shot", KillExpect::Pass, 6, false, false),
+            case("a.bad", "known-bad/a.bad/x", KillExpect::Fail, 7, true, false),
+        ];
+        job.kill = Some(kill);
+        let results = vec![
+            ran(2, RunEnd::Value, Some(9.0), ""),
+            ran(3, RunEnd::Value, Some(9.0), ""),
+            ran(4, RunEnd::Value, Some(3.5), ""),
+            ran(5, RunEnd::Value, Some(9.0), ""),
+            ran(6, RunEnd::Value, Some(3.0), ""),
+            ran(7, RunEnd::Value, Some(9.0), ""),
+        ];
+        let spec = JobSpec {
+            proof: Some(job.clone()),
+            ..JobSpec::default()
+        };
+        let mut rec = StepRecord::default();
+        rec.step = "20260101-0001-proof-G1-S1".into();
+        let (t, lines) = kill_table(&rec, &spec, &results).unwrap();
+        // The owner's known-bad and the near mutant kill; the slice's known-bad and the far mutant hold but kill
+        // nothing; an item whose golden fails is unkilled whatever its known-bad does; the producer has no row.
+        assert_eq!(
+            t.unkilled.as_deref(),
+            Some(&["a.bad", "a.far", "a.shot", "a.weak"].map(String::from)[..])
+        );
+        let notes: Vec<(&str, bool, &str)> = t
+            .rows
+            .iter()
+            .map(|r| (r.item.as_str(), r.ok, r.note.as_str()))
+            .collect();
+        assert_eq!(notes[0], ("a.owned", true, ""));
+        assert_eq!(
+            notes[1],
+            (
+                "a.weak",
+                true,
+                "kills nothing: the slice brings or changes this known-bad"
+            )
+        );
+        assert_eq!(notes[2], ("a.near", true, ""));
+        assert!(
+            notes[3].1 && notes[3].2.starts_with("kills nothing: far: score 9 is beyond 4"),
+            "{notes:#?}"
+        );
+        assert!(!t.rows[4].ok, "{notes:#?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "unkilled (their passes never prove): a.bad, a.far, a.shot, a.weak")
+        );
+
+        // The receipt's runs at the same definitions take the table's verdict; one at another definition or under
+        // other instruments takes the earlier tables' (`killed`), here none.
+        job.runs = vec![
+            planned("a.owned", Some(8), ItemResult::Missing, ""),
+            planned("a.near", Some(9), ItemResult::Missing, ""),
+            planned("a.weak", Some(10), ItemResult::Missing, ""),
+            planned("a.other", Some(11), ItemResult::Missing, ""),
+        ];
+        for name in ["a.owned", "a.weak", "a.other"] {
+            job.items.insert(name.into(), bounded(Some(2.0), true, None));
+        }
+        job.items.insert("a.near".into(), bounded(Some(3.0), true, None));
+        assert_eq!(unkilled_runs(&job, Some(&t)), ["a.near", "a.other", "a.weak"]);
+        job.killed = vec!["a.near".into(), "a.other".into()];
+        assert_eq!(unkilled_runs(&job, Some(&t)), ["a.weak"]);
+        job.instruments = "e".repeat(64);
+        assert_eq!(
+            unkilled_runs(&job, Some(&t)),
+            ["a.owned", "a.weak"],
+            "under other instruments the table judged nothing these runs measure"
+        );
+        assert_eq!(unkilled_runs(&job, None), ["a.owned", "a.weak"]);
     }
 }

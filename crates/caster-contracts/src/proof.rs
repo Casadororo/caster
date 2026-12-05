@@ -294,6 +294,13 @@ pub struct Receipt {
     /// The environment the items ran in.
     pub fingerprint: Fingerprint,
     pub label: ReceiptLabel,
+    /// The items of its runs no kill table killed (§7.6, lock 5 of §7.7), sorted: they may fail work, but their passes
+    /// are never to count toward a proven label (cut B's; no label reads this yet). An item is killed at the definition
+    /// and threshold bound it ran with (and its instrument's files at the head it ran from) by the newest kill table
+    /// that counts and judged it so: this step's own, or another slice's. Absent on lines written before the kill table
+    /// judged kills.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unkilled: Option<Vec<String>>,
 }
 
 /// One run of an item and how it ended.
@@ -414,13 +421,14 @@ pub struct FingerprintLine {
 }
 
 /// `ratchet.ran` (docs/design/specialists.md §7.6, lock 5 of §7.7): the kill table a proof step ran for a slice that
-/// changes a specialist's exam, rubric, known-bads, mutant specs or goldens. Every armed judge item of the candidate
-/// exam (the would-be merge commit's) that reads another item's artifacts (`{from}`) ran against each golden of that
-/// item, which it must pass, and each known-bad and mutant of its own, which it must fail: a value the engine judged
-/// off its threshold. The instruments and the operators that made the mutants are the integration head's. Lane code
-/// can append a line to the ledger (§7.9), so a table counts only with a done `proof` step record of the same slice,
-/// lane head and integration head holding its digest (`StepProof::kill_table`), which `step` names. A table passes when
-/// every row is `ok`: one with no row passes, since nothing is there to kill.
+/// changes a specialist's exam, rubric, known-bads, mutant specs or goldens, or an instrument path. Every armed judge
+/// item of the candidate exam (the would-be merge commit's) that reads another item's artifacts (`{from}`) ran against
+/// each golden of that item, which it must pass, and each known-bad and mutant of its own, which it must fail: a value
+/// the engine judged off its threshold. The instruments and the operators that made the mutants are the integration
+/// head's, or, for a slice that changes instrument paths, the would-be merge commit's once the owner's Allow binds its
+/// lane head. Lane code can append a line to the ledger (§7.9), so a table counts only with a done `proof` step record
+/// of the same slice, lane head and integration head holding its digest (`StepProof::kill_table`), which `step` names.
+/// A table passes when every row is `ok`: one with no row passes, since nothing is there to kill.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[non_exhaustive]
@@ -431,7 +439,7 @@ pub struct KillTable {
     pub step: String,
     /// The lane head measured, a full SHA.
     pub lane_head: String,
-    /// The integration head whose instruments and operators ran, a full SHA.
+    /// The integration head whose instruments and operators ran (but an allowed change of the slice's), a full SHA.
     pub integration: String,
     /// The would-be merge commit the candidate exams, goldens and known-bads were read at, a full SHA.
     pub subject: String,
@@ -442,6 +450,16 @@ pub struct KillTable {
     pub rows: Vec<KillRow>,
     /// What each mutant was made with: the parameters drawn for this run from OS randomness.
     pub params: Vec<MutantDraw>,
+    /// The items of the candidate exams it killed none of, sorted (§7.6, lock 5 of §7.7): their passes are never to
+    /// count toward a proven label. An item is killed when every row of it holds and one of them counts as a kill: a
+    /// known-bad case the integration head holds as it is, as the owner's or the engine's commit brought it (one a
+    /// slice brings or changes kills nothing), or a mutant of a golden whose directory the integration head holds as it
+    /// is that the judge fails by a near miss (its value beyond the threshold by at most the threshold's own distance:
+    /// up to twice a lower-is-tighter one, down to half a higher-is-tighter one, one band width outside a band; a
+    /// threshold of zero or a band of no width has no near miss). Absent on lines written before the kill table judged
+    /// kills.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unkilled: Option<Vec<String>>,
 }
 
 impl KillTable {
@@ -470,7 +488,8 @@ pub struct KillRow {
     /// The row holds: a golden passed, or a known-bad or mutant failed by a value off the threshold (a timeout, a
     /// crash or a missing result shows nothing, and is not `ok`).
     pub ok: bool,
-    /// Why it does not hold, in one line, when the engine knows.
+    /// Why it does not hold, in one line, when the engine knows; for a row that holds but kills nothing (a far
+    /// mutant, a known-bad the slice brings), why it kills nothing.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
 }

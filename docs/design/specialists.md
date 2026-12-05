@@ -1114,10 +1114,31 @@ integration, subject, exam, rows: [{item, against, expect, value, ok, note}], pa
 for its pair (lane head, integration head): `next` wants the proof step until the pair has one, so the table runs
 again when the integration head moves. At `merge stage`, `plan` and `finish`, once the static checks hold, such a slice
 needs the pair's table to pass, and a failing one of the pair decides whatever line follows it (`RATCHET`, recorded at
-the lane head naming the exams; no loosening lifts it). A slice that changes exam data together with an instrument
-path is refused whatever table it has, since the table would run the integration head's instruments; the allowed ones
-are SP17.b's. Not built: the near-miss rule and `unkilled` (SP17.b), known-bads from escapes, the Allow card's table,
-the table in `caster proof show`.
+the lane head naming the exams; no loosening lifts it).
+
+As built (SP17.b, the same files; `caster_flow::proof::Harness::allowed`, `caster_state::proof::instruments_allowed`):
+the rows judge kills. A known-bad row kills only when the integration head holds the case as it is (every file, none
+added or dropped) and the newest commit of its first-parent history that brought each blob to its path (`git log
+--first-parent -m --find-object`) is named by no `merged` line: the owner's own commit or the engine's; one a slice
+brings or changes holds or fails as before and kills nothing. A mutant row kills only when the integration head holds
+its golden's directory as it is (its provenance was checked at its merge, or it is the owner's) and its judge fails it
+by a near miss: beyond the threshold by at most the threshold's own distance from zero (up to twice a lower-is-tighter
+threshold, down to half a higher-is-tighter one, within one band width outside a band; a threshold of zero or a band
+of no width has none, so only a known-bad kills such an item). A far mutant's row still holds. An item is killed when
+every row of it holds and one kills; every other item of the candidate exams, producers included, is listed in
+`ratchet.ran`'s `unkilled`, and a row that holds but kills nothing says why. A receipt lists in its own `unkilled` the
+items of its runs no table killed: for each, the newest table that counts and planned it with the same definition,
+threshold bound and instruments (the digest of every file under `[proof] instrument_paths` the runs used) decides, the
+step's own first; tables written before kills were judged decide nothing. Nothing reads `unkilled` before cut B's
+labels. Instruments after the Allow: a slice whose diff changes an instrument path is not due at all, neither its
+proof nor a table, until an Allow bound to its latest `PROTECTED_PATH_TOUCHED` refusal at its lane head covers those
+paths (`next` ranks its review and merge, so the merge records the refusal the owner answers); the proof step reads
+the ledger again when it starts and fails `POLICY_DENIED` without it. Then its runs and its table, which covers every
+specialist with an exam at the subject, restore the instrument paths from the subject, each entry (mode and blob, or
+none) the integration head's or the allowed lane head's, so a merge of both that the owner never saw is refused, and
+the mutant operators are listed there too. At the merge, an instrument change needs the pair's passing table too,
+named on every specialist's exam; exam data with an instrument path is no longer refused outright. Not built:
+known-bads from escapes, the Allow card's table, the table in `caster proof show`.
 
 ### 7.7 Why a specialist cannot weaken its own judge
 

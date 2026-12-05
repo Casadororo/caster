@@ -628,6 +628,10 @@ tests = [
   "kill_table_runs_judges_against_goldens_and_known_bads",
   "mutant_params_are_drawn_per_run_and_recorded",
   "ratchet_refuses_without_kill_table_receipt",
+  "far_mutant_does_not_count",
+  "instrument_kill_table_waits_for_allow",
+  "exam_data_change_runs_integration_head_instruments",
+  "unkilled_item_pass_does_not_prove",
 ]
 
 [[rule]]
