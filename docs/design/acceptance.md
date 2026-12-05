@@ -9,15 +9,18 @@ to end on a new project the harness makes; the owner does no step.
 `cargo xtask acceptance` (`xtask/src/acceptance/`) is a test harness, plainly named, never shipped.
 
 - `plan`: prints the stages, the caps and the cut items each stage waits for; starts nothing.
-- `run --go [--stages 0-4] [--hours 3] [--max-steps 60] [--budget-usd 30] [--resume <stamp>]`; `--scripted <file>`
-  runs the stages against an engine built with `fake-agents`, at no quota, before a real run.
+- `run --go [--stages 0-5] [--hours 3] [--max-steps 60] [--budget-usd 30] [--resume <stamp>]`; `--scripted <file>`
+  runs the stages against an engine built with `fake-agents`, at no quota, before a real run; its user config reads
+  no quota (`[quota] claude = false`), so the account's window, which other sessions burn, cannot hold its engine.
 - `run --go --resume <stamp> --rebin` (A7) copies the invoking build's binaries and plugin into the run again, so a
   fix reaches a resumed run; refused while its engine or another invocation runs, or for a `fake-agents` engine on a
   real run. The record and the report keep every build's hashes and name the build each stage ran on.
 - `stop <stamp>` holds the project and stops its engine; `report <stamp>` writes the report again from the ledger.
-- `script [--out <file>]` writes the agents script of a scripted pass of stages 0 to 4: every agent step the
+- `script [--out <file>]` writes the agents script of a scripted pass of stages 0 to 5: every agent step the
   scenario causes, played by the `fake-agents` engine (questions asked and structured outputs applied as a `claude
-  -p` run's are). It proves the stages, the card table and the checks, not what a model does with its prompt.
+  -p` run's are). Its Head writes working instruments and its exam slices arm the fronts' exams, so the proof jobs,
+  which the engine runs for real in a scripted pass too, measure the scripted work. It proves the stages, the card
+  table and the checks, not what a model does with its prompt.
 
 The record (`run.toml`, `progress.log`, `report.toml`) goes to `build/acceptance/<stamp>/` of the worktree that runs
 it. The project goes to `<temp>/caster-acceptance/<stamp>/`: Claude Code loads every `CLAUDE.md` above a session's
@@ -104,13 +107,28 @@ A following change records the facts in `fixtures/claude-code-facts/` and `docs/
 | 2 The Head | `request head`, intake, quote, `go`, then plan, brief, build, review, decide and merge by real steps; engine §14, F-MODEL, F-MCPENV (when a step asks) | now |
 | 3 Hiring | a basic front, a visual front (headless SVG capture) and a review-only front (owns nothing); `specialist hire`; preparation with every owner act (answers, Allow bound to sha8, `charter open`); the nonce echo (S4); research under `dontAsk` (F-WEB); `hold`, `go`, `cancel`; a held front starts nothing | now (SP18.a) |
 | 4 Requests by name | one per front and one to two names, each routed and merged; no display name in a step's prompt | now |
-| 5 Proof | armed exams, proof jobs, receipts, a failing item as a MUST finding and its fix, the reviewer's evidence copy, `proof show` withheld; the harness's own lanes carry a bad exam, a dropped item and an unproven class change, refused `EXAM_INVALID`, `RATCHET`, `PROOF_MISSING`; one `--loosen` | after SP10.b-d, SP11.b, SP12.b-c, SP13.a-b, SP13.d, SP14.a, SP15.a, SP15.d, SP16.a |
+| 5 Proof | armed exams, proof jobs, receipts, a failing item as a MUST finding and its fix, the reviewer's evidence copy, `proof show` withheld; the harness's own lanes carry a bad exam, a dropped item and an unproven class change, refused `EXAM_INVALID`, `RATCHET`, `PROOF_MISSING`; one `--loosen` | now (SP10.b-d, SP11.b, SP12.b-c, SP13.a-b, SP13.d, SP14.a, SP15.a, SP15.d, SP16.a) |
 | 6 Correction, certification | cut B | if cut B stays in 0.3 |
 
 `smoke` (A1) runs before them when asked (`--stages smoke`): it adopts a one-file project, answers one card from the
 table, starts the engine held and stops it, with no agent step, so it proves the harness at no quota under `--scripted`.
 Stages 0 to 4 run on what is pushed (MVP-1, SP10.a, SP11.a, SP12.a) plus SP18.a, once A1 to A4 and A6 land. Not probed:
 F-BASH, F-PNG, F-IMG, F-WIN, F-LOCK (no display, no heavy build); U1, F-ENTRY, F-DMI (the owner types them).
+
+Stage 5 (A5) runs on the exams stage 3's exam slices armed; the basic front (`summary`) carries it. The owner commits a
+slip to main that the gate lets in and the front's lints item does not (an import nothing reads), then sends the front
+a request by name: its slice's proof job fails that item, the review carries the engine's MUST finding, the decision
+sends it to a fix, the fix's proof passes and it merges. The checks read `proof show` (the owner's read), the step
+records, the ledger, the evidence's manifests, each review step's evidence listing, and the project's own PreToolUse
+hook, run as for a `caster:reviewer` subagent, which must deny `proof show` and `evidence file` and pass `slice show`.
+Then `charter open` asks the front to raise its lints threshold, and the table's Allow for that slice carries the
+scenario's one loosening, `summary.lints.threshold=2`. The harness's own lanes are branches it commits itself (git's
+plumbing, no worktree, no hook), judged by `merge plan`, which runs every check `merge stage` runs and names each
+refusal's code, and deleted after, under a hold on all work: a bad exam (a severity on an item) and a dropped item
+under the charter slice stage 5 opened and merged, so the charter scope admits them and the refusal is the exam's own,
+and a change to the front's class under a slice ID no plan holds, which no receipt covers. A real run depends on the
+models' exams: an exam whose lints miss an unread import, or whose items the preparation left unarmed, fails the stage
+with that evidence.
 
 The acceptance does not exercise SP13.c, SP14.b, SP14.c, SP15.b, SP15.c, SP15.e, SP16.b, SP17.a, SP17.b,
 SP18.b-SP18.f and SP19.a-SP19.f (20 of 38): fail-to-pass, hand-offs between fronts, rubrics and their verdicts, kill
@@ -127,7 +145,7 @@ stage that shows them. SP20.a stays, rescoped to what ships.
 | A2 | M | xtask: stages 0 to 4: the seed project, drafts, the card table, the checks | `xtask/src/acceptance/scenario.rs`, `xtask/src/acceptance/seed/**` (new); `mod scenario;` and its stages in `built_stages` (`mod.rs`) |
 | A3 | S, review | engine: steps pass `--plugin-dir` from the user config's `[claude] plugin_dir` (machine scope: no lane sets it) | `crates/caster-contracts/src/config.rs`, `crates/caster-claude/src/headless.rs`, `crates/caster-engine/src/claude.rs`, `schemas/v1/`, `docs/design/engine.md` §4 |
 | A4 | M | xtask real: its project moves to the temp dir; a probe agent without the Skill tool names a skill holding a nonce in `skills:` by bare name, and a control agent names a missing one, each launched by one exact Agent call; V2 from the nonce in the subagent's own output (SubagentStop), V11 and F-AT from SubagentStart; one `--agent` session from `--plugin-dir`; records the facts | `xtask/src/real.rs`, `fixtures/claude-code-facts/` (new file), `docs/design/engine.md` §14 |
-| A5 | M | xtask: stage 5, after its items | `xtask/src/acceptance/scenario.rs` |
+| A5 | M | xtask: stage 5 on the fronts' armed exams: the owner's slip and a request whose proof fails, is fixed and merges; receipts, evidence, the reviewer's copy, `proof show` withheld; one `--loosen`; the harness's own lanes; the scripted pass's working instruments and armed exams | `xtask/src/acceptance/scenario.rs`, `xtask/src/acceptance/instruments/` (new), `mod.rs` (`built_stages`, default stages 0-5); the `fake-agents` engine's decide and fix pin the review's commit (`crates/caster-engine/src/scripted.rs`) |
 | A6 | S | process: AGENTS.md's real-run bullet and "nothing goes outside the repository" allow the acceptance's temp project and name the harness as the only owner stand-in; specialists §11 points here | `AGENTS.md`, `docs/design/specialists.md` |
 
 Order: A3 and A4, then A1, A2 and A6; a cheap pass of stages 0 to 2, then 3 and 4; A5 when its items have merged.

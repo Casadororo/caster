@@ -3,7 +3,9 @@
 //! what the "agent" did, applied through the same ops a real lane or reviewer reaches: files written in the
 //! worktree and `lane commit`, then `lane report`, for a build; `review record` for a review; questions through
 //! `ask add`; and for a brief, a plan (an intake included) or a decide, a structured output applied as a
-//! `claude -p` run's is ([`crate::claude::apply_scripted`]: the same ops and checks). Every call is logged for the
+//! `claude -p` run's is ([`crate::claude::apply_scripted`]: the same ops and checks). A decide or a fix step pins
+//! the review's commit at its start, as a real one does, and a fix's report is applied as a real fix's final
+//! message (its lane report, then the review's fix recorded). Every call is logged for the
 //! tests to read. A step the engine asks to echo its contract nonce (specialists §9.2) echoes it,
 //! as a model its contract reached does (a structured step in its output's `contract_nonce` field, which the
 //! output's apply drops), unless its script step says `no_echo`; the Claude Code version the fake
@@ -253,6 +255,11 @@ impl ScriptedAgents {
         let scratch = caster_state::engine::steps_dir(&ctx.project()?.ops_dir);
         if let Some(report) = &s.report {
             let text = report.replace("{id}", &id).replace("{sha7}", &sha[..sha.len().min(7)]);
+            if rec.kind == StepKind::Fix {
+                // As a real fix's final message: its lane report, then the review's fix recorded at the lane's head.
+                return crate::claude::apply_scripted(ctx, rec, &text, None)
+                    .map_err(|why| CasterError::new(ErrorCode::Internal, why));
+            }
             let file = scratch.join(format!("{}.report.md", rec.step));
             std::fs::write(&file, text).map_err(|e| io(&file, e))?;
             reg.run_json(&here, "lane.report", json!({"id": id, "file": file}))?;
@@ -289,12 +296,26 @@ impl Agents for ScriptedAgents {
         self.version.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    fn start(&mut self, _ctx: &Ctx, task: &AgentTask) -> Result<StepAgent, CasterError> {
+    fn start(&mut self, ctx: &Ctx, task: &AgentTask) -> Result<StepAgent, CasterError> {
         self.log(Call::Start {
             step: task.step.clone(),
             kind: task.kind,
             slice: task.slice.clone(),
         });
+        // A decide or a fix step pins the review's commit at its start, as a real one does (E3): its output is
+        // applied against that commit.
+        let review_sha = match task.kind {
+            StepKind::Decide | StepKind::Fix => {
+                let id = task.slice.as_deref().unwrap_or_default();
+                let show: Value = mech::op(&caster::registry(), ctx, "review.show", json!({"id": id}))?;
+                show["review"]["sha"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            }
+            _ => None,
+        };
         let Some(script) = self.take(task.kind, task.slice.as_deref()) else {
             return Err(CasterError::new(
                 ErrorCode::ProviderUnavailable,
@@ -308,7 +329,9 @@ impl Agents for ScriptedAgents {
         let polls_left = script.polls;
         self.running.insert(task.step.clone(), Running { script, polls_left });
         let cwd = task.cwd.to_string_lossy().replace('\\', "/");
-        Ok(self.agent(task.role, &task.model, &task.step, &cwd))
+        let mut agent = self.agent(task.role, &task.model, &task.step, &cwd);
+        agent.review_sha = review_sha;
+        Ok(agent)
     }
 
     fn poll(&mut self, ctx: &Ctx, step: &mut StepRecord) -> AgentPoll {

@@ -2,7 +2,7 @@
 //! named, never shipped: `dist` builds `caster` and `caster-engine` only.
 //!
 //! - `plan` prints the stages, the caps and the cut items each stage waits for; it starts nothing.
-//! - `run --go [--stages 0-4] [--hours 3] [--max-steps 60] [--budget-usd 30] [--resume <stamp>]` runs them;
+//! - `run --go [--stages 0-5] [--hours 3] [--max-steps 60] [--budget-usd 30] [--resume <stamp>]` runs them;
 //!   `--scripted <file>` runs them against an engine built with `fake-agents`, at no quota. Without `--go` it
 //!   prints the plan and exits 2. `--resume <stamp> --rebin` copies the invoking build into the run first
 //!   ([`rebin`]), so a fix reaches a resumed run.
@@ -19,7 +19,7 @@
 //! the project when the invocation stopped short), runs the canary again and writes the report ([`report`]).
 //!
 //! The stages are [`Stage`]s: the harness's own `smoke` ([`smoke`]), which proves it end to end at no quota, and
-//! the scenario's stages 0 to 4 ([`scenario`]: the seed project in `seed/`, the drafts, the card table, the
+//! the scenario's stages 0 to 5 ([`scenario`]: the seed project in `seed/`, the drafts, the card table, the
 //! checks); [`built_stages`] lists them. `script` writes the agents script of a scripted pass of the scenario.
 
 mod owner;
@@ -50,7 +50,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 /// The stages a run takes when `--stages` is not given.
-pub const DEFAULT_STAGES: &str = "0-4";
+pub const DEFAULT_STAGES: &str = "0-5";
 
 /// How often the harness polls a real run (acceptance §1), and a scripted one.
 const POLL: Duration = Duration::from_secs(10);
@@ -149,8 +149,9 @@ pub const STAGES: &[StageInfo] = &[
     StageInfo {
         id: "5",
         name: "Proof",
-        shows: "armed exams, proof jobs, receipts, a failing item as a MUST finding and its fix; EXAM_INVALID, \
-                RATCHET, PROOF_MISSING; one `--loosen`",
+        shows: "armed exams, proof jobs, receipts, a failing item as a MUST finding and its fix, the reviewer's \
+                evidence copy, `proof show` withheld; the harness's own lanes refused EXAM_INVALID, RATCHET and \
+                PROOF_MISSING; one `--loosen`",
         waits_for: &[
             "SP10.b-d", "SP11.b", "SP12.b-c", "SP13.a-b", "SP13.d", "SP14.a", "SP15.a", "SP15.d", "SP16.a",
         ],
@@ -181,6 +182,7 @@ pub fn built_stages() -> Vec<Box<dyn Stage>> {
         Box::new(scenario::TheHead),
         Box::new(scenario::Hiring),
         Box::new(scenario::ByName),
+        Box::new(scenario::Proof),
     ]
 }
 
@@ -250,7 +252,7 @@ pub enum AcceptanceCmd {
     Stop(StampArgs),
     /// Write a run's report again from its record and its project's ledger.
     Report(StampArgs),
-    /// Write the agents script of a scripted pass of stages 0 to 4 (for `run --scripted`).
+    /// Write the agents script of a scripted pass of stages 0 to 5 (for `run --scripted`).
     Script(ScriptArgs),
     /// The watchdog of an invocation (`run` starts it).
     #[command(hide = true)]
@@ -262,7 +264,7 @@ pub struct RunArgs {
     /// Start the run. Without it, only the plan prints.
     #[arg(long)]
     pub go: bool,
-    /// The stages, as IDs and ranges: `0-4`, `1,2`, `smoke` (default 0-4; on --resume, the run's).
+    /// The stages, as IDs and ranges: `0-5`, `1,2`, `smoke` (default 0-5; on --resume, the run's).
     #[arg(long, value_name = "LIST")]
     pub stages: Option<String>,
     /// The wall clock of this invocation, in hours.
@@ -1094,6 +1096,13 @@ fn fill_run(
     config.insert("schema".into(), toml::Value::Integer(1));
     config.insert("ops".into(), toml::Value::Table(ops));
     config.insert("claude".into(), toml::Value::Table(claude));
+    if script.is_some() {
+        // A scripted run spends no quota: the account's real window, which other sessions burn, must not hold its
+        // engine (the economy's `hold` verdict starts no step).
+        let mut quota = toml::Table::new();
+        quota.insert("claude".into(), toml::Value::Boolean(false));
+        config.insert("quota".into(), toml::Value::Table(quota));
+    }
     std::fs::write(dir.join("config.toml"), toml::to_string(&config)?)?;
     // The plugin, materialised against the copied caster.
     materialise_plugin(dir, &dir.join("plugin"))?;

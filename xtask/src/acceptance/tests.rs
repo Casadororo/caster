@@ -8,8 +8,12 @@ fn acceptance_plan_lists_every_stage_and_the_caps() {
         assert!(text.contains(st.name), "{}: {text}", st.id);
     }
     assert!(text.contains("smoke") && text.contains("(built)"), "{text}");
-    assert!(text.contains("not built: A5"), "{text}");
-    assert!(!text.contains("not built: A2"), "{text}");
+    assert!(text.contains("not built: cut B"), "{text}");
+    assert!(
+        !text.contains("not built: A2") && !text.contains("not built: A5"),
+        "{text}"
+    );
+    assert!(text.contains("default stages: 0-5"), "{text}");
     assert!(text.contains("waits for: SP18.a"), "{text}");
     assert!(
         text.contains("max_agents = 2") && text.contains("stall_min = 5"),
@@ -21,6 +25,7 @@ fn acceptance_plan_lists_every_stage_and_the_caps() {
 #[test]
 fn acceptance_stage_lists_parse_in_run_order() {
     assert_eq!(parse_stages("0-4").unwrap(), ["0", "1", "2", "3", "4"]);
+    assert_eq!(parse_stages(DEFAULT_STAGES).unwrap(), ["0", "1", "2", "3", "4", "5"]);
     assert_eq!(parse_stages("2, 0,1").unwrap(), ["0", "1", "2"]);
     assert_eq!(parse_stages(" smoke ").unwrap(), ["smoke"]);
     assert_eq!(parse_stages("3-3,3").unwrap(), ["3"]);

@@ -466,6 +466,65 @@ fn lane_worktree_is_created_on_launch_and_removed_after_merge() {
     engine.shutdown("test over").unwrap();
 }
 
+#[test]
+fn scripted_decide_and_fix_pin_the_review_and_record_the_fix() {
+    const FILE: &str = "src/greeting.txt";
+    // The fix adds a test beside the FIX item's file: no unreviewed code, so the fix is recorded.
+    const FIX_TEST: &str = "src/greeting_test.txt";
+    let project = Project::new();
+    project.briefed(S1, "Add the greeting", FILE);
+    project.push();
+    let mut script = build_and_review(S1, FILE);
+    let mut review = clean_review();
+    review["verdict"] = json!("merge_with_fixes");
+    review["findings"] = json!([{
+        "n": 1, "severity": "SHOULD", "lens": "correctness", "file": FILE, "line": 1,
+        "summary": "The greeting has no period.", "evidence": "src/greeting.txt:1 reads `hello`.",
+        "failure_scenario": "A reader takes the greeting for a fragment.", "fix": "End the greeting with a period."
+    }]);
+    script.steps[1].review = Some(review);
+    script.steps.push(ScriptStep {
+        kind: StepKind::Decide,
+        slice: Some(S1.into()),
+        result: "Decided.".into(),
+        structured: Some(json!({"decisions": [
+            {"n": 1, "decision": "fix", "reason": "A period makes the greeting a sentence."}
+        ]})),
+        ..ScriptStep::default()
+    });
+    script.steps.push(ScriptStep {
+        kind: StepKind::Fix,
+        slice: Some(S1.into()),
+        files: [(FIX_TEST.to_string(), "the greeting ends with a period\n".to_string())].into(),
+        commit: Some("test the greeting's period".into()),
+        report: Some(REPORT.into()),
+        ..ScriptStep::default()
+    });
+    let mut engine = project.engine(Box::new(ScriptedAgents::new(script)));
+    let _guard = engine.open().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !project.kinds().iter().any(|k| k == "merged") {
+        assert!(Instant::now() < deadline, "no merge: {:#?}", step_states(&project));
+        engine.tick().unwrap();
+    }
+    // The decide and the fix pinned the review's commit at their start, as real ones do, and the fix is recorded.
+    let shown = project.op("review.show", json!({"id": S1}));
+    let reviewed = shown["review"]["sha"].as_str().unwrap().to_string();
+    let steps = files::read_steps(&project.ops());
+    for kind in [StepKind::Decide, StepKind::Fix] {
+        let step = steps.iter().find(|s| s.kind == kind).unwrap();
+        assert_eq!(step.state, StepState::Done, "{step:#?}");
+        assert_eq!(
+            step.agent.as_ref().unwrap().review_sha.as_deref(),
+            Some(reviewed.as_str())
+        );
+    }
+    assert_eq!(shown["review"]["findings"][0]["decision"]["value"], "fix", "{shown:#}");
+    assert!(shown["review"]["fixed"]["sha"].is_string(), "{shown:#}");
+    assert!(project.root().join(FIX_TEST).is_file());
+    engine.shutdown("test over").unwrap();
+}
+
 fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(secs);
     while !ok() {

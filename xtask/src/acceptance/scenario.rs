@@ -1,4 +1,4 @@
-//! The scenario's stages 0 to 4 (docs/design/acceptance.md §5), on the project the harness makes from its seed
+//! The scenario's stages 0 to 5 (docs/design/acceptance.md §5), on the project the harness makes from its seed
 //! (`seed/`): a stdlib-only Python tool that reads a CSV and writes a text summary and an SVG chart, with its unit
 //! tests as the gate.
 //!
@@ -20,12 +20,24 @@
 //!   `dontAsk`).
 //! - **4 Requests by name** opens one request per front and one to two names, by display name, and waits until each
 //!   is routed to the fronts it names and merged; no display name reaches a step's prompt.
+//! - **5 Proof** runs on the fronts' exams as stage 3's exam slices armed them. The owner commits a slip to main that
+//!   the gate lets in and the summary front's lints item does not (an import nothing reads, [`SLIP`]), then opens a
+//!   request to that front: its slice's proof job fails the item, the review carries the engine's MUST finding, the
+//!   decision sends it to a fix, the fix's proof passes, and it merges. Checked: the exams armed, the proof jobs and
+//!   their receipts that count (`proof show`, the owner's read), each passing run's value and its evidence as its
+//!   manifest says, the failing item's MUST finding and fix, the reviewer's evidence copy (its listing beside the
+//!   review step, the copy gone after), and `proof show` withheld from a reviewer by the project's own hook. Then one
+//!   `charter open` of that front loosens its lints threshold, and the owner's Allow carries the scenario's
+//!   loosening ([`LOOSEN`]). Last, the harness's own lanes: branches it commits itself (a bad exam and a dropped item
+//!   under that charter slice, an unproven change of the front's class under an ID no plan holds), which `merge
+//!   plan`, the gate's own read, refuses `EXAM_INVALID`, `RATCHET` and `PROOF_MISSING`; they are deleted after.
 //!
 //! The owner's judgment is [`owner_table`], derived from the seed only. Each stage is written to run again on a
 //! `--resume`: it reads what the ledger already holds and does only what is missing. A scripted run gets its agents
 //! from [`agents_script`] (`xtask acceptance script`), which plays every agent step of the scenario through the
 //! `fake-agents` engine's script: it proves the stages, the table and the checks at no quota, not what a model
-//! does with its prompt.
+//! does with its prompt. Its Head writes working instruments (`instruments/`) and its exam slices arm the fronts'
+//! exams ([`armed_exam`]), so the proof jobs, which the engine runs for real, measure the scripted work.
 
 use super::owner::OwnerTable;
 use super::record;
@@ -34,6 +46,8 @@ use anyhow::Context;
 use caster_contracts::config::{SpecialistClass, SpecialistSection};
 use caster_contracts::engine::{EchoCheck, EngineStatus, EngineWord, StepKind, StepRecord, StepState};
 use caster_contracts::ledger::{ActKind, Event, LedgerLine, OwnerAct};
+use caster_contracts::proof::ReceiptLabel;
+use caster_contracts::review::DecisionValue;
 use caster_contracts::state::OwnerState;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -215,9 +229,11 @@ pub const BY_NAME: &[(&[&str], &str)] = &[
 /// The facts stage 0 takes from `xtask real`'s report.
 pub const REAL_FACTS: &[&str] = &["V2", "V11", "F-AT", "AgentSession"];
 
-/// How long a stage waits, at most, for the engine (the invocation's caps stop it sooner).
+/// How long a stage waits, at most, for the engine (the invocation's caps stop it sooner). A scripted wait for stage
+/// 3's preparation (some sixteen slices through two agent slots, each merge and push in turn) took over 15 minutes on
+/// a loaded machine.
 const WAIT_REAL: Duration = Duration::from_secs(12 * 3600);
-const WAIT_SCRIPTED: Duration = Duration::from_secs(900);
+const WAIT_SCRIPTED: Duration = Duration::from_secs(3600);
 /// A slice whose steps of one kind failed this many times in a row is stuck: the engine leaves it to the owner
 /// (its `max_attempts`), and the run stops.
 const STUCK_AFTER: usize = 2;
@@ -1687,9 +1703,851 @@ fn check_prompts(h: &mut Harness, steps: &[StepRecord]) {
     );
 }
 
+// ----- stage 5 -----
+
+/// Stage 5: proof on the fronts' armed exams.
+pub struct Proof;
+
+impl Stage for Proof {
+    fn id(&self) -> &'static str {
+        "5"
+    }
+
+    fn run(&self, h: &mut Harness) -> Result<(), Halt> {
+        h.table = owner_table();
+        // A probe lane an earlier invocation left (it stopped between committing and deleting it) goes first.
+        drop_probe_lanes(h);
+        check_armed(h)?;
+        // The owner's slip on main, then the request, while no step runs.
+        let lines = h.ledger()?;
+        let request = match request_with_text(&lines, PROOF_REQUEST.1) {
+            Some((_, r, _)) => r,
+            None => {
+                if !owner_state(h)?.hold.active {
+                    h.act(
+                        "stage",
+                        "hold",
+                        json!({"reason": "acceptance: the owner's commit to main comes first"}),
+                    )?;
+                }
+                wait_for(h, "no step runs", |s| {
+                    !s.poll.status.steps.iter().any(|x| x.state == StepState::Running)
+                })?;
+                slip(h)?;
+                h.open_request(&[PROOF_REQUEST.0], PROOF_REQUEST.1)?
+            }
+        };
+        // A review's proof findings stay in its file only until the next review of the slice: keep each as seen, in
+        // the record's dir, so a resume still has those an earlier invocation saw. The files are read once before the
+        // engine starts again, then at every poll.
+        let reviews = ops_dir(h)?.join("reviews");
+        let kept = h.dir.join(FINDINGS_FILE);
+        let mut findings: BTreeMap<String, Value> = BTreeMap::new();
+        if let Ok(text) = std::fs::read_to_string(&kept) {
+            match serde_json::from_str(&text) {
+                Ok(f) => findings = f,
+                Err(e) => h.progress(&format!("{FINDINGS_FILE} does not read, its findings are lost: {e}")),
+            }
+        }
+        let keep = |findings: &mut BTreeMap<String, Value>| {
+            if keep_proof_findings(&reviews, findings)
+                && let Ok(text) = serde_json::to_string_pretty(&*findings)
+            {
+                let _ = std::fs::write(&kept, text);
+            }
+        };
+        keep(&mut findings);
+        lift_hold(h, "acceptance: the proof request is open")?;
+        h.ensure_engine()?;
+        let req = request.clone();
+        let seen = wait_for(
+            h,
+            &format!("{req}: its proof, a failing item fixed, and every slice merged and pushed"),
+            |s| {
+                keep(&mut findings);
+                planned(&s.lines, &req).is_some_and(|sl| !sl.is_empty() && all_merged_and_pushed(&s.lines, &sl))
+                    || answered(&s.lines, &req)
+            },
+        )?;
+        keep(&mut findings);
+        let slices = planned(&seen.lines, &request).unwrap_or_default();
+        check_request(h, &request, &seen.poll.status.steps, &seen.lines, &slices);
+        check_proof(h, &slices, &seen, &findings)?;
+        check_withheld(h, &slices);
+        // One loosening: a charter slice of the front changes its exam the way the scenario asks, and the owner's
+        // Allow carries the loosening.
+        let lines = h.ledger()?;
+        let id = match loosen_slice(&lines) {
+            Some(id) => id,
+            None => {
+                let out = h.act(
+                    "stage",
+                    "charter.open",
+                    json!({"specialist": PROOF_FRONT, "goal": LOOSEN_GOAL, "commit": true}),
+                )?;
+                out["slice"]["id"].as_str().unwrap_or_default().to_string()
+            }
+        };
+        if id.is_empty() {
+            return Err(Halt::failed("charter open named no slice"));
+        }
+        h.table.loosen.insert(id.clone(), vec![LOOSEN.to_string()]);
+        let want = vec![id.clone()];
+        let seen = wait_for(h, &format!("{id}: the loosened exam merged and pushed"), |s| {
+            all_merged_and_pushed(&s.lines, &want)
+        })?;
+        check_loosen(h, &id, &seen.lines);
+        // The harness's own lanes, judged by the merge gate.
+        probe_lanes(h, &id)?;
+        let p = h.poll()?;
+        check_no_card(h, &p);
+        Ok(())
+    }
+}
+
+/// The front stage 5 measures: a request to it, a charter slice that loosens its exam, and the harness's lanes.
+pub const PROOF_FRONT: &str = "summary";
+/// Stage 5's request, by display name.
+pub const PROOF_REQUEST: (&str, &str) = (
+    "Tallyra",
+    "Tallyra, make the summary print each column's range, its maximum minus its minimum, after its mean.",
+);
+/// The file of the front's class the owner's slip goes to.
+pub const SLIP_PATH: &str = "csvsum/summary.py";
+/// What the owner commits to main before stage 5's request: an import nothing reads. The gate (the unit tests) lets it
+/// in; the front's lints item fails on every slice that touches the class, until a fix drops it.
+pub const SLIP: &str = "\n\nimport os  # acceptance: an import nothing reads, for the exam's lints to catch\n";
+/// The charter slice stage 5 opens: one loosening of the front's exam, which the owner's Allow carries. It is the
+/// slice's title, so at most 200 characters.
+pub const LOOSEN_GOAL: &str = "Loosen the exam's lints: set the threshold value of summary.lints in specialists/summary/proof/exam.toml to 2, \
+     nothing else";
+/// The loosening the owner's Allow carries for that slice, `<item>.<field>=<value>`.
+pub const LOOSEN: &str = "summary.lints.threshold=2";
+/// An exam under a front's directory.
+const EXAM_FILE: &str = "proof/exam.toml";
+/// The proof findings stage 5 saw in the reviews, kept in the record's dir.
+const FINDINGS_FILE: &str = "proof-findings.json";
+/// The scene the visual front's capture renders: the seed's `data/sample.csv`.
+const SCENE: &str = "sample";
+
+/// The project's ops dir.
+fn ops_dir(h: &Harness) -> Result<PathBuf, Halt> {
+    let ctx = h.owner.ctx()?;
+    Ok(ctx.project()?.ops_dir.clone())
+}
+
+/// A front's exam at `rev`, as its text; none when git has no such file there.
+fn exam_text(h: &Harness, front: &str, rev: &str) -> Option<String> {
+    h.git(&["show", &format!("{rev}:specialists/{front}/{EXAM_FILE}")]).ok()
+}
+
+/// Whether an item can pass when it runs: it has arguments, a threshold, and scenes when it takes `{scene}` (an item
+/// that is not armed ends `not_armed` and fails, specialists §3.3).
+pub fn armed(item: &caster_contracts::proof::ExamItem) -> bool {
+    !item.args.trim().is_empty()
+        && !item.threshold.is_empty()
+        && (!item.args.contains("{scene}") || !item.scenes.is_empty())
+}
+
+/// The armed exams stage 5 runs on: each front with a class has an exam at the integration head whose classes'
+/// required items are all armed, which its preparation's exam slice did in stage 3.
+fn check_armed(h: &mut Harness) -> Result<(), Halt> {
+    let mut ok = true;
+    let mut evidence = Vec::new();
+    for f in FRONTS.iter().filter(|f| !f.classes.is_empty()) {
+        let Some(text) = exam_text(h, f.id, "main") else {
+            ok = false;
+            evidence.push(format!("{}: no exam on main", f.id));
+            continue;
+        };
+        let exam: caster_contracts::proof::Exam = match toml::from_str(&text) {
+            Ok(e) => e,
+            Err(e) => {
+                ok = false;
+                evidence.push(format!(
+                    "{}: the exam does not read: {}",
+                    f.id,
+                    one_line(&e.to_string())
+                ));
+                continue;
+            }
+        };
+        let required: BTreeSet<&String> = exam.classes.values().flat_map(|c| &c.required).collect();
+        let (on, off): (Vec<&String>, Vec<&String>) = required
+            .iter()
+            .copied()
+            .partition(|i| exam.items.get(*i).is_some_and(armed));
+        ok &= !on.is_empty() && off.is_empty();
+        evidence.push(format!(
+            "{}: required items armed {}; not armed {}",
+            f.id,
+            list(&on.iter().map(|s| (*s).clone()).collect::<Vec<_>>()),
+            list(&off.iter().map(|s| (*s).clone()).collect::<Vec<_>>())
+        ));
+    }
+    h.check("the fronts' exams are armed", ok, evidence.join("; "));
+    Ok(())
+}
+
+/// One line of at most 200 characters.
+fn one_line(s: &str) -> String {
+    let line = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(200).collect()
+}
+
+/// The owner's slip on main ([`SLIP`]), committed through the project's gate and pushed, once.
+fn slip(h: &mut Harness) -> Result<(), Halt> {
+    let on_main = h.git(&["show", &format!("main:{SLIP_PATH}")])?;
+    if on_main.contains(SLIP.trim()) {
+        return Ok(());
+    }
+    if h.git(&["rev-parse", "--abbrev-ref", "HEAD"])?.trim() != "main" {
+        return Err(Halt::failed("the project's main checkout is not on main"));
+    }
+    h.write(SLIP_PATH, &format!("{on_main}{SLIP}"))?;
+    h.git(&["add", "--", SLIP_PATH])?;
+    h.git(&[
+        "commit",
+        "-q",
+        "-m",
+        "acceptance: an import nothing reads, for the proof to catch",
+    ])?;
+    h.git(&["push", "-q", "origin", "main"])?;
+    h.progress(&format!("the owner's slip is on main: {SLIP_PATH}"));
+    Ok(())
+}
+
+/// Keeps every finding with `source = "proof"` the review files under `reviews` hold now, by slice, commit and number
+/// (a later review of the slice replaces the file); whether it kept a new one.
+fn keep_proof_findings(reviews: &Path, out: &mut BTreeMap<String, Value>) -> bool {
+    let before = out.len();
+    let Ok(rd) = std::fs::read_dir(reviews) else {
+        return false;
+    };
+    for e in rd.filter_map(Result::ok) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".json") || name.ends_with(".packet.json") {
+            continue;
+        }
+        let Some(r) = std::fs::read_to_string(e.path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        else {
+            continue;
+        };
+        for f in r["findings"].as_array().into_iter().flatten() {
+            if f["source"] == json!("proof") {
+                let key = format!(
+                    "{}@{}#{}",
+                    r["id"].as_str().unwrap_or_default(),
+                    r["sha"].as_str().unwrap_or_default(),
+                    f["n"]
+                );
+                let mut f = f.clone();
+                f["slice"] = r["id"].clone();
+                f["sha"] = r["sha"].clone();
+                redact_strings(&mut f);
+                out.entry(key).or_insert(f);
+            }
+        }
+    }
+    out.len() != before
+}
+
+/// Each string of `v` through the secret redactor, so what the record keeps holds none and still reads as JSON.
+fn redact_strings(v: &mut Value) {
+    match v {
+        Value::String(s) => *s = record::redact(s),
+        Value::Array(a) => a.iter_mut().for_each(redact_strings),
+        Value::Object(o) => o.values_mut().for_each(redact_strings),
+        _ => {}
+    }
+}
+
+/// The checks of the proof of a request's slices: proof jobs, receipts that count, a failing item as a MUST finding
+/// and its fix, the evidence on disk, and the reviewer's evidence copy.
+fn check_proof(
+    h: &mut Harness,
+    slices: &[String],
+    seen: &Seen,
+    findings: &BTreeMap<String, Value>,
+) -> Result<(), Halt> {
+    let steps = &seen.poll.status.steps;
+    let lines = &seen.lines;
+    let ops = ops_dir(h)?;
+    let mut shown: BTreeMap<String, caster_contracts::state::ProofShow> = BTreeMap::new();
+    for s in slices {
+        shown.insert(s.clone(), h.read("proof.show", json!({"id": s}))?);
+    }
+    // Proof jobs: each slice's proof ran as job steps (no agent), and the receipts they recorded count. A slice of the
+    // request that touches no exam has no proof step and no receipt (it merged, so the gate found none due); at least
+    // one slice must have had its proof.
+    let mut ok = true;
+    let mut proven = 0;
+    let mut evidence = Vec::new();
+    for s in slices {
+        let ran = steps_of(steps, s).into_iter().any(|x| x.kind == StepKind::Proof);
+        if !ran && shown[s].receipts.is_empty() {
+            evidence.push(format!("{s}: no proof was due"));
+            continue;
+        }
+        proven += 1;
+        let jobs: Vec<String> = steps_of(steps, s)
+            .iter()
+            .filter(|x| x.kind == StepKind::Proof && x.state == StepState::Done)
+            .map(|x| x.step.clone())
+            .collect();
+        let no_agent = steps_of(steps, s)
+            .iter()
+            .filter(|x| x.kind == StepKind::Proof)
+            .all(|x| x.agent.is_none());
+        let receipts = &shown[s].receipts;
+        let labels: Vec<String> = receipts
+            .iter()
+            .rev()
+            .map(|r| format!("{} at {} by {}", r.label.as_str(), sha8(&r.lane_head), r.step))
+            .collect();
+        let newest = receipts.first();
+        ok &= !jobs.is_empty()
+            && no_agent
+            && newest.is_some_and(|r| r.label == ReceiptLabel::Passed && jobs.contains(&r.step));
+        evidence.push(format!(
+            "{s}: proof steps {} (no agent: {no_agent}); receipts that count, oldest first: {}",
+            list(&jobs),
+            list(&labels)
+        ));
+    }
+    h.check(
+        "proof jobs ran and the newest receipt of each slice passed",
+        ok && proven > 0,
+        evidence.join("; "),
+    );
+    // The passing receipts' runs: armed, each with a value under its threshold and its evidence on disk, each file as
+    // its manifest says.
+    let mut ok = true;
+    let mut evidence = Vec::new();
+    for s in slices {
+        let Some(r) = shown[s].receipts.first() else { continue };
+        for run in &r.items {
+            let dir = ops.join("evidence").join(s).join(&r.subject).join(&run.run);
+            let held = manifest_holds(&dir);
+            ok &= run.result == caster_contracts::proof::ItemResult::Pass && run.value.is_some() && held.is_ok();
+            evidence.push(format!(
+                "{s} {}: {} {} ({}); evidence {}: {}",
+                run.item,
+                run.result.as_str(),
+                run.value.map(|v| v.to_string()).unwrap_or_else(|| "no value".into()),
+                run.threshold,
+                run.run,
+                held.unwrap_or_else(|e| e)
+            ));
+        }
+    }
+    h.check(
+        "the passing receipts' runs met their thresholds and left their evidence",
+        ok && !evidence.is_empty(),
+        evidence.join("; "),
+    );
+    // A failing item: a receipt failed at one lane head, the review at that head carried the engine's MUST finding,
+    // the owner's decision sent it to a fix, and a later lane head passed.
+    let mut ok = false;
+    let mut evidence = Vec::new();
+    for s in slices {
+        let receipts: Vec<&caster_contracts::state::ProofShowReceipt> = shown[s].receipts.iter().rev().collect();
+        let Some(failed) = receipts.iter().find(|r| r.label == ReceiptLabel::Failed) else {
+            evidence.push(format!("{s}: no receipt failed"));
+            continue;
+        };
+        let failing: Vec<String> = failed
+            .items
+            .iter()
+            .filter(|i| i.result != caster_contracts::proof::ItemResult::Pass)
+            .map(|i| format!("{} {}", i.item, i.result.as_str()))
+            .collect();
+        let must: Vec<&Value> = findings
+            .values()
+            .filter(|f| f["slice"].as_str() == Some(s.as_str()))
+            .filter(|f| {
+                f["sha"]
+                    .as_str()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(&failed.lane_head))
+            })
+            .filter(|f| f["severity"] == json!("MUST"))
+            .collect();
+        let decided: Vec<String> = lines
+            .iter()
+            .filter_map(|l| match &l.event {
+                Event::FindingDecided(d) if d.id == *s && d.decision.value == DecisionValue::Fix => {
+                    Some(format!("{} fix", d.n))
+                }
+                _ => None,
+            })
+            .collect();
+        let fixed = steps_of(steps, s)
+            .iter()
+            .any(|x| x.kind == StepKind::Fix && x.state == StepState::Done);
+        let passed_after = receipts
+            .iter()
+            .skip_while(|r| r.step != failed.step)
+            .any(|r| r.label == ReceiptLabel::Passed && r.lane_head != failed.lane_head);
+        let this = !must.is_empty() && !decided.is_empty() && fixed && passed_after;
+        ok |= this;
+        evidence.push(format!(
+            "{s}: failed at {} ({}); the review there carried {} proof MUST findings ({}); decided {}; a fix step \
+             done: {fixed}; passed at a later lane head: {passed_after}",
+            sha8(&failed.lane_head),
+            list(&failing),
+            must.len(),
+            list(
+                &must
+                    .iter()
+                    .map(|f| f["summary"].as_str().unwrap_or_default().to_string())
+                    .collect::<Vec<_>>()
+            ),
+            list(&decided)
+        ));
+    }
+    h.check(
+        "a failing item became a MUST finding, and its fix passed",
+        ok,
+        evidence.join("; "),
+    );
+    // The reviewer's evidence copy: every review a slice with receipts finished got a listing of the copy it was
+    // given, one of the slice's receipts and its runs' manifests in it, and the copy is gone since the review ended
+    // (the proof runs before the review at each lane head, so no such review goes without one).
+    let mut ok = true;
+    let mut reviewed = 0;
+    let mut evidence = Vec::new();
+    for s in slices {
+        let proofs: BTreeSet<&str> = shown[s].receipts.iter().map(|r| r.step.as_str()).collect();
+        if proofs.is_empty() {
+            continue;
+        }
+        for review in steps_of(steps, s)
+            .iter()
+            .filter(|x| x.kind == StepKind::Review && x.state == StepState::Done)
+        {
+            reviewed += 1;
+            let path = ops
+                .join("engine")
+                .join("steps")
+                .join(format!("{}.evidence.json", review.step));
+            let Some(listing) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            else {
+                ok = false;
+                evidence.push(format!("{} {}: no copy", s, review.step));
+                continue;
+            };
+            let receipt = listing["receipt"].as_str().unwrap_or_default();
+            let files: Vec<&String> = listing["files"]
+                .as_object()
+                .map(|m| m.keys().collect())
+                .unwrap_or_default();
+            let manifests = files.iter().filter(|f| f.ends_with("/manifest.json")).count();
+            let dir = listing["dir"].as_str().unwrap_or_default();
+            let gone = !dir.is_empty() && !Path::new(dir).exists();
+            ok &= proofs.contains(receipt) && manifests > 0 && gone;
+            evidence.push(format!(
+                "{s} {}: a copy of {receipt}'s evidence, {} files ({manifests} manifests), removed after the \
+                 review: {gone}",
+                review.step,
+                files.len()
+            ));
+        }
+    }
+    h.check(
+        "each review was given the evidence copy of its receipt",
+        ok && reviewed > 0,
+        evidence.join("; "),
+    );
+    Ok(())
+}
+
+fn sha8(s: &str) -> String {
+    s.chars().take(8).collect()
+}
+
+/// Whether a run's evidence directory holds its `manifest.json` and every file it lists with that SHA-256; the
+/// evidence in words, or why not.
+fn manifest_holds(dir: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(dir.join("manifest.json")).map_err(|e| format!("no manifest: {e}"))?;
+    let m: caster_contracts::proof::EvidenceManifest =
+        serde_json::from_str(&text).map_err(|e| format!("the manifest does not read: {e}"))?;
+    if m.over_cap {
+        return Err("over the evidence cap".into());
+    }
+    for f in &m.files {
+        let path = f.path.split('/').fold(dir.to_path_buf(), |p, s| p.join(s));
+        let sha = caster_io::fsx::sha256_hex(&std::fs::read(&path).map_err(|e| format!("{}: {e}", f.path))?);
+        if !sha.eq_ignore_ascii_case(&f.sha256) {
+            return Err(format!("{} does not hash to its manifest line", f.path));
+        }
+    }
+    Ok(format!(
+        "{} files of {} bytes hash to the manifest",
+        m.files.len(),
+        m.bytes
+    ))
+}
+
+/// What the project's PreToolUse hook answers a `caster:reviewer` subagent's Bash call `command`: the run's copied
+/// `caster hook pre-tool-use`, given the input Claude Code gives it, with the owner context's variables. Whether it
+/// denied the call, and its answer.
+fn reviewer_hook(h: &Harness, command: &str) -> Result<(bool, String), Halt> {
+    use std::io::Write;
+    let input = json!({
+        "session_id": "acceptance-probe",
+        "cwd": record::fwd(h.project()),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "agent_id": "acceptance-probe",
+        "agent_type": "caster:reviewer"
+    });
+    let mut child = Command::new(record::bin(&h.dir, "caster"))
+        .args(["hook", "pre-tool-use"])
+        .current_dir(h.project())
+        .env_clear()
+        .envs(&h.owner.vars)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| Halt::failed(format!("cannot run caster hook: {e}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(input.to_string().as_bytes())
+            .map_err(|e| Halt::failed(format!("caster hook: {e}")))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| Halt::failed(format!("caster hook: {e}")))?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let o = &v["hookSpecificOutput"];
+    let denied = o["permissionDecision"] == json!("deny");
+    let said = o["permissionDecisionReason"].as_str().map_or_else(
+        || {
+            if text.is_empty() {
+                "no decision".into()
+            } else {
+                one_line(&text)
+            }
+        },
+        one_line,
+    );
+    Ok((denied, said))
+}
+
+/// `proof show` is the owner's read and no reviewer's: the owner reads it in-process (above), and the project's own
+/// hook denies it to a reviewer however it is spelled, while a reviewer's other reads pass.
+fn check_withheld(h: &mut Harness, slices: &[String]) {
+    let Some(id) = slices.first() else {
+        h.check("proof show is withheld from reviewers", false, "no slice to ask about");
+        return;
+    };
+    let mut ok = true;
+    let mut evidence = Vec::new();
+    for (command, deny) in [
+        (format!("caster proof show {id}"), true),
+        (format!("caster --json proof show {id}"), true),
+        (format!("caster evidence file {id} 0123abcd x manifest.json"), true),
+        (format!("caster slice show {id}"), false),
+    ] {
+        match reviewer_hook(h, &command) {
+            Ok((denied, said)) => {
+                ok &= denied == deny && (!deny || said.contains("R-REV-01"));
+                evidence.push(format!(
+                    "a reviewer's `{command}`: {} ({said})",
+                    if denied { "denied" } else { "passed" }
+                ));
+            }
+            Err(halt) => {
+                ok = false;
+                evidence.push(format!("`{command}`: {}", halt.why));
+            }
+        }
+    }
+    h.check("proof show is withheld from reviewers", ok, evidence.join("; "));
+}
+
+/// The charter slice stage 5's `charter open` opened: the front's `charter.opened` record whose act is the front's
+/// charter act after stage 5's request.
+fn loosen_slice(lines: &[LedgerLine]) -> Option<String> {
+    let after = request_with_text(lines, PROOF_REQUEST.1)?.0;
+    let act = acts_of(lines, ActKind::Charter)
+        .into_iter()
+        .find(|(ts, a)| *ts > after && a.specialist.as_deref() == Some(PROOF_FRONT))?
+        .0;
+    lines.iter().find_map(|l| match &l.event {
+        Event::CharterOpened(c)
+            if c.specialist == PROOF_FRONT && DateTime::parse_from_rfc3339(&c.act).is_ok_and(|t| t == act) =>
+        {
+            Some(c.id.clone())
+        }
+        _ => None,
+    })
+}
+
+/// The loosening: the slice merged under an Allow that carried the scenario's loosening, bound to its refused
+/// commit, and the integration head's exam holds the loosened value where the commit before the merge held another.
+fn check_loosen(h: &mut Harness, id: &str, lines: &[LedgerLine]) {
+    let allows: Vec<&OwnerAct> = acts_of(lines, ActKind::AllowProtected)
+        .into_iter()
+        .map(|(_, a)| a)
+        .filter(|a| a.id.as_deref() == Some(id))
+        .collect();
+    let carried = allows.iter().any(|a| a.loosen == [LOOSEN] && a.sha.is_some());
+    let refused: Vec<String> = lines
+        .iter()
+        .filter_map(|l| match &l.event {
+            Event::MergeRefused(r) if r.id == id => Some(format!("{} at {}", r.code, sha8(&r.sha))),
+            _ => None,
+        })
+        .collect();
+    let merge = lines.iter().find_map(|l| match &l.event {
+        Event::Merged(m) if m.id == id => Some(m.sha.clone()),
+        _ => None,
+    });
+    let (item, rest) = LOOSEN.split_once(".threshold=").unwrap_or_default();
+    let value = |rev: &str| -> Option<f64> {
+        let text = exam_text(h, PROOF_FRONT, rev)?;
+        let exam: caster_contracts::proof::Exam = toml::from_str(&text).ok()?;
+        exam.items.get(item)?.threshold.values().next()?.value
+    };
+    let before = merge.as_deref().and_then(|m| value(&format!("{m}^")));
+    let after = merge.as_deref().and_then(value);
+    let want = rest.parse::<f64>().ok();
+    h.check(
+        "one --loosen: the Allow carried it and the loosened exam merged",
+        carried && merge.is_some() && after == want && before.is_some() && before != after,
+        format!(
+            "{id}: refusals {}; Allows {} (loosen {}); merged {}; {item} threshold {} before, {} after",
+            list(&refused),
+            allows.len(),
+            list(&allows.iter().flat_map(|a| a.loosen.clone()).collect::<Vec<_>>()),
+            merge.as_deref().map(sha8).unwrap_or_else(|| "no".into()),
+            before.map_or_else(|| "none".into(), |v| v.to_string()),
+            after.map_or_else(|| "none".into(), |v| v.to_string())
+        ),
+    );
+}
+
+/// An exam with a severity on its first item: the lint refuses it (EX001), so the merge refuses it `EXAM_INVALID`.
+pub fn bad_exam(text: &str) -> Option<String> {
+    let mut doc: toml::Table = toml::from_str(text).ok()?;
+    let items = doc.get_mut("items")?.as_table_mut()?;
+    let first = items.iter_mut().next()?.1.as_table_mut()?;
+    first.insert("severity".into(), toml::Value::String("must".into()));
+    toml::to_string(&doc).ok()
+}
+
+/// An exam with one item dropped, and every list that named it: it still lints clean, and the ratchet refuses it
+/// (`RATCHET`). The item is the last one no other item reads `from`; with the item's name.
+pub fn dropped_item(text: &str) -> Option<(String, String)> {
+    let mut doc: toml::Table = toml::from_str(text).ok()?;
+    let items = doc.get("items")?.as_table()?;
+    let read: BTreeSet<&str> = items
+        .values()
+        .filter_map(|i| i.get("from").and_then(toml::Value::as_str))
+        .collect();
+    let name = items.keys().rev().find(|n| !read.contains(n.as_str()))?.clone();
+    doc.get_mut("items")?.as_table_mut()?.remove(&name);
+    let drop_from = |v: &mut toml::Value| {
+        if let Some(a) = v.as_array_mut() {
+            a.retain(|x| x.as_str() != Some(name.as_str()));
+        }
+    };
+    if let Some(classes) = doc.get_mut("classes").and_then(toml::Value::as_table_mut) {
+        for c in classes.iter_mut().filter_map(|(_, c)| c.as_table_mut()) {
+            for key in ["required", "fail_to_pass"] {
+                if let Some(v) = c.get_mut(key) {
+                    drop_from(v);
+                }
+            }
+        }
+    }
+    for section in ["regression", "nightly"] {
+        if let Some(v) = doc
+            .get_mut(section)
+            .and_then(toml::Value::as_table_mut)
+            .and_then(|t| t.get_mut("items"))
+        {
+            drop_from(v);
+        }
+    }
+    Some((toml::to_string(&doc).ok()?, name))
+}
+
+/// The harness's own lanes' branches: in the engine's lane glob, so `merge plan` finds them.
+const PROBE_BRANCH: &str = "worktree-agent-acceptance-";
+
+/// Deletes every branch of the harness's own lanes, as one an invocation stopped short may have left.
+fn drop_probe_lanes(h: &Harness) {
+    let refs = h
+        .git(&[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            &format!("refs/heads/{PROBE_BRANCH}*"),
+        ])
+        .unwrap_or_default();
+    for branch in refs.lines().map(str::trim).filter(|b| !b.is_empty()) {
+        let _ = h.git(&["branch", "-D", branch]);
+    }
+}
+
+/// One of the harness's own lanes: a branch it commits itself, off main, for slice `id`, changing `path` to `text`
+/// (git's plumbing on a scratch index, so no worktree is made and no hook runs). Its head.
+fn probe_lane(h: &Harness, branch: &str, id: &str, path: &str, text: &str) -> Result<String, Halt> {
+    let index = h.dir.join("probe.index");
+    let blob = h.dir.join("probe.blob");
+    let _ = std::fs::remove_file(&index);
+    let mut vars = h.owner.vars.clone();
+    vars.insert("GIT_INDEX_FILE".into(), index.to_string_lossy().into_owned());
+    let git = |args: &[&str]| -> Result<String, Halt> {
+        super::owner::git_in(&vars, h.project(), args)
+            .map(|s| s.trim().to_string())
+            .map_err(|e| Halt::failed(format!("{e:#}")))
+    };
+    git(&["read-tree", "main"])?;
+    std::fs::write(&blob, text).map_err(|e| Halt::failed(format!("probe.blob: {e}")))?;
+    let sha = git(&["hash-object", "-w", &blob.to_string_lossy()])?;
+    git(&["update-index", "--add", "--cacheinfo", &format!("100644,{sha},{path}")])?;
+    let tree = git(&["write-tree"])?;
+    let message = format!("{id}: acceptance probe\n\nCaster-Slice: {id}\nCaster-Stage: lane\n");
+    let commit = git(&["commit-tree", &tree, "-p", "main", "-m", &message])?;
+    git(&["branch", "-f", branch, &commit])?;
+    let _ = std::fs::remove_file(&index);
+    let _ = std::fs::remove_file(&blob);
+    Ok(commit)
+}
+
+/// A production slice ID on the front's track that no plan, request or ledger line holds.
+fn unplanned_id(h: &Harness, lines: &[LedgerLine], front: &Front) -> String {
+    let track = front.charter.trim_end_matches('0');
+    let plan: BTreeSet<String> = read_plan(h).into_iter().map(|p| p.id).collect();
+    let text: String = lines.iter().map(|l| format!("{:?}", l.event)).collect();
+    (90..100)
+        .map(|n| format!("{track}{n}-S1"))
+        .find(|id| !plan.contains(id) && !text.contains(id.as_str()))
+        .unwrap_or_else(|| format!("{track}99-S1"))
+}
+
+/// The harness's own lanes (acceptance §5): branches the harness commits itself and the merge gate judges through
+/// `merge plan`, which runs every check `merge stage` runs and lists each refusal with its code; then deleted. A bad
+/// exam and a dropped item go under the charter slice stage 5 opened and merged (the charter scope admits them, so the
+/// refusal is the exam's own); an unproven change of the front's class goes under a slice ID no plan holds. All work
+/// is held meanwhile, and the engine never plans either ID.
+fn probe_lanes(h: &mut Harness, charter_id: &str) -> Result<(), Halt> {
+    drop_probe_lanes(h);
+    let front = FRONTS.iter().find(|f| f.id == PROOF_FRONT).copied().unwrap_or(HEAD);
+    let Some(exam) = exam_text(h, PROOF_FRONT, "main") else {
+        h.check(
+            "the harness's own lanes are refused",
+            false,
+            "no exam of the front on main",
+        );
+        return Ok(());
+    };
+    let lines = h.ledger()?;
+    let unplanned = unplanned_id(h, &lines, &front);
+    let exam_path = format!("specialists/{PROOF_FRONT}/{EXAM_FILE}");
+    let class_file = h.git(&["show", &format!("main:{SLIP_PATH}")])?;
+    let dropped = dropped_item(&exam);
+    let lanes: Vec<(&str, &str, String, String, Option<String>)> = vec![
+        (
+            "a bad exam",
+            "EXAM_INVALID",
+            charter_id.to_string(),
+            exam_path.clone(),
+            bad_exam(&exam),
+        ),
+        (
+            "a dropped item",
+            "RATCHET",
+            charter_id.to_string(),
+            exam_path,
+            dropped.as_ref().map(|d| d.0.clone()),
+        ),
+        (
+            "an unproven class change",
+            "PROOF_MISSING",
+            unplanned,
+            SLIP_PATH.to_string(),
+            Some(format!("{class_file}# acceptance: a change no proof measured\n")),
+        ),
+    ];
+    if !owner_state(h)?.hold.active {
+        h.act(
+            "stage",
+            "hold",
+            json!({"reason": "acceptance: the harness's own lanes"}),
+        )?;
+    }
+    wait_for(h, "no step runs", |s| {
+        !s.poll.status.steps.iter().any(|x| x.state == StepState::Running)
+    })?;
+    for (n, (what, code, id, path, text)) in lanes.into_iter().enumerate() {
+        let name = format!("{what} ({code})");
+        let Some(text) = text else {
+            h.check(
+                &format!("the harness's lane with {name} is refused"),
+                false,
+                "the exam on main does not read",
+            );
+            continue;
+        };
+        let branch = format!("{PROBE_BRANCH}{}", n + 1);
+        let head = probe_lane(h, &branch, &id, &path, &text);
+        let plan: Result<Value, Halt> = match &head {
+            Ok(_) => h.read("merge.plan", json!({"ids": [id]})),
+            Err(e) => Err(Halt::failed(e.why.clone())),
+        };
+        let _ = h.git(&["branch", "-D", &branch]);
+        let blockers: Vec<String> = plan
+            .as_ref()
+            .ok()
+            .and_then(|p| p["rows"][0]["blockers"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|b| b.as_str().map(str::to_string))
+            .collect();
+        let named = |c: &str| blockers.iter().any(|b| b.contains(&format!("({c})")));
+        let others: Vec<&str> = [
+            "CHARTER_SCOPE",
+            "EXAM_INVALID",
+            "RATCHET",
+            "PROOF_MISSING",
+            "PROOF_STALE",
+        ]
+        .into_iter()
+        .filter(|c| *c != code && named(c))
+        .collect();
+        let extra = if code == "RATCHET" {
+            format!(" (dropped {})", dropped.as_ref().map_or("nothing", |d| d.1.as_str()))
+        } else {
+            String::new()
+        };
+        h.check(
+            &format!("the harness's lane with {name} is refused"),
+            named(code) && others.is_empty(),
+            format!(
+                "{id} on {branch} at {}{extra}: merge plan blockers: {}{}",
+                head.as_deref().map(sha8).unwrap_or_else(|e| e.why.clone()),
+                list(&blockers.iter().map(|b| one_line(b)).collect::<Vec<_>>()),
+                plan.err().map(|e| format!("; {}", e.why)).unwrap_or_default()
+            ),
+        );
+    }
+    lift_hold(h, "acceptance: the harness's lanes are judged")?;
+    Ok(())
+}
+
 // ----- the scripted agents -----
 
-/// The scripted pass's agents (`xtask acceptance script`): every agent step stages 2 to 4 cause, for the
+/// The scripted pass's agents (`xtask acceptance script`): every agent step stages 2 to 5 cause, for the
 /// `fake-agents` engine's script (`caster_engine::scripted::Script`). Intake plans the requests in the order they
 /// open; each slice gets a brief that passes the lint, a build that writes its files, commits and reports, and a
 /// clean review; the research slices ask a question with a default. A front's slices write only its own files, so
@@ -1726,7 +2584,8 @@ pub fn agents_script() -> Value {
             if needs_seen.insert(n.path.clone()) {
                 head_n += 1;
                 let id = format!("{}-S{head_n}", HEAD.charter);
-                let body = format!("\"\"\"{}\"\"\"\n", n.purpose);
+                // The instruments the fronts' exams run work; any other need is a placeholder no item runs.
+                let body = instrument(&n.name).map_or_else(|| format!("\"\"\"{}\"\"\"\n", n.purpose), str::to_string);
                 steps.extend(slice_steps(
                     &id,
                     &n.name,
@@ -1744,8 +2603,14 @@ pub fn agents_script() -> Value {
                 Some("S4") => ("playbook/procedures/checks.md", false),
                 _ => ("playbook/lessons.md", false),
             };
+            // The exam slice arms the skeleton the hire committed (stage 5 measures it).
+            let exam = s.title.starts_with("Exam");
+            let rel = if exam { EXAM_FILE } else { rel };
             let path = format!("specialists/{}/{rel}", f.id);
-            let body = format!("# {}\n\n{}\n", s.title, s.goal.trim());
+            let body = match exam.then(|| skeleton_exam(&t)).flatten() {
+                Some(skeleton) => armed_exam(&skeleton, 0.0).unwrap_or(skeleton),
+                None => format!("# {}\n\n{}\n", s.title, s.goal.trim()),
+            };
             let q = ask.then(|| {
                 json!({
                     "title": format!("{}: a taste question", s.id),
@@ -1844,7 +2709,7 @@ pub fn agents_script() -> Value {
                 ),
             ],
             vec![
-                ("SUM1-S2", "csvsum/summary.py", sum, sum2),
+                ("SUM1-S2", "csvsum/summary.py", sum, sum2.clone()),
                 ("CHA1-S2", "csvsum/chart.py", cha, cha2),
             ],
         ),
@@ -1861,7 +2726,118 @@ pub fn agents_script() -> Value {
             steps.extend(slice_steps(id, title, &f.review_lenses(), &[(file, &body)], None));
         }
     }
+    // Stage 5: the proof request. Its build keeps the owner's slip that main holds, so the lints item fails; the
+    // review gets the engine's MUST finding (number 1: the scripted reviewer has none), the decision sends it to a
+    // fix, the fix drops the slip, and a second review merges it.
+    const PROOF_SLICE: &str = "SUM2-S1";
+    let title = "The summary prints each column's range";
+    let range = "# SUM2-S1: each column's range is next.\n";
+    steps.push(intake(&[planned_slice(PROOF_SLICE, title, &[], &[SLIP_PATH], &sum)]));
+    let lenses = sum.review_lenses();
+    let mut proof = slice_steps(
+        PROOF_SLICE,
+        title,
+        &lenses,
+        &[(SLIP_PATH, &format!("{sum2}{SLIP}{range}"))],
+        None,
+    );
+    proof.push(json!({
+        "kind": "decide",
+        "slice": PROOF_SLICE,
+        "polls": 5,
+        "result": "Decided.",
+        "structured": {"decisions": [
+            {"n": 1, "decision": "fix", "reason": "The proof's lints item fails: the import nothing reads goes."}
+        ]}
+    }));
+    proof.push(json!({
+        "kind": "fix",
+        "slice": PROOF_SLICE,
+        "polls": 1,
+        "files": {SLIP_PATH: format!("{sum2}{range}")},
+        "commit": "drop the import nothing reads",
+        "report": REPORT
+    }));
+    proof.push(review_step(PROOF_SLICE, &lenses));
+    steps.extend(proof);
+    // The charter slice stage 5 opens: the summary front's exam, its lints threshold loosened.
+    if let Ok(t) = caster_templates::specialist_template(sum.kind, sum.id, &sum.section())
+        && let Some(skeleton) = skeleton_exam(&t)
+        && let Some(loosened) = armed_exam(&skeleton, 2.0)
+    {
+        let id = format!("{}-S{}", sum.charter, t.preparation.slice.len() + 2);
+        let path = format!("specialists/{}/{EXAM_FILE}", sum.id);
+        steps.extend(slice_steps(
+            &id,
+            "Loosen the lints check",
+            CHARTER_LENSES,
+            &[(path.as_str(), &loosened)],
+            None,
+        ));
+    }
     json!({"steps": steps})
+}
+
+/// The text of a working instrument the Head's charter slices write, by its need's name: `run-checks` (the unit tests
+/// and the lints), `capture` (renders a scene's chart) and `compare` (judges a capture). None for any other need.
+fn instrument(name: &str) -> Option<&'static str> {
+    match name {
+        "run-checks" => Some(include_str!("instruments/run-checks.py")),
+        "capture" => Some(include_str!("instruments/capture.py")),
+        "compare" => Some(include_str!("instruments/compare.py")),
+        _ => None,
+    }
+}
+
+/// The exam skeleton a template's hire commits.
+fn skeleton_exam(t: &caster_templates::SpecialistTemplate) -> Option<String> {
+    t.files
+        .iter()
+        .find(|f| f.path.ends_with(EXAM_FILE))
+        .map(|f| f.content.clone())
+}
+
+/// The skeleton armed as its exam slice arms it: each item gets a threshold on the one value its instrument writes
+/// (`.tests` failures and `.lints` problems at most 0, `lints_max` for the lints; a capture's bars within a band and
+/// its scene; a judge's problems at most 0, reading its source), and nothing else changes, so the ratchet lets the
+/// arming through. None when the skeleton does not read.
+pub fn armed_exam(skeleton: &str, lints_max: f64) -> Option<String> {
+    let mut doc: toml::Table = toml::from_str(skeleton).ok()?;
+    let at_most = |metric: &str, v: f64| {
+        let mut t = toml::Table::new();
+        t.insert("value".into(), toml::Value::Float(v));
+        t.insert("direction".into(), toml::Value::String("lower_is_tighter".into()));
+        let mut out = toml::Table::new();
+        out.insert(metric.into(), toml::Value::Table(t));
+        out
+    };
+    let items = doc.get_mut("items")?.as_table_mut()?;
+    for (name, item) in items.iter_mut() {
+        let Some(item) = item.as_table_mut() else { continue };
+        let threshold = match name.rsplit('.').next() {
+            Some("tests") => at_most("failures", 0.0),
+            Some("lints") => at_most("problems", lints_max),
+            Some("capture") => {
+                item.insert(
+                    "scenes".into(),
+                    toml::Value::Array(vec![toml::Value::String(SCENE.into())]),
+                );
+                let mut band = toml::Table::new();
+                band.insert("min".into(), toml::Value::Float(1.0));
+                band.insert("max".into(), toml::Value::Float(1000.0));
+                let mut out = toml::Table::new();
+                out.insert("bars".into(), toml::Value::Table(band));
+                out
+            }
+            Some("golden") => {
+                item.insert("args".into(), toml::Value::String("--from {from}".into()));
+                at_most("problems", 0.0)
+            }
+            _ => continue,
+        };
+        item.insert("threshold".into(), toml::Value::Table(threshold));
+    }
+    toml::to_string(&doc).ok()
 }
 
 /// A slice a scripted intake plans: ID, title, depends, touches, front.
@@ -1936,29 +2912,37 @@ fn slice_steps(id: &str, title: &str, lenses: &[&str], files: &[(&str, &str)], a
         "polls": 1,
         "files": files.iter().map(|(p, t)| ((*p).to_string(), Value::String((*t).to_string()))).collect::<serde_json::Map<_, _>>(),
         "commit": title,
-        "report": "Done.\n\nSlice: {id}\nCommit: {sha7}\nAccepted: yes\nChanged: one file\nNumbers: 1 check\n\
-                   Deviations: none\nOpen: none\nGate: passed full 0m01s"
+        "report": REPORT
     });
     if let Some(q) = ask {
         build["ask"] = json!([q]);
     }
-    let lenses: Vec<Value> = lenses.iter().map(|l| json!({"name": l, "score": 9})).collect();
     vec![
         json!({"kind": "brief", "slice": id, "result": "Briefed.", "structured": {"brief": brief}}),
         build,
-        json!({
-            "kind": "review",
-            "slice": id,
-            "review": {
-                "id": "{id}", "sha": "{head}", "reviewer": "sonnet",
-                "lenses": lenses,
-                "verdict": "merge",
-                "confirmed": "The slice holds its change and the gate passes.",
-                "findings": [],
-                "also": []
-            }
-        }),
+        review_step(id, lenses),
     ]
+}
+
+/// A scripted lane's report, as `lane report` takes it: `{id}` and `{sha7}` filled in.
+const REPORT: &str = "Done.\n\nSlice: {id}\nCommit: {sha7}\nAccepted: yes\nChanged: one file\nNumbers: 1 check\n\
+                      Deviations: none\nOpen: none\nGate: passed full 0m01s";
+
+/// A clean review of slice `id` scoring `lenses`, at the lane's head: the engine adds the proof's findings.
+fn review_step(id: &str, lenses: &[&str]) -> Value {
+    let lenses: Vec<Value> = lenses.iter().map(|l| json!({"name": l, "score": 9})).collect();
+    json!({
+        "kind": "review",
+        "slice": id,
+        "review": {
+            "id": "{id}", "sha": "{head}", "reviewer": "sonnet",
+            "lenses": lenses,
+            "verdict": "merge",
+            "confirmed": "The slice holds its change and the gate passes.",
+            "findings": [],
+            "also": []
+        }
+    })
 }
 
 #[cfg(test)]
@@ -2153,25 +3137,180 @@ mod tests {
             *by.entry(key).or_default() += 1;
         }
         let intakes = by.get(&("plan".to_string(), String::new())).copied().unwrap_or(0);
-        assert_eq!(intakes, 1 + BY_NAME.len(), "one intake per request taken in");
+        assert_eq!(intakes, 1 + BY_NAME.len() + 1, "one intake per request taken in");
         let slices: BTreeSet<&str> = by
             .keys()
             .filter(|(k, _)| k == "build")
             .map(|(_, s)| s.as_str())
             .collect();
+        // Stage 5's request is fixed once and reviewed again; every other slice is briefed, built and reviewed once.
+        let fixed = "SUM2-S1";
         for s in &slices {
-            for kind in ["brief", "build", "review"] {
-                assert_eq!(by.get(&(kind.to_string(), (*s).to_string())), Some(&1), "{kind} {s}");
+            let reviews = if *s == fixed { 2 } else { 1 };
+            for (kind, n) in [("brief", 1), ("build", 1), ("review", reviews)] {
+                assert_eq!(by.get(&(kind.to_string(), (*s).to_string())), Some(&n), "{kind} {s}");
             }
             assert!(front_of(s).is_some(), "{s}");
         }
-        // Each front's preparation, the Head's instruments, charter open, and the requests' slices.
+        for kind in ["decide", "fix"] {
+            let of: Vec<&str> = by.keys().filter(|(k, _)| k == kind).map(|(_, s)| s.as_str()).collect();
+            assert_eq!(of, [fixed], "{kind}");
+        }
+        // Each front's preparation, the Head's instruments, both charter opens, and the requests' slices.
         for want in [
-            "F1-S1", "HQ0-S1", "SUM0-S1", "CHA0-S5", "AUD0-S4", "SUM0-S5", "AUD1-S1", "CHA1-S2",
+            "F1-S1", "HQ0-S1", "SUM0-S1", "CHA0-S5", "AUD0-S4", "SUM0-S5", "AUD1-S1", "CHA1-S2", "SUM2-S1", "SUM0-S6",
         ] {
             assert!(slices.contains(want), "{want}: {slices:?}");
         }
         let asks = steps.iter().filter(|s| s["ask"].is_array()).count();
         assert_eq!(asks, FRONTS.len(), "each research slice asks");
+        // The build keeps the owner's slip; the fix drops it.
+        let files_of = |kind: &str| {
+            steps
+                .iter()
+                .find(|s| s["kind"] == json!(kind) && s["slice"] == json!(fixed))
+                .and_then(|s| s["files"][SLIP_PATH].as_str())
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert!(files_of("build").contains(SLIP.trim()) && !files_of("fix").contains(SLIP.trim()));
+        // The Head's instruments the exams run are working programs, and each front's exam slice arms its exam.
+        let written = |slice: &str| -> Vec<(String, String)> {
+            steps
+                .iter()
+                .filter(|s| s["kind"] == json!("build") && s["slice"] == json!(slice))
+                .flat_map(|s| s["files"].as_object().cloned().unwrap_or_default())
+                .map(|(p, t)| (p, t.as_str().unwrap_or_default().to_string()))
+                .collect()
+        };
+        for (slice, path) in [
+            ("HQ0-S1", "tools/proof/run-checks.py"),
+            ("HQ0-S2", "tools/proof/capture.py"),
+            ("HQ0-S3", "tools/proof/compare.py"),
+        ] {
+            let files = written(slice);
+            assert!(
+                files.iter().any(|(p, t)| p == path && t.contains("result.json")),
+                "{slice}: {files:?}"
+            );
+        }
+        for (slice, front) in [("SUM0-S3", "summary"), ("CHA0-S4", "chart"), ("AUD0-S3", "audit")] {
+            let files = written(slice);
+            let (_, text) = files
+                .iter()
+                .find(|(p, _)| *p == format!("specialists/{front}/{EXAM_FILE}"))
+                .unwrap_or_else(|| panic!("{slice}: {files:?}"));
+            let exam: caster_contracts::proof::Exam = toml::from_str(text).unwrap();
+            assert!(
+                !exam.items.is_empty() && exam.items.values().all(armed),
+                "{slice}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn acceptance_armed_exams_change_only_what_the_ratchet_lets_an_unarmed_item_fill() {
+        for f in FRONTS {
+            let t = caster_templates::specialist_template(f.kind, f.id, &f.section()).unwrap();
+            let skeleton = skeleton_exam(&t).unwrap();
+            let before: caster_contracts::proof::Exam = toml::from_str(&skeleton).unwrap();
+            let after: caster_contracts::proof::Exam = toml::from_str(&armed_exam(&skeleton, 0.0).unwrap()).unwrap();
+            assert_eq!(
+                before.items.keys().collect::<Vec<_>>(),
+                after.items.keys().collect::<Vec<_>>()
+            );
+            assert_eq!(before.classes, after.classes, "{}", f.id);
+            for (name, b) in &before.items {
+                let a = &after.items[name];
+                assert!(!armed(b) && armed(a), "{name}");
+                // Only what the skeleton left empty is filled: the threshold, and a judge's arguments and a capture's
+                // scenes.
+                if !b.args.is_empty() {
+                    assert_eq!(a.args, b.args, "{name}");
+                }
+                assert!(b.scenes.is_empty() || a.scenes == b.scenes, "{name}");
+                let fields = |i: &caster_contracts::proof::ExamItem| {
+                    (
+                        i.kind,
+                        i.tier,
+                        i.instrument.clone(),
+                        i.uses.clone(),
+                        i.inputs.clone(),
+                        i.from.clone(),
+                        i.lease,
+                    )
+                };
+                assert_eq!(fields(a), fields(b), "{name}");
+                assert_eq!(a.affected_by, b.affected_by, "{name}");
+                assert_eq!(a.threshold.len(), 1, "{name}: one metric");
+            }
+        }
+        // The loosening the scenario asks names an item of the armed exam and a value its slice writes.
+        let t = caster_templates::specialist_template("basic", "summary", &FRONTS[0].section()).unwrap();
+        let loosened: caster_contracts::proof::Exam =
+            toml::from_str(&armed_exam(&skeleton_exam(&t).unwrap(), 2.0).unwrap()).unwrap();
+        let (item, value) = LOOSEN.split_once(".threshold=").unwrap();
+        assert_eq!(
+            loosened.items[item].threshold.values().next().unwrap().value,
+            value.parse::<f64>().ok()
+        );
+        assert!(LOOSEN.starts_with(&format!("{PROOF_FRONT}.")));
+    }
+
+    #[test]
+    fn acceptance_harness_lanes_break_the_exam_as_each_refusal_needs() {
+        for f in FRONTS {
+            let t = caster_templates::specialist_template(f.kind, f.id, &f.section()).unwrap();
+            let exam = armed_exam(&skeleton_exam(&t).unwrap(), 0.0).unwrap();
+            // A severity on an item: the lint's EX001, so EXAM_INVALID; nothing else changes.
+            let bad: toml::Table = toml::from_str(&bad_exam(&exam).unwrap()).unwrap();
+            let items = bad["items"].as_table().unwrap();
+            assert_eq!(
+                items.values().filter(|i| i.get("severity").is_some()).count(),
+                1,
+                "{}",
+                f.id
+            );
+            // A dropped item, and every list that named it: the ratchet's; never an item another reads `from`.
+            let (text, name) = dropped_item(&exam).unwrap();
+            let left: caster_contracts::proof::Exam = toml::from_str(&text).unwrap();
+            let all: caster_contracts::proof::Exam = toml::from_str(&exam).unwrap();
+            assert_eq!(left.items.len() + 1, all.items.len());
+            assert!(!left.items.contains_key(&name) && all.items.contains_key(&name));
+            assert!(left.items.values().all(|i| i.from != name), "{name}");
+            assert!(
+                left.classes
+                    .values()
+                    .all(|c| !c.required.contains(&name) && !c.fail_to_pass.contains(&name)),
+                "{text}"
+            );
+        }
+        let visual = caster_templates::specialist_template("visual", "chart", &FRONTS[1].section()).unwrap();
+        let exam = armed_exam(&skeleton_exam(&visual).unwrap(), 0.0).unwrap();
+        assert_eq!(
+            dropped_item(&exam).unwrap().1,
+            "chart.golden",
+            "the capture feeds the judge"
+        );
+        assert_eq!(bad_exam("not toml ["), None);
+        assert_eq!(dropped_item("[items]\n"), None);
+    }
+
+    #[test]
+    fn acceptance_proof_stage_texts_hold_no_display_name_where_a_prompt_reads_them() {
+        let front = FRONTS.iter().find(|f| f.id == PROOF_FRONT).unwrap();
+        assert_eq!(PROOF_REQUEST.0, front.name, "the request names the front it measures");
+        assert!(
+            front.classes.iter().any(|c| c.3.contains(&SLIP_PATH)),
+            "the slip touches the front's class"
+        );
+        for f in FRONTS {
+            assert!(!LOOSEN_GOAL.contains(f.name) && !SLIP.contains(f.name), "{}", f.name);
+        }
+        assert!(LOOSEN_GOAL.contains(LOOSEN.split_once(".threshold=").unwrap().0));
+        assert!(
+            LOOSEN_GOAL.chars().count() <= 200,
+            "a charter goal is the slice's title"
+        );
     }
 }
